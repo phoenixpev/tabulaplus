@@ -1,11 +1,13 @@
 import {
     computed,
+    nextTick,
     onScopeDispose,
     shallowRef,
     toValue,
     watch,
     type Component,
     type MaybeRefOrGetter,
+    type Ref,
 } from 'vue'
 import { router } from '@inertiajs/vue3'
 import {
@@ -41,6 +43,7 @@ import {
 import { formatDate, formatNumber, translate } from '../formatters'
 import { useTabulaContext } from '../plugin'
 import { resolveRegisteredCellComponent } from '../registry/componentRegistry'
+import { resolveRegisteredViewModeComponent } from '../registry/viewModeRegistry'
 import { createDefaultHttpClient } from '../transports/httpClient'
 import { resolveTransport } from '../transports/resolveTransport'
 import {
@@ -48,8 +51,11 @@ import {
     buildRowDetailsUrl,
     generateIdempotencyKey,
 } from '../transports/types'
+import { formatRowsForClipboard } from '../utils/clipboard'
 import { sanitizeSafeUrl } from '../utils/url'
 import type {
+    ClipboardFormat,
+    ClipboardScope,
     SaveViewInput,
     ServerTableColumnMeta,
     ServerTableFeatures,
@@ -58,12 +64,15 @@ import type {
     UseServerTableReturn,
 } from '../types/components'
 import type {
+    ActionSchema,
     ColumnSchema,
     FilterOption,
     FilterSchema,
+    IncludeSection,
     PinPosition,
     TableDensity,
     TableSchema,
+    TableViewModeSchema,
     WrapMode,
 } from '../types/schema'
 import type {
@@ -90,7 +99,11 @@ import {
     resolveDefaultWrapMode,
     useClientPreferences,
 } from './useClientPreferences'
+import { useBatchCellEditing } from './useBatchCellEditing'
 import { useComponentInteractions } from './useComponentInteractions'
+import { useEchoBroadcast } from './useEchoBroadcast'
+import { tableSearchCoordinator } from './useFederatedTableSearch'
+import { useRowLocking } from './useRowLocking'
 import { useTableActions } from './useTableActions'
 import { useTableExport } from './useTableExport'
 import { useTableImport } from './useTableImport'
@@ -146,6 +159,9 @@ function isEmptyFilterValue(value: unknown): boolean {
         return value.length === 0
     }
     if (typeof value === 'object') {
+        if ('combinator' in value && 'rules' in value && Array.isArray((value as { rules: unknown }).rules)) {
+            return (value as { rules: unknown[] }).rules.length === 0
+        }
         return Object.values(value).every(
             (entry) => entry === null || entry === undefined || entry === '',
         )
@@ -269,6 +285,36 @@ function rowSignature(row: TableRow): string {
     return `${row._version ?? ''}|${JSON.stringify(row.cells)}`
 }
 
+function readDeepLinkParam(
+    search: string,
+    prefix: string | null,
+    key: 'highlight' | 'open',
+): string | null {
+    if (!search) {
+        return null
+    }
+    const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search)
+    const direct = prefix ? params.get(`${prefix}[${key}]`) : params.get(key)
+    if (direct !== null && direct !== '') {
+        return direct
+    }
+    const unprefixed = params.get(key)
+    return unprefixed !== null && unprefixed !== '' ? unprefixed : null
+}
+
+function extractInitialRowPinning(rows: readonly TableRow[]): RowPinningState {
+    const top: string[] = []
+    const bottom: string[] = []
+    for (const row of rows) {
+        if (row._pinned === 'top') {
+            top.push(row._key)
+        } else if (row._pinned === 'bottom') {
+            bottom.push(row._key)
+        }
+    }
+    return { top, bottom }
+}
+
 function formatFilterChipValue(
     filter: FilterSchema,
     value: FilterValue,
@@ -360,6 +406,11 @@ function formatFilterChipValue(
             const opSymbol = obj['op'] === 'gte' ? '>=' : obj['op'] === 'lte' ? '<=' : '='
             return `${opSymbol} ${String(obj['count'])}`
         }
+        if ('combinator' in obj && Array.isArray(obj['rules'])) {
+            const comb = String(obj['combinator']).toUpperCase()
+            const count = obj['rules'].length
+            return `${count} ${count === 1 ? 'rule' : 'rules'} (${comb})`
+        }
     }
 
     return String(value)
@@ -396,8 +447,9 @@ export function useServerTable<
         ...(initialSnapshot.dynamic.preferences.columns.widths ?? {}),
     })
     const expanded = shallowRef<ExpandedState>({})
-    const rowPinning = shallowRef<RowPinningState>({ top: [], bottom: [] })
+    const rowPinning = shallowRef<RowPinningState>(extractInitialRowPinning(initialSnapshot.data))
     const rowSelection = shallowRef<RowSelectionState>({})
+    const manuallyUnpinnedKeys = new Set<string>()
 
     const activeViewId = shallowRef<string | null>(initialSnapshot.state.view ?? null)
     const localServerViews = shallowRef<readonly SavedViewSchema[] | null>(null)
@@ -431,10 +483,28 @@ export function useServerTable<
     const recentlyAddedKeys = shallowRef<ReadonlySet<string>>(new Set())
     const focusedRowKey = shallowRef<string | null>(null)
     const isLinkedEmpty = shallowRef(false)
+    const isChartsExpanded = shallowRef<boolean>(
+        initialSnapshot.schema.charts_enabled &&
+            Object.keys(initialSnapshot.charts ?? {}).length > 0,
+    )
+    const isCommandPaletteOpen = shallowRef(false)
+    const localOrderedKeys = shallowRef<readonly string[] | null>(null)
+    const isReordering = shallowRef(false)
+    const reorderAnnouncement = shallowRef('')
+    const highlightedRowKey = shallowRef<string | null>(
+        typeof window !== 'undefined' && options.syncUrl !== false
+            ? readDeepLinkParam(
+                  window.location.search,
+                  initialSnapshot.schema.url_param_prefix,
+                  'highlight',
+              )
+            : null,
+    )
 
     let searchTimer: ReturnType<typeof setTimeout> | undefined
     let pollTimer: ReturnType<typeof setInterval> | undefined
     let flashTimer: ReturnType<typeof setTimeout> | undefined
+    let highlightTimer: ReturnType<typeof setTimeout> | undefined
     let hasPublishedLinkSelection = false
     let prevRowSnapshots = new Map<string, string>(
         initialSnapshot.data.map((row) => [row._key, rowSignature(row)]),
@@ -461,6 +531,27 @@ export function useServerTable<
         }
     }
 
+    function clearHighlightTimer(): void {
+        if (highlightTimer !== undefined) {
+            clearTimeout(highlightTimer)
+            highlightTimer = undefined
+        }
+    }
+
+    function flashRowKeys(updatedKeys: readonly string[], addedKeys: readonly string[]): void {
+        if (updatedKeys.length === 0 && addedKeys.length === 0) {
+            return
+        }
+        recentlyUpdatedKeys.value = new Set(updatedKeys)
+        recentlyAddedKeys.value = new Set(addedKeys)
+        clearFlashTimer()
+        flashTimer = setTimeout(() => {
+            recentlyUpdatedKeys.value = new Set()
+            recentlyAddedKeys.value = new Set()
+            flashTimer = undefined
+        }, 2000)
+    }
+
     function handleVisibilityChange(): void {
         if (typeof document !== 'undefined') {
             isDocumentHidden.value = document.hidden
@@ -475,6 +566,7 @@ export function useServerTable<
         clearPendingSearchTimer()
         clearPollTimer()
         clearFlashTimer()
+        clearHighlightTimer()
         if (typeof document !== 'undefined') {
             document.removeEventListener('visibilitychange', handleVisibilityChange)
         }
@@ -510,6 +602,14 @@ export function useServerTable<
     const precognitionEnabled = computed(
         () => options.precognition ?? liveSchema.value.capabilities.precognition,
     )
+    const activeInclude = computed<readonly IncludeSection[] | undefined>(() => {
+        if (!liveSchema.value.charts_enabled) {
+            return undefined
+        }
+        return isChartsExpanded.value
+            ? ['counts', 'summaries', 'groups', 'charts']
+            : ['counts', 'summaries', 'groups']
+    })
 
     const rawConnection = resolvedTransport.connect<TableRow<TCells>>({
         initial: initialSource,
@@ -518,6 +618,7 @@ export function useServerTable<
         endpoints,
         schemaHash,
         httpClient,
+        include: activeInclude,
         ...(options.staleTime !== undefined ? { staleTime: options.staleTime } : {}),
         onPayload(payload) {
             if (payload.schema !== null) {
@@ -579,7 +680,9 @@ export function useServerTable<
             prevResetKey = resetFingerprint(nextInitial.state)
             lastAppendedCursor = nextInitial.state.cursor ?? null
             isAppendingLoadMore.value = false
+            localOrderedKeys.value = null
             accumulatedRows.value = nextInitial.data
+            rowPinning.value = extractInitialRowPinning(nextInitial.data)
             prevRowSnapshots = new Map(
                 nextInitial.data.map((row) => [row._key, rowSignature(row)]),
             )
@@ -617,6 +720,7 @@ export function useServerTable<
     watch(
         () => rawConnection.rows.value,
         (nextRows) => {
+            localOrderedKeys.value = null
             const currentCursor = queryState.value.cursor
             if (
                 liveSchema.value.pagination_mode === 'load_more' &&
@@ -638,8 +742,8 @@ export function useServerTable<
             }
 
             if (options.flashUpdatedRows !== false) {
-                const updated = new Set<string>()
-                const added = new Set<string>()
+                const updated: string[] = []
+                const added: string[] = []
                 const nextSnapshots = new Map<string, string>()
 
                 for (const row of nextRows) {
@@ -647,23 +751,14 @@ export function useServerTable<
                     nextSnapshots.set(row._key, sig)
                     const prevSig = prevRowSnapshots.get(row._key)
                     if (prevSig === undefined) {
-                        added.add(row._key)
+                        added.push(row._key)
                     } else if (prevSig !== sig) {
-                        updated.add(row._key)
+                        updated.push(row._key)
                     }
                 }
 
                 prevRowSnapshots = nextSnapshots
-                if (updated.size > 0 || added.size > 0) {
-                    recentlyUpdatedKeys.value = updated
-                    recentlyAddedKeys.value = added
-                    clearFlashTimer()
-                    flashTimer = setTimeout(() => {
-                        recentlyUpdatedKeys.value = new Set()
-                        recentlyAddedKeys.value = new Set()
-                        flashTimer = undefined
-                    }, 2000)
-                }
+                flashRowKeys(updated, added)
             }
         },
     )
@@ -681,18 +776,75 @@ export function useServerTable<
         if (isLinkedEmpty.value) {
             return []
         }
-        return liveSchema.value.pagination_mode === 'load_more'
-            ? accumulatedRows.value
-            : rawConnection.rows.value
+        const base =
+            liveSchema.value.pagination_mode === 'load_more'
+                ? accumulatedRows.value
+                : rawConnection.rows.value
+
+        const orderKeys = localOrderedKeys.value
+        if (!orderKeys || orderKeys.length === 0) {
+            return base
+        }
+
+        const byKey = new Map(base.map((row) => [row._key, row]))
+        const ordered: TableRow<TCells>[] = []
+        const seen = new Set<string>()
+        for (const key of orderKeys) {
+            const match = byKey.get(key)
+            if (match) {
+                ordered.push(match)
+                seen.add(key)
+            }
+        }
+        for (const row of base) {
+            if (!seen.has(row._key)) {
+                ordered.push(row)
+            }
+        }
+        return ordered
     })
     const dynamic = rawConnection.dynamic
     const meta = rawConnection.meta
     const summaries = rawConnection.summaries
+    const groups = rawConnection.groups
+    const charts = rawConnection.charts
     const isFetching = rawConnection.isFetching
     const isPlaceholderData = rawConnection.isPlaceholderData
     const isError = rawConnection.isError
     const error = rawConnection.error
     const debug = rawConnection.debug
+
+    watch(
+        rows,
+        (nextRows) => {
+            const currentTop = new Set(rowPinning.value.top)
+            const currentBottom = new Set(rowPinning.value.bottom)
+            let changed = false
+
+            for (const row of nextRows) {
+                if (manuallyUnpinnedKeys.has(row._key)) {
+                    continue
+                }
+                if (row._pinned === 'top' && !currentTop.has(row._key)) {
+                    currentBottom.delete(row._key)
+                    currentTop.add(row._key)
+                    changed = true
+                } else if (row._pinned === 'bottom' && !currentBottom.has(row._key)) {
+                    currentTop.delete(row._key)
+                    currentBottom.add(row._key)
+                    changed = true
+                }
+            }
+
+            if (changed) {
+                rowPinning.value = {
+                    top: Array.from(currentTop),
+                    bottom: Array.from(currentBottom),
+                }
+            }
+        },
+        { flush: 'sync' },
+    )
 
     const clientPrefs = useClientPreferences({
         schema,
@@ -802,6 +954,17 @@ export function useServerTable<
         onRefreshDetail: async (rowKey) => {
             await fetchRowDetailsInternal(rowKey, true, false)
         },
+        onApplyFilters: (incomingFilters) => {
+            const nextFilters = cleanFilterMap({
+                ...queryState.value.filters,
+                ...incomingFilters,
+            })
+            commitQueryState({
+                filters: nextFilters,
+                page: 1,
+                cursor: null,
+            })
+        },
         onError: options.onError,
     })
 
@@ -815,6 +978,21 @@ export function useServerTable<
         onUndoToken: tableActions.registerUndoToast,
         onInteractionResult: options.onInteractionResult,
         onInteractionError: options.onInteractionError,
+    })
+
+    const batchEditing = useBatchCellEditing<TCells>({
+        schema,
+        rows,
+        pluginTranslator: pluginContext.t,
+        clearCellError: interactions.clearCellError,
+        invokeBatchCellInteractions: interactions.invokeBatchCellInteractions,
+    })
+
+    const rowLocking = useRowLocking<TCells>({
+        schema,
+        endpoints,
+        rows,
+        transport: resolvedTransport,
     })
 
     const visibleExportColumnKeys = computed<string[]>(() =>
@@ -1000,6 +1178,12 @@ export function useServerTable<
         enableColumnPinning: computed(() => liveSchema.value.capabilities.column_pinning),
         enableColumnResizing: computed(() => liveSchema.value.capabilities.column_resizing),
         columnResizeMode: 'onChange',
+        enableRowPinning: computed(
+            () =>
+                liveSchema.value.capabilities.row_pinning ||
+                rows.value.some((row) => row._pinned === 'top' || row._pinned === 'bottom'),
+        ),
+        keepPinnedRows: true,
         enableRowSelection: (row) => tableActions.isRowSelectable(row.original),
         columnResizeDirection: computed<ColumnResizeDirection>(() => liveSchema.value.dir),
         pageCount,
@@ -1987,13 +2171,28 @@ export function useServerTable<
         if (!willExpand) {
             delete currentExpanded[rowKey]
             expanded.value = currentExpanded
+            if (liveSchema.value.lock_config) {
+                void rowLocking.releaseRowLock(rowKey)
+            }
             return
         }
 
         const allowMultiple = liveSchema.value.row_component?.allow_multiple !== false
+        if (!allowMultiple && liveSchema.value.lock_config) {
+            for (const existingKey of Object.keys(currentExpanded)) {
+                if (existingKey !== rowKey && currentExpanded[existingKey] === true) {
+                    void rowLocking.releaseRowLock(existingKey)
+                }
+            }
+        }
+
         expanded.value = allowMultiple
             ? { ...currentExpanded, [rowKey]: true }
             : { [rowKey]: true }
+
+        if (liveSchema.value.lock_config) {
+            void rowLocking.acquireRowLock(rowKey)
+        }
 
         if (liveEndpoints.value.row_details) {
             await fetchRowDetailsInternal(rowKey, false, false)
@@ -2001,18 +2200,34 @@ export function useServerTable<
     }
 
     function collapseAll(): void {
+        if (liveSchema.value.lock_config) {
+            for (const key of expandedRowKeys.value) {
+                void rowLocking.releaseRowLock(key)
+            }
+        }
         expanded.value = {}
     }
 
     async function openRowDrawer(rowKey: string): Promise<void> {
+        const prevKey = activeDrawerRowKey.value
+        if (prevKey !== null && prevKey !== rowKey && liveSchema.value.lock_config) {
+            void rowLocking.releaseRowLock(prevKey)
+        }
         activeDrawerRowKey.value = rowKey
+        if (liveSchema.value.lock_config) {
+            void rowLocking.acquireRowLock(rowKey)
+        }
         if (liveEndpoints.value.row_details) {
             await fetchRowDetailsInternal(rowKey, false, false)
         }
     }
 
     function closeRowDrawer(): void {
+        const prevKey = activeDrawerRowKey.value
         activeDrawerRowKey.value = null
+        if (prevKey !== null && liveSchema.value.lock_config) {
+            void rowLocking.releaseRowLock(prevKey)
+        }
     }
 
     async function navigateDrawer(direction: 'prev' | 'next'): Promise<void> {
@@ -2154,12 +2369,51 @@ export function useServerTable<
         () =>
             manualPollingPaused.value ||
             isDocumentHidden.value ||
+            batchEditing.hasUnsavedChanges.value ||
+            isCommandPaletteOpen.value ||
             interactions.busyCells.value.size > 0 ||
             interactions.pendingInteractionConfirm.value !== null ||
             tableActions.pendingActionDialog.value !== null ||
             tableActions.managedModal.value !== null ||
             activeDrawerRowKey.value !== null ||
             activeOverlays.value.size > 0,
+    )
+
+    const echoBroadcast = useEchoBroadcast<TCells>({
+        schema,
+        rows,
+        isPollingPaused,
+        hasUnsavedChanges: batchEditing.hasUnsavedChanges,
+        connection,
+        optionEcho: options.echo,
+        pluginEcho: pluginContext.echo,
+        onFlashRows: (updated, added) => {
+            if (options.flashUpdatedRows !== false) {
+                flashRowKeys(updated, added)
+            }
+        },
+    })
+
+    let lockedDialogRowKey: string | null = null
+    watch(
+        () => tableActions.pendingActionDialog.value,
+        (nextDialog) => {
+            if (!liveSchema.value.lock_config) {
+                return
+            }
+            const nextKey =
+                nextDialog && (nextDialog.scope === 'row' || nextDialog.scope === 'detail')
+                    ? (nextDialog.row?._key ?? null)
+                    : null
+            if (lockedDialogRowKey !== null && lockedDialogRowKey !== nextKey) {
+                void rowLocking.releaseRowLock(lockedDialogRowKey)
+                lockedDialogRowKey = null
+            }
+            if (nextKey !== null && lockedDialogRowKey !== nextKey) {
+                lockedDialogRowKey = nextKey
+                void rowLocking.acquireRowLock(nextKey)
+            }
+        },
     )
 
     function pausePolling(): void {
@@ -2197,6 +2451,17 @@ export function useServerTable<
         event: KeyboardEvent,
         navOptions?: { focusSearch?: () => void },
     ): void {
+        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+            if (
+                liveSchema.value.command_palette === true ||
+                liveSchema.value.capabilities.keyboard_navigation
+            ) {
+                event.preventDefault()
+                isCommandPaletteOpen.value = !isCommandPaletteOpen.value
+                return
+            }
+        }
+
         if (!liveSchema.value.capabilities.keyboard_navigation) {
             return
         }
@@ -2427,6 +2692,310 @@ export function useServerTable<
         )
     }
 
+    const activeViewMode = computed<TableViewModeSchema | null>(
+        () =>
+            liveSchema.value.view_modes.find((mode) => mode.key === queryState.value.mode) ??
+            liveSchema.value.view_modes.find((mode) => mode.default) ??
+            liveSchema.value.view_modes[0] ??
+            null,
+    )
+
+    const viewMode = computed<string>(
+        () => queryState.value.mode || activeViewMode.value?.key || 'table',
+    )
+
+    function setViewMode(key: string): void {
+        const hasModes = liveSchema.value.view_modes.length > 0
+        if (hasModes && key !== 'table' && !liveSchema.value.view_modes.some((m) => m.key === key)) {
+            return
+        }
+        commitQueryState({ mode: key })
+    }
+
+    function resolveViewModeComponent(modeKey?: string): Component {
+        const targetKey = modeKey ?? viewMode.value
+        const matched = liveSchema.value.view_modes.find((m) => m.key === targetKey)
+        const componentName =
+            matched?.component ??
+            (targetKey === 'table' ? 'tabula:view-table' : `tabula:view-${targetKey}`)
+        return resolveRegisteredViewModeComponent(
+            componentName,
+            options.views,
+            pluginContext.views,
+        )
+    }
+
+    const groupBy = computed<string | null>(() => queryState.value.group_by)
+
+    function setGroupBy(key: string | null): void {
+        const normalized = key && key.trim() !== '' ? key : null
+        commitQueryState({
+            group_by: normalized,
+            page: 1,
+            cursor: null,
+        })
+    }
+
+    async function toggleCharts(expandedState?: boolean): Promise<void> {
+        const next = expandedState ?? !isChartsExpanded.value
+        if (next === isChartsExpanded.value) {
+            return
+        }
+        isChartsExpanded.value = next
+        if (liveSchema.value.charts_enabled) {
+            await connection.refresh({ include: activeInclude.value })
+        }
+    }
+
+    const activeFilterPresets = computed<readonly string[]>(() => queryState.value.filter_presets)
+
+    function toggleFilterPreset(key: string): void {
+        const current = queryState.value.filter_presets
+        const next = current.includes(key)
+            ? current.filter((item) => item !== key)
+            : [...current, key]
+        commitQueryState({
+            filter_presets: next,
+            page: 1,
+            cursor: null,
+        })
+    }
+
+    function pinRow(rowKey: string, position: 'top' | 'bottom' | false): void {
+        const nextTop = rowPinning.value.top.filter((key) => key !== rowKey)
+        const nextBottom = rowPinning.value.bottom.filter((key) => key !== rowKey)
+        if (position === 'top') {
+            nextTop.push(rowKey)
+            manuallyUnpinnedKeys.delete(rowKey)
+        } else if (position === 'bottom') {
+            nextBottom.push(rowKey)
+            manuallyUnpinnedKeys.delete(rowKey)
+        } else {
+            manuallyUnpinnedKeys.add(rowKey)
+        }
+        rowPinning.value = { top: nextTop, bottom: nextBottom }
+    }
+
+    function openCommandPalette(): void {
+        isCommandPaletteOpen.value = true
+    }
+
+    function closeCommandPalette(): void {
+        isCommandPaletteOpen.value = false
+    }
+
+    const canReorder = computed<boolean>(() => {
+        if (!liveSchema.value.capabilities.reorderable) {
+            return false
+        }
+        if (liveSchema.value.reorder_config?.allow_while_filtered === true) {
+            return true
+        }
+        if (hasActiveFilters.value) {
+            return false
+        }
+        const activeSorts = queryState.value.sort
+        if (activeSorts.length === 0) {
+            return true
+        }
+        const orderCol = liveSchema.value.reorder_config?.column
+        return activeSorts.length === 1 && orderCol !== undefined && activeSorts[0]?.column === orderCol
+    })
+
+    const reorderDisabledReason = computed<string | null>(() => {
+        if (!liveSchema.value.capabilities.reorderable || canReorder.value) {
+            return null
+        }
+        return 'Reordering is disabled while sorted or filtered.'
+    })
+
+    async function reorderRows(
+        orderedKeys: string[],
+        context?: { afterKey?: string | null | undefined; beforeKey?: string | null | undefined },
+    ): Promise<boolean> {
+        const setEndpoint = liveEndpoints.value.set
+        if (!canReorder.value || !setEndpoint || orderedKeys.length === 0) {
+            return false
+        }
+
+        const prevOrder = localOrderedKeys.value
+        localOrderedKeys.value = [...orderedKeys]
+        isReordering.value = true
+
+        try {
+            await resolvedTransport.mutateSet(
+                setEndpoint,
+                {
+                    operation: 'reorder',
+                    ordered_keys: orderedKeys,
+                    ...(context?.afterKey !== undefined ? { after_key: context.afterKey } : {}),
+                    ...(context?.beforeKey !== undefined ? { before_key: context.beforeKey } : {}),
+                },
+                { idempotencyKey: generateIdempotencyKey() },
+            )
+            return true
+        } catch (err) {
+            localOrderedKeys.value = prevOrder
+            options.onError?.(err instanceof Error ? err : new Error(String(err)))
+            return false
+        } finally {
+            isReordering.value = false
+        }
+    }
+
+    async function moveRow(rowKey: string, direction: 'up' | 'down'): Promise<boolean> {
+        if (!canReorder.value) {
+            return false
+        }
+        const currentKeys = rows.value.map((row) => row._key)
+        const currentIndex = currentKeys.indexOf(rowKey)
+        const targetIndex = direction === 'up' ? currentIndex - 1 : currentIndex + 1
+        if (currentIndex < 0 || targetIndex < 0 || targetIndex >= currentKeys.length) {
+            return false
+        }
+        const nextKeys = [...currentKeys]
+        const moving = nextKeys[currentIndex]
+        const displaced = nextKeys[targetIndex]
+        if (moving === undefined || displaced === undefined) {
+            return false
+        }
+        nextKeys[currentIndex] = displaced
+        nextKeys[targetIndex] = moving
+
+        const afterKey = targetIndex > 0 ? nextKeys[targetIndex - 1] ?? null : null
+        const beforeKey =
+            targetIndex < nextKeys.length - 1 ? nextKeys[targetIndex + 1] ?? null : null
+        const ok = await reorderRows(nextKeys, { afterKey, beforeKey })
+        if (ok) {
+            reorderAnnouncement.value = translate(
+                liveSchema.value,
+                pluginContext.t,
+                'accessibility.moved_to_position',
+                { position: targetIndex + 1 },
+            )
+        }
+        return ok
+    }
+
+    async function loadRowDetails(rowKey: string, force = false): Promise<void> {
+        await fetchRowDetailsInternal(rowKey, force, false)
+    }
+
+    async function triggerRowAction(action: ActionSchema, row: TableRow<TCells>): Promise<void> {
+        await tableActions.triggerAction(action, 'row', row)
+    }
+
+    async function copyRowsToClipboard(
+        format: ClipboardFormat,
+        scope?: ClipboardScope,
+    ): Promise<string> {
+        const resolvedScope: ClipboardScope =
+            scope ?? (tableActions.selectedRowsOnPage.value.length > 0 ? 'selected' : 'page')
+        const targetRows =
+            resolvedScope === 'selected' ? tableActions.selectedRowsOnPage.value : rows.value
+
+        const colMap = new Map<string, ColumnSchema>()
+        for (const col of liveSchema.value.columns) {
+            colMap.set(col.key, col)
+        }
+        const orderedVisibleCols: ColumnSchema[] = []
+        const seenCols = new Set<string>()
+        for (const key of columnOrder.value) {
+            const col = colMap.get(key)
+            if (col && columnVisibility.value[col.key] !== false) {
+                orderedVisibleCols.push(col)
+                seenCols.add(col.key)
+            }
+        }
+        for (const col of liveSchema.value.columns) {
+            if (!seenCols.has(col.key) && columnVisibility.value[col.key] !== false) {
+                orderedVisibleCols.push(col)
+            }
+        }
+
+        const formatted = formatRowsForClipboard(
+            targetRows,
+            orderedVisibleCols,
+            liveSchema.value,
+            format,
+            pluginContext.formatters,
+        )
+
+        if (
+            typeof navigator !== 'undefined' &&
+            navigator.clipboard &&
+            typeof navigator.clipboard.writeText === 'function'
+        ) {
+            try {
+                await navigator.clipboard.writeText(formatted)
+            } catch {
+                // Ignore clipboard permission errors cleanly.
+            }
+        }
+
+        return formatted
+    }
+
+    // Federated search registration
+    watch(
+        () => liveSchema.value.name,
+        (tableName, _prev, onCleanup) => {
+            const unregister = tableSearchCoordinator.register(tableName, {
+                searchInput: readonlySearchInput,
+                setSearch,
+                count: computed(() =>
+                    typeof meta.value.total === 'number' ? meta.value.total : rows.value.length,
+                ),
+                isFetching,
+            })
+            onCleanup(unregister)
+        },
+        { immediate: true, flush: 'sync' },
+    )
+
+    // Deep-link support (?highlight= & ?open=)
+    if (typeof window !== 'undefined' && options.syncUrl !== false) {
+        const initialOpenKey = readDeepLinkParam(
+            window.location.search,
+            initialSnapshot.schema.url_param_prefix,
+            'open',
+        )
+        if (initialOpenKey !== null) {
+            if (initialSnapshot.schema.row_component?.presentation === 'slide_over') {
+                void openRowDrawer(initialOpenKey)
+            } else {
+                void toggleRowExpanded(initialOpenKey)
+            }
+        }
+    }
+
+    watch(
+        () => [highlightedRowKey.value, rows.value] as const,
+        ([highlightKey, currentRows]) => {
+            if (!highlightKey || !currentRows.some((row) => row._key === highlightKey)) {
+                return
+            }
+            if (typeof document !== 'undefined') {
+                void nextTick(() => {
+                    const escapeAttr = (v: string): string =>
+                        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+                            ? CSS.escape(v)
+                            : v.replace(/["\\]/g, '\\$&')
+                    const rowEl = document.querySelector<HTMLElement>(
+                        `[data-tabula-table="${escapeAttr(liveSchema.value.name)}"] [data-tabula-row="${escapeAttr(highlightKey)}"]`,
+                    )
+                    rowEl?.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+                })
+            }
+            clearHighlightTimer()
+            highlightTimer = setTimeout(() => {
+                highlightedRowKey.value = null
+                highlightTimer = undefined
+            }, 3000)
+        },
+        { immediate: true },
+    )
+
     async function retry(): Promise<void> {
         await connection.refresh()
     }
@@ -2595,5 +3164,52 @@ export function useServerTable<
         validateQuickCreateField: tableActions.validateQuickCreateField,
         submitQuickCreate: tableActions.submitQuickCreate,
         resetQuickCreate: tableActions.resetQuickCreate,
+        activeViewMode,
+        viewMode,
+        setViewMode,
+        resolveViewModeComponent,
+        groupBy,
+        setGroupBy,
+        groups,
+        charts,
+        isChartsExpanded: isChartsExpanded as Readonly<Ref<boolean>>,
+        toggleCharts,
+        activeFilterPresets,
+        toggleFilterPreset,
+        isBatchEditMode: batchEditing.isBatchEditMode,
+        toggleBatchEditMode: batchEditing.toggleBatchEditMode,
+        dirtyCells: batchEditing.dirtyCells,
+        hasUnsavedChanges: batchEditing.hasUnsavedChanges,
+        isOffline: batchEditing.isOffline,
+        batchCommitError: batchEditing.batchCommitError,
+        isCommittingBatch: batchEditing.isCommittingBatch,
+        stageCellChange: batchEditing.stageCellChange,
+        commitBatchChanges: batchEditing.commitBatchChanges,
+        discardBatchChanges: batchEditing.discardBatchChanges,
+        pinRow,
+        isCommandPaletteOpen: isCommandPaletteOpen as Readonly<Ref<boolean>>,
+        openCommandPalette,
+        closeCommandPalette,
+        activeLockKeys: rowLocking.activeLockKeys,
+        acquireRowLock: rowLocking.acquireRowLock,
+        releaseRowLock: rowLocking.releaseRowLock,
+        getRowLock: rowLocking.getRowLock,
+        isRowLockedByOther: rowLocking.isRowLockedByOther,
+        pendingUpdatesCount: echoBroadcast.pendingUpdatesCount,
+        applyRealtimeUpdates: echoBroadcast.applyRealtimeUpdates,
+        dismissRealtimeUpdates: echoBroadcast.dismissRealtimeUpdates,
+        canReorder,
+        reorderDisabledReason,
+        isReordering: isReordering as Readonly<Ref<boolean>>,
+        reorderAnnouncement: reorderAnnouncement as Readonly<Ref<string>>,
+        reorderRows,
+        moveRow,
+        highlightedRowKey: highlightedRowKey as Readonly<Ref<string | null>>,
+        loadRowDetails,
+        triggerRowAction,
+        copyRowsToClipboard,
+        compareModalRows: tableActions.compareModalRows,
+        openCompareModal: tableActions.openCompareModal,
+        closeCompareModal: tableActions.closeCompareModal,
     }
 }

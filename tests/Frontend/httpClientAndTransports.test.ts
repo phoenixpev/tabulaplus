@@ -10,8 +10,13 @@ import {
     buildTanStackQueryKey,
     createTanStackQueryTransport,
 } from '../../resources/js/transports/tanstackQueryTransport'
-import { buildActionModalUrl, TableHttpError } from '../../resources/js/transports/types'
-import type { TableQueryState } from '../../resources/js/types/state'
+import {
+    buildActionModalUrl,
+    buildFlatQueryParams,
+    buildTableGetUrl,
+    TableHttpError,
+} from '../../resources/js/transports/types'
+import type { QueryBuilderRuleGroup, TableQueryState } from '../../resources/js/types/state'
 import type { TableHttpClient, TableHttpRequest, TableHttpResponse } from '../../resources/js/types/transport'
 import type { ActionDownloadResponse, TableInitialPayload, TableRefreshPayload } from '../../resources/js/types/wire'
 
@@ -746,6 +751,91 @@ describe('httpClientAndTransports', () => {
             expect(conn.rows.value.map((r) => r._key)).toEqual(['r_top', 'r1', 'r_end'])
             expect(conn.meta.value.total).toBe(3)
             scope.stop()
+        })
+    })
+
+    describe('QueryBuilderFilter flat query param serialization', () => {
+        it('serializes nested QueryBuilderRuleGroup with indexed keys, preserves primitive arrays, and omits empty groups', () => {
+            const nestedQueryBuilder: QueryBuilderRuleGroup = {
+                combinator: 'and',
+                rules: [
+                    { field: 'status', operator: 'equals', value: 'pending' },
+                    {
+                        combinator: 'or',
+                        rules: [
+                            { field: 'tags', operator: 'in', value: ['vip', 'urgent'] },
+                            { field: 'amount', operator: 'between', value: [100, 500] },
+                            { field: 'discount', operator: 'between', value: [0, 50] },
+                            { field: 'active', operator: 'equals', value: false },
+                        ],
+                    },
+                ],
+            }
+
+            const basePayload = createTablePayload({
+                state: {
+                    filters: {
+                        rules: nestedQueryBuilder,
+                    },
+                },
+            })
+
+            const params = buildFlatQueryParams(basePayload.state)
+            const serialized = params.toString()
+
+            expect(serialized).not.toContain('object%20Object')
+            expect(decodeURIComponent(serialized)).not.toContain('[object Object]')
+            expect(params.get('filters[rules][combinator]')).toBe('and')
+            expect(params.get('filters[rules][rules][0][field]')).toBe('status')
+            expect(params.get('filters[rules][rules][0][operator]')).toBe('equals')
+            expect(params.get('filters[rules][rules][0][value]')).toBe('pending')
+            expect(params.get('filters[rules][rules][1][combinator]')).toBe('or')
+            expect(params.get('filters[rules][rules][1][rules][0][field]')).toBe('tags')
+            expect(params.getAll('filters[rules][rules][1][rules][0][value][]')).toEqual([
+                'vip',
+                'urgent',
+            ])
+            expect(params.getAll('filters[rules][rules][1][rules][1][value][]')).toEqual([
+                '100',
+                '500',
+            ])
+            expect(params.getAll('filters[rules][rules][1][rules][2][value][]')).toEqual([
+                '0',
+                '50',
+            ])
+            expect(params.get('filters[rules][rules][1][rules][3][value]')).toBe('0')
+
+            const getUrl = buildTableGetUrl('/api/orders/data', basePayload.state)
+            expect(getUrl).toContain('/api/orders/data?')
+            expect(decodeURIComponent(getUrl)).not.toContain('[object Object]')
+
+            const emptyGroupPayload = createTablePayload({
+                state: {
+                    filters: {
+                        empty_root: { combinator: 'and', rules: [] },
+                        empty_nested: {
+                            combinator: 'and',
+                            rules: [{ combinator: 'or', rules: [] }],
+                        },
+                        partial: {
+                            combinator: 'and',
+                            rules: [
+                                { combinator: 'or', rules: [] },
+                                { field: 'status', operator: 'equals', value: 'paid' },
+                            ],
+                        },
+                    },
+                },
+            })
+
+            const emptyParams = buildFlatQueryParams(emptyGroupPayload.state)
+            const keys = Array.from(emptyParams.keys())
+            expect(keys.some((k) => k.startsWith('filters[empty_root]'))).toBe(false)
+            expect(keys.some((k) => k.startsWith('filters[empty_nested]'))).toBe(false)
+            expect(emptyParams.get('filters[partial][combinator]')).toBe('and')
+            expect(emptyParams.get('filters[partial][rules][0][field]')).toBe('status')
+            expect(emptyParams.get('filters[partial][rules][0][value]')).toBe('paid')
+            expect(emptyParams.get('filters[partial][rules][1][combinator]')).toBeNull()
         })
     })
 })

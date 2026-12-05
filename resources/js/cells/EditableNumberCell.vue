@@ -29,12 +29,22 @@ const inputEl = useTemplateRef<HTMLInputElement>('inputEl')
 const triggerEl = useTemplateRef<HTMLButtonElement>('triggerEl')
 
 const canEdit = computed(() => props.allowedInteractions.includes('update'))
-const isEmpty = computed(() => props.value === null || props.value === undefined || props.value === '')
+const cellDirtyKey = computed(() => `${props.row._key}:${props.column.key}`)
+const stagedEntry = computed(() => env.dirtyCells.value.get(cellDirtyKey.value))
+const isDirty = computed(() => stagedEntry.value !== undefined)
+const effectiveValue = computed<number | string | null>(() =>
+    stagedEntry.value !== undefined
+        ? (stagedEntry.value.value as number | string | null)
+        : props.value,
+)
+const isEmpty = computed(
+    () => effectiveValue.value === null || effectiveValue.value === undefined || effectiveValue.value === '',
+)
 const displayError = computed(() => props.error ?? localError.value)
 
 const formatted = computed(() =>
     formatNumber(
-        props.value,
+        effectiveValue.value,
         {
             locale: props.componentProps.locale ?? env.locale.value,
             timezone: env.timezone.value,
@@ -58,7 +68,7 @@ async function startEditing(): Promise<void> {
         return
     }
     localError.value = null
-    draft.value = isEmpty.value ? '' : String(props.value)
+    draft.value = isEmpty.value ? '' : String(effectiveValue.value)
     isEditing.value = true
     await nextTick()
     inputEl.value?.focus()
@@ -110,6 +120,15 @@ async function commitEditing(): Promise<void> {
         return
     }
 
+    if (env.isBatchEditMode.value && env.stageCellChange) {
+        env.stageCellChange(props.row._key, props.column.key, parsed.value, {
+            interaction: 'update',
+            payload: { value: parsed.value },
+        })
+        isEditing.value = false
+        return
+    }
+
     try {
         const res = await props.invoke(
             'update',
@@ -128,10 +147,35 @@ async function commitEditing(): Promise<void> {
         }
     }
 }
+
+async function onTabKeydown(event: KeyboardEvent): Promise<void> {
+    if (!env.isBatchEditMode.value || !env.stageCellChange) {
+        return
+    }
+    const rootTable = inputEl.value?.closest('[data-tabula-table]')
+    await commitEditing()
+    await nextTick()
+    if (!rootTable || !triggerEl.value) {
+        return
+    }
+    const triggers = Array.from(
+        rootTable.querySelectorAll<HTMLElement>('[data-tabula-editable-trigger]'),
+    )
+    const idx = triggers.indexOf(triggerEl.value)
+    const target = idx >= 0 ? triggers[idx + (event.shiftKey ? -1 : 1)] : undefined
+    if (target) {
+        event.preventDefault()
+        target.focus()
+    }
+}
 </script>
 
 <template>
-    <div class="flex flex-col gap-1">
+    <div
+        class="flex flex-col gap-1"
+        :data-tabula-cell-dirty="isDirty ? 'true' : undefined"
+        :class="isDirty ? 'rounded ring-2 ring-amber-400/70 bg-amber-50/40 dark:bg-amber-950/20' : ''"
+    >
         <div v-if="isEditing" class="flex items-center gap-1.5" data-tabula-stop-row-click>
             <input
                 ref="inputEl"
@@ -148,6 +192,7 @@ async function commitEditing(): Promise<void> {
                 :class="displayError !== null ? 'border-tabula-danger' : 'border-tabula-border'"
                 @keydown.enter.prevent="commitEditing"
                 @keydown.escape.prevent="cancelEditing"
+                @keydown.tab="onTabKeydown"
                 @blur="onBlur"
             />
             <button
@@ -180,6 +225,7 @@ async function commitEditing(): Promise<void> {
                 ref="triggerEl"
                 type="button"
                 data-tabula-stop-row-click
+                data-tabula-editable-trigger
                 :disabled="isBusy"
                 :aria-label="`Edit ${column.label}`"
                 class="group inline-flex min-h-7 min-w-6 items-center gap-1.5 rounded px-1.5 py-0.5 font-mono text-xs tabular-nums transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"

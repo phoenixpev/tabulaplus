@@ -52,3 +52,37 @@ export function sanitizeSafeUrl(
 
     return ''
 }
+
+/**
+ * Checks that a URL passes `sanitizeSafeUrl()` and resolves strictly to the
+ * same origin (rejecting protocol-relative `//...`, backslash bypasses, and cross-origin URLs).
+ */
+export function isSameOriginSafeUrl(url: string | null | undefined): boolean {
+    const safe = sanitizeSafeUrl(url)
+    if (safe === '') {
+        return false
+    }
+
+    if (safe.startsWith('//') || safe.startsWith('/\\') || safe.startsWith('\\')) {
+        return false
+    }
+
+    if (
+        typeof window !== 'undefined' &&
+        window.location &&
+        window.location.origin &&
+        window.location.origin !== 'null'
+    ) {
+        try {
+            const resolved = new URL(safe, window.location.href)
+            return (
+                (resolved.protocol === 'http:' || resolved.protocol === 'https:') &&
+                resolved.origin === window.location.origin
+            )
+        } catch {
+            return false
+        }
+    }
+
+    return !/^[a-z][a-z0-9+.-]*:/i.test(safe)
+}

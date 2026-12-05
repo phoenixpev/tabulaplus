@@ -65,6 +65,7 @@ export interface TableCapabilities {
     printable: boolean
     reorderable: boolean
     shareable_snapshots: boolean
+    clipboard_copy?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -237,6 +238,28 @@ export interface FilterOption {
     tone?: SemanticTone | undefined
 }
 
+export type QueryBuilderFieldType = 'text' | 'number' | 'enum' | 'date' | 'boolean'
+
+export interface QueryBuilderFieldSchema {
+    key: string
+    label: string
+    type: QueryBuilderFieldType
+    options?: FilterOption[] | undefined
+    operators?: string[] | undefined
+    multiplier?: number | undefined
+}
+
+export interface RowLockConfigSchema {
+    ttl_seconds: number
+    heartbeat_seconds: number
+    block_other_editors: boolean
+}
+
+export interface ReorderConfigSchema {
+    column: string
+    allow_while_filtered?: boolean | undefined
+}
+
 export interface FilterSchema {
     key: string
     label: string
@@ -244,6 +267,9 @@ export interface FilterSchema {
     placeholder: string | null
     default: FilterValue | undefined
     options?: FilterOption[] | undefined
+    fields?: QueryBuilderFieldSchema[] | undefined
+    max_depth?: number | undefined
+    max_rules?: number | undefined
     multiple?: boolean | undefined
     searchable?: boolean | undefined
     async?: boolean | undefined
@@ -440,4 +466,6 @@ export interface TableSchema {
     preference_driver: string
     state_driver?: string | undefined
     command_palette?: boolean | undefined
+    lock_config?: RowLockConfigSchema | null | undefined
+    reorder_config?: ReorderConfigSchema | null | undefined
 }

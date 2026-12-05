@@ -38,6 +38,7 @@ import type {
     TableDensity,
     TableSchema,
     TableTabSchema,
+    TableViewModeSchema,
     TransportMode,
     WrapMode,
 } from './schema'
@@ -46,6 +47,7 @@ import type { TableHttpClient, TableTransport } from './transport'
 import type {
     ActionResult,
     BatchComponentInteractionItem,
+    BatchComponentInteractionResponse,
     BulkActionBatchStatus,
     ComponentInteractionError,
     ComponentInteractionResponse,
@@ -54,11 +56,14 @@ import type {
     ImportPreviewResponse,
     PaginationMeta,
     RowDetailPayload,
+    RowLockInfo,
     SavedViewSchema,
     SavedViewStateSchema,
     SelectionDriftConflict,
+    TableChartSeries,
     TableDebugTelemetry,
     TableDynamicPayload,
+    TableGroupItem,
     TableInitialPayload,
     TableRow,
     TableSummaries,
@@ -120,6 +125,17 @@ export type TableIconName =
     | 'externalLink'
     | 'arrowUp'
     | 'arrowDown'
+    | 'pin'
+    | 'grip'
+    | 'calendar'
+    | 'kanban'
+    | 'list'
+    | 'layoutGrid'
+    | 'clock'
+    | 'mapPin'
+    | 'sparkles'
+    | 'barChart'
+    | 'command'
     | (string & {})
 
 export type TabulaIconEntry = Component
@@ -178,7 +194,62 @@ export interface DataTableUiClasses {
     importModal?: string | undefined
     tfoot?: string | undefined
     sidebar?: string | undefined
+    charts?: string | undefined
+    batchBar?: string | undefined
+    commandPalette?: string | undefined
+    contextMenu?: string | undefined
+    realtimeBanner?: string | undefined
+    globalSearch?: string | undefined
+    compareModal?: string | undefined
 }
+
+export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
+    rowKey: string
+    lat: number
+    lng: number
+    title: string
+    row: TableRow<TCells>
+}
+
+export interface TabulaMapAdapterInstance {
+    update?: ((pins: readonly MapPinItem[], selectedRowKey: string | null) => void) | undefined
+    destroy: () => void
+}
+
+export interface TabulaMapAdapter {
+    mount: (
+        container: HTMLElement,
+        context: {
+            pins: readonly MapPinItem[]
+            selectedRowKey: string | null
+            onSelectPin: (rowKey: string) => void
+        },
+    ) => TabulaMapAdapterInstance
+}
+
+export interface TabulaEchoChannel {
+    listen: (event: string, callback: (payload: Record<string, unknown>) => void) => TabulaEchoChannel
+    stopListening?: ((event: string, callback?: (payload: Record<string, unknown>) => void) => void) | undefined
+}
+
+export interface TabulaEchoClient {
+    private?: ((channel: string) => TabulaEchoChannel) | undefined
+    channel?: ((channel: string) => TabulaEchoChannel) | undefined
+    leave?: ((channel: string) => void) | undefined
+}
+
+export interface DirtyCellChange {
+    rowKey: string
+    column: string
+    interaction: string
+    value: unknown
+    originalValue: unknown
+    payload: Record<string, unknown>
+    version: string | null
+}
+
+export type ClipboardFormat = 'tsv' | 'markdown' | 'json'
+export type ClipboardScope = 'selected' | 'page'
 
 export interface TabulaPluginOptions {
     transport?: TableTransport | TransportMode | undefined
@@ -186,7 +257,10 @@ export interface TabulaPluginOptions {
     icons?: Partial<Record<TableIconName, TabulaIconEntry>> | undefined
     formatters?: TabulaFormatters | undefined
     components?: Record<string, TableComponentEntry> | undefined
+    views?: Record<string, TableComponentEntry> | undefined
     themes?: Record<string, DataTableUiClasses> | undefined
+    mapAdapter?: TabulaMapAdapter | undefined
+    echo?: TabulaEchoClient | undefined
     t?: TabulaTranslator | undefined
 }
 
@@ -196,7 +270,10 @@ export interface TabulaContext {
     icons: Partial<Record<TableIconName, TabulaIconEntry>>
     formatters: TabulaFormatters
     components: Record<string, TableComponentEntry>
+    views: Record<string, TableComponentEntry>
     themes: Record<string, DataTableUiClasses>
+    mapAdapter: TabulaMapAdapter | undefined
+    echo: TabulaEchoClient | undefined
     t: TabulaTranslator | undefined
 }
 
@@ -261,6 +338,7 @@ export interface UseServerTableOptions<
     storagePrefix?: string | undefined
     components?: Record<string, TableComponentEntry> | undefined
     views?: Record<string, TableComponentEntry> | undefined
+    echo?: TabulaEchoClient | undefined
     frontendActions?:
         | Record<string, (event: FrontendActionEvent<TCells>) => void | Promise<void>>
         | undefined
@@ -573,6 +651,77 @@ export interface UseServerTableReturn<
     validateQuickCreateField: (fieldName: string) => Promise<boolean>
     submitQuickCreate: () => Promise<boolean>
     resetQuickCreate: () => void
+    activeViewMode: ComputedRef<TableViewModeSchema | null>
+    viewMode: ComputedRef<string>
+    setViewMode: (key: string) => void
+    resolveViewModeComponent: (modeKey?: string) => Component
+    groupBy: ComputedRef<string | null>
+    setGroupBy: (key: string | null) => void
+    groups: ComputedRef<readonly TableGroupItem[]>
+    charts: ComputedRef<Record<string, TableChartSeries>>
+    isChartsExpanded: Readonly<Ref<boolean>>
+    toggleCharts: (expanded?: boolean) => Promise<void>
+    activeFilterPresets: ComputedRef<readonly string[]>
+    toggleFilterPreset: (key: string) => void
+    isBatchEditMode: Readonly<Ref<boolean>>
+    toggleBatchEditMode: (enabled?: boolean) => void
+    dirtyCells: Readonly<Ref<ReadonlyMap<string, DirtyCellChange>>>
+    hasUnsavedChanges: ComputedRef<boolean>
+    isOffline: Readonly<Ref<boolean>>
+    batchCommitError: Readonly<Ref<string | null>>
+    isCommittingBatch: ComputedRef<boolean>
+    stageCellChange: (
+        rowKey: string,
+        columnKey: string,
+        value: unknown,
+        options?: { interaction?: string | undefined; payload?: Record<string, unknown> | undefined },
+    ) => void
+    commitBatchChanges: () => Promise<BatchComponentInteractionResponse<TCells>>
+    discardBatchChanges: () => void
+    pinRow: (rowKey: string, position: 'top' | 'bottom' | false) => void
+    isCommandPaletteOpen: Readonly<Ref<boolean>>
+    openCommandPalette: () => void
+    closeCommandPalette: () => void
+    activeLockKeys: Readonly<Ref<ReadonlySet<string>>>
+    acquireRowLock: (rowKey: string) => Promise<boolean>
+    releaseRowLock: (rowKey: string, useBeacon?: boolean) => Promise<void>
+    getRowLock: (rowKey: string) => RowLockInfo | null
+    isRowLockedByOther: (row: TableRow<TCells>) => boolean
+    pendingUpdatesCount: Readonly<Ref<number>>
+    applyRealtimeUpdates: () => Promise<void>
+    dismissRealtimeUpdates: () => void
+    canReorder: ComputedRef<boolean>
+    reorderDisabledReason: ComputedRef<string | null>
+    isReordering: Readonly<Ref<boolean>>
+    reorderAnnouncement: Readonly<Ref<string>>
+    reorderRows: (
+        orderedKeys: string[],
+        context?: { afterKey?: string | null | undefined; beforeKey?: string | null | undefined },
+    ) => Promise<boolean>
+    moveRow: (rowKey: string, direction: 'up' | 'down') => Promise<boolean>
+    highlightedRowKey: Readonly<Ref<string | null>>
+    loadRowDetails: (rowKey: string, force?: boolean) => Promise<void>
+    triggerRowAction: (action: ActionSchema, row: TableRow<TCells>) => Promise<void>
+    copyRowsToClipboard: (format: ClipboardFormat, scope?: ClipboardScope) => Promise<string>
+    compareModalRows: Readonly<Ref<readonly TableRow<TCells>[] | null>>
+    openCompareModal: (rows?: readonly TableRow<TCells>[]) => void
+    closeCompareModal: () => void
+}
+
+export interface ViewModeComponentProps<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+    TProps = Record<string, unknown>,
+> {
+    table: UseServerTableReturn<TCells>
+    rows: readonly TableRow<TCells>[]
+    schema: TableSchema
+    meta: PaginationMeta
+    viewProps: TProps
+    isFetching: boolean
+    isPlaceholderData: boolean
+    resolveCellComponent: (col: ColumnSchema) => Component
+    invokeCellInteraction: UseServerTableReturn<TCells>['invokeCellInteraction']
+    triggerRowAction: UseServerTableReturn<TCells>['triggerRowAction']
 }
 
 export interface CellSlotProps<
@@ -611,6 +760,7 @@ export interface DataTableProps<
     options?: UseServerTableOptions<TCells> | undefined
     transport?: TableTransport<TableRow<TCells>> | TransportMode | undefined
     components?: Record<string, TableComponentEntry> | undefined
+    views?: Record<string, TableComponentEntry> | undefined
     ui?: DataTableUiClasses | undefined
     variant?: 'default' | 'embedded' | undefined
 }
@@ -632,6 +782,7 @@ export type DataTableDynamicSlots<
     [key: `summary-${string}`]:
         | ((props: { summaries: readonly TableSummaryItem[]; column: ColumnSchema }) => unknown)
         | undefined
+    [key: `chart-${string}`]: ((props: { series: TableChartSeries }) => unknown) | undefined
 }
 
 export type DataTableNamedSlots<

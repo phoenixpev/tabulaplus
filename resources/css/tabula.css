@@ -1,5 +1,6 @@
 @source "../js/components/**/*.vue";
 @source "../js/cells/**/*.vue";
+@source "../js/views/**/*.vue";
 
 @theme {
     --color-tabula-surface: #ffffff;
@@ -33,6 +34,13 @@
     [data-tabula-pagination],
     [data-tabula-debug],
     [data-tabula-bulk-bar],
+    [data-tabula-batch-bar],
+    [data-tabula-charts],
+    [data-tabula-realtime-banner],
+    [data-tabula-command-palette],
+    [data-tabula-context-menu],
+    [data-tabula-views-bar],
+    [data-tabula-tabs-bar],
     [data-tabula-action],
     [data-tabula-no-print] {
         display: none !important;

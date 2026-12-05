@@ -125,6 +125,7 @@ function createDefaultCapabilities(): TableCapabilities {
         printable: false,
         reorderable: false,
         shareable_snapshots: false,
+        clipboard_copy: false,
     }
 }
 
@@ -452,6 +453,12 @@ export function createTablePayload(
             : {}),
         ...(schemaOverride?.command_palette !== undefined
             ? { command_palette: schemaOverride.command_palette }
+            : {}),
+        ...(schemaOverride?.lock_config !== undefined
+            ? { lock_config: schemaOverride.lock_config }
+            : {}),
+        ...(schemaOverride?.reorder_config !== undefined
+            ? { reorder_config: schemaOverride.reorder_config }
             : {}),
     }
 

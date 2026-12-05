@@ -42,12 +42,18 @@ function isEmptyFilterValue(value: unknown): boolean {
         return true
     }
     if (Array.isArray(value)) {
-        return value.length === 0
+        return value.length === 0 || value.every(isEmptyFilterValue)
     }
     if (typeof value === 'object') {
-        return Object.values(value).every(
-            (entry) => entry === null || entry === undefined || entry === '',
-        )
+        if (
+            'combinator' in value &&
+            'rules' in value &&
+            Array.isArray((value as { rules: unknown }).rules)
+        ) {
+            const rules = (value as { rules: unknown[] }).rules
+            return rules.length === 0 || rules.every(isEmptyFilterValue)
+        }
+        return Object.values(value).every(isEmptyFilterValue)
     }
     return false
 }
@@ -95,11 +101,19 @@ function appendSerializedValue(
     }
 
     if (Array.isArray(value)) {
+        const nonEmpty = value.filter((item) => !isEmptyFilterValue(item))
+        if (nonEmpty.length === 0) {
+            return
+        }
+        if (nonEmpty.some((item) => item !== null && typeof item === 'object')) {
+            nonEmpty.forEach((item, index) => {
+                appendSerializedValue(params, prefix, [...segments, String(index)], item)
+            })
+            return
+        }
         const key = `${scopedKey(prefix, segments)}[]`
-        for (const item of value) {
-            if (item !== null && item !== undefined && item !== '') {
-                params.append(key, String(item))
-            }
+        for (const item of nonEmpty) {
+            params.append(key, String(item))
         }
         return
     }
@@ -206,6 +220,54 @@ function isUnsafeObjectKey(key: string): boolean {
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isContiguousNumericRecord(value: unknown): value is Record<string, unknown> {
+    if (!isPlainRecord(value)) {
+        return false
+    }
+    const keys = Object.keys(value)
+    if (keys.length === 0) {
+        return false
+    }
+    for (let i = 0; i < keys.length; i++) {
+        if (!Object.hasOwn(value, String(i))) {
+            return false
+        }
+    }
+    return true
+}
+
+function normalizeParsedFilterValue(value: unknown, key: string, inRules = false): unknown {
+    const underRules = inRules || key === 'rules'
+
+    if (Array.isArray(value)) {
+        return value.map((item, index) =>
+            normalizeParsedFilterValue(item, String(index), underRules),
+        )
+    }
+
+    if (!isPlainRecord(value)) {
+        return value
+    }
+
+    if (underRules && isContiguousNumericRecord(value)) {
+        const length = Object.keys(value).length
+        const items: unknown[] = []
+        for (let i = 0; i < length; i++) {
+            items.push(normalizeParsedFilterValue(value[String(i)], String(i), true))
+        }
+        return items
+    }
+
+    const normalized: Record<string, unknown> = {}
+    for (const [subKey, subVal] of Object.entries(value)) {
+        if (isUnsafeObjectKey(subKey)) {
+            continue
+        }
+        normalized[subKey] = normalizeParsedFilterValue(subVal, subKey, underRules)
+    }
+    return normalized
 }
 
 function setNestedObjectValue(
@@ -357,7 +419,11 @@ export function parseUrlQueryState(
                 continue
             }
             if (filterVal !== undefined) {
-                parsedFilters[filterKey] = filterVal as FilterValue
+                parsedFilters[filterKey] = normalizeParsedFilterValue(
+                    filterVal,
+                    filterKey,
+                    false,
+                ) as FilterValue
             }
         }
     }
