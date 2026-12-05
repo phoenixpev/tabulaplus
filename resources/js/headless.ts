@@ -56,7 +56,7 @@ export {
     provideTabulaCellEnv,
     useTabulaCellEnv,
 } from './cells/cellEnv'
-export type { TabulaCellEnvironment } from './cells/cellEnv'
+export type { TabulaCellEnvironment, TabulaCellEnvironmentInput } from './cells/cellEnv'
 export {
     TableHttpError,
     buildActionModalUrl,
@@ -89,6 +89,36 @@ export {
     resolveIcon,
 } from './icons'
 export { useDialogFocusTrap } from './composables/useDialogFocusTrap'
-export { sanitizeSafeUrl } from './utils/url'
+export {
+    TableSearchCoordinator,
+    tableSearchCoordinator,
+    useFederatedTableSearch,
+} from './composables/useFederatedTableSearch'
+export type {
+    FederatedTableRegistration,
+    FederatedTableStatus,
+    UseFederatedTableSearchOptions,
+    UseFederatedTableSearchReturn,
+} from './composables/useFederatedTableSearch'
+export { useBatchCellEditing } from './composables/useBatchCellEditing'
+export type {
+    UseBatchCellEditingOptions,
+    UseBatchCellEditingReturn,
+} from './composables/useBatchCellEditing'
+export { useRowLocking } from './composables/useRowLocking'
+export type {
+    UseRowLockingOptions,
+    UseRowLockingReturn,
+} from './composables/useRowLocking'
+export { useEchoBroadcast } from './composables/useEchoBroadcast'
+export type {
+    UseEchoBroadcastOptions,
+    UseEchoBroadcastReturn,
+} from './composables/useEchoBroadcast'
+export {
+    formatCellDisplayValue,
+    formatRowsForClipboard,
+} from './utils/clipboard'
+export { isSameOriginSafeUrl, sanitizeSafeUrl } from './utils/url'
 export type { SanitizeSafeUrlOptions } from './utils/url'
 export type * from './types/index'

@@ -3,7 +3,7 @@ import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { formatMoney, formatNumber, translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
-import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
+import type { ClipboardFormat, DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { ActionSchema, ActionVariant } from '../types/schema'
 import type { TableSummaryItem } from '../types/wire'
 
@@ -17,9 +17,11 @@ const {
 
 const plugin = useTabulaContext()
 const openGroupKey = shallowRef<string | null>(null)
+const isCopyMenuOpen = shallowRef(false)
 
 const chevronDownIcon = computed(() => resolveIcon('chevronDown', plugin.icons))
 const clearIcon = computed(() => resolveIcon('x', plugin.icons))
+const copyIcon = computed(() => resolveIcon('copy', plugin.icons))
 
 const VARIANT_CLASSES: Record<ActionVariant, string> = {
     default:
@@ -138,24 +140,34 @@ async function onActionClick(action: ActionSchema): Promise<void> {
     await tableState.triggerAction(action, 'bulk')
 }
 
+async function onCopySelected(format: ClipboardFormat): Promise<void> {
+    isCopyMenuOpen.value = false
+    await tableState.copyRowsToClipboard(format, 'selected')
+}
+
 function handleDocumentClick(event: MouseEvent): void {
-    if (openGroupKey.value === null) {
-        return
-    }
     const target = event.target
-    if (target instanceof Element && target.closest('[data-tabula-bulk-group]')) {
-        return
+    if (
+        openGroupKey.value !== null &&
+        !(target instanceof Element && target.closest('[data-tabula-bulk-group]'))
+    ) {
+        openGroupKey.value = null
     }
-    openGroupKey.value = null
+    if (
+        isCopyMenuOpen.value &&
+        !(target instanceof Element && target.closest('[data-tabula-bulk-clipboard]'))
+    ) {
+        isCopyMenuOpen.value = false
+    }
 }
 
 watch(
-    () => openGroupKey.value,
-    (next) => {
+    () => openGroupKey.value !== null || isCopyMenuOpen.value,
+    (active) => {
         if (typeof document === 'undefined') {
             return
         }
-        if (next !== null) {
+        if (active) {
             document.addEventListener('click', handleDocumentClick)
         } else {
             document.removeEventListener('click', handleDocumentClick)
@@ -282,6 +294,43 @@ onScopeDispose(() => {
                         <span>{{ action.label }}</span>
                     </button>
                 </template>
+
+                <div
+                    v-if="tableState.schema.value.capabilities.clipboard_copy"
+                    data-tabula-bulk-clipboard
+                    class="relative inline-block"
+                >
+                    <button
+                        type="button"
+                        data-tabula-bulk-clipboard-trigger
+                        aria-haspopup="menu"
+                        :aria-expanded="isCopyMenuOpen"
+                        class="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click.stop="isCopyMenuOpen = !isCopyMenuOpen"
+                        @keydown.escape="isCopyMenuOpen = false"
+                    >
+                        <component :is="copyIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                        <span>{{ translate(tableState.schema.value, plugin.t, 'clipboard.copy') }}</span>
+                    </button>
+
+                    <div
+                        v-if="isCopyMenuOpen"
+                        role="menu"
+                        class="absolute end-0 z-30 mt-1 min-w-40 rounded-md border border-tabula-border bg-tabula-surface py-1 shadow-lg"
+                    >
+                        <button
+                            v-for="fmt in (['tsv', 'markdown', 'json'] as const)"
+                            :key="fmt"
+                            type="button"
+                            role="menuitem"
+                            :data-tabula-bulk-copy-format="fmt"
+                            class="flex w-full items-center px-3 py-1.5 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle"
+                            @click="onCopySelected(fmt)"
+                        >
+                            {{ translate(tableState.schema.value, plugin.t, `clipboard.${fmt}`) }}
+                        </button>
+                    </div>
+                </div>
 
                 <button
                     type="button"

@@ -66,6 +66,8 @@ export type PaginationMeta =
     | SimplePaginationMeta
     | CursorPaginationMeta
 
+export type TablePaginationMeta = PaginationMeta
+
 export interface ColumnPinningPreference {
     left: string[]
     right: string[]
@@ -196,17 +198,26 @@ export interface TableGroupItem {
     label: string
     count: number
     subtotals?: Record<string, number | string> | undefined
+    summaries?: TableSummaries | undefined
     rows?: TableRow[] | undefined
+}
+
+export interface TableChartPoint {
+    label: string
+    value: number
+    tone?: SemanticTone | undefined
+    formatted?: string | undefined
 }
 
 export interface TableChartSeries {
     key: string
     label: string
     type: 'bar' | 'line' | 'area' | 'donut'
-    points: Array<{
-        label: string
-        value: number
-    }>
+    points?: TableChartPoint[] | undefined
+    labels?: readonly string[] | undefined
+    values?: readonly number[] | undefined
+    tones?: readonly SemanticTone[] | undefined
+    meta?: Record<string, unknown> | undefined
 }
 
 export interface TableDebugTelemetry {
@@ -250,6 +261,22 @@ export interface BatchComponentInteractionItem {
     interaction: string
     payload: Record<string, unknown>
     version?: string | null | undefined
+}
+
+export interface BatchComponentInteractionResponse<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    ok: boolean
+    updated_rows: TableRow<TCells>[]
+    count: number
+}
+
+export interface RowLockResponse {
+    ok: boolean
+    locked_by: RowLockInfo | null
+    release_url?: string | null | undefined
+    ttl_seconds?: number | undefined
+    heartbeat_seconds?: number | undefined
 }
 
 export type SetOperationPayload =

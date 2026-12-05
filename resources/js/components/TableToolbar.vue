@@ -4,6 +4,7 @@ import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type {
+    ClipboardFormat,
     DataTableUiClasses,
     FilterSlotProps,
     UseServerTableReturn,
@@ -56,9 +57,12 @@ const filterIcon = computed(() => resolveIcon('filter', plugin.icons))
 const exportIcon = computed(() => resolveIcon('arrowDownTray', plugin.icons))
 const importIcon = computed(() => resolveIcon('upload', plugin.icons))
 const printIcon = computed(() => resolveIcon('printer', plugin.icons))
+const commandIcon = computed(() => resolveIcon('command', plugin.icons))
+const copyIcon = computed(() => resolveIcon('copy', plugin.icons))
 
 const openHeaderGroupKey = shallowRef<string | null>(null)
 const isFilterPopoverOpen = shallowRef(false)
+const isClipboardMenuOpen = shallowRef(false)
 
 const ACTION_VARIANT_CLASSES: Record<ActionVariant, string> = {
     default:
@@ -92,17 +96,26 @@ function handleDocumentClick(event: MouseEvent): void {
             isFilterPopoverOpen.value = false
         }
     }
+    if (isClipboardMenuOpen.value) {
+        if (!(target instanceof Element && target.closest('[data-tabula-clipboard-root]'))) {
+            isClipboardMenuOpen.value = false
+        }
+    }
 }
 
 function handleDocumentKeydown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
         openHeaderGroupKey.value = null
         isFilterPopoverOpen.value = false
+        isClipboardMenuOpen.value = false
     }
 }
 
 const hasOpenMenus = computed(
-    () => openHeaderGroupKey.value !== null || isFilterPopoverOpen.value,
+    () =>
+        openHeaderGroupKey.value !== null ||
+        isFilterPopoverOpen.value ||
+        isClipboardMenuOpen.value,
 )
 
 watch(hasOpenMenus, (active) => {
@@ -188,6 +201,19 @@ function onPrint(): void {
     if (typeof window !== 'undefined' && typeof window.print === 'function') {
         window.print()
     }
+}
+
+function onGroupByChange(event: Event): void {
+    const target = event.target
+    if (!(target instanceof HTMLSelectElement)) {
+        return
+    }
+    tableState.setGroupBy(target.value === '' ? null : target.value)
+}
+
+async function onCopyFormat(format: ClipboardFormat): Promise<void> {
+    isClipboardMenuOpen.value = false
+    await tableState.copyRowsToClipboard(format)
 }
 
 defineExpose({
@@ -314,6 +340,126 @@ defineExpose({
                 </button>
 
                 <TableColumnCustomizer :table="tableState" :ui="ui" />
+
+                <div
+                    v-if="tableState.schema.value.view_modes.length > 1"
+                    data-tabula-view-switcher
+                    role="group"
+                    aria-label="View mode"
+                    class="inline-flex rounded-md border border-tabula-border bg-tabula-surface-subtle p-0.5"
+                >
+                    <button
+                        v-for="mode in tableState.schema.value.view_modes"
+                        :key="mode.key"
+                        type="button"
+                        :data-tabula-view-mode="mode.key"
+                        :aria-pressed="tableState.viewMode.value === mode.key"
+                        class="inline-flex min-h-8 items-center gap-1 rounded px-2 text-xs font-medium transition-colors"
+                        :class="
+                            tableState.viewMode.value === mode.key
+                                ? 'bg-tabula-surface text-tabula-text shadow-2xs'
+                                : 'text-tabula-muted hover:text-tabula-text'
+                        "
+                        @click="tableState.setViewMode(mode.key)"
+                    >
+                        <component
+                            :is="resolveIcon(mode.icon, plugin.icons)"
+                            v-if="mode.icon"
+                            class="h-3.5 w-3.5"
+                        />
+                        <span>{{ mode.label }}</span>
+                    </button>
+                </div>
+
+                <label
+                    v-if="tableState.schema.value.group_by_options.length > 0"
+                    class="inline-flex items-center gap-1.5 text-xs text-tabula-muted"
+                >
+                    <span class="sr-only">{{ translate(tableState.schema.value, plugin.t, 'group_by.label') }}</span>
+                    <select
+                        data-tabula-group-by
+                        :aria-label="translate(tableState.schema.value, plugin.t, 'group_by.label')"
+                        :value="tableState.groupBy.value ?? ''"
+                        class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-xs font-medium text-tabula-text shadow-2xs"
+                        @change="onGroupByChange"
+                    >
+                        <option value="">
+                            {{ translate(tableState.schema.value, plugin.t, 'group_by.none') }}
+                        </option>
+                        <option
+                            v-for="opt in tableState.schema.value.group_by_options"
+                            :key="opt.key"
+                            :value="opt.key"
+                        >
+                            {{ opt.label }}
+                        </option>
+                    </select>
+                </label>
+
+                <button
+                    v-if="tableState.schema.value.capabilities.batch_cell_editing"
+                    type="button"
+                    data-tabula-batch-toggle
+                    :aria-pressed="tableState.isBatchEditMode.value"
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    :class="
+                        tableState.isBatchEditMode.value
+                            ? 'border-amber-400 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200'
+                            : 'border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle'
+                    "
+                    @click="tableState.toggleBatchEditMode()"
+                >
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'batch.edit_mode') }}</span>
+                </button>
+
+                <div
+                    v-if="tableState.schema.value.capabilities.clipboard_copy"
+                    data-tabula-clipboard-root
+                    class="relative inline-block"
+                >
+                    <button
+                        type="button"
+                        data-tabula-clipboard-trigger
+                        aria-haspopup="menu"
+                        :aria-expanded="isClipboardMenuOpen"
+                        class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click.stop="isClipboardMenuOpen = !isClipboardMenuOpen"
+                        @keydown.escape="isClipboardMenuOpen = false"
+                    >
+                        <component :is="copyIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                        <span>{{ translate(tableState.schema.value, plugin.t, 'clipboard.copy') }}</span>
+                    </button>
+
+                    <div
+                        v-if="isClipboardMenuOpen"
+                        role="menu"
+                        class="absolute end-0 z-30 mt-1 min-w-40 rounded-md border border-tabula-border bg-tabula-surface py-1 shadow-lg"
+                    >
+                        <button
+                            v-for="fmt in (['tsv', 'markdown', 'json'] as const)"
+                            :key="fmt"
+                            type="button"
+                            role="menuitem"
+                            :data-tabula-copy-format="fmt"
+                            class="flex w-full items-center px-3 py-1.5 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle"
+                            @click="onCopyFormat(fmt)"
+                        >
+                            {{ translate(tableState.schema.value, plugin.t, `clipboard.${fmt}`) }}
+                        </button>
+                    </div>
+                </div>
+
+                <button
+                    v-if="tableState.schema.value.command_palette"
+                    type="button"
+                    data-tabula-command-palette-trigger
+                    aria-label="Open command palette"
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="tableState.openCommandPalette()"
+                >
+                    <component :is="commandIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                    <span class="hidden sm:inline">⌘K</span>
+                </button>
 
                 <div
                     v-if="tableState.schema.value.capabilities.density_toggle"
@@ -453,6 +599,31 @@ defineExpose({
                     </button>
                 </template>
             </div>
+        </div>
+
+        <div
+            v-if="(tableState.schema.value.filter_presets?.length ?? 0) > 0"
+            data-tabula-filter-presets
+            role="group"
+            aria-label="Filter presets"
+            class="flex flex-wrap items-center gap-1.5"
+        >
+            <button
+                v-for="preset in tableState.schema.value.filter_presets ?? []"
+                :key="preset.key"
+                type="button"
+                :data-tabula-filter-preset="preset.key"
+                :aria-pressed="tableState.activeFilterPresets.value.includes(preset.key)"
+                class="inline-flex min-h-7 items-center rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors"
+                :class="
+                    tableState.activeFilterPresets.value.includes(preset.key)
+                        ? 'border-tabula-accent bg-tabula-accent/15 text-tabula-accent'
+                        : 'border-tabula-border bg-tabula-surface text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text'
+                "
+                @click="tableState.toggleFilterPreset(preset.key)"
+            >
+                {{ preset.label }}
+            </button>
         </div>
 
         <slot

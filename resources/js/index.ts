@@ -1,9 +1,14 @@
+import { defineAsyncComponent } from 'vue'
 export * from './headless'
 export type * from './types/index'
 export {
     builtInCellComponents,
     resolveRegisteredCellComponent,
 } from './registry/componentRegistry'
+export {
+    builtInViewModes,
+    resolveRegisteredViewModeComponent,
+} from './registry/viewModeRegistry'
 export { default as ActionButtonCell } from './cells/ActionButtonCell.vue'
 export { default as AvatarCell } from './cells/AvatarCell.vue'
 export { default as BadgeCell } from './cells/BadgeCell.vue'
@@ -50,3 +55,38 @@ export { default as TableTabsBar } from '@tabula/components/TableTabsBar.vue'
 export { default as TableToolbar } from '@tabula/components/TableToolbar.vue'
 export { default as TableUndoToast } from '@tabula/components/TableUndoToast.vue'
 export { default as TableViewsBar } from '@tabula/components/TableViewsBar.vue'
+
+export const TableListView = defineAsyncComponent(() => import('./views/TableListView.vue'))
+export const TableSplitInboxView = defineAsyncComponent(
+    () => import('./views/TableSplitInboxView.vue'),
+)
+export const TableGridView = defineAsyncComponent(() => import('./views/TableGridView.vue'))
+export const TableKanbanView = defineAsyncComponent(() => import('./views/TableKanbanView.vue'))
+export const TableCalendarView = defineAsyncComponent(() => import('./views/TableCalendarView.vue'))
+export const TableTimelineView = defineAsyncComponent(() => import('./views/TableTimelineView.vue'))
+export const TableMapView = defineAsyncComponent(() => import('./views/TableMapView.vue'))
+
+export const TableChartStrip = defineAsyncComponent(
+    () => import('@tabula/components/TableChartStrip.vue'),
+)
+export const TableQueryBuilder = defineAsyncComponent(
+    () => import('@tabula/components/TableQueryBuilder.vue'),
+)
+export const TableBatchEditBar = defineAsyncComponent(
+    () => import('@tabula/components/TableBatchEditBar.vue'),
+)
+export const TableCommandPalette = defineAsyncComponent(
+    () => import('@tabula/components/TableCommandPalette.vue'),
+)
+export const TableGlobalSearch = defineAsyncComponent(
+    () => import('@tabula/components/TableGlobalSearch.vue'),
+)
+export const TableRealtimeBanner = defineAsyncComponent(
+    () => import('@tabula/components/TableRealtimeBanner.vue'),
+)
+export const TableRowContextMenu = defineAsyncComponent(
+    () => import('@tabula/components/TableRowContextMenu.vue'),
+)
+export const TableCompareRowsModal = defineAsyncComponent(
+    () => import('@tabula/components/TableCompareRowsModal.vue'),
+)
