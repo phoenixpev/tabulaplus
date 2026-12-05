@@ -49,8 +49,9 @@ trait ResolvesTableRowKeys
 
         /** @var AbstractTable<Model> $table */
         $table = $container->make($tableClass)->withContext(TableContext::fromRequest($request));
+        $config = $table->resolveConfig();
 
-        if (! $table->authorize($request)) {
+        if (! PolicyResolver::authorizeTable($table, $config, $request)) {
             throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
         }
 
@@ -61,8 +62,6 @@ trait ResolvesTableRowKeys
         if ($tokens === []) {
             return new EloquentCollection;
         }
-
-        $config = $table->resolveConfig();
 
         /** @var RowKeyEncoderManager $encoders */
         $encoders = $container->make(RowKeyEncoderManager::class);

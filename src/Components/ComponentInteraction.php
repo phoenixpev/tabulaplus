@@ -28,6 +28,10 @@ final class ComponentInteraction implements JsonSerializable
 
     private bool|Closure $authorize = true;
 
+    private bool $explicitAuthorize = false;
+
+    private ?string $policyAbility = null;
+
     private ?Closure $authorizeMany = null;
 
     private ?ActionConfirm $confirm = null;
@@ -66,8 +70,33 @@ final class ComponentInteraction implements JsonSerializable
     public function authorize(bool|Closure $callback): self
     {
         $this->authorize = $callback;
+        $this->explicitAuthorize = true;
 
         return $this;
+    }
+
+    public function explicitAuthorize(bool $explicit = true): self
+    {
+        $this->explicitAuthorize = $explicit;
+
+        return $this;
+    }
+
+    public function hasExplicitAuthorize(): bool
+    {
+        return $this->explicitAuthorize;
+    }
+
+    public function policyAbility(?string $ability): self
+    {
+        $this->policyAbility = $ability;
+
+        return $this;
+    }
+
+    public function getPolicyAbility(): ?string
+    {
+        return $this->policyAbility;
     }
 
     public function authorizeMany(Closure $callback): self

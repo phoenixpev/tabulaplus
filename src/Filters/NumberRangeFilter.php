@@ -13,6 +13,7 @@ use Illuminate\Http\Request;
 use Tabula\Columns\CountColumn;
 use Tabula\Columns\SumColumn;
 use Tabula\Query\TableQueryContext;
+use Tabula\Support\JsonPathSql;
 
 /**
  * Numeric range filter supporting multiplier scaling and CountColumn/SumColumn relation aggregate targets.
@@ -153,6 +154,20 @@ class NumberRangeFilter extends Filter
                 $scaledMin,
                 $scaledMax,
             );
+
+            return;
+        }
+
+        if ($this->jsonPath !== null) {
+            $expr = JsonPathSql::expression($query, $this->jsonPath, 'numeric');
+
+            if ($scaledMin !== null) {
+                $query->where($expr, '>=', $scaledMin);
+            }
+
+            if ($scaledMax !== null) {
+                $query->where($expr, '<=', $scaledMax);
+            }
 
             return;
         }

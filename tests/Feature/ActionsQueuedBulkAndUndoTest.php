@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tabula\Tests\Feature;
 
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\GenericUser;
 use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Database\Eloquent\Builder;
@@ -25,7 +26,9 @@ use Tabula\Actions\DeleteAction;
 use Tabula\Actions\DownloadAction;
 use Tabula\Actions\DuplicateAction;
 use Tabula\Actions\EditAction;
+use Tabula\Actions\EmptyState;
 use Tabula\Actions\ForceDeleteAction;
+use Tabula\Actions\ModalAction;
 use Tabula\Actions\RestoreAction;
 use Tabula\Actions\RowAction;
 use Tabula\Actions\SelectionConfig;
@@ -33,6 +36,7 @@ use Tabula\Actions\TableModalAction;
 use Tabula\Actions\ToggleAction;
 use Tabula\Columns\BooleanColumn;
 use Tabula\Columns\TextColumn;
+use Tabula\Enums\DetailPresentation;
 use Tabula\Enums\ExecutionMode;
 use Tabula\Events\TableActionExecuted;
 use Tabula\Filters\SelectFilter;
@@ -440,6 +444,231 @@ final class ActionsQueuedBulkAndUndoTest extends TestCase
 
         $this->assertSame('Initial', $order->fresh()->notes);
     }
+
+    public function test_modal_props_enforces_header_vs_row_key_and_rejects_bulk_or_non_string_row_keys(): void
+    {
+        $order = Order::create([
+            'order_number' => 'ORD-MOD-1',
+            'status' => 'pending',
+            'notes' => 'Modal note',
+        ]);
+
+        Route::table('/modal-orders', FullActionsOrdersTable::class)->name('modal.orders');
+
+        $rowKey = (string) $this->getJson('/modal-orders')->assertOk()->json('data.0._key');
+
+        // Non-string row_key[] returns 422.
+        $this->getJson('/modal-orders/action/edit/modal?row_key[]=bad')
+            ->assertStatus(422);
+
+        // Row modal without or with empty row_key returns 404.
+        $this->getJson('/modal-orders/action/edit/modal')
+            ->assertStatus(404);
+        $this->getJson('/modal-orders/action/edit/modal?row_key=')
+            ->assertStatus(404);
+
+        // Bulk modal is always rejected (with or without row_key) -> 404.
+        $this->getJson('/modal-orders/action/bulk_edit/modal')
+            ->assertStatus(404);
+        $this->getJson("/modal-orders/action/bulk_edit/modal?row_key={$rowKey}")
+            ->assertStatus(404);
+
+        // Empty-state modal is never matched via /action/{action}/modal -> 404.
+        $this->getJson('/modal-orders/action/empty_modal/modal')
+            ->assertStatus(404);
+        $this->getJson("/modal-orders/action/empty_modal/modal?row_key={$rowKey}")
+            ->assertStatus(404);
+
+        // Header modal works ONLY when row_key is omitted/empty; fails with 404 when row_key is sent.
+        $this->getJson('/modal-orders/action/header_modal/modal')
+            ->assertOk()
+            ->assertJsonPath('title', 'Header modal');
+        $this->getJson('/modal-orders/action/header_modal/modal?row_key=')
+            ->assertOk()
+            ->assertJsonPath('title', 'Header modal');
+        $this->getJson("/modal-orders/action/header_modal/modal?row_key={$rowKey}")
+            ->assertStatus(404);
+
+        // Row modal works with valid non-empty row_key.
+        $this->getJson("/modal-orders/action/edit/modal?row_key={$rowKey}")
+            ->assertOk()
+            ->assertJsonPath('values.notes', 'Modal note');
+        $this->assertSame('ORD-MOD-1', $order->order_number);
+    }
+
+    public function test_select_all_matching_bulk_download_enforces_use_policy_and_row_scoped_authorize(): void
+    {
+        PolicyBulkDownloadOrdersTable::$downloadExecutions = 0;
+        PolicyBulkDownloadOrdersTable::$downloadedOrderNumbers = [];
+        RowAuthBulkDownloadOrdersTable::$downloadExecutions = 0;
+        RowAuthBulkDownloadOrdersTable::$downloadedOrderNumbers = [];
+
+        $open = Order::create(['order_number' => 'ORD-DL-OPEN', 'status' => 'pending', 'currency' => 'USD']);
+        $locked = Order::create(['order_number' => 'ORD-DL-LOCKED', 'status' => 'locked', 'currency' => 'USD']);
+
+        // 1. usePolicy() denies select_all_matching bulk DownloadAction when matched rows include an unauthorized row.
+        Route::table('/dl-policy-orders', PolicyBulkDownloadOrdersTable::class)->name('dl.policy.orders');
+        $policyRows = $this->getJson('/dl-policy-orders')->assertOk()->json('data');
+        $lockedKey = (string) collect($policyRows)->firstWhere('cells.order_number', 'ORD-DL-LOCKED')['_key'];
+
+        $this->postJson('/dl-policy-orders/action', [
+            'scope' => 'bulk',
+            'action' => 'download_bundle',
+            'select_all_matching' => true,
+            'keys' => [],
+            'excluded_keys' => [],
+            'query' => ['search' => '', 'filters' => []],
+            'input' => [],
+        ])->assertStatus(403);
+        $this->assertSame(0, PolicyBulkDownloadOrdersTable::$downloadExecutions);
+
+        // Excluding the unauthorized row allows download for only the authorized row.
+        $allowedPolicyDl = $this->postJson('/dl-policy-orders/action', [
+            'scope' => 'bulk',
+            'action' => 'download_bundle',
+            'select_all_matching' => true,
+            'keys' => [],
+            'excluded_keys' => [$lockedKey],
+            'query' => ['search' => '', 'filters' => []],
+            'input' => [],
+        ])->assertOk();
+        $this->assertSame(1, PolicyBulkDownloadOrdersTable::$downloadExecutions);
+        $this->assertSame(['ORD-DL-OPEN'], PolicyBulkDownloadOrdersTable::$downloadedOrderNumbers);
+        $this->assertSame('ORD-DL-OPEN', $allowedPolicyDl->streamedContent());
+
+        // 2. Row-scoped $action->authorize(fn (Request $req, Order $o) => ...) denies when unauthorized row matches.
+        Route::table('/dl-row-auth-orders', RowAuthBulkDownloadOrdersTable::class)->name('dl.rowauth.orders');
+        $rowAuthRows = $this->getJson('/dl-row-auth-orders')->assertOk()->json('data');
+        $restrictedKey = (string) collect($rowAuthRows)->firstWhere('cells.order_number', 'ORD-DL-LOCKED')['_key'];
+
+        $this->postJson('/dl-row-auth-orders/action', [
+            'scope' => 'bulk',
+            'action' => 'download_selected',
+            'select_all_matching' => true,
+            'keys' => [],
+            'excluded_keys' => [],
+            'query' => ['search' => '', 'filters' => []],
+            'input' => [],
+        ])->assertStatus(403);
+        $this->assertSame(0, RowAuthBulkDownloadOrdersTable::$downloadExecutions);
+
+        $allowedRowAuthDl = $this->postJson('/dl-row-auth-orders/action', [
+            'scope' => 'bulk',
+            'action' => 'download_selected',
+            'select_all_matching' => true,
+            'keys' => [],
+            'excluded_keys' => [$restrictedKey],
+            'query' => ['search' => '', 'filters' => []],
+            'input' => [],
+        ])->assertOk();
+        $this->assertSame(1, RowAuthBulkDownloadOrdersTable::$downloadExecutions);
+        $this->assertSame(['ORD-DL-OPEN'], RowAuthBulkDownloadOrdersTable::$downloadedOrderNumbers);
+        $this->assertSame('ORD-DL-OPEN', $allowedRowAuthDl->streamedContent());
+        $this->assertSame('pending', $open->status);
+        $this->assertSame('locked', $locked->status);
+    }
+
+    public function test_select_all_matching_bulk_download_enforces_authorize_many_after_paginate_and_includes_trashed(): void
+    {
+        // 1. $eligibleIds === null path: invokes afterPaginate(), authorizeMany(), and aborts before execute() on denial.
+        HookedBulkDownloadOrdersTable::$afterPaginateCalls = 0;
+        HookedBulkDownloadOrdersTable::$authorizeManyCalls = 0;
+        HookedBulkDownloadOrdersTable::$denyAuthorizeMany = true;
+        HookedBulkDownloadOrdersTable::$downloadExecutions = 0;
+
+        Order::create(['order_number' => 'ORD-HOOK-1', 'status' => 'pending']);
+        Order::create(['order_number' => 'ORD-HOOK-2', 'status' => 'pending']);
+
+        Route::table('/dl-hooked-orders', HookedBulkDownloadOrdersTable::class)->name('dl.hooked.orders');
+
+        $this->postJson('/dl-hooked-orders/action', [
+            'scope' => 'bulk',
+            'action' => 'download_hooked',
+            'select_all_matching' => true,
+            'keys' => [],
+            'excluded_keys' => [],
+            'query' => ['search' => '', 'filters' => []],
+            'input' => [],
+        ])->assertStatus(403);
+        $this->assertSame(1, HookedBulkDownloadOrdersTable::$afterPaginateCalls);
+        $this->assertSame(1, HookedBulkDownloadOrdersTable::$authorizeManyCalls);
+        $this->assertSame(0, HookedBulkDownloadOrdersTable::$downloadExecutions);
+
+        HookedBulkDownloadOrdersTable::$denyAuthorizeMany = false;
+        $hookedOk = $this->postJson('/dl-hooked-orders/action', [
+            'scope' => 'bulk',
+            'action' => 'download_hooked',
+            'select_all_matching' => true,
+            'keys' => [],
+            'excluded_keys' => [],
+            'query' => ['search' => '', 'filters' => []],
+            'input' => [],
+        ])->assertOk();
+        $this->assertSame(2, HookedBulkDownloadOrdersTable::$afterPaginateCalls);
+        $this->assertSame(2, HookedBulkDownloadOrdersTable::$authorizeManyCalls);
+        $this->assertSame(1, HookedBulkDownloadOrdersTable::$downloadExecutions);
+        $this->assertSame('ORD-HOOK-1,ORD-HOOK-2', $hookedOk->streamedContent());
+
+        // 2. $eligibleIds !== null path (selectableWhen + includesTrashed): enforces afterPaginate(), authorizeMany(), per-model authorize(), and withTrashed().
+        FilteredTrashedBulkDownloadOrdersTable::$afterPaginateCalls = 0;
+        FilteredTrashedBulkDownloadOrdersTable::$authorizeManyCalls = 0;
+        FilteredTrashedBulkDownloadOrdersTable::$denyAuthorizeMany = true;
+        FilteredTrashedBulkDownloadOrdersTable::$markBlockedInAfterPaginate = false;
+        FilteredTrashedBulkDownloadOrdersTable::$downloadExecutions = 0;
+        FilteredTrashedBulkDownloadOrdersTable::$downloadedOrderNumbers = [];
+
+        $trashed = Order::create(['order_number' => 'ORD-HOOK-TRASHED', 'status' => 'pending']);
+        $trashed->delete();
+        Order::create(['order_number' => 'ORD-HOOK-CANCELLED', 'status' => 'cancelled']);
+
+        Route::table('/dl-filtered-trashed-orders', FilteredTrashedBulkDownloadOrdersTable::class)->name('dl.filtered.trashed');
+
+        // authorizeMany() throws 403 on $eligibleIds !== null path.
+        $this->postJson('/dl-filtered-trashed-orders/action', [
+            'scope' => 'bulk',
+            'action' => 'download_trashed',
+            'select_all_matching' => true,
+            'keys' => [],
+            'excluded_keys' => [],
+            'expected_count' => 3,
+            'query' => ['search' => '', 'filters' => []],
+            'input' => [],
+        ])->assertStatus(403);
+        $this->assertSame(1, FilteredTrashedBulkDownloadOrdersTable::$afterPaginateCalls);
+        $this->assertSame(1, FilteredTrashedBulkDownloadOrdersTable::$authorizeManyCalls);
+        $this->assertSame(0, FilteredTrashedBulkDownloadOrdersTable::$downloadExecutions);
+
+        // Per-model PolicyResolver::authorizeAction() enforces row-level authorization after afterPaginate() on $eligibleIds !== null path.
+        FilteredTrashedBulkDownloadOrdersTable::$denyAuthorizeMany = false;
+        FilteredTrashedBulkDownloadOrdersTable::$markBlockedInAfterPaginate = true;
+        $this->postJson('/dl-filtered-trashed-orders/action', [
+            'scope' => 'bulk',
+            'action' => 'download_trashed',
+            'select_all_matching' => true,
+            'keys' => [],
+            'excluded_keys' => [],
+            'expected_count' => 3,
+            'query' => ['search' => '', 'filters' => []],
+            'input' => [],
+        ])->assertStatus(403);
+        $this->assertSame(0, FilteredTrashedBulkDownloadOrdersTable::$downloadExecutions);
+
+        // When allowed, buildBulkTargetQuery() with includesTrashed(): true loads both active and soft-deleted eligible rows.
+        FilteredTrashedBulkDownloadOrdersTable::$markBlockedInAfterPaginate = false;
+        $filteredOk = $this->postJson('/dl-filtered-trashed-orders/action', [
+            'scope' => 'bulk',
+            'action' => 'download_trashed',
+            'select_all_matching' => true,
+            'keys' => [],
+            'excluded_keys' => [],
+            'expected_count' => 3,
+            'query' => ['search' => '', 'filters' => []],
+            'input' => [],
+        ])->assertOk();
+        $this->assertSame(1, FilteredTrashedBulkDownloadOrdersTable::$downloadExecutions);
+        $this->assertSame(['ORD-HOOK-1', 'ORD-HOOK-2', 'ORD-HOOK-TRASHED'], FilteredTrashedBulkDownloadOrdersTable::$downloadedOrderNumbers);
+        $this->assertSame('ORD-HOOK-1,ORD-HOOK-2,ORD-HOOK-TRASHED', $filteredOk->streamedContent());
+    }
 }
 
 final class FullActionsOrdersTable extends AbstractTable
@@ -482,7 +711,18 @@ final class FullActionsOrdersTable extends AbstractTable
                 ActionField::text('order_number')->required(),
                 ActionField::number('amount_cents')->required(),
             ]),
+            ModalAction::make('header_modal', 'Header Modal')
+                ->modal('app:header-modal', DetailPresentation::Modal, [], lazyProps: static fn (): array => ['title' => 'Header modal']),
         ];
+    }
+
+    public function emptyState(): ?EmptyState
+    {
+        return EmptyState::make()
+            ->action(
+                ModalAction::make('empty_modal', 'Empty Modal')
+                    ->modal('app:empty-modal', DetailPresentation::Modal, [], lazyProps: static fn (): array => ['title' => 'Empty']),
+            );
     }
 
     public function rowActions(): array
@@ -605,6 +845,222 @@ final class QueuedBulkOrdersTable extends AbstractTable
                     Order::whereKey($orders->modelKeys())->update(['status' => 'completed']);
 
                     return ActionResult::success("Completed {$orders->count()} orders.");
+                }),
+        ];
+    }
+}
+
+final class BulkDownloadOrderPolicy
+{
+    public function viewAny(?GenericUser $user = null): bool
+    {
+        return true;
+    }
+
+    public function update(?GenericUser $user, Order $order): bool
+    {
+        return $order->status !== 'locked';
+    }
+}
+
+final class PolicyBulkDownloadOrdersTable extends AbstractTable
+{
+    public static int $downloadExecutions = 0;
+
+    /** @var list<string> */
+    public static array $downloadedOrderNumbers = [];
+
+    public function query(): Builder
+    {
+        return Order::query()->orderBy('id');
+    }
+
+    public function columns(): array
+    {
+        return [TextColumn::make('order_number'), TextColumn::make('status')];
+    }
+
+    public function configure(TableConfig $config): void
+    {
+        $config->usePolicy(BulkDownloadOrderPolicy::class);
+    }
+
+    public function bulkActions(): array
+    {
+        return [
+            DownloadAction::make('download_bundle', 'Download Bundle')
+                ->policyAbility('update')
+                ->download(static function (Collection $orders) {
+                    self::$downloadExecutions++;
+                    self::$downloadedOrderNumbers = $orders->pluck('order_number')->values()->all();
+
+                    return response()->streamDownload(static function () use ($orders): void {
+                        echo $orders->pluck('order_number')->implode(',');
+                    }, 'bundle.txt');
+                }),
+        ];
+    }
+}
+
+final class RowAuthBulkDownloadOrdersTable extends AbstractTable
+{
+    public static int $downloadExecutions = 0;
+
+    /** @var list<string> */
+    public static array $downloadedOrderNumbers = [];
+
+    public function query(): Builder
+    {
+        return Order::query()->orderBy('id');
+    }
+
+    public function columns(): array
+    {
+        return [TextColumn::make('order_number'), TextColumn::make('status')];
+    }
+
+    public function bulkActions(): array
+    {
+        return [
+            DownloadAction::make('download_selected', 'Download Selected')
+                ->authorize(static fn (Request $request, Order $order): bool => $order->status !== 'locked')
+                ->download(static function (Collection $orders) {
+                    self::$downloadExecutions++;
+                    self::$downloadedOrderNumbers = $orders->pluck('order_number')->values()->all();
+
+                    return response()->streamDownload(static function () use ($orders): void {
+                        echo $orders->pluck('order_number')->implode(',');
+                    }, 'selected.txt');
+                }),
+        ];
+    }
+}
+
+final class HookedBulkDownloadOrdersTable extends AbstractTable
+{
+    public static int $afterPaginateCalls = 0;
+
+    public static int $authorizeManyCalls = 0;
+
+    public static bool $denyAuthorizeMany = false;
+
+    public static int $downloadExecutions = 0;
+
+    public function query(): Builder
+    {
+        return Order::query()->orderBy('id');
+    }
+
+    public function columns(): array
+    {
+        return [TextColumn::make('order_number')];
+    }
+
+    public function afterPaginate(Collection $pageModels, TableQueryContext $context): array
+    {
+        self::$afterPaginateCalls++;
+
+        return [];
+    }
+
+    public function authorizeMany(Collection $pageModels, Request $request): void
+    {
+        self::$authorizeManyCalls++;
+
+        if (self::$denyAuthorizeMany) {
+            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
+    }
+
+    public function bulkActions(): array
+    {
+        return [
+            DownloadAction::make('download_hooked', 'Download Hooked')
+                ->download(static function (Collection $orders) {
+                    self::$downloadExecutions++;
+
+                    return response()->streamDownload(static function () use ($orders): void {
+                        echo $orders->pluck('order_number')->implode(',');
+                    }, 'hooked.txt');
+                }),
+        ];
+    }
+}
+
+final class TrashedBulkDownloadAction extends DownloadAction
+{
+    public function includesTrashed(): bool
+    {
+        return true;
+    }
+}
+
+final class FilteredTrashedBulkDownloadOrdersTable extends AbstractTable
+{
+    public static int $afterPaginateCalls = 0;
+
+    public static int $authorizeManyCalls = 0;
+
+    public static bool $denyAuthorizeMany = false;
+
+    public static bool $markBlockedInAfterPaginate = false;
+
+    public static int $downloadExecutions = 0;
+
+    /** @var list<string> */
+    public static array $downloadedOrderNumbers = [];
+
+    public function query(): Builder
+    {
+        return Order::query()->orderBy('id');
+    }
+
+    public function columns(): array
+    {
+        return [TextColumn::make('order_number')];
+    }
+
+    public function configure(TableConfig $config): void
+    {
+        $config->selection(static function (SelectionConfig $selection): void {
+            $selection->selectableWhen(static fn (Order $order): bool => $order->status !== 'cancelled');
+        });
+    }
+
+    public function afterPaginate(Collection $pageModels, TableQueryContext $context): array
+    {
+        self::$afterPaginateCalls++;
+
+        if (self::$markBlockedInAfterPaginate) {
+            foreach ($pageModels as $model) {
+                $model->setAttribute('blocked_after_paginate', true);
+            }
+        }
+
+        return [];
+    }
+
+    public function authorizeMany(Collection $pageModels, Request $request): void
+    {
+        self::$authorizeManyCalls++;
+
+        if (self::$denyAuthorizeMany) {
+            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
+    }
+
+    public function bulkActions(): array
+    {
+        return [
+            TrashedBulkDownloadAction::make('download_trashed', 'Download Trashed')
+                ->authorize(static fn (Request $request, Order $order): bool => $order->getAttribute('blocked_after_paginate') !== true)
+                ->download(static function (Collection $orders) {
+                    self::$downloadExecutions++;
+                    self::$downloadedOrderNumbers = $orders->pluck('order_number')->values()->all();
+
+                    return response()->streamDownload(static function () use ($orders): void {
+                        echo $orders->pluck('order_number')->implode(',');
+                    }, 'trashed.txt');
                 }),
         ];
     }

@@ -34,6 +34,7 @@ use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
 use Tabula\Routing\TableRouteRegistry;
+use Tabula\Security\PolicyResolver;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Throwable;
@@ -81,13 +82,13 @@ final class GenerateTableExportJob implements ShouldQueue
         try {
             ['table' => $table, 'request' => $request, 'state' => $state, 'config' => $config] = $this->executionContext->rehydrate();
 
-            if (! $table->authorize($request)) {
+            if (! PolicyResolver::authorizeTable($table, $config, $request)) {
                 throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
             }
 
             $exportConfig = $table->export();
 
-            if (! $exportConfig instanceof ExportConfig || ! $exportConfig->isAuthorized($request)) {
+            if (! $exportConfig instanceof ExportConfig || ! PolicyResolver::authorizeExport($exportConfig, $table, $config, $request)) {
                 throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
             }
 

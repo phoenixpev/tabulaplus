@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Model;
 use Tabula\Columns\Column;
 use Tabula\Enums\SearchMode;
 use Tabula\Query\TableQueryContext;
+use Tabula\Support\JsonPathSql;
 
 /**
  * Applies wildcard-escaped, driver-portable global search clauses inside a nested OR group.
@@ -76,6 +77,13 @@ final class SearchQueryApplier
                     continue;
                 }
 
+                if ($target['jsonPath'] !== null) {
+                    $expr = JsonPathSql::extract($nested, $target['jsonPath']);
+                    $this->applyExpressionMatch($nested, $expr, $mode, $pattern, $trimmed, $boolean);
+
+                    continue;
+                }
+
                 $attribute = $target['attribute'];
 
                 if (str_contains($attribute, '.')) {
@@ -118,7 +126,7 @@ final class SearchQueryApplier
     /**
      * @param  list<Column<mixed>>  $visibleColumns
      * @param  list<string>  $hiddenColumnKeys
-     * @return list<array{attribute: string, callback: Closure|null}>
+     * @return list<array{attribute: string, jsonPath: string|null, callback: Closure|null}>
      */
     private function resolveTargets(SearchConfig $config, array $visibleColumns, array $hiddenColumnKeys): array
     {
@@ -140,6 +148,7 @@ final class SearchQueryApplier
                     $column = $byKey[$columnKey];
                     $targets[] = [
                         'attribute' => $column->getAttribute(),
+                        'jsonPath' => $column->getJsonPath(),
                         'callback' => $column->getSearchCallback(),
                     ];
 
@@ -148,6 +157,7 @@ final class SearchQueryApplier
 
                 $targets[] = [
                     'attribute' => $columnKey,
+                    'jsonPath' => JsonPathSql::isJsonPath($columnKey) ? $columnKey : null,
                     'callback' => null,
                 ];
             }
@@ -162,6 +172,7 @@ final class SearchQueryApplier
 
             $targets[] = [
                 'attribute' => $column->getAttribute(),
+                'jsonPath' => $column->getJsonPath(),
                 'callback' => $column->getSearchCallback(),
             ];
         }
@@ -180,24 +191,38 @@ final class SearchQueryApplier
         string $trimmed,
         string $boolean,
     ): void {
-        $driver = $query->getConnection()->getDriverName();
         $wrapped = $query->getQuery()->getGrammar()->wrap($qualifiedColumn);
+        $this->applyExpressionMatch($query, $wrapped, $mode, $pattern, $trimmed, $boolean);
+    }
+
+    /**
+     * @param  Builder<Model>  $query
+     */
+    private function applyExpressionMatch(
+        Builder $query,
+        string $wrappedExpression,
+        SearchMode $mode,
+        string $pattern,
+        string $trimmed,
+        string $boolean,
+    ): void {
+        $driver = $query->getConnection()->getDriverName();
         $method = $boolean === 'or' ? 'orWhereRaw' : 'whereRaw';
 
         if ($driver === 'pgsql') {
-            $query->{$method}("{$wrapped} ILIKE ? ESCAPE '\\'", [$pattern]);
+            $query->{$method}("{$wrappedExpression} ILIKE ? ESCAPE '\\'", [$pattern]);
 
             return;
         }
 
         if ($mode === SearchMode::Exact) {
-            $query->{$method}("LOWER({$wrapped}) = ?", [mb_strtolower($trimmed, 'UTF-8')]);
+            $query->{$method}("LOWER({$wrappedExpression}) = ?", [mb_strtolower($trimmed, 'UTF-8')]);
 
             return;
         }
 
         $query->{$method}(
-            "LOWER({$wrapped}) LIKE ? ESCAPE '\\'",
+            "LOWER({$wrappedExpression}) LIKE ? ESCAPE '\\'",
             [mb_strtolower($pattern, 'UTF-8')],
         );
     }

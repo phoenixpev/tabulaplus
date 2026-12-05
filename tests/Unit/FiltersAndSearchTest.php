@@ -32,6 +32,7 @@ use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
 use Tabula\Search\SearchConfig;
 use Tabula\Search\SearchQueryApplier;
+use Tabula\Support\JsonPathSql;
 use Tabula\Tests\Fixtures\Models\Customer;
 use Tabula\Tests\Fixtures\Models\Invoice;
 use Tabula\Tests\Fixtures\Models\Order;
@@ -380,6 +381,99 @@ final class FiltersAndSearchTest extends TestCase
 
         $this->assertStringContainsString('ILIKE ? ESCAPE \'\\\'', $baseQuery->toSql());
         $this->assertSame(['%100\%%'], $baseQuery->getBindings());
+    }
+
+    public function test_number_range_date_range_and_boolean_filters_honor_json_path(): void
+    {
+        $j1 = Order::create([
+            'order_number' => 'ORD-JSON-1',
+            'metadata' => [
+                'score' => 2500,
+                'ordered_at' => '2026-12-05 03:00:00',
+                'vip' => true,
+            ],
+        ]);
+        $j2 = Order::create([
+            'order_number' => 'ORD-JSON-2',
+            'metadata' => [
+                'score' => 9000,
+                'ordered_at' => '2026-12-04 03:00:00',
+                'vip' => false,
+            ],
+        ]);
+        $j3 = Order::create([
+            'order_number' => 'ORD-JSON-3',
+            'metadata' => [
+                'score' => 100,
+                'ordered_at' => '2026-11-15 12:00:00',
+                'vip' => null,
+            ],
+        ]);
+
+        // Driver-aware boolean JSON path SQL generation.
+        $this->assertSame("((\"orders\".\"metadata\"->>'vip'))::boolean", JsonPathSql::compileForDriver('pgsql', '"orders"."metadata"', 'metadata->vip', 'boolean'));
+        $this->assertSame("CASE WHEN LOWER(JSON_UNQUOTE(JSON_EXTRACT(`orders`.`metadata`, '$.vip'))) IN ('true', '1') THEN 1 WHEN LOWER(JSON_UNQUOTE(JSON_EXTRACT(`orders`.`metadata`, '$.vip'))) IN ('false', '0') THEN 0 ELSE NULL END", JsonPathSql::compileForDriver('mysql', '`orders`.`metadata`', 'metadata->vip', 'boolean'));
+        $this->assertSame("json_extract(\"orders\".\"metadata\", '$.vip')", JsonPathSql::compileForDriver('sqlite', '"orders"."metadata"', 'metadata->vip', 'boolean'));
+
+        $jsonTable = new class extends AbstractTable
+        {
+            public function query(): Builder
+            {
+                return Order::query()->whereIn('order_number', ['ORD-JSON-1', 'ORD-JSON-2', 'ORD-JSON-3'])->orderBy('id');
+            }
+
+            public function columns(): array
+            {
+                return [TextColumn::make('order_number')];
+            }
+
+            public function filters(): array
+            {
+                return [
+                    NumberRangeFilter::make('meta_score')->jsonPath('metadata->score')->multiplier(100),
+                    DateRangeFilter::make('meta_ordered_at')->jsonPath('metadata->ordered_at'),
+                    DateRangeFilter::make('meta_ordered_date')->jsonPath('metadata->ordered_at')->whereDate(true),
+                    BooleanFilter::make('meta_vip')->jsonPath('metadata->vip'),
+                ];
+            }
+        };
+
+        $engine = $this->app->make(TableQueryEngine::class);
+        $config = $jsonTable->resolveConfig();
+        $request = Request::create('/orders');
+
+        // NumberRangeFilter with jsonPath + multiplier(100): $20..$30 => 2000..3000 -> matches $j1.
+        $numRes = $engine->execute($jsonTable, $config, new TableQueryState(
+            filters: ['meta_score' => ['min' => '20', 'max' => '30']],
+        ), $request);
+        $this->assertSame([$j1->id], $numRes->result->rows->pluck('id')->all());
+
+        // DateRangeFilter with jsonPath (UTC boundaries from America/New_York Today = Dec 4).
+        $dateRes = $engine->execute($jsonTable, $config, new TableQueryState(
+            filters: ['meta_ordered_at' => ['preset' => DatePreset::Today->value]],
+            now: '2026-12-05T03:30:00Z',
+            timezone: 'America/New_York',
+        ), $request);
+        $this->assertSame([$j1->id], $dateRes->result->rows->pluck('id')->all());
+
+        // DateRangeFilter with jsonPath + whereDate(true).
+        $whereDateRes = $engine->execute($jsonTable, $config, new TableQueryState(
+            filters: ['meta_ordered_date' => ['from' => '2026-12-04', 'to' => '2026-12-04']],
+            now: '2026-12-05T03:30:00Z',
+            timezone: 'UTC',
+        ), $request);
+        $this->assertSame([$j2->id], $whereDateRes->result->rows->pluck('id')->all());
+
+        // BooleanFilter with jsonPath: true -> $j1, false -> $j2 (excludes null $j3!).
+        $boolTrueRes = $engine->execute($jsonTable, $config, new TableQueryState(
+            filters: ['meta_vip' => true],
+        ), $request);
+        $this->assertSame([$j1->id], $boolTrueRes->result->rows->pluck('id')->all());
+
+        $boolFalseRes = $engine->execute($jsonTable, $config, new TableQueryState(
+            filters: ['meta_vip' => false],
+        ), $request);
+        $this->assertSame([$j2->id], $boolFalseRes->result->rows->pluck('id')->all());
     }
 
     private function makeOrdersTable(): AbstractTable

@@ -49,6 +49,21 @@ class MoneyCell extends NumberCell
         return $this;
     }
 
+    public function getCurrency(): string
+    {
+        return $this->currency;
+    }
+
+    public function getCurrencyColumn(): ?string
+    {
+        return $this->currencyColumn;
+    }
+
+    public function isInCents(): bool
+    {
+        return $this->inCents;
+    }
+
     /**
      * @return array{
      *     decimals: int,

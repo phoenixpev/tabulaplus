@@ -20,7 +20,6 @@ use RuntimeException;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionContext;
 use Tabula\Actions\ActionExecutor;
-use Tabula\Actions\ActionGroup;
 use Tabula\Actions\ActionResult;
 use Tabula\Actions\BulkEditAction;
 use Tabula\Events\TableActionExecuted;
@@ -28,6 +27,7 @@ use Tabula\Filters\Filter;
 use Tabula\Query\TableExecutionContext;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
+use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\TableBuilder;
 use Throwable;
@@ -70,27 +70,18 @@ final class RunBulkActionJob implements ShouldQueue
         try {
             ['table' => $table, 'request' => $request, 'state' => $state, 'config' => $config] = $this->executionContext->rehydrate();
 
-            if (! $table->authorize($request)) {
+            if (! PolicyResolver::authorizeTable($table, $config, $request)) {
                 throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
             }
 
             $builder = TableBuilder::resolve($table, $config, $request);
-
-            $action = null;
-
-            foreach (ActionGroup::flatten($builder->bulkActions()) as $candidate) {
-                if ($candidate->getKey() === $this->actionKey) {
-                    $action = $candidate;
-
-                    break;
-                }
-            }
+            $action = $executor->findAction($table, $this->actionKey, 'bulk', $request);
 
             if (! $action instanceof Action) {
                 throw new RuntimeException("Bulk action [{$this->actionKey}] could not be resolved.");
             }
 
-            if (! $action->isAuthorized($request)) {
+            if (! PolicyResolver::authorizeAction($action, $table, $config, $request)) {
                 throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
             }
 
@@ -144,6 +135,7 @@ final class RunBulkActionJob implements ShouldQueue
 
             $query->chunkById(max(1, $this->chunkSize), function (EloquentCollection $chunk) use (
                 $table,
+                $config,
                 $queryContext,
                 $request,
                 $selectionConfig,
@@ -163,6 +155,8 @@ final class RunBulkActionJob implements ShouldQueue
                     selectionConfig: $selectionConfig,
                     action: $action,
                     targetCohort: $this->cohort,
+                    table: $table,
+                    config: $config,
                 );
 
                 if ($eligible->isEmpty()) {
