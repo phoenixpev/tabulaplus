@@ -325,11 +325,18 @@ onBeforeUnmount(() => {
                                     />
                                     <span class="truncate">{{ item.label }}</span>
                                 </span>
-                                <span
-                                    class="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-700"
-                                >
-                                    {{ item.milestone }}
-                                </span>
+                                <div class="flex shrink-0 items-center gap-1">
+                                    <span
+                                        class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-700"
+                                    >
+                                        {{ item.milestone }}
+                                    </span>
+                                    <span
+                                        class="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800 ring-1 ring-inset ring-emerald-200/80"
+                                    >
+                                        Live
+                                    </span>
+                                </div>
                             </div>
                             <p
                                 class="mt-0.5 text-xs leading-snug"

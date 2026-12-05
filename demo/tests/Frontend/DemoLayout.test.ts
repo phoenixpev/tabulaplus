@@ -86,7 +86,7 @@ describe('DemoLayout.vue', () => {
         document.body.innerHTML = ''
     })
 
-    it('renders all 8 showcase routes with upcoming pills and Orders Directory back link', () => {
+    it('renders all 8 showcase routes with live M1 links, upcoming pills, and Orders Directory back link', () => {
         const wrapper = mountDemoLayout()
 
         try {
@@ -100,12 +100,22 @@ describe('DemoLayout.vue', () => {
                 expect(nav.text()).toContain(expected.description)
             }
 
-            const disabledItems = nav.findAll('[aria-disabled="true"]')
-            expect(disabledItems).toHaveLength(8)
-            expect(nav.findAll('a')).toHaveLength(0)
+            const liveLinks = nav.findAll('a')
+            expect(liveLinks).toHaveLength(2)
+            expect(liveLinks.map((link) => link.attributes('href'))).toEqual([
+                '/demo/orders',
+                '/demo/headless',
+            ])
+            for (const link of liveLinks) {
+                expect(link.text()).toContain('Live')
+                expect(link.text()).not.toContain('Upcoming')
+            }
 
-            for (const item of items) {
+            const disabledItems = nav.findAll('[aria-disabled="true"]')
+            expect(disabledItems).toHaveLength(6)
+            for (const item of disabledItems) {
                 expect(item.text()).toContain('Upcoming')
+                expect(item.text()).not.toContain('Live')
             }
 
             const backLink = wrapper.findAll('a[href="/"]').find((el) => el.text().includes('Orders Directory'))
@@ -186,10 +196,13 @@ describe('DemoLayout.vue', () => {
 
             expect(ordersLink.exists()).toBe(true)
             expect(ordersLink.attributes('aria-current')).toBe('page')
+            expect(ordersLink.text()).toContain('Live')
             expect(ordersLink.text()).not.toContain('Upcoming')
 
             expect(headlessLink.exists()).toBe(true)
             expect(headlessLink.attributes('aria-current')).toBeUndefined()
+            expect(headlessLink.text()).toContain('Live')
+            expect(headlessLink.text()).not.toContain('Upcoming')
 
             expect(nav.find('a[href="/demo/components"]').exists()).toBe(false)
             const upcomingItems = nav.findAll('[aria-disabled="true"]')
