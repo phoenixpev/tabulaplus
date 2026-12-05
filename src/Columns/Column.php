@@ -4,16 +4,23 @@ declare(strict_types=1);
 
 namespace Tabula\Columns;
 
+use BackedEnum;
+use Carbon\CarbonImmutable;
 use Closure;
+use DateTimeInterface;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Support\Traits\Macroable;
+use InvalidArgumentException;
 use Tabula\Components\CellComponent;
 use Tabula\Components\Cells\TextCell;
+use Tabula\Components\ComponentInteraction;
 use Tabula\Enums\Alignment;
 use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PinPosition;
 use Tabula\Enums\WrapMode;
+use Tabula\Exceptions\InvalidEditableColumnException;
+use UnitEnum;
 
 /**
  * Base declarative table column definition and schema serializer.
@@ -30,10 +37,19 @@ class Column
 
     protected string $attribute;
 
+    protected ?string $jsonPath = null;
+
     /** @var CellComponent<TRow> */
     protected CellComponent $component;
 
     protected ?Closure $valueResolver = null;
+
+    protected ?Closure $cellToneResolver = null;
+
+    protected ?Closure $cellTooltipResolver = null;
+
+    /** @var list<array{kind: string, operator: string, value: mixed, tone: string, tooltip: string|null, days?: int}> */
+    protected array $highlightRules = [];
 
     /** @var list<string> */
     protected array $selectColumns = [];
@@ -122,9 +138,50 @@ class Column
         return $this;
     }
 
+    public function jsonPath(string $path): static
+    {
+        $this->jsonPath = $path;
+        $this->attribute = $path;
+
+        return $this;
+    }
+
     public function value(Closure $resolver): static
     {
         $this->valueResolver = $resolver;
+
+        return $this;
+    }
+
+    public function cellTone(Closure $resolver): static
+    {
+        $this->cellToneResolver = $resolver;
+
+        return $this;
+    }
+
+    public function cellTooltip(Closure $resolver): static
+    {
+        $this->cellTooltipResolver = $resolver;
+
+        return $this;
+    }
+
+    public function highlightWhen(string $operator, mixed $value, string $tone, ?string $tooltip = null): static
+    {
+        $allowed = ['<', '<=', '=', '==', '!=', '>=', '>', 'between'];
+
+        if (! in_array($operator, $allowed, true)) {
+            throw new InvalidArgumentException("Unsupported highlightWhen operator [{$operator}].");
+        }
+
+        $this->highlightRules[] = [
+            'kind' => 'value',
+            'operator' => $operator,
+            'value' => $value,
+            'tone' => $tone,
+            'tooltip' => $tooltip,
+        ];
 
         return $this;
     }
@@ -314,6 +371,16 @@ class Column
         return $this->attribute;
     }
 
+    public function getJsonPath(): ?string
+    {
+        return $this->jsonPath;
+    }
+
+    public function hasJsonPath(): bool
+    {
+        return $this->jsonPath !== null;
+    }
+
     /**
      * @return CellComponent<TRow>
      */
@@ -482,7 +549,26 @@ class Column
 
     public function usesDotRelation(): bool
     {
-        return str_contains($this->attribute, '.');
+        return $this->jsonPath === null && str_contains($this->attribute, '.');
+    }
+
+    public function assertValidEditableConfiguration(): void
+    {
+        if (! $this->component->usesDefaultSave()) {
+            return;
+        }
+
+        if ($this instanceof ComputedColumn || $this instanceof CountColumn || $this instanceof SumColumn || $this instanceof ExistsColumn) {
+            throw InvalidEditableColumnException::forColumn($this->key, $this::class, 'aggregate_or_computed');
+        }
+
+        if ($this->valueResolver !== null) {
+            throw InvalidEditableColumnException::forColumn($this->key, $this::class, 'value_closure');
+        }
+
+        if ($this->jsonPath === null && $this->usesDotRelation()) {
+            throw InvalidEditableColumnException::forColumn($this->key, $this::class, 'dot_relation');
+        }
     }
 
     /**
@@ -494,7 +580,177 @@ class Column
             return ($this->valueResolver)($row);
         }
 
+        if ($this->jsonPath !== null) {
+            return data_get($row, str_replace('->', '.', $this->jsonPath));
+        }
+
         return data_get($row, $this->attribute);
+    }
+
+    /**
+     * Resolve sparse per-cell highlight metadata (tone and/or tooltip).
+     *
+     * @param  TRow  $row
+     * @return array{tone?: string, tooltip?: string}
+     */
+    public function resolveCellMeta(
+        mixed $row,
+        mixed $rawValue,
+        string $timezone = 'UTC',
+        ?string $nowIso = null,
+    ): array {
+        $tone = null;
+        $tooltip = null;
+
+        if ($this->highlightRules !== []) {
+            $now = $nowIso !== null && $nowIso !== ''
+                ? CarbonImmutable::parse($nowIso)->setTimezone($timezone)
+                : CarbonImmutable::now($timezone);
+
+            foreach ($this->highlightRules as $rule) {
+                if ($this->matchesHighlightRule($rule, $rawValue, $timezone, $now)) {
+                    $tone = $rule['tone'];
+                    $tooltip = $rule['tooltip'];
+
+                    break;
+                }
+            }
+        }
+
+        if ($this->cellToneResolver !== null) {
+            $resolvedTone = ($this->cellToneResolver)($row);
+
+            if (is_string($resolvedTone) && $resolvedTone !== '') {
+                $tone = $resolvedTone;
+            }
+        }
+
+        if ($this->cellTooltipResolver !== null) {
+            $resolvedTooltip = ($this->cellTooltipResolver)($row);
+
+            if (is_string($resolvedTooltip) && $resolvedTooltip !== '') {
+                $tooltip = $resolvedTooltip;
+            }
+        }
+
+        $meta = [];
+
+        if (is_string($tone) && $tone !== '') {
+            $meta['tone'] = $tone;
+        }
+
+        if (is_string($tooltip) && $tooltip !== '') {
+            $meta['tooltip'] = $tooltip;
+        }
+
+        return $meta;
+    }
+
+    /**
+     * @param  array{kind: string, operator: string, value: mixed, tone: string, tooltip: string|null, days?: int}  $rule
+     */
+    private function matchesHighlightRule(array $rule, mixed $rawValue, string $timezone, CarbonImmutable $now): bool
+    {
+        if ($rule['kind'] !== 'value') {
+            $date = $this->parseDateForHighlight($rawValue, $timezone);
+
+            if ($date === null) {
+                return false;
+            }
+
+            return match ($rule['kind']) {
+                'date_past' => $date->lt($now),
+                'date_future' => $date->gt($now),
+                'date_today' => $date->isSameDay($now),
+                'date_within_days' => $this->matchesWithinDays($date, $now, (int) ($rule['days'] ?? 0)),
+                default => false,
+            };
+        }
+
+        $normalized = $rawValue instanceof BackedEnum
+            ? $rawValue->value
+            : ($rawValue instanceof UnitEnum ? $rawValue->name : $rawValue);
+
+        $target = $rule['value'];
+        $op = $rule['operator'];
+
+        if ($op === '=' || $op === '==') {
+            return is_numeric($normalized) && is_numeric($target)
+                ? (float) $normalized === (float) $target
+                : $normalized === $target;
+        }
+
+        if ($op === '!=') {
+            return is_numeric($normalized) && is_numeric($target)
+                ? (float) $normalized !== (float) $target
+                : $normalized !== $target;
+        }
+
+        if ($normalized === null || $normalized === '') {
+            return false;
+        }
+
+        if ($op === 'between') {
+            if (! is_array($target) || count($target) < 2) {
+                return false;
+            }
+
+            $min = $target[0] ?? null;
+            $max = $target[1] ?? null;
+
+            if (! is_numeric($normalized) || ! is_numeric($min) || ! is_numeric($max)) {
+                return false;
+            }
+
+            $num = (float) $normalized;
+
+            return $num >= (float) $min && $num <= (float) $max;
+        }
+
+        if (! is_numeric($normalized) || ! is_numeric($target)) {
+            return false;
+        }
+
+        $left = (float) $normalized;
+        $right = (float) $target;
+
+        return match ($op) {
+            '<' => $left < $right,
+            '<=' => $left <= $right,
+            '>' => $left > $right,
+            '>=' => $left >= $right,
+            default => false,
+        };
+    }
+
+    private function matchesWithinDays(CarbonImmutable $date, CarbonImmutable $now, int $days): bool
+    {
+        if ($days >= 0) {
+            return $date->gte($now) && $date->lte($now->addDays($days));
+        }
+
+        return $date->lte($now) && $date->gte($now->addDays($days));
+    }
+
+    private function parseDateForHighlight(mixed $value, string $timezone): ?CarbonImmutable
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        if ($value instanceof DateTimeInterface) {
+            return CarbonImmutable::instance($value)->setTimezone($timezone);
+        }
+
+        if (is_string($value)) {
+            try {
+                return CarbonImmutable::parse($value, $timezone);
+            } catch (\Throwable) {
+                return null;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -523,6 +779,15 @@ class Column
      */
     public function toSchema(Request $request): array
     {
+        $this->assertValidEditableConfiguration();
+
+        $interactions = array_map(
+            static fn (mixed $interaction): mixed => $interaction instanceof ComponentInteraction
+                ? $interaction->toSchema()
+                : $interaction,
+            $this->component->interactions(),
+        );
+
         return [
             'key' => $this->key,
             'label' => $this->label,
@@ -545,7 +810,7 @@ class Column
             'component' => [
                 'name' => $this->component->component(),
                 'props' => $this->component->schemaProps($request),
-                'interactions' => $this->component->interactions(),
+                'interactions' => $interactions,
             ],
             'meta' => $this->meta,
         ];

@@ -35,6 +35,10 @@ final class TableGetController
         [, $table] = $this->registry->resolveAuthorizedTable($request);
         $config = $table->resolveConfig();
 
+        foreach ($table->columns() as $column) {
+            $column->assertValidEditableConfiguration();
+        }
+
         $state = $this->validator->validate($table, $config, $request, isWebPageVisit: false);
         $includeSchema = $this->shouldIncludeSchema($request);
 

@@ -22,8 +22,10 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @property bool $is_priority
  * @property CarbonImmutable|null $ordered_at
  * @property CarbonImmutable|null $shipped_at
+ * @property CarbonImmutable|null $due_at
  * @property string|null $notes
  * @property string|null $internal_secret
+ * @property array<string, mixed>|null $metadata
  */
 final class Order extends Model
 {
@@ -41,6 +43,8 @@ final class Order extends Model
             'is_priority' => 'boolean',
             'ordered_at' => 'immutable_datetime',
             'shipped_at' => 'immutable_datetime',
+            'due_at' => 'immutable_datetime',
+            'metadata' => 'array',
         ];
     }
 

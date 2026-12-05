@@ -11,7 +11,11 @@ use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Tabula\AbstractTable;
+use Tabula\Actions\Action;
+use Tabula\Actions\ActionGroup;
+use Tabula\Actions\SelectionConfig;
 use Tabula\Columns\Column;
+use Tabula\Components\ComponentInteraction;
 use Tabula\Enums\PinPosition;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Filters\Filter;
@@ -42,7 +46,7 @@ final class TablePayloadSerializer
      *     charts: array<string, mixed>,
      *     meta: array<string, mixed>,
      *     state: array<string, mixed>,
-     *     endpoints: array<string, string>,
+     *     endpoints: array<string, string|null>,
      *     debug: array<string, mixed>|null,
      * }
      */
@@ -54,6 +58,10 @@ final class TablePayloadSerializer
         Request $request,
         bool $includeSchema = true,
     ): array {
+        foreach ($table->columns() as $column) {
+            $column->assertValidEditableConfiguration();
+        }
+
         $context = $execution->context;
         $schema = $this->buildSchema($table, $config, $state, $context->visibleColumns, $context->visibleFilters, $request);
         $schemaHash = hash('sha256', json_encode($schema, JSON_THROW_ON_ERROR));
@@ -82,6 +90,75 @@ final class TablePayloadSerializer
             'endpoints' => $endpoints,
             'debug' => $execution->debug,
         ];
+    }
+
+    /**
+     * Serialize a single model/row into the frozen TableRow envelope.
+     *
+     * @return array<string, mixed>
+     */
+    public function serializeRow(
+        AbstractTable $table,
+        TableConfig $config,
+        mixed $row,
+        Request $request,
+        ?TableQueryContext $context = null,
+    ): array {
+        $visibleColumns = $context?->visibleColumns ?? array_values(array_filter(
+            $table->columns(),
+            static fn (Column $col): bool => $col->isVisible($request),
+        ));
+
+        $timezone = $context?->state->timezone ?? $config->resolveTimezone($request);
+        $now = $context?->state->now ?? CarbonImmutable::now('UTC')->toIso8601ZuluString();
+
+        $queryContext = $context ?? new TableQueryContext(
+            table: $table,
+            config: $config,
+            state: new TableQueryState(now: $now, timezone: $timezone),
+            request: $request,
+            visibleColumns: $visibleColumns,
+            visibleFilters: [],
+            endpoint: 'set',
+        );
+
+        $rowActions = $this->flattenAuthorizedActions($table->rowActions(), $request);
+        $bulkActions = $this->flattenAuthorizedActions($table->bulkActions(), $request);
+
+        return $this->serializeSingleRow(
+            table: $table,
+            config: $config,
+            context: $queryContext,
+            row: $row,
+            request: $request,
+            rowActions: $rowActions,
+            bulkActions: $bulkActions,
+            actionAuthManyMaps: [],
+            interactionAuthManyMaps: [],
+            timezone: $timezone,
+            now: $now,
+        );
+    }
+
+    public function resolveRowVersion(TableConfig $config, mixed $row): ?string
+    {
+        $versionColumn = $config->getVersionColumn();
+
+        if ($versionColumn === null) {
+            return null;
+        }
+
+        $rawVersion = data_get($row, $versionColumn);
+
+        if ($rawVersion instanceof DateTimeInterface) {
+            return CarbonImmutable::instance($rawVersion)->utc()->toIso8601String();
+        }
+
+        if ($rawVersion !== null) {
+            return (string) $rawVersion;
+        }
+
+        return null;
     }
 
     /**
@@ -120,6 +197,40 @@ final class TablePayloadSerializer
         $primaryLocale = strtolower(explode('_', str_replace('-', '_', $locale))[0]);
         $rtlLocales = $this->resolveRtlLocales();
 
+        $selectionConfig = $config->getSelectionConfig();
+        $bulkActionItems = $table->bulkActions();
+        $rowSelectionEnabled = $this->isRowSelectionEnabled($config, $selectionConfig, $bulkActionItems);
+        $selectAllMatchingEnabled = $this->isSelectAllMatchingEnabled($config, $selectionConfig);
+        $selectionSummaryKeys = array_keys($config->getSelectionSummaries());
+
+        $selectionSchema = $selectionConfig !== null
+            ? $selectionConfig->toSchema($rowSelectionEnabled, $selectAllMatchingEnabled, $selectionSummaryKeys)
+            : [
+                'enabled' => $rowSelectionEnabled,
+                'select_all_matching' => $selectAllMatchingEnabled,
+                'summaries' => $selectionSummaryKeys,
+                'match_columns' => [],
+                'match_reason' => null,
+            ];
+
+        $rowComponentInteractions = $rowComponent !== null
+            ? array_map(
+                static fn (mixed $interaction): mixed => $interaction instanceof ComponentInteraction
+                    ? $interaction->toSchema()
+                    : $interaction,
+                $rowComponent->interactions(),
+            )
+            : [];
+
+        $emptyStateSchema = $table->emptyState()?->toSchema($request) ?? [
+            'heading' => trans('tabula::tabula.empty.heading'),
+            'description' => trans('tabula::tabula.empty.description'),
+            'icon' => 'inbox',
+            'action' => null,
+            'filtered_heading' => trans('tabula::tabula.empty.filtered_heading'),
+            'filtered_description' => trans('tabula::tabula.empty.filtered_description'),
+        ];
+
         return [
             'name' => $table->name(),
             'schema_version' => $table->schemaVersion(),
@@ -142,9 +253,9 @@ final class TablePayloadSerializer
                 'density_toggle' => $config->allowsDensityToggle(),
                 'keyboard_navigation' => $config->allowsKeyboardNavigation(),
                 'row_expanding' => false,
-                'row_selection' => $config->allowsRowSelection(),
-                'select_all_matching' => $config->allowsSelectAllMatching(),
-                'selection_summaries' => false,
+                'row_selection' => $rowSelectionEnabled,
+                'select_all_matching' => $selectAllMatchingEnabled,
+                'selection_summaries' => $selectionSummaryKeys !== [],
                 'saved_views' => $config->allowsSavedViews(),
                 'shared_views' => $config->allowsSharedViews(),
                 'component_interactions' => $hasInteractions,
@@ -177,14 +288,8 @@ final class TablePayloadSerializer
             'column_sets' => [],
             'charts_enabled' => false,
             'filter_layout' => 'toolbar',
-            'selection' => [
-                'enabled' => $config->allowsRowSelection(),
-                'select_all_matching' => $config->allowsSelectAllMatching(),
-                'summaries' => [],
-                'match_columns' => [],
-                'match_reason' => null,
-            ],
-            'quick_create' => null,
+            'selection' => $selectionSchema,
+            'quick_create' => $table->quickCreate()?->toSchema($request),
             'mobile_layout' => [
                 'mode' => 'scroll',
                 'breakpoint' => 'md',
@@ -194,27 +299,20 @@ final class TablePayloadSerializer
             'default_density' => $config->getDefaultDensity()->value,
             'column_groups' => [],
             'tabs' => [],
-            'header_actions' => [],
-            'empty_state' => [
-                'heading' => trans('tabula::tabula.empty.heading'),
-                'description' => trans('tabula::tabula.empty.description'),
-                'icon' => 'inbox',
-                'action' => null,
-                'filtered_heading' => trans('tabula::tabula.empty.filtered_heading'),
-                'filtered_description' => trans('tabula::tabula.empty.filtered_description'),
-            ],
+            'header_actions' => $this->serializeActionsSchema($table->headerActions(), $request, forBulk: false),
+            'empty_state' => $emptyStateSchema,
             'search' => $searchConfig?->toSchema(),
             'row_component' => $rowComponent !== null
                 ? [
                     'name' => $rowComponent->component(),
                     'props' => $rowComponent->schemaProps($request),
-                    'interactions' => $rowComponent->interactions(),
+                    'interactions' => $rowComponentInteractions,
                 ]
                 : null,
             'columns' => $columnSchemas,
             'filters' => $filterSchemas,
-            'row_actions' => [],
-            'bulk_actions' => [],
+            'row_actions' => $this->serializeActionsSchema($table->rowActions(), $request, forBulk: false),
+            'bulk_actions' => $this->serializeActionsSchema($bulkActionItems, $request, forBulk: true),
             'exports' => null,
             'preference_driver' => $config->getPreferenceDriver(),
         ];
@@ -328,94 +426,340 @@ final class TablePayloadSerializer
         TableExecutionResult $execution,
         Request $request,
     ): array {
+        $pageModels = $execution->result->rows;
+        $rowActions = $this->flattenAuthorizedActions($table->rowActions(), $request);
+        $bulkActions = $this->flattenAuthorizedActions($table->bulkActions(), $request);
+
+        $actionAuthManyMaps = [];
+
+        foreach ($rowActions as $action) {
+            if ($action->hasAuthorizeMany()) {
+                $actionAuthManyMaps[$action->getKey()] = $action->evaluateAuthorizeMany($request, $pageModels);
+            }
+        }
+
+        $interactionAuthManyMaps = [];
+
+        foreach ($context->visibleColumns as $column) {
+            $colKey = $column->getKey();
+
+            foreach ($column->getComponent()->interactions() as $interaction) {
+                if ($interaction->hasAuthorizeMany()) {
+                    $interactionAuthManyMaps[$colKey][$interaction->getName()] = $interaction->evaluateAuthorizeMany($request, $pageModels);
+                }
+            }
+        }
+
+        $rowComponent = $table->rowComponent();
+
+        if ($rowComponent !== null) {
+            foreach ($rowComponent->interactions() as $interaction) {
+                if ($interaction instanceof ComponentInteraction && $interaction->hasAuthorizeMany()) {
+                    $interactionAuthManyMaps['_row'][$interaction->getName()] = $interaction->evaluateAuthorizeMany($request, $pageModels);
+                }
+            }
+        }
+
+        $timezone = $context->state->timezone;
+        $now = $context->state->now;
+        $rows = [];
+
+        foreach ($pageModels as $row) {
+            $rows[] = $this->serializeSingleRow(
+                table: $table,
+                config: $config,
+                context: $context,
+                row: $row,
+                request: $request,
+                rowActions: $rowActions,
+                bulkActions: $bulkActions,
+                actionAuthManyMaps: $actionAuthManyMaps,
+                interactionAuthManyMaps: $interactionAuthManyMaps,
+                timezone: $timezone,
+                now: $now,
+            );
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @param  list<Action<mixed>>  $rowActions
+     * @param  list<Action<mixed>>  $bulkActions
+     * @param  array<string, array<string|int, bool>>  $actionAuthManyMaps
+     * @param  array<string, array<string, array<string|int, bool>>>  $interactionAuthManyMaps
+     * @return array<string, mixed>
+     */
+    private function serializeSingleRow(
+        AbstractTable $table,
+        TableConfig $config,
+        TableQueryContext $context,
+        mixed $row,
+        Request $request,
+        array $rowActions,
+        array $bulkActions,
+        array $actionAuthManyMaps,
+        array $interactionAuthManyMaps,
+        string $timezone,
+        string $now,
+    ): array {
         $encoder = $this->rowKeyEncoders->encoder($config->getRowKeyEncoder());
         $tableScope = $this->rowKeyEncoders->tableScope($table);
         $routeScope = $this->rowKeyEncoders->routeScope($table);
         $actorScope = $this->rowKeyEncoders->actorScope($request);
 
         $rowKeyColumn = $config->getRowKey();
-        $versionColumn = $config->getVersionColumn();
-        $rowComponent = $table->rowComponent();
-        $selectable = $config->allowsRowSelection();
+        $rawKey = data_get($row, $rowKeyColumn);
 
-        $rows = [];
-
-        foreach ($execution->result->rows as $row) {
-            $rawKey = data_get($row, $rowKeyColumn);
-
-            if ((! is_int($rawKey) && ! is_string($rawKey)) || $rawKey === '') {
-                throw InvalidRowKeyException::malformed();
-            }
-
-            $encodedKey = $encoder->encode(
-                $rawKey,
-                $tableScope,
-                $routeScope,
-                $actorScope,
-            );
-
-            $version = null;
-
-            if ($versionColumn !== null) {
-                $rawVersion = data_get($row, $versionColumn);
-
-                if ($rawVersion instanceof DateTimeInterface) {
-                    $version = CarbonImmutable::instance($rawVersion)->utc()->toIso8601String();
-                } elseif ($rawVersion !== null) {
-                    $version = (string) $rawVersion;
-                }
-            }
-
-            $cells = [];
-            $componentProps = [];
-
-            foreach ($context->visibleColumns as $column) {
-                $colKey = $column->getKey();
-                $rawValue = $column->extractValue($row);
-                $component = $column->getComponent();
-
-                $cells[$colKey] = $component->serializeValue($rawValue, $row);
-                $rowProps = $component->rowProps($row, $rawValue, $request);
-
-                if ($rowProps !== []) {
-                    $componentProps[$colKey] = $rowProps;
-                }
-            }
-
-            if ($rowComponent !== null) {
-                $rowCompProps = $rowComponent->rowProps($row, $request);
-
-                if ($rowCompProps !== []) {
-                    $componentProps['_row'] = $rowCompProps;
-                }
-            }
-
-            $serializedRow = [
-                '_key' => $encodedKey,
-                '_ref' => null,
-                '_version' => $version,
-                '_tone' => $table->rowTone($row),
-                '_url' => $table->rowUrl($row, $request),
-                '_expandable' => false,
-                '_pinned' => null,
-                '_locked_by' => null,
-                '_selectable' => $selectable,
-                '_unselectable_reason' => null,
-                '_selection_cohort' => [],
-                '_bulk_actions' => [],
-                '_actions' => [],
-                '_action_meta' => [],
-                '_interactions' => [],
-                '_component_props' => $componentProps,
-                '_cell_meta' => [],
-                'cells' => $cells,
-                'meta' => [],
-            ];
-
-            $rows[] = $table->transformRow($serializedRow, $row, $context);
+        if ((! is_int($rawKey) && ! is_string($rawKey)) || $rawKey === '') {
+            throw InvalidRowKeyException::malformed();
         }
 
-        return $rows;
+        $encodedKey = $encoder->encode(
+            $rawKey,
+            $tableScope,
+            $routeScope,
+            $actorScope,
+        );
+
+        $version = $this->resolveRowVersion($config, $row);
+        $rowComponent = $table->rowComponent();
+
+        $cells = [];
+        $componentProps = [];
+        $cellMeta = [];
+        $interactionsMap = [];
+
+        foreach ($context->visibleColumns as $column) {
+            $colKey = $column->getKey();
+            $rawValue = $column->extractValue($row);
+            $component = $column->getComponent();
+
+            $cells[$colKey] = $component->serializeValue($rawValue, $row);
+            $rowProps = $component->rowProps($row, $rawValue, $request);
+
+            if ($rowProps !== []) {
+                $componentProps[$colKey] = $rowProps;
+            }
+
+            $resolvedCellMeta = $column->resolveCellMeta($row, $rawValue, $timezone, $now);
+
+            if ($resolvedCellMeta !== []) {
+                $cellMeta[$colKey] = $resolvedCellMeta;
+            }
+
+            $allowedColInteractions = [];
+
+            foreach ($component->interactions() as $interaction) {
+                $intName = $interaction->getName();
+                $batchMap = $interactionAuthManyMaps[$colKey][$intName] ?? null;
+
+                if ($this->resolveAuthorizedFromBatchOrCallback($batchMap, $rawKey, $encodedKey, fn (): bool => $interaction->isAuthorized($request, $row))) {
+                    $allowedColInteractions[] = $intName;
+                }
+            }
+
+            if ($allowedColInteractions !== []) {
+                $interactionsMap[$colKey] = $allowedColInteractions;
+            }
+        }
+
+        if ($rowComponent !== null) {
+            $rowCompProps = $rowComponent->rowProps($row, $request);
+
+            if ($rowCompProps !== []) {
+                $componentProps['_row'] = $rowCompProps;
+            }
+
+            $allowedRowInteractions = [];
+
+            foreach ($rowComponent->interactions() as $interaction) {
+                if (! $interaction instanceof ComponentInteraction) {
+                    continue;
+                }
+
+                $intName = $interaction->getName();
+                $batchMap = $interactionAuthManyMaps['_row'][$intName] ?? null;
+
+                if ($this->resolveAuthorizedFromBatchOrCallback($batchMap, $rawKey, $encodedKey, fn (): bool => $interaction->isAuthorized($request, $row))) {
+                    $allowedRowInteractions[] = $intName;
+                }
+            }
+
+            if ($allowedRowInteractions !== []) {
+                $interactionsMap['_row'] = $allowedRowInteractions;
+            }
+        }
+
+        $selectionConfig = $config->getSelectionConfig();
+        $rowSelectionEnabled = $this->isRowSelectionEnabled($config, $selectionConfig, $table->bulkActions());
+
+        $isSelectable = $rowSelectionEnabled
+            ? ($selectionConfig === null || $selectionConfig->isRowSelectable($row, $request))
+            : false;
+
+        $unselectableReason = ($rowSelectionEnabled && ! $isSelectable && $selectionConfig !== null)
+            ? $selectionConfig->unselectableReason($row, $request)
+            : null;
+
+        $selectionCohort = $selectionConfig !== null ? $selectionConfig->resolveCohort($row) : [];
+
+        foreach ($bulkActions as $bulkAction) {
+            if ($bulkAction->hasCohortConstraint()) {
+                $selectionCohort = array_merge($selectionCohort, $bulkAction->resolveCohort($row));
+            }
+        }
+
+        $allowedBulkActions = [];
+
+        foreach ($bulkActions as $bulkAction) {
+            if ($bulkAction->isRowEligible($row, $request) && $bulkAction->isAuthorized($request, $row)) {
+                $allowedBulkActions[] = $bulkAction->getKey();
+            }
+        }
+
+        $allowedRowActions = [];
+        $actionMeta = [];
+
+        foreach ($rowActions as $rowAction) {
+            $actionKey = $rowAction->getKey();
+            $batchMap = $actionAuthManyMaps[$actionKey] ?? null;
+
+            if (! $this->resolveAuthorizedFromBatchOrCallback($batchMap, $rawKey, $encodedKey, fn (): bool => $rowAction->isAuthorized($request, $row))) {
+                continue;
+            }
+
+            $allowedRowActions[] = $actionKey;
+            $meta = $rowAction->resolveRowMeta($row, $request);
+
+            if ($meta !== []) {
+                $actionMeta[$actionKey] = $meta;
+            }
+        }
+
+        $serializedRow = [
+            '_key' => $encodedKey,
+            '_ref' => null,
+            '_version' => $version,
+            '_tone' => $table->rowTone($row),
+            '_url' => $table->rowUrl($row, $request),
+            '_expandable' => false,
+            '_pinned' => null,
+            '_locked_by' => null,
+            '_selectable' => $isSelectable,
+            '_unselectable_reason' => $unselectableReason,
+            '_selection_cohort' => $selectionCohort,
+            '_bulk_actions' => $allowedBulkActions,
+            '_actions' => $allowedRowActions,
+            '_action_meta' => $actionMeta,
+            '_interactions' => $interactionsMap,
+            '_component_props' => $componentProps,
+            '_cell_meta' => $cellMeta,
+            'cells' => $cells,
+            'meta' => [],
+        ];
+
+        return $table->transformRow($serializedRow, $row, $context);
+    }
+
+    /**
+     * @param  array<string|int, bool>|null  $batchMap
+     * @param  callable(): bool  $fallback
+     */
+    private function resolveAuthorizedFromBatchOrCallback(
+        ?array $batchMap,
+        string|int $rawKey,
+        string $encodedKey,
+        callable $fallback,
+    ): bool {
+        if ($batchMap !== null) {
+            if (array_key_exists($encodedKey, $batchMap)) {
+                return (bool) $batchMap[$encodedKey];
+            }
+
+            if (array_key_exists($rawKey, $batchMap)) {
+                return (bool) $batchMap[$rawKey];
+            }
+        }
+
+        return $fallback();
+    }
+
+    /**
+     * @param  list<Action<mixed>|ActionGroup>  $items
+     * @return list<array<string, mixed>>
+     */
+    private function serializeActionsSchema(array $items, Request $request, bool $forBulk): array
+    {
+        $schemas = [];
+
+        foreach ($items as $item) {
+            if ($item instanceof ActionGroup) {
+                $groupSchema = $item->toSchema($request, $forBulk);
+
+                if ($groupSchema !== null) {
+                    $schemas[] = $groupSchema;
+                }
+
+                continue;
+            }
+
+            if ($item instanceof Action && $item->isAuthorizedForSchema($request)) {
+                $schemas[] = $item->toSchema($request, $forBulk);
+            }
+        }
+
+        return $schemas;
+    }
+
+    /**
+     * @param  list<Action<mixed>|ActionGroup>  $items
+     * @return list<Action<mixed>>
+     */
+    private function flattenAuthorizedActions(array $items, Request $request): array
+    {
+        $flat = [];
+
+        foreach ($items as $item) {
+            if ($item instanceof ActionGroup) {
+                if (! $item->isAuthorized($request)) {
+                    continue;
+                }
+
+                foreach ($item->getActions() as $child) {
+                    $flat[] = $child;
+                }
+
+                continue;
+            }
+
+            if ($item instanceof Action) {
+                $flat[] = $item;
+            }
+        }
+
+        return $flat;
+    }
+
+    /**
+     * @param  list<Action<mixed>|ActionGroup>  $bulkActions
+     */
+    private function isRowSelectionEnabled(
+        TableConfig $config,
+        ?SelectionConfig $selectionConfig,
+        array $bulkActions,
+    ): bool {
+        if ($config->hasExplicitRowSelection()) {
+            return $config->allowsRowSelection();
+        }
+
+        return $selectionConfig !== null || $bulkActions !== [];
+    }
+
+    private function isSelectAllMatchingEnabled(TableConfig $config, ?SelectionConfig $selectionConfig): bool
+    {
+        return $config->allowsSelectAllMatching()
+            && ($selectionConfig === null || $selectionConfig->getAllowSelectAllMatching() !== false);
     }
 
     /**

@@ -1,0 +1,29 @@
+<?php
+
+declare(strict_types=1);
+
+namespace {{ namespace }};
+
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\Request;
+use Tabula\AbstractTable;
+{{ imports }}
+final class {{ class }} extends AbstractTable
+{
+    public function authorize(Request $request): bool
+    {
+        return $request->user() !== null;
+    }
+
+    public function query(): Builder
+    {
+        return {{ queryBody }};
+    }
+
+    public function columns(): array
+    {
+        return [
+{{ columnsBody }}
+        ];
+    }
+}

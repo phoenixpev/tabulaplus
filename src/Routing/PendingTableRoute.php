@@ -12,8 +12,10 @@ use Illuminate\Routing\RouteGroup;
 use Illuminate\Routing\Router;
 use Illuminate\Support\Str;
 use Tabula\AbstractTable;
+use Tabula\Http\Controllers\TableActionController;
 use Tabula\Http\Controllers\TableGetController;
 use Tabula\Http\Controllers\TablePageController;
+use Tabula\Http\Controllers\TableSetController;
 
 /**
  * Fluent route builder returned by Route::table() supporting Mode A (API-only) and Mode B (Inertia page + data).
@@ -202,6 +204,10 @@ final class PendingTableRoute
 
         $baseUri = trim($this->uri, '/');
         $dataUri = $baseUri === '' ? 'data' : "{$baseUri}/data";
+        $setUri = $baseUri === '' ? 'set' : "{$baseUri}/set";
+        $actionUri = $baseUri === '' ? 'action' : "{$baseUri}/action";
+        $actionModalUri = "{$actionUri}/{action}/modal";
+        $actionStatusUri = "{$actionUri}/{batchId}";
 
         $enabled = $this->resolveEnabledEndpoints();
         $ownAttributes = $this->buildOwnGroupAttributes($localName);
@@ -212,7 +218,7 @@ final class PendingTableRoute
 
         $endpoints = [];
 
-        $this->router->group($groupAttributes, function () use ($enabled, $baseUri, $dataUri, &$endpoints): void {
+        $this->router->group($groupAttributes, function () use ($enabled, $baseUri, $dataUri, $setUri, $actionUri, $actionModalUri, $actionStatusUri, &$endpoints): void {
             if ($enabled['page']) {
                 $pageRoute = $this->router->get($baseUri, TablePageController::class)->name('page');
                 $this->applyRouteOptions($pageRoute, 'page');
@@ -224,6 +230,30 @@ final class PendingTableRoute
                 $getRoute = $this->router->get($getUri, TableGetController::class)->name('get');
                 $this->applyRouteOptions($getRoute, 'get');
                 $endpoints['get'] = (string) $getRoute->getName();
+            }
+
+            if ($enabled['set']) {
+                $setRoute = $this->router->post($setUri, TableSetController::class)->name('set');
+                $this->applyRouteOptions($setRoute, 'set');
+                $endpoints['set'] = (string) $setRoute->getName();
+            }
+
+            if ($enabled['action']) {
+                $actionRoute = $this->router->post($actionUri, [TableActionController::class, 'store'])->name('action');
+                $this->applyRouteOptions($actionRoute, 'action');
+                $endpoints['action'] = (string) $actionRoute->getName();
+            }
+
+            if ($enabled['action.modal']) {
+                $modalRoute = $this->router->get($actionModalUri, [TableActionController::class, 'modalProps'])->name('action.modal');
+                $this->applyRouteOptions($modalRoute, 'action.modal');
+                $endpoints['action.modal'] = (string) $modalRoute->getName();
+            }
+
+            if ($enabled['action.status']) {
+                $statusRoute = $this->router->get($actionStatusUri, [TableActionController::class, 'status'])->name('action.status');
+                $this->applyRouteOptions($statusRoute, 'action.status');
+                $endpoints['action.status'] = (string) $statusRoute->getName();
             }
         });
 
@@ -248,18 +278,27 @@ final class PendingTableRoute
     }
 
     /**
-     * @return array{page: bool, get: bool}
+     * @return array{page: bool, get: bool, set: bool, action: bool, 'action.modal': bool, 'action.status': bool}
      */
     private function resolveEnabledEndpoints(): array
     {
         $enabled = [
             'page' => $this->hasPage,
             'get' => true,
+            'set' => true,
+            'action' => true,
+            'action.modal' => true,
+            'action.status' => true,
         ];
 
         if ($this->only !== null) {
             $enabled['page'] = $this->hasPage && in_array('page', $this->only, true);
             $enabled['get'] = in_array('get', $this->only, true);
+            $enabled['set'] = in_array('set', $this->only, true);
+            $actionGroupEnabled = in_array('action', $this->only, true);
+            $enabled['action'] = $actionGroupEnabled;
+            $enabled['action.modal'] = $actionGroupEnabled || in_array('action.modal', $this->only, true);
+            $enabled['action.status'] = $actionGroupEnabled || in_array('action.status', $this->only, true);
         }
 
         if (in_array('page', $this->except, true)) {
@@ -268,6 +307,24 @@ final class PendingTableRoute
 
         if (in_array('get', $this->except, true)) {
             $enabled['get'] = false;
+        }
+
+        if (in_array('set', $this->except, true)) {
+            $enabled['set'] = false;
+        }
+
+        if (in_array('action', $this->except, true)) {
+            $enabled['action'] = false;
+            $enabled['action.modal'] = false;
+            $enabled['action.status'] = false;
+        }
+
+        if (in_array('action.modal', $this->except, true)) {
+            $enabled['action.modal'] = false;
+        }
+
+        if (in_array('action.status', $this->except, true)) {
+            $enabled['action.status'] = false;
         }
 
         return $enabled;

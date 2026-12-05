@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tabula\Query;
 
 use Carbon\CarbonImmutable;
+use DateTimeZone;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Model;
@@ -33,6 +34,10 @@ final class TableRequestValidator
         Request $request,
         bool $isWebPageVisit = false,
     ): TableQueryState {
+        foreach ($table->columns() as $column) {
+            $column->assertValidEditableConfiguration();
+        }
+
         $visibleColumns = $this->resolveVisibleColumns($table, $request);
         $visibleFilters = $this->resolveVisibleFilters($table, $request);
         $rawInput = $this->extractRawInput($config, $request);
@@ -75,6 +80,93 @@ final class TableRequestValidator
         }
 
         return $this->buildState($table, $config, $request, $visibleColumns, $visibleFilters, $validated);
+    }
+
+    /**
+     * Validate and normalize a non-paginated query state payload (e.g. selection_summary or select_all_matching).
+     *
+     * @param  array<string, mixed>  $queryInput
+     */
+    public function validateQueryStateArray(
+        AbstractTable $table,
+        TableConfig $config,
+        array $queryInput,
+        Request $request,
+    ): TableQueryState {
+        foreach ($table->columns() as $column) {
+            $column->assertValidEditableConfiguration();
+        }
+
+        $visibleColumns = $this->resolveVisibleColumns($table, $request);
+        $visibleFilters = $this->resolveVisibleFilters($table, $request);
+        $rawInput = $this->normalizeRawInput($queryInput, $visibleFilters);
+
+        $rules = $this->buildRules($table, $config, $request, $visibleColumns, $visibleFilters);
+        $rules['now'] = ['nullable', 'date'];
+        $rules['timezone'] = ['nullable', 'string', 'max:64'];
+
+        $visibleFilterKeys = array_map(
+            static fn (Filter $filter): string => $filter->getKey(),
+            $visibleFilters,
+        );
+
+        $unknownFilterKeys = $this->findUnknownFilterKeys($rawInput, $visibleFilterKeys);
+
+        if (! $config->usesStrictApiValidation() && $unknownFilterKeys !== []) {
+            foreach ($unknownFilterKeys as $unknownKey) {
+                unset($rawInput['filters'][$unknownKey]);
+            }
+
+            $unknownFilterKeys = [];
+        }
+
+        $validator = $this->makeValidator($rawInput, $rules, $unknownFilterKeys);
+
+        if ($validator->fails()) {
+            throw new ValidationException($validator);
+        }
+
+        /** @var array<string, mixed> $validated */
+        $validated = $validator->validated();
+
+        $state = $this->buildState($table, $config, $request, $visibleColumns, $visibleFilters, $validated);
+
+        $now = $state->now;
+
+        if (isset($validated['now']) && is_string($validated['now']) && $validated['now'] !== '') {
+            $now = CarbonImmutable::parse($validated['now'])->utc()->toIso8601ZuluString();
+        }
+
+        $timezone = $state->timezone;
+
+        if (isset($validated['timezone']) && is_string($validated['timezone']) && $validated['timezone'] !== '') {
+            try {
+                new DateTimeZone($validated['timezone']);
+                $timezone = $validated['timezone'];
+            } catch (\Throwable) {
+                // Keep resolved config timezone when invalid timezone string is passed.
+            }
+        }
+
+        if ($now === $state->now && $timezone === $state->timezone) {
+            return $state;
+        }
+
+        return new TableQueryState(
+            page: $state->page,
+            cursor: $state->cursor,
+            perPage: $state->perPage,
+            sort: $state->sort,
+            search: $state->search,
+            filters: $state->filters,
+            tab: $state->tab,
+            filterPresets: $state->filterPresets,
+            groupBy: $state->groupBy,
+            view: $state->view,
+            mode: $state->mode,
+            now: $now,
+            timezone: $timezone,
+        );
     }
 
     /**
