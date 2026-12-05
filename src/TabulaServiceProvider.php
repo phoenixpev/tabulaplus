@@ -5,10 +5,21 @@ declare(strict_types=1);
 namespace Tabula;
 
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Routing\Router;
 use Illuminate\Support\ServiceProvider;
+use Tabula\Query\DebugTelemetryCollector;
+use Tabula\Query\TablePayloadSerializer;
+use Tabula\Query\TableQueryEngine;
+use Tabula\Query\TableRequestValidator;
+use Tabula\Routing\RouteMacroRegistrar;
+use Tabula\Routing\TableRouteRegistry;
+use Tabula\Search\SearchQueryApplier;
+use Tabula\Security\DeterministicEncryptedRowKeyEncoder;
+use Tabula\Security\PlainRowKeyEncoder;
+use Tabula\Security\RowKeyEncoderManager;
 
 /**
- * Registers Tabula configuration, translations, singleton services, and publishable assets.
+ * Registers Tabula configuration, translations, singleton services, Route::table() macro, and publishable assets.
  */
 final class TabulaServiceProvider extends ServiceProvider
 {
@@ -22,11 +33,48 @@ final class TabulaServiceProvider extends ServiceProvider
         );
 
         $this->app->alias(TabulaManager::class, 'tabula');
+
+        $this->app->singleton(
+            TableRouteRegistry::class,
+            static fn (Container $app): TableRouteRegistry => new TableRouteRegistry($app->make('router')),
+        );
+
+        $this->app->singleton(DeterministicEncryptedRowKeyEncoder::class);
+        $this->app->singleton(PlainRowKeyEncoder::class);
+
+        $this->app->singleton(
+            RowKeyEncoderManager::class,
+            static fn (Container $app): RowKeyEncoderManager => new RowKeyEncoderManager($app->make(TabulaManager::class)),
+        );
+
+        $this->app->singleton(SearchQueryApplier::class);
+        $this->app->singleton(TableRequestValidator::class);
+
+        $this->app->singleton(
+            TableQueryEngine::class,
+            static fn (Container $app): TableQueryEngine => new TableQueryEngine($app->make(SearchQueryApplier::class)),
+        );
+
+        $this->app->singleton(
+            TablePayloadSerializer::class,
+            static fn (Container $app): TablePayloadSerializer => new TablePayloadSerializer(
+                $app->make(RowKeyEncoderManager::class),
+                $app->make(TableRouteRegistry::class),
+            ),
+        );
     }
 
     public function boot(): void
     {
         $this->loadTranslationsFrom(__DIR__.'/../lang', 'tabula');
+
+        DebugTelemetryCollector::registerListener();
+
+        if ($this->app->bound('router')) {
+            /** @var Router $router */
+            $router = $this->app->make('router');
+            (new RouteMacroRegistrar)->register($router, $this->app->make(TableRouteRegistry::class));
+        }
 
         if ($this->app->runningInConsole()) {
             $this->registerPublishables();
