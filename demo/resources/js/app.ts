@@ -2,6 +2,7 @@ import '../css/app.css'
 
 import { createInertiaApp } from '@inertiajs/vue3'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
+import { TabulaPlugin } from '@tabula'
 import { createApp, createSSRApp, h } from 'vue'
 
 /**
@@ -28,7 +29,7 @@ createInertiaApp({
             ? createSSRApp({ render: () => h(App, props) })
             : createApp({ render: () => h(App, props) })
 
-        app.use(plugin).use(VueQueryPlugin, { queryClient })
+        app.use(plugin).use(VueQueryPlugin, { queryClient }).use(TabulaPlugin)
 
         if (el) {
             app.mount(el)
