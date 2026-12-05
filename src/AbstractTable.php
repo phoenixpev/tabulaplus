@@ -13,7 +13,12 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
+use Tabula\Actions\Action;
+use Tabula\Actions\ActionGroup;
+use Tabula\Actions\EmptyState;
+use Tabula\Actions\QuickCreateConfig;
 use Tabula\Columns\Column;
+use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\RowComponent;
 use Tabula\Contracts\DataSource;
 use Tabula\Filters\Filter;
@@ -108,6 +113,46 @@ abstract class AbstractTable
     public function search(): ?SearchConfig
     {
         return SearchConfig::auto();
+    }
+
+    /**
+     * Table-level toolbar header actions.
+     *
+     * @return list<Action<TRow>|ActionGroup>
+     */
+    public function headerActions(): array
+    {
+        return [];
+    }
+
+    /**
+     * Single-row actions rendered per row.
+     *
+     * @return list<Action<TRow>|ActionGroup>
+     */
+    public function rowActions(): array
+    {
+        return [];
+    }
+
+    /**
+     * Bulk actions operating on selected rows or select-all-matching sets.
+     *
+     * @return list<Action<TRow>|ActionGroup>
+     */
+    public function bulkActions(): array
+    {
+        return [];
+    }
+
+    public function quickCreate(): ?QuickCreateConfig
+    {
+        return null;
+    }
+
+    public function emptyState(): ?EmptyState
+    {
+        return null;
     }
 
     public function schemaVersion(): int
@@ -225,7 +270,15 @@ abstract class AbstractTable
 
         $config = $table->resolveConfig();
 
-        if ($config->getEncryptInertiaHistory() === true && class_exists(Inertia::class)) {
+        foreach ($table->columns() as $column) {
+            $column->assertValidEditableConfiguration();
+        }
+
+        $encryptHistory = $config->getEncryptInertiaHistory();
+        $shouldEncryptHistory = $encryptHistory === true
+            || ($encryptHistory === 'auto' && $this->hasVisibleMaskedTextCell($table, $request));
+
+        if ($shouldEncryptHistory && class_exists(Inertia::class)) {
             Inertia::encryptHistory();
         }
 
@@ -243,5 +296,16 @@ abstract class AbstractTable
         $serializer = $container->make(TablePayloadSerializer::class);
 
         return $serializer->serialize($table, $config, $state, $execution, $request, includeSchema: true);
+    }
+
+    private function hasVisibleMaskedTextCell(AbstractTable $table, Request $request): bool
+    {
+        foreach ($table->columns() as $column) {
+            if ($column->isVisible($request) && $column->getComponent() instanceof MaskedTextCell) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

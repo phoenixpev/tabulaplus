@@ -15,6 +15,7 @@ use Illuminate\Support\Collection;
 use InvalidArgumentException;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
+use Tabula\Columns\ComputedColumn;
 use Tabula\Columns\CountColumn;
 use Tabula\Columns\ExistsColumn;
 use Tabula\Columns\SumColumn;
@@ -48,6 +49,10 @@ final class TableQueryEngine
         Request $request,
         array $options = [],
     ): TableExecutionResult {
+        foreach ($table->columns() as $column) {
+            $column->assertValidEditableConfiguration();
+        }
+
         $visibleColumns = [];
         $hiddenColumnKeys = [];
 
@@ -288,6 +293,12 @@ final class TableQueryEngine
 
         if ($selectColumns !== [] && $query->getQuery()->columns !== null) {
             $query->addSelect(array_values(array_unique($selectColumns)));
+        }
+
+        foreach ($visibleColumns as $column) {
+            if ($column instanceof ComputedColumn) {
+                $column->applySelectRaw($query);
+            }
         }
     }
 

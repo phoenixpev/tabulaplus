@@ -50,4 +50,57 @@ class DateColumn extends Column
 
         return $this;
     }
+
+    public function highlightWhenPast(string $tone, ?string $tooltip = null): static
+    {
+        $this->highlightRules[] = [
+            'kind' => 'date_past',
+            'operator' => '',
+            'value' => null,
+            'tone' => $tone,
+            'tooltip' => $tooltip,
+        ];
+
+        return $this;
+    }
+
+    public function highlightWhenFuture(string $tone, ?string $tooltip = null): static
+    {
+        $this->highlightRules[] = [
+            'kind' => 'date_future',
+            'operator' => '',
+            'value' => null,
+            'tone' => $tone,
+            'tooltip' => $tooltip,
+        ];
+
+        return $this;
+    }
+
+    public function highlightWhenToday(string $tone, ?string $tooltip = null): static
+    {
+        $this->highlightRules[] = [
+            'kind' => 'date_today',
+            'operator' => '',
+            'value' => null,
+            'tone' => $tone,
+            'tooltip' => $tooltip,
+        ];
+
+        return $this;
+    }
+
+    public function highlightWhenWithinDays(int $days, string $tone, ?string $tooltip = null): static
+    {
+        $this->highlightRules[] = [
+            'kind' => 'date_within_days',
+            'operator' => '',
+            'value' => null,
+            'tone' => $tone,
+            'tooltip' => $tooltip,
+            'days' => $days,
+        ];
+
+        return $this;
+    }
 }

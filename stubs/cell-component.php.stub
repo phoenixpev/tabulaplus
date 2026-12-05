@@ -1,0 +1,23 @@
+<?php
+
+declare(strict_types=1);
+
+namespace {{ namespace }};
+
+use Illuminate\Http\Request;
+{{ imports }}
+class {{ class }} extends {{ extends }}
+{
+    public function component(): string
+    {
+        return '{{ componentKey }}';
+    }
+
+    public function schemaProps(Request $request): array
+    {
+        return [
+            ...parent::schemaProps($request),
+        ];
+    }
+{{ interactionsMethod }}
+}

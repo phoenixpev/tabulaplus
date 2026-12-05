@@ -1,0 +1,1097 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tabula\Actions;
+
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Container\Container;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\Response;
+use Tabula\AbstractTable;
+use Tabula\Components\ComponentInteractionResult;
+use Tabula\Enums\ActionType;
+use Tabula\Enums\ExecutionMode;
+use Tabula\Events\TableActionExecuted;
+use Tabula\Exceptions\InvalidRowKeyException;
+use Tabula\Exceptions\InvalidUndoTokenException;
+use Tabula\Filters\Filter;
+use Tabula\Jobs\RunBulkActionJob;
+use Tabula\Query\TableExecutionContext;
+use Tabula\Query\TablePayloadSerializer;
+use Tabula\Query\TableQueryContext;
+use Tabula\Query\TableQueryEngine;
+use Tabula\Query\TableQueryState;
+use Tabula\Query\TableRequestValidator;
+use Tabula\Routing\TableRouteRegistry;
+use Tabula\Security\ActorResolver;
+use Tabula\Security\RowKeyEncoderManager;
+use Tabula\TableConfig;
+
+/**
+ * Orchestrates validation, authorization, cohort/TOCTOU enforcement, sync/queued execution, downloads, and undo for actions.
+ */
+final class ActionExecutor
+{
+    public function __construct(
+        private readonly RowKeyEncoderManager $rowKeyEncoders,
+        private readonly TableRequestValidator $validator,
+        private readonly TableQueryEngine $engine,
+        private readonly TablePayloadSerializer $serializer,
+        private readonly TableRouteRegistry $routeRegistry,
+        private readonly UndoTokenStore $undoStore,
+        private readonly ActorResolver $actorResolver,
+    ) {}
+
+    public function executeRequest(AbstractTable $table, TableConfig $config, Request $request): Response
+    {
+        $scope = (string) $request->input('scope', '');
+
+        return match ($scope) {
+            'table' => $this->executeTableAction($table, $config, $request),
+            'row', 'detail' => $this->executeRowAction($table, $config, $request, $scope),
+            'bulk' => $this->executeBulkAction($table, $config, $request),
+            'undo' => $this->executeUndo($table, $config, $request),
+            default => throw ValidationException::withMessages([
+                'scope' => ['The selected scope is invalid.'],
+            ]),
+        };
+    }
+
+    public function findAction(AbstractTable $table, string $actionKey, ?string $scope = null, ?Request $request = null): ?Action
+    {
+        $groups = match ($scope) {
+            'table' => [$table->headerActions()],
+            'row', 'detail' => [$table->rowActions()],
+            'bulk' => [$table->bulkActions()],
+            default => [$table->headerActions(), $table->rowActions(), $table->bulkActions()],
+        };
+
+        foreach ($groups as $items) {
+            foreach ($items as $item) {
+                if ($item instanceof ActionGroup) {
+                    if ($request !== null && ! $item->isAuthorized($request)) {
+                        continue;
+                    }
+
+                    foreach ($item->getActions() as $child) {
+                        if ($child->getKey() === $actionKey) {
+                            return $child;
+                        }
+                    }
+
+                    continue;
+                }
+
+                if ($item instanceof Action && $item->getKey() === $actionKey) {
+                    return $item;
+                }
+            }
+        }
+
+        if ($scope === 'table' || $scope === null) {
+            $emptyAction = $table->emptyState()?->getAction();
+
+            if ($emptyAction instanceof Action && $emptyAction->getKey() === $actionKey) {
+                return $emptyAction;
+            }
+        }
+
+        return null;
+    }
+
+    private function executeTableAction(AbstractTable $table, TableConfig $config, Request $request): Response
+    {
+        $actionKey = (string) $request->input('action', '');
+        $action = $this->findAction($table, $actionKey, 'table', $request);
+
+        if ($action === null) {
+            return $this->notFoundResponse();
+        }
+
+        if (! $action->isAuthorized($request)) {
+            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
+
+        $rawInput = $this->extractInputArray($request);
+        $validatedInput = $action->validateInput($rawInput, $request, $this->precognitionValidateOnly($request));
+
+        if ($this->isPrecognition($request)) {
+            return $this->precognitionSuccessResponse();
+        }
+
+        $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
+        $outcome = $this->runTransactional($action->isTransactional(), static fn (): mixed => $action->execute(null, $validatedInput, $request, $context));
+
+        if ($outcome instanceof Response) {
+            $this->dispatchActionExecuted($table, $action->getKey(), 'table', 0, [], [], $request);
+
+            return $outcome;
+        }
+
+        $result = $outcome instanceof ActionResult ? $outcome : ActionResult::success();
+        $this->dispatchActionExecuted($table, $action->getKey(), 'table', 1, [], [], $request);
+
+        return $this->serializeActionResult($table, $config, $action, $result, $request);
+    }
+
+    private function executeRowAction(AbstractTable $table, TableConfig $config, Request $request, string $scope): Response
+    {
+        $actionKey = (string) $request->input('action', '');
+        $rowKey = $request->input('row_key');
+
+        if (! is_string($rowKey) || $rowKey === '') {
+            throw ValidationException::withMessages([
+                'row_key' => ['The row_key field is required.'],
+            ]);
+        }
+
+        $action = $this->findAction($table, $actionKey, $scope, $request);
+
+        if ($action === null) {
+            return $this->notFoundResponse();
+        }
+
+        try {
+            $decodedId = $this->decodeRowKey($table, $config, $request, $rowKey);
+        } catch (InvalidRowKeyException) {
+            return $this->unauthorizedResponse();
+        }
+
+        $query = $table->query();
+
+        if ($action->includesTrashed() && $query->hasMacro('withTrashed')) {
+            $query->withTrashed();
+        }
+
+        $qualifiedKey = $query->getModel()->qualifyColumn($config->getRowKey());
+        $model = $query->where($qualifiedKey, $decodedId)->first();
+
+        if (! $model instanceof Model) {
+            return $this->notFoundResponse();
+        }
+
+        if (! $action->isAuthorized($request, $model)) {
+            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
+
+        $rawInput = $this->extractInputArray($request);
+        $validatedInput = $action->validateInput($rawInput, $request, $this->precognitionValidateOnly($request));
+
+        if ($this->isPrecognition($request)) {
+            return $this->precognitionSuccessResponse();
+        }
+
+        $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
+        $outcome = $this->runTransactional($action->isTransactional(), static fn (): mixed => $action->execute($model, $validatedInput, $request, $context));
+
+        if ($outcome instanceof Response) {
+            $this->dispatchActionExecuted($table, $action->getKey(), $scope, 1, [$rowKey], [], $request);
+
+            return $outcome;
+        }
+
+        $result = $outcome instanceof ActionResult ? $outcome : ActionResult::success();
+        $this->dispatchActionExecuted($table, $action->getKey(), $scope, 1, [$rowKey], [], $request);
+
+        return $this->serializeActionResult($table, $config, $action, $result, $request);
+    }
+
+    private function executeBulkAction(AbstractTable $table, TableConfig $config, Request $request): Response
+    {
+        $actionKey = (string) $request->input('action', '');
+        $action = $this->findAction($table, $actionKey, 'bulk', $request);
+
+        if ($action === null) {
+            return $this->notFoundResponse();
+        }
+
+        if (! $action->isAuthorized($request)) {
+            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
+
+        $rawInput = $this->extractInputArray($request);
+        $validatedInput = $action->validateInput($rawInput, $request, $this->precognitionValidateOnly($request));
+
+        if ($this->isPrecognition($request)) {
+            return $this->precognitionSuccessResponse();
+        }
+
+        $selectAllMatching = (bool) $request->boolean('select_all_matching', false);
+        $selectionConfig = $config->getSelectionConfig();
+
+        if ($selectAllMatching) {
+            return $this->executeSelectAllMatchingBulk($table, $config, $selectionConfig, $action, $validatedInput, $request);
+        }
+
+        return $this->executeExplicitKeysBulk($table, $config, $selectionConfig, $action, $validatedInput, $request);
+    }
+
+    /**
+     * @param  array<string, mixed>  $validatedInput
+     */
+    private function executeExplicitKeysBulk(
+        AbstractTable $table,
+        TableConfig $config,
+        ?SelectionConfig $selectionConfig,
+        Action $action,
+        array $validatedInput,
+        Request $request,
+    ): Response {
+        $rawKeys = $request->input('keys', []);
+
+        if (! is_array($rawKeys) || $rawKeys === []) {
+            throw ValidationException::withMessages([
+                'keys' => ['At least one row must be selected.'],
+            ]);
+        }
+
+        $tokens = array_values(array_map('strval', $rawKeys));
+        $decodedIds = [];
+
+        foreach ($tokens as $token) {
+            try {
+                $decodedIds[] = $this->decodeRowKey($table, $config, $request, $token);
+            } catch (InvalidRowKeyException) {
+                return $this->unauthorizedResponse();
+            }
+        }
+
+        $uniqueIds = array_values(array_unique($decodedIds));
+
+        $query = $table->query();
+
+        if ($action->includesTrashed() && $query->hasMacro('withTrashed')) {
+            $query->withTrashed();
+        }
+
+        $rowKeyCol = $config->getRowKey();
+        $qualifiedKey = $query->getModel()->qualifyColumn($rowKeyCol);
+
+        /** @var EloquentCollection<int, Model> $models */
+        $models = $query->whereIn($qualifiedKey, $uniqueIds)->get();
+
+        if ($models->count() < count($uniqueIds)) {
+            return $this->notFoundResponse();
+        }
+
+        $table->authorizeMany($models, $request);
+
+        $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
+        $unselectableKeys = [];
+        $ineligibleKeys = [];
+
+        foreach ($models as $model) {
+            $encoded = $context->encodeRowKey($model);
+
+            if ($selectionConfig !== null && ! $selectionConfig->isRowSelectable($model, $request)) {
+                $unselectableKeys[] = $encoded;
+            }
+
+            if (! $action->isRowEligible($model, $request)) {
+                $ineligibleKeys[] = $encoded;
+            }
+
+            if (! $action->isAuthorized($request, $model)) {
+                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            }
+        }
+
+        if ($unselectableKeys !== []) {
+            throw ValidationException::withMessages([
+                'keys' => ['Selection contains rows that cannot be selected: '.implode(', ', $unselectableKeys)],
+            ]);
+        }
+
+        if ($ineligibleKeys !== []) {
+            throw ValidationException::withMessages([
+                'keys' => ['Selection contains rows ineligible for this action: '.implode(', ', $ineligibleKeys)],
+            ]);
+        }
+
+        $firstModel = $models->first();
+
+        if ($firstModel instanceof Model) {
+            if ($selectionConfig !== null && $selectionConfig->hasCohortConstraint()) {
+                $expectedCohort = $selectionConfig->resolveCohort($firstModel);
+
+                foreach ($models as $model) {
+                    if ($selectionConfig->resolveCohort($model) !== $expectedCohort) {
+                        throw ValidationException::withMessages([
+                            'keys' => [$selectionConfig->getMatchReason() ?? 'Selected rows must belong to the same cohort.'],
+                        ]);
+                    }
+                }
+            }
+
+            if ($action->hasCohortConstraint()) {
+                $expectedActionCohort = $action->resolveCohort($firstModel);
+
+                foreach ($models as $model) {
+                    if ($action->resolveCohort($model) !== $expectedActionCohort) {
+                        throw ValidationException::withMessages([
+                            'keys' => [$action->getMatchReason() ?? 'Selected rows must satisfy this action\'s cohort constraint.'],
+                        ]);
+                    }
+                }
+            }
+        }
+
+        $totalRows = $models->count();
+
+        if ($totalRows > $action->getMaxRecords()) {
+            throw ValidationException::withMessages([
+                'keys' => ["Selected rows ({$totalRows}) exceed maximum allowed ({$action->getMaxRecords()})."],
+            ]);
+        }
+
+        if ($this->shouldQueueBulk($action, $totalRows)) {
+            $state = $this->validator->validateQueryStateArray($table, $config, [], $request);
+
+            return $this->dispatchQueuedBulk(
+                table: $table,
+                config: $config,
+                state: $state,
+                action: $action,
+                selectAllMatching: false,
+                rawIds: $uniqueIds,
+                excludedIds: [],
+                cohort: null,
+                validatedInput: $validatedInput,
+                totalRows: $totalRows,
+                request: $request,
+            );
+        }
+
+        $changedFields = $action instanceof BulkEditAction
+            ? $action->extractChangedAttributes($validatedInput)
+            : [];
+
+        $affectedKeys = [];
+
+        foreach ($models as $model) {
+            $affectedKeys[] = $context->encodeRowKey($model);
+        }
+
+        if ($action->getType() === ActionType::Download) {
+            $outcome = $this->runTransactional($action->isTransactional(), static fn (): mixed => $action->execute($models, $validatedInput, $request, $context));
+
+            if ($outcome instanceof Response) {
+                $this->dispatchActionExecuted($table, $action->getKey(), 'bulk', $totalRows, $affectedKeys, $changedFields, $request);
+
+                return $outcome;
+            }
+        }
+
+        $outcome = $this->runTransactional($action->isTransactional(), static fn (): mixed => $action->execute($models, $validatedInput, $request, $context));
+        $result = $outcome instanceof ActionResult ? $outcome : ActionResult::success();
+
+        $this->dispatchActionExecuted($table, $action->getKey(), 'bulk', $totalRows, $affectedKeys, $changedFields, $request);
+
+        return $this->serializeActionResult($table, $config, $action, $result, $request);
+    }
+
+    /**
+     * @param  array<string, mixed>  $validatedInput
+     */
+    private function executeSelectAllMatchingBulk(
+        AbstractTable $table,
+        TableConfig $config,
+        ?SelectionConfig $selectionConfig,
+        Action $action,
+        array $validatedInput,
+        Request $request,
+    ): Response {
+        $allowAllMatching = $config->allowsSelectAllMatching()
+            && ($selectionConfig === null || $selectionConfig->getAllowSelectAllMatching() !== false);
+
+        if (! $allowAllMatching) {
+            throw ValidationException::withMessages([
+                'select_all_matching' => ['Select-all-matching is disabled for this table.'],
+            ]);
+        }
+
+        $queryInput = $request->input('query', []);
+
+        if (! is_array($queryInput)) {
+            $queryInput = [];
+        }
+
+        $state = $this->validator->validateQueryStateArray($table, $config, $queryInput, $request);
+
+        $excludedRaw = $request->input('excluded_keys', []);
+        $excludedIds = [];
+
+        if (is_array($excludedRaw)) {
+            foreach ($excludedRaw as $token) {
+                try {
+                    $excludedIds[] = $this->decodeRowKey($table, $config, $request, (string) $token);
+                } catch (InvalidRowKeyException) {
+                    return $this->unauthorizedResponse();
+                }
+            }
+        }
+
+        $cohort = $request->input('cohort');
+
+        if ($cohort !== null && ! is_array($cohort)) {
+            throw ValidationException::withMessages([
+                'cohort' => ['The cohort must be an object.'],
+            ]);
+        }
+
+        $this->assertValidCohortKeys($selectionConfig, $action, is_array($cohort) ? $cohort : null);
+
+        $queryContext = $this->buildActionQueryContext($table, $config, $state, $request);
+        $query = $this->buildBulkTargetQuery(
+            table: $table,
+            config: $config,
+            queryContext: $queryContext,
+            engine: $this->engine,
+            action: $action,
+            selectAllMatching: true,
+            rawIds: [],
+            excludedIds: array_values(array_unique($excludedIds)),
+            cohort: is_array($cohort) ? $cohort : null,
+        );
+
+        $rowKey = $config->getRowKey();
+        $qualifiedKey = $query->getModel()->qualifyColumn($rowKey);
+
+        $needsRowFiltering = ($selectionConfig !== null && ($selectionConfig->hasSelectablePredicate() || $selectionConfig->hasClosureCohort()))
+            || $action->hasEligiblePredicate()
+            || $action->hasClosureCohort();
+
+        $eligibleIds = null;
+
+        if ($needsRowFiltering) {
+            $eligibleIds = [];
+            (clone $query)->chunkById(max(1, $action->getChunkSize()), function (EloquentCollection $chunk) use (
+                $request,
+                $selectionConfig,
+                $action,
+                $cohort,
+                $rowKey,
+                &$eligibleIds,
+            ): void {
+                $filtered = $this->filterEligibleChunk(
+                    chunk: $chunk,
+                    request: $request,
+                    selectionConfig: $selectionConfig,
+                    action: $action,
+                    targetCohort: is_array($cohort) ? $cohort : null,
+                );
+
+                foreach ($filtered as $model) {
+                    $eligibleIds[] = $model->getAttribute($rowKey);
+                }
+            }, $qualifiedKey, $rowKey);
+
+            $actualCount = count($eligibleIds);
+        } else {
+            $actualCount = (int) (clone $query)->toBase()->getCountForPagination();
+        }
+
+        if ($request->has('expected_count') && $request->input('expected_count') !== null) {
+            $expectedCount = (int) $request->input('expected_count');
+
+            if ($expectedCount !== $actualCount) {
+                return response()->json([
+                    'message' => trans('tabula::tabula.errors.selection_drift'),
+                    'code' => 'selection_drift',
+                    'expected_count' => $expectedCount,
+                    'actual_count' => $actualCount,
+                ], 409);
+            }
+        }
+
+        if ($actualCount > $action->getMaxRecords()) {
+            throw ValidationException::withMessages([
+                'action' => ["Matched rows ({$actualCount}) exceed maximum allowed ({$action->getMaxRecords()})."],
+            ]);
+        }
+
+        if ($this->shouldQueueBulk($action, $actualCount)) {
+            return $this->dispatchQueuedBulk(
+                table: $table,
+                config: $config,
+                state: $state,
+                action: $action,
+                selectAllMatching: $eligibleIds === null,
+                rawIds: $eligibleIds ?? [],
+                excludedIds: array_values(array_unique($excludedIds)),
+                cohort: is_array($cohort) ? $cohort : null,
+                validatedInput: $validatedInput,
+                totalRows: $actualCount,
+                request: $request,
+            );
+        }
+
+        $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
+        $changedFields = $action instanceof BulkEditAction
+            ? $action->extractChangedAttributes($validatedInput)
+            : [];
+
+        if ($action->getType() === ActionType::Download) {
+            /** @var EloquentCollection<int, Model> $allModels */
+            $allModels = $eligibleIds !== null
+                ? ($eligibleIds === [] ? new EloquentCollection : $table->query()->whereIn($qualifiedKey, $eligibleIds)->get())
+                : (clone $query)->get();
+
+            $outcome = $this->runTransactional($action->isTransactional(), static fn (): mixed => $action->execute($allModels, $validatedInput, $request, $context));
+
+            if ($outcome instanceof Response) {
+                $keys = $allModels->map(static fn (Model $m): string => $context->encodeRowKey($m))->values()->all();
+                $this->dispatchActionExecuted($table, $action->getKey(), 'bulk', $allModels->count(), $keys, $changedFields, $request);
+
+                return $outcome;
+            }
+        }
+
+        $processed = 0;
+        $affectedKeys = [];
+        $lastResult = ActionResult::success();
+
+        $executionQuery = $eligibleIds !== null
+            ? ($eligibleIds === []
+                ? (clone $query)->whereRaw('1 = 0')
+                : $this->buildBulkTargetQuery($table, $config, $queryContext, $this->engine, $action, false, $eligibleIds, [], null))
+            : $query;
+
+        $executionQuery->chunkById(max(1, $action->getChunkSize()), function (EloquentCollection $chunk) use (
+            $table,
+            $queryContext,
+            $request,
+            $action,
+            $validatedInput,
+            $context,
+            &$processed,
+            &$affectedKeys,
+            &$lastResult,
+        ): void {
+            $table->afterPaginate($chunk, $queryContext);
+            $table->authorizeMany($chunk, $request);
+
+            foreach ($chunk as $model) {
+                if (! $action->isAuthorized($request, $model)) {
+                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                }
+            }
+
+            $outcome = $this->runTransactional($action->isTransactional(), static fn (): mixed => $action->execute($chunk, $validatedInput, $request, $context));
+
+            if ($outcome instanceof ActionResult) {
+                $lastResult = $outcome;
+            }
+
+            foreach ($chunk as $model) {
+                $affectedKeys[] = $context->encodeRowKey($model);
+            }
+
+            $processed += $chunk->count();
+        }, $qualifiedKey, $rowKey);
+
+        $finalResult = $lastResult->clearSelection()->refreshTable();
+        $this->dispatchActionExecuted($table, $action->getKey(), 'bulk', $processed, $affectedKeys, $changedFields, $request);
+
+        return $this->serializeActionResult($table, $config, $action, $finalResult, $request);
+    }
+
+    private function executeUndo(AbstractTable $table, TableConfig $config, Request $request): Response
+    {
+        $token = $request->input('token');
+
+        if (! is_string($token) || trim($token) === '') {
+            throw ValidationException::withMessages([
+                'token' => ['The undo token is required.'],
+            ]);
+        }
+
+        $actorId = $this->actorResolver->resolve($request);
+
+        try {
+            $entry = $this->undoStore->consume(trim($token), $actorId, $table->name());
+        } catch (InvalidUndoTokenException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+            ], $e->httpStatus);
+        }
+
+        $handler = $this->resolveUndoHandler($table, $entry['action_key'], $entry['column_key'], $entry['handler'], $request);
+
+        if ($handler === null) {
+            return $this->notFoundResponse();
+        }
+
+        $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
+        $outcome = DB::transaction(static fn (): mixed => $handler($entry['payload'], $request, $context));
+
+        if ($outcome instanceof ComponentInteractionResult) {
+            $result = ActionResult::success($outcome->getMessage());
+            $result = match ($outcome->getRefresh()) {
+                'row' => $result->refreshRow($outcome->getRow()),
+                'table' => $result->refreshTable(),
+                default => $result,
+            };
+        } elseif ($outcome instanceof ActionResult) {
+            $result = $outcome;
+        } else {
+            $result = ActionResult::success();
+        }
+
+        $this->dispatchActionExecuted($table, $entry['action_key'], 'undo', 1, [], [], $request);
+
+        $serializedRow = $this->serializeResultRow($table, $config, $result->getRow(), $request);
+
+        return response()->json($result->toArray(null, $serializedRow));
+    }
+
+    private function resolveUndoHandler(
+        AbstractTable $table,
+        string $actionKey,
+        ?string $columnKey,
+        string $handlerName,
+        Request $request,
+    ): ?\Closure {
+        if (str_starts_with($actionKey, 'interaction:')) {
+            $parts = explode(':', $actionKey, 3);
+            $interactionName = $parts[2] ?? '';
+
+            if ($columnKey === null) {
+                $rowComponent = $table->rowComponent();
+
+                if ($rowComponent !== null) {
+                    foreach ($rowComponent->interactions() as $interaction) {
+                        if ($interaction->getName() === $interactionName) {
+                            return $interaction->getUndoHandler($handlerName);
+                        }
+                    }
+                }
+
+                return null;
+            }
+
+            foreach ($table->columns() as $col) {
+                if ($col->isVisible($request) && $col->getKey() === $columnKey) {
+                    foreach ($col->getComponent()->interactions() as $interaction) {
+                        if ($interaction->getName() === $interactionName) {
+                            return $interaction->getUndoHandler($handlerName);
+                        }
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        $action = $this->findAction($table, $actionKey, null, $request);
+
+        return $action?->getUndoHandler($handlerName);
+    }
+
+    /**
+     * @param  list<string|int>  $rawIds
+     * @param  list<string|int>  $excludedIds
+     * @param  array<string, mixed>|null  $cohort
+     * @return Builder<Model>
+     */
+    public function buildBulkTargetQuery(
+        AbstractTable $table,
+        TableConfig $config,
+        TableQueryContext $queryContext,
+        TableQueryEngine $engine,
+        ?Action $action,
+        bool $selectAllMatching,
+        array $rawIds,
+        array $excludedIds,
+        ?array $cohort,
+    ): Builder {
+        $rowKey = $config->getRowKey();
+
+        if (! $selectAllMatching) {
+            $query = $table->query();
+
+            if ($action !== null && $action->includesTrashed() && $query->hasMacro('withTrashed')) {
+                $query->withTrashed();
+            }
+
+            $qualifiedKey = $query->getModel()->qualifyColumn($rowKey);
+
+            if ($rawIds === []) {
+                return $query->whereRaw('1 = 0');
+            }
+
+            return $query->whereIn($qualifiedKey, $rawIds);
+        }
+
+        $query = $engine->buildScopedQuery($queryContext, forListing: false);
+
+        if ($action !== null && $action->includesTrashed() && $query->hasMacro('withTrashed')) {
+            $query->withTrashed();
+        }
+
+        $qualifiedKey = $query->getModel()->qualifyColumn($rowKey);
+
+        if ($excludedIds !== []) {
+            $query->whereNotIn($qualifiedKey, $excludedIds);
+        }
+
+        if ($cohort !== null && $cohort !== []) {
+            $selectionConfig = $config->getSelectionConfig();
+            $allowedCols = array_values(array_unique(array_merge(
+                $selectionConfig?->getMatchColumns() ?? [],
+                $action?->getMatchColumns() ?? [],
+            )));
+
+            foreach ($allowedCols as $col) {
+                if (! array_key_exists($col, $cohort)) {
+                    continue;
+                }
+
+                $val = $cohort[$col];
+                $qualifiedCol = $query->getModel()->qualifyColumn($col);
+
+                if ($val === null) {
+                    $query->whereNull($qualifiedCol);
+                } else {
+                    $query->where($qualifiedCol, $val);
+                }
+            }
+        }
+
+        return $query;
+    }
+
+    /**
+     * @param  EloquentCollection<int, Model>  $chunk
+     * @param  array<string, mixed>|null  $targetCohort
+     * @return EloquentCollection<int, Model>
+     */
+    public function filterEligibleChunk(
+        EloquentCollection $chunk,
+        Request $request,
+        ?SelectionConfig $selectionConfig,
+        ?Action $action,
+        ?array $targetCohort,
+    ): EloquentCollection {
+        /** @var EloquentCollection<int, Model> $filtered */
+        $filtered = $chunk->filter(static function (Model $model) use ($request, $selectionConfig, $action, $targetCohort): bool {
+            if ($selectionConfig !== null && ! $selectionConfig->isRowSelectable($model, $request)) {
+                return false;
+            }
+
+            if ($action !== null && ! $action->isRowEligible($model, $request)) {
+                return false;
+            }
+
+            if ($action !== null && ! $action->isAuthorized($request, $model)) {
+                return false;
+            }
+
+            if ($targetCohort !== null && $targetCohort !== []) {
+                if ($selectionConfig !== null && $selectionConfig->hasClosureCohort() && $selectionConfig->resolveCohort($model) !== $targetCohort) {
+                    return false;
+                }
+
+                if ($action !== null && $action->hasClosureCohort() && $action->resolveCohort($model) !== $targetCohort) {
+                    return false;
+                }
+            }
+
+            return true;
+        })->values();
+
+        return $filtered;
+    }
+
+    public function buildActionQueryContext(
+        AbstractTable $table,
+        TableConfig $config,
+        TableQueryState $state,
+        Request $request,
+    ): TableQueryContext {
+        $visibleColumns = [];
+
+        foreach ($table->columns() as $col) {
+            if ($col->isVisible($request)) {
+                $visibleColumns[] = $col;
+            }
+        }
+
+        $visibleFilters = array_values(array_filter(
+            $table->filters(),
+            static fn (Filter $filter): bool => $filter->isVisible($request),
+        ));
+
+        return new TableQueryContext(
+            table: $table,
+            config: $config,
+            state: $state,
+            request: $request,
+            visibleColumns: $visibleColumns,
+            visibleFilters: $visibleFilters,
+            endpoint: 'action',
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $cohort
+     */
+    public function assertValidCohortKeys(?SelectionConfig $selectionConfig, ?Action $action, ?array $cohort): void
+    {
+        if ($cohort === null || $cohort === []) {
+            return;
+        }
+
+        $hasClosure = ($selectionConfig !== null && $selectionConfig->hasClosureCohort())
+            || ($action !== null && $action->hasClosureCohort());
+
+        if ($hasClosure) {
+            return;
+        }
+
+        $allowed = array_values(array_unique(array_merge(
+            $selectionConfig?->getMatchColumns() ?? [],
+            $action?->getMatchColumns() ?? [],
+        )));
+
+        foreach (array_keys($cohort) as $key) {
+            if (! in_array((string) $key, $allowed, true)) {
+                throw ValidationException::withMessages([
+                    "cohort.{$key}" => ["Cohort column [{$key}] is not allowlisted."],
+                ]);
+            }
+        }
+    }
+
+    public function decodeRowKey(AbstractTable $table, TableConfig $config, Request $request, string $rowKey): string|int
+    {
+        return $this->rowKeyEncoders
+            ->encoder($config->getRowKeyEncoder())
+            ->decode(
+                $rowKey,
+                $this->rowKeyEncoders->tableScope($table),
+                $this->rowKeyEncoders->routeScope($table),
+                $this->rowKeyEncoders->actorScope($request),
+            );
+    }
+
+    public function serializeActionResult(
+        AbstractTable $table,
+        TableConfig $config,
+        Action $action,
+        ActionResult $result,
+        Request $request,
+        ?string $columnKey = null,
+    ): JsonResponse {
+        $serializedUndo = null;
+        $undo = $result->getUndo();
+
+        if ($undo !== null) {
+            $serializedUndo = $this->undoStore->issue(
+                actorId: $this->actorResolver->resolve($request),
+                tableName: $table->name(),
+                actionKey: $action->getKey(),
+                columnKey: $columnKey,
+                handler: $undo['handler'],
+                payload: $undo['payload'],
+                label: $undo['label'],
+                ttlSeconds: $undo['ttl_seconds'],
+            );
+        }
+
+        $serializedRow = $this->serializeResultRow($table, $config, $result->getRow(), $request);
+
+        return response()->json($result->toArray($serializedUndo, $serializedRow));
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function serializeResultRow(AbstractTable $table, TableConfig $config, mixed $row, Request $request): ?array
+    {
+        if ($row === null) {
+            return null;
+        }
+
+        return $this->serializer->serializeRow($table, $config, $row, $request);
+    }
+
+    /**
+     * @param  list<string|int>  $rawIds
+     * @param  list<string|int>  $excludedIds
+     * @param  array<string, mixed>|null  $cohort
+     * @param  array<string, mixed>  $validatedInput
+     */
+    private function dispatchQueuedBulk(
+        AbstractTable $table,
+        TableConfig $config,
+        TableQueryState $state,
+        Action $action,
+        bool $selectAllMatching,
+        array $rawIds,
+        array $excludedIds,
+        ?array $cohort,
+        array $validatedInput,
+        int $totalRows,
+        Request $request,
+    ): JsonResponse {
+        $batchId = (string) Str::ulid();
+        $actorId = $this->actorResolver->resolve($request);
+        $executionContext = TableExecutionContext::capture($table, $config, $state, $request, $actorId);
+
+        RunBulkActionJob::writeBatchState($batchId, [
+            'batch_id' => $batchId,
+            'owner_id' => $actorId,
+            'table_name' => $table->name(),
+            'status' => 'pending',
+            'processed_rows' => 0,
+            'total_rows' => $totalRows,
+            'message' => null,
+            'error' => null,
+            'result' => null,
+        ]);
+
+        $job = new RunBulkActionJob(
+            batchId: $batchId,
+            executionContext: $executionContext,
+            actionKey: $action->getKey(),
+            selectAllMatching: $selectAllMatching,
+            rawIds: $rawIds,
+            excludedIds: $excludedIds,
+            cohort: $cohort,
+            validatedInput: $validatedInput,
+            totalRows: $totalRows,
+            chunkSize: $action->getChunkSize(),
+        );
+
+        if ($action->getQueue() !== null) {
+            $job->onQueue($action->getQueue());
+        }
+
+        if ($action->getQueueConnection() !== null) {
+            $job->onConnection($action->getQueueConnection());
+        }
+
+        Container::getInstance()->make('Illuminate\Contracts\Bus\Dispatcher')->dispatch($job);
+
+        $statusUrl = $this->routeRegistry->actionStatusUrl($table, $config, $batchId)
+            ?? "/{$table->name()}/action/{$batchId}";
+
+        return response()->json([
+            'mode' => 'queued',
+            'batch_id' => $batchId,
+            'status' => 'pending',
+            'status_url' => $statusUrl,
+            'total_rows' => $totalRows,
+            'poll_interval_ms' => 1500,
+        ], 202);
+    }
+
+    private function shouldQueueBulk(Action $action, int $rowCount): bool
+    {
+        return match ($action->getExecutionMode()) {
+            ExecutionMode::Queued => true,
+            ExecutionMode::Auto => $rowCount > $action->getQueueThreshold(),
+            ExecutionMode::Sync => false,
+        };
+    }
+
+    private function runTransactional(bool $transactional, callable $callback): mixed
+    {
+        return $transactional ? DB::transaction($callback) : $callback();
+    }
+
+    /**
+     * @param  list<string>  $affectedKeys
+     * @param  list<string>  $changedFields
+     */
+    private function dispatchActionExecuted(
+        AbstractTable $table,
+        string $actionKey,
+        string $scope,
+        int $affectedCount,
+        array $affectedKeys,
+        array $changedFields,
+        Request $request,
+    ): void {
+        $container = Container::getInstance();
+
+        if (! $container->bound('events')) {
+            return;
+        }
+
+        $container->make('events')->dispatch(new TableActionExecuted(
+            tableClass: $table::class,
+            tableName: $table->name(),
+            actionKey: $actionKey,
+            scope: $scope,
+            affectedCount: $affectedCount,
+            affectedKeys: $affectedKeys,
+            changedFields: $changedFields,
+            user: $request->user(),
+            ip: $request->ip(),
+        ));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function extractInputArray(Request $request): array
+    {
+        $input = $request->input('input', []);
+
+        return is_array($input) ? $input : [];
+    }
+
+    private function isPrecognition(Request $request): bool
+    {
+        return strtolower((string) $request->header('Precognition')) === 'true';
+    }
+
+    /**
+     * @return list<string>|null
+     */
+    private function precognitionValidateOnly(Request $request): ?array
+    {
+        if (! $this->isPrecognition($request)) {
+            return null;
+        }
+
+        $header = $request->header('Precognition-Validate-Only');
+
+        if (! is_string($header) || trim($header) === '') {
+            return null;
+        }
+
+        return array_values(array_filter(array_map('trim', explode(',', $header))));
+    }
+
+    private function precognitionSuccessResponse(): Response
+    {
+        return response()->noContent(204, [
+            'Precognition-Success' => 'true',
+        ]);
+    }
+
+    private function notFoundResponse(): JsonResponse
+    {
+        return response()->json([
+            'message' => trans('tabula::tabula.errors.not_found'),
+        ], 404);
+    }
+
+    private function unauthorizedResponse(): JsonResponse
+    {
+        return response()->json([
+            'message' => trans('tabula::tabula.errors.unauthorized'),
+        ], 403);
+    }
+}

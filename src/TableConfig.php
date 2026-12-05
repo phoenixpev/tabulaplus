@@ -13,11 +13,13 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Traits\Macroable;
 use ReflectionEnum;
 use ReflectionNamedType;
+use Tabula\Actions\SelectionConfig;
 use Tabula\Enums\CountStrategy;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\TabCountMode;
 use Tabula\Enums\TableDensity;
 use Tabula\Enums\TransportMode;
+use Tabula\Summaries\Summarizer;
 use Throwable;
 
 /**
@@ -81,6 +83,11 @@ class TableConfig
     private bool $explicitRowSelection = false;
 
     private bool $selectAllMatching = true;
+
+    private ?SelectionConfig $selectionConfig = null;
+
+    /** @var array<string, list<Summarizer>> */
+    private array $selectionSummaries = [];
 
     private bool $highlightSearch = true;
 
@@ -461,6 +468,56 @@ class TableConfig
     public function allowsSelectAllMatching(): bool
     {
         return $this->selectAllMatching;
+    }
+
+    public function selection(Closure $configure): self
+    {
+        $selection = $this->selectionConfig ?? SelectionConfig::make();
+        $configure($selection);
+        $this->selectionConfig = $selection;
+
+        if (! $this->explicitRowSelection) {
+            $this->rowSelection = true;
+        }
+
+        if ($selection->getAllowSelectAllMatching() !== null) {
+            $this->selectAllMatching = $selection->getAllowSelectAllMatching();
+        }
+
+        return $this;
+    }
+
+    public function getSelectionConfig(): ?SelectionConfig
+    {
+        return $this->selectionConfig;
+    }
+
+    /**
+     * @param  array<string, Summarizer|list<Summarizer>>  $summaries
+     */
+    public function selectionSummaries(array $summaries): self
+    {
+        $normalized = [];
+
+        foreach ($summaries as $column => $entry) {
+            $items = is_array($entry) ? $entry : [$entry];
+            $normalized[(string) $column] = array_values(array_filter(
+                $items,
+                static fn (mixed $item): bool => $item instanceof Summarizer,
+            ));
+        }
+
+        $this->selectionSummaries = $normalized;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, list<Summarizer>>
+     */
+    public function getSelectionSummaries(): array
+    {
+        return $this->selectionSummaries;
     }
 
     public function highlightSearch(bool $enabled = true): self
