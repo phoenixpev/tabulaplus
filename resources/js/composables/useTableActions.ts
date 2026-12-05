@@ -1,0 +1,1740 @@
+import { router } from '@inertiajs/vue3'
+import { computed, onScopeDispose, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
+import type { RowSelectionState } from '@tanstack/vue-table'
+import { translate } from '../formatters'
+import { buildActionModalUrl, generateIdempotencyKey, TableHttpError } from '../transports/types'
+import { sanitizeSafeUrl } from '../utils/url'
+import type {
+    FrontendActionEvent,
+    ManagedModalState,
+    PendingActionDialogState,
+    TabulaTranslator,
+    UndoToastItem,
+} from '../types/components'
+import type {
+    ActionFieldCondition,
+    ActionFieldOption,
+    ActionFieldSchema,
+    ActionSchema,
+    ModalActionSchema,
+    TableSchema,
+} from '../types/schema'
+import type { NonPaginatedTableQueryState, TableQueryState } from '../types/state'
+import type { TableHttpClient, TableTransport, TransportConnection } from '../types/transport'
+import type {
+    ActionDownloadResponse,
+    ActionExecutionPayload,
+    ActionExecutionResponse,
+    ActionResult,
+    BulkActionBatchStatus,
+    BulkActionQueuedResponse,
+    CreateRowResponse,
+    PaginationMeta,
+    SelectionDriftConflict,
+    SelectionSummaryResponse,
+    TableEndpoints,
+    TableRow,
+    TableSummaries,
+    TableSummaryItem,
+    UndoTokenPayload,
+} from '../types/wire'
+
+export interface UseTableActionsOptions<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    schema: ComputedRef<TableSchema>
+    endpoints: ComputedRef<TableEndpoints>
+    rows: ComputedRef<readonly TableRow<TCells>[]>
+    meta: ComputedRef<PaginationMeta>
+    payloadSummaries: ComputedRef<TableSummaries>
+    queryState: Readonly<Ref<TableQueryState>>
+    rowSelection: Ref<RowSelectionState>
+    transport: TableTransport<TableRow<TCells>>
+    connection: TransportConnection<TableRow<TCells>>
+    httpClient: TableHttpClient
+    precognitionEnabled: ComputedRef<boolean>
+    pluginTranslator?: TabulaTranslator | undefined
+    frontendActions?:
+        | Record<string, (event: FrontendActionEvent<TCells>) => void | Promise<void>>
+        | undefined
+    onFrontendAction?: ((event: FrontendActionEvent<TCells>) => void | Promise<void>) | undefined
+    onActionResult?: ((result: ActionResult) => void) | undefined
+    onError?: ((error: Error) => void) | undefined
+}
+
+export interface UseTableActionsReturn<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    selectedKeys: ComputedRef<string[]>
+    selectedCount: ComputedRef<number>
+    selectedRowsOnPage: ComputedRef<readonly TableRow<TCells>[]>
+    selectAllMatching: Readonly<Ref<boolean>>
+    excludedKeys: ComputedRef<string[]>
+    activeSelectionCohort: ComputedRef<Record<string, unknown> | null>
+    selectedTotals: ComputedRef<TableSummaries>
+    isLoadingSelectionSummary: ComputedRef<boolean>
+    isRowSelected: (row: TableRow<TCells>) => boolean
+    isRowSelectable: (row: TableRow<TCells>) => boolean
+    getRowDisabledReason: (row: TableRow<TCells>) => string | null
+    toggleRowSelection: (row: TableRow<TCells>, checked?: boolean) => void
+    isAllOnPageSelected: ComputedRef<boolean>
+    isSomeOnPageSelected: ComputedRef<boolean>
+    toggleSelectAllOnPage: (checked?: boolean) => void
+    enableSelectAllMatching: () => void
+    clearSelection: () => void
+    canRunBulkAction: (action: ActionSchema) => boolean
+    getBulkActionDisabledReason: (action: ActionSchema) => string | null
+    triggerAction: (
+        action: ActionSchema,
+        scope: 'table' | 'row' | 'detail' | 'bulk',
+        row?: TableRow<TCells>,
+    ) => Promise<void>
+    pendingActionDialog: Readonly<Ref<PendingActionDialogState<TCells> | null>>
+    actionModalValues: Ref<Record<string, unknown>>
+    actionModalCheckedFields: Ref<Record<string, boolean>>
+    actionModalErrors: Readonly<Ref<Record<string, string[]>>>
+    isSubmittingAction: ComputedRef<boolean>
+    isLoadingActionProps: ComputedRef<boolean>
+    selectionDrift: Readonly<Ref<SelectionDriftConflict | null>>
+    submitActionDialog: (acceptDrift?: boolean) => Promise<void>
+    validateActionField: (fieldName: string) => Promise<boolean>
+    closeActionDialog: () => void
+    managedModal: Readonly<Ref<ManagedModalState<TCells> | null>>
+    closeManagedModal: () => void
+    bulkActionBatch: Readonly<Ref<BulkActionBatchStatus | null>>
+    dismissBulkActionBatch: () => void
+    undoToasts: Readonly<Ref<readonly UndoToastItem[]>>
+    registerUndoToast: (undo: UndoTokenPayload) => void
+    executeUndo: (token: string) => Promise<void>
+    dismissUndo: (token: string) => void
+    quickCreateValues: Ref<Record<string, unknown>>
+    quickCreateErrors: Readonly<Ref<Record<string, string[]>>>
+    isCreatingRow: ComputedRef<boolean>
+    validateQuickCreateField: (fieldName: string) => Promise<boolean>
+    submitQuickCreate: () => Promise<boolean>
+    resetQuickCreate: () => void
+}
+
+export function evaluateActionFieldCondition(
+    condition: ActionFieldCondition | null | undefined,
+    values: Record<string, unknown>,
+): boolean {
+    if (!condition) {
+        return true
+    }
+
+    const actual = values[condition.field] ?? null
+    const expected = condition.value
+
+    switch (condition.operator) {
+        case '=':
+            // Intentional loose equality to match PHP ActionField::evaluateCondition ($actual == $expected).
+            return actual == expected
+        case '!=':
+            return actual != expected
+        case 'in':
+            return Array.isArray(expected) && expected.some((item) => item == actual)
+        case 'not_in':
+            return Array.isArray(expected) && !expected.some((item) => item == actual)
+        case 'truthy':
+            return Boolean(actual)
+        case 'falsy':
+            return !Boolean(actual)
+        default:
+            return false
+    }
+}
+
+export function isActionFieldVisible(
+    field: ActionFieldSchema,
+    values: Record<string, unknown>,
+): boolean {
+    return evaluateActionFieldCondition(field.visible_when, values)
+}
+
+export function isActionFieldRequired(
+    field: ActionFieldSchema,
+    values: Record<string, unknown>,
+): boolean {
+    if (field.required === true) {
+        return true
+    }
+    return field.required_when
+        ? evaluateActionFieldCondition(field.required_when, values)
+        : false
+}
+
+export function resolveActionFieldOptions(
+    field: ActionFieldSchema,
+    values: Record<string, unknown>,
+): readonly ActionFieldOption[] {
+    if (field.options_map) {
+        const parentVal = values[field.options_map.field]
+        const parentKey =
+            parentVal !== null && parentVal !== undefined ? String(parentVal) : ''
+        return field.options_map.options[parentKey] ?? []
+    }
+    return field.options ?? []
+}
+
+function isBulkEditAction(action: ActionSchema): boolean {
+    return (
+        action.bulk_edit === true ||
+        action.key === 'bulk_edit' ||
+        action.fields.some((field) => field.bulk_edit === true)
+    )
+}
+
+function toNonPaginatedQueryState(state: TableQueryState): NonPaginatedTableQueryState {
+    return {
+        sort: state.sort.map((clause) => ({ ...clause })),
+        search: state.search,
+        filters: { ...state.filters },
+        tab: state.tab,
+        filter_presets: [...state.filter_presets],
+        group_by: state.group_by,
+        view: state.view,
+        mode: state.mode,
+        now: state.now,
+        timezone: state.timezone,
+    }
+}
+
+function flattenBulkActionSchemas(items: readonly ActionSchema[]): ActionSchema[] {
+    const flat: ActionSchema[] = []
+    for (const item of items) {
+        if (item.type === 'group') {
+            flat.push(...item.actions)
+        } else {
+            flat.push(item)
+        }
+    }
+    return flat
+}
+
+function buildInitialFieldValues(fields: readonly ActionFieldSchema[]): Record<string, unknown> {
+    const values: Record<string, unknown> = {}
+    for (const field of fields) {
+        if (field.default !== undefined) {
+            values[field.name] = field.default
+        } else if (field.type === 'checkbox') {
+            values[field.name] = false
+        } else {
+            values[field.name] = ''
+        }
+    }
+    return values
+}
+
+function isQueuedResponse(res: ActionExecutionResponse): res is BulkActionQueuedResponse {
+    return 'mode' in res && res.mode === 'queued'
+}
+
+function isDownloadResponse(res: ActionExecutionResponse): res is ActionDownloadResponse {
+    return 'mode' in res && res.mode === 'download'
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+    if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+        return
+    }
+    const objectUrl = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = objectUrl
+    link.download = filename
+    link.style.display = 'none'
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+}
+
+function triggerUrlDownload(url: string): void {
+    const safeUrl = sanitizeSafeUrl(url)
+    if (!safeUrl || typeof document === 'undefined') {
+        return
+    }
+    const link = document.createElement('a')
+    link.href = safeUrl
+    link.download = ''
+    link.style.display = 'none'
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+}
+
+function cohortsMatch(
+    rowCohort: Record<string, unknown> | undefined,
+    activeCohort: Record<string, unknown>,
+): boolean {
+    const keys = Object.keys(activeCohort)
+    if (keys.length === 0) {
+        return true
+    }
+    if (!rowCohort) {
+        return false
+    }
+    for (const key of keys) {
+        if (rowCohort[key] !== activeCohort[key]) {
+            return false
+        }
+    }
+    return true
+}
+
+function stripErrorKeyPrefix(key: string, prefixes: readonly string[]): string {
+    for (const prefix of prefixes) {
+        if (key.startsWith(prefix)) {
+            return key.slice(prefix.length)
+        }
+    }
+    return key
+}
+
+export function useTableActions<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+>(
+    options: UseTableActionsOptions<TCells>,
+): UseTableActionsReturn<TCells> {
+    const selectAllMatching = shallowRef(false)
+    const excludedKeySet = shallowRef<ReadonlySet<string>>(new Set())
+    const pinnedCohort = shallowRef<Record<string, unknown> | null>(null)
+
+    const serverSelectionSummary = shallowRef<TableSummaries | null>(null)
+    const serverSelectionSummaryCount = shallowRef<number | null>(null)
+    const isLoadingSelectionSummary = shallowRef(false)
+    let summarySeq = 0
+
+    const pendingActionDialog = shallowRef<PendingActionDialogState<TCells> | null>(null)
+    const actionModalValues = ref<Record<string, unknown>>({})
+    const actionModalCheckedFields = ref<Record<string, boolean>>({})
+    const actionModalErrors = shallowRef<Record<string, string[]>>({})
+    const isSubmittingAction = shallowRef(false)
+    const isLoadingActionProps = shallowRef(false)
+    const selectionDrift = shallowRef<SelectionDriftConflict | null>(null)
+    let actionPropsSeq = 0
+
+    const managedModal = shallowRef<ManagedModalState<TCells> | null>(null)
+    let managedModalSeq = 0
+
+    const bulkActionBatch = shallowRef<BulkActionBatchStatus | null>(null)
+    let batchPollTimer: ReturnType<typeof setTimeout> | undefined
+    let batchPollSeq = 0
+
+    const undoToasts = shallowRef<readonly UndoToastItem[]>([])
+    let undoTicker: ReturnType<typeof setInterval> | undefined
+
+    const quickCreateValues = ref<Record<string, unknown>>(
+        buildInitialFieldValues(options.schema.value.quick_create?.fields ?? []),
+    )
+    const quickCreateErrors = shallowRef<Record<string, string[]>>({})
+    const isCreatingRow = shallowRef(false)
+
+    function clearBatchPollTimer(): void {
+        if (batchPollTimer !== undefined) {
+            clearTimeout(batchPollTimer)
+            batchPollTimer = undefined
+        }
+    }
+
+    function clearUndoTicker(): void {
+        if (undoTicker !== undefined) {
+            clearInterval(undoTicker)
+            undoTicker = undefined
+        }
+    }
+
+    onScopeDispose(() => {
+        clearBatchPollTimer()
+        clearUndoTicker()
+        batchPollSeq++
+        summarySeq++
+        actionPropsSeq++
+        managedModalSeq++
+    })
+
+    const flatBulkActions = computed(() =>
+        flattenBulkActionSchemas(options.schema.value.bulk_actions),
+    )
+
+    const bulkActionsWithMatchColumns = computed(() =>
+        flatBulkActions.value.filter((action) => (action.match_columns?.length ?? 0) > 0),
+    )
+
+    function hasTableLevelCohortRules(sampleRow?: TableRow<TCells>): boolean {
+        const sel = options.schema.value.selection
+        if (sel.match_columns.length > 0 || sel.match_reason !== null) {
+            return true
+        }
+        if (
+            sampleRow &&
+            Object.keys(sampleRow._selection_cohort ?? {}).length > 0 &&
+            bulkActionsWithMatchColumns.value.length === 0
+        ) {
+            return true
+        }
+        return false
+    }
+
+    function extractTableCohortFromRow(row: TableRow<TCells>): Record<string, unknown> | null {
+        if (!hasTableLevelCohortRules(row)) {
+            return null
+        }
+        const rowCohort = row._selection_cohort ?? {}
+        const matchCols = options.schema.value.selection.match_columns
+        if (matchCols.length > 0) {
+            const picked: Record<string, unknown> = {}
+            for (const col of matchCols) {
+                if (col in rowCohort) {
+                    picked[col] = rowCohort[col]
+                }
+            }
+            return Object.keys(picked).length > 0 ? picked : null
+        }
+        return Object.keys(rowCohort).length > 0 ? { ...rowCohort } : null
+    }
+
+    const selectedKeys = computed<string[]>(() => {
+        if (selectAllMatching.value) {
+            return []
+        }
+        return Object.entries(options.rowSelection.value)
+            .filter(([, selected]) => selected === true)
+            .map(([key]) => key)
+    })
+
+    const excludedKeys = computed<string[]>(() =>
+        selectAllMatching.value ? Array.from(excludedKeySet.value) : [],
+    )
+
+    const selectedRowsOnPage = computed<readonly TableRow<TCells>[]>(() =>
+        options.rows.value.filter((row) => isRowSelected(row)),
+    )
+
+    const activeSelectionCohort = computed<Record<string, unknown> | null>(() => {
+        if (pinnedCohort.value !== null) {
+            return pinnedCohort.value
+        }
+        if (!selectAllMatching.value && selectedKeys.value.length > 0) {
+            const firstVisible = options.rows.value.find(
+                (row) => options.rowSelection.value[row._key] === true,
+            )
+            if (firstVisible) {
+                return extractTableCohortFromRow(firstVisible)
+            }
+        }
+        return null
+    })
+
+    watch(
+        () => [selectedKeys.value, selectAllMatching.value, options.rows.value] as const,
+        ([keys, allMatching, currentRows]) => {
+            if (!allMatching && keys.length === 0) {
+                pinnedCohort.value = null
+                return
+            }
+            if (pinnedCohort.value === null && !allMatching && keys.length > 0) {
+                const firstVisible = currentRows.find((row) => keys.includes(row._key))
+                if (firstVisible) {
+                    const extracted = extractTableCohortFromRow(firstVisible)
+                    if (extracted !== null) {
+                        pinnedCohort.value = extracted
+                    }
+                }
+            }
+        },
+        { immediate: true },
+    )
+
+    const selectedCount = computed<number>(() => {
+        if (selectAllMatching.value) {
+            if (serverSelectionSummaryCount.value !== null) {
+                return serverSelectionSummaryCount.value
+            }
+            if (options.meta.value.total !== null) {
+                return Math.max(0, options.meta.value.total - excludedKeySet.value.size)
+            }
+            return options.rows.value.filter(
+                (row) => isRowSelectable(row) && !excludedKeySet.value.has(row._key),
+            ).length
+        }
+        return selectedKeys.value.length
+    })
+
+    function isRowSelectableWithCohort(
+        row: TableRow<TCells>,
+        cohort: Record<string, unknown> | null,
+    ): boolean {
+        if (row._selectable === false) {
+            return false
+        }
+        if (cohort !== null && !cohortsMatch(row._selection_cohort, cohort)) {
+            return false
+        }
+        return true
+    }
+
+    function isRowSelectable(row: TableRow<TCells>): boolean {
+        return isRowSelectableWithCohort(row, activeSelectionCohort.value)
+    }
+
+    function getRowDisabledReason(row: TableRow<TCells>): string | null {
+        if (row._selectable === false) {
+            return row._unselectable_reason ?? 'This row cannot be selected.'
+        }
+        if (
+            activeSelectionCohort.value !== null &&
+            !cohortsMatch(row._selection_cohort, activeSelectionCohort.value)
+        ) {
+            return (
+                options.schema.value.selection.match_reason ??
+                translate(options.schema.value, options.pluginTranslator, 'selection.incompatible')
+            )
+        }
+        return null
+    }
+
+    function isRowSelected(row: TableRow<TCells>): boolean {
+        if (selectAllMatching.value) {
+            return isRowSelectable(row) && !excludedKeySet.value.has(row._key)
+        }
+        return options.rowSelection.value[row._key] === true
+    }
+
+    function syncPageSelectionForAllMatching(): void {
+        if (!selectAllMatching.value) {
+            return
+        }
+        const next: RowSelectionState = {}
+        for (const row of options.rows.value) {
+            if (isRowSelectable(row) && !excludedKeySet.value.has(row._key)) {
+                next[row._key] = true
+            }
+        }
+        options.rowSelection.value = next
+    }
+
+    function toggleRowSelection(row: TableRow<TCells>, checked?: boolean): void {
+        const currentlySelected = isRowSelected(row)
+        const nextChecked = checked ?? !currentlySelected
+
+        if (selectAllMatching.value) {
+            if (!isRowSelectable(row)) {
+                return
+            }
+            const nextExcluded = new Set(excludedKeySet.value)
+            if (nextChecked) {
+                nextExcluded.delete(row._key)
+            } else {
+                nextExcluded.add(row._key)
+            }
+            excludedKeySet.value = nextExcluded
+            syncPageSelectionForAllMatching()
+            return
+        }
+
+        if (nextChecked && !isRowSelectable(row)) {
+            return
+        }
+
+        const nextSelection: RowSelectionState = { ...options.rowSelection.value }
+        if (nextChecked) {
+            if (pinnedCohort.value === null && Object.keys(nextSelection).length === 0) {
+                pinnedCohort.value = extractTableCohortFromRow(row)
+            }
+            nextSelection[row._key] = true
+        } else {
+            delete nextSelection[row._key]
+            if (Object.keys(nextSelection).length === 0) {
+                pinnedCohort.value = null
+            }
+        }
+        options.rowSelection.value = nextSelection
+    }
+
+    const selectableRowsOnPage = computed(() =>
+        options.rows.value.filter((row) => isRowSelectable(row)),
+    )
+
+    const isAllOnPageSelected = computed(() => {
+        const selectable = selectableRowsOnPage.value
+        return selectable.length > 0 && selectable.every((row) => isRowSelected(row))
+    })
+
+    const isSomeOnPageSelected = computed(
+        () => !isAllOnPageSelected.value && selectableRowsOnPage.value.some((row) => isRowSelected(row)),
+    )
+
+    function toggleSelectAllOnPage(checked?: boolean): void {
+        const nextChecked = checked ?? !isAllOnPageSelected.value
+
+        if (selectAllMatching.value) {
+            const nextExcluded = new Set(excludedKeySet.value)
+            for (const row of options.rows.value) {
+                if (!isRowSelectable(row)) {
+                    continue
+                }
+                if (nextChecked) {
+                    nextExcluded.delete(row._key)
+                } else {
+                    nextExcluded.add(row._key)
+                }
+            }
+            excludedKeySet.value = nextExcluded
+            syncPageSelectionForAllMatching()
+            return
+        }
+
+        const nextSelection: RowSelectionState = { ...options.rowSelection.value }
+        if (!nextChecked) {
+            for (const row of options.rows.value) {
+                delete nextSelection[row._key]
+            }
+            if (Object.keys(nextSelection).length === 0) {
+                pinnedCohort.value = null
+            }
+            options.rowSelection.value = nextSelection
+            return
+        }
+
+        let targetCohort = activeSelectionCohort.value
+        if (targetCohort === null) {
+            const firstSelectable = options.rows.value.find((row) => row._selectable !== false)
+            if (firstSelectable) {
+                targetCohort = extractTableCohortFromRow(firstSelectable)
+                if (targetCohort !== null) {
+                    pinnedCohort.value = targetCohort
+                }
+            }
+        }
+
+        for (const row of options.rows.value) {
+            if (isRowSelectableWithCohort(row, targetCohort)) {
+                nextSelection[row._key] = true
+            }
+        }
+        options.rowSelection.value = nextSelection
+    }
+
+    function enableSelectAllMatching(): void {
+        if (
+            !options.schema.value.capabilities.select_all_matching ||
+            !options.schema.value.selection.select_all_matching
+        ) {
+            return
+        }
+        selectAllMatching.value = true
+        excludedKeySet.value = new Set()
+        syncPageSelectionForAllMatching()
+    }
+
+    function clearSelection(): void {
+        selectAllMatching.value = false
+        excludedKeySet.value = new Set()
+        options.rowSelection.value = {}
+        pinnedCohort.value = null
+        serverSelectionSummary.value = null
+        serverSelectionSummaryCount.value = null
+        summarySeq++
+    }
+
+    const isSinglePageSelection = computed(() => {
+        if (selectAllMatching.value) {
+            return false
+        }
+        const pageKeySet = new Set(options.rows.value.map((row) => row._key))
+        return selectedKeys.value.every((key) => pageKeySet.has(key))
+    })
+
+    function computeClientSelectionSummaries(): TableSummaries {
+        const summaryColumns = options.schema.value.selection.summaries
+        if (summaryColumns.length === 0 || selectedRowsOnPage.value.length === 0) {
+            return {}
+        }
+
+        const output: TableSummaries = {}
+        for (const colKey of summaryColumns) {
+            const templateItems = options.payloadSummaries.value[colKey]
+            const colSchema = options.schema.value.columns.find((col) => col.key === colKey)
+            const numericValues: number[] = []
+            for (const row of selectedRowsOnPage.value) {
+                const raw = row.cells[colKey]
+                if (typeof raw === 'number' && Number.isFinite(raw)) {
+                    numericValues.push(raw)
+                } else if (typeof raw === 'string' && raw.trim() !== '' && Number.isFinite(Number(raw))) {
+                    numericValues.push(Number(raw))
+                }
+            }
+
+            const specs =
+                templateItems && templateItems.length > 0
+                    ? templateItems
+                    : [{ key: 'sum', label: colSchema?.label ?? colKey, value: null, scope: 'page' as const }]
+
+            const items: TableSummaryItem[] = []
+            for (const spec of specs) {
+                let computedValue: number | null = null
+                switch (spec.key) {
+                    case 'count':
+                        computedValue = selectedRowsOnPage.value.length
+                        break
+                    case 'sum':
+                        computedValue = numericValues.reduce((acc, n) => acc + n, 0)
+                        break
+                    case 'avg':
+                    case 'average':
+                        computedValue =
+                            numericValues.length > 0
+                                ? numericValues.reduce((acc, n) => acc + n, 0) / numericValues.length
+                                : null
+                        break
+                    case 'min':
+                        computedValue = numericValues.length > 0 ? Math.min(...numericValues) : null
+                        break
+                    case 'max':
+                        computedValue = numericValues.length > 0 ? Math.max(...numericValues) : null
+                        break
+                    default:
+                        computedValue = null
+                        break
+                }
+                items.push({
+                    key: spec.key,
+                    label: spec.label,
+                    value: computedValue,
+                    scope: 'page',
+                })
+            }
+            output[colKey] = items
+        }
+
+        return output
+    }
+
+    async function fetchServerSelectionSummary(): Promise<void> {
+        const setEndpoint = options.endpoints.value.set
+        if (!setEndpoint || !options.schema.value.capabilities.selection_summaries) {
+            return
+        }
+
+        const seq = ++summarySeq
+        isLoadingSelectionSummary.value = true
+
+        try {
+            const res = await options.transport.mutateSet<SelectionSummaryResponse>(setEndpoint, {
+                operation: 'selection_summary',
+                select_all_matching: selectAllMatching.value,
+                keys: selectAllMatching.value ? [] : selectedKeys.value,
+                excluded_keys: selectAllMatching.value ? excludedKeys.value : [],
+                ...(activeSelectionCohort.value !== null
+                    ? { cohort: activeSelectionCohort.value }
+                    : {}),
+                ...(selectAllMatching.value
+                    ? { query: toNonPaginatedQueryState(options.queryState.value) }
+                    : {}),
+            })
+            if (seq !== summarySeq) {
+                return
+            }
+            serverSelectionSummary.value = res.summaries
+            serverSelectionSummaryCount.value = res.count
+        } catch {
+            // Keep UI responsive even if summary call fails transiently.
+        } finally {
+            if (seq === summarySeq) {
+                isLoadingSelectionSummary.value = false
+            }
+        }
+    }
+
+    watch(
+        () =>
+            [
+                options.schema.value.capabilities.selection_summaries,
+                selectAllMatching.value,
+                isSinglePageSelection.value,
+                selectedKeys.value.join(','),
+                excludedKeys.value.join(','),
+                JSON.stringify(activeSelectionCohort.value),
+                JSON.stringify(toNonPaginatedQueryState(options.queryState.value)),
+            ] as const,
+        ([summariesEnabled, allMatching, singlePage, keysKey]) => {
+            if (!summariesEnabled || (!allMatching && keysKey === '') || singlePage) {
+                summarySeq++
+                isLoadingSelectionSummary.value = false
+                serverSelectionSummary.value = null
+                serverSelectionSummaryCount.value = null
+                return
+            }
+
+            void fetchServerSelectionSummary()
+        },
+    )
+
+    const selectedTotals = computed<TableSummaries>(() => {
+        if (!options.schema.value.capabilities.selection_summaries || selectedCount.value === 0) {
+            return {}
+        }
+        if (isSinglePageSelection.value) {
+            return computeClientSelectionSummaries()
+        }
+        return serverSelectionSummary.value ?? {}
+    })
+
+    function getBulkActionDisabledReason(action: ActionSchema): string | null {
+        if (action.type === 'group') {
+            return action.actions.some((child) => canRunBulkAction(child))
+                ? null
+                : 'No actions available for the current selection.'
+        }
+
+        if (selectedCount.value === 0) {
+            return 'Select at least one row.'
+        }
+
+        if (action.max_records !== undefined && selectedCount.value > action.max_records) {
+            return `Maximum ${action.max_records} records allowed.`
+        }
+
+        for (const row of selectedRowsOnPage.value) {
+            if (row._bulk_actions !== undefined && !row._bulk_actions.includes(action.key)) {
+                return 'Some selected rows are ineligible for this action.'
+            }
+        }
+
+        if (action.match_columns && action.match_columns.length > 0) {
+            const visibleSelected = selectedRowsOnPage.value
+            const first = visibleSelected[0]
+            if (first) {
+                const baselineCohort = first._selection_cohort ?? {}
+                for (const row of visibleSelected) {
+                    const rowCohort = row._selection_cohort ?? {}
+                    for (const col of action.match_columns) {
+                        if (rowCohort[col] !== baselineCohort[col]) {
+                            return (
+                                action.match_reason ??
+                                options.schema.value.selection.match_reason ??
+                                translate(
+                                    options.schema.value,
+                                    options.pluginTranslator,
+                                    'selection.incompatible',
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        return null
+    }
+
+    function canRunBulkAction(action: ActionSchema): boolean {
+        return getBulkActionDisabledReason(action) === null
+    }
+
+    function registerUndoToast(undo: UndoTokenPayload): void {
+        const parsedMs = Date.parse(undo.expires_at)
+        const expiresAtMs = Number.isFinite(parsedMs) ? parsedMs : Date.now() + 30_000
+        const remainingSeconds = Math.max(0, Math.ceil((expiresAtMs - Date.now()) / 1000))
+        if (remainingSeconds <= 0) {
+            return
+        }
+
+        const nextItem: UndoToastItem = {
+            token: undo.token,
+            label: undo.label,
+            expiresAt: undo.expires_at,
+            expiresAtMs,
+            remainingSeconds,
+            isExecuting: false,
+            error: null,
+        }
+
+        undoToasts.value = [
+            ...undoToasts.value.filter((item) => item.token !== undo.token),
+            nextItem,
+        ]
+
+        if (undoTicker === undefined) {
+            undoTicker = setInterval(() => {
+                const now = Date.now()
+                const updated: UndoToastItem[] = []
+                for (const item of undoToasts.value) {
+                    const remaining = Math.max(0, Math.ceil((item.expiresAtMs - now) / 1000))
+                    if (remaining > 0 || item.isExecuting) {
+                        updated.push({ ...item, remainingSeconds: remaining })
+                    }
+                }
+                undoToasts.value = updated
+                if (updated.length === 0) {
+                    clearUndoTicker()
+                }
+            }, 1000)
+        }
+    }
+
+    function dismissUndo(token: string): void {
+        undoToasts.value = undoToasts.value.filter((item) => item.token !== token)
+        if (undoToasts.value.length === 0) {
+            clearUndoTicker()
+        }
+    }
+
+    async function handleActionResult(result: ActionResult): Promise<void> {
+        if (result.clear_selection) {
+            clearSelection()
+        }
+
+        if (result.refresh === 'row' && result.row) {
+            options.connection.patchRow(result.row._key, result.row as TableRow<TCells>)
+        } else if (result.refresh === 'table') {
+            await options.connection.refresh({ forceWriteConnection: true })
+        }
+
+        if (result.undo) {
+            registerUndoToast(result.undo)
+        }
+
+        if (result.download) {
+            triggerUrlDownload(result.download)
+        }
+
+        if (result.redirect) {
+            const safeRedirect = sanitizeSafeUrl(result.redirect)
+            if (safeRedirect) {
+                if (
+                    options.schema.value.transport === 'inertia' &&
+                    typeof router?.visit === 'function'
+                ) {
+                    router.visit(safeRedirect)
+                } else if (typeof window !== 'undefined') {
+                    window.location.assign(safeRedirect)
+                }
+            }
+        }
+
+        options.onActionResult?.(result)
+    }
+
+    async function executeUndo(token: string): Promise<void> {
+        const actionEndpoint = options.endpoints.value.action
+        if (!actionEndpoint) {
+            throw new Error('Table action endpoint is not configured.')
+        }
+
+        undoToasts.value = undoToasts.value.map((item) =>
+            item.token === token ? { ...item, isExecuting: true, error: null } : item,
+        )
+
+        try {
+            const response = await options.transport.executeAction(
+                actionEndpoint,
+                { scope: 'undo', token },
+                { idempotencyKey: generateIdempotencyKey() },
+            )
+            dismissUndo(token)
+            if (!isQueuedResponse(response) && !isDownloadResponse(response)) {
+                await handleActionResult(response)
+            }
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err)
+            undoToasts.value = undoToasts.value.map((item) =>
+                item.token === token ? { ...item, isExecuting: false, error: msg } : item,
+            )
+            options.onError?.(err instanceof Error ? err : new Error(msg))
+        }
+    }
+
+    function scheduleNextBatchPoll(statusUrl: string, pollIntervalMs: number, seq: number): void {
+        clearBatchPollTimer()
+        const delay = Math.max(50, pollIntervalMs)
+        batchPollTimer = setTimeout(async () => {
+            if (seq !== batchPollSeq) {
+                return
+            }
+            try {
+                const status = await options.transport.pollActionStatus(statusUrl)
+                if (seq !== batchPollSeq) {
+                    return
+                }
+                bulkActionBatch.value = status
+                if (status.status === 'completed') {
+                    clearBatchPollTimer()
+                    if (status.result) {
+                        await handleActionResult(status.result)
+                    } else {
+                        clearSelection()
+                        await options.connection.refresh({ forceWriteConnection: true })
+                    }
+                    return
+                }
+                if (status.status === 'failed') {
+                    clearBatchPollTimer()
+                    return
+                }
+                scheduleNextBatchPoll(statusUrl, pollIntervalMs, seq)
+            } catch (err) {
+                if (seq !== batchPollSeq) {
+                    return
+                }
+                clearBatchPollTimer()
+                const msg = err instanceof Error ? err.message : String(err)
+                if (bulkActionBatch.value) {
+                    bulkActionBatch.value = {
+                        ...bulkActionBatch.value,
+                        status: 'failed',
+                        error: msg,
+                    }
+                }
+                options.onError?.(err instanceof Error ? err : new Error(msg))
+            }
+        }, delay)
+    }
+
+    function startBatchPolling(queued: BulkActionQueuedResponse): void {
+        clearBatchPollTimer()
+        const seq = ++batchPollSeq
+        bulkActionBatch.value = {
+            batch_id: queued.batch_id,
+            status: queued.status,
+            processed_rows: 0,
+            total_rows: queued.total_rows,
+            message: null,
+            error: null,
+        }
+        scheduleNextBatchPoll(queued.status_url, queued.poll_interval_ms, seq)
+    }
+
+    function dismissBulkActionBatch(): void {
+        clearBatchPollTimer()
+        batchPollSeq++
+        bulkActionBatch.value = null
+    }
+
+    async function dispatchFrontendAction(
+        action: ActionSchema,
+        scope: 'table' | 'row' | 'detail' | 'bulk',
+        row?: TableRow<TCells>,
+        input?: Record<string, unknown>,
+    ): Promise<void> {
+        const frontendCfg = action.type === 'frontend' ? action.frontend : null
+        const eventName = frontendCfg?.event || action.key
+        const rowMetaData = row?._action_meta?.[action.key]?.data ?? {}
+        const mergedData = {
+            ...(frontendCfg?.data ?? {}),
+            ...rowMetaData,
+        }
+
+        const event: FrontendActionEvent<TCells> = {
+            action: action.key,
+            event: eventName,
+            scope,
+            data: mergedData,
+            ...(row !== undefined ? { row } : {}),
+            ...(scope === 'bulk'
+                ? {
+                      selectedRows: [...selectedRowsOnPage.value],
+                      selectedKeys: [...selectedKeys.value],
+                      isAllMatchingSelected: selectAllMatching.value,
+                  }
+                : {}),
+            ...(input !== undefined ? { input } : {}),
+            refresh: async () => {
+                await options.connection.refresh({ forceWriteConnection: true })
+            },
+            clearSelection,
+        }
+
+        const specificHandler =
+            options.frontendActions?.[action.key] ?? options.frontendActions?.[eventName]
+        if (specificHandler) {
+            await specificHandler(event)
+        }
+        if (options.onFrontendAction) {
+            await options.onFrontendAction(event)
+        }
+    }
+
+    async function dispatchRouteAction(
+        action: Extract<ActionSchema, { type: 'route' }>,
+        row?: TableRow<TCells>,
+        input?: Record<string, unknown>,
+    ): Promise<void> {
+        const rowMeta = row?._action_meta?.[action.key]
+        const url = sanitizeSafeUrl(rowMeta?.url ?? action.route.url)
+        if (!url) {
+            return
+        }
+
+        const payload: Record<string, unknown> = {
+            ...(action.route.payload ?? {}),
+            ...(rowMeta?.payload ?? {}),
+            ...(input ?? {}),
+        }
+        const method = action.route.method
+        const dispatch = action.route.dispatch
+        const refreshAfter = action.route.refresh_after
+
+        if (action.route.open_in_new_tab) {
+            if (typeof window !== 'undefined') {
+                window.open(url, '_blank', 'noopener,noreferrer')
+            }
+            return
+        }
+
+        if (dispatch === 'browser') {
+            if (typeof window !== 'undefined') {
+                window.location.assign(url)
+            }
+            return
+        }
+
+        if (dispatch === 'download') {
+            const res = await options.httpClient.request<Blob>({
+                url,
+                method,
+                ...(method !== 'GET' ? { body: payload } : {}),
+                responseType: 'blob',
+            })
+            triggerBlobDownload(res.data, `${action.key}.bin`)
+            return
+        }
+
+        if (dispatch === 'fetch') {
+            await options.httpClient.request({
+                url,
+                method,
+                ...(method !== 'GET' ? { body: payload, idempotencyKey: generateIdempotencyKey() } : {}),
+            })
+            if (refreshAfter) {
+                await options.connection.refresh({ forceWriteConnection: true })
+            }
+            return
+        }
+
+        if (typeof router?.visit === 'function') {
+            router.visit(url, {
+                method: method.toLowerCase() as 'get' | 'post' | 'put' | 'patch' | 'delete',
+                data: payload as Record<string, string | number | boolean | null>,
+                preserveScroll: true,
+                ...(refreshAfter
+                    ? {
+                          onSuccess: () => {
+                              void options.connection.refresh({ forceWriteConnection: true })
+                          },
+                      }
+                    : {}),
+            })
+        } else if (typeof window !== 'undefined') {
+            window.location.assign(url)
+        }
+    }
+
+    async function openModalAction(
+        action: ModalActionSchema,
+        scope: 'table' | 'row' | 'detail' | 'bulk',
+        row?: TableRow<TCells>,
+    ): Promise<void> {
+        const seq = ++managedModalSeq
+        const rowMeta = row?._action_meta?.[action.key]
+        const baseProps: Record<string, unknown> = {
+            ...(action.modal.props ?? {}),
+            ...(rowMeta?.props ?? {}),
+        }
+        const presentation = action.modal.presentation ?? 'modal'
+        const drawerWidth = action.modal.drawer_width ?? 'lg'
+        const modalEndpoint = options.endpoints.value.action_modal
+
+        if (action.modal.lazy && modalEndpoint) {
+            managedModal.value = {
+                action,
+                scope,
+                ...(row !== undefined ? { row } : {}),
+                component: action.modal.component,
+                presentation,
+                drawerWidth,
+                props: baseProps,
+                isLoading: true,
+                error: null,
+            }
+
+            try {
+                const url = buildActionModalUrl(modalEndpoint, action.key, row?._key)
+                const lazyProps = await options.transport.fetchActionModalProps(url)
+                if (seq !== managedModalSeq || !managedModal.value) {
+                    return
+                }
+                managedModal.value = {
+                    ...managedModal.value,
+                    props:
+                        action.modal.component === 'tabula:table-modal'
+                            ? { ...baseProps, tableInitial: lazyProps }
+                            : { ...baseProps, ...lazyProps },
+                    isLoading: false,
+                }
+            } catch (err) {
+                if (seq !== managedModalSeq || !managedModal.value) {
+                    return
+                }
+                managedModal.value = {
+                    ...managedModal.value,
+                    isLoading: false,
+                    error: err instanceof Error ? err.message : String(err),
+                }
+            }
+            return
+        }
+
+        managedModal.value = {
+            action,
+            scope,
+            ...(row !== undefined ? { row } : {}),
+            component: action.modal.component,
+            presentation,
+            drawerWidth,
+            props: baseProps,
+            isLoading: false,
+            error: null,
+        }
+    }
+
+    function closeManagedModal(): void {
+        managedModalSeq++
+        managedModal.value = null
+    }
+
+    function buildActionInput(
+        action: ActionSchema,
+        isBulkEdit: boolean,
+        values: Record<string, unknown>,
+        checkedFields: Record<string, boolean>,
+    ): Record<string, unknown> {
+        if (isBulkEdit) {
+            const fieldsPayload: Record<string, unknown> = {}
+            for (const field of action.fields) {
+                if (checkedFields[field.name] === true && isActionFieldVisible(field, values)) {
+                    fieldsPayload[field.name] = values[field.name]
+                }
+            }
+            return { fields: fieldsPayload }
+        }
+
+        const input: Record<string, unknown> = {}
+        for (const field of action.fields) {
+            if (isActionFieldVisible(field, values)) {
+                input[field.name] = values[field.name]
+            }
+        }
+        return input
+    }
+
+    function buildActionPayload(
+        action: ActionSchema,
+        scope: 'table' | 'row' | 'detail' | 'bulk',
+        input: Record<string, unknown>,
+        row?: TableRow<TCells>,
+        acceptDrift = false,
+    ): ActionExecutionPayload {
+        if (scope === 'table') {
+            return {
+                scope: 'table',
+                action: action.key,
+                input,
+            }
+        }
+        if (scope === 'row' || scope === 'detail') {
+            return {
+                scope,
+                action: action.key,
+                row_key: row?._key ?? '',
+                input,
+            }
+        }
+
+        return {
+            scope: 'bulk',
+            action: action.key,
+            select_all_matching: selectAllMatching.value,
+            keys: selectAllMatching.value ? [] : selectedKeys.value,
+            excluded_keys: selectAllMatching.value ? excludedKeys.value : [],
+            ...(selectAllMatching.value
+                ? {
+                      expected_count:
+                          acceptDrift && selectionDrift.value !== null
+                              ? selectionDrift.value.actual_count
+                              : selectedCount.value,
+                      query: toNonPaginatedQueryState(options.queryState.value),
+                  }
+                : {}),
+            ...(activeSelectionCohort.value !== null
+                ? { cohort: activeSelectionCohort.value }
+                : {}),
+            input,
+        }
+    }
+
+    function normalizeActionErrors(
+        rawErrors: Record<string, string[]>,
+        isBulkEdit: boolean,
+    ): Record<string, string[]> {
+        const normalized: Record<string, string[]> = {}
+        const prefixes = isBulkEdit ? ['input.fields.', 'fields.'] : ['input.']
+        for (const [key, messages] of Object.entries(rawErrors)) {
+            if (key === 'input.fields') {
+                normalized['_form'] = messages
+                continue
+            }
+            const cleanKey = stripErrorKeyPrefix(key, prefixes)
+            normalized[cleanKey] = messages
+        }
+        return normalized
+    }
+
+    function closeActionDialog(): void {
+        actionPropsSeq++
+        pendingActionDialog.value = null
+        actionModalValues.value = {}
+        actionModalCheckedFields.value = {}
+        actionModalErrors.value = {}
+        selectionDrift.value = null
+        isLoadingActionProps.value = false
+    }
+
+    async function executeServerAction(
+        action: ActionSchema,
+        scope: 'table' | 'row' | 'detail' | 'bulk',
+        input: Record<string, unknown>,
+        isBulkEdit: boolean,
+        row?: TableRow<TCells>,
+        acceptDrift = false,
+        fromDialog = false,
+    ): Promise<void> {
+        const actionEndpoint = options.endpoints.value.action
+        if (!actionEndpoint) {
+            throw new Error('Table action endpoint is not configured.')
+        }
+
+        const payload = buildActionPayload(action, scope, input, row, acceptDrift)
+        isSubmittingAction.value = true
+        actionModalErrors.value = {}
+
+        try {
+            const response = await options.transport.executeAction(actionEndpoint, payload, {
+                idempotencyKey: generateIdempotencyKey(),
+            })
+
+            if (fromDialog) {
+                closeActionDialog()
+            } else {
+                selectionDrift.value = null
+            }
+
+            if (isDownloadResponse(response)) {
+                triggerBlobDownload(response.blob, response.filename ?? `${action.key}.bin`)
+                return
+            }
+
+            if (isQueuedResponse(response)) {
+                startBatchPolling(response)
+                return
+            }
+
+            await handleActionResult(response)
+        } catch (err) {
+            if (err instanceof TableHttpError) {
+                if (err.isSelectionDrift) {
+                    const drift: SelectionDriftConflict = {
+                        message: err.message,
+                        code: 'selection_drift',
+                        expected_count: err.payload?.expected_count ?? selectedCount.value,
+                        actual_count: err.payload?.actual_count ?? 0,
+                    }
+                    selectionDrift.value = drift
+                    if (!pendingActionDialog.value) {
+                        pendingActionDialog.value = {
+                            action,
+                            scope,
+                            ...(row !== undefined ? { row } : {}),
+                            isBulkEdit,
+                        }
+                    }
+                    return
+                }
+                if (err.status === 422) {
+                    actionModalErrors.value = normalizeActionErrors(err.errors, isBulkEdit)
+                    if (!fromDialog && pendingActionDialog.value === null) {
+                        options.onError?.(err)
+                    }
+                    return
+                }
+            }
+
+            const errorObj = err instanceof Error ? err : new Error(String(err))
+            if (fromDialog || pendingActionDialog.value !== null) {
+                actionModalErrors.value = { _form: [errorObj.message] }
+            }
+            options.onError?.(errorObj)
+        } finally {
+            isSubmittingAction.value = false
+        }
+    }
+
+    async function openActionDialog(
+        action: ActionSchema,
+        scope: 'table' | 'row' | 'detail' | 'bulk',
+        row?: TableRow<TCells>,
+    ): Promise<void> {
+        const bulkEdit = isBulkEditAction(action)
+        pendingActionDialog.value = {
+            action,
+            scope,
+            ...(row !== undefined ? { row } : {}),
+            isBulkEdit: bulkEdit,
+        }
+        actionModalValues.value = buildInitialFieldValues(action.fields)
+        const checked: Record<string, boolean> = {}
+        if (bulkEdit) {
+            for (const field of action.fields) {
+                checked[field.name] = false
+            }
+        }
+        actionModalCheckedFields.value = checked
+        actionModalErrors.value = {}
+        selectionDrift.value = null
+
+        const modalEndpoint = options.endpoints.value.action_modal
+        if (
+            (scope === 'row' || scope === 'detail') &&
+            action.type === 'function' &&
+            action.fields.length > 0 &&
+            row !== undefined &&
+            modalEndpoint
+        ) {
+            const seq = ++actionPropsSeq
+            isLoadingActionProps.value = true
+            try {
+                const url = buildActionModalUrl(modalEndpoint, action.key, row._key)
+                const modalProps = await options.transport.fetchActionModalProps(url)
+                if (seq !== actionPropsSeq || !pendingActionDialog.value) {
+                    return
+                }
+                const values = modalProps['values']
+                if (values !== null && typeof values === 'object' && !Array.isArray(values)) {
+                    actionModalValues.value = {
+                        ...actionModalValues.value,
+                        ...(values as Record<string, unknown>),
+                    }
+                }
+            } catch {
+                // Fall back to field defaults if prefill fails.
+            } finally {
+                if (seq === actionPropsSeq) {
+                    isLoadingActionProps.value = false
+                }
+            }
+        }
+    }
+
+    async function triggerAction(
+        action: ActionSchema,
+        scope: 'table' | 'row' | 'detail' | 'bulk',
+        row?: TableRow<TCells>,
+    ): Promise<void> {
+        if (action.type === 'group') {
+            return
+        }
+
+        if (scope === 'bulk' && !canRunBulkAction(action)) {
+            return
+        }
+
+        if (action.type === 'modal') {
+            await openModalAction(action, scope, row)
+            return
+        }
+
+        if (action.confirm !== null || action.fields.length > 0) {
+            await openActionDialog(action, scope, row)
+            return
+        }
+
+        if (action.type === 'frontend') {
+            await dispatchFrontendAction(action, scope, row)
+            return
+        }
+
+        if (action.type === 'route') {
+            await dispatchRouteAction(action, row)
+            return
+        }
+
+        await executeServerAction(action, scope, {}, false, row, false, false)
+    }
+
+    async function validateActionField(fieldName: string): Promise<boolean> {
+        const dialog = pendingActionDialog.value
+        const actionEndpoint = options.endpoints.value.action
+        if (!options.precognitionEnabled.value || !dialog || !actionEndpoint) {
+            return true
+        }
+        if (dialog.action.type !== 'function' && dialog.action.type !== 'download') {
+            return true
+        }
+
+        const input = buildActionInput(
+            dialog.action,
+            dialog.isBulkEdit,
+            actionModalValues.value,
+            actionModalCheckedFields.value,
+        )
+        const validateOnlyKey = dialog.isBulkEdit
+            ? `input.fields.${fieldName}`
+            : `input.${fieldName}`
+        const payload = buildActionPayload(dialog.action, dialog.scope, input, dialog.row)
+
+        try {
+            await options.transport.executeAction(actionEndpoint, payload, {
+                precognition: { validateOnly: [validateOnlyKey] },
+            })
+            if (fieldName in actionModalErrors.value) {
+                const next = { ...actionModalErrors.value }
+                delete next[fieldName]
+                actionModalErrors.value = next
+            }
+            return true
+        } catch (err) {
+            if (err instanceof TableHttpError && err.status === 422) {
+                const normalized = normalizeActionErrors(err.errors, dialog.isBulkEdit)
+                const fieldErr = normalized[fieldName]
+                if (fieldErr) {
+                    actionModalErrors.value = {
+                        ...actionModalErrors.value,
+                        [fieldName]: fieldErr,
+                    }
+                }
+                return false
+            }
+            return false
+        }
+    }
+
+    async function submitActionDialog(acceptDrift = false): Promise<void> {
+        const dialog = pendingActionDialog.value
+        if (!dialog || isSubmittingAction.value) {
+            return
+        }
+
+        const input = buildActionInput(
+            dialog.action,
+            dialog.isBulkEdit,
+            actionModalValues.value,
+            actionModalCheckedFields.value,
+        )
+
+        if (dialog.action.type === 'frontend') {
+            closeActionDialog()
+            await dispatchFrontendAction(dialog.action, dialog.scope, dialog.row, input)
+            return
+        }
+
+        if (dialog.action.type === 'route') {
+            const routeAction = dialog.action
+            closeActionDialog()
+            await dispatchRouteAction(routeAction, dialog.row, input)
+            return
+        }
+
+        await executeServerAction(
+            dialog.action,
+            dialog.scope,
+            input,
+            dialog.isBulkEdit,
+            dialog.row,
+            acceptDrift,
+            true,
+        )
+    }
+
+    watch(
+        () => options.schema.value.quick_create,
+        (nextQc) => {
+            quickCreateValues.value = buildInitialFieldValues(nextQc?.fields ?? [])
+            quickCreateErrors.value = {}
+        },
+    )
+
+    function resetQuickCreate(): void {
+        quickCreateValues.value = buildInitialFieldValues(
+            options.schema.value.quick_create?.fields ?? [],
+        )
+        quickCreateErrors.value = {}
+    }
+
+    function buildVisibleQuickCreateValues(): Record<string, unknown> {
+        const qc = options.schema.value.quick_create
+        if (!qc) {
+            return {}
+        }
+        const values: Record<string, unknown> = {}
+        for (const field of qc.fields) {
+            if (isActionFieldVisible(field, quickCreateValues.value)) {
+                values[field.name] = quickCreateValues.value[field.name]
+            }
+        }
+        return values
+    }
+
+    async function validateQuickCreateField(fieldName: string): Promise<boolean> {
+        const setEndpoint = options.endpoints.value.set
+        if (!options.precognitionEnabled.value || !setEndpoint) {
+            return true
+        }
+
+        try {
+            await options.transport.mutateSet(
+                setEndpoint,
+                {
+                    operation: 'create_row',
+                    values: buildVisibleQuickCreateValues(),
+                },
+                {
+                    precognition: { validateOnly: [`values.${fieldName}`] },
+                },
+            )
+            if (fieldName in quickCreateErrors.value) {
+                const next = { ...quickCreateErrors.value }
+                delete next[fieldName]
+                quickCreateErrors.value = next
+            }
+            return true
+        } catch (err) {
+            if (err instanceof TableHttpError && err.status === 422) {
+                const normalized: Record<string, string[]> = { ...quickCreateErrors.value }
+                for (const [k, msgs] of Object.entries(err.errors)) {
+                    const clean = stripErrorKeyPrefix(k, ['values.'])
+                    normalized[clean] = msgs
+                }
+                quickCreateErrors.value = normalized
+                return false
+            }
+            return false
+        }
+    }
+
+    async function submitQuickCreate(): Promise<boolean> {
+        const qc = options.schema.value.quick_create
+        const setEndpoint = options.endpoints.value.set
+        if (!qc || !setEndpoint || isCreatingRow.value) {
+            return false
+        }
+
+        isCreatingRow.value = true
+        quickCreateErrors.value = {}
+
+        try {
+            const res = await options.transport.mutateSet<CreateRowResponse<TCells>>(
+                setEndpoint,
+                {
+                    operation: 'create_row',
+                    values: buildVisibleQuickCreateValues(),
+                },
+                { idempotencyKey: generateIdempotencyKey() },
+            )
+
+            if (res.refresh === 'row' && res.row && options.connection.insertRow) {
+                options.connection.insertRow(
+                    res.row,
+                    qc.position === 'top' ? 'top' : 'bottom',
+                )
+            } else {
+                await options.connection.refresh({ forceWriteConnection: true })
+            }
+
+            resetQuickCreate()
+
+            if (res.message) {
+                options.onActionResult?.({
+                    ok: true,
+                    status: 'success',
+                    message: res.message,
+                    refresh: res.refresh,
+                    clear_selection: false,
+                    redirect: null,
+                    download: null,
+                    undo: null,
+                    row: res.row,
+                    meta: {},
+                })
+            }
+
+            return true
+        } catch (err) {
+            if (err instanceof TableHttpError && err.status === 422) {
+                const normalized: Record<string, string[]> = {}
+                for (const [k, msgs] of Object.entries(err.errors)) {
+                    const clean = stripErrorKeyPrefix(k, ['values.'])
+                    normalized[clean] = msgs
+                }
+                quickCreateErrors.value = normalized
+                return false
+            }
+
+            quickCreateErrors.value = {
+                _form: [err instanceof Error ? err.message : String(err)],
+            }
+            return false
+        } finally {
+            isCreatingRow.value = false
+        }
+    }
+
+    return {
+        selectedKeys,
+        selectedCount,
+        selectedRowsOnPage,
+        selectAllMatching: selectAllMatching as Readonly<Ref<boolean>>,
+        excludedKeys,
+        activeSelectionCohort,
+        selectedTotals,
+        isLoadingSelectionSummary: computed(() => isLoadingSelectionSummary.value),
+        isRowSelected,
+        isRowSelectable,
+        getRowDisabledReason,
+        toggleRowSelection,
+        isAllOnPageSelected,
+        isSomeOnPageSelected,
+        toggleSelectAllOnPage,
+        enableSelectAllMatching,
+        clearSelection,
+        canRunBulkAction,
+        getBulkActionDisabledReason,
+        triggerAction,
+        pendingActionDialog: pendingActionDialog as Readonly<
+            Ref<PendingActionDialogState<TCells> | null>
+        >,
+        actionModalValues,
+        actionModalCheckedFields,
+        actionModalErrors: actionModalErrors as Readonly<Ref<Record<string, string[]>>>,
+        isSubmittingAction: computed(() => isSubmittingAction.value),
+        isLoadingActionProps: computed(() => isLoadingActionProps.value),
+        selectionDrift: selectionDrift as Readonly<Ref<SelectionDriftConflict | null>>,
+        submitActionDialog,
+        validateActionField,
+        closeActionDialog,
+        managedModal: managedModal as Readonly<Ref<ManagedModalState<TCells> | null>>,
+        closeManagedModal,
+        bulkActionBatch: bulkActionBatch as Readonly<Ref<BulkActionBatchStatus | null>>,
+        dismissBulkActionBatch,
+        undoToasts: undoToasts as Readonly<Ref<readonly UndoToastItem[]>>,
+        registerUndoToast,
+        executeUndo,
+        dismissUndo,
+        quickCreateValues,
+        quickCreateErrors: quickCreateErrors as Readonly<Ref<Record<string, string[]>>>,
+        isCreatingRow: computed(() => isCreatingRow.value),
+        validateQuickCreateField,
+        submitQuickCreate,
+        resetQuickCreate,
+    }
+}

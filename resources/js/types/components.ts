@@ -24,11 +24,15 @@ import type {
     rowSortingFeature,
 } from '@tanstack/vue-table'
 import type {
+    ActionConfirmSchema,
+    ActionSchema,
     ColumnAlignment,
     ColumnSchema,
     EmptyStateSchema,
     FilterSchema,
+    ModalActionSchema,
     PinPosition,
+    QuickCreateSchema,
     TableDensity,
     TableSchema,
     TransportMode,
@@ -37,13 +41,17 @@ import type { ActiveFilterChip, FilterValue, TableQueryState } from './state'
 import type { TableHttpClient, TableTransport } from './transport'
 import type {
     ActionResult,
+    BatchComponentInteractionItem,
+    BulkActionBatchStatus,
     ComponentInteractionError,
     ComponentInteractionResponse,
     PaginationMeta,
+    SelectionDriftConflict,
     TableDebugTelemetry,
     TableDynamicPayload,
     TableInitialPayload,
     TableRow,
+    TableSummaries,
 } from './wire'
 
 export type ServerTableFeatures = {
@@ -82,6 +90,17 @@ export type TableIconName =
     | 'check'
     | 'x'
     | 'info'
+    | 'copy'
+    | 'eye'
+    | 'eyeOff'
+    | 'pencil'
+    | 'plus'
+    | 'chevronDown'
+    | 'trash'
+    | 'inbox'
+    | 'arrowDownTray'
+    | 'arrowUturnLeft'
+    | 'moreVertical'
     | (string & {})
 
 export type TabulaIconEntry = Component
@@ -126,6 +145,10 @@ export interface DataTableUiClasses {
     error?: string | undefined
     skeleton?: string | undefined
     debug?: string | undefined
+    bulkBar?: string | undefined
+    quickCreate?: string | undefined
+    modal?: string | undefined
+    undoToast?: string | undefined
 }
 
 export interface TabulaPluginOptions {
@@ -170,6 +193,13 @@ export interface CellComponentProps<
         payload?: Record<string, unknown>,
         options?: InvokeInteractionOptions,
     ) => Promise<ComponentInteractionResponse<TCells>>
+    validate?:
+        | ((
+              interaction: string,
+              payload?: Record<string, unknown>,
+              validateOnly?: string[],
+          ) => Promise<boolean>)
+        | undefined
 }
 
 export interface FrontendActionEvent<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -214,6 +244,48 @@ export interface UseServerTableOptions<
 export interface ServerTableColumnMeta {
     schema: ColumnSchema
     align: ColumnAlignment
+}
+
+export interface PendingInteractionConfirm {
+    rowKey: string
+    column: string | null
+    interaction: string
+    payload: Record<string, unknown>
+    options: InvokeInteractionOptions
+    confirm: ActionConfirmSchema
+}
+
+export interface PendingActionDialogState<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    action: ActionSchema
+    scope: 'table' | 'row' | 'detail' | 'bulk'
+    row?: TableRow<TCells> | undefined
+    isBulkEdit: boolean
+}
+
+export interface ManagedModalState<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    action: ModalActionSchema
+    scope: 'table' | 'row' | 'detail' | 'bulk'
+    row?: TableRow<TCells> | undefined
+    component: string
+    presentation: 'modal' | 'slide_over'
+    drawerWidth: string
+    props: Record<string, unknown>
+    isLoading: boolean
+    error: string | null
+}
+
+export interface UndoToastItem {
+    token: string
+    label: string
+    expiresAt: string
+    expiresAtMs: number
+    remainingSeconds: number
+    isExecuting: boolean
+    error: string | null
 }
 
 export interface UseServerTableReturn<
@@ -265,14 +337,74 @@ export interface UseServerTableReturn<
     resolveCellComponent: (column: ColumnSchema) => Component
     invokeCellInteraction: (
         rowKey: string,
-        colKey: string,
+        colKey: string | null,
         interaction: string,
         payload?: Record<string, unknown>,
         options?: InvokeInteractionOptions,
     ) => Promise<ComponentInteractionResponse<TCells>>
+    validateCellInteraction: (
+        rowKey: string,
+        colKey: string | null,
+        interaction: string,
+        payload?: Record<string, unknown>,
+        validateOnly?: string[],
+    ) => Promise<boolean>
+    invokeBatchCellInteractions: (
+        changes: BatchComponentInteractionItem[],
+    ) => Promise<{ ok: boolean; updated_rows: TableRow<TCells>[]; count: number }>
     busyCells: Readonly<Ref<ReadonlySet<string>>>
     cellErrors: Readonly<Ref<Record<string, string>>>
-    clearCellError: (rowKey: string, colKey: string) => void
+    clearCellError: (rowKey: string, colKey: string | null) => void
+    pendingInteractionConfirm: Readonly<Ref<PendingInteractionConfirm | null>>
+    confirmPendingInteraction: () => Promise<void>
+    cancelPendingInteraction: () => void
+    selectedKeys: ComputedRef<string[]>
+    selectedCount: ComputedRef<number>
+    selectedRowsOnPage: ComputedRef<readonly TableRow<TCells>[]>
+    selectAllMatching: Readonly<Ref<boolean>>
+    excludedKeys: ComputedRef<string[]>
+    activeSelectionCohort: ComputedRef<Record<string, unknown> | null>
+    selectedTotals: ComputedRef<TableSummaries>
+    isLoadingSelectionSummary: ComputedRef<boolean>
+    isRowSelected: (row: TableRow<TCells>) => boolean
+    isRowSelectable: (row: TableRow<TCells>) => boolean
+    getRowDisabledReason: (row: TableRow<TCells>) => string | null
+    toggleRowSelection: (row: TableRow<TCells>, checked?: boolean) => void
+    isAllOnPageSelected: ComputedRef<boolean>
+    isSomeOnPageSelected: ComputedRef<boolean>
+    toggleSelectAllOnPage: (checked?: boolean) => void
+    enableSelectAllMatching: () => void
+    clearSelection: () => void
+    canRunBulkAction: (action: ActionSchema) => boolean
+    getBulkActionDisabledReason: (action: ActionSchema) => string | null
+    triggerAction: (
+        action: ActionSchema,
+        scope: 'table' | 'row' | 'detail' | 'bulk',
+        row?: TableRow<TCells>,
+    ) => Promise<void>
+    pendingActionDialog: Readonly<Ref<PendingActionDialogState<TCells> | null>>
+    actionModalValues: Ref<Record<string, unknown>>
+    actionModalCheckedFields: Ref<Record<string, boolean>>
+    actionModalErrors: Readonly<Ref<Record<string, string[]>>>
+    isSubmittingAction: ComputedRef<boolean>
+    isLoadingActionProps: ComputedRef<boolean>
+    selectionDrift: Readonly<Ref<SelectionDriftConflict | null>>
+    submitActionDialog: (acceptDrift?: boolean) => Promise<void>
+    validateActionField: (fieldName: string) => Promise<boolean>
+    closeActionDialog: () => void
+    managedModal: Readonly<Ref<ManagedModalState<TCells> | null>>
+    closeManagedModal: () => void
+    bulkActionBatch: Readonly<Ref<BulkActionBatchStatus | null>>
+    dismissBulkActionBatch: () => void
+    undoToasts: Readonly<Ref<readonly UndoToastItem[]>>
+    executeUndo: (token: string) => Promise<void>
+    dismissUndo: (token: string) => void
+    quickCreateValues: Ref<Record<string, unknown>>
+    quickCreateErrors: Readonly<Ref<Record<string, string[]>>>
+    isCreatingRow: ComputedRef<boolean>
+    validateQuickCreateField: (fieldName: string) => Promise<boolean>
+    submitQuickCreate: () => Promise<boolean>
+    resetQuickCreate: () => void
 }
 
 export interface CellSlotProps<
@@ -286,6 +418,7 @@ export interface CellSlotProps<
     invoke: (
         interaction: string,
         payload?: Record<string, unknown>,
+        options?: InvokeInteractionOptions,
     ) => Promise<ComponentInteractionResponse<TCells>>
 }
 
@@ -335,6 +468,17 @@ export type DataTableNamedSlots<
 > = {
     loading?: (() => unknown) | undefined
     toolbar?: ((props: { table: UseServerTableReturn<TCells> }) => unknown) | undefined
+    'bulk-bar'?: ((props: { table: UseServerTableReturn<TCells> }) => unknown) | undefined
+    'quick-create'?:
+        | ((props: { table: UseServerTableReturn<TCells>; config: QuickCreateSchema }) => unknown)
+        | undefined
+    'row-actions'?:
+        | ((props: {
+              row: TableRow<TCells>
+              actions: readonly ActionSchema[]
+              trigger: (action: ActionSchema, row: TableRow<TCells>) => Promise<void>
+          }) => unknown)
+        | undefined
     filters?:
         | ((props: {
               table: UseServerTableReturn<TCells>

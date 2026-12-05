@@ -1,8 +1,7 @@
 import type { TableQueryState } from '../types/state'
 import type {
     ActionExecutionPayload,
-    ActionResult,
-    BulkActionResponse,
+    ActionExecutionResponse,
     BulkActionStatusResponse,
     ExportInitResponse,
     ExportRequestPayload,
@@ -16,6 +15,8 @@ import type {
     RowDetailPayload,
     SetOperationPayload,
     TabulaErrorPayload,
+    TableInitialPayload,
+    TableRow,
 } from '../types/wire'
 import type {
     TableHttpClient,
@@ -195,6 +196,48 @@ export function buildTableGetUrl(
     return `${baseUrl}${separator}${query}`
 }
 
+export function buildActionModalUrl(
+    template: string,
+    actionKey: string,
+    rowKey?: string,
+): string {
+    const base = template.replace(/\{action\}|%7Baction%7D/gi, encodeURIComponent(actionKey))
+    if (rowKey === undefined || rowKey === '') {
+        return base
+    }
+    const separator = base.includes('?') ? '&' : '?'
+    return `${base}${separator}row_key=${encodeURIComponent(rowKey)}`
+}
+
+export function insertRowIntoPayload<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+    TRow extends TableRow<TCells> = TableRow<TCells>,
+>(
+    payload: TableInitialPayload<TCells, TRow>,
+    row: TRow,
+    position: 'top' | 'bottom' = 'top',
+): TableInitialPayload<TCells, TRow> {
+    const alreadyPresent = payload.data.some((entry) => entry._key === row._key)
+    const nextData = alreadyPresent
+        ? payload.data.map((entry) => (entry._key === row._key ? row : entry))
+        : position === 'bottom'
+          ? [...payload.data, row]
+          : [row, ...payload.data]
+    const nextMeta =
+        !alreadyPresent && payload.meta.mode === 'offset'
+            ? {
+                  ...payload.meta,
+                  total: payload.meta.total + 1,
+              }
+            : payload.meta
+
+    return {
+        ...payload,
+        data: nextData,
+        meta: nextMeta,
+    }
+}
+
 export function createBaseTransportWriteMethods(
     httpClient: TableHttpClient,
 ): Omit<TableTransport, 'mode' | 'connect' | 'refresh' | 'prefetchPage'> {
@@ -221,11 +264,12 @@ export function createBaseTransportWriteMethods(
             endpoint: string,
             payload: ActionExecutionPayload,
             options?: WriteRequestOptions,
-        ): Promise<ActionResult | BulkActionResponse> {
-            const response = await httpClient.request<ActionResult | BulkActionResponse>({
+        ): Promise<ActionExecutionResponse> {
+            const response = await httpClient.request<ActionExecutionResponse>({
                 url: endpoint,
                 method: 'POST',
                 body: payload,
+                responseType: 'auto',
                 idempotencyKey: options?.idempotencyKey ?? generateIdempotencyKey(),
                 ...(options?.precognition !== undefined
                     ? { precognition: options.precognition }

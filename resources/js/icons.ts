@@ -2,7 +2,7 @@ import { defineComponent, h, type Component, type VNode } from 'vue'
 import type { TableIconName, TabulaIconEntry } from './types/components'
 
 interface SvgPrimitiveSpec {
-    tag: 'path' | 'circle' | 'line' | 'polyline'
+    tag: 'path' | 'circle' | 'line' | 'polyline' | 'rect'
     attrs: Record<string, string>
 }
 
@@ -44,7 +44,18 @@ export const defaultIcons: Record<
     | 'refresh'
     | 'check'
     | 'x'
-    | 'info',
+    | 'info'
+    | 'copy'
+    | 'eye'
+    | 'eyeOff'
+    | 'pencil'
+    | 'plus'
+    | 'chevronDown'
+    | 'trash'
+    | 'inbox'
+    | 'arrowDownTray'
+    | 'arrowUturnLeft'
+    | 'moreVertical',
     Component
 > = {
     sortAsc: createSvgIcon('SortAsc', [{ tag: 'path', attrs: { d: 'M10 15V5m0 0l-4 4m4-4l4 4' } }]),
@@ -92,6 +103,48 @@ export const defaultIcons: Record<
         { tag: 'circle', attrs: { cx: '10', cy: '10', r: '7.5' } },
         { tag: 'path', attrs: { d: 'M10 9v4.5' } },
         { tag: 'circle', attrs: { cx: '10', cy: '6.5', r: '0.5', fill: 'currentColor' } },
+    ]),
+    copy: createSvgIcon('Copy', [
+        { tag: 'rect', attrs: { x: '7', y: '7', width: '9', height: '9', rx: '1.5' } },
+        { tag: 'path', attrs: { d: 'M5 13H4.5A1.5 1.5 0 013 11.5v-7A1.5 1.5 0 014.5 3h7A1.5 1.5 0 0113 4.5V5' } },
+    ]),
+    eye: createSvgIcon('Eye', [
+        { tag: 'path', attrs: { d: 'M2.5 10s3-5 7.5-5 7.5 5 7.5 5-3 5-7.5 5-7.5-5-7.5-5z' } },
+        { tag: 'circle', attrs: { cx: '10', cy: '10', r: '2.25' } },
+    ]),
+    eyeOff: createSvgIcon('EyeOff', [
+        { tag: 'path', attrs: { d: 'M3 3l14 14' } },
+        { tag: 'path', attrs: { d: 'M8.5 5.2A7.8 7.8 0 0110 5c4.5 0 7.5 5 7.5 5a13.2 13.2 0 01-2.2 2.8' } },
+        { tag: 'path', attrs: { d: 'M5.2 6.8A13.2 13.2 0 002.5 10s3 5 7.5 5a7.5 7.5 0 003-.6' } },
+    ]),
+    pencil: createSvgIcon('Pencil', [
+        { tag: 'path', attrs: { d: 'M13.5 3.5l3 3L7 16H4v-3l9.5-9.5z' } },
+    ]),
+    plus: createSvgIcon('Plus', [
+        { tag: 'path', attrs: { d: 'M10 4.5v11M4.5 10h11' } },
+    ]),
+    chevronDown: createSvgIcon('ChevronDown', [
+        { tag: 'path', attrs: { d: 'M5 7.5l5 5 5-5' } },
+    ]),
+    trash: createSvgIcon('Trash', [
+        { tag: 'path', attrs: { d: 'M4 6h12M8 6V4.5h4V6M6 6l.8 10h6.4L14 6' } },
+    ]),
+    inbox: createSvgIcon('Inbox', [
+        { tag: 'path', attrs: { d: 'M3 11l2-6h10l2 6v4.5A1.5 1.5 0 0115.5 17h-11A1.5 1.5 0 013 15.5V11z' } },
+        { tag: 'path', attrs: { d: 'M3 11h4l1.2 2h3.6L13 11h4' } },
+    ]),
+    arrowDownTray: createSvgIcon('ArrowDownTray', [
+        { tag: 'path', attrs: { d: 'M10 3.5v8.5m0 0l-3.5-3.5M10 12l3.5-3.5' } },
+        { tag: 'path', attrs: { d: 'M4 13.5V15a1.5 1.5 0 001.5 1.5h9A1.5 1.5 0 0016 15v-1.5' } },
+    ]),
+    arrowUturnLeft: createSvgIcon('ArrowUturnLeft', [
+        { tag: 'path', attrs: { d: 'M7.5 6L4 9.5 7.5 13' } },
+        { tag: 'path', attrs: { d: 'M4 9.5h8.5a3.5 3.5 0 010 7H10' } },
+    ]),
+    moreVertical: createSvgIcon('MoreVertical', [
+        { tag: 'circle', attrs: { cx: '10', cy: '5', r: '1', fill: 'currentColor' } },
+        { tag: 'circle', attrs: { cx: '10', cy: '10', r: '1', fill: 'currentColor' } },
+        { tag: 'circle', attrs: { cx: '10', cy: '15', r: '1', fill: 'currentColor' } },
     ]),
 }
 

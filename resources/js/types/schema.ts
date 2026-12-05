@@ -79,6 +79,17 @@ export interface ActionFieldOption {
     label: string
 }
 
+export interface ActionFieldCondition {
+    field: string
+    operator: '=' | '!=' | 'in' | 'not_in' | 'truthy' | 'falsy'
+    value: unknown
+}
+
+export interface ActionFieldOptionsMap {
+    field: string
+    options: Record<string, ActionFieldOption[]>
+}
+
 export interface ActionFieldSchema {
     name: string
     label: string
@@ -86,10 +97,12 @@ export interface ActionFieldSchema {
     placeholder?: string | null | undefined
     default?: unknown
     options?: ActionFieldOption[] | undefined
+    options_map?: ActionFieldOptionsMap | undefined
     required?: boolean | undefined
     rules?: readonly string[] | undefined
-    visible_when?: Record<string, unknown> | null | undefined
-    required_when?: Record<string, unknown> | null | undefined
+    visible_when?: ActionFieldCondition | null | undefined
+    required_when?: ActionFieldCondition | null | undefined
+    bulk_edit?: boolean | undefined
 }
 
 export interface ActionRouteSchema {
@@ -109,7 +122,7 @@ export interface ActionFrontendSchema {
 export interface ActionModalSchema {
     component: string
     presentation?: 'modal' | 'slide_over' | undefined
-    drawer_width?: 'md' | 'lg' | 'xl' | '2xl' | undefined
+    drawer_width?: 'md' | 'lg' | 'xl' | '2xl' | (string & {}) | undefined
     props?: Record<string, unknown> | undefined
     lazy?: boolean | undefined
 }
@@ -124,6 +137,7 @@ interface ActionSchemaBase {
     match_columns?: string[] | undefined
     match_reason?: string | null | undefined
     max_records?: number | undefined
+    bulk_edit?: boolean | undefined
 }
 
 export interface FunctionActionSchema extends ActionSchemaBase {
@@ -276,6 +290,8 @@ export interface SelectionConfigSchema {
     match_reason: string | null
 }
 
+export type SelectionSchema = SelectionConfigSchema
+
 export interface EmptyStateSchema {
     heading: string
     description: string
@@ -311,6 +327,7 @@ export interface MobileLayoutSchema {
 
 export interface QuickCreateSchema {
     position?: 'top' | 'bottom' | undefined
+    trigger_label?: string | null | undefined
     fields: ActionFieldSchema[]
 }
 

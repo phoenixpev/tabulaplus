@@ -88,13 +88,38 @@ const DEFAULT_I18N: Record<string, string> = {
     'empty.filtered_description': 'Try adjusting or clearing your search and filters.',
     'empty.clear_filters': 'Clear filters',
     'errors.generic': 'Something went wrong. Please try again.',
+    'errors.version_conflict': 'This record was modified by someone else. Refreshing with the latest data.',
+    'errors.selection_drift': 'The matching rows changed before confirmation. Please review and try again.',
+    'selection.selected_count': ':count selected',
+    'selection.select_all_page': 'Select all on page',
+    'selection.select_all_matching': 'Select all :count matching',
+    'selection.clear': 'Clear selection',
+    'selection.select_row': 'Select row',
+    'selection.deselect_row': 'Deselect row',
+    'selection.incompatible': 'Incompatible with current selection',
+    'actions.confirm': 'Confirm',
+    'actions.cancel': 'Cancel',
+    'actions.submit': 'Submit',
+    'actions.processing': 'Processing...',
+    'actions.undo': 'Undo',
+    'actions.success': 'Action completed.',
+    'actions.error': 'Action failed.',
+    'actions.close': 'Close',
     'actions.refresh': 'Refresh',
+    'quick_create.trigger': 'Quick add',
+    'quick_create.submit': 'Add',
+    'quick_create.reset': 'Reset',
     'accessibility.table_label': 'Data table',
     'accessibility.loading': 'Loading table data',
     'accessibility.sort_ascending': 'Sorted ascending',
     'accessibility.sort_descending': 'Sorted descending',
     'accessibility.sort_none': 'Not sorted',
+    'accessibility.select_all_rows': 'Select all rows on this page',
+    'accessibility.select_row': 'Select row :key',
+    'accessibility.row_actions': 'Row actions',
     'accessibility.pagination_nav': 'Table pagination',
+    'accessibility.close_modal': 'Close dialog',
+    'accessibility.close_drawer': 'Close detail drawer',
 }
 
 function getCachedNumberFormatter(
@@ -147,6 +172,98 @@ function getCachedRelativeFormatter(locale: string): Intl.RelativeTimeFormat {
 export function getCurrencyExponent(currency: string): number {
     const normalized = currency.trim().toUpperCase()
     return ISO_4217_MINOR_UNITS[normalized] ?? 2
+}
+
+export function majorToMinorUnits(input: string | number, exponent: number): number | null {
+    const safeExp = Math.max(0, Math.trunc(exponent))
+    let raw: string
+    if (typeof input === 'number') {
+        if (!Number.isFinite(input)) {
+            return null
+        }
+        raw = String(input)
+    } else {
+        raw = input.trim()
+    }
+
+    if (raw === '') {
+        return null
+    }
+
+    if (/[eE]/.test(raw)) {
+        const parsed = Number(raw)
+        if (!Number.isFinite(parsed)) {
+            return null
+        }
+        raw = parsed.toFixed(safeExp + 4)
+    }
+
+    const match = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))$/.exec(raw)
+    if (!match) {
+        return null
+    }
+
+    const sign = match[1] === '-' ? -1 : 1
+    const intPart = match[2] ?? '0'
+    const fracPart = match[3] ?? match[4] ?? ''
+
+    if (safeExp === 0) {
+        const num = Number(`${intPart}${fracPart !== '' ? `.${fracPart}` : ''}`)
+        if (!Number.isFinite(num)) {
+            return null
+        }
+        const rounded = sign * Math.round(num)
+        return rounded === 0 ? 0 : rounded
+    }
+
+    const paddedFrac = fracPart.padEnd(safeExp, '0')
+    const wholeMinor = intPart + paddedFrac.slice(0, safeExp)
+    const remainder = paddedFrac.slice(safeExp)
+
+    if (remainder === '' || /^0+$/.test(remainder)) {
+        const intVal = Number(wholeMinor)
+        if (!Number.isFinite(intVal)) {
+            return null
+        }
+        const signed = sign * intVal
+        return signed === 0 ? 0 : signed
+    }
+
+    const shifted = Number(`${wholeMinor}.${remainder}`)
+    if (!Number.isFinite(shifted)) {
+        return null
+    }
+    const rounded = sign * Math.round(shifted)
+    return rounded === 0 ? 0 : rounded
+}
+
+export function minorToMajorInputString(
+    minorAmount: number | string | null | undefined,
+    exponent: number,
+): string {
+    if (minorAmount === null || minorAmount === undefined || minorAmount === '') {
+        return ''
+    }
+
+    const numeric = typeof minorAmount === 'number' ? minorAmount : Number(minorAmount)
+    if (!Number.isFinite(numeric)) {
+        return ''
+    }
+
+    const safeExp = Math.max(0, Math.trunc(exponent))
+    if (safeExp === 0) {
+        const rounded = Math.round(numeric)
+        return String(rounded === 0 ? 0 : rounded)
+    }
+
+    const negative = numeric < 0
+    const absInt = Math.round(Math.abs(numeric))
+    const digits = String(absInt).padStart(safeExp + 1, '0')
+    const splitAt = digits.length - safeExp
+    const whole = digits.slice(0, splitAt)
+    const frac = digits.slice(splitAt)
+
+    return `${negative && absInt !== 0 ? '-' : ''}${whole}.${frac}`
 }
 
 export function formatNumber(

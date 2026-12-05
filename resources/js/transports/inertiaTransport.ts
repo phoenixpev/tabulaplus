@@ -340,6 +340,9 @@ export function createInertiaTransport(
                         ),
                     }
                 },
+                insertRow() {
+                    void refresh({ forceWriteConnection: true })
+                },
                 refresh,
                 prefetchPage,
                 dispose: cancelCurrentVisit,

@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, useTemplateRef } from 'vue'
+import { computed, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
@@ -8,7 +8,12 @@ import type {
     FilterSlotProps,
     UseServerTableReturn,
 } from '../types/components'
-import type { FilterSchema, TableDensity } from '../types/schema'
+import type {
+    ActionSchema,
+    ActionVariant,
+    FilterSchema,
+    TableDensity,
+} from '../types/schema'
 import type { FilterValue } from '../types/state'
 import TableFilters from '@tabula/components/TableFilters.vue'
 
@@ -33,6 +38,60 @@ const searchInputRef = useTemplateRef<HTMLInputElement>('searchInputEl')
 
 const searchIcon = computed(() => resolveIcon('search', plugin.icons))
 const clearIcon = computed(() => resolveIcon('x', plugin.icons))
+const chevronDownIcon = computed(() => resolveIcon('chevronDown', plugin.icons))
+
+const openHeaderGroupKey = shallowRef<string | null>(null)
+
+const ACTION_VARIANT_CLASSES: Record<ActionVariant, string> = {
+    default:
+        'border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle',
+    secondary:
+        'border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle',
+    primary:
+        'border-transparent bg-tabula-accent text-white hover:opacity-90',
+    danger:
+        'border-transparent bg-tabula-danger text-white hover:opacity-90',
+}
+
+function toggleHeaderGroup(key: string): void {
+    openHeaderGroupKey.value = openHeaderGroupKey.value === key ? null : key
+}
+
+async function onHeaderActionClick(action: ActionSchema): Promise<void> {
+    openHeaderGroupKey.value = null
+    await tableState.triggerAction(action, 'table')
+}
+
+function handleDocumentClick(event: MouseEvent): void {
+    if (openHeaderGroupKey.value === null) {
+        return
+    }
+    const target = event.target
+    if (target instanceof Element && target.closest('[data-tabula-header-group]')) {
+        return
+    }
+    openHeaderGroupKey.value = null
+}
+
+watch(
+    () => openHeaderGroupKey.value,
+    (next) => {
+        if (typeof document === 'undefined') {
+            return
+        }
+        if (next !== null) {
+            document.addEventListener('click', handleDocumentClick)
+        } else {
+            document.removeEventListener('click', handleDocumentClick)
+        }
+    },
+)
+
+onScopeDispose(() => {
+    if (typeof document !== 'undefined') {
+        document.removeEventListener('click', handleDocumentClick)
+    }
+})
 
 const searchEnabled = computed(
     () =>
@@ -151,6 +210,72 @@ function onFilterUpdate(key: string, value: FilterValue): void {
                 >
                     {{ translate(tableState.schema.value, plugin.t, 'empty.clear_filters') }}
                 </button>
+
+                <template v-for="action in tableState.schema.value.header_actions" :key="action.key">
+                    <div
+                        v-if="action.type === 'group'"
+                        data-tabula-header-group
+                        class="relative inline-block"
+                    >
+                        <button
+                            type="button"
+                            aria-haspopup="menu"
+                            :aria-expanded="openHeaderGroupKey === action.key"
+                            :data-tabula-action="action.key"
+                            class="inline-flex min-h-9 items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
+                            :class="ACTION_VARIANT_CLASSES[action.variant]"
+                            @click.stop="toggleHeaderGroup(action.key)"
+                            @keydown.escape="openHeaderGroupKey = null"
+                        >
+                            <component
+                                :is="resolveIcon(action.icon, plugin.icons)"
+                                v-if="action.icon"
+                                class="h-3.5 w-3.5 shrink-0"
+                            />
+                            <span>{{ action.label }}</span>
+                            <component :is="chevronDownIcon" class="h-3.5 w-3.5 shrink-0" />
+                        </button>
+
+                        <div
+                            v-if="openHeaderGroupKey === action.key"
+                            role="menu"
+                            class="absolute end-0 z-30 mt-1 min-w-44 rounded-md border border-tabula-border bg-tabula-surface py-1 shadow-lg"
+                        >
+                            <button
+                                v-for="child in action.actions"
+                                :key="child.key"
+                                type="button"
+                                role="menuitem"
+                                :data-tabula-action="child.key"
+                                class="flex w-full items-center gap-2 px-3 py-1.5 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                @click="onHeaderActionClick(child)"
+                            >
+                                <component
+                                    :is="resolveIcon(child.icon, plugin.icons)"
+                                    v-if="child.icon"
+                                    class="h-3.5 w-3.5 shrink-0 text-tabula-muted"
+                                />
+                                <span>{{ child.label }}</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <button
+                        v-else
+                        type="button"
+                        :data-tabula-action="action.key"
+                        class="inline-flex min-h-9 items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
+                        :class="ACTION_VARIANT_CLASSES[action.variant]"
+                        @click="onHeaderActionClick(action)"
+                    >
+                        <component
+                            :is="resolveIcon(action.icon, plugin.icons)"
+                            v-if="action.icon"
+                            class="h-3.5 w-3.5 shrink-0"
+                        />
+                        <span>{{ action.label }}</span>
+                    </button>
+                </template>
             </div>
         </div>
 
