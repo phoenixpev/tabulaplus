@@ -1,0 +1,255 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tabula\Imports;
+
+use Closure;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\Rules\Unique;
+
+/**
+ * Declarative column specification for schema-driven CSV/XLSX imports.
+ */
+class ImportColumn
+{
+    protected string $label;
+
+    /** @var list<string> */
+    protected array $aliases = [];
+
+    protected bool $required = false;
+
+    protected bool $nullable = false;
+
+    protected mixed $default = null;
+
+    protected bool $hasDefault = false;
+
+    /** @var list<mixed>|Closure */
+    protected array|Closure $rules = [];
+
+    protected ?Closure $transformer = null;
+
+    protected mixed $example = null;
+
+    protected bool $hasExample = false;
+
+    final protected function __construct(
+        protected readonly string $key,
+        ?string $label = null,
+    ) {
+        $this->label = $label ?? Str::headline($key);
+    }
+
+    public static function make(string $key, ?string $label = null): static
+    {
+        return new static($key, $label);
+    }
+
+    public function label(string $label): static
+    {
+        $this->label = $label;
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>  $aliases
+     */
+    public function aliases(array $aliases): static
+    {
+        $this->aliases = array_values(array_map('strval', $aliases));
+
+        return $this;
+    }
+
+    public function required(bool $required = true): static
+    {
+        $this->required = $required;
+
+        return $this;
+    }
+
+    public function nullable(bool $nullable = true): static
+    {
+        $this->nullable = $nullable;
+
+        return $this;
+    }
+
+    public function default(mixed $value): static
+    {
+        $this->default = $value;
+        $this->hasDefault = true;
+
+        return $this;
+    }
+
+    /**
+     * @param  list<mixed>|Closure  $rules
+     */
+    public function rules(array|Closure $rules): static
+    {
+        $this->rules = is_array($rules) ? array_values($rules) : $rules;
+
+        return $this;
+    }
+
+    public function unique(string $table, ?string $column = null): static
+    {
+        $rule = Rule::unique($table, $column ?? $this->key);
+
+        if (is_array($this->rules)) {
+            $this->rules[] = $rule;
+        } else {
+            $existing = $this->rules;
+            $this->rules = static function (array $row) use ($existing, $rule): array {
+                $resolved = (array) $existing($row);
+                $resolved[] = $rule;
+
+                return $resolved;
+            };
+        }
+
+        return $this;
+    }
+
+    public function transform(Closure $callback): static
+    {
+        $this->transformer = $callback;
+
+        return $this;
+    }
+
+    public function example(mixed $value): static
+    {
+        $this->example = $value;
+        $this->hasExample = true;
+
+        return $this;
+    }
+
+    public function getKey(): string
+    {
+        return $this->key;
+    }
+
+    public function getLabel(): string
+    {
+        return $this->label;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getAliases(): array
+    {
+        return $this->aliases;
+    }
+
+    public function isRequired(): bool
+    {
+        return $this->required;
+    }
+
+    public function isNullable(): bool
+    {
+        return $this->nullable;
+    }
+
+    public function hasDefault(): bool
+    {
+        return $this->hasDefault;
+    }
+
+    public function getDefault(): mixed
+    {
+        return $this->default;
+    }
+
+    public function hasExample(): bool
+    {
+        return $this->hasExample;
+    }
+
+    public function getExample(): mixed
+    {
+        if ($this->hasExample) {
+            return $this->example;
+        }
+
+        return $this->hasDefault ? $this->default : '';
+    }
+
+    public function getTransformer(): ?Closure
+    {
+        return $this->transformer;
+    }
+
+    /**
+     * Build Laravel validation rules for a single row, skipping global unique checks on upsertBy key columns.
+     *
+     * @param  array<string, mixed>  $rowData
+     * @return list<mixed>
+     */
+    public function buildRules(array $rowData = [], bool $isUpsertKey = false): array
+    {
+        $resolved = $this->rules instanceof Closure
+            ? array_values((array) ($this->rules)($rowData))
+            : $this->rules;
+
+        if ($isUpsertKey) {
+            $resolved = array_values(array_filter(
+                $resolved,
+                static function (mixed $rule): bool {
+                    if ($rule instanceof Unique) {
+                        return false;
+                    }
+
+                    if (is_string($rule) && ($rule === 'unique' || str_starts_with($rule, 'unique:'))) {
+                        return false;
+                    }
+
+                    return true;
+                },
+            ));
+        }
+
+        $hasPresence = false;
+
+        foreach ($resolved as $rule) {
+            if ($rule === 'required' || $rule === 'nullable') {
+                $hasPresence = true;
+
+                break;
+            }
+        }
+
+        if ($this->required) {
+            $resolved = array_values(array_filter($resolved, static fn (mixed $r): bool => $r !== 'nullable'));
+
+            if (! in_array('required', $resolved, true)) {
+                array_unshift($resolved, 'required');
+            }
+        } elseif (! $hasPresence) {
+            array_unshift($resolved, 'nullable');
+        }
+
+        return $resolved;
+    }
+
+    /**
+     * @return array{key: string, label: string, required: bool, default: mixed}
+     */
+    public function toSchema(): array
+    {
+        return [
+            'key' => $this->key,
+            'label' => $this->label,
+            'required' => $this->required,
+            'default' => $this->hasDefault ? $this->default : null,
+        ];
+    }
+}

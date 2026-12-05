@@ -48,8 +48,9 @@ final class TableActionController
         });
     }
 
-    public function modalProps(Request $request, string $action): JsonResponse
+    public function modalProps(Request $request): JsonResponse
     {
+        $action = (string) $request->route('action', '');
         $mismatch = $this->registry->contractMismatchResponse($request);
 
         if ($mismatch !== null) {
@@ -106,8 +107,9 @@ final class TableActionController
         return response()->json($actionObj->resolveModalProps($request, $model));
     }
 
-    public function status(Request $request, string $batchId): JsonResponse
+    public function status(Request $request): JsonResponse
     {
+        $batchId = (string) $request->route('batchId', '');
         $mismatch = $this->registry->contractMismatchResponse($request);
 
         if ($mismatch !== null) {

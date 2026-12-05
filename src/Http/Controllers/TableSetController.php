@@ -11,6 +11,9 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
 use Tabula\AbstractTable;
@@ -24,9 +27,13 @@ use Tabula\Columns\SumColumn;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ComponentInteractionResult;
+use Tabula\Drivers\Preferences\PreferenceManager;
+use Tabula\Drivers\State\StateManager;
+use Tabula\Enums\TableDensity;
 use Tabula\Events\TableComponentInteracted;
 use Tabula\Events\TableSensitiveValueRevealed;
 use Tabula\Exceptions\InvalidRowKeyException;
+use Tabula\Filters\Filter;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableRequestValidator;
@@ -34,6 +41,7 @@ use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\IdempotencyStore;
 use Tabula\Security\RowKeyEncoderManager;
+use Tabula\Snapshots\SnapshotManager;
 use Tabula\Summaries\Average;
 use Tabula\Summaries\Count;
 use Tabula\Summaries\CustomSummary;
@@ -41,7 +49,10 @@ use Tabula\Summaries\Max;
 use Tabula\Summaries\Min;
 use Tabula\Summaries\Sum;
 use Tabula\Summaries\Summarizer;
+use Tabula\TableBuilder;
 use Tabula\TableConfig;
+use Tabula\Views\ColumnPreferences;
+use Tabula\Views\SavedViewData;
 
 /**
  * Handles POST {uri}/set operations: component_interaction, batch_component_interaction, selection_summary, create_row.
@@ -58,6 +69,9 @@ final class TableSetController
         private readonly ActionExecutor $actionExecutor,
         private readonly UndoTokenStore $undoStore,
         private readonly ActorResolver $actorResolver,
+        private readonly ?PreferenceManager $preferenceManager = null,
+        private readonly ?StateManager $stateManager = null,
+        private readonly ?SnapshotManager $snapshotManager = null,
     ) {}
 
     public function __invoke(Request $request): Response
@@ -71,8 +85,9 @@ final class TableSetController
         // Step 1: Table authorization (403 on fail)
         [, $table] = $this->registry->resolveAuthorizedTable($request);
         $config = $table->resolveConfig();
+        $builder = TableBuilder::resolve($table, $config, $request);
 
-        foreach ($table->columns() as $column) {
+        foreach ($builder->columns() as $column) {
             $column->assertValidEditableConfiguration();
         }
 
@@ -88,18 +103,42 @@ final class TableSetController
             return $this->handleSelectionSummary($table, $config, $request);
         }
 
-        if (! in_array($operation, ['component_interaction', 'batch_component_interaction', 'create_row'], true)) {
+        $supported = [
+            'component_interaction',
+            'batch_component_interaction',
+            'create_row',
+            'save_preferences',
+            'reset_preferences',
+            'save_view',
+            'update_view',
+            'delete_view',
+            'duplicate_view',
+            'persist_state',
+            'reset_state',
+            'create_snapshot',
+        ];
+
+        if (! in_array($operation, $supported, true)) {
             throw ValidationException::withMessages([
                 'operation' => ["Unsupported set operation [{$operation}]."],
             ]);
         }
 
-        // Step 2: Idempotency check (atomic Cache::lock, skipped for Precognition)
-        return $this->idempotency->execute($request, $table->name(), 'set', function () use ($operation, $table, $config, $request): Response {
+        // Step 2: Idempotency check (atomic Cache::lock, skipped for Precognition or when no Idempotency-Key header is sent)
+        return $this->idempotency->execute($request, $table->name(), 'set', function () use ($operation, $table, $config, $builder, $request): Response {
             return match ($operation) {
                 'component_interaction' => $this->handleComponentInteraction($table, $config, $request),
                 'batch_component_interaction' => $this->handleBatchComponentInteraction($table, $config, $request),
                 'create_row' => $this->handleCreateRow($table, $config, $request),
+                'save_preferences' => $this->handleSavePreferences($table, $config, $builder, $request),
+                'reset_preferences' => $this->handleResetPreferences($table, $config, $builder, $request),
+                'save_view' => $this->handleSaveView($table, $config, $builder, $request),
+                'update_view' => $this->handleUpdateView($table, $config, $builder, $request),
+                'delete_view' => $this->handleDeleteView($table, $config, $builder, $request),
+                'duplicate_view' => $this->handleDuplicateView($table, $config, $builder, $request),
+                'persist_state' => $this->handlePersistState($table, $config, $request),
+                'reset_state' => $this->handleResetState($table, $config, $request),
+                'create_snapshot' => $this->handleCreateSnapshot($table, $config, $builder, $request),
             };
         });
     }
@@ -714,7 +753,9 @@ final class TableSetController
             return null;
         }
 
-        foreach ($table->columns() as $column) {
+        $builder = TableBuilder::resolve($table, $table->resolveConfig(), $request);
+
+        foreach ($builder->columns() as $column) {
             if (! $column->isVisible($request) || $column->getKey() !== $columnKey) {
                 continue;
             }
@@ -768,10 +809,11 @@ final class TableSetController
      */
     private function buildScopedLoadQuery(AbstractTable $table, Request $request): Builder
     {
+        $builder = TableBuilder::resolve($table, $table->resolveConfig(), $request);
         $query = $table->query();
         $eagerLoads = [];
 
-        foreach ($table->columns() as $column) {
+        foreach ($builder->columns() as $column) {
             if (! $column->isVisible($request)) {
                 continue;
             }
@@ -867,5 +909,688 @@ final class TableSetController
         return response()->json([
             'message' => trans('tabula::tabula.errors.unauthorized'),
         ], 403);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleSavePreferences(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        if ($config->getPreferenceDriver() === 'database' && $request->user() === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $densities = array_map(static fn (TableDensity $d): string => $d->value, TableDensity::cases());
+
+        $validated = Validator::make($request->all(), [
+            'columns' => ['required', 'array'],
+            'columns.visible' => ['present', 'array'],
+            'columns.visible.*' => ['string', 'max:128'],
+            'columns.order' => ['present', 'array'],
+            'columns.order.*' => ['string', 'max:128'],
+            'columns.pinned' => ['nullable', 'array'],
+            'columns.pinned.left' => ['nullable', 'array'],
+            'columns.pinned.left.*' => ['string', 'max:128'],
+            'columns.pinned.right' => ['nullable', 'array'],
+            'columns.pinned.right.*' => ['string', 'max:128'],
+            'columns.widths' => ['nullable', 'array'],
+            'columns.widths.*' => ['numeric', 'min:1'],
+            'density' => ['nullable', 'string', Rule::in($densities)],
+            'per_page' => ['nullable', 'integer', Rule::in($config->getPerPageOptions())],
+        ])->validate();
+
+        $visibleColumns = $this->visibleColumns($builder, $request);
+
+        $prefs = ColumnPreferences::fromArray($validated, $table->schemaVersion())
+            ->reconcile($visibleColumns, $table, $config);
+
+        $store = $this->resolvePreferenceManager()->resolveForTable($config);
+        $store->savePreferences($request, $table->name(), $prefs);
+
+        $dynamic = $prefs->toDynamicArray($config, $config->getDefaultPerPage());
+
+        return response()->json([
+            'ok' => true,
+            'columns' => $dynamic['columns'],
+            'density' => $dynamic['density'],
+            'per_page' => $dynamic['per_page'],
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleResetPreferences(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        if ($config->getPreferenceDriver() === 'database' && $request->user() === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $store = $this->resolvePreferenceManager()->resolveForTable($config);
+        $store->resetPreferences($request, $table->name());
+
+        $visibleColumns = $this->visibleColumns($builder, $request);
+        $defaults = ColumnPreferences::defaults($visibleColumns, $config, $table->schemaVersion());
+        $dynamic = $defaults->toDynamicArray($config, $config->getDefaultPerPage());
+
+        return response()->json([
+            'ok' => true,
+            'columns' => $dynamic['columns'],
+            'density' => $dynamic['density'],
+            'per_page' => $dynamic['per_page'],
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleSaveView(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        if (! $config->allowsSavedViews()) {
+            return $this->unauthorizedResponse();
+        }
+
+        if ($config->getPreferenceDriver() === 'database' && $request->user() === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $preferenceManager = $this->resolvePreferenceManager();
+        $store = $preferenceManager->resolveForTable($config);
+
+        if (! $store->isServerBacked()) {
+            return $this->unauthorizedResponse();
+        }
+
+        $validated = Validator::make($request->all(), [
+            'name' => ['required', 'string', 'max:120'],
+            'group' => ['nullable', 'string', 'max:80'],
+            'is_shared' => ['nullable', 'boolean'],
+            'is_locked' => ['nullable', 'boolean'],
+            'visible_to_roles' => ['nullable', 'array'],
+            'visible_to_roles.*' => ['string', 'max:128'],
+            'shared_with_users' => ['nullable', 'array'],
+            'shared_with_teams' => ['nullable', 'array'],
+            'is_default' => ['nullable', 'boolean'],
+            'is_pinned' => ['nullable', 'boolean'],
+            'state' => ['required', 'array'],
+        ])->validate();
+
+        $isShared = (bool) ($validated['is_shared'] ?? false);
+        $isLocked = (bool) ($validated['is_locked'] ?? false);
+
+        if ($isShared && ! $config->allowsSharedViews()) {
+            return $this->unauthorizedResponse();
+        }
+
+        if ($isLocked && ! $config->canManageLockedViews($request)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $maxViews = $this->maxViewsPerUserPerTable();
+
+        if ($preferenceManager->countOwnedViews($store, $request, $table->name()) >= $maxViews) {
+            throw ValidationException::withMessages([
+                'name' => ["Maximum saved views limit ({$maxViews}) reached for this table."],
+            ]);
+        }
+
+        $visibleColumns = $this->visibleColumns($builder, $request);
+        $visibleFilters = $this->visibleFilters($builder, $request);
+        $sanitizedState = SavedViewData::sanitizeState($validated['state'], $config, $visibleColumns, $visibleFilters);
+
+        $view = new SavedViewData(
+            id: '',
+            name: trim((string) $validated['name']),
+            group: isset($validated['group']) && is_string($validated['group']) && trim($validated['group']) !== ''
+                ? trim($validated['group'])
+                : null,
+            isPreset: false,
+            isShared: $isShared,
+            isLocked: $isLocked,
+            isPinned: (bool) ($validated['is_pinned'] ?? false),
+            isDefault: (bool) ($validated['is_default'] ?? false),
+            canEdit: true,
+            state: $sanitizedState,
+            schemaVersion: $table->schemaVersion(),
+            visibleToRoles: $this->normalizeTargetingList($validated['visible_to_roles'] ?? null),
+            sharedWithUsers: $this->normalizeTargetingIdList($validated['shared_with_users'] ?? null),
+            sharedWithTeams: $this->normalizeTargetingIdList($validated['shared_with_teams'] ?? null),
+        );
+
+        $created = $store->createView($request, $table->name(), $view);
+        $created = $created->withCanEdit($preferenceManager->canEditView($created, $request, $config));
+
+        return response()->json([
+            'ok' => true,
+            'view' => $created->toWireArray(),
+        ], 201);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleUpdateView(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        if (! $config->allowsSavedViews()) {
+            return $this->unauthorizedResponse();
+        }
+
+        if ($config->getPreferenceDriver() === 'database' && $request->user() === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $preferenceManager = $this->resolvePreferenceManager();
+        $store = $preferenceManager->resolveForTable($config);
+
+        if (! $store->isServerBacked()) {
+            return $this->unauthorizedResponse();
+        }
+
+        $validated = Validator::make($request->all(), [
+            'view_id' => ['required', 'string', 'max:128'],
+            'name' => ['sometimes', 'required', 'string', 'max:120'],
+            'group' => ['nullable', 'string', 'max:80'],
+            'is_shared' => ['sometimes', 'boolean'],
+            'is_locked' => ['sometimes', 'boolean'],
+            'visible_to_roles' => ['nullable', 'array'],
+            'visible_to_roles.*' => ['string', 'max:128'],
+            'shared_with_users' => ['nullable', 'array'],
+            'shared_with_teams' => ['nullable', 'array'],
+            'is_default' => ['sometimes', 'boolean'],
+            'is_pinned' => ['sometimes', 'boolean'],
+            'state' => ['sometimes', 'array'],
+        ])->validate();
+
+        $viewId = (string) $validated['view_id'];
+
+        if ($this->isPresetViewId($viewId, $builder)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $existing = $this->findSavedView($store->listViews($request, $table->name()), $viewId);
+
+        if ($existing === null) {
+            return $this->notFoundResponse();
+        }
+
+        if (! $preferenceManager->canEditView($existing, $request, $config)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $isShared = array_key_exists('is_shared', $validated) ? (bool) $validated['is_shared'] : $existing->isShared;
+        $isLocked = array_key_exists('is_locked', $validated) ? (bool) $validated['is_locked'] : $existing->isLocked;
+
+        if ($isShared && ! $existing->isShared && ! $config->allowsSharedViews()) {
+            return $this->unauthorizedResponse();
+        }
+
+        if ($isLocked && ! $existing->isLocked && ! $config->canManageLockedViews($request)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $visibleColumns = $this->visibleColumns($builder, $request);
+        $visibleFilters = $this->visibleFilters($builder, $request);
+        $state = array_key_exists('state', $validated)
+            ? SavedViewData::sanitizeState($validated['state'], $config, $visibleColumns, $visibleFilters)
+            : $existing->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters)->state;
+
+        $isOwner = $preferenceManager->isViewOwner($existing, $request);
+        $isDefault = $isOwner
+            ? (array_key_exists('is_default', $validated) ? (bool) $validated['is_default'] : $existing->isDefault)
+            : false;
+
+        $updatedData = new SavedViewData(
+            id: $existing->id,
+            name: array_key_exists('name', $validated) ? trim((string) $validated['name']) : $existing->name,
+            group: array_key_exists('group', $validated)
+                ? (is_string($validated['group']) && trim($validated['group']) !== '' ? trim($validated['group']) : null)
+                : $existing->group,
+            isPreset: false,
+            isShared: $isShared,
+            isLocked: $isLocked,
+            isPinned: array_key_exists('is_pinned', $validated) ? (bool) $validated['is_pinned'] : $existing->isPinned,
+            isDefault: $isDefault,
+            canEdit: $existing->canEdit,
+            state: $state,
+            schemaVersion: $table->schemaVersion(),
+            ownerType: $existing->ownerType,
+            ownerId: $existing->ownerId,
+            tenantScope: $existing->tenantScope,
+            visibleToRoles: array_key_exists('visible_to_roles', $validated)
+                ? $this->normalizeTargetingList($validated['visible_to_roles'])
+                : $existing->visibleToRoles,
+            sharedWithUsers: array_key_exists('shared_with_users', $validated)
+                ? $this->normalizeTargetingIdList($validated['shared_with_users'])
+                : $existing->sharedWithUsers,
+            sharedWithTeams: array_key_exists('shared_with_teams', $validated)
+                ? $this->normalizeTargetingIdList($validated['shared_with_teams'])
+                : $existing->sharedWithTeams,
+        );
+
+        $updated = $store->updateView($request, $table->name(), $viewId, $updatedData);
+        $updated = $updated->withCanEdit($preferenceManager->canEditView($updated, $request, $config));
+
+        return response()->json([
+            'ok' => true,
+            'view' => $updated->toWireArray(),
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleDeleteView(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        if (! $config->allowsSavedViews()) {
+            return $this->unauthorizedResponse();
+        }
+
+        if ($config->getPreferenceDriver() === 'database' && $request->user() === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $preferenceManager = $this->resolvePreferenceManager();
+        $store = $preferenceManager->resolveForTable($config);
+
+        if (! $store->isServerBacked()) {
+            return $this->unauthorizedResponse();
+        }
+
+        $validated = Validator::make($request->all(), [
+            'view_id' => ['required', 'string', 'max:128'],
+        ])->validate();
+
+        $viewId = (string) $validated['view_id'];
+
+        if ($this->isPresetViewId($viewId, $builder)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $existing = $this->findSavedView($store->listViews($request, $table->name()), $viewId);
+
+        if ($existing === null) {
+            return $this->notFoundResponse();
+        }
+
+        if (! $preferenceManager->canEditView($existing, $request, $config)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $store->deleteView($request, $table->name(), $viewId);
+
+        return response()->json([
+            'ok' => true,
+            'deleted_id' => $viewId,
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleDuplicateView(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        if (! $config->allowsSavedViews()) {
+            return $this->unauthorizedResponse();
+        }
+
+        if ($config->getPreferenceDriver() === 'database' && $request->user() === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $preferenceManager = $this->resolvePreferenceManager();
+        $store = $preferenceManager->resolveForTable($config);
+
+        if (! $store->isServerBacked()) {
+            return $this->unauthorizedResponse();
+        }
+
+        $validated = Validator::make($request->all(), [
+            'view_id' => ['required', 'string', 'max:128'],
+            'name' => ['nullable', 'string', 'max:120'],
+        ])->validate();
+
+        $viewId = (string) $validated['view_id'];
+        $source = null;
+
+        foreach ($builder->presetViews() as $preset) {
+            if (! $preset->isAuthorized($request)) {
+                continue;
+            }
+
+            if ($preset->getId() === $viewId || $preset->getKey() === $viewId) {
+                $source = $preset->toSavedViewData($table->schemaVersion());
+
+                break;
+            }
+        }
+
+        if ($source === null) {
+            $source = $this->findSavedView($store->listViews($request, $table->name()), $viewId);
+        }
+
+        if ($source === null) {
+            return $this->notFoundResponse();
+        }
+
+        $maxViews = $this->maxViewsPerUserPerTable();
+
+        if ($preferenceManager->countOwnedViews($store, $request, $table->name()) >= $maxViews) {
+            throw ValidationException::withMessages([
+                'name' => ["Maximum saved views limit ({$maxViews}) reached for this table."],
+            ]);
+        }
+
+        $visibleColumns = $this->visibleColumns($builder, $request);
+        $visibleFilters = $this->visibleFilters($builder, $request);
+        $migratedSource = $source->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters);
+
+        $customName = isset($validated['name']) && is_string($validated['name']) ? trim($validated['name']) : '';
+        $newName = $customName !== ''
+            ? $customName
+            : Str::limit($migratedSource->name.' (Copy)', 120, '');
+
+        $clone = new SavedViewData(
+            id: '',
+            name: $newName,
+            group: $migratedSource->group,
+            isPreset: false,
+            isShared: false,
+            isLocked: false,
+            isPinned: false,
+            isDefault: false,
+            canEdit: true,
+            state: $migratedSource->state,
+            schemaVersion: $table->schemaVersion(),
+        );
+
+        $created = $store->createView($request, $table->name(), $clone)->withCanEdit(true);
+
+        return response()->json([
+            'ok' => true,
+            'view' => $created->toWireArray(),
+        ], 201);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handlePersistState(AbstractTable $table, TableConfig $config, Request $request): Response
+    {
+        $validated = Validator::make($request->all(), [
+            'state' => ['required', 'array'],
+        ])->validate();
+
+        $allowedKeys = [
+            'page',
+            'cursor',
+            'per_page',
+            'sort',
+            'search',
+            'filters',
+            'tab',
+            'filter_presets',
+            'group_by',
+            'view',
+            'mode',
+        ];
+
+        $filtered = [];
+
+        foreach ($allowedKeys as $key) {
+            if (array_key_exists($key, $validated['state'])) {
+                $filtered[$key] = $validated['state'][$key];
+            }
+        }
+
+        $this->resolveStateManager()->resolveForTable($config)->put($request, $table->name(), $filtered);
+
+        return response()->json([
+            'ok' => true,
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleResetState(AbstractTable $table, TableConfig $config, Request $request): Response
+    {
+        $this->resolveStateManager()->resolveForTable($config)->forget($request, $table->name());
+
+        return response()->json([
+            'ok' => true,
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleCreateSnapshot(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        if (! $config->allowsShareableSnapshots()) {
+            return $this->unauthorizedResponse();
+        }
+
+        $validated = Validator::make($request->all(), [
+            'state' => ['required', 'array'],
+        ])->validate();
+
+        $visibleColumns = $this->visibleColumns($builder, $request);
+        $visibleFilters = $this->visibleFilters($builder, $request);
+
+        $sanitized = SavedViewData::sanitizeState($validated['state'], $config, $visibleColumns, $visibleFilters);
+
+        if (isset($validated['state']['page']) && is_numeric($validated['state']['page'])) {
+            $page = max(1, min($config->getMaxPage(), (int) $validated['state']['page']));
+            $sanitized['page'] = $page;
+        }
+
+        if (isset($validated['state']['cursor']) && is_string($validated['state']['cursor']) && $validated['state']['cursor'] !== '') {
+            $sanitized['cursor'] = $validated['state']['cursor'];
+        }
+
+        $sanitized['schema_version'] = $table->schemaVersion();
+
+        $snapshotId = $this->resolveSnapshotManager()->create($table, $config, $request, $sanitized);
+        $url = $this->buildSnapshotUrl($table, $config, $request, $snapshotId);
+
+        return response()->json([
+            'ok' => true,
+            'snapshot_id' => $snapshotId,
+            'url' => $url,
+        ], 201);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function buildSnapshotUrl(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        string $snapshotId,
+    ): string {
+        $endpoints = $this->registry->endpointsFor($table, $config, $request);
+        $base = $endpoints['page'] ?? ($endpoints['get'] ?? '');
+
+        if ($base === '') {
+            $base = $request->headers->get('Referer') ?: '/';
+        }
+
+        $prefix = $config->getUrlParamPrefix();
+        $queryString = $prefix !== null && $prefix !== ''
+            ? http_build_query([$prefix => ['snapshot' => $snapshotId]])
+            : http_build_query(['snapshot' => $snapshotId]);
+
+        $separator = str_contains($base, '?') ? '&' : '?';
+
+        return $base.$separator.$queryString;
+    }
+
+    /**
+     * @return list<Column<mixed>>
+     */
+    private function visibleColumns(TableBuilder $builder, Request $request): array
+    {
+        return array_values(array_filter(
+            $builder->columns(),
+            static fn (Column $col): bool => $col->isVisible($request),
+        ));
+    }
+
+    /**
+     * @return list<Filter<Model>>
+     */
+    private function visibleFilters(TableBuilder $builder, Request $request): array
+    {
+        return array_values(array_filter(
+            $builder->filters(),
+            static fn (Filter $filter): bool => $filter->isVisible($request),
+        ));
+    }
+
+    private function isPresetViewId(string $viewId, TableBuilder $builder): bool
+    {
+        if (str_starts_with($viewId, 'preset:')) {
+            return true;
+        }
+
+        foreach ($builder->presetViews() as $preset) {
+            if ($preset->getId() === $viewId || $preset->getKey() === $viewId) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  list<SavedViewData>  $views
+     */
+    private function findSavedView(array $views, string $viewId): ?SavedViewData
+    {
+        foreach ($views as $view) {
+            if ($view->id === $viewId) {
+                return $view;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @return list<string>|null
+     */
+    private function normalizeTargetingList(mixed $values): ?array
+    {
+        if (! is_array($values) || $values === []) {
+            return null;
+        }
+
+        $clean = array_values(array_unique(array_filter(
+            array_map('strval', $values),
+            static fn (string $v): bool => $v !== '',
+        )));
+
+        return $clean !== [] ? $clean : null;
+    }
+
+    /**
+     * @return list<string|int>|null
+     */
+    private function normalizeTargetingIdList(mixed $values): ?array
+    {
+        if (! is_array($values) || $values === []) {
+            return null;
+        }
+
+        $clean = [];
+
+        foreach ($values as $value) {
+            if (is_int($value) || (is_string($value) && $value !== '')) {
+                $clean[] = $value;
+            }
+        }
+
+        return $clean !== [] ? array_values($clean) : null;
+    }
+
+    private function maxViewsPerUserPerTable(): int
+    {
+        $container = Container::getInstance();
+
+        if (! $container->bound('config')) {
+            return 25;
+        }
+
+        $val = $container->make('config')->get('tabula.preferences.max_views_per_user_per_table', 25);
+
+        return is_numeric($val) ? max(1, (int) $val) : 25;
+    }
+
+    private function resolvePreferenceManager(): PreferenceManager
+    {
+        if ($this->preferenceManager !== null) {
+            return $this->preferenceManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(PreferenceManager::class)
+            ? $container->make(PreferenceManager::class)
+            : new PreferenceManager;
+    }
+
+    private function resolveStateManager(): StateManager
+    {
+        if ($this->stateManager !== null) {
+            return $this->stateManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(StateManager::class)
+            ? $container->make(StateManager::class)
+            : new StateManager;
+    }
+
+    private function resolveSnapshotManager(): SnapshotManager
+    {
+        if ($this->snapshotManager !== null) {
+            return $this->snapshotManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(SnapshotManager::class)
+            ? $container->make(SnapshotManager::class)
+            : new SnapshotManager;
     }
 }
