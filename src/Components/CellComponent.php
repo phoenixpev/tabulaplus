@@ -68,9 +68,17 @@ abstract class CellComponent
     }
 
     /**
+     * Whether this component performs default forceFill attribute persistence when saveUsing() is omitted.
+     */
+    public function usesDefaultSave(): bool
+    {
+        return false;
+    }
+
+    /**
      * Named backend interactions exposed by this component.
      *
-     * @return list<mixed>
+     * @return list<ComponentInteraction<TRow>>
      */
     public function interactions(): array
     {

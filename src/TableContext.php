@@ -77,6 +77,27 @@ final readonly class TableContext
     }
 
     /**
+     * @param  list<string>  $keys
+     */
+    public function withoutRouteParams(array $keys): self
+    {
+        if ($keys === []) {
+            return $this;
+        }
+
+        $params = $this->routeParameters;
+
+        foreach ($keys as $key) {
+            unset($params[$key]);
+        }
+
+        return new self(
+            routeParameters: $params,
+            parents: $this->parents,
+        );
+    }
+
+    /**
      * @return array<string, mixed>
      */
     public function routeParameters(): array

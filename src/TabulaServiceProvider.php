@@ -7,6 +7,10 @@ namespace Tabula;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Routing\Router;
 use Illuminate\Support\ServiceProvider;
+use Tabula\Actions\ActionExecutor;
+use Tabula\Actions\UndoTokenStore;
+use Tabula\Console\MakeTableCommand;
+use Tabula\Console\MakeTableComponentCommand;
 use Tabula\Query\DebugTelemetryCollector;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
@@ -14,7 +18,9 @@ use Tabula\Query\TableRequestValidator;
 use Tabula\Routing\RouteMacroRegistrar;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Search\SearchQueryApplier;
+use Tabula\Security\ActorResolver;
 use Tabula\Security\DeterministicEncryptedRowKeyEncoder;
+use Tabula\Security\IdempotencyStore;
 use Tabula\Security\PlainRowKeyEncoder;
 use Tabula\Security\RowKeyEncoderManager;
 
@@ -62,6 +68,26 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(TableRouteRegistry::class),
             ),
         );
+
+        $this->app->singleton(ActorResolver::class);
+        $this->app->singleton(
+            IdempotencyStore::class,
+            static fn (Container $app): IdempotencyStore => new IdempotencyStore($app->make(ActorResolver::class)),
+        );
+        $this->app->singleton(UndoTokenStore::class);
+
+        $this->app->singleton(
+            ActionExecutor::class,
+            static fn (Container $app): ActionExecutor => new ActionExecutor(
+                $app->make(RowKeyEncoderManager::class),
+                $app->make(TableRequestValidator::class),
+                $app->make(TableQueryEngine::class),
+                $app->make(TablePayloadSerializer::class),
+                $app->make(TableRouteRegistry::class),
+                $app->make(UndoTokenStore::class),
+                $app->make(ActorResolver::class),
+            ),
+        );
     }
 
     public function boot(): void
@@ -77,6 +103,10 @@ final class TabulaServiceProvider extends ServiceProvider
         }
 
         if ($this->app->runningInConsole()) {
+            $this->commands([
+                MakeTableCommand::class,
+                MakeTableComponentCommand::class,
+            ]);
             $this->registerPublishables();
         }
     }
