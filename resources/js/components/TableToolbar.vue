@@ -15,20 +15,33 @@ import type {
     TableDensity,
 } from '../types/schema'
 import type { FilterValue } from '../types/state'
+import TableColumnCustomizer from '@tabula/components/TableColumnCustomizer.vue'
 import TableFilters from '@tabula/components/TableFilters.vue'
 
 const {
     table: tableState,
     ui,
+    sidebarOpen = false,
 } = defineProps<{
     table: UseServerTableReturn<TCells>
     ui?: DataTableUiClasses | undefined
+    sidebarOpen?: boolean | undefined
+}>()
+
+const emit = defineEmits<{
+    'open-export': []
+    'open-import': []
+    'toggle-sidebar': []
 }>()
 
 const slots = defineSlots<{
     filters?: (props: {
         table: UseServerTableReturn<TCells>
         filters: readonly FilterSchema[]
+    }) => unknown
+    'toolbar-actions'?: (props: {
+        table: UseServerTableReturn<TCells>
+        headerActions: readonly ActionSchema[]
     }) => unknown
     [key: `filter-${string}`]: ((props: FilterSlotProps) => unknown) | undefined
 }>()
@@ -39,8 +52,13 @@ const searchInputRef = useTemplateRef<HTMLInputElement>('searchInputEl')
 const searchIcon = computed(() => resolveIcon('search', plugin.icons))
 const clearIcon = computed(() => resolveIcon('x', plugin.icons))
 const chevronDownIcon = computed(() => resolveIcon('chevronDown', plugin.icons))
+const filterIcon = computed(() => resolveIcon('filter', plugin.icons))
+const exportIcon = computed(() => resolveIcon('arrowDownTray', plugin.icons))
+const importIcon = computed(() => resolveIcon('upload', plugin.icons))
+const printIcon = computed(() => resolveIcon('printer', plugin.icons))
 
 const openHeaderGroupKey = shallowRef<string | null>(null)
+const isFilterPopoverOpen = shallowRef(false)
 
 const ACTION_VARIANT_CLASSES: Record<ActionVariant, string> = {
     default:
@@ -63,33 +81,47 @@ async function onHeaderActionClick(action: ActionSchema): Promise<void> {
 }
 
 function handleDocumentClick(event: MouseEvent): void {
-    if (openHeaderGroupKey.value === null) {
-        return
-    }
     const target = event.target
-    if (target instanceof Element && target.closest('[data-tabula-header-group]')) {
-        return
+    if (openHeaderGroupKey.value !== null) {
+        if (!(target instanceof Element && target.closest('[data-tabula-header-group]'))) {
+            openHeaderGroupKey.value = null
+        }
     }
-    openHeaderGroupKey.value = null
+    if (isFilterPopoverOpen.value) {
+        if (!(target instanceof Element && target.closest('[data-tabula-filter-popover-root]'))) {
+            isFilterPopoverOpen.value = false
+        }
+    }
 }
 
-watch(
-    () => openHeaderGroupKey.value,
-    (next) => {
-        if (typeof document === 'undefined') {
-            return
-        }
-        if (next !== null) {
-            document.addEventListener('click', handleDocumentClick)
-        } else {
-            document.removeEventListener('click', handleDocumentClick)
-        }
-    },
+function handleDocumentKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+        openHeaderGroupKey.value = null
+        isFilterPopoverOpen.value = false
+    }
+}
+
+const hasOpenMenus = computed(
+    () => openHeaderGroupKey.value !== null || isFilterPopoverOpen.value,
 )
+
+watch(hasOpenMenus, (active) => {
+    if (typeof document === 'undefined') {
+        return
+    }
+    if (active) {
+        document.addEventListener('click', handleDocumentClick)
+        document.addEventListener('keydown', handleDocumentKeydown)
+    } else {
+        document.removeEventListener('click', handleDocumentClick)
+        document.removeEventListener('keydown', handleDocumentKeydown)
+    }
+})
 
 onScopeDispose(() => {
     if (typeof document !== 'undefined') {
         document.removeEventListener('click', handleDocumentClick)
+        document.removeEventListener('keydown', handleDocumentKeydown)
     }
 })
 
@@ -105,10 +137,25 @@ const searchPlaceholder = computed(
         translate(tableState.schema.value, plugin.t, 'search.placeholder'),
 )
 
+const filterLayout = computed(() => tableState.schema.value.filter_layout)
+
+const activeFilterValueCount = computed(
+    () =>
+        tableState.activeFilterChips.value.filter((chip) => chip.type === 'filter').length,
+)
+
 const densityOptions: readonly TableDensity[] = ['compact', 'comfortable', 'spacious']
 
 function isFilterSlotName(name: string): name is `filter-${string}` {
-    return name.startsWith('filter-')
+    return name.startsWith('filter-') && name !== 'filter-chips'
+}
+
+function onSelectDensity(mode: TableDensity): void {
+    tableState.setDensity(mode)
+    const driver = tableState.schema.value.preference_driver
+    if (driver === 'session' || driver === 'database') {
+        void tableState.savePreferences()
+    }
 }
 
 function getFilterSlotNames(): Array<`filter-${string}`> {
@@ -136,6 +183,18 @@ function onClearAll(): void {
 function onFilterUpdate(key: string, value: FilterValue): void {
     tableState.setFilter(key, value)
 }
+
+function onPrint(): void {
+    if (typeof window !== 'undefined' && typeof window.print === 'function') {
+        window.print()
+    }
+}
+
+defineExpose({
+    focusSearch: () => {
+        searchInputRef.value?.focus()
+    },
+})
 </script>
 
 <template>
@@ -180,6 +239,83 @@ function onFilterUpdate(key: string, value: FilterValue): void {
                 </span>
 
                 <div
+                    v-if="
+                        filterLayout === 'popover' &&
+                        tableState.schema.value.filters.length > 0 &&
+                        !slots.filters
+                    "
+                    data-tabula-filter-popover-root
+                    class="relative inline-block"
+                >
+                    <button
+                        type="button"
+                        data-tabula-filters-popover-trigger
+                        aria-haspopup="true"
+                        :aria-expanded="isFilterPopoverOpen"
+                        class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click.stop="isFilterPopoverOpen = !isFilterPopoverOpen"
+                    >
+                        <component :is="filterIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                        <span>{{ translate(tableState.schema.value, plugin.t, 'filters.label') }}</span>
+                        <span
+                            v-if="activeFilterValueCount > 0"
+                            class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-tabula-accent/15 px-1 text-[10px] font-bold text-tabula-accent"
+                        >
+                            {{ activeFilterValueCount }}
+                        </span>
+                    </button>
+
+                    <div
+                        v-if="isFilterPopoverOpen"
+                        data-tabula-filters-popover
+                        role="dialog"
+                        :aria-label="translate(tableState.schema.value, plugin.t, 'filters.label')"
+                        class="absolute end-0 z-40 mt-1.5 w-80 max-w-[92vw] rounded-tabula border border-tabula-border bg-tabula-surface p-3 shadow-xl"
+                    >
+                        <TableFilters
+                            :filters="tableState.schema.value.filters"
+                            :values="tableState.queryState.value.filters"
+                            :schema="tableState.schema.value"
+                            :ui="ui"
+                            :fetch-options="tableState.fetchFilterOptions"
+                            :options-cache="tableState.filterOptionsCache.value"
+                            :loading-options="tableState.loadingFilterOptions.value"
+                            :options-has-more="tableState.filterOptionsHasMore.value"
+                            :options-error="tableState.filterOptionsError.value"
+                            @update:filter="onFilterUpdate"
+                        >
+                            <template v-for="slotName in getFilterSlotNames()" #[slotName]="slotProps">
+                                <slot :name="slotName" v-bind="slotProps" />
+                            </template>
+                        </TableFilters>
+                    </div>
+                </div>
+
+                <button
+                    v-else-if="
+                        filterLayout === 'sidebar' &&
+                        tableState.schema.value.filters.length > 0 &&
+                        !slots.filters
+                    "
+                    type="button"
+                    data-tabula-filters-sidebar-trigger
+                    :aria-expanded="sidebarOpen"
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('toggle-sidebar')"
+                >
+                    <component :is="filterIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'filters.label') }}</span>
+                    <span
+                        v-if="activeFilterValueCount > 0"
+                        class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-tabula-accent/15 px-1 text-[10px] font-bold text-tabula-accent"
+                    >
+                        {{ activeFilterValueCount }}
+                    </span>
+                </button>
+
+                <TableColumnCustomizer :table="tableState" :ui="ui" />
+
+                <div
                     v-if="tableState.schema.value.capabilities.density_toggle"
                     role="group"
                     aria-label="Table density"
@@ -196,11 +332,51 @@ function onFilterUpdate(key: string, value: FilterValue): void {
                                 ? 'bg-tabula-surface text-tabula-text shadow-2xs'
                                 : 'text-tabula-muted hover:text-tabula-text'
                         "
-                        @click="tableState.setDensity(mode)"
+                        @click="onSelectDensity(mode)"
                     >
                         {{ mode }}
                     </button>
                 </div>
+
+                <button
+                    v-if="tableState.schema.value.capabilities.exports && tableState.schema.value.exports !== null"
+                    type="button"
+                    data-tabula-export-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-export')"
+                >
+                    <component :is="exportIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'exports.label') }}</span>
+                </button>
+
+                <button
+                    v-if="tableState.schema.value.capabilities.imports && tableState.schema.value.imports"
+                    type="button"
+                    data-tabula-import-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-import')"
+                >
+                    <component :is="importIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'imports.label') }}</span>
+                </button>
+
+                <button
+                    v-if="tableState.schema.value.capabilities.printable"
+                    type="button"
+                    data-tabula-print-btn
+                    aria-label="Print table"
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="onPrint"
+                >
+                    <component :is="printIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                    <span>Print</span>
+                </button>
+
+                <slot
+                    name="toolbar-actions"
+                    :table="tableState"
+                    :header-actions="tableState.schema.value.header_actions"
+                />
 
                 <button
                     v-if="tableState.hasActiveFilters.value"
@@ -286,11 +462,16 @@ function onFilterUpdate(key: string, value: FilterValue): void {
             :filters="tableState.schema.value.filters"
         />
         <TableFilters
-            v-else-if="tableState.schema.value.filters.length > 0"
+            v-else-if="filterLayout === 'toolbar' && tableState.schema.value.filters.length > 0"
             :filters="tableState.schema.value.filters"
             :values="tableState.queryState.value.filters"
             :schema="tableState.schema.value"
             :ui="ui"
+            :fetch-options="tableState.fetchFilterOptions"
+            :options-cache="tableState.filterOptionsCache.value"
+            :loading-options="tableState.loadingFilterOptions.value"
+            :options-has-more="tableState.filterOptionsHasMore.value"
+            :options-error="tableState.filterOptionsError.value"
             @update:filter="onFilterUpdate"
         >
             <template v-for="slotName in getFilterSlotNames()" #[slotName]="slotProps">

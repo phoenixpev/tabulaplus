@@ -27,15 +27,19 @@ import type {
     ActionConfirmSchema,
     ActionSchema,
     ColumnAlignment,
+    ColumnGroupSchema,
     ColumnSchema,
     EmptyStateSchema,
+    FilterOption,
     FilterSchema,
     ModalActionSchema,
     PinPosition,
     QuickCreateSchema,
     TableDensity,
     TableSchema,
+    TableTabSchema,
     TransportMode,
+    WrapMode,
 } from './schema'
 import type { ActiveFilterChip, FilterValue, TableQueryState } from './state'
 import type { TableHttpClient, TableTransport } from './transport'
@@ -45,13 +49,20 @@ import type {
     BulkActionBatchStatus,
     ComponentInteractionError,
     ComponentInteractionResponse,
+    CreateSnapshotResponse,
+    FilterOptionsResponse,
+    ImportPreviewResponse,
     PaginationMeta,
+    RowDetailPayload,
+    SavedViewSchema,
+    SavedViewStateSchema,
     SelectionDriftConflict,
     TableDebugTelemetry,
     TableDynamicPayload,
     TableInitialPayload,
     TableRow,
     TableSummaries,
+    TableSummaryItem,
 } from './wire'
 
 export type ServerTableFeatures = {
@@ -101,6 +112,14 @@ export type TableIconName =
     | 'arrowDownTray'
     | 'arrowUturnLeft'
     | 'moreVertical'
+    | 'columns'
+    | 'lock'
+    | 'printer'
+    | 'upload'
+    | 'sliders'
+    | 'externalLink'
+    | 'arrowUp'
+    | 'arrowDown'
     | (string & {})
 
 export type TabulaIconEntry = Component
@@ -149,6 +168,16 @@ export interface DataTableUiClasses {
     quickCreate?: string | undefined
     modal?: string | undefined
     undoToast?: string | undefined
+    tabsBar?: string | undefined
+    viewsBar?: string | undefined
+    columnCustomizer?: string | undefined
+    expandableRow?: string | undefined
+    drawer?: string | undefined
+    mobileCards?: string | undefined
+    exportModal?: string | undefined
+    importModal?: string | undefined
+    tfoot?: string | undefined
+    sidebar?: string | undefined
 }
 
 export interface TabulaPluginOptions {
@@ -229,6 +258,7 @@ export interface UseServerTableOptions<
     precognition?: boolean | undefined
     flashUpdatedRows?: boolean | undefined
     cookieMirrorPreferences?: boolean | undefined
+    storagePrefix?: string | undefined
     components?: Record<string, TableComponentEntry> | undefined
     views?: Record<string, TableComponentEntry> | undefined
     frontendActions?:
@@ -242,8 +272,77 @@ export interface UseServerTableOptions<
 }
 
 export interface ServerTableColumnMeta {
-    schema: ColumnSchema
+    schema?: ColumnSchema | undefined
+    group?: ColumnGroupSchema | undefined
     align: ColumnAlignment
+}
+
+export interface TableLinkSelection<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    tableName: string
+    rowKey: string
+    row: TableRow<TCells>
+}
+
+export interface SaveViewInput {
+    name: string
+    group?: string | null | undefined
+    is_shared?: boolean | undefined
+    is_locked?: boolean | undefined
+    is_pinned?: boolean | undefined
+    is_default?: boolean | undefined
+    visible_to_roles?: string[] | undefined
+    shared_with_users?: Array<string | number> | undefined
+    shared_with_teams?: Array<string | number> | undefined
+    state?: SavedViewStateSchema | undefined
+}
+
+export interface UpdateViewInput {
+    name?: string | undefined
+    group?: string | null | undefined
+    is_shared?: boolean | undefined
+    is_locked?: boolean | undefined
+    is_pinned?: boolean | undefined
+    is_default?: boolean | undefined
+    visible_to_roles?: string[] | undefined
+    shared_with_users?: Array<string | number> | undefined
+    shared_with_teams?: Array<string | number> | undefined
+    state?: SavedViewStateSchema | undefined
+}
+
+export interface StartExportOptions {
+    format: string
+    scope: 'filtered' | 'selected' | 'page'
+    columns?: string[] | undefined
+}
+
+export interface TableExportState {
+    status: 'idle' | 'downloading' | 'queued' | 'ready' | 'failed'
+    exportId: string | null
+    processedRows: number
+    totalRows: number | null
+    downloadUrl: string | null
+    filename: string | null
+    error: string | null
+}
+
+export interface TableImportState {
+    step: 'upload' | 'preview' | 'committing' | 'completed' | 'failed'
+    status: 'idle' | 'uploading' | 'previewed' | 'committing' | 'queued' | 'completed' | 'failed'
+    file: File | null
+    preview: ImportPreviewResponse | null
+    mapping: Record<string, string>
+    skipInvalidRows: boolean
+    importId: string | null
+    processedRows: number
+    totalRows: number | null
+    imported: number
+    updated: number
+    skipped: number
+    errorReportUrl: string | null
+    error: string | null
+    validationErrors: Record<string, string[]>
 }
 
 export interface PendingInteractionConfirm {
@@ -304,9 +403,11 @@ export interface UseServerTableReturn<
     error: ComputedRef<Error | null>
     hasActiveFilters: ComputedRef<boolean>
     activeFilterChips: ComputedRef<ActiveFilterChip[]>
+    summaries: ComputedRef<TableSummaries>
     debug: ComputedRef<TableDebugTelemetry | null>
     transportMode: ComputedRef<TransportMode | (string & {})>
     density: Ref<TableDensity>
+    wrapMode: Ref<WrapMode>
     columnVisibility: Ref<ColumnVisibilityState>
     columnOrder: Ref<ColumnOrderState>
     columnPinning: Ref<ColumnPinningState>
@@ -334,6 +435,73 @@ export interface UseServerTableReturn<
     reorderColumns: (keys: string[]) => void
     pinColumn: (key: string, position: PinPosition | false) => void
     setDensity: (nextDensity: TableDensity) => void
+    setWrapMode: (nextMode: WrapMode) => void
+    autoFitColumn: (columnKey: string, widthPx?: number) => void
+    savePreferences: () => Promise<void>
+    resetPreferences: () => Promise<void>
+    views: ComputedRef<readonly SavedViewSchema[]>
+    activeViewId: Readonly<Ref<string | null>>
+    isSavingView: ComputedRef<boolean>
+    viewError: Readonly<Ref<string | null>>
+    applyView: (viewId: string | null) => void
+    saveView: (input: SaveViewInput) => Promise<SavedViewSchema | null>
+    updateView: (viewId: string, input: UpdateViewInput) => Promise<SavedViewSchema | null>
+    deleteView: (viewId: string) => Promise<boolean>
+    duplicateView: (viewId: string, name?: string) => Promise<SavedViewSchema | null>
+    createShareableSnapshot: () => Promise<CreateSnapshotResponse | null>
+    applyColumnSet: (setKey: string) => void
+    linkedSourceState: ComputedRef<TableLinkSelection | null>
+    isLinkedEmpty: ComputedRef<boolean>
+    exportState: Readonly<Ref<TableExportState>>
+    startExport: (options: StartExportOptions) => Promise<void>
+    cancelExportPolling: () => void
+    resetExport: () => void
+    downloadReadyExport: () => void
+    importState: Readonly<Ref<TableImportState>>
+    downloadImportTemplate: () => Promise<void>
+    uploadImportPreview: (
+        file: File,
+        mapping?: Record<string, string>,
+    ) => Promise<ImportPreviewResponse | null>
+    setImportMapping: (mapping: Record<string, string>) => void
+    downloadImportErrorReport: () => void
+    commitImport: (skipInvalidRows?: boolean) => Promise<void>
+    cancelImportPolling: () => void
+    resetImport: () => void
+    expandedRowKeys: ComputedRef<readonly string[]>
+    rowDetailsCache: Readonly<Ref<Record<string, RowDetailPayload>>>
+    loadingDetailKeys: Readonly<Ref<ReadonlySet<string>>>
+    detailErrors: Readonly<Ref<Record<string, string>>>
+    activeDrawerRowKey: Readonly<Ref<string | null>>
+    toggleRowExpanded: (rowKey: string) => Promise<void>
+    collapseAll: () => void
+    openRowDrawer: (rowKey: string) => Promise<void>
+    closeRowDrawer: () => void
+    navigateDrawer: (direction: 'prev' | 'next') => Promise<void>
+    prefetchRowDetails: (rowKey: string) => void
+    retryRowDetails: (rowKey: string) => Promise<void>
+    activeTab: ComputedRef<string | null>
+    fetchFilterOptions: (
+        filterKey: string,
+        params?: { q?: string | undefined; page?: number | undefined },
+    ) => Promise<FilterOptionsResponse>
+    filterOptionsCache: Readonly<Ref<Record<string, readonly FilterOption[]>>>
+    loadingFilterOptions: Readonly<Ref<ReadonlySet<string>>>
+    filterOptionsHasMore: Readonly<Ref<Record<string, boolean>>>
+    filterOptionsError: Readonly<Ref<Record<string, string>>>
+    loadMore: () => Promise<void>
+    hasMore: ComputedRef<boolean>
+    canLoadMore: ComputedRef<boolean>
+    isLoadingMore: ComputedRef<boolean>
+    isPollingPaused: ComputedRef<boolean>
+    pausePolling: () => void
+    resumePolling: () => void
+    registerActiveOverlay: (id: string, isOpen: boolean) => void
+    recentlyUpdatedKeys: Readonly<Ref<ReadonlySet<string>>>
+    recentlyAddedKeys: Readonly<Ref<ReadonlySet<string>>>
+    focusedRowKey: Readonly<Ref<string | null>>
+    setFocusedRow: (rowKey: string | null) => void
+    handleTableKeydown: (event: KeyboardEvent, options?: { focusSearch?: () => void }) => void
     resolveCellComponent: (column: ColumnSchema) => Component
     invokeCellInteraction: (
         rowKey: string,
@@ -461,16 +629,49 @@ export type DataTableDynamicSlots<
     [key: `cell-${string}`]: ((props: CellSlotProps<TCells>) => unknown) | undefined
     [key: `header-${string}`]: ((props: HeaderSlotProps<TCells>) => unknown) | undefined
     [key: `filter-${string}`]: ((props: FilterSlotProps) => unknown) | undefined
+    [key: `summary-${string}`]:
+        | ((props: { summaries: readonly TableSummaryItem[]; column: ColumnSchema }) => unknown)
+        | undefined
 }
 
 export type DataTableNamedSlots<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > = {
     loading?: (() => unknown) | undefined
+    tabs?:
+        | ((props: {
+              tabs: readonly TableTabSchema[]
+              activeTab: string | null
+              setTab: (tabKey: string | null) => void
+              tabCounts: Record<string, number>
+          }) => unknown)
+        | undefined
     toolbar?: ((props: { table: UseServerTableReturn<TCells> }) => unknown) | undefined
+    'toolbar-actions'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              headerActions: readonly ActionSchema[]
+          }) => unknown)
+        | undefined
     'bulk-bar'?: ((props: { table: UseServerTableReturn<TCells> }) => unknown) | undefined
     'quick-create'?:
         | ((props: { table: UseServerTableReturn<TCells>; config: QuickCreateSchema }) => unknown)
+        | undefined
+    'mobile-card'?:
+        | ((props: {
+              row: TableRow<TCells>
+              columns: readonly ColumnSchema[]
+              table: UseServerTableReturn<TCells>
+          }) => unknown)
+        | undefined
+    'row-detail'?:
+        | ((props: {
+              row: TableRow<TCells>
+              detail: RowDetailPayload | null
+              isLoading: boolean
+              error: string | null
+              retry: () => Promise<void>
+          }) => unknown)
         | undefined
     'row-actions'?:
         | ((props: {

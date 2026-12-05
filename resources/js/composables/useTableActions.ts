@@ -2,7 +2,13 @@ import { router } from '@inertiajs/vue3'
 import { computed, onScopeDispose, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
 import type { RowSelectionState } from '@tanstack/vue-table'
 import { translate } from '../formatters'
-import { buildActionModalUrl, generateIdempotencyKey, TableHttpError } from '../transports/types'
+import {
+    buildActionModalUrl,
+    generateIdempotencyKey,
+    TableHttpError,
+    triggerBlobDownload,
+    triggerUrlDownload,
+} from '../transports/types'
 import { sanitizeSafeUrl } from '../utils/url'
 import type {
     FrontendActionEvent,
@@ -59,6 +65,7 @@ export interface UseTableActionsOptions<
         | undefined
     onFrontendAction?: ((event: FrontendActionEvent<TCells>) => void | Promise<void>) | undefined
     onActionResult?: ((result: ActionResult) => void) | undefined
+    onRefreshDetail?: ((rowKey: string) => Promise<void>) | undefined
     onError?: ((error: Error) => void) | undefined
 }
 
@@ -232,35 +239,6 @@ function isQueuedResponse(res: ActionExecutionResponse): res is BulkActionQueued
 
 function isDownloadResponse(res: ActionExecutionResponse): res is ActionDownloadResponse {
     return 'mode' in res && res.mode === 'download'
-}
-
-function triggerBlobDownload(blob: Blob, filename: string): void {
-    if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
-        return
-    }
-    const objectUrl = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = objectUrl
-    link.download = filename
-    link.style.display = 'none'
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
-}
-
-function triggerUrlDownload(url: string): void {
-    const safeUrl = sanitizeSafeUrl(url)
-    if (!safeUrl || typeof document === 'undefined') {
-        return
-    }
-    const link = document.createElement('a')
-    link.href = safeUrl
-    link.download = ''
-    link.style.display = 'none'
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
 }
 
 function cohortsMatch(
@@ -881,13 +859,18 @@ export function useTableActions<
         }
     }
 
-    async function handleActionResult(result: ActionResult): Promise<void> {
+    async function handleActionResult(result: ActionResult, contextRowKey?: string): Promise<void> {
         if (result.clear_selection) {
             clearSelection()
         }
 
         if (result.refresh === 'row' && result.row) {
             options.connection.patchRow(result.row._key, result.row as TableRow<TCells>)
+        } else if (result.refresh === 'detail') {
+            const targetKey = result.row?._key ?? contextRowKey
+            if (targetKey) {
+                await options.onRefreshDetail?.(targetKey)
+            }
         } else if (result.refresh === 'table') {
             await options.connection.refresh({ forceWriteConnection: true })
         }
@@ -1340,7 +1323,7 @@ export function useTableActions<
                 return
             }
 
-            await handleActionResult(response)
+            await handleActionResult(response, row?._key)
         } catch (err) {
             if (err instanceof TableHttpError) {
                 if (err.isSelectionDrift) {

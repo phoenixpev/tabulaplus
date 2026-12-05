@@ -1,33 +1,45 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import type { Cell, Column, Header } from '@tanstack/vue-table'
-import { translate } from '../formatters'
+import { formatSummaryItem, translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type {
-    CellComponentProps,
     CellSlotProps,
     DataTableUiClasses,
+    FilterSlotProps,
     HeaderSlotProps,
-    InvokeInteractionOptions,
     ServerTableFeatures,
+    TableComponentEntry,
     UseServerTableReturn,
 } from '../types/components'
 import type {
     ActionSchema,
-    ActionVariant,
     ColumnAlignment,
     ColumnSchema,
     EmptyStateSchema,
+    FilterSchema,
     SemanticTone,
 } from '../types/schema'
-import type { TableRow } from '../types/wire'
+import type { RowDetailPayload, TableRow, TableSummaryItem } from '../types/wire'
+import TableExpandableRow from '@tabula/components/TableExpandableRow.vue'
+import TableFilters from '@tabula/components/TableFilters.vue'
+import {
+    ACTION_VARIANT_CLASSES,
+    ROW_TONE_CLASSES,
+    buildRowCellProps,
+    isInteractiveRowClickTarget,
+    makeCellInvoker,
+    navigateToRowUrl,
+} from './rowHelpers'
 
 const {
     table: tableController,
+    components,
     ui,
 } = defineProps<{
     table: UseServerTableReturn<TCells>
+    components?: Record<string, TableComponentEntry> | undefined
     ui?: DataTableUiClasses | undefined
 }>()
 
@@ -46,8 +58,22 @@ const slots = defineSlots<{
         actions: readonly ActionSchema[]
         trigger: (action: ActionSchema, row: TableRow<TCells>) => Promise<void>
     }) => unknown
+    'row-detail'?: (props: {
+        row: TableRow<TCells>
+        detail: RowDetailPayload | null
+        isLoading: boolean
+        error: string | null
+        retry: () => Promise<void>
+    }) => unknown
     [key: `cell-${string}`]: ((props: CellSlotProps<TCells>) => unknown) | undefined
     [key: `header-${string}`]: ((props: HeaderSlotProps<TCells>) => unknown) | undefined
+    [key: `summary-${string}`]:
+        | ((props: {
+              summaries: readonly TableSummaryItem[]
+              column: ColumnSchema
+          }) => unknown)
+        | undefined
+    [key: `filter-${string}`]: ((props: FilterSlotProps) => unknown) | undefined
 }>()
 
 const plugin = useTabulaContext()
@@ -56,6 +82,8 @@ const sortAscIcon = computed(() => resolveIcon('sortAsc', plugin.icons))
 const sortDescIcon = computed(() => resolveIcon('sortDesc', plugin.icons))
 const sortNeutralIcon = computed(() => resolveIcon('sortNeutral', plugin.icons))
 const moreVerticalIcon = computed(() => resolveIcon('moreVertical', plugin.icons))
+const chevronRightIcon = computed(() => resolveIcon('chevronRight', plugin.icons))
+const chevronDownIcon = computed(() => resolveIcon('chevronDown', plugin.icons))
 
 const openRowGroupKey = shallowRef<string | null>(null)
 
@@ -65,18 +93,81 @@ const selectionEnabled = computed(
         tableController.schema.value.selection.enabled,
 )
 
+const expandingEnabled = computed(
+    () =>
+        tableController.schema.value.capabilities.row_expanding ||
+        tableController.schema.value.row_component !== null,
+)
+
+const isSlideOverDetail = computed(
+    () => tableController.schema.value.row_component?.presentation === 'slide_over',
+)
+
 const rowActionsEnabled = computed(
     () => tableController.schema.value.row_actions.length > 0,
 )
 
-const headerGroups = computed(() => tableController.table.getHeaderGroups())
+const headerGroups = computed(() =>
+    tableController.table
+        .getHeaderGroups()
+        .map((group) => ({
+            ...group,
+            headers: group.headers.filter((header) => header.colSpan > 0),
+        }))
+        .filter(
+            (group) =>
+                group.headers.length > 0 &&
+                !group.headers.every((header) => header.isPlaceholder),
+        ),
+)
+
+const visibleLeafColumns = computed(() => tableController.table.getVisibleLeafColumns())
 const bodyRows = computed(() => tableController.table.getRowModel().rows)
+
 const visibleColumnCount = computed(() =>
     Math.max(
         1,
-        tableController.table.getVisibleLeafColumns().length +
+        visibleLeafColumns.value.length +
             (selectionEnabled.value ? 1 : 0) +
+            (expandingEnabled.value ? 1 : 0) +
             (rowActionsEnabled.value ? 1 : 0),
+    ),
+)
+
+const showHeaderFiltersRow = computed(
+    () =>
+        tableController.schema.value.filter_layout === 'header_row' &&
+        tableController.schema.value.filters.length > 0,
+)
+
+const filterByColumnKey = computed<Map<string, FilterSchema>>(() => {
+    const map = new Map<string, FilterSchema>()
+    const leafIds = new Set(visibleLeafColumns.value.map((col) => col.id))
+    for (const filter of tableController.schema.value.filters) {
+        const mappedCol =
+            typeof filter.meta['column'] === 'string' && leafIds.has(filter.meta['column'])
+                ? filter.meta['column']
+                : leafIds.has(filter.key)
+                  ? filter.key
+                  : null
+        if (mappedCol !== null && !map.has(mappedCol)) {
+            map.set(mappedCol, filter)
+        }
+    }
+    return map
+})
+
+const unmappedHeaderFilters = computed<FilterSchema[]>(() => {
+    const matched = new Set<string>()
+    for (const filter of filterByColumnKey.value.values()) {
+        matched.add(filter.key)
+    }
+    return tableController.schema.value.filters.filter((filter) => !matched.has(filter.key))
+})
+
+const hasSummaries = computed(() =>
+    visibleLeafColumns.value.some(
+        (col) => (tableController.summaries.value[col.id]?.length ?? 0) > 0,
     ),
 )
 
@@ -92,14 +183,17 @@ const densityCellPadding = computed(() => {
     }
 })
 
-const ROW_TONE_CLASSES: Record<SemanticTone, string> = {
-    neutral: '',
-    info: 'bg-sky-50/50 dark:bg-sky-950/20',
-    success: 'bg-emerald-50/50 dark:bg-emerald-950/20',
-    warning: 'bg-amber-50/60 dark:bg-amber-950/20',
-    danger: 'bg-rose-50/60 dark:bg-rose-950/20',
-    muted: 'opacity-75',
-}
+const cellWrapClass = computed(() => {
+    switch (tableController.wrapMode.value) {
+        case 'wrap':
+            return 'whitespace-normal break-words'
+        case 'nowrap':
+            return 'whitespace-nowrap'
+        case 'truncate':
+        default:
+            return ''
+    }
+})
 
 const CELL_TONE_CLASSES: Record<SemanticTone, string> = {
     neutral: '',
@@ -110,19 +204,24 @@ const CELL_TONE_CLASSES: Record<SemanticTone, string> = {
     muted: 'text-tabula-muted',
 }
 
-const ACTION_VARIANT_CLASSES: Record<ActionVariant, string> = {
-    default: 'border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle',
-    secondary: 'border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle',
-    primary: 'border-transparent bg-tabula-accent text-white hover:opacity-90',
-    danger: 'border-tabula-border bg-tabula-surface text-tabula-danger hover:bg-rose-50 dark:hover:bg-rose-950/40',
-}
-
 function getHeaderSlot(key: string) {
     return slots[`header-${key}`]
 }
 
 function getCellSlot(key: string) {
     return slots[`cell-${key}`]
+}
+
+function getSummarySlot(key: string) {
+    return slots[`summary-${key}`]
+}
+
+function isFilterSlotName(name: string): name is `filter-${string}` {
+    return name.startsWith('filter-') && name !== 'filter-chips'
+}
+
+function getFilterSlotNames(): Array<`filter-${string}`> {
+    return Object.keys(slots).filter(isFilterSlotName)
 }
 
 function alignmentClass(align: ColumnAlignment | undefined): string {
@@ -161,6 +260,36 @@ function resolveColumnSchema(
     column: Column<ServerTableFeatures, TableRow<TCells>, unknown>,
 ): ColumnSchema {
     return column.columnDef.meta?.schema ?? fallbackColumnSchema(column.id)
+}
+
+function getColumnWidthStyle(
+    column: Column<ServerTableFeatures, TableRow<TCells>, unknown>,
+): Record<string, string> | undefined {
+    const sized = tableController.columnSizing.value[column.id]
+    if (sized !== undefined) {
+        return { width: `${sized}px`, minWidth: `${sized}px` }
+    }
+    const schema = column.columnDef.meta?.schema
+    if (schema?.width) {
+        return {
+            width: schema.width,
+            ...(schema.min_width ? { minWidth: schema.min_width } : {}),
+        }
+    }
+    return undefined
+}
+
+function canResizeHeader(
+    header: Header<ServerTableFeatures, TableRow<TCells>, unknown>,
+): boolean {
+    if (
+        !tableController.schema.value.capabilities.column_resizing ||
+        header.isPlaceholder ||
+        header.subHeaders.length > 0
+    ) {
+        return false
+    }
+    return resolveColumnSchema(header.column).resizable !== false
 }
 
 function getAriaSort(
@@ -214,47 +343,27 @@ function getSortPriorityBadge(
     return index >= 0 ? index + 1 : null
 }
 
-function makeCellInvoker(rowKey: string, colKey: string) {
-    return (
-        interaction: string,
-        payload?: Record<string, unknown>,
-        options?: InvokeInteractionOptions,
-    ) => tableController.invokeCellInteraction(rowKey, colKey, interaction, payload, options)
-}
-
-function buildCellProps(
-    cell: Cell<ServerTableFeatures, TableRow<TCells>, unknown>,
-): CellComponentProps<unknown, Record<string, unknown>, TCells> {
-    const colSchema = resolveColumnSchema(cell.column)
-    const row = cell.row.original
-    const mergedProps: Record<string, unknown> = {
-        ...colSchema.component.props,
-        ...(row._component_props?.[colSchema.key] ?? {}),
-    }
-    const cellId = `${row._key}:${colSchema.key}`
-
-    return {
-        value: cell.getValue(),
-        row,
-        column: colSchema,
-        componentProps: mergedProps,
-        allowedInteractions: row._interactions?.[colSchema.key] ?? [],
-        isBusy: tableController.busyCells.value.has(cellId),
-        error: tableController.cellErrors.value[cellId] ?? null,
-        invoke: makeCellInvoker(row._key, colSchema.key),
-        validate: (interaction, payload, validateOnly) =>
-            tableController.validateCellInteraction(
-                row._key,
-                colSchema.key,
-                interaction,
-                payload,
-                validateOnly,
-            ),
-    }
+function buildCellProps(cell: Cell<ServerTableFeatures, TableRow<TCells>, unknown>) {
+    return buildRowCellProps(
+        tableController,
+        cell.row.original,
+        resolveColumnSchema(cell.column),
+        cell.getValue(),
+    )
 }
 
 function getRowToneClass(row: TableRow<TCells>): string {
     return row._tone ? ROW_TONE_CLASSES[row._tone] ?? '' : ''
+}
+
+function getRowFlashType(rowKey: string): 'added' | 'updated' | undefined {
+    if (tableController.recentlyAddedKeys.value.has(rowKey)) {
+        return 'added'
+    }
+    if (tableController.recentlyUpdatedKeys.value.has(rowKey)) {
+        return 'updated'
+    }
+    return undefined
 }
 
 function getCellToneClass(row: TableRow<TCells>, columnKey: string): string {
@@ -303,6 +412,47 @@ async function triggerRowAction(action: ActionSchema, row: TableRow<TCells>): Pr
     await tableController.triggerAction(action, 'row', row)
 }
 
+function isRowDetailOpen(row: TableRow<TCells>): boolean {
+    if (isSlideOverDetail.value) {
+        return tableController.activeDrawerRowKey.value === row._key
+    }
+    return tableController.expandedRowKeys.value.includes(row._key)
+}
+
+async function onToggleRowDetail(row: TableRow<TCells>): Promise<void> {
+    if (row._expandable === false) {
+        return
+    }
+    if (isSlideOverDetail.value) {
+        await tableController.openRowDrawer(row._key)
+    } else {
+        await tableController.toggleRowExpanded(row._key)
+    }
+}
+
+function onHoverRowDetail(row: TableRow<TCells>): void {
+    if (row._expandable === false) {
+        return
+    }
+    tableController.prefetchRowDetails(row._key)
+}
+
+function getColumnSummaryItems(colId: string): readonly TableSummaryItem[] {
+    return tableController.summaries.value[colId] ?? []
+}
+
+function renderSummaryValue(
+    item: TableSummaryItem,
+    col: Column<ServerTableFeatures, TableRow<TCells>, unknown>,
+): string {
+    return formatSummaryItem(
+        item,
+        resolveColumnSchema(col),
+        tableController.schema.value,
+        plugin.formatters,
+    )
+}
+
 function handleDocumentClick(event: MouseEvent): void {
     if (openRowGroupKey.value === null) {
         return
@@ -335,14 +485,15 @@ onScopeDispose(() => {
 })
 
 function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
-    const target = event.target
-    if (
-        target instanceof Element &&
-        target.closest('[data-tabula-stop-row-click], a, button, input, select, textarea, label')
-    ) {
+    if (isInteractiveRowClickTarget(event.target)) {
         return
     }
+    tableController.setFocusedRow(row._key)
     emit('row-click', row, event)
+
+    if (!event.defaultPrevented && row._url) {
+        navigateToRowUrl(row, tableController.schema.value.transport)
+    }
 }
 </script>
 
@@ -356,11 +507,12 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                 class="border-b border-tabula-border bg-tabula-surface-subtle text-xs font-semibold uppercase tracking-wide text-tabula-muted"
                 :class="ui?.thead"
             >
-                <tr v-for="headerGroup in headerGroups" :key="headerGroup.id">
+                <tr v-for="(headerGroup, groupIndex) in headerGroups" :key="headerGroup.id">
                     <th
-                        v-if="selectionEnabled"
+                        v-if="selectionEnabled && groupIndex === 0"
                         scope="col"
-                        class="w-10 px-3 py-3 text-center"
+                        :rowspan="headerGroups.length > 1 ? headerGroups.length : undefined"
+                        class="w-10 px-3 py-3 text-center align-middle"
                         :class="ui?.th"
                     >
                         <input
@@ -381,21 +533,40 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                     </th>
 
                     <th
+                        v-if="expandingEnabled && groupIndex === 0"
+                        scope="col"
+                        :rowspan="headerGroups.length > 1 ? headerGroups.length : undefined"
+                        class="w-10 px-2 py-3 text-center align-middle"
+                        :class="ui?.th"
+                    >
+                        <span class="sr-only">Details</span>
+                    </th>
+
+                    <th
                         v-for="header in headerGroup.headers"
                         :key="header.id"
                         scope="col"
                         :colspan="header.colSpan > 1 ? header.colSpan : undefined"
                         :aria-sort="getAriaSort(header.column)"
-                        class="whitespace-nowrap px-4 py-3 font-semibold"
+                        :data-tabula-column-group="header.column.columnDef.meta?.group?.key"
+                        :style="getColumnWidthStyle(header.column)"
+                        class="relative whitespace-nowrap px-4 py-3 font-semibold"
                         :class="[
                             alignmentClass(header.column.columnDef.meta?.align),
-                            getPinnedClass(header.column, true),
+                            header.subHeaders.length === 0 ? getPinnedClass(header.column, true) : '',
+                            header.column.columnDef.meta?.group ? 'border-b border-tabula-border' : '',
                             ui?.th,
                         ]"
                     >
                         <template v-if="!header.isPlaceholder">
+                            <span
+                                v-if="header.column.columnDef.meta?.group"
+                                class="inline-flex items-center gap-1 text-xs font-bold text-tabula-text"
+                            >
+                                {{ header.column.columnDef.meta.group.label }}
+                            </span>
                             <slot
-                                v-if="getHeaderSlot(header.column.id)"
+                                v-else-if="getHeaderSlot(header.column.id)"
                                 :name="`header-${header.column.id}`"
                                 :header="header"
                                 :column="resolveColumnSchema(header.column)"
@@ -445,13 +616,30 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                     ({{ resolveColumnSchema(header.column).unit }})
                                 </span>
                             </span>
+
+                            <div
+                                v-if="canResizeHeader(header)"
+                                role="separator"
+                                aria-orientation="vertical"
+                                :aria-label="
+                                    translate(tableController.schema.value, plugin.t, 'columns.resize', {
+                                        column: resolveColumnSchema(header.column).label,
+                                    })
+                                "
+                                :data-tabula-resize-handle="header.column.id"
+                                class="absolute inset-y-0 end-0 w-1.5 cursor-col-resize select-none touch-none hover:bg-tabula-accent/40"
+                                @mousedown.stop="header.getResizeHandler()($event)"
+                                @touchstart.stop="header.getResizeHandler()($event)"
+                                @dblclick.stop="tableController.autoFitColumn(header.column.id)"
+                            />
                         </template>
                     </th>
 
                     <th
-                        v-if="rowActionsEnabled"
+                        v-if="rowActionsEnabled && groupIndex === 0"
                         scope="col"
-                        class="whitespace-nowrap px-4 py-3 text-end font-semibold"
+                        :rowspan="headerGroups.length > 1 ? headerGroups.length : undefined"
+                        class="whitespace-nowrap px-4 py-3 text-end align-middle font-semibold"
                         :class="ui?.th"
                     >
                         <span class="sr-only">
@@ -463,6 +651,65 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                 )
                             }}
                         </span>
+                    </th>
+                </tr>
+
+                <tr
+                    v-if="showHeaderFiltersRow"
+                    data-tabula-filter-header-row
+                    class="border-t border-tabula-border bg-tabula-surface normal-case tracking-normal"
+                >
+                    <th v-if="selectionEnabled" class="px-3 py-2" />
+                    <th v-if="expandingEnabled" class="px-2 py-2" />
+                    <th
+                        v-for="col in visibleLeafColumns"
+                        :key="`hdr-filter-${col.id}`"
+                        class="px-3 py-2 align-top font-normal"
+                    >
+                        <TableFilters
+                            v-if="filterByColumnKey.get(col.id)"
+                            compact
+                            :filters="[filterByColumnKey.get(col.id)!]"
+                            :values="tableController.queryState.value.filters"
+                            :schema="tableController.schema.value"
+                            :ui="ui"
+                            :fetch-options="tableController.fetchFilterOptions"
+                            :options-cache="tableController.filterOptionsCache.value"
+                            :loading-options="tableController.loadingFilterOptions.value"
+                            :options-has-more="tableController.filterOptionsHasMore.value"
+                            :options-error="tableController.filterOptionsError.value"
+                            @update:filter="tableController.setFilter"
+                        >
+                            <template v-for="slotName in getFilterSlotNames()" #[slotName]="slotProps">
+                                <slot :name="slotName" v-bind="slotProps" />
+                            </template>
+                        </TableFilters>
+                    </th>
+                    <th v-if="rowActionsEnabled" class="px-3 py-2" />
+                </tr>
+
+                <tr
+                    v-if="showHeaderFiltersRow && unmappedHeaderFilters.length > 0"
+                    data-tabula-filter-header-extra
+                    class="border-t border-tabula-border bg-tabula-surface normal-case tracking-normal"
+                >
+                    <th :colspan="visibleColumnCount" class="px-4 py-2 text-start font-normal">
+                        <TableFilters
+                            :filters="unmappedHeaderFilters"
+                            :values="tableController.queryState.value.filters"
+                            :schema="tableController.schema.value"
+                            :ui="ui"
+                            :fetch-options="tableController.fetchFilterOptions"
+                            :options-cache="tableController.filterOptionsCache.value"
+                            :loading-options="tableController.loadingFilterOptions.value"
+                            :options-has-more="tableController.filterOptionsHasMore.value"
+                            :options-error="tableController.filterOptionsError.value"
+                            @update:filter="tableController.setFilter"
+                        >
+                            <template v-for="slotName in getFilterSlotNames()" #[slotName]="slotProps">
+                                <slot :name="slotName" v-bind="slotProps" />
+                            </template>
+                        </TableFilters>
                     </th>
                 </tr>
             </thead>
@@ -546,164 +793,278 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                     </td>
                 </tr>
 
-                <tr
-                    v-for="row in bodyRows"
-                    v-else
-                    :key="row.id"
-                    :data-tabula-row="row.original._key"
-                    class="transition-colors hover:bg-tabula-surface-subtle/60"
-                    :class="[
-                        getRowToneClass(row.original),
-                        row.original._url ? 'cursor-pointer' : '',
-                        ui?.tr,
-                    ]"
-                    @click="onRowClick(row.original, $event)"
-                >
-                    <td
-                        v-if="selectionEnabled"
-                        data-tabula-select-cell
-                        class="w-10 px-3 text-center align-middle"
-                        :class="densityCellPadding"
-                    >
-                        <input
-                            type="checkbox"
-                            :checked="tableController.isRowSelected(row.original)"
-                            :disabled="!tableController.isRowSelectable(row.original)"
-                            :title="tableController.getRowDisabledReason(row.original) ?? undefined"
-                            :aria-label="
-                                translate(
-                                    tableController.schema.value,
-                                    plugin.t,
-                                    'accessibility.select_row',
-                                    { key: row.original._key },
-                                )
-                            "
-                            data-tabula-stop-row-click
-                            class="h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45"
-                            @click.stop
-                            @change="tableController.toggleRowSelection(row.original)"
-                        />
-                    </td>
-
-                    <td
-                        v-for="cell in row.getVisibleCells()"
-                        :key="cell.id"
-                        :data-tabula-cell="cell.column.id"
-                        :title="row.original._cell_meta?.[cell.column.id]?.tooltip ?? undefined"
-                        class="align-middle"
+                <template v-for="row in bodyRows" v-else :key="row.id">
+                    <tr
+                        :data-tabula-row="row.original._key"
+                        :data-tabula-focused="
+                            tableController.focusedRowKey.value === row.original._key ? 'true' : undefined
+                        "
+                        :data-tabula-row-flash="getRowFlashType(row.original._key)"
+                        class="transition-colors hover:bg-tabula-surface-subtle/60"
                         :class="[
-                            densityCellPadding,
-                            alignmentClass(cell.column.columnDef.meta?.align),
-                            getPinnedClass(cell.column, false),
-                            getCellToneClass(row.original, cell.column.id),
-                            ui?.td,
+                            getRowToneClass(row.original),
+                            row.original._url ? 'cursor-pointer' : '',
+                            tableController.focusedRowKey.value === row.original._key
+                                ? 'bg-tabula-accent/5 ring-1 ring-inset ring-tabula-accent/40'
+                                : '',
+                            getRowFlashType(row.original._key) === 'added'
+                                ? 'bg-emerald-50/70 dark:bg-emerald-950/25'
+                                : getRowFlashType(row.original._key) === 'updated'
+                                  ? 'bg-amber-50/60 dark:bg-amber-950/25'
+                                  : '',
+                            ui?.tr,
                         ]"
+                        @click="onRowClick(row.original, $event)"
                     >
-                        <slot
-                            v-if="getCellSlot(cell.column.id)"
-                            :name="`cell-${cell.column.id}`"
-                            :row="row.original"
-                            :value="cell.getValue()"
-                            :cell="cell"
-                            :column="resolveColumnSchema(cell.column)"
-                            :invoke="makeCellInvoker(row.original._key, cell.column.id)"
-                        />
-                        <component
-                            :is="tableController.resolveCellComponent(resolveColumnSchema(cell.column))"
-                            v-else
-                            v-bind="buildCellProps(cell)"
-                        />
-                    </td>
+                        <td
+                            v-if="selectionEnabled"
+                            data-tabula-select-cell
+                            class="w-10 px-3 text-center align-middle"
+                            :class="densityCellPadding"
+                        >
+                            <input
+                                type="checkbox"
+                                :checked="tableController.isRowSelected(row.original)"
+                                :disabled="!tableController.isRowSelectable(row.original)"
+                                :title="tableController.getRowDisabledReason(row.original) ?? undefined"
+                                :aria-label="
+                                    translate(
+                                        tableController.schema.value,
+                                        plugin.t,
+                                        'accessibility.select_row',
+                                        { key: row.original._key },
+                                    )
+                                "
+                                data-tabula-stop-row-click
+                                class="h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45"
+                                @click.stop
+                                @change="tableController.toggleRowSelection(row.original)"
+                            />
+                        </td>
 
-                    <td
-                        v-if="rowActionsEnabled"
-                        data-tabula-row-actions
-                        class="whitespace-nowrap text-end align-middle"
-                        :class="[densityCellPadding, ui?.td]"
-                    >
-                        <slot
-                            v-if="slots['row-actions']"
-                            name="row-actions"
-                            :row="row.original"
-                            :actions="getVisibleRowActions(row.original)"
-                            :trigger="triggerRowAction"
-                        />
-                        <div v-else class="inline-flex items-center justify-end gap-1.5">
-                            <template
-                                v-for="action in getVisibleRowActions(row.original)"
-                                :key="action.key"
+                        <td
+                            v-if="expandingEnabled"
+                            data-tabula-expand-cell
+                            class="w-10 px-2 text-center align-middle"
+                            :class="densityCellPadding"
+                        >
+                            <button
+                                v-if="row.original._expandable !== false"
+                                type="button"
+                                data-tabula-stop-row-click
+                                :data-tabula-expand-btn="row.original._key"
+                                :aria-expanded="isRowDetailOpen(row.original)"
+                                :aria-label="
+                                    isRowDetailOpen(row.original)
+                                        ? translate(
+                                              tableController.schema.value,
+                                              plugin.t,
+                                              'accessibility.collapse_row',
+                                          )
+                                        : translate(
+                                              tableController.schema.value,
+                                              plugin.t,
+                                              'accessibility.expand_row',
+                                          )
+                                "
+                                class="inline-flex min-h-7 min-w-7 items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                @click.stop="onToggleRowDetail(row.original)"
+                                @mouseenter="onHoverRowDetail(row.original)"
                             >
-                                <div
-                                    v-if="action.type === 'group'"
-                                    data-tabula-row-action-group
-                                    class="relative inline-block"
+                                <component
+                                    :is="isRowDetailOpen(row.original) ? chevronDownIcon : chevronRightIcon"
+                                    class="h-4 w-4 rtl:rotate-180"
+                                />
+                            </button>
+                        </td>
+
+                        <td
+                            v-for="cell in row.getVisibleCells()"
+                            :key="cell.id"
+                            :data-tabula-cell="cell.column.id"
+                            :title="row.original._cell_meta?.[cell.column.id]?.tooltip ?? undefined"
+                            :style="getColumnWidthStyle(cell.column)"
+                            class="align-middle"
+                            :class="[
+                                densityCellPadding,
+                                cellWrapClass,
+                                alignmentClass(cell.column.columnDef.meta?.align),
+                                getPinnedClass(cell.column, false),
+                                getCellToneClass(row.original, cell.column.id),
+                                ui?.td,
+                            ]"
+                        >
+                            <slot
+                                v-if="getCellSlot(cell.column.id)"
+                                :name="`cell-${cell.column.id}`"
+                                :row="row.original"
+                                :value="cell.getValue()"
+                                :cell="cell"
+                                :column="resolveColumnSchema(cell.column)"
+                                :invoke="makeCellInvoker(tableController, row.original._key, cell.column.id)"
+                            />
+                            <component
+                                :is="tableController.resolveCellComponent(resolveColumnSchema(cell.column))"
+                                v-else
+                                v-bind="buildCellProps(cell)"
+                            />
+                        </td>
+
+                        <td
+                            v-if="rowActionsEnabled"
+                            data-tabula-row-actions
+                            class="whitespace-nowrap text-end align-middle"
+                            :class="[densityCellPadding, ui?.td]"
+                        >
+                            <slot
+                                v-if="slots['row-actions']"
+                                name="row-actions"
+                                :row="row.original"
+                                :actions="getVisibleRowActions(row.original)"
+                                :trigger="triggerRowAction"
+                            />
+                            <div v-else class="inline-flex items-center justify-end gap-1.5">
+                                <template
+                                    v-for="action in getVisibleRowActions(row.original)"
+                                    :key="action.key"
                                 >
+                                    <div
+                                        v-if="action.type === 'group'"
+                                        data-tabula-row-action-group
+                                        class="relative inline-block"
+                                    >
+                                        <button
+                                            type="button"
+                                            data-tabula-stop-row-click
+                                            :data-tabula-action="action.key"
+                                            aria-haspopup="menu"
+                                            :aria-expanded="
+                                                openRowGroupKey ===
+                                                rowGroupMenuId(row.original._key, action.key)
+                                            "
+                                            :aria-label="action.label"
+                                            class="inline-flex min-h-7 min-w-7 items-center justify-center gap-1 rounded border border-tabula-border bg-tabula-surface px-2 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
+                                            @click.stop="
+                                                toggleRowActionGroup(row.original._key, action.key)
+                                            "
+                                            @keydown.escape="openRowGroupKey = null"
+                                        >
+                                            <component :is="moreVerticalIcon" class="h-3.5 w-3.5" />
+                                            <span class="sr-only">{{ action.label }}</span>
+                                        </button>
+
+                                        <div
+                                            v-if="
+                                                openRowGroupKey ===
+                                                rowGroupMenuId(row.original._key, action.key)
+                                            "
+                                            role="menu"
+                                            class="absolute end-0 z-30 mt-1 min-w-40 rounded-md border border-tabula-border bg-tabula-surface py-1 text-start shadow-lg"
+                                        >
+                                            <button
+                                                v-for="child in action.actions"
+                                                :key="child.key"
+                                                type="button"
+                                                role="menuitem"
+                                                data-tabula-stop-row-click
+                                                :data-tabula-action="child.key"
+                                                class="flex w-full items-center gap-2 px-3 py-1.5 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                                :class="
+                                                    child.variant === 'danger'
+                                                        ? 'text-tabula-danger'
+                                                        : ''
+                                                "
+                                                @click.stop="triggerRowAction(child, row.original)"
+                                            >
+                                                <span>{{
+                                                    resolveRowActionLabel(child, row.original)
+                                                }}</span>
+                                            </button>
+                                        </div>
+                                    </div>
+
                                     <button
+                                        v-else
                                         type="button"
                                         data-tabula-stop-row-click
                                         :data-tabula-action="action.key"
-                                        aria-haspopup="menu"
-                                        :aria-expanded="
-                                            openRowGroupKey ===
-                                            rowGroupMenuId(row.original._key, action.key)
-                                        "
-                                        :aria-label="action.label"
-                                        class="inline-flex min-h-7 min-w-7 items-center justify-center gap-1 rounded border border-tabula-border bg-tabula-surface px-2 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
-                                        @click.stop="
-                                            toggleRowActionGroup(row.original._key, action.key)
-                                        "
-                                        @keydown.escape="openRowGroupKey = null"
+                                        class="inline-flex min-h-7 min-w-7 items-center gap-1 rounded border px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
+                                        :class="ACTION_VARIANT_CLASSES[action.variant]"
+                                        @click.stop="triggerRowAction(action, row.original)"
                                     >
-                                        <component :is="moreVerticalIcon" class="h-3.5 w-3.5" />
-                                        <span class="sr-only">{{ action.label }}</span>
+                                        <span>{{ resolveRowActionLabel(action, row.original) }}</span>
                                     </button>
+                                </template>
+                            </div>
+                        </td>
+                    </tr>
 
-                                    <div
-                                        v-if="
-                                            openRowGroupKey ===
-                                            rowGroupMenuId(row.original._key, action.key)
-                                        "
-                                        role="menu"
-                                        class="absolute end-0 z-30 mt-1 min-w-40 rounded-md border border-tabula-border bg-tabula-surface py-1 text-start shadow-lg"
-                                    >
-                                        <button
-                                            v-for="child in action.actions"
-                                            :key="child.key"
-                                            type="button"
-                                            role="menuitem"
-                                            data-tabula-stop-row-click
-                                            :data-tabula-action="child.key"
-                                            class="flex w-full items-center gap-2 px-3 py-1.5 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                                            :class="
-                                                child.variant === 'danger'
-                                                    ? 'text-tabula-danger'
-                                                    : ''
-                                            "
-                                            @click.stop="triggerRowAction(child, row.original)"
-                                        >
-                                            <span>{{
-                                                resolveRowActionLabel(child, row.original)
-                                            }}</span>
-                                        </button>
-                                    </div>
-                                </div>
+                    <tr
+                        v-if="
+                            expandingEnabled &&
+                            !isSlideOverDetail &&
+                            tableController.expandedRowKeys.value.includes(row.original._key)
+                        "
+                        :data-tabula-expanded-row="row.original._key"
+                        class="bg-tabula-surface-subtle/50"
+                    >
+                        <td :colspan="visibleColumnCount" class="p-4 sm:p-5">
+                            <TableExpandableRow
+                                :table="tableController"
+                                :row="row.original"
+                                :components="components"
+                                :ui="ui"
+                            >
+                                <template v-if="slots['row-detail']" #row-detail="slotProps">
+                                    <slot name="row-detail" v-bind="slotProps" />
+                                </template>
+                            </TableExpandableRow>
+                        </td>
+                    </tr>
+                </template>
+            </tbody>
 
-                                <button
-                                    v-else
-                                    type="button"
-                                    data-tabula-stop-row-click
-                                    :data-tabula-action="action.key"
-                                    class="inline-flex min-h-7 min-w-7 items-center gap-1 rounded border px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
-                                    :class="ACTION_VARIANT_CLASSES[action.variant]"
-                                    @click.stop="triggerRowAction(action, row.original)"
-                                >
-                                    <span>{{ resolveRowActionLabel(action, row.original) }}</span>
-                                </button>
-                            </template>
+            <tfoot
+                v-if="hasSummaries"
+                data-tabula-tfoot
+                class="border-t-2 border-tabula-border bg-tabula-surface-subtle/80 text-xs font-semibold text-tabula-text"
+            >
+                <tr>
+                    <td v-if="selectionEnabled" class="px-3 py-2.5" />
+                    <td v-if="expandingEnabled" class="px-2 py-2.5" />
+                    <td
+                        v-for="col in visibleLeafColumns"
+                        :key="`summary-${col.id}`"
+                        :data-tabula-summary-cell="col.id"
+                        class="px-4 py-2.5 align-top"
+                        :class="[alignmentClass(col.columnDef.meta?.align), getPinnedClass(col, false)]"
+                    >
+                        <slot
+                            v-if="getSummarySlot(col.id)"
+                            :name="`summary-${col.id}`"
+                            :summaries="getColumnSummaryItems(col.id)"
+                            :column="resolveColumnSchema(col)"
+                        />
+                        <div
+                            v-else-if="getColumnSummaryItems(col.id).length > 0"
+                            class="space-y-0.5 tabular-nums"
+                        >
+                            <div
+                                v-for="item in getColumnSummaryItems(col.id)"
+                                :key="item.key"
+                                :data-tabula-summary-item="item.key"
+                                class="flex flex-col"
+                            >
+                                <span class="text-[10px] font-medium uppercase tracking-wide text-tabula-muted">
+                                    {{ item.label }}
+                                </span>
+                                <span>{{ renderSummaryValue(item, col) }}</span>
+                            </div>
                         </div>
                     </td>
+                    <td v-if="rowActionsEnabled" class="px-4 py-2.5" />
                 </tr>
-            </tbody>
+            </tfoot>
         </table>
     </div>
 </template>

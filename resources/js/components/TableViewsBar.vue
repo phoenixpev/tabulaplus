@@ -1,0 +1,473 @@
+<script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
+import { computed, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
+import { translate } from '../formatters'
+import { resolveIcon } from '../icons'
+import { useTabulaContext } from '../plugin'
+import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
+import type { SavedViewSchema } from '../types/wire'
+
+const {
+    table: tableState,
+    ui,
+} = defineProps<{
+    table: UseServerTableReturn<TCells>
+    ui?: DataTableUiClasses | undefined
+}>()
+
+const plugin = useTabulaContext()
+
+const lockIcon = computed(() => resolveIcon('lock', plugin.icons))
+const copyIcon = computed(() => resolveIcon('copy', plugin.icons))
+const plusIcon = computed(() => resolveIcon('plus', plugin.icons))
+const pencilIcon = computed(() => resolveIcon('pencil', plugin.icons))
+const trashIcon = computed(() => resolveIcon('trash', plugin.icons))
+const closeIcon = computed(() => resolveIcon('x', plugin.icons))
+
+const isModalOpen = shallowRef(false)
+const editingViewId = shallowRef<string | null>(null)
+const formName = ref('')
+const formGroup = ref('')
+const formIsDefault = ref(false)
+const formIsShared = ref(false)
+const formIsLocked = ref(false)
+const formError = shallowRef<string | null>(null)
+
+const snapshotStatus = shallowRef<'idle' | 'copying' | 'copied' | 'error'>('idle')
+const snapshotUrl = shallowRef<string | null>(null)
+let snapshotResetTimer: ReturnType<typeof setTimeout> | undefined
+
+const viewModalRef = useTemplateRef<HTMLElement>('viewModalEl')
+
+useDialogFocusTrap(
+    isModalOpen,
+    viewModalRef,
+    () => closeViewModal(),
+)
+
+watch(isModalOpen, (open) => {
+    tableState.registerActiveOverlay('views-modal', open)
+})
+
+onScopeDispose(() => {
+    tableState.registerActiveOverlay('views-modal', false)
+    if (snapshotResetTimer !== undefined) {
+        clearTimeout(snapshotResetTimer)
+        snapshotResetTimer = undefined
+    }
+})
+
+const showViewsBar = computed(() => {
+    const caps = tableState.schema.value.capabilities
+    return (
+        caps.saved_views ||
+        caps.shareable_snapshots ||
+        tableState.views.value.length > 0
+    )
+})
+
+const presetViews = computed(() =>
+    tableState.views.value.filter((view) => view.is_preset),
+)
+
+const savedViews = computed(() =>
+    tableState.views.value.filter((view) => !view.is_preset),
+)
+
+function openCreateModal(): void {
+    editingViewId.value = null
+    formName.value = ''
+    formGroup.value = ''
+    formIsDefault.value = false
+    formIsShared.value = false
+    formIsLocked.value = false
+    formError.value = null
+    isModalOpen.value = true
+}
+
+function openEditModal(view: SavedViewSchema): void {
+    if (!view.can_edit || view.is_preset) {
+        return
+    }
+    editingViewId.value = view.id
+    formName.value = view.name
+    formGroup.value = view.group ?? ''
+    formIsDefault.value = view.is_default
+    formIsShared.value = view.is_shared
+    formIsLocked.value = view.is_locked
+    formError.value = null
+    isModalOpen.value = true
+}
+
+function closeViewModal(): void {
+    isModalOpen.value = false
+    editingViewId.value = null
+    formError.value = null
+}
+
+async function submitViewModal(): Promise<void> {
+    const trimmedName = formName.value.trim()
+    if (trimmedName === '') {
+        formError.value = 'Please enter a view name.'
+        return
+    }
+
+    formError.value = null
+    const trimmedGroup = formGroup.value.trim()
+    const payload = {
+        name: trimmedName,
+        group: trimmedGroup !== '' ? trimmedGroup : null,
+        is_default: formIsDefault.value,
+        ...(tableState.schema.value.capabilities.shared_views
+            ? {
+                  is_shared: formIsShared.value,
+                  is_locked: formIsShared.value && formIsLocked.value,
+              }
+            : {}),
+    }
+
+    const result =
+        editingViewId.value !== null
+            ? await tableState.updateView(editingViewId.value, payload)
+            : await tableState.saveView(payload)
+
+    if (result !== null) {
+        closeViewModal()
+    } else if (tableState.viewError.value) {
+        formError.value = tableState.viewError.value
+    }
+}
+
+async function onDuplicateView(view: SavedViewSchema): Promise<void> {
+    await tableState.duplicateView(view.id)
+}
+
+async function onDeleteView(view: SavedViewSchema): Promise<void> {
+    if (!view.can_edit || view.is_preset) {
+        return
+    }
+    await tableState.deleteView(view.id)
+}
+
+async function onCopySnapshot(): Promise<void> {
+    snapshotStatus.value = 'copying'
+    const res = await tableState.createShareableSnapshot()
+    if (!res) {
+        snapshotStatus.value = 'error'
+        return
+    }
+    snapshotUrl.value = res.url
+    try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(res.url)
+        }
+        snapshotStatus.value = 'copied'
+    } catch {
+        snapshotStatus.value = 'copied'
+    }
+
+    if (snapshotResetTimer !== undefined) {
+        clearTimeout(snapshotResetTimer)
+    }
+    snapshotResetTimer = setTimeout(() => {
+        snapshotStatus.value = 'idle'
+    }, 2500)
+}
+</script>
+
+<template>
+    <div
+        v-if="showViewsBar"
+        data-tabula-views-bar
+        class="flex flex-wrap items-center justify-between gap-2 border-b border-tabula-border bg-tabula-surface-subtle/50 px-4 py-2 sm:px-5"
+    >
+        <div class="flex flex-wrap items-center gap-1.5">
+            <span class="me-1 text-xs font-medium text-tabula-muted">
+                {{ translate(tableState.schema.value, plugin.t, 'views.label') }}:
+            </span>
+
+            <button
+                type="button"
+                data-tabula-view-reset
+                :aria-pressed="tableState.activeViewId.value === null"
+                class="inline-flex min-h-8 items-center rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                :class="
+                    tableState.activeViewId.value === null
+                        ? 'border-tabula-accent bg-tabula-accent/10 text-tabula-accent'
+                        : 'border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle'
+                "
+                @click="tableState.applyView(null)"
+            >
+                Default
+            </button>
+
+            <div
+                v-for="view in presetViews"
+                :key="view.id"
+                :data-tabula-view-item="view.id"
+                class="inline-flex items-center rounded-md border text-xs transition-colors"
+                :class="
+                    tableState.activeViewId.value === view.id
+                        ? 'border-tabula-accent bg-tabula-accent/10 text-tabula-accent'
+                        : 'border-tabula-border bg-tabula-surface text-tabula-text'
+                "
+            >
+                <button
+                    type="button"
+                    :data-tabula-view="view.id"
+                    :aria-pressed="tableState.activeViewId.value === view.id"
+                    class="inline-flex min-h-8 items-center gap-1.5 px-2.5 py-1 font-medium focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="tableState.applyView(view.id)"
+                >
+                    <span v-if="view.group" class="text-[10px] text-tabula-muted">{{ view.group }} /</span>
+                    <span>{{ view.name }}</span>
+                </button>
+                <button
+                    v-if="tableState.schema.value.capabilities.saved_views"
+                    type="button"
+                    :data-tabula-view-duplicate="view.id"
+                    :title="translate(tableState.schema.value, plugin.t, 'views.duplicate')"
+                    :aria-label="`${translate(tableState.schema.value, plugin.t, 'views.duplicate')} ${view.name}`"
+                    class="inline-flex min-h-8 min-w-8 items-center justify-center border-s border-tabula-border text-tabula-muted hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="onDuplicateView(view)"
+                >
+                    <component :is="copyIcon" class="h-3.5 w-3.5" />
+                    <span>Duplicate</span>
+                </button>
+            </div>
+
+            <div
+                v-for="view in savedViews"
+                :key="view.id"
+                :data-tabula-view-item="view.id"
+                class="inline-flex items-center rounded-md border text-xs transition-colors"
+                :class="
+                    tableState.activeViewId.value === view.id
+                        ? 'border-tabula-accent bg-tabula-accent/10 text-tabula-accent'
+                        : 'border-tabula-border bg-tabula-surface text-tabula-text'
+                "
+            >
+                <button
+                    type="button"
+                    :data-tabula-view="view.id"
+                    :aria-pressed="tableState.activeViewId.value === view.id"
+                    class="inline-flex min-h-8 items-center gap-1.5 px-2.5 py-1 font-medium focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="tableState.applyView(view.id)"
+                >
+                    <component
+                        :is="lockIcon"
+                        v-if="view.is_locked"
+                        data-tabula-view-locked
+                        class="h-3 w-3 shrink-0 text-tabula-muted"
+                        :aria-label="translate(tableState.schema.value, plugin.t, 'views.locked')"
+                    />
+                    <span v-if="view.group" class="text-[10px] text-tabula-muted">{{ view.group }} /</span>
+                    <span>{{ view.name }}</span>
+                    <span
+                        v-if="view.is_shared"
+                        class="rounded bg-tabula-surface-subtle px-1 py-0.5 text-[10px] text-tabula-muted"
+                    >
+                        Team
+                    </span>
+                </button>
+
+                <button
+                    v-if="tableState.schema.value.capabilities.saved_views"
+                    type="button"
+                    :data-tabula-view-duplicate="view.id"
+                    :title="translate(tableState.schema.value, plugin.t, 'views.duplicate')"
+                    :aria-label="`${translate(tableState.schema.value, plugin.t, 'views.duplicate')} ${view.name}`"
+                    class="inline-flex min-h-8 items-center gap-1 border-s border-tabula-border px-2 text-tabula-muted hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="onDuplicateView(view)"
+                >
+                    <component :is="copyIcon" class="h-3.5 w-3.5" />
+                    <span>Duplicate</span>
+                </button>
+
+                <button
+                    type="button"
+                    :data-tabula-view-edit="view.id"
+                    :disabled="!view.can_edit"
+                    :title="translate(tableState.schema.value, plugin.t, 'views.update')"
+                    :aria-label="`${translate(tableState.schema.value, plugin.t, 'views.update')} ${view.name}`"
+                    class="inline-flex min-h-8 min-w-8 items-center justify-center border-s border-tabula-border text-tabula-muted hover:text-tabula-text disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="openEditModal(view)"
+                >
+                    <component :is="pencilIcon" class="h-3.5 w-3.5" />
+                </button>
+
+                <button
+                    type="button"
+                    :data-tabula-view-delete="view.id"
+                    :disabled="!view.can_edit"
+                    :title="translate(tableState.schema.value, plugin.t, 'views.delete')"
+                    :aria-label="`${translate(tableState.schema.value, plugin.t, 'views.delete')} ${view.name}`"
+                    class="inline-flex min-h-8 min-w-8 items-center justify-center border-s border-tabula-border text-tabula-muted hover:text-tabula-danger disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="onDeleteView(view)"
+                >
+                    <component :is="trashIcon" class="h-3.5 w-3.5" />
+                </button>
+            </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+            <span
+                v-if="snapshotStatus === 'copied'"
+                role="status"
+                data-tabula-snapshot-copied
+                :data-snapshot-url="snapshotUrl ?? undefined"
+                class="text-xs font-medium text-emerald-700 dark:text-emerald-300"
+            >
+                Link copied
+            </span>
+
+            <button
+                v-if="tableState.schema.value.capabilities.shareable_snapshots"
+                type="button"
+                data-tabula-copy-snapshot-btn
+                :disabled="snapshotStatus === 'copying'"
+                class="inline-flex min-h-8 items-center gap-1 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                @click="onCopySnapshot"
+            >
+                <component :is="copyIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                <span>Copy link</span>
+            </button>
+
+            <button
+                v-if="tableState.schema.value.capabilities.saved_views"
+                type="button"
+                data-tabula-save-view-btn
+                class="inline-flex min-h-8 items-center gap-1 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                @click="openCreateModal"
+            >
+                <component :is="plusIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                <span>{{ translate(tableState.schema.value, plugin.t, 'views.save') }}</span>
+            </button>
+        </div>
+    </div>
+
+    <div
+        v-if="isModalOpen"
+        data-tabula-views-modal
+        class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+        @keydown.escape.prevent.stop="closeViewModal()"
+    >
+        <div
+            ref="viewModalEl"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="tabula-view-modal-title"
+            class="w-full max-w-md rounded-tabula border border-tabula-border bg-tabula-surface p-5 text-start text-tabula-text shadow-xl"
+            :class="ui?.modal"
+        >
+            <div class="flex items-start justify-between gap-3">
+                <h3 id="tabula-view-modal-title" class="text-base font-semibold">
+                    {{
+                        editingViewId !== null
+                            ? translate(tableState.schema.value, plugin.t, 'views.update')
+                            : translate(tableState.schema.value, plugin.t, 'views.save')
+                    }}
+                </h3>
+                <button
+                    type="button"
+                    :aria-label="translate(tableState.schema.value, plugin.t, 'accessibility.close_modal')"
+                    class="inline-flex min-h-7 min-w-7 items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="closeViewModal"
+                >
+                    <component :is="closeIcon" class="h-4 w-4" />
+                </button>
+            </div>
+
+            <form class="mt-4 space-y-3" novalidate @submit.prevent="submitViewModal">
+                <p
+                    v-if="formError"
+                    role="alert"
+                    class="rounded-md bg-rose-50 px-3 py-2 text-xs text-tabula-danger dark:bg-rose-950/40"
+                >
+                    {{ formError }}
+                </p>
+
+                <div class="flex flex-col gap-1">
+                    <label :for="`tabula-view-name-${tableState.schema.value.name}`" class="text-xs font-medium text-tabula-muted">
+                        Name
+                    </label>
+                    <input
+                        :id="`tabula-view-name-${tableState.schema.value.name}`"
+                        v-model="formName"
+                        type="text"
+                        required
+                        :placeholder="translate(tableState.schema.value, plugin.t, 'views.name_placeholder')"
+                        class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-sm text-tabula-text focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    />
+                </div>
+
+                <div class="flex flex-col gap-1">
+                    <label :for="`tabula-view-group-${tableState.schema.value.name}`" class="text-xs font-medium text-tabula-muted">
+                        Folder / Group (optional)
+                    </label>
+                    <input
+                        :id="`tabula-view-group-${tableState.schema.value.name}`"
+                        v-model="formGroup"
+                        type="text"
+                        placeholder="e.g. Finance"
+                        class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-sm text-tabula-text focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    />
+                </div>
+
+                <label class="flex items-center gap-2 text-xs font-medium text-tabula-text">
+                    <input
+                        v-model="formIsDefault"
+                        type="checkbox"
+                        class="h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'views.set_default') }}</span>
+                </label>
+
+                <template v-if="tableState.schema.value.capabilities.shared_views">
+                    <label class="flex items-center gap-2 text-xs font-medium text-tabula-text">
+                        <input
+                            v-model="formIsShared"
+                            type="checkbox"
+                            class="h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        />
+                        <span>{{ translate(tableState.schema.value, plugin.t, 'views.share') }}</span>
+                    </label>
+
+                    <label class="flex items-center gap-2 text-xs font-medium text-tabula-text">
+                        <input
+                            v-model="formIsLocked"
+                            type="checkbox"
+                            :disabled="!formIsShared"
+                            class="h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:opacity-50"
+                        />
+                        <span>{{ translate(tableState.schema.value, plugin.t, 'views.locked') }}</span>
+                    </label>
+                </template>
+
+                <div class="flex items-center justify-end gap-2 pt-2">
+                    <button
+                        type="button"
+                        class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3.5 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click="closeViewModal"
+                    >
+                        {{ translate(tableState.schema.value, plugin.t, 'actions.cancel') }}
+                    </button>
+                    <button
+                        type="submit"
+                        data-tabula-save-view-submit
+                        :disabled="tableState.isSavingView.value"
+                        class="inline-flex min-h-9 items-center rounded-md bg-tabula-accent px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
+                    >
+                        {{
+                            tableState.isSavingView.value
+                                ? translate(tableState.schema.value, plugin.t, 'actions.processing')
+                                : editingViewId !== null
+                                  ? translate(tableState.schema.value, plugin.t, 'views.update')
+                                  : translate(tableState.schema.value, plugin.t, 'views.save')
+                        }}
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</template>
