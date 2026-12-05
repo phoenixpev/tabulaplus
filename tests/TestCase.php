@@ -1,10 +1,32 @@
 <?php
 
-namespace Tests;
+declare(strict_types=1);
 
-use Illuminate\Foundation\Testing\TestCase as BaseTestCase;
+namespace Tabula\Tests;
 
-abstract class TestCase extends BaseTestCase
+use Orchestra\Testbench\TestCase as Orchestra;
+use Tabula\Tabula;
+use Tabula\TabulaServiceProvider;
+
+abstract class TestCase extends Orchestra
 {
-    //
+    /**
+     * @return list<class-string>
+     */
+    protected function getPackageProviders($app): array
+    {
+        return [
+            TabulaServiceProvider::class,
+        ];
+    }
+
+    /**
+     * @return array<string, class-string>
+     */
+    protected function getPackageAliases($app): array
+    {
+        return [
+            'Tabula' => Tabula::class,
+        ];
+    }
 }
