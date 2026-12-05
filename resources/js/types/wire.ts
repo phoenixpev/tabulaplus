@@ -1,0 +1,543 @@
+import type {
+    ActionResultStatus,
+    ActionSchema,
+    SemanticTone,
+    TableDensity,
+    TableSchema,
+} from './schema'
+import type {
+    FilterValue,
+    NonPaginatedTableQueryState,
+    SortClause,
+    TableQueryState,
+} from './state'
+
+export interface OffsetPaginationMeta {
+    mode: 'offset'
+    current_page: number
+    per_page: number
+    total: number
+    total_is_estimate: boolean
+    total_capped: boolean
+    last_page: number
+    from: number | null
+    to: number | null
+    next_cursor: null
+    prev_cursor: null
+    has_more: boolean
+    has_previous: boolean
+}
+
+export interface SimplePaginationMeta {
+    mode: 'simple'
+    current_page: number
+    per_page: number
+    total: null
+    total_is_estimate?: false | undefined
+    total_capped?: false | undefined
+    last_page: null
+    from: number | null
+    to: number | null
+    next_cursor?: null | undefined
+    prev_cursor?: null | undefined
+    has_more: boolean
+    has_previous: boolean
+}
+
+export interface CursorPaginationMeta {
+    mode: 'cursor' | 'load_more'
+    current_page?: number | null | undefined
+    per_page: number
+    total: number | null
+    total_is_estimate?: boolean | undefined
+    total_capped?: boolean | undefined
+    last_page?: null | undefined
+    from?: number | null | undefined
+    to?: number | null | undefined
+    next_cursor: string | null
+    prev_cursor: string | null
+    has_more: boolean
+    has_previous: boolean
+}
+
+export type PaginationMeta =
+    | OffsetPaginationMeta
+    | SimplePaginationMeta
+    | CursorPaginationMeta
+
+export interface ColumnPinningPreference {
+    left: string[]
+    right: string[]
+}
+
+export interface ColumnPreferencesState {
+    visible: string[]
+    order: string[]
+    pinned: ColumnPinningPreference
+    widths?: Record<string, number> | undefined
+}
+
+export interface SavedViewStateSchema {
+    filters?: Record<string, FilterValue> | undefined
+    search?: string | undefined
+    sort?: SortClause[] | undefined
+    per_page?: number | undefined
+    columns?: {
+        visible?: string[] | undefined
+        order?: string[] | undefined
+        pinned?: ColumnPinningPreference | undefined
+        widths?: Record<string, number> | undefined
+    } | undefined
+}
+
+export interface SavedViewSchema {
+    id: string
+    name: string
+    group: string | null
+    is_preset: boolean
+    is_shared: boolean
+    is_locked: boolean
+    is_pinned: boolean
+    is_default: boolean
+    can_edit: boolean
+    state: SavedViewStateSchema
+}
+
+export interface TableDynamicPayload {
+    tab_counts: Record<string, number>
+    views: SavedViewSchema[]
+    preferences: {
+        density: TableDensity
+        per_page: number
+        columns: ColumnPreferencesState
+    }
+    client_storage_scope: string
+}
+
+export interface TableEndpoints {
+    page: string | null
+    get: string
+    set: string | null
+    action: string | null
+    action_modal: string | null
+    export: string | null
+    import_template: string | null
+    import_preview: string | null
+    import: string | null
+    filter_options: string | null
+    row_details: string | null
+    scoped: string | null
+}
+
+export interface RowLockInfo {
+    user_id: string | number
+    name: string
+    expires_at: string
+}
+
+export interface RowActionMeta {
+    url?: string | undefined
+    payload?: Record<string, unknown> | undefined
+    data?: Record<string, unknown> | undefined
+    label?: string | undefined
+    copy?: string | undefined
+    filters?: Record<string, FilterValue> | undefined
+}
+
+export interface CellMetaEntry {
+    tone?: SemanticTone | null | undefined
+    tooltip?: string | null | undefined
+}
+
+export interface TableRow<TCells extends Record<string, unknown> = Record<string, unknown>> {
+    _key: string
+    _ref?: string | null | undefined
+    _version?: string | null | undefined
+    _tone?: SemanticTone | null | undefined
+    _url?: string | null | undefined
+    _expandable?: boolean | undefined
+    _pinned?: 'top' | 'bottom' | null | undefined
+    _locked_by?: RowLockInfo | null | undefined
+    _selectable?: boolean | undefined
+    _unselectable_reason?: string | null | undefined
+    _selection_cohort?: Record<string, unknown> | undefined
+    _bulk_actions?: readonly string[] | undefined
+    _actions?: readonly string[] | undefined
+    _action_meta?: Record<string, RowActionMeta> | undefined
+    _interactions?: Record<string, readonly string[]> | undefined
+    _component_props?: Record<string, Record<string, unknown>> | undefined
+    _cell_meta?: Record<string, CellMetaEntry> | undefined
+    cells: TCells
+    meta: Record<string, unknown>
+}
+
+export interface TableSummaryItem {
+    key: string
+    label: string
+    value: number | string | Record<string, number> | null
+    scope: 'filtered' | 'page'
+}
+
+export type TableSummaries = Record<string, TableSummaryItem[]>
+
+export interface TableGroupItem {
+    key: string
+    label: string
+    count: number
+    subtotals?: Record<string, number | string> | undefined
+    rows?: TableRow[] | undefined
+}
+
+export interface TableChartSeries {
+    key: string
+    label: string
+    type: 'bar' | 'line' | 'area' | 'donut'
+    points: Array<{
+        label: string
+        value: number
+    }>
+}
+
+export interface TableDebugTelemetry {
+    query_count?: number | undefined
+    duration_ms?: number | undefined
+    sql?: readonly string[] | undefined
+    aggregate_timings?: Record<string, number> | undefined
+    [key: string]: unknown
+}
+
+export interface TableRefreshPayload<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+    TRow extends TableRow<TCells> = TableRow<TCells>,
+> {
+    contract_version: number
+    schema_hash: string
+    schema: TableSchema | null
+    dynamic: TableDynamicPayload
+    data: TRow[]
+    summaries: TableSummaries
+    groups: TableGroupItem[]
+    charts: Record<string, TableChartSeries>
+    meta: PaginationMeta
+    state: TableQueryState
+    endpoints: TableEndpoints
+    debug: TableDebugTelemetry | null
+}
+
+export interface TableInitialPayload<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+    TRow extends TableRow<TCells> = TableRow<TCells>,
+> extends TableRefreshPayload<TCells, TRow> {
+    schema: TableSchema
+}
+
+export type IncludeSection = 'schema' | 'counts' | 'summaries' | 'groups' | 'charts'
+
+export interface BatchComponentInteractionItem {
+    row_key: string
+    column: string
+    interaction: string
+    payload: Record<string, unknown>
+    version?: string | null | undefined
+}
+
+export type SetOperationPayload =
+    | {
+          operation: 'component_interaction'
+          row_key: string
+          column: string | null
+          interaction: string
+          payload: Record<string, unknown>
+          version?: string | null | undefined
+      }
+    | {
+          operation: 'batch_component_interaction'
+          changes: BatchComponentInteractionItem[]
+      }
+    | {
+          operation: 'selection_summary'
+          select_all_matching: boolean
+          keys: string[]
+          excluded_keys: string[]
+          cohort?: Record<string, unknown> | undefined
+          query?: NonPaginatedTableQueryState | undefined
+      }
+    | {
+          operation: 'save_preferences'
+          columns: ColumnPreferencesState
+          density?: TableDensity | undefined
+          per_page?: number | undefined
+      }
+    | {
+          operation: 'reset_preferences'
+      }
+    | {
+          operation: 'save_view'
+          name: string
+          is_shared?: boolean | undefined
+          shared_with_users?: Array<string | number> | undefined
+          shared_with_teams?: Array<string | number> | undefined
+          is_default?: boolean | undefined
+          state: SavedViewStateSchema
+      }
+    | {
+          operation: 'update_view'
+          view_id: string
+          name?: string | undefined
+          is_shared?: boolean | undefined
+          shared_with_users?: Array<string | number> | undefined
+          shared_with_teams?: Array<string | number> | undefined
+          is_default?: boolean | undefined
+          state?: SavedViewStateSchema | undefined
+      }
+    | {
+          operation: 'delete_view'
+          view_id: string
+      }
+    | {
+          operation: 'duplicate_view'
+          view_id: string
+          name?: string | undefined
+      }
+    | {
+          operation: 'acquire_lock'
+          row_key: string
+      }
+    | {
+          operation: 'heartbeat_lock'
+          row_key: string
+      }
+    | {
+          operation: 'release_lock'
+          row_key: string
+      }
+    | {
+          operation: 'persist_state'
+          state: TableQueryState
+      }
+    | {
+          operation: 'reset_state'
+      }
+    | {
+          operation: 'reorder'
+          ordered_keys: string[]
+          after_key?: string | null | undefined
+          before_key?: string | null | undefined
+      }
+    | {
+          operation: 'create_snapshot'
+          state: TableQueryState
+      }
+    | {
+          operation: 'create_row'
+          values: Record<string, unknown>
+      }
+
+export interface UndoTokenSchema {
+    token: string
+    label: string
+    expires_at: string
+}
+
+export interface ComponentInteractionResponse<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    ok: boolean
+    status: 'success' | 'info' | 'warning'
+    message?: string | null | undefined
+    refresh: 'row' | 'table' | 'none'
+    row?: TableRow<TCells> | null | undefined
+    undo?: UndoTokenSchema | null | undefined
+    meta: Record<string, unknown>
+}
+
+export interface ComponentInteractionError {
+    rowKey: string
+    column: string | null
+    interaction: string
+    status: number
+    code: string | null
+    message: string
+    errors: Record<string, string[]>
+}
+
+export type ActionExecutionPayload =
+    | {
+          scope: 'table'
+          action: string
+          input: Record<string, unknown>
+      }
+    | {
+          scope: 'undo'
+          token: string
+      }
+    | {
+          scope: 'row' | 'detail'
+          action: string
+          row_key: string
+          input: Record<string, unknown>
+      }
+    | {
+          scope: 'bulk'
+          action: string
+          select_all_matching: boolean
+          keys: string[]
+          excluded_keys: string[]
+          expected_count?: number | undefined
+          cohort?: Record<string, unknown> | undefined
+          query?: NonPaginatedTableQueryState | undefined
+          input: Record<string, unknown>
+      }
+
+export interface ActionResult {
+    ok: boolean
+    status: ActionResultStatus
+    message: string | null
+    refresh: 'table' | 'row' | 'detail' | 'none'
+    clear_selection: boolean
+    redirect: string | null
+    download: string | null
+    undo: UndoTokenSchema | null
+    row: TableRow | null
+    meta: Record<string, unknown>
+}
+
+export interface BulkActionQueuedResponse {
+    mode: 'queued'
+    batch_id: string
+    status: 'pending' | 'processing'
+    status_url: string
+    poll_interval_ms: number
+}
+
+export type BulkActionResponse = ActionResult | BulkActionQueuedResponse
+
+export interface BulkActionStatusResponse {
+    batch_id: string
+    status: 'pending' | 'processing' | 'completed' | 'failed'
+    processed_rows: number
+    total_rows: number
+    message: string | null
+    error: string | null
+    result?: ActionResult | null | undefined
+}
+
+export interface ExportRequestPayload {
+    format: string
+    scope: 'filtered' | 'selected' | 'page'
+    columns: string[]
+    keys: string[]
+    excluded_keys: string[]
+    expected_count?: number | undefined
+    query: NonPaginatedTableQueryState & {
+        sort?: SortClause[] | undefined
+    }
+}
+
+export type ExportInitResponse =
+    | {
+          mode: 'sync'
+          filename?: string | undefined
+          download_url?: string | undefined
+          blob?: Blob | undefined
+      }
+    | {
+          mode: 'queued'
+          export_id: string
+          status: 'pending' | 'processing'
+          status_url: string
+          poll_interval_ms: number
+      }
+
+export interface ExportStatusResponse {
+    export_id: string
+    status: 'pending' | 'processing' | 'completed' | 'failed'
+    processed_rows: number
+    total_rows: number | null
+    download_url: string | null
+    error: string | null
+}
+
+export interface FilterOptionsResponse {
+    options: Array<{
+        value: string
+        label: string
+    }>
+    has_more: boolean
+}
+
+export interface RowDetailSection {
+    key: string
+    title?: string | undefined
+    type: 'fields' | 'stats' | 'sub_table' | 'component' | (string & {})
+    data: Record<string, unknown>
+}
+
+export interface RowDetailPayload {
+    row_key: string
+    sections: RowDetailSection[]
+    actions: ActionSchema[]
+    sub_tables?: Record<string, TableInitialPayload> | undefined
+}
+
+export interface ImportPreviewResponse {
+    import_token: string
+    headers: string[]
+    detected_mapping: Record<string, string>
+    detected_encoding: string
+    detected_delimiter: string
+    total_rows: number
+    valid_rows: number
+    invalid_rows: number
+    sample_rows: Array<Record<string, unknown>>
+    errors: Array<{
+        row: number
+        field: string
+        message: string
+    }>
+    error_report_url?: string | null | undefined
+}
+
+export interface ImportCommitPayload {
+    import_token: string
+    mapping: Record<string, string>
+    skip_invalid_rows: boolean
+}
+
+export type ImportCommitResponse =
+    | {
+          ok: boolean
+          mode?: 'sync' | undefined
+          imported: number
+          updated: number
+          skipped: number
+          error_report_url?: string | null | undefined
+      }
+    | {
+          mode: 'queued'
+          import_id: string
+          status: 'pending' | 'processing'
+          status_url: string
+          poll_interval_ms: number
+      }
+
+export interface ImportStatusResponse {
+    import_id: string
+    status: 'pending' | 'processing' | 'completed' | 'failed'
+    processed_rows: number
+    total_rows: number | null
+    imported: number
+    updated: number
+    skipped: number
+    error_report_url: string | null
+    error: string | null
+}
+
+export interface TabulaErrorPayload {
+    message?: string | undefined
+    code?: string | null | undefined
+    errors?: Record<string, string[]> | undefined
+    row?: TableRow | undefined
+    expected_count?: number | undefined
+    actual_count?: number | undefined
+}

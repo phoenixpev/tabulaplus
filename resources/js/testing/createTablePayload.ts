@@ -1,0 +1,538 @@
+import type {
+    ColumnComponentSchema,
+    ColumnSchema,
+    EmptyStateSchema,
+    FilterSchema,
+    MobileLayoutSchema,
+    PaginationMode,
+    SearchSchema,
+    SelectionConfigSchema,
+    TableCapabilities,
+    TableSchema,
+} from '../types/schema'
+import type { TableQueryState } from '../types/state'
+import type {
+    ColumnPinningPreference,
+    ColumnPreferencesState,
+    CursorPaginationMeta,
+    OffsetPaginationMeta,
+    PaginationMeta,
+    SimplePaginationMeta,
+    TableChartSeries,
+    TableDebugTelemetry,
+    TableDynamicPayload,
+    TableEndpoints,
+    TableGroupItem,
+    TableInitialPayload,
+    TableRow,
+    TableSummaries,
+} from '../types/wire'
+
+export type CreateColumnSchemaOverrides = Partial<Omit<ColumnSchema, 'component'>> & {
+    key: string
+    component?: Partial<ColumnComponentSchema> | undefined
+}
+
+export type CreateFilterSchemaOverrides = Partial<FilterSchema> & {
+    key: string
+}
+
+export type TableSchemaOverrides = Partial<
+    Omit<
+        TableSchema,
+        | 'capabilities'
+        | 'selection'
+        | 'empty_state'
+        | 'search'
+        | 'mobile_layout'
+        | 'columns'
+        | 'filters'
+    >
+> & {
+    capabilities?: Partial<TableCapabilities> | undefined
+    selection?: Partial<SelectionConfigSchema> | undefined
+    empty_state?: Partial<EmptyStateSchema> | undefined
+    search?: Partial<SearchSchema> | null | undefined
+    mobile_layout?: Partial<MobileLayoutSchema> | undefined
+    columns?: ColumnSchema[] | undefined
+    filters?: FilterSchema[] | undefined
+}
+
+export type TableDynamicOverrides = Partial<Omit<TableDynamicPayload, 'preferences'>> & {
+    preferences?:
+        | (Partial<Omit<TableDynamicPayload['preferences'], 'columns'>> & {
+              columns?:
+                  | (Partial<Omit<ColumnPreferencesState, 'pinned'>> & {
+                        pinned?: Partial<ColumnPinningPreference> | undefined
+                    })
+                  | undefined
+          })
+        | undefined
+}
+
+export interface CreateTablePayloadOverrides<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+    TRow extends TableRow<TCells> = TableRow<TCells>,
+> {
+    contract_version?: number | undefined
+    schema_hash?: string | undefined
+    schema?: TableSchemaOverrides | undefined
+    columns?: ColumnSchema[] | undefined
+    filters?: FilterSchema[] | undefined
+    rows?: TRow[] | undefined
+    data?: TRow[] | undefined
+    dynamic?: TableDynamicOverrides | undefined
+    summaries?: TableSummaries | undefined
+    groups?: TableGroupItem[] | undefined
+    charts?: Record<string, TableChartSeries> | undefined
+    meta?: Partial<PaginationMeta> | undefined
+    state?: Partial<TableQueryState> | undefined
+    endpoints?: Partial<TableEndpoints> | undefined
+    debug?: TableDebugTelemetry | null | undefined
+}
+
+function titleCaseKey(key: string): string {
+    return key
+        .replace(/[_-]+/g, ' ')
+        .replace(/\b\w/g, (ch) => ch.toUpperCase())
+}
+
+function createDefaultCapabilities(): TableCapabilities {
+    return {
+        search: true,
+        multi_sort: true,
+        max_sort_columns: 3,
+        column_visibility: true,
+        column_ordering: true,
+        column_pinning: true,
+        column_resizing: true,
+        density_toggle: true,
+        keyboard_navigation: false,
+        row_expanding: false,
+        row_selection: false,
+        select_all_matching: false,
+        selection_summaries: false,
+        saved_views: false,
+        shared_views: false,
+        component_interactions: false,
+        precognition: false,
+        batch_cell_editing: false,
+        row_pinning: false,
+        highlight_search: true,
+        context_menu: false,
+        exports: false,
+        imports: false,
+        printable: false,
+        reorderable: false,
+        shareable_snapshots: false,
+    }
+}
+
+function createDefaultSelectionConfig(): SelectionConfigSchema {
+    return {
+        enabled: false,
+        select_all_matching: false,
+        summaries: [],
+        match_columns: [],
+        match_reason: null,
+    }
+}
+
+function createDefaultEmptyState(): EmptyStateSchema {
+    return {
+        heading: 'No records found',
+        description: 'There are no records to display yet.',
+        icon: null,
+        action: null,
+        filtered_heading: 'No matching records',
+        filtered_description: 'Try adjusting or clearing your search and filters.',
+    }
+}
+
+function createDefaultSearch(): SearchSchema {
+    return {
+        placeholder: 'Search...',
+        debounce_ms: 250,
+        min_length: 1,
+        max_length: 100,
+    }
+}
+
+function createDefaultMobileLayout(): MobileLayoutSchema {
+    return {
+        mode: 'scroll',
+        breakpoint: '640px',
+    }
+}
+
+function createDefaultRows(): TableRow[] {
+    return [
+        createTableRow({
+            _key: '1',
+            cells: { id: 1, name: 'Alice Johnson' },
+        }),
+        createTableRow({
+            _key: '2',
+            cells: { id: 2, name: 'Bob Smith' },
+        }),
+    ]
+}
+
+export function createColumnSchema(overrides: CreateColumnSchemaOverrides): ColumnSchema {
+    const defaultComponent: ColumnComponentSchema = {
+        name: 'tabula:text',
+        props: {},
+        interactions: [],
+    }
+
+    const mergedComponent: ColumnComponentSchema = overrides.component
+        ? {
+              name: overrides.component.name ?? defaultComponent.name,
+              props: overrides.component.props ?? defaultComponent.props,
+              interactions: overrides.component.interactions ?? defaultComponent.interactions,
+          }
+        : defaultComponent
+
+    return {
+        ...overrides,
+        key: overrides.key,
+        label: overrides.label ?? titleCaseKey(overrides.key),
+        description: overrides.description ?? null,
+        unit: overrides.unit ?? null,
+        dynamic: overrides.dynamic ?? false,
+        align: overrides.align ?? 'left',
+        sortable: overrides.sortable ?? false,
+        nulls: overrides.nulls ?? null,
+        searchable: overrides.searchable ?? false,
+        toggleable: overrides.toggleable ?? true,
+        hidden_by_default: overrides.hidden_by_default ?? false,
+        pinnable: overrides.pinnable ?? false,
+        default_pin: overrides.default_pin ?? null,
+        width: overrides.width ?? null,
+        min_width: overrides.min_width ?? null,
+        component: mergedComponent,
+        meta: overrides.meta ?? {},
+    }
+}
+
+export function createFilterSchema(overrides: CreateFilterSchemaOverrides): FilterSchema {
+    return {
+        ...overrides,
+        key: overrides.key,
+        label: overrides.label ?? titleCaseKey(overrides.key),
+        type: overrides.type ?? 'select',
+        placeholder: overrides.placeholder ?? null,
+        default: overrides.default ?? null,
+        meta: overrides.meta ?? {},
+    }
+}
+
+export function createTableRow<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+>(
+    overrides: Partial<Omit<TableRow<TCells>, 'cells'>> & { cells: TCells },
+    index = 0,
+): TableRow<TCells> {
+    return {
+        ...overrides,
+        _key: overrides._key ?? String(index + 1),
+        cells: overrides.cells,
+        meta: overrides.meta ?? {},
+    }
+}
+
+function buildPaginationMeta(
+    mode: PaginationMode,
+    override: Partial<PaginationMeta> | undefined,
+    rowCount: number,
+    perPage: number,
+    currentPage: number,
+): PaginationMeta {
+    if (mode === 'simple') {
+        const simpleOverride = override?.mode === 'simple' ? override : undefined
+        const resolvedPage = simpleOverride?.current_page ?? override?.current_page ?? currentPage
+        const resolvedPerPage = simpleOverride?.per_page ?? override?.per_page ?? perPage
+        const defaultFrom = rowCount > 0 ? (resolvedPage - 1) * resolvedPerPage + 1 : null
+        const defaultTo =
+            rowCount > 0 ? (resolvedPage - 1) * resolvedPerPage + rowCount : null
+        const meta: SimplePaginationMeta = {
+            mode: 'simple',
+            current_page: resolvedPage,
+            per_page: resolvedPerPage,
+            total: null,
+            last_page: null,
+            from: simpleOverride?.from !== undefined ? simpleOverride.from : (override?.from ?? defaultFrom),
+            to: simpleOverride?.to !== undefined ? simpleOverride.to : (override?.to ?? defaultTo),
+            has_more: simpleOverride?.has_more ?? override?.has_more ?? false,
+            has_previous:
+                simpleOverride?.has_previous ?? override?.has_previous ?? resolvedPage > 1,
+        }
+        return meta
+    }
+
+    if (mode === 'cursor' || mode === 'load_more') {
+        const cursorOverride =
+            override?.mode === 'cursor' || override?.mode === 'load_more'
+                ? override
+                : undefined
+        const resolvedPerPage = cursorOverride?.per_page ?? override?.per_page ?? perPage
+        const nextCursor = cursorOverride?.next_cursor ?? null
+        const prevCursor = cursorOverride?.prev_cursor ?? null
+        const meta: CursorPaginationMeta = {
+            mode,
+            current_page:
+                cursorOverride?.current_page !== undefined
+                    ? cursorOverride.current_page
+                    : override?.current_page ?? null,
+            per_page: resolvedPerPage,
+            total:
+                cursorOverride?.total !== undefined
+                    ? cursorOverride.total
+                    : (override?.total ?? null),
+            ...(cursorOverride?.total_is_estimate !== undefined
+                ? { total_is_estimate: cursorOverride.total_is_estimate }
+                : {}),
+            ...(cursorOverride?.total_capped !== undefined
+                ? { total_capped: cursorOverride.total_capped }
+                : {}),
+            last_page: null,
+            from: cursorOverride?.from !== undefined ? cursorOverride.from : override?.from,
+            to: cursorOverride?.to !== undefined ? cursorOverride.to : override?.to,
+            next_cursor: nextCursor,
+            prev_cursor: prevCursor,
+            has_more:
+                cursorOverride?.has_more ?? override?.has_more ?? nextCursor !== null,
+            has_previous:
+                cursorOverride?.has_previous ?? override?.has_previous ?? prevCursor !== null,
+        }
+        return meta
+    }
+
+    const offsetOverride =
+        override !== undefined && (override.mode === undefined || override.mode === 'offset')
+            ? (override as Partial<OffsetPaginationMeta>)
+            : undefined
+    const resolvedPage = offsetOverride?.current_page ?? currentPage
+    const resolvedPerPage = offsetOverride?.per_page ?? perPage
+    const resolvedTotal = offsetOverride?.total ?? rowCount
+    const resolvedLastPage =
+        offsetOverride?.last_page ??
+        Math.max(1, Math.ceil(resolvedTotal / Math.max(1, resolvedPerPage)))
+    const defaultFrom = resolvedTotal > 0 && rowCount > 0 ? (resolvedPage - 1) * resolvedPerPage + 1 : null
+    const defaultTo =
+        resolvedTotal > 0 && rowCount > 0 ? (resolvedPage - 1) * resolvedPerPage + rowCount : null
+
+    const meta: OffsetPaginationMeta = {
+        mode: 'offset',
+        current_page: resolvedPage,
+        per_page: resolvedPerPage,
+        total: resolvedTotal,
+        total_is_estimate: offsetOverride?.total_is_estimate ?? false,
+        total_capped: offsetOverride?.total_capped ?? false,
+        last_page: resolvedLastPage,
+        from: offsetOverride?.from !== undefined ? offsetOverride.from : defaultFrom,
+        to: offsetOverride?.to !== undefined ? offsetOverride.to : defaultTo,
+        next_cursor: null,
+        prev_cursor: null,
+        has_more: offsetOverride?.has_more ?? resolvedPage < resolvedLastPage,
+        has_previous: offsetOverride?.has_previous ?? resolvedPage > 1,
+    }
+    return meta
+}
+
+export function createTablePayload(
+    overrides?: CreateTablePayloadOverrides<
+        Record<string, unknown>,
+        TableRow<Record<string, unknown>>
+    >,
+): TableInitialPayload<Record<string, unknown>, TableRow<Record<string, unknown>>>
+export function createTablePayload<
+    TCells extends Record<string, unknown>,
+    TRow extends TableRow<TCells> = TableRow<TCells>,
+>(
+    overrides?: CreateTablePayloadOverrides<TCells, TRow>,
+): TableInitialPayload<TCells, TRow>
+export function createTablePayload(
+    overrides: CreateTablePayloadOverrides = {},
+): TableInitialPayload {
+    const schemaOverride = overrides.schema
+    const defaultColumns: ColumnSchema[] = [
+        createColumnSchema({ key: 'id', label: 'ID', sortable: true }),
+        createColumnSchema({ key: 'name', label: 'Name', sortable: true, searchable: true }),
+    ]
+
+    const columns = overrides.columns ?? schemaOverride?.columns ?? defaultColumns
+    const filters = overrides.filters ?? schemaOverride?.filters ?? []
+    const defaultPerPage =
+        schemaOverride?.default_per_page ?? overrides.state?.per_page ?? 15
+
+    const defaultSearch = createDefaultSearch()
+    const resolvedSearch: SearchSchema | null =
+        schemaOverride?.search === null
+            ? null
+            : schemaOverride?.search
+              ? { ...defaultSearch, ...schemaOverride.search }
+              : defaultSearch
+
+    const resolvedPaginationMode: PaginationMode =
+        overrides.meta?.mode ?? schemaOverride?.pagination_mode ?? 'offset'
+
+    const schema: TableSchema = {
+        name: schemaOverride?.name ?? 'test-table',
+        schema_version: schemaOverride?.schema_version ?? 1,
+        inertia_prop: schemaOverride?.inertia_prop ?? 'table',
+        url_param_prefix: schemaOverride?.url_param_prefix ?? null,
+        transport: schemaOverride?.transport ?? 'fetch',
+        row_key: schemaOverride?.row_key ?? 'id',
+        pagination_mode: resolvedPaginationMode,
+        ...(schemaOverride?.count_strategy !== undefined
+            ? { count_strategy: schemaOverride.count_strategy }
+            : {}),
+        per_page_options: schemaOverride?.per_page_options ?? [10, 15, 25, 50],
+        default_per_page: defaultPerPage,
+        default_sort: schemaOverride?.default_sort
+            ? schemaOverride.default_sort.map((clause) => ({ ...clause }))
+            : [],
+        capabilities: {
+            ...createDefaultCapabilities(),
+            ...(schemaOverride?.capabilities ?? {}),
+        },
+        locale: schemaOverride?.locale ?? 'en',
+        dir: schemaOverride?.dir ?? 'ltr',
+        timezone: schemaOverride?.timezone ?? 'UTC',
+        i18n: schemaOverride?.i18n ?? {},
+        ...(schemaOverride?.theme !== undefined ? { theme: schemaOverride.theme } : {}),
+        view_modes: schemaOverride?.view_modes ?? [],
+        group_by_options: schemaOverride?.group_by_options ?? [],
+        column_sets: schemaOverride?.column_sets ?? [],
+        charts_enabled: schemaOverride?.charts_enabled ?? false,
+        filter_layout: schemaOverride?.filter_layout ?? 'toolbar',
+        selection: {
+            ...createDefaultSelectionConfig(),
+            ...(schemaOverride?.selection ?? {}),
+        },
+        quick_create: schemaOverride?.quick_create ?? null,
+        mobile_layout: {
+            ...createDefaultMobileLayout(),
+            ...(schemaOverride?.mobile_layout ?? {}),
+        },
+        broadcast: schemaOverride?.broadcast ?? null,
+        poll_interval_ms: schemaOverride?.poll_interval_ms ?? null,
+        default_density: schemaOverride?.default_density ?? 'comfortable',
+        column_groups: schemaOverride?.column_groups ?? [],
+        tabs: schemaOverride?.tabs ?? [],
+        ...(schemaOverride?.filter_presets !== undefined
+            ? { filter_presets: schemaOverride.filter_presets }
+            : {}),
+        header_actions: schemaOverride?.header_actions ?? [],
+        empty_state: {
+            ...createDefaultEmptyState(),
+            ...(schemaOverride?.empty_state ?? {}),
+        },
+        search: resolvedSearch,
+        row_component: schemaOverride?.row_component ?? null,
+        columns,
+        filters,
+        row_actions: schemaOverride?.row_actions ?? [],
+        bulk_actions: schemaOverride?.bulk_actions ?? [],
+        exports: schemaOverride?.exports ?? null,
+        preference_driver: schemaOverride?.preference_driver ?? 'null',
+        ...(schemaOverride?.state_driver !== undefined
+            ? { state_driver: schemaOverride.state_driver }
+            : {}),
+        ...(schemaOverride?.command_palette !== undefined
+            ? { command_palette: schemaOverride.command_palette }
+            : {}),
+    }
+
+    const data = overrides.data ?? overrides.rows ?? createDefaultRows()
+
+    const defaultTab = schema.tabs[0]?.key ?? null
+    const stateOverride = overrides.state
+    const state: TableQueryState = {
+        page: stateOverride?.page ?? 1,
+        cursor: stateOverride?.cursor ?? null,
+        per_page: stateOverride?.per_page ?? schema.default_per_page,
+        sort: stateOverride?.sort
+            ? stateOverride.sort.map((clause) => ({ ...clause }))
+            : schema.default_sort.map((clause) => ({ ...clause })),
+        search: stateOverride?.search ?? '',
+        filters: { ...(stateOverride?.filters ?? {}) },
+        tab: stateOverride?.tab !== undefined ? stateOverride.tab : defaultTab,
+        filter_presets: stateOverride?.filter_presets
+            ? [...stateOverride.filter_presets]
+            : [],
+        group_by: stateOverride?.group_by ?? null,
+        view: stateOverride?.view ?? null,
+        mode: stateOverride?.mode ?? 'table',
+        now: stateOverride?.now ?? '2026-01-01T00:00:00.000Z',
+        timezone: stateOverride?.timezone ?? schema.timezone,
+    }
+
+    const dynamicOverride = overrides.dynamic
+    const colPrefOverride = dynamicOverride?.preferences?.columns
+    const visibleDefault = columns
+        .filter((col) => !col.hidden_by_default)
+        .map((col) => col.key)
+    const orderDefault = columns.map((col) => col.key)
+
+    const dynamic: TableDynamicPayload = {
+        tab_counts: dynamicOverride?.tab_counts ?? {},
+        views: dynamicOverride?.views ?? [],
+        preferences: {
+            density: dynamicOverride?.preferences?.density ?? schema.default_density,
+            per_page: dynamicOverride?.preferences?.per_page ?? schema.default_per_page,
+            columns: {
+                visible: colPrefOverride?.visible ?? visibleDefault,
+                order: colPrefOverride?.order ?? orderDefault,
+                pinned: {
+                    left: colPrefOverride?.pinned?.left ?? [],
+                    right: colPrefOverride?.pinned?.right ?? [],
+                },
+                ...(colPrefOverride?.widths !== undefined
+                    ? { widths: colPrefOverride.widths }
+                    : {}),
+            },
+        },
+        client_storage_scope: dynamicOverride?.client_storage_scope ?? schema.name,
+    }
+
+    const endpoints: TableEndpoints = {
+        page: null,
+        get: '/tabula/test-table/data',
+        set: '/tabula/test-table/set',
+        action: '/tabula/test-table/action',
+        action_modal: null,
+        export: null,
+        import_template: null,
+        import_preview: null,
+        import: null,
+        filter_options: null,
+        row_details: null,
+        scoped: null,
+        ...(overrides.endpoints ?? {}),
+    }
+
+    const meta = buildPaginationMeta(
+        resolvedPaginationMode,
+        overrides.meta,
+        data.length,
+        state.per_page,
+        state.page,
+    )
+
+    return {
+        contract_version: overrides.contract_version ?? 1,
+        schema_hash: overrides.schema_hash ?? 'mock-schema-hash',
+        schema,
+        dynamic,
+        data,
+        summaries: overrides.summaries ?? {},
+        groups: overrides.groups ?? [],
+        charts: overrides.charts ?? {},
+        meta,
+        state,
+        endpoints,
+        debug: overrides.debug ?? null,
+    }
+}

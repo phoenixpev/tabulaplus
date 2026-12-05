@@ -1,0 +1,69 @@
+@source "../js/components/**/*.vue";
+@source "../js/cells/**/*.vue";
+
+@theme {
+    --color-tabula-surface: #ffffff;
+    --color-tabula-surface-subtle: #f8fafc;
+    --color-tabula-border: #e2e8f0;
+    --color-tabula-text: #0f172a;
+    --color-tabula-muted: #475569;
+    --color-tabula-accent: #4f46e5;
+    --color-tabula-danger: #e11d48;
+    --radius-tabula: 0.5rem;
+}
+
+@layer base {
+    :root {
+        @variant dark {
+            --color-tabula-surface: #0f172a;
+            --color-tabula-surface-subtle: #1e293b;
+            --color-tabula-border: #334155;
+            --color-tabula-text: #f8fafc;
+            --color-tabula-muted: #94a3b8;
+            --color-tabula-accent: #818cf8;
+            --color-tabula-danger: #fb7185;
+        }
+    }
+}
+
+@media print {
+    [data-tabula-toolbar],
+    [data-tabula-filter],
+    [data-tabula-filter-chips],
+    [data-tabula-pagination],
+    [data-tabula-debug],
+    [data-tabula-bulk-bar],
+    [data-tabula-action],
+    [data-tabula-no-print] {
+        display: none !important;
+    }
+
+    [data-tabula-table] {
+        border-color: #cbd5e1 !important;
+        box-shadow: none !important;
+    }
+
+    [data-tabula-table] table {
+        width: 100%;
+        border-collapse: collapse;
+    }
+
+    [data-tabula-table] thead {
+        display: table-header-group;
+    }
+
+    [data-tabula-table] tfoot {
+        display: table-footer-group;
+    }
+
+    [data-tabula-table] tr {
+        break-inside: avoid;
+        page-break-inside: avoid;
+    }
+
+    [data-tabula-cell] {
+        white-space: normal !important;
+        overflow: visible !important;
+        text-overflow: clip !important;
+    }
+}

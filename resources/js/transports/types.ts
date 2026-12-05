@@ -1,0 +1,361 @@
+import type { TableQueryState } from '../types/state'
+import type {
+    ActionExecutionPayload,
+    ActionResult,
+    BulkActionResponse,
+    BulkActionStatusResponse,
+    ExportInitResponse,
+    ExportRequestPayload,
+    ExportStatusResponse,
+    FilterOptionsResponse,
+    ImportCommitPayload,
+    ImportCommitResponse,
+    ImportPreviewResponse,
+    ImportStatusResponse,
+    IncludeSection,
+    RowDetailPayload,
+    SetOperationPayload,
+    TabulaErrorPayload,
+} from '../types/wire'
+import type {
+    TableHttpClient,
+    TableTransport,
+    WriteRequestOptions,
+} from '../types/transport'
+
+export type {
+    FetchTransportOptions,
+    InertiaTransportOptions,
+    TableHttpClient,
+    TableHttpMethod,
+    TableHttpRequest,
+    TableHttpResponse,
+    TableTransport,
+    TanStackQueryTransportOptions,
+    TransportConnection,
+    TransportContext,
+    WriteRequestOptions,
+} from '../types/transport'
+
+export class TableHttpError extends Error {
+    override readonly name = 'TableHttpError'
+    readonly status: number
+    readonly code: string | null
+    readonly errors: Record<string, string[]>
+    readonly data: unknown
+
+    constructor(options: {
+        message: string
+        status: number
+        code?: string | null | undefined
+        errors?: Record<string, string[]> | undefined
+        data?: unknown
+    }) {
+        super(options.message)
+        this.status = options.status
+        this.code = options.code ?? null
+        this.errors = options.errors ?? {}
+        this.data = options.data ?? null
+    }
+
+    get isContractMismatch(): boolean {
+        return this.status === 409 && this.code === 'contract_mismatch'
+    }
+
+    get isVersionConflict(): boolean {
+        return this.status === 409 && this.code === 'version_conflict'
+    }
+
+    get isSelectionDrift(): boolean {
+        return this.status === 409 && this.code === 'selection_drift'
+    }
+
+    get payload(): TabulaErrorPayload | null {
+        if (this.data !== null && typeof this.data === 'object') {
+            return this.data as TabulaErrorPayload
+        }
+        return null
+    }
+}
+
+export function generateIdempotencyKey(): string {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID()
+    }
+
+    return `tabula_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`
+}
+
+function appendQueryEntry(params: URLSearchParams, key: string, value: unknown): void {
+    if (value === null || value === undefined || value === '') {
+        return
+    }
+
+    if (Array.isArray(value)) {
+        for (const item of value) {
+            if (item !== null && item !== undefined && item !== '') {
+                params.append(`${key}[]`, String(item))
+            }
+        }
+        return
+    }
+
+    if (typeof value === 'object') {
+        for (const [nestedKey, nestedVal] of Object.entries(value)) {
+            appendQueryEntry(params, `${key}[${nestedKey}]`, nestedVal)
+        }
+        return
+    }
+
+    if (typeof value === 'boolean') {
+        params.set(key, value ? '1' : '0')
+        return
+    }
+
+    params.set(key, String(value))
+}
+
+export function buildFlatQueryParams(
+    state: TableQueryState,
+    include?: readonly IncludeSection[] | undefined,
+): URLSearchParams {
+    const params = new URLSearchParams()
+
+    if (state.cursor !== null && state.cursor !== '') {
+        params.set('cursor', state.cursor)
+    } else {
+        params.set('page', String(state.page))
+    }
+
+    params.set('per_page', String(state.per_page))
+
+    if (state.search !== '') {
+        params.set('search', state.search)
+    }
+
+    state.sort.forEach((clause, index) => {
+        params.set(`sort[${index}][column]`, clause.column)
+        params.set(`sort[${index}][direction]`, clause.direction)
+    })
+
+    for (const [filterKey, filterVal] of Object.entries(state.filters)) {
+        appendQueryEntry(params, `filters[${filterKey}]`, filterVal)
+    }
+
+    if (state.tab !== null && state.tab !== '') {
+        params.set('tab', state.tab)
+    }
+
+    for (const preset of state.filter_presets) {
+        if (preset !== '') {
+            params.append('filter_presets[]', preset)
+        }
+    }
+
+    if (state.group_by !== null && state.group_by !== '') {
+        params.set('group_by', state.group_by)
+    }
+
+    if (state.view !== null && state.view !== '') {
+        params.set('view', state.view)
+    }
+
+    if (state.mode !== '') {
+        params.set('mode', state.mode)
+    }
+
+    if (state.now !== '') {
+        params.set('now', state.now)
+    }
+
+    if (state.timezone !== '') {
+        params.set('timezone', state.timezone)
+    }
+
+    if (include) {
+        for (const section of include) {
+            params.append('include[]', section)
+        }
+    }
+
+    return params
+}
+
+export function buildTableGetUrl(
+    baseUrl: string,
+    state: TableQueryState,
+    include?: readonly IncludeSection[] | undefined,
+): string {
+    const query = buildFlatQueryParams(state, include).toString()
+    if (query === '') {
+        return baseUrl
+    }
+
+    const separator = baseUrl.includes('?') ? '&' : '?'
+    return `${baseUrl}${separator}${query}`
+}
+
+export function createBaseTransportWriteMethods(
+    httpClient: TableHttpClient,
+): Omit<TableTransport, 'mode' | 'connect' | 'refresh' | 'prefetchPage'> {
+    return {
+        async mutateSet<TResponse = unknown>(
+            endpoint: string,
+            payload: SetOperationPayload,
+            options?: WriteRequestOptions,
+        ): Promise<TResponse> {
+            const response = await httpClient.request<TResponse>({
+                url: endpoint,
+                method: 'POST',
+                body: payload,
+                idempotencyKey: options?.idempotencyKey ?? generateIdempotencyKey(),
+                ...(options?.precognition !== undefined
+                    ? { precognition: options.precognition }
+                    : {}),
+                ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+            })
+            return response.data
+        },
+
+        async executeAction(
+            endpoint: string,
+            payload: ActionExecutionPayload,
+            options?: WriteRequestOptions,
+        ): Promise<ActionResult | BulkActionResponse> {
+            const response = await httpClient.request<ActionResult | BulkActionResponse>({
+                url: endpoint,
+                method: 'POST',
+                body: payload,
+                idempotencyKey: options?.idempotencyKey ?? generateIdempotencyKey(),
+                ...(options?.precognition !== undefined
+                    ? { precognition: options.precognition }
+                    : {}),
+                ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+            })
+            return response.data
+        },
+
+        async fetchActionModalProps<TProps = Record<string, unknown>>(
+            endpoint: string,
+        ): Promise<TProps> {
+            const response = await httpClient.request<TProps>({
+                url: endpoint,
+                method: 'GET',
+            })
+            return response.data
+        },
+
+        async pollActionStatus(statusUrl: string): Promise<BulkActionStatusResponse> {
+            const response = await httpClient.request<BulkActionStatusResponse>({
+                url: statusUrl,
+                method: 'GET',
+            })
+            return response.data
+        },
+
+        async requestExport(
+            endpoint: string,
+            payload: ExportRequestPayload,
+            options?: WriteRequestOptions,
+        ): Promise<ExportInitResponse> {
+            const response = await httpClient.request<ExportInitResponse>({
+                url: endpoint,
+                method: 'POST',
+                body: payload,
+                idempotencyKey: options?.idempotencyKey ?? generateIdempotencyKey(),
+                ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+            })
+            return response.data
+        },
+
+        async pollExportStatus(statusUrl: string): Promise<ExportStatusResponse> {
+            const response = await httpClient.request<ExportStatusResponse>({
+                url: statusUrl,
+                method: 'GET',
+            })
+            return response.data
+        },
+
+        async fetchFilterOptions(
+            endpoint: string,
+            params: {
+                q?: string | undefined
+                page?: number | undefined
+                depends?: Record<string, unknown> | undefined
+            },
+            signal?: AbortSignal,
+        ): Promise<FilterOptionsResponse> {
+            const searchParams = new URLSearchParams()
+            if (params.q !== undefined && params.q !== '') {
+                searchParams.set('q', params.q)
+            }
+            if (params.page !== undefined) {
+                searchParams.set('page', String(params.page))
+            }
+            if (params.depends) {
+                for (const [key, value] of Object.entries(params.depends)) {
+                    appendQueryEntry(searchParams, `depends[${key}]`, value)
+                }
+            }
+
+            const query = searchParams.toString()
+            const url = query === '' ? endpoint : `${endpoint}${endpoint.includes('?') ? '&' : '?'}${query}`
+
+            const response = await httpClient.request<FilterOptionsResponse>({
+                url,
+                method: 'GET',
+                ...(signal !== undefined ? { signal } : {}),
+            })
+            return response.data
+        },
+
+        async fetchRowDetails(endpoint: string, signal?: AbortSignal): Promise<RowDetailPayload> {
+            const response = await httpClient.request<RowDetailPayload>({
+                url: endpoint,
+                method: 'GET',
+                ...(signal !== undefined ? { signal } : {}),
+            })
+            return response.data
+        },
+
+        async importPreview(
+            endpoint: string,
+            formData: FormData,
+            options?: WriteRequestOptions,
+        ): Promise<ImportPreviewResponse> {
+            const response = await httpClient.request<ImportPreviewResponse>({
+                url: endpoint,
+                method: 'POST',
+                body: formData,
+                ...(options?.precognition !== undefined
+                    ? { precognition: options.precognition }
+                    : {}),
+                ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+            })
+            return response.data
+        },
+
+        async importCommit(
+            endpoint: string,
+            payload: ImportCommitPayload,
+            options?: WriteRequestOptions,
+        ): Promise<ImportCommitResponse> {
+            const response = await httpClient.request<ImportCommitResponse>({
+                url: endpoint,
+                method: 'POST',
+                body: payload,
+                idempotencyKey: options?.idempotencyKey ?? generateIdempotencyKey(),
+                ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+            })
+            return response.data
+        },
+
+        async pollImportStatus(statusUrl: string): Promise<ImportStatusResponse> {
+            const response = await httpClient.request<ImportStatusResponse>({
+                url: statusUrl,
+                method: 'GET',
+            })
+            return response.data
+        },
+    }
+}

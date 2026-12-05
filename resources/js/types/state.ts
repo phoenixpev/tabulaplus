@@ -1,0 +1,78 @@
+export type SortDirection = 'asc' | 'desc'
+
+export interface SortClause {
+    column: string
+    direction: SortDirection
+}
+
+export type DatePreset =
+    | 'today'
+    | 'yesterday'
+    | 'last_7_days'
+    | 'last_30_days'
+    | 'this_month'
+    | 'last_month'
+    | 'this_quarter'
+    | 'year_to_date'
+
+export type DateRangeFilterValue =
+    | {
+          from?: string | undefined
+          to?: string | undefined
+      }
+    | {
+          preset: DatePreset
+      }
+
+export interface NumberRangeFilterValue {
+    min?: number | undefined
+    max?: number | undefined
+}
+
+export type HasRelationFilterValue =
+    | 'has'
+    | 'doesnt_have'
+    | {
+          op: 'gte' | 'lte' | 'eq'
+          count: number
+      }
+
+export type TrashedFilterValue = 'with' | 'only'
+
+export type FilterValue =
+    | string
+    | number
+    | boolean
+    | readonly string[]
+    | DateRangeFilterValue
+    | NumberRangeFilterValue
+    | HasRelationFilterValue
+    | TrashedFilterValue
+    | Record<string, unknown>
+    | null
+
+export interface TableQueryState {
+    page: number
+    cursor: string | null
+    per_page: number
+    sort: SortClause[]
+    search: string
+    filters: Record<string, FilterValue>
+    tab: string | null
+    filter_presets: string[]
+    group_by: string | null
+    view: string | null
+    mode: string
+    now: string
+    timezone: string
+}
+
+export type NonPaginatedTableQueryState = Omit<TableQueryState, 'page' | 'cursor' | 'per_page'>
+
+export interface ActiveFilterChip {
+    key: string
+    label: string
+    valueLabel: string
+    type: 'search' | 'tab' | 'preset' | 'filter'
+    clear: () => void
+}

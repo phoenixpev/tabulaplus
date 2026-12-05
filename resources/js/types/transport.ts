@@ -1,0 +1,169 @@
+import type { ComputedRef, MaybeRefOrGetter, Ref } from 'vue'
+import type { TransportMode } from './schema'
+import type { TableSchema } from './schema'
+import type { TableQueryState } from './state'
+import type {
+    ActionExecutionPayload,
+    ActionResult,
+    BulkActionResponse,
+    BulkActionStatusResponse,
+    ExportInitResponse,
+    ExportRequestPayload,
+    ExportStatusResponse,
+    FilterOptionsResponse,
+    ImportCommitPayload,
+    ImportCommitResponse,
+    ImportPreviewResponse,
+    ImportStatusResponse,
+    IncludeSection,
+    PaginationMeta,
+    RowDetailPayload,
+    SetOperationPayload,
+    TableChartSeries,
+    TableDebugTelemetry,
+    TableDynamicPayload,
+    TableEndpoints,
+    TableGroupItem,
+    TableInitialPayload,
+    TableRefreshPayload,
+    TableRow,
+    TableSummaries,
+} from './wire'
+
+export type TableHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+
+export interface TableHttpRequest {
+    url: string
+    method: TableHttpMethod
+    headers?: Record<string, string> | undefined
+    body?: unknown
+    signal?: AbortSignal | undefined
+    /** Attaches `Idempotency-Key` UUID on POST set/action/import/export. */
+    idempotencyKey?: string | undefined
+    /** Optional Laravel Precognition live-validation headers (`Precognition: true` -> 204/422). */
+    precognition?: { validateOnly?: string[] | undefined } | undefined
+    /** Attaches `X-Tabula-Fresh: 1` to route read refreshes to primary write DB connection. */
+    forceWriteConnection?: boolean | undefined
+    /** Response parsing mode (defaults to `'json'`). */
+    responseType?: 'json' | 'blob' | undefined
+}
+
+export interface TableHttpResponse<TResponse = unknown> {
+    status: number
+    headers: Headers | Record<string, string>
+    data: TResponse
+}
+
+export interface TableHttpClient {
+    request<TResponse = unknown>(input: TableHttpRequest): Promise<TableHttpResponse<TResponse>>
+}
+
+export interface WriteRequestOptions {
+    idempotencyKey?: string | undefined
+    precognition?: { validateOnly?: string[] | undefined } | undefined
+    signal?: AbortSignal | undefined
+}
+
+export interface TanStackQueryTransportOptions {
+    httpClient?: TableHttpClient | undefined
+    staleTime?: number | undefined
+}
+
+export interface FetchTransportOptions {
+    httpClient?: TableHttpClient | undefined
+}
+
+export interface InertiaTransportOptions {
+    httpClient?: TableHttpClient | undefined
+}
+
+export interface TransportContext<TRow extends TableRow = TableRow> {
+    initial: MaybeRefOrGetter<TableInitialPayload<TRow['cells'], TRow>>
+    queryState: Readonly<Ref<TableQueryState>>
+    schema: ComputedRef<TableSchema>
+    endpoints: ComputedRef<TableEndpoints>
+    schemaHash: Ref<string>
+    httpClient: TableHttpClient
+    staleTime?: number | undefined
+    include?: MaybeRefOrGetter<readonly IncludeSection[] | undefined> | undefined
+    onPayload?: ((payload: TableRefreshPayload<TRow['cells'], TRow>) => void) | undefined
+}
+
+export interface TransportConnection<TRow extends TableRow = TableRow> {
+    rows: ComputedRef<readonly TRow[]>
+    dynamic: ComputedRef<TableDynamicPayload>
+    meta: ComputedRef<PaginationMeta>
+    summaries: ComputedRef<TableSummaries>
+    groups: ComputedRef<readonly TableGroupItem[]>
+    charts: ComputedRef<Record<string, TableChartSeries>>
+    debug: ComputedRef<TableDebugTelemetry | null>
+    serverState: ComputedRef<TableQueryState>
+    isFetching: ComputedRef<boolean>
+    isPlaceholderData: ComputedRef<boolean>
+    isError: ComputedRef<boolean>
+    error: ComputedRef<Error | null>
+    patchRow: (rowKey: string, nextRow: TRow) => void
+    refresh: (options?: { forceWriteConnection?: boolean | undefined }) => Promise<void>
+    prefetchPage?: ((state: TableQueryState) => void) | undefined
+    dispose?: (() => void) | undefined
+}
+
+export interface TableTransport<TRow extends TableRow = TableRow> {
+    readonly mode: TransportMode | (string & {})
+
+    connect<TBoundRow extends TableRow = TRow>(
+        context: TransportContext<TBoundRow>,
+    ): TransportConnection<TBoundRow>
+
+    mutateSet<TResponse = unknown>(
+        endpoint: string,
+        payload: SetOperationPayload,
+        options?: WriteRequestOptions,
+    ): Promise<TResponse>
+
+    executeAction(
+        endpoint: string,
+        payload: ActionExecutionPayload,
+        options?: WriteRequestOptions,
+    ): Promise<ActionResult | BulkActionResponse>
+
+    fetchActionModalProps<TProps = Record<string, unknown>>(endpoint: string): Promise<TProps>
+
+    pollActionStatus(statusUrl: string): Promise<BulkActionStatusResponse>
+
+    requestExport(
+        endpoint: string,
+        payload: ExportRequestPayload,
+        options?: WriteRequestOptions,
+    ): Promise<ExportInitResponse>
+
+    pollExportStatus(statusUrl: string): Promise<ExportStatusResponse>
+
+    fetchFilterOptions(
+        endpoint: string,
+        params: { q?: string | undefined; page?: number | undefined; depends?: Record<string, unknown> | undefined },
+        signal?: AbortSignal,
+    ): Promise<FilterOptionsResponse>
+
+    fetchRowDetails(endpoint: string, signal?: AbortSignal): Promise<RowDetailPayload>
+
+    importPreview(
+        endpoint: string,
+        formData: FormData,
+        options?: WriteRequestOptions,
+    ): Promise<ImportPreviewResponse>
+
+    importCommit(
+        endpoint: string,
+        payload: ImportCommitPayload,
+        options?: WriteRequestOptions,
+    ): Promise<ImportCommitResponse>
+
+    pollImportStatus(statusUrl: string): Promise<ImportStatusResponse>
+
+    prefetchPage?(state: TableQueryState): void
+
+    prefetchRowDetails?(endpoint: string): void
+
+    refresh(options?: { forceWriteConnection?: boolean | undefined }): Promise<void>
+}

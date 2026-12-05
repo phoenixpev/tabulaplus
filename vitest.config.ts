@@ -1,9 +1,35 @@
 import { fileURLToPath, URL } from 'node:url'
 import vue from '@vitejs/plugin-vue'
+import type { Plugin } from 'vite'
 import { defineConfig } from 'vitest/config'
 
+function tabulaVirtualEnvPlugin(): Plugin {
+    const virtualId = 'virtual:tabula-env'
+    const resolvedVirtualId = `\0${virtualId}`
+
+    return {
+        name: 'tabula-test-virtual-env',
+        enforce: 'pre',
+        resolveId(id) {
+            if (id === virtualId) {
+                return resolvedVirtualId
+            }
+            return null
+        },
+        load(id) {
+            if (id === resolvedVirtualId) {
+                return [
+                    'export const hasTanStackQuery = false',
+                    'export const createTanStackQueryTransport = undefined',
+                ].join('\n')
+            }
+            return null
+        },
+    }
+}
+
 export default defineConfig({
-    plugins: [vue()],
+    plugins: [tabulaVirtualEnvPlugin(), vue()],
     resolve: {
         alias: [
             {
