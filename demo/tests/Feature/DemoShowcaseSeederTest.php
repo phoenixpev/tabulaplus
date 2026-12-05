@@ -1,0 +1,265 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Feature;
+
+use App\Enums\InvoiceStatus;
+use App\Enums\OrderCategory;
+use App\Enums\OrderStatus;
+use App\Enums\UserRole;
+use App\Models\AuditLog;
+use App\Models\Customer;
+use App\Models\Invoice;
+use App\Models\Order;
+use App\Models\OrderItem;
+use App\Models\Product;
+use App\Models\Tag;
+use App\Models\Team;
+use App\Models\User;
+use Database\Seeders\DemoShowcaseSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Tests\TestCase;
+
+class DemoShowcaseSeederTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_all_showcase_migrations_roll_back_and_re_apply_cleanly_on_sqlite(): void
+    {
+        $this->assertTrue(Schema::hasTable('teams'));
+        $this->assertTrue(Schema::hasTable('customers'));
+        $this->assertTrue(Schema::hasTable('products'));
+        $this->assertTrue(Schema::hasTable('order_items'));
+        $this->assertTrue(Schema::hasTable('invoices'));
+        $this->assertTrue(Schema::hasTable('tags'));
+        $this->assertTrue(Schema::hasTable('order_tag'));
+        $this->assertTrue(Schema::hasTable('audit_logs'));
+        $this->assertTrue(Schema::hasColumns('users', ['role', 'team_id']));
+        $this->assertTrue(Schema::hasColumns('orders', [
+            'team_id',
+            'customer_id',
+            'currency',
+            'shipped_at',
+            'notes',
+            'metadata',
+            'sort_order',
+            'deleted_at',
+        ]));
+
+        // SQLite DDL inside RefreshDatabase transaction rollback test: ensure 9 showcase migrations roll back and re-run.
+        $this->artisan('migrate:rollback', ['--step' => 9])->assertExitCode(0);
+
+        $this->assertFalse(Schema::hasTable('audit_logs'));
+        $this->assertFalse(Schema::hasTable('order_tag'));
+        $this->assertFalse(Schema::hasTable('tags'));
+        $this->assertFalse(Schema::hasTable('invoices'));
+        $this->assertFalse(Schema::hasTable('order_items'));
+        $this->assertFalse(Schema::hasTable('products'));
+        $this->assertFalse(Schema::hasTable('customers'));
+        $this->assertFalse(Schema::hasTable('teams'));
+        $this->assertFalse(Schema::hasColumns('users', ['role', 'team_id']));
+        $this->assertFalse(Schema::hasColumn('orders', 'team_id'));
+        $this->assertFalse(Schema::hasColumn('orders', 'customer_id'));
+        $this->assertFalse(Schema::hasColumn('orders', 'currency'));
+        $this->assertFalse(Schema::hasColumn('orders', 'deleted_at'));
+        $this->assertTrue(Schema::hasColumns('orders', [
+            'id',
+            'order_number',
+            'customer_name',
+            'customer_email',
+            'category',
+            'status',
+            'items_count',
+            'amount_cents',
+            'ordered_at',
+        ]));
+
+        $this->artisan('migrate')->assertExitCode(0);
+
+        $this->assertTrue(Schema::hasTable('audit_logs'));
+        $this->assertTrue(Schema::hasColumn('orders', 'currency'));
+    }
+
+    public function test_factories_work_with_zero_arguments_and_models_wire_relationships(): void
+    {
+        $team = Team::factory()->create();
+        $user = User::factory()->create();
+        $customer = Customer::factory()->create();
+        $product = Product::factory()->create();
+        $order = Order::factory()->create();
+        $orderItem = OrderItem::factory()->create();
+        $invoice = Invoice::factory()->create();
+        $tag = Tag::factory()->create();
+        $auditLog = AuditLog::factory()->create();
+
+        $this->assertSame(UserRole::Viewer, $user->role);
+        $this->assertNull($order->team_id);
+        $this->assertNull($order->customer_id);
+        $this->assertSame('USD', $order->currency);
+        $this->assertSame(0, $order->sort_order);
+        $this->assertNull(AuditLog::UPDATED_AT);
+
+        $scopedOrder = Order::factory()->forCustomer($customer)->create();
+        $scopedOrder->tags()->attach($tag->id);
+
+        $this->assertSame($customer->team_id, $scopedOrder->team_id);
+        $this->assertSame($customer->id, $scopedOrder->customer_id);
+        $this->assertTrue($scopedOrder->tags->contains($tag));
+        $this->assertTrue($customer->orders->contains($scopedOrder));
+        $this->assertNotNull($team->id);
+        $this->assertNotNull($product->id);
+        $this->assertNotNull($orderItem->order);
+        $this->assertNotNull($invoice->customer);
+        $this->assertNull($auditLog->order_id);
+    }
+
+    public function test_demo_showcase_seeder_is_idempotent_and_meets_exact_counts_and_invariants(): void
+    {
+        $this->seed(DemoShowcaseSeeder::class);
+        $this->seed(DemoShowcaseSeeder::class);
+
+        $this->assertSame(4, Team::query()->count());
+        $this->assertSame(3, User::query()->count());
+        $this->assertSame(60, Customer::withTrashed()->count());
+        $this->assertSame(56, Customer::query()->count());
+        $this->assertSame(4, Customer::onlyTrashed()->count());
+        $this->assertSame(40, Product::query()->count());
+        $this->assertSame(250, Order::withTrashed()->count());
+        $this->assertSame(238, Order::query()->count());
+        $this->assertSame(12, Order::onlyTrashed()->count());
+        $this->assertSame(750, OrderItem::query()->count());
+        $this->assertSame(180, Invoice::query()->count());
+        $this->assertSame(16, Tag::query()->count());
+        $this->assertSame(300, AuditLog::query()->count());
+
+        // Persona users
+        $this->assertSame(UserRole::Admin, User::query()->where('email', 'admin@tabula.test')->firstOrFail()->role);
+        $this->assertSame(UserRole::Manager, User::query()->where('email', 'manager@tabula.test')->firstOrFail()->role);
+        $this->assertSame(UserRole::Viewer, User::query()->where('email', 'viewer@tabula.test')->firstOrFail()->role);
+
+        // Customers invariants
+        $this->assertSame(0, Customer::withTrashed()->whereNull('tax_id')->count());
+        $this->assertSame(0, Customer::withTrashed()->whereNull('latitude')->count());
+        $this->assertSame(0, Customer::withTrashed()->whereNull('longitude')->count());
+        $this->assertGreaterThan(0, Customer::withTrashed()->whereNull('avatar_url')->count());
+        $this->assertGreaterThan(0, Customer::withTrashed()->whereNotNull('avatar_url')->count());
+
+        // Products contiguous sort_order 1..40
+        $this->assertSame(range(1, 40), Product::query()->orderBy('sort_order')->pluck('sort_order')->all());
+
+        // Orders invariants
+        foreach (OrderStatus::cases() as $status) {
+            $this->assertGreaterThan(0, Order::query()->where('status', $status)->count());
+        }
+
+        foreach (OrderCategory::cases() as $category) {
+            $this->assertGreaterThan(0, Order::query()->where('category', $category)->count());
+        }
+
+        foreach (['USD', 'EUR', 'JPY', 'KWD'] as $currency) {
+            $this->assertGreaterThan(0, Order::query()->where('currency', $currency)->count());
+        }
+
+        $this->assertGreaterThan(0, Order::query()->whereNull('shipped_at')->count());
+        $this->assertGreaterThan(0, Order::query()->whereNotNull('shipped_at')->count());
+        $this->assertGreaterThan(0, Order::query()->whereNull('notes')->count());
+        $this->assertGreaterThan(0, Order::query()->whereNotNull('notes')->count());
+        $this->assertSame(range(1, 250), Order::withTrashed()->orderBy('sort_order')->pluck('sort_order')->all());
+
+        $orders = Order::withTrashed()->with(['customer', 'items', 'tags'])->get();
+        $zeroTagCount = 0;
+        $fourTagCount = 0;
+
+        foreach ($orders as $order) {
+            $this->assertNotNull($order->customer);
+            $this->assertSame($order->customer->team_id, $order->team_id);
+
+            if (! $order->trashed()) {
+                $this->assertFalse($order->customer->trashed());
+            }
+
+            $this->assertIsArray($order->metadata);
+            $this->assertArrayHasKey('priority_tier', $order->metadata);
+            $this->assertArrayHasKey('channel', $order->metadata);
+            $this->assertArrayHasKey('warehouse', $order->metadata);
+
+            $lineCount = $order->items->count();
+            $this->assertGreaterThanOrEqual(2, $lineCount);
+            $this->assertLessThanOrEqual(4, $lineCount);
+
+            $computedItemsCount = $order->items->sum('quantity');
+            $computedAmountCents = $order->items->sum(
+                static fn (OrderItem $item): int => $item->quantity * $item->unit_price_cents,
+            );
+            $this->assertSame($computedItemsCount, $order->items_count);
+            $this->assertSame($computedAmountCents, $order->amount_cents);
+
+            $tagCount = $order->tags->count();
+            if ($tagCount === 0) {
+                $zeroTagCount++;
+            }
+            if ($tagCount === 4) {
+                $fourTagCount++;
+            }
+        }
+
+        $this->assertGreaterThan(0, $zeroTagCount);
+        $this->assertGreaterThan(0, $fourTagCount);
+
+        // Invoices invariants
+        $this->assertSame(180, Invoice::query()->distinct('order_id')->count('order_id'));
+        foreach (InvoiceStatus::cases() as $invoiceStatus) {
+            $this->assertGreaterThan(0, Invoice::query()->where('status', $invoiceStatus)->count());
+        }
+        $this->assertSame(
+            0,
+            Invoice::query()->where('status', InvoiceStatus::Paid)->whereNull('paid_at')->count(),
+        );
+        $this->assertSame(
+            0,
+            Invoice::query()->where('status', '!=', InvoiceStatus::Paid)->whereNotNull('paid_at')->count(),
+        );
+
+        // Audit logs include nullable order_id and user_id entries
+        $this->assertGreaterThan(0, AuditLog::query()->whereNull('order_id')->count());
+        $this->assertGreaterThan(0, AuditLog::query()->whereNull('user_id')->count());
+        $this->assertGreaterThan(0, AuditLog::query()->whereNotNull('order_id')->whereNotNull('user_id')->count());
+    }
+
+    public function test_demo_showcase_seeder_is_deterministic_across_fresh_database_runs(): void
+    {
+        $this->seed(DemoShowcaseSeeder::class);
+
+        $firstSnapshot = [
+            'customers' => Customer::withTrashed()->orderBy('email')->pluck('name', 'email')->all(),
+            'orders' => Order::withTrashed()->orderBy('order_number')->get(['order_number', 'currency', 'amount_cents', 'items_count', 'shipped_at', 'notes', 'metadata'])->toArray(),
+            'items' => OrderItem::query()->orderBy('sku')->orderBy('quantity')->orderBy('currency')->orderBy('unit_price_cents')->get(['sku', 'name', 'quantity', 'unit_price_cents', 'currency'])->toArray(),
+            'audit_events' => AuditLog::query()->orderBy('created_at')->orderBy('event')->get(['event', 'actor_name', 'description'])->toArray(),
+        ];
+
+        AuditLog::query()->delete();
+        DB::table('order_tag')->delete();
+        Tag::query()->delete();
+        Invoice::query()->delete();
+        OrderItem::query()->delete();
+        Order::withTrashed()->forceDelete();
+        Product::query()->delete();
+        Customer::withTrashed()->forceDelete();
+        User::query()->delete();
+        Team::query()->delete();
+
+        $this->seed(DemoShowcaseSeeder::class);
+
+        $secondSnapshot = [
+            'customers' => Customer::withTrashed()->orderBy('email')->pluck('name', 'email')->all(),
+            'orders' => Order::withTrashed()->orderBy('order_number')->get(['order_number', 'currency', 'amount_cents', 'items_count', 'shipped_at', 'notes', 'metadata'])->toArray(),
+            'items' => OrderItem::query()->orderBy('sku')->orderBy('quantity')->orderBy('currency')->orderBy('unit_price_cents')->get(['sku', 'name', 'quantity', 'unit_price_cents', 'currency'])->toArray(),
+            'audit_events' => AuditLog::query()->orderBy('created_at')->orderBy('event')->get(['event', 'actor_name', 'description'])->toArray(),
+        ];
+
+        $this->assertSame($firstSnapshot, $secondSnapshot);
+    }
+}

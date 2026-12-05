@@ -1,0 +1,157 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Feature;
+
+use Database\Seeders\DemoShowcaseSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Route;
+use Inertia\Testing\AssertableInertia as Assert;
+use Tests\TestCase;
+
+class DemoPersonaTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->withoutVite();
+    }
+
+    public function test_guest_shares_default_guest_persona_and_eight_upcoming_nav_items(): void
+    {
+        $this->seed(DemoShowcaseSeeder::class);
+
+        $this->get(route('orders.index'))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('demoPersona', [
+                    'role' => 'guest',
+                    'name' => 'Guest Visitor',
+                    'email' => null,
+                ])
+                ->has('demoNav', 8)
+                ->where('demoNav.0', [
+                    'key' => 'orders',
+                    'label' => 'Core Orders',
+                    'href' => '/demo/orders',
+                    'milestone' => 'M1',
+                    'description' => 'Query Engine, Pagination & Transports',
+                    'status' => 'upcoming',
+                    'active' => false,
+                ])
+                ->where('demoNav.7', [
+                    'key' => 'headless',
+                    'label' => 'Headless Markup',
+                    'href' => '/demo/headless',
+                    'milestone' => 'M1',
+                    'description' => 'Pure @tabula/headless Custom UI',
+                    'status' => 'upcoming',
+                    'active' => false,
+                ])
+            );
+    }
+
+    public function test_switches_between_admin_manager_viewer_and_guest_personas(): void
+    {
+        $this->seed(DemoShowcaseSeeder::class);
+
+        foreach ([
+            'admin' => ['email' => 'admin@tabula.test', 'name' => 'Alex Mercer'],
+            'manager' => ['email' => 'manager@tabula.test', 'name' => 'Jordan Taylor'],
+            'viewer' => ['email' => 'viewer@tabula.test', 'name' => 'Sam Rivera'],
+        ] as $role => $expected) {
+            $response = $this->post(route('demo.persona.store'), ['persona' => $role]);
+
+            $response->assertStatus(303)
+                ->assertRedirect(route('orders.index'))
+                ->assertSessionHas('demo.persona', $role);
+
+            $this->assertAuthenticated();
+            $this->assertSame($expected['email'], auth()->user()?->email);
+
+            $this->get(route('orders.index'))
+                ->assertOk()
+                ->assertInertia(fn (Assert $page) => $page
+                    ->where('demoPersona', [
+                        'role' => $role,
+                        'name' => $expected['name'],
+                        'email' => $expected['email'],
+                    ])
+                );
+        }
+
+        // Switch back to guest (with no referer header, falls back to orders.index)
+        $guestResponse = $this->post(route('demo.persona.store'), ['persona' => 'guest']);
+
+        $guestResponse->assertStatus(303)
+            ->assertRedirect(route('orders.index'))
+            ->assertSessionHas('demo.persona', 'guest');
+
+        $this->assertGuest();
+
+        $this->get(route('orders.index'))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('demoPersona', [
+                    'role' => 'guest',
+                    'name' => 'Guest Visitor',
+                    'email' => null,
+                ])
+            );
+    }
+
+    public function test_switches_personas_using_referer_when_provided(): void
+    {
+        $this->seed(DemoShowcaseSeeder::class);
+
+        $response = $this
+            ->from('/?page=2')
+            ->post(route('demo.persona.store'), ['persona' => 'admin']);
+
+        $response->assertStatus(303)
+            ->assertRedirect('/?page=2')
+            ->assertSessionHas('demo.persona', 'admin');
+    }
+
+    public function test_rejects_invalid_persona_and_unseeded_persona_users(): void
+    {
+        // Unseeded database rejects valid non-guest persona with 422 validation error.
+        $this->postJson(route('demo.persona.store'), ['persona' => 'admin'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['persona']);
+
+        $this->assertGuest();
+
+        // Invalid persona choice fails validation.
+        $this->seed(DemoShowcaseSeeder::class);
+
+        $this->postJson(route('demo.persona.store'), ['persona' => 'superadmin'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['persona']);
+
+        $this->postJson(route('demo.persona.store'), [])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['persona']);
+    }
+
+    public function test_demo_nav_marks_registered_get_route_as_live_and_active(): void
+    {
+        Route::middleware('web')->get('/demo/orders', fn () => inertia('Orders/Index', [
+            'initialData' => ['data' => [], 'meta' => ['current_page' => 1, 'per_page' => 10, 'total' => 0, 'last_page' => 1, 'from' => null, 'to' => null], 'query' => ['page' => 1, 'per_page' => 10, 'sort' => 'ordered_at', 'direction' => 'desc', 'search' => '', 'status' => '', 'category' => '']],
+            'filterOptions' => ['statuses' => [], 'categories' => [], 'per_page_options' => [10, 25, 50]],
+        ]));
+
+        $this->get('/demo/orders')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('demoNav.0.status', 'live')
+                ->where('demoNav.0.active', true)
+                ->where('demoNav.1.status', 'upcoming')
+                ->where('demoNav.1.active', false)
+            );
+    }
+}

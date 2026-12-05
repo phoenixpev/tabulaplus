@@ -261,6 +261,22 @@ class OrdersApiTest extends TestCase
         $this->seed();
         $this->seed();
 
+        $this->assertDatabaseCount('orders', 250);
+
+        foreach (OrderStatus::cases() as $status) {
+            $this->assertGreaterThan(0, Order::query()->where('status', $status)->count());
+        }
+
+        foreach (OrderCategory::cases() as $category) {
+            $this->assertGreaterThan(0, Order::query()->where('category', $category)->count());
+        }
+    }
+
+    public function test_order_seeder_is_idempotent_and_covers_all_statuses_and_categories(): void
+    {
+        $this->seed(OrderSeeder::class);
+        $this->seed(OrderSeeder::class);
+
         $this->assertDatabaseCount('orders', 60);
 
         foreach (OrderStatus::cases() as $status) {

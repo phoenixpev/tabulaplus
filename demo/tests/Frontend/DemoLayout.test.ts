@@ -1,0 +1,308 @@
+import { mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h } from 'vue'
+import type { PropType } from 'vue'
+import DemoLayout from '@/Layouts/DemoLayout.vue'
+import { DEFAULT_DEMO_NAV } from '@/types/demo'
+import type { DemoNavItem, DemoPersonaRole, DemoSharedPageProps } from '@/types/demo'
+
+interface PersonaPostOptions {
+    preserveScroll?: boolean
+    onFinish?: () => void
+}
+
+type PersonaPostMock = (
+    url: string,
+    data: { persona: DemoPersonaRole },
+    options?: PersonaPostOptions,
+) => void
+
+const inertiaMocks = vi.hoisted(() => ({
+    page: {
+        url: '/',
+        props: {
+            appName: 'Tabula Showcase',
+        } as DemoSharedPageProps,
+    },
+    post: vi.fn<PersonaPostMock>(),
+}))
+
+vi.mock('@inertiajs/vue3', () => ({
+    Link: defineComponent({
+        name: 'InertiaLinkStub',
+        props: {
+            href: {
+                type: [String, Object] as PropType<string | { url: string }>,
+                required: true,
+            },
+        },
+        setup(props, { slots, attrs }) {
+            return () =>
+                h(
+                    'a',
+                    {
+                        ...attrs,
+                        href: typeof props.href === 'string' ? props.href : props.href.url,
+                    },
+                    slots.default?.(),
+                )
+        },
+    }),
+    usePage: () => inertiaMocks.page,
+    router: {
+        post: inertiaMocks.post,
+    },
+}))
+
+function cloneNav(overrides: Partial<Record<string, Partial<DemoNavItem>>> = {}): DemoNavItem[] {
+    return DEFAULT_DEMO_NAV.map((item) => ({
+        ...item,
+        ...(overrides[item.key] ?? {}),
+    }))
+}
+
+function mountDemoLayout(options: { attachTo?: HTMLElement; slotHtml?: string } = {}) {
+    return mount(DemoLayout, {
+        ...(options.attachTo ? { attachTo: options.attachTo } : {}),
+        slots: {
+            default: options.slotHtml ?? '<div data-testid="page-slot">Showcase content</div>',
+        },
+    })
+}
+
+describe('DemoLayout.vue', () => {
+    beforeEach(() => {
+        inertiaMocks.page.url = '/'
+        inertiaMocks.page.props = {
+            appName: 'Tabula Showcase',
+        }
+        inertiaMocks.post.mockReset()
+        inertiaMocks.post.mockImplementation((_url, _data, options) => {
+            options?.onFinish?.()
+        })
+    })
+
+    afterEach(() => {
+        document.body.innerHTML = ''
+    })
+
+    it('renders all 8 showcase routes with upcoming pills and Orders Directory back link', () => {
+        const wrapper = mountDemoLayout()
+
+        try {
+            const nav = wrapper.get('nav[aria-label="Showcase navigation"]')
+            const items = nav.findAll('li')
+            expect(items).toHaveLength(8)
+
+            for (const expected of DEFAULT_DEMO_NAV) {
+                expect(nav.text()).toContain(expected.label)
+                expect(nav.text()).toContain(expected.milestone)
+                expect(nav.text()).toContain(expected.description)
+            }
+
+            const disabledItems = nav.findAll('[aria-disabled="true"]')
+            expect(disabledItems).toHaveLength(8)
+            expect(nav.findAll('a')).toHaveLength(0)
+
+            for (const item of items) {
+                expect(item.text()).toContain('Upcoming')
+            }
+
+            const backLink = wrapper.findAll('a[href="/"]').find((el) => el.text().includes('Orders Directory'))
+            expect(backLink).toBeDefined()
+            expect(wrapper.get('#demo-main-content').text()).toContain('Showcase content')
+        } finally {
+            wrapper.unmount()
+        }
+    })
+
+    it('highlights active route via item.active or page.url with aria-current="page"', () => {
+        inertiaMocks.page.url = '/'
+        inertiaMocks.page.props = {
+            appName: 'Tabula Showcase',
+            demoNav: cloneNav({
+                orders: { active: true },
+            }),
+        }
+
+        const activeByPropWrapper = mountDemoLayout()
+        try {
+            const currentEls = activeByPropWrapper.findAll('[aria-current="page"]')
+            expect(currentEls).toHaveLength(1)
+            expect(currentEls[0].text()).toContain('Core Orders')
+        } finally {
+            activeByPropWrapper.unmount()
+        }
+
+        inertiaMocks.page.url = '/demo/views-and-io?snapshot=01JTEST123'
+        inertiaMocks.page.props = {
+            appName: 'Tabula Showcase',
+            demoNav: cloneNav(),
+        }
+
+        const activeByUrlWrapper = mountDemoLayout()
+        try {
+            const currentEls = activeByUrlWrapper.findAll('[aria-current="page"]')
+            expect(currentEls).toHaveLength(1)
+            expect(currentEls[0].text()).toContain('Views & I/O')
+        } finally {
+            activeByUrlWrapper.unmount()
+        }
+
+        inertiaMocks.page.url = '/demo/orders/42'
+        inertiaMocks.page.props = {
+            appName: 'Tabula Showcase',
+            demoNav: cloneNav({
+                orders: { status: 'live' },
+            }),
+        }
+
+        const nestedRouteWrapper = mountDemoLayout()
+        try {
+            const currentEls = nestedRouteWrapper.findAll('[aria-current="page"]')
+            expect(currentEls).toHaveLength(1)
+            expect(currentEls[0].attributes('href')).toBe('/demo/orders')
+        } finally {
+            nestedRouteWrapper.unmount()
+        }
+    })
+
+    it('renders Inertia Link for live routes and non-navigating aria-disabled items for upcoming routes', async () => {
+        inertiaMocks.page.url = '/demo/orders'
+        inertiaMocks.page.props = {
+            appName: 'Tabula Showcase',
+            demoNav: cloneNav({
+                orders: { status: 'live', active: true },
+                headless: { status: 'live', active: false },
+            }),
+        }
+
+        const wrapper = mountDemoLayout()
+
+        try {
+            const nav = wrapper.get('nav[aria-label="Showcase navigation"]')
+            const ordersLink = nav.find('a[href="/demo/orders"]')
+            const headlessLink = nav.find('a[href="/demo/headless"]')
+
+            expect(ordersLink.exists()).toBe(true)
+            expect(ordersLink.attributes('aria-current')).toBe('page')
+            expect(ordersLink.text()).not.toContain('Upcoming')
+
+            expect(headlessLink.exists()).toBe(true)
+            expect(headlessLink.attributes('aria-current')).toBeUndefined()
+
+            expect(nav.find('a[href="/demo/components"]').exists()).toBe(false)
+            const upcomingItems = nav.findAll('[aria-disabled="true"]')
+            expect(upcomingItems).toHaveLength(6)
+
+            await upcomingItems[0].trigger('click')
+            expect(inertiaMocks.post).not.toHaveBeenCalled()
+        } finally {
+            wrapper.unmount()
+        }
+    })
+
+    it('renders active persona summary and posts to /demo/persona when switching personas', async () => {
+        inertiaMocks.page.props = {
+            appName: 'Tabula Showcase',
+            demoPersona: {
+                role: 'admin',
+                name: 'Admin User',
+                email: 'admin@tabula.test',
+            },
+        }
+
+        const wrapper = mountDemoLayout()
+
+        try {
+            const summary = wrapper.get('[data-testid="active-persona-summary"]')
+            expect(summary.text()).toContain('Admin')
+            expect(summary.text()).toContain('Admin User')
+            expect(summary.text()).toContain('admin@tabula.test')
+
+            const switcher = wrapper.get('[role="group"][aria-label="Demo persona switcher"]')
+            expect(switcher.get('button[data-persona-role="admin"]').attributes('aria-pressed')).toBe('true')
+            expect(switcher.get('button[data-persona-role="manager"]').attributes('aria-pressed')).toBe('false')
+            expect(switcher.get('button[data-persona-role="viewer"]').attributes('aria-pressed')).toBe('false')
+            expect(switcher.get('button[data-persona-role="guest"]').attributes('aria-pressed')).toBe('false')
+
+            const roles: DemoPersonaRole[] = ['admin', 'manager', 'viewer', 'guest']
+            for (const role of roles) {
+                const button = switcher.get(`button[data-persona-role="${role}"]`)
+                await button.trigger('click')
+
+                expect(inertiaMocks.post).toHaveBeenCalledWith(
+                    '/demo/persona',
+                    { persona: role },
+                    expect.objectContaining({
+                        preserveScroll: true,
+                    }),
+                )
+            }
+
+            expect(inertiaMocks.post).toHaveBeenCalledTimes(4)
+        } finally {
+            wrapper.unmount()
+        }
+    })
+
+    it('defaults to Guest Visitor and disables persona buttons while a switch request is in flight', async () => {
+        let pendingFinish: (() => void) | undefined
+        inertiaMocks.post.mockImplementation((_url, _data, options) => {
+            pendingFinish = options?.onFinish
+        })
+
+        const wrapper = mountDemoLayout()
+
+        try {
+            const summary = wrapper.get('[data-testid="active-persona-summary"]')
+            expect(summary.text()).toContain('Guest')
+            expect(summary.text()).toContain('Guest Visitor')
+
+            const switcher = wrapper.get('[role="group"][aria-label="Demo persona switcher"]')
+            expect(switcher.get('button[data-persona-role="guest"]').attributes('aria-pressed')).toBe('true')
+
+            await switcher.get('button[data-persona-role="manager"]').trigger('click')
+            expect(inertiaMocks.post).toHaveBeenCalledTimes(1)
+
+            for (const button of switcher.findAll('button')) {
+                expect(button.attributes('disabled')).toBeDefined()
+            }
+
+            await switcher.get('button[data-persona-role="viewer"]').trigger('click')
+            expect(inertiaMocks.post).toHaveBeenCalledTimes(1)
+
+            pendingFinish?.()
+            await wrapper.vm.$nextTick()
+
+            for (const button of switcher.findAll('button')) {
+                expect(button.attributes('disabled')).toBeUndefined()
+            }
+        } finally {
+            wrapper.unmount()
+        }
+    })
+
+    it('toggles mobile navigation drawer and restores focus on Escape', async () => {
+        const wrapper = mountDemoLayout({ attachTo: document.body })
+
+        try {
+            const toggleButton = wrapper.get('button[aria-controls="demo-sidebar"]')
+            expect(toggleButton.attributes('aria-expanded')).toBe('false')
+            expect(wrapper.find('[data-testid="demo-sidebar-backdrop"]').exists()).toBe(false)
+
+            await toggleButton.trigger('click')
+            expect(toggleButton.attributes('aria-expanded')).toBe('true')
+            expect(wrapper.find('[data-testid="demo-sidebar-backdrop"]').exists()).toBe(true)
+
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+            await wrapper.vm.$nextTick()
+
+            expect(toggleButton.attributes('aria-expanded')).toBe('false')
+            expect(wrapper.find('[data-testid="demo-sidebar-backdrop"]').exists()).toBe(false)
+            expect(document.activeElement).toBe(toggleButton.element)
+        } finally {
+            wrapper.unmount()
+        }
+    })
+})
