@@ -1,0 +1,79 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tabula\Components;
+
+use BackedEnum;
+use Illuminate\Http\Request;
+use Illuminate\Support\Traits\Macroable;
+use UnitEnum;
+
+/**
+ * Base class for PHP-driven cell components mapping backend column values to frontend registry components.
+ *
+ * @template TRow of mixed = \Illuminate\Database\Eloquent\Model
+ */
+abstract class CellComponent
+{
+    use Macroable;
+
+    public static function make(): static
+    {
+        return new static;
+    }
+
+    /**
+     * Frontend component registry key (e.g. "tabula:text" or "app:custom").
+     */
+    abstract public function component(): string;
+
+    /**
+     * Static props serialized once into the table schema for this column.
+     *
+     * @return array<string, mixed>
+     */
+    public function schemaProps(Request $request): array
+    {
+        return [];
+    }
+
+    /**
+     * Optional per-row dynamic props serialized alongside each row's cell.
+     *
+     * @param  TRow  $row
+     * @return array<string, mixed>
+     */
+    public function rowProps(mixed $row, mixed $value, Request $request): array
+    {
+        return [];
+    }
+
+    /**
+     * Format or normalize the extracted value before JSON wire serialization.
+     *
+     * @param  TRow  $row
+     */
+    public function serializeValue(mixed $value, mixed $row): mixed
+    {
+        if ($value instanceof BackedEnum) {
+            return $value->value;
+        }
+
+        if ($value instanceof UnitEnum) {
+            return $value->name;
+        }
+
+        return $value;
+    }
+
+    /**
+     * Named backend interactions exposed by this component.
+     *
+     * @return list<mixed>
+     */
+    public function interactions(): array
+    {
+        return [];
+    }
+}

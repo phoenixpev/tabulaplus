@@ -6,15 +6,19 @@ namespace Tabula;
 
 use BackedEnum;
 use Closure;
+use DateTimeZone;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Http\Request;
 use Illuminate\Support\Traits\Macroable;
+use ReflectionEnum;
+use ReflectionNamedType;
 use Tabula\Enums\CountStrategy;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\TabCountMode;
 use Tabula\Enums\TableDensity;
 use Tabula\Enums\TransportMode;
+use Throwable;
 
 /**
  * Fluent per-table configuration populated from config('tabula.*') defaults.
@@ -84,6 +88,8 @@ class TableConfig
 
     private string|Closure $timezone;
 
+    private string $fallbackTimezone;
+
     private bool $savedViews;
 
     private bool $sharedViews;
@@ -132,6 +138,7 @@ class TableConfig
         $this->keyboardNavigation = $this->configBool($config, 'tabula.defaults.keyboard_navigation', false);
         $this->tabCountsMode = $this->configEnum($config, 'tabula.defaults.tab_counts', TabCountMode::class, TabCountMode::Auto);
         $this->theme = $this->configString($config, 'tabula.theme', 'default');
+        $this->fallbackTimezone = $this->configString($config, 'app.timezone', 'UTC');
         $this->timezone = $this->resolveInitialTimezone($config);
         $this->savedViews = $this->configBool($config, 'tabula.preferences.allow_saved_views', true);
         $this->sharedViews = $this->configBool($config, 'tabula.preferences.allow_shared_views', false);
@@ -494,13 +501,17 @@ class TableConfig
 
     public function resolveTimezone(?Request $request = null): string
     {
-        if (! $this->timezone instanceof Closure) {
-            return $this->timezone;
+        if ($this->timezone instanceof Closure) {
+            $resolved = ($this->timezone)($request);
+
+            return is_string($resolved) && $resolved !== '' ? $resolved : $this->fallbackTimezone;
         }
 
-        $resolved = ($this->timezone)($request);
+        if ($this->isInvokableOrBound($this->timezone)) {
+            return $this->invokeTimezoneResolver($this->timezone, $request) ?? $this->fallbackTimezone;
+        }
 
-        return is_string($resolved) && $resolved !== '' ? $resolved : 'UTC';
+        return $this->timezone !== '' ? $this->timezone : $this->fallbackTimezone;
     }
 
     public function allowSavedViews(bool $enabled = true, bool $allowShared = false): self
@@ -733,7 +744,15 @@ class TableConfig
             return $value;
         }
 
-        if (is_string($value) || is_int($value)) {
+        $backingType = (new ReflectionEnum($enumClass))->getBackingType();
+
+        if (! $backingType instanceof ReflectionNamedType) {
+            return $fallback;
+        }
+
+        $expectedType = $backingType->getName();
+
+        if (($expectedType === 'string' && is_string($value)) || ($expectedType === 'int' && is_int($value))) {
             $resolved = $enumClass::tryFrom($value);
 
             if ($resolved !== null) {
@@ -746,6 +765,7 @@ class TableConfig
 
     private function resolveInitialTimezone(?ConfigRepository $config): string|Closure
     {
+        $fallback = $this->fallbackTimezone;
         $resolver = $config?->get('tabula.localization.timezone_resolver');
 
         if ($resolver instanceof Closure) {
@@ -753,9 +773,59 @@ class TableConfig
         }
 
         if (is_string($resolver) && $resolver !== '') {
-            return $resolver;
+            if ($this->isInvokableOrBound($resolver)) {
+                return fn (?Request $request = null): string => $this->invokeTimezoneResolver($resolver, $request) ?? $fallback;
+            }
+
+            if ($this->isValidTimezone($resolver)) {
+                return $resolver;
+            }
+
+            if (is_callable($resolver)) {
+                return fn (?Request $request = null): string => $this->invokeTimezoneResolver($resolver, $request) ?? $fallback;
+            }
+
+            return $fallback;
         }
 
-        return $this->configString($config, 'app.timezone', 'UTC');
+        if (is_callable($resolver)) {
+            return fn (?Request $request = null): string => $this->invokeTimezoneResolver($resolver, $request) ?? $fallback;
+        }
+
+        return $fallback;
+    }
+
+    private function isInvokableOrBound(string $value): bool
+    {
+        if ($value === '') {
+            return false;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound($value)
+            || (class_exists($value) && method_exists($value, '__invoke'));
+    }
+
+    private function invokeTimezoneResolver(mixed $resolver, ?Request $request): ?string
+    {
+        $target = is_string($resolver) && $this->isInvokableOrBound($resolver)
+            ? Container::getInstance()->make($resolver)
+            : $resolver;
+
+        $resolved = is_callable($target) ? $target($request) : $target;
+
+        return is_string($resolved) && $resolved !== '' ? $resolved : null;
+    }
+
+    private function isValidTimezone(string $timezone): bool
+    {
+        try {
+            new DateTimeZone($timezone);
+
+            return true;
+        } catch (Throwable) {
+            return false;
+        }
     }
 }
