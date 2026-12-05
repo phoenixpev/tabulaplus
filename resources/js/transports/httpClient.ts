@@ -1,0 +1,181 @@
+import type { TableHttpClient, TableHttpRequest, TableHttpResponse } from '../types/transport'
+import type { TabulaErrorPayload } from '../types/wire'
+import { TableHttpError } from './types'
+
+function extractXsrfToken(): string | null {
+    if (typeof document === 'undefined' || typeof document.cookie !== 'string') {
+        return null
+    }
+
+    const cookies = document.cookie.split(';')
+    for (const cookie of cookies) {
+        const separatorIdx = cookie.indexOf('=')
+        if (separatorIdx === -1) {
+            continue
+        }
+
+        const name = cookie.slice(0, separatorIdx).trim()
+        if (name !== 'XSRF-TOKEN') {
+            continue
+        }
+
+        const rawValue = cookie.slice(separatorIdx + 1).trim()
+        if (rawValue === '') {
+            return null
+        }
+
+        try {
+            return decodeURIComponent(rawValue)
+        } catch {
+            return rawValue
+        }
+    }
+
+    return null
+}
+
+function isErrorPayload(value: unknown): value is TabulaErrorPayload {
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function normalizeErrorFieldMap(raw: unknown): Record<string, string[]> {
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+        return {}
+    }
+
+    const normalized: Record<string, string[]> = {}
+    for (const [key, entry] of Object.entries(raw)) {
+        if (Array.isArray(entry)) {
+            normalized[key] = entry.map((item) => String(item))
+        } else if (typeof entry === 'string') {
+            normalized[key] = [entry]
+        }
+    }
+    return normalized
+}
+
+async function parseErrorBody(response: Response): Promise<unknown> {
+    const contentType = response.headers.get('content-type') ?? ''
+    if (contentType.includes('application/json') || contentType.includes('+json')) {
+        try {
+            return (await response.json()) as unknown
+        } catch {
+            return null
+        }
+    }
+
+    try {
+        const text = await response.text()
+        if (text.trim().startsWith('{')) {
+            return JSON.parse(text) as unknown
+        }
+        return text !== '' ? { message: text } : null
+    } catch {
+        return null
+    }
+}
+
+export function createDefaultHttpClient(): TableHttpClient {
+    return {
+        async request<TResponse = unknown>(
+            input: TableHttpRequest,
+        ): Promise<TableHttpResponse<TResponse>> {
+            const headers: Record<string, string> = {
+                Accept: 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+                'X-Tabula-Contract': '1',
+                ...(input.headers ?? {}),
+            }
+
+            const xsrfToken = extractXsrfToken()
+            if (xsrfToken !== null && headers['X-XSRF-TOKEN'] === undefined) {
+                headers['X-XSRF-TOKEN'] = xsrfToken
+            }
+
+            if (input.forceWriteConnection === true) {
+                headers['X-Tabula-Fresh'] = '1'
+            }
+
+            if (input.idempotencyKey !== undefined && input.idempotencyKey !== '') {
+                headers['Idempotency-Key'] = input.idempotencyKey
+            }
+
+            if (input.precognition !== undefined) {
+                headers['Precognition'] = 'true'
+                const validateOnly = input.precognition.validateOnly
+                if (validateOnly && validateOnly.length > 0) {
+                    headers['Precognition-Validate-Only'] = validateOnly.join(',')
+                }
+            }
+
+            let serializedBody: BodyInit | undefined
+            if (input.method !== 'GET' && input.body !== undefined) {
+                if (typeof FormData !== 'undefined' && input.body instanceof FormData) {
+                    serializedBody = input.body
+                } else {
+                    if (headers['Content-Type'] === undefined) {
+                        headers['Content-Type'] = 'application/json'
+                    }
+                    serializedBody = JSON.stringify(input.body)
+                }
+            }
+
+            const init: RequestInit = {
+                method: input.method,
+                headers,
+                credentials: 'same-origin',
+                ...(serializedBody !== undefined ? { body: serializedBody } : {}),
+                ...(input.signal !== undefined ? { signal: input.signal } : {}),
+            }
+
+            const response = await fetch(input.url, init)
+
+            if (!response.ok) {
+                const payload = await parseErrorBody(response)
+                const typedPayload = isErrorPayload(payload) ? payload : null
+                const code = typeof typedPayload?.code === 'string' ? typedPayload.code : null
+                const errors = normalizeErrorFieldMap(typedPayload?.errors)
+                const fallbackMessage =
+                    response.status === 409 && code === 'contract_mismatch'
+                        ? 'Table contract version mismatch. Please reload the page.'
+                        : response.statusText || `HTTP ${response.status}`
+                const message =
+                    typeof typedPayload?.message === 'string' && typedPayload.message !== ''
+                        ? typedPayload.message
+                        : fallbackMessage
+
+                throw new TableHttpError({
+                    message,
+                    status: response.status,
+                    code,
+                    errors,
+                    data: payload,
+                })
+            }
+
+            if (response.status === 204) {
+                return {
+                    status: response.status,
+                    headers: response.headers,
+                    data: undefined as TResponse,
+                }
+            }
+
+            if (input.responseType === 'blob') {
+                const blob = (await response.blob()) as TResponse
+                return {
+                    status: response.status,
+                    headers: response.headers,
+                    data: blob,
+                }
+            }
+
+            const data = (await response.json()) as TResponse
+            return {
+                status: response.status,
+                headers: response.headers,
+                data,
+            }
+        },
+    }
+}
