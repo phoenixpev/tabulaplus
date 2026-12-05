@@ -75,6 +75,15 @@ function getFilterSlotNames(): Array<`filter-${string}`> {
         <template v-for="slotName in getCellSlotNames()" #[slotName]="slotProps">
             <slot :name="slotName" v-bind="slotProps" />
         </template>
+        <template v-if="slots['bulk-bar']" #bulk-bar="slotProps">
+            <slot name="bulk-bar" v-bind="slotProps" />
+        </template>
+        <template v-if="slots['quick-create']" #quick-create="slotProps">
+            <slot name="quick-create" v-bind="slotProps" />
+        </template>
+        <template v-if="slots['row-actions']" #row-actions="slotProps">
+            <slot name="row-actions" v-bind="slotProps" />
+        </template>
         <template v-if="slots.empty" #empty="slotProps">
             <slot name="empty" v-bind="slotProps" />
         </template>

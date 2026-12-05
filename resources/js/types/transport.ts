@@ -4,8 +4,7 @@ import type { TableSchema } from './schema'
 import type { TableQueryState } from './state'
 import type {
     ActionExecutionPayload,
-    ActionResult,
-    BulkActionResponse,
+    ActionExecutionResponse,
     BulkActionStatusResponse,
     ExportInitResponse,
     ExportRequestPayload,
@@ -45,7 +44,7 @@ export interface TableHttpRequest {
     /** Attaches `X-Tabula-Fresh: 1` to route read refreshes to primary write DB connection. */
     forceWriteConnection?: boolean | undefined
     /** Response parsing mode (defaults to `'json'`). */
-    responseType?: 'json' | 'blob' | undefined
+    responseType?: 'json' | 'blob' | 'auto' | undefined
 }
 
 export interface TableHttpResponse<TResponse = unknown> {
@@ -103,6 +102,7 @@ export interface TransportConnection<TRow extends TableRow = TableRow> {
     isError: ComputedRef<boolean>
     error: ComputedRef<Error | null>
     patchRow: (rowKey: string, nextRow: TRow) => void
+    insertRow?: ((row: TRow, position?: 'top' | 'bottom') => void) | undefined
     refresh: (options?: { forceWriteConnection?: boolean | undefined }) => Promise<void>
     prefetchPage?: ((state: TableQueryState) => void) | undefined
     dispose?: (() => void) | undefined
@@ -125,7 +125,7 @@ export interface TableTransport<TRow extends TableRow = TableRow> {
         endpoint: string,
         payload: ActionExecutionPayload,
         options?: WriteRequestOptions,
-    ): Promise<ActionResult | BulkActionResponse>
+    ): Promise<ActionExecutionResponse>
 
     fetchActionModalProps<TProps = Record<string, unknown>>(endpoint: string): Promise<TProps>
 

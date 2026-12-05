@@ -13,12 +13,17 @@ import type {
 import type { TransportMode } from '../types/schema'
 import type { TableTransport } from '../types/transport'
 import type { TableInitialPayload, TableRow } from '../types/wire'
+import TableActionModal from '@tabula/components/TableActionModal.vue'
+import TableBulkBar from '@tabula/components/TableBulkBar.vue'
 import TableDebugFooter from '@tabula/components/TableDebugFooter.vue'
 import TableErrorBanner from '@tabula/components/TableErrorBanner.vue'
 import TableFilterChips from '@tabula/components/TableFilterChips.vue'
 import TableGrid from '@tabula/components/TableGrid.vue'
+import TableManagedModal from '@tabula/components/TableManagedModal.vue'
 import TablePagination from '@tabula/components/TablePagination.vue'
+import TableQuickCreateRow from '@tabula/components/TableQuickCreateRow.vue'
 import TableToolbar from '@tabula/components/TableToolbar.vue'
+import TableUndoToast from '@tabula/components/TableUndoToast.vue'
 
 const props = defineProps<{
     initial: TableInitialPayload<TCells>
@@ -38,6 +43,10 @@ const resolvedOptions: UseServerTableOptions<TCells> = {
     ...(props.options ?? {}),
     ...(props.transport !== undefined ? { transport: props.transport } : {}),
     ...(props.components !== undefined ? { components: props.components } : {}),
+    onFrontendAction: async (event) => {
+        await props.options?.onFrontendAction?.(event)
+        emit('action', event)
+    },
 }
 
 const tableState = useServerTable<TCells>(() => props.initial, resolvedOptions)
@@ -47,8 +56,12 @@ provideTabulaCellEnv({
     highlightSearch: computed(() => tableState.schema.value.capabilities.highlight_search),
     locale: computed(() => tableState.schema.value.locale),
     timezone: computed(() => tableState.schema.value.timezone),
+    precognitionEnabled: computed(
+        () => props.options?.precognition ?? tableState.schema.value.capabilities.precognition,
+    ),
     formatters: plugin.formatters,
     icons: plugin.icons,
+    validateCellInteraction: tableState.validateCellInteraction,
 })
 
 watch(
@@ -162,6 +175,33 @@ function getFilterSlotNames(): Array<`filter-${string}`> {
             />
         </template>
 
+        <slot
+            v-if="slots['bulk-bar']"
+            name="bulk-bar"
+            :table="tableState"
+        />
+        <TableBulkBar v-else :table="tableState" :ui="props.ui" />
+
+        <template
+            v-if="
+                tableState.schema.value.quick_create !== null &&
+                tableState.schema.value.quick_create.position === 'top'
+            "
+        >
+            <slot
+                v-if="slots['quick-create']"
+                name="quick-create"
+                :table="tableState"
+                :config="tableState.schema.value.quick_create"
+            />
+            <TableQuickCreateRow
+                v-else
+                :table="tableState"
+                :config="tableState.schema.value.quick_create"
+                :ui="props.ui"
+            />
+        </template>
+
         <div :class="tableState.isPlaceholderData.value ? 'opacity-75 transition-opacity' : ''">
             <TableGrid
                 :table="tableState"
@@ -174,11 +214,34 @@ function getFilterSlotNames(): Array<`filter-${string}`> {
                 <template v-for="slotName in getHeaderSlotNames()" #[slotName]="slotProps">
                     <slot :name="slotName" v-bind="slotProps" />
                 </template>
+                <template v-if="slots['row-actions']" #row-actions="slotProps">
+                    <slot name="row-actions" v-bind="slotProps" />
+                </template>
                 <template v-if="slots.empty" #empty="slotProps">
                     <slot name="empty" v-bind="slotProps" />
                 </template>
             </TableGrid>
         </div>
+
+        <template
+            v-if="
+                tableState.schema.value.quick_create !== null &&
+                tableState.schema.value.quick_create.position !== 'top'
+            "
+        >
+            <slot
+                v-if="slots['quick-create']"
+                name="quick-create"
+                :table="tableState"
+                :config="tableState.schema.value.quick_create"
+            />
+            <TableQuickCreateRow
+                v-else
+                :table="tableState"
+                :config="tableState.schema.value.quick_create"
+                :ui="props.ui"
+            />
+        </template>
 
         <slot
             v-if="slots.pagination"
@@ -204,5 +267,13 @@ function getFilterSlotNames(): Array<`filter-${string}`> {
             :transport-mode="tableState.transportMode.value"
             :ui="props.ui"
         />
+
+        <TableActionModal :table="tableState" :ui="props.ui" />
+        <TableManagedModal
+            :table="tableState"
+            :components="resolvedOptions.components"
+            :ui="props.ui"
+        />
+        <TableUndoToast :table="tableState" :ui="props.ui" />
     </section>
 </template>

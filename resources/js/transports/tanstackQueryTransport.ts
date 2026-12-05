@@ -13,7 +13,11 @@ import type {
     TableRow,
 } from '../types/wire'
 import { createDefaultHttpClient } from './httpClient'
-import { buildTableGetUrl, createBaseTransportWriteMethods } from './types'
+import {
+    buildTableGetUrl,
+    createBaseTransportWriteMethods,
+    insertRowIntoPayload,
+} from './types'
 
 function isEmptyFilterValue(value: unknown): boolean {
     if (value === null || value === undefined || value === '') {
@@ -215,6 +219,18 @@ export function createTanStackQueryTransport(
                                 ),
                             }
                         },
+                    )
+                },
+                insertRow(row, position = 'top') {
+                    const key = makeKey(context.queryState.value)
+                    queryClient.setQueryData<TableInitialPayload<TBoundRow['cells'], TBoundRow>>(
+                        key,
+                        (existing) =>
+                            insertRowIntoPayload(
+                                existing ?? toValue(context.initial),
+                                row,
+                                position,
+                            ),
                     )
                 },
                 refresh,

@@ -1,0 +1,407 @@
+import { onScopeDispose, shallowRef, type ComputedRef, type Ref } from 'vue'
+import { generateIdempotencyKey, TableHttpError } from '../transports/types'
+import type {
+    InvokeInteractionOptions,
+    PendingInteractionConfirm,
+} from '../types/components'
+import type {
+    ColumnComponentInteractionSchema,
+    TableSchema,
+} from '../types/schema'
+import type { TableTransport, TransportConnection } from '../types/transport'
+import type {
+    BatchComponentInteractionItem,
+    ComponentInteractionError,
+    ComponentInteractionResponse,
+    TableEndpoints,
+    TableRow,
+    UndoTokenPayload,
+} from '../types/wire'
+
+export interface UseComponentInteractionsOptions<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    schema: ComputedRef<TableSchema>
+    endpoints: ComputedRef<TableEndpoints>
+    rows: ComputedRef<readonly TableRow<TCells>[]>
+    transport: TableTransport<TableRow<TCells>>
+    connection: TransportConnection<TableRow<TCells>>
+    precognitionEnabled: ComputedRef<boolean>
+    onUndoToken?: ((undo: UndoTokenPayload) => void) | undefined
+    onInteractionResult?: ((result: ComponentInteractionResponse<TCells>) => void) | undefined
+    onInteractionError?: ((error: ComponentInteractionError) => void) | undefined
+}
+
+export interface UseComponentInteractionsReturn<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    busyCells: Readonly<Ref<ReadonlySet<string>>>
+    cellErrors: Readonly<Ref<Record<string, string>>>
+    pendingInteractionConfirm: Readonly<Ref<PendingInteractionConfirm | null>>
+    clearCellError: (rowKey: string, colKey: string | null) => void
+    confirmPendingInteraction: () => Promise<void>
+    cancelPendingInteraction: () => void
+    invokeCellInteraction: (
+        rowKey: string,
+        colKey: string | null,
+        interaction: string,
+        payload?: Record<string, unknown>,
+        options?: InvokeInteractionOptions,
+    ) => Promise<ComponentInteractionResponse<TCells>>
+    validateCellInteraction: (
+        rowKey: string,
+        colKey: string | null,
+        interaction: string,
+        payload?: Record<string, unknown>,
+        validateOnly?: string[],
+    ) => Promise<boolean>
+    invokeBatchCellInteractions: (
+        changes: BatchComponentInteractionItem[],
+    ) => Promise<{ ok: boolean; updated_rows: TableRow<TCells>[]; count: number }>
+}
+
+export function useComponentInteractions<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+>(
+    options: UseComponentInteractionsOptions<TCells>,
+): UseComponentInteractionsReturn<TCells> {
+    const busyCells = shallowRef<ReadonlySet<string>>(new Set())
+    const cellErrors = shallowRef<Record<string, string>>({})
+    const pendingInteractionConfirm = shallowRef<PendingInteractionConfirm | null>(null)
+
+    let confirmResolver: ((confirmed: boolean) => void) | null = null
+
+    onScopeDispose(() => {
+        if (confirmResolver !== null) {
+            confirmResolver(false)
+            confirmResolver = null
+        }
+        pendingInteractionConfirm.value = null
+    })
+
+    function cellIdentity(rowKey: string, colKey: string | null): string {
+        return `${rowKey}:${colKey ?? '_row'}`
+    }
+
+    function clearCellError(rowKey: string, colKey: string | null): void {
+        const id = cellIdentity(rowKey, colKey)
+        if (!(id in cellErrors.value)) {
+            return
+        }
+        const next = { ...cellErrors.value }
+        delete next[id]
+        cellErrors.value = next
+    }
+
+    function setCellError(id: string, message: string): void {
+        cellErrors.value = {
+            ...cellErrors.value,
+            [id]: message,
+        }
+    }
+
+    function findInteractionSchema(
+        colKey: string | null,
+        interactionName: string,
+    ): ColumnComponentInteractionSchema | undefined {
+        if (colKey === null) {
+            return options.schema.value.row_component?.interactions.find(
+                (entry) => entry.name === interactionName,
+            )
+        }
+        const column = options.schema.value.columns.find((col) => col.key === colKey)
+        return column?.component.interactions.find((entry) => entry.name === interactionName)
+    }
+
+    async function confirmPendingInteraction(): Promise<void> {
+        const resolver = confirmResolver
+        confirmResolver = null
+        pendingInteractionConfirm.value = null
+        resolver?.(true)
+    }
+
+    function cancelPendingInteraction(): void {
+        const resolver = confirmResolver
+        confirmResolver = null
+        pendingInteractionConfirm.value = null
+        resolver?.(false)
+    }
+
+    function markBusy(ids: readonly string[], busy: boolean): void {
+        const next = new Set(busyCells.value)
+        for (const id of ids) {
+            if (busy) {
+                next.add(id)
+            } else {
+                next.delete(id)
+            }
+        }
+        busyCells.value = next
+    }
+
+    async function invokeCellInteraction(
+        rowKey: string,
+        colKey: string | null,
+        interaction: string,
+        payload: Record<string, unknown> = {},
+        interactionOptions: InvokeInteractionOptions = {},
+    ): Promise<ComponentInteractionResponse<TCells>> {
+        const setEndpoint = options.endpoints.value.set
+        if (!setEndpoint) {
+            throw new Error('Table set endpoint is not configured.')
+        }
+
+        if (!interactionOptions.skipConfirm) {
+            const interactionSchema = findInteractionSchema(colKey, interaction)
+            if (interactionSchema?.confirm) {
+                if (confirmResolver !== null) {
+                    confirmResolver(false)
+                    confirmResolver = null
+                }
+                pendingInteractionConfirm.value = {
+                    rowKey,
+                    column: colKey,
+                    interaction,
+                    payload,
+                    options: interactionOptions,
+                    confirm: interactionSchema.confirm,
+                }
+                const confirmed = await new Promise<boolean>((resolve) => {
+                    confirmResolver = resolve
+                })
+                if (!confirmed) {
+                    return {
+                        ok: false,
+                        status: 'info',
+                        refresh: 'none',
+                        meta: { cancelled: true },
+                    }
+                }
+            }
+        }
+
+        const id = cellIdentity(rowKey, colKey)
+        const existingRow = options.rows.value.find((row) => row._key === rowKey)
+        markBusy([id], true)
+        clearCellError(rowKey, colKey)
+
+        if (
+            existingRow &&
+            colKey !== null &&
+            interactionOptions.optimisticValue !== undefined
+        ) {
+            const optimisticRow: TableRow<TCells> = {
+                ...existingRow,
+                cells: {
+                    ...existingRow.cells,
+                    [colKey]: interactionOptions.optimisticValue,
+                },
+            }
+            options.connection.patchRow(rowKey, optimisticRow)
+        }
+
+        try {
+            const response = await options.transport.mutateSet<ComponentInteractionResponse<TCells>>(
+                setEndpoint,
+                {
+                    operation: 'component_interaction',
+                    row_key: rowKey,
+                    column: colKey,
+                    interaction,
+                    payload,
+                    version: existingRow?._version ?? null,
+                },
+                { idempotencyKey: generateIdempotencyKey() },
+            )
+
+            if (response.refresh === 'row' && response.row) {
+                options.connection.patchRow(rowKey, response.row)
+            } else if (response.refresh === 'table') {
+                await options.connection.refresh({ forceWriteConnection: true })
+            }
+
+            if (response.undo) {
+                options.onUndoToken?.(response.undo)
+            }
+
+            options.onInteractionResult?.(response)
+            return response
+        } catch (err) {
+            if (
+                existingRow &&
+                colKey !== null &&
+                interactionOptions.optimisticValue !== undefined
+            ) {
+                options.connection.patchRow(rowKey, existingRow)
+            }
+
+            let interactionError: ComponentInteractionError
+            if (err instanceof TableHttpError) {
+                const freshRow = err.payload?.row as TableRow<TCells> | undefined
+                if (err.isVersionConflict && freshRow) {
+                    options.connection.patchRow(rowKey, freshRow)
+                }
+                interactionError = {
+                    rowKey,
+                    column: colKey,
+                    interaction,
+                    status: err.status,
+                    code: err.code,
+                    message: err.message,
+                    errors: err.errors,
+                }
+            } else {
+                interactionError = {
+                    rowKey,
+                    column: colKey,
+                    interaction,
+                    status: 0,
+                    code: null,
+                    message: err instanceof Error ? err.message : String(err),
+                    errors: {},
+                }
+            }
+
+            setCellError(id, interactionError.message)
+            options.onInteractionError?.(interactionError)
+            throw err
+        } finally {
+            markBusy([id], false)
+        }
+    }
+
+    async function validateCellInteraction(
+        rowKey: string,
+        colKey: string | null,
+        interaction: string,
+        payload: Record<string, unknown> = {},
+        validateOnly?: string[],
+    ): Promise<boolean> {
+        if (!options.precognitionEnabled.value) {
+            return true
+        }
+        const setEndpoint = options.endpoints.value.set
+        if (!setEndpoint) {
+            return true
+        }
+
+        const id = cellIdentity(rowKey, colKey)
+        const existingRow = options.rows.value.find((row) => row._key === rowKey)
+
+        try {
+            await options.transport.mutateSet(
+                setEndpoint,
+                {
+                    operation: 'component_interaction',
+                    row_key: rowKey,
+                    column: colKey,
+                    interaction,
+                    payload,
+                    version: existingRow?._version ?? null,
+                },
+                {
+                    precognition: {
+                        ...(validateOnly !== undefined ? { validateOnly } : {}),
+                    },
+                },
+            )
+            clearCellError(rowKey, colKey)
+            return true
+        } catch (err) {
+            if (err instanceof TableHttpError && err.status === 422) {
+                const firstFieldErrors = err.errors['value'] ?? Object.values(err.errors)[0]
+                const message = firstFieldErrors?.[0] ?? err.message
+                setCellError(id, message)
+                return false
+            }
+            return false
+        }
+    }
+
+    async function invokeBatchCellInteractions(
+        changes: BatchComponentInteractionItem[],
+    ): Promise<{ ok: boolean; updated_rows: TableRow<TCells>[]; count: number }> {
+        if (changes.length === 0) {
+            return { ok: true, updated_rows: [], count: 0 }
+        }
+        const setEndpoint = options.endpoints.value.set
+        if (!setEndpoint) {
+            throw new Error('Table set endpoint is not configured.')
+        }
+
+        const ids = changes.map((item) => cellIdentity(item.row_key, item.column))
+        markBusy(ids, true)
+        for (const item of changes) {
+            clearCellError(item.row_key, item.column)
+        }
+
+        try {
+            const response = await options.transport.mutateSet<{
+                ok: boolean
+                updated_rows: TableRow<TCells>[]
+                count: number
+            }>(
+                setEndpoint,
+                {
+                    operation: 'batch_component_interaction',
+                    changes,
+                },
+                { idempotencyKey: generateIdempotencyKey() },
+            )
+
+            for (const updatedRow of response.updated_rows) {
+                options.connection.patchRow(updatedRow._key, updatedRow)
+            }
+            return response
+        } catch (err) {
+            if (err instanceof TableHttpError) {
+                if (err.isVersionConflict) {
+                    const conflicts = err.payload?.conflicts
+                    if (Array.isArray(conflicts) && conflicts.length > 0) {
+                        for (const conflict of conflicts) {
+                            options.connection.patchRow(
+                                conflict.row_key,
+                                conflict.row as TableRow<TCells>,
+                            )
+                            setCellError(
+                                cellIdentity(conflict.row_key, conflict.column),
+                                err.message,
+                            )
+                        }
+                    } else if (err.payload?.row) {
+                        const freshRow = err.payload.row as TableRow<TCells>
+                        options.connection.patchRow(freshRow._key, freshRow)
+                    }
+                } else if (err.status === 422) {
+                    const nextErrors = { ...cellErrors.value }
+                    for (const [key, messages] of Object.entries(err.errors)) {
+                        const match = /^changes\.(\d+)\.payload\./.exec(key)
+                        const index = match?.[1] ? Number(match[1]) : -1
+                        const item = index >= 0 ? changes[index] : undefined
+                        if (item && messages[0]) {
+                            nextErrors[cellIdentity(item.row_key, item.column)] = messages[0]
+                        }
+                    }
+                    cellErrors.value = nextErrors
+                }
+            }
+            throw err
+        } finally {
+            markBusy(ids, false)
+        }
+    }
+
+    return {
+        busyCells: busyCells as Readonly<Ref<ReadonlySet<string>>>,
+        cellErrors: cellErrors as Readonly<Ref<Record<string, string>>>,
+        pendingInteractionConfirm: pendingInteractionConfirm as Readonly<
+            Ref<PendingInteractionConfirm | null>
+        >,
+        clearCellError,
+        confirmPendingInteraction,
+        cancelPendingInteraction,
+        invokeCellInteraction,
+        validateCellInteraction,
+        invokeBatchCellInteractions,
+    }
+}

@@ -1,10 +1,27 @@
 import { defineAsyncComponent, type Component } from 'vue'
+import ActionButtonCell from '../cells/ActionButtonCell.vue'
+import AvatarCell from '../cells/AvatarCell.vue'
 import BadgeCell from '../cells/BadgeCell.vue'
 import BooleanCell from '../cells/BooleanCell.vue'
+import CheckboxCell from '../cells/CheckboxCell.vue'
+import CodeCell from '../cells/CodeCell.vue'
 import DateCell from '../cells/DateCell.vue'
+import EditableDateCell from '../cells/EditableDateCell.vue'
+import EditableMoneyCell from '../cells/EditableMoneyCell.vue'
+import EditableNumberCell from '../cells/EditableNumberCell.vue'
+import EditableTextCell from '../cells/EditableTextCell.vue'
+import LinkCell from '../cells/LinkCell.vue'
+import MaskedTextCell from '../cells/MaskedTextCell.vue'
 import MoneyCell from '../cells/MoneyCell.vue'
 import NumberCell from '../cells/NumberCell.vue'
+import ProgressCell from '../cells/ProgressCell.vue'
+import SelectCell from '../cells/SelectCell.vue'
+import StackCell from '../cells/StackCell.vue'
+import StatusDotCell from '../cells/StatusDotCell.vue'
+import TagListCell from '../cells/TagListCell.vue'
 import TextCell from '../cells/TextCell.vue'
+import ToggleCell from '../cells/ToggleCell.vue'
+import TruncatedTextCell from '../cells/TruncatedTextCell.vue'
 import type { AsyncComponentLoader, TableComponentEntry } from '../types/components'
 
 const asyncComponentCache = new WeakMap<AsyncComponentLoader, Component>()
@@ -12,11 +29,28 @@ const warnedMissingKeys = new Set<string>()
 
 export const builtInCellComponents: Record<string, Component> = {
     'tabula:text': TextCell,
+    'tabula:truncated-text': TruncatedTextCell,
+    'tabula:stack': StackCell,
+    'tabula:avatar': AvatarCell,
+    'tabula:code': CodeCell,
+    'tabula:link': LinkCell,
     'tabula:number': NumberCell,
     'tabula:money': MoneyCell,
+    'tabula:progress': ProgressCell,
     'tabula:date': DateCell,
     'tabula:boolean': BooleanCell,
     'tabula:badge': BadgeCell,
+    'tabula:status-dot': StatusDotCell,
+    'tabula:tag-list': TagListCell,
+    'tabula:editable-text': EditableTextCell,
+    'tabula:editable-number': EditableNumberCell,
+    'tabula:editable-money': EditableMoneyCell,
+    'tabula:editable-date': EditableDateCell,
+    'tabula:toggle': ToggleCell,
+    'tabula:checkbox': CheckboxCell,
+    'tabula:select': SelectCell,
+    'tabula:action-button': ActionButtonCell,
+    'tabula:masked-text': MaskedTextCell,
 }
 
 function isAsyncLoader(entry: TableComponentEntry): entry is AsyncComponentLoader {
@@ -29,7 +63,7 @@ function isAsyncLoader(entry: TableComponentEntry): entry is AsyncComponentLoade
     )
 }
 
-function unwrapComponentEntry(entry: TableComponentEntry): Component {
+export function unwrapComponentEntry(entry: TableComponentEntry): Component {
     if (!isAsyncLoader(entry)) {
         return entry
     }

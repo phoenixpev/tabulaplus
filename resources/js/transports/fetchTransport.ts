@@ -12,7 +12,11 @@ import type {
     TableRow,
 } from '../types/wire'
 import { createDefaultHttpClient } from './httpClient'
-import { buildTableGetUrl, createBaseTransportWriteMethods } from './types'
+import {
+    buildTableGetUrl,
+    createBaseTransportWriteMethods,
+    insertRowIntoPayload,
+} from './types'
 
 function isAbortError(error: unknown): boolean {
     if (error instanceof DOMException && error.name === 'AbortError') {
@@ -162,6 +166,9 @@ export function createFetchTransport(options: FetchTransportOptions = {}): Table
                             row._key === rowKey ? nextRow : row,
                         ),
                     }
+                },
+                insertRow(row, position = 'top') {
+                    currentPayload.value = insertRowIntoPayload(currentPayload.value, row, position)
                 },
                 refresh,
                 dispose: cancelInFlight,

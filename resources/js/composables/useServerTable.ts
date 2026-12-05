@@ -42,9 +42,7 @@ import { useTabulaContext } from '../plugin'
 import { resolveRegisteredCellComponent } from '../registry/componentRegistry'
 import { createDefaultHttpClient } from '../transports/httpClient'
 import { resolveTransport } from '../transports/resolveTransport'
-import { generateIdempotencyKey, TableHttpError } from '../transports/types'
 import type {
-    InvokeInteractionOptions,
     ServerTableColumnMeta,
     ServerTableFeatures,
     UseServerTableOptions,
@@ -65,11 +63,11 @@ import type {
 } from '../types/state'
 import type {
     ColumnPinningPreference,
-    ComponentInteractionError,
-    ComponentInteractionResponse,
     TableInitialPayload,
     TableRow,
 } from '../types/wire'
+import { useComponentInteractions } from './useComponentInteractions'
+import { useTableActions } from './useTableActions'
 import { parseUrlQueryState, useUrlStateCoordinator } from './useUrlStateCoordinator'
 
 export const serverTableFeatures: ServerTableFeatures = tableFeatures({
@@ -300,9 +298,6 @@ export function useServerTable<
     const rowPinning = shallowRef<RowPinningState>({ top: [], bottom: [] })
     const rowSelection = shallowRef<RowSelectionState>({})
 
-    const busyCells = shallowRef<ReadonlySet<string>>(new Set())
-    const cellErrors = shallowRef<Record<string, string>>({})
-
     let searchTimer: ReturnType<typeof setTimeout> | undefined
 
     function clearPendingSearchTimer(): void {
@@ -329,8 +324,9 @@ export function useServerTable<
     const transportMode = computed(() => resolvedTransport.mode)
     const readonlyQueryState = computed(() => queryState.value)
     const readonlySearchInput = computed(() => searchInput.value)
-    const readonlyBusyCells = computed(() => busyCells.value)
-    const readonlyCellErrors = computed(() => cellErrors.value)
+    const precognitionEnabled = computed(
+        () => options.precognition ?? liveSchema.value.capabilities.precognition,
+    )
 
     const connection = resolvedTransport.connect<TableRow<TCells>>({
         initial: initialSource,
@@ -398,6 +394,37 @@ export function useServerTable<
     const isError = connection.isError
     const error = connection.error
     const debug = connection.debug
+
+    const tableActions = useTableActions<TCells>({
+        schema,
+        endpoints,
+        rows,
+        meta,
+        payloadSummaries: connection.summaries,
+        queryState: readonlyQueryState,
+        rowSelection,
+        transport: resolvedTransport,
+        connection,
+        httpClient,
+        precognitionEnabled,
+        pluginTranslator: pluginContext.t,
+        frontendActions: options.frontendActions,
+        onFrontendAction: options.onFrontendAction,
+        onActionResult: options.onActionResult,
+        onError: options.onError,
+    })
+
+    const interactions = useComponentInteractions<TCells>({
+        schema,
+        endpoints,
+        rows,
+        transport: resolvedTransport,
+        connection,
+        precognitionEnabled,
+        onUndoToken: tableActions.registerUndoToast,
+        onInteractionResult: options.onInteractionResult,
+        onInteractionError: options.onInteractionError,
+    })
 
     watch(error, (nextErr) => {
         if (nextErr) {
@@ -490,7 +517,7 @@ export function useServerTable<
         enableSortingRemoval: true,
         enableColumnPinning: computed(() => liveSchema.value.capabilities.column_pinning),
         enableColumnResizing: computed(() => liveSchema.value.capabilities.column_resizing),
-        enableRowSelection: (row) => row.original._selectable !== false,
+        enableRowSelection: (row) => tableActions.isRowSelectable(row.original),
         columnResizeDirection: computed<ColumnResizeDirection>(() => liveSchema.value.dir),
         pageCount,
         rowCount,
@@ -945,117 +972,6 @@ export function useServerTable<
         )
     }
 
-    function cellIdentity(rowKey: string, colKey: string): string {
-        return `${rowKey}:${colKey}`
-    }
-
-    function clearCellError(rowKey: string, colKey: string): void {
-        const id = cellIdentity(rowKey, colKey)
-        if (!(id in cellErrors.value)) {
-            return
-        }
-        const next = { ...cellErrors.value }
-        delete next[id]
-        cellErrors.value = next
-    }
-
-    async function invokeCellInteraction(
-        rowKey: string,
-        colKey: string,
-        interaction: string,
-        payload: Record<string, unknown> = {},
-        interactionOptions: InvokeInteractionOptions = {},
-    ): Promise<ComponentInteractionResponse<TCells>> {
-        const setEndpoint = liveEndpoints.value.set
-        if (!setEndpoint) {
-            throw new Error('Table set endpoint is not configured.')
-        }
-
-        const id = cellIdentity(rowKey, colKey)
-        const existingRow = rows.value.find((row) => row._key === rowKey)
-        const nextBusy = new Set(busyCells.value)
-        nextBusy.add(id)
-        busyCells.value = nextBusy
-        clearCellError(rowKey, colKey)
-
-        if (existingRow && interactionOptions.optimisticValue !== undefined) {
-            const optimisticRow: TableRow<TCells> = {
-                ...existingRow,
-                cells: {
-                    ...existingRow.cells,
-                    [colKey]: interactionOptions.optimisticValue,
-                },
-            }
-            connection.patchRow(rowKey, optimisticRow)
-        }
-
-        try {
-            const response = await resolvedTransport.mutateSet<ComponentInteractionResponse<TCells>>(
-                setEndpoint,
-                {
-                    operation: 'component_interaction',
-                    row_key: rowKey,
-                    column: colKey,
-                    interaction,
-                    payload,
-                    version: existingRow?._version ?? null,
-                },
-                { idempotencyKey: generateIdempotencyKey() },
-            )
-
-            if (response.refresh === 'row' && response.row) {
-                connection.patchRow(rowKey, response.row)
-            } else if (response.refresh === 'table') {
-                await connection.refresh({ forceWriteConnection: true })
-            }
-
-            options.onInteractionResult?.(response)
-            return response
-        } catch (err) {
-            if (existingRow && interactionOptions.optimisticValue !== undefined) {
-                connection.patchRow(rowKey, existingRow)
-            }
-
-            let interactionError: ComponentInteractionError
-            if (err instanceof TableHttpError) {
-                const freshRow = err.payload?.row as TableRow<TCells> | undefined
-                if (err.isVersionConflict && freshRow) {
-                    connection.patchRow(rowKey, freshRow)
-                }
-                interactionError = {
-                    rowKey,
-                    column: colKey,
-                    interaction,
-                    status: err.status,
-                    code: err.code,
-                    message: err.message,
-                    errors: err.errors,
-                }
-            } else {
-                interactionError = {
-                    rowKey,
-                    column: colKey,
-                    interaction,
-                    status: 0,
-                    code: null,
-                    message: err instanceof Error ? err.message : String(err),
-                    errors: {},
-                }
-            }
-
-            cellErrors.value = {
-                ...cellErrors.value,
-                [id]: interactionError.message,
-            }
-            options.onInteractionError?.(interactionError)
-            throw err
-        } finally {
-            const afterBusy = new Set(busyCells.value)
-            afterBusy.delete(id)
-            busyCells.value = afterBusy
-        }
-    }
-
     async function retry(): Promise<void> {
         await connection.refresh()
     }
@@ -1105,9 +1021,57 @@ export function useServerTable<
         pinColumn,
         setDensity,
         resolveCellComponent,
-        invokeCellInteraction,
-        busyCells: readonlyBusyCells,
-        cellErrors: readonlyCellErrors,
-        clearCellError,
+        invokeCellInteraction: interactions.invokeCellInteraction,
+        validateCellInteraction: interactions.validateCellInteraction,
+        invokeBatchCellInteractions: interactions.invokeBatchCellInteractions,
+        busyCells: interactions.busyCells,
+        cellErrors: interactions.cellErrors,
+        clearCellError: interactions.clearCellError,
+        pendingInteractionConfirm: interactions.pendingInteractionConfirm,
+        confirmPendingInteraction: interactions.confirmPendingInteraction,
+        cancelPendingInteraction: interactions.cancelPendingInteraction,
+        selectedKeys: tableActions.selectedKeys,
+        selectedCount: tableActions.selectedCount,
+        selectedRowsOnPage: tableActions.selectedRowsOnPage,
+        selectAllMatching: tableActions.selectAllMatching,
+        excludedKeys: tableActions.excludedKeys,
+        activeSelectionCohort: tableActions.activeSelectionCohort,
+        selectedTotals: tableActions.selectedTotals,
+        isLoadingSelectionSummary: tableActions.isLoadingSelectionSummary,
+        isRowSelected: tableActions.isRowSelected,
+        isRowSelectable: tableActions.isRowSelectable,
+        getRowDisabledReason: tableActions.getRowDisabledReason,
+        toggleRowSelection: tableActions.toggleRowSelection,
+        isAllOnPageSelected: tableActions.isAllOnPageSelected,
+        isSomeOnPageSelected: tableActions.isSomeOnPageSelected,
+        toggleSelectAllOnPage: tableActions.toggleSelectAllOnPage,
+        enableSelectAllMatching: tableActions.enableSelectAllMatching,
+        clearSelection: tableActions.clearSelection,
+        canRunBulkAction: tableActions.canRunBulkAction,
+        getBulkActionDisabledReason: tableActions.getBulkActionDisabledReason,
+        triggerAction: tableActions.triggerAction,
+        pendingActionDialog: tableActions.pendingActionDialog,
+        actionModalValues: tableActions.actionModalValues,
+        actionModalCheckedFields: tableActions.actionModalCheckedFields,
+        actionModalErrors: tableActions.actionModalErrors,
+        isSubmittingAction: tableActions.isSubmittingAction,
+        isLoadingActionProps: tableActions.isLoadingActionProps,
+        selectionDrift: tableActions.selectionDrift,
+        submitActionDialog: tableActions.submitActionDialog,
+        validateActionField: tableActions.validateActionField,
+        closeActionDialog: tableActions.closeActionDialog,
+        managedModal: tableActions.managedModal,
+        closeManagedModal: tableActions.closeManagedModal,
+        bulkActionBatch: tableActions.bulkActionBatch,
+        dismissBulkActionBatch: tableActions.dismissBulkActionBatch,
+        undoToasts: tableActions.undoToasts,
+        executeUndo: tableActions.executeUndo,
+        dismissUndo: tableActions.dismissUndo,
+        quickCreateValues: tableActions.quickCreateValues,
+        quickCreateErrors: tableActions.quickCreateErrors,
+        isCreatingRow: tableActions.isCreatingRow,
+        validateQuickCreateField: tableActions.validateQuickCreateField,
+        submitQuickCreate: tableActions.submitQuickCreate,
+        resetQuickCreate: tableActions.resetQuickCreate,
     }
 }
