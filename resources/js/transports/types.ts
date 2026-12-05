@@ -88,21 +88,53 @@ export function generateIdempotencyKey(): string {
     return `tabula_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`
 }
 
-function appendQueryEntry(params: URLSearchParams, key: string, value: unknown): void {
+function isEmptyQueryValue(value: unknown): boolean {
     if (value === null || value === undefined || value === '') {
+        return true
+    }
+
+    if (Array.isArray(value)) {
+        return value.length === 0 || value.every(isEmptyQueryValue)
+    }
+
+    if (typeof value === 'object') {
+        if (
+            'combinator' in value &&
+            'rules' in value &&
+            Array.isArray((value as { rules: unknown }).rules)
+        ) {
+            const rules = (value as { rules: unknown[] }).rules
+            return rules.length === 0 || rules.every(isEmptyQueryValue)
+        }
+        return Object.values(value).every(isEmptyQueryValue)
+    }
+
+    return false
+}
+
+function appendQueryEntry(params: URLSearchParams, key: string, value: unknown): void {
+    if (isEmptyQueryValue(value)) {
         return
     }
 
     if (Array.isArray(value)) {
-        for (const item of value) {
-            if (item !== null && item !== undefined && item !== '') {
-                params.append(`${key}[]`, String(item))
-            }
+        const nonEmpty = value.filter((item) => !isEmptyQueryValue(item))
+        if (nonEmpty.length === 0) {
+            return
+        }
+        if (nonEmpty.some((item) => item !== null && typeof item === 'object')) {
+            nonEmpty.forEach((item, index) => {
+                appendQueryEntry(params, `${key}[${index}]`, item)
+            })
+            return
+        }
+        for (const item of nonEmpty) {
+            params.append(`${key}[]`, String(item))
         }
         return
     }
 
-    if (typeof value === 'object') {
+    if (typeof value === 'object' && value !== null) {
         for (const [nestedKey, nestedVal] of Object.entries(value)) {
             appendQueryEntry(params, `${key}[${nestedKey}]`, nestedVal)
         }

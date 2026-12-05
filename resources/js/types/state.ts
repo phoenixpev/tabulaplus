@@ -39,6 +39,26 @@ export type HasRelationFilterValue =
 
 export type TrashedFilterValue = 'with' | 'only'
 
+export interface QueryBuilderRuleLeaf {
+    field: string
+    operator: string
+    value?:
+        | string
+        | number
+        | boolean
+        | readonly string[]
+        | readonly [string | number, string | number]
+        | { min?: number | undefined; max?: number | undefined }
+        | { from?: string | undefined; to?: string | undefined }
+        | null
+        | undefined
+}
+
+export interface QueryBuilderRuleGroup {
+    combinator: 'and' | 'or'
+    rules: Array<QueryBuilderRuleLeaf | QueryBuilderRuleGroup>
+}
+
 export type FilterValue =
     | string
     | number
@@ -48,6 +68,7 @@ export type FilterValue =
     | NumberRangeFilterValue
     | HasRelationFilterValue
     | TrashedFilterValue
+    | QueryBuilderRuleGroup
     | Record<string, unknown>
     | null
 

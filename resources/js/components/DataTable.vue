@@ -27,6 +27,10 @@ function isSummarySlotName(name: string): name is `summary-${string}` {
     return name.startsWith('summary-')
 }
 
+function isChartSlotName(name: string): name is `chart-${string}` {
+    return name.startsWith('chart-')
+}
+
 function getCellSlotNames(): Array<`cell-${string}`> {
     return Object.keys(slots).filter(isCellSlotName)
 }
@@ -42,6 +46,10 @@ function getFilterSlotNames(): Array<`filter-${string}`> {
 function getSummarySlotNames(): Array<`summary-${string}`> {
     return Object.keys(slots).filter(isSummarySlotName)
 }
+
+function getChartSlotNames(): Array<`chart-${string}`> {
+    return Object.keys(slots).filter(isChartSlotName)
+}
 </script>
 
 <template>
@@ -56,6 +64,7 @@ function getSummarySlotNames(): Array<`summary-${string}`> {
         :options="props.options"
         :transport="props.transport"
         :components="props.components"
+        :views="props.views"
         :ui="props.ui"
         :variant="props.variant ?? 'default'"
         @row-click="(row, event) => emit('row-click', row, event)"
@@ -90,6 +99,9 @@ function getSummarySlotNames(): Array<`summary-${string}`> {
             <slot :name="slotName" v-bind="slotProps" />
         </template>
         <template v-for="slotName in getSummarySlotNames()" #[slotName]="slotProps">
+            <slot :name="slotName" v-bind="slotProps" />
+        </template>
+        <template v-for="slotName in getChartSlotNames()" #[slotName]="slotProps">
             <slot :name="slotName" v-bind="slotProps" />
         </template>
         <template v-if="slots['bulk-bar']" #bulk-bar="slotProps">

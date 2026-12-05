@@ -63,7 +63,18 @@ export const defaultIcons: Record<
     | 'sliders'
     | 'externalLink'
     | 'arrowUp'
-    | 'arrowDown',
+    | 'arrowDown'
+    | 'pin'
+    | 'grip'
+    | 'calendar'
+    | 'kanban'
+    | 'list'
+    | 'layoutGrid'
+    | 'clock'
+    | 'mapPin'
+    | 'sparkles'
+    | 'barChart'
+    | 'command',
     Component
 > = {
     sortAsc: createSvgIcon('SortAsc', [{ tag: 'path', attrs: { d: 'M10 15V5m0 0l-4 4m4-4l4 4' } }]),
@@ -186,6 +197,56 @@ export const defaultIcons: Record<
     ]),
     arrowDown: createSvgIcon('ArrowDown', [
         { tag: 'path', attrs: { d: 'M10 5v10m0 0l-4-4m4 4l4-4' } },
+    ]),
+    pin: createSvgIcon('Pin', [
+        { tag: 'path', attrs: { d: 'M7 4h6l-1 4.5 2.5 2.5v1.5H5.5V11L8 8.5 7 4z' } },
+        { tag: 'path', attrs: { d: 'M10 12.5V17' } },
+    ]),
+    grip: createSvgIcon('Grip', [
+        { tag: 'circle', attrs: { cx: '7.5', cy: '5.5', r: '1', fill: 'currentColor' } },
+        { tag: 'circle', attrs: { cx: '12.5', cy: '5.5', r: '1', fill: 'currentColor' } },
+        { tag: 'circle', attrs: { cx: '7.5', cy: '10', r: '1', fill: 'currentColor' } },
+        { tag: 'circle', attrs: { cx: '12.5', cy: '10', r: '1', fill: 'currentColor' } },
+        { tag: 'circle', attrs: { cx: '7.5', cy: '14.5', r: '1', fill: 'currentColor' } },
+        { tag: 'circle', attrs: { cx: '12.5', cy: '14.5', r: '1', fill: 'currentColor' } },
+    ]),
+    calendar: createSvgIcon('Calendar', [
+        { tag: 'rect', attrs: { x: '3.5', y: '4.5', width: '13', height: '12', rx: '1.5' } },
+        { tag: 'path', attrs: { d: 'M6.5 3v3M13.5 3v3M3.5 8.5h13' } },
+    ]),
+    kanban: createSvgIcon('Kanban', [
+        { tag: 'rect', attrs: { x: '3', y: '4', width: '4', height: '12', rx: '1' } },
+        { tag: 'rect', attrs: { x: '8', y: '4', width: '4', height: '8', rx: '1' } },
+        { tag: 'rect', attrs: { x: '13', y: '4', width: '4', height: '10', rx: '1' } },
+    ]),
+    list: createSvgIcon('List', [
+        { tag: 'path', attrs: { d: 'M7 6h9M7 10h9M7 14h9' } },
+        { tag: 'circle', attrs: { cx: '4.5', cy: '6', r: '0.75', fill: 'currentColor' } },
+        { tag: 'circle', attrs: { cx: '4.5', cy: '10', r: '0.75', fill: 'currentColor' } },
+        { tag: 'circle', attrs: { cx: '4.5', cy: '14', r: '0.75', fill: 'currentColor' } },
+    ]),
+    layoutGrid: createSvgIcon('LayoutGrid', [
+        { tag: 'rect', attrs: { x: '3.5', y: '3.5', width: '5.5', height: '5.5', rx: '1' } },
+        { tag: 'rect', attrs: { x: '11', y: '3.5', width: '5.5', height: '5.5', rx: '1' } },
+        { tag: 'rect', attrs: { x: '3.5', y: '11', width: '5.5', height: '5.5', rx: '1' } },
+        { tag: 'rect', attrs: { x: '11', y: '11', width: '5.5', height: '5.5', rx: '1' } },
+    ]),
+    clock: createSvgIcon('Clock', [
+        { tag: 'circle', attrs: { cx: '10', cy: '10', r: '7' } },
+        { tag: 'path', attrs: { d: 'M10 6v4l2.5 1.5' } },
+    ]),
+    mapPin: createSvgIcon('MapPin', [
+        { tag: 'path', attrs: { d: 'M10 17s5-4.5 5-8.5a5 5 0 10-10 0c0 4 5 8.5 5 8.5z' } },
+        { tag: 'circle', attrs: { cx: '10', cy: '8.5', r: '1.75' } },
+    ]),
+    sparkles: createSvgIcon('Sparkles', [
+        { tag: 'path', attrs: { d: 'M10 3l1.5 4.5L16 9l-4.5 1.5L10 15l-1.5-4.5L4 9l4.5-1.5L10 3z' } },
+    ]),
+    barChart: createSvgIcon('BarChart', [
+        { tag: 'path', attrs: { d: 'M4 16V9M10 16V5M16 16v-4' } },
+    ]),
+    command: createSvgIcon('Command', [
+        { tag: 'path', attrs: { d: 'M7 7V5a2 2 0 10-2 2h2zm6 0V5a2 2 0 112 2h-2zM7 13v2a2 2 0 11-2-2h2zm6 0v2a2 2 0 102-2h-2zM7 7h6v6H7V7z' } },
     ]),
 }
 

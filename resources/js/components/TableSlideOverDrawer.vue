@@ -48,6 +48,20 @@ const activeRow = computed<TableRow<TCells> | null>(() => {
     return tableState.rows.value.find((row) => row._key === activeKey.value) ?? null
 })
 
+const resolvedActiveRow = computed<TableRow<TCells> | null>(() => {
+    if (activeRow.value !== null) {
+        return activeRow.value
+    }
+    if (activeKey.value !== null) {
+        return {
+            _key: activeKey.value,
+            cells: {} as TCells,
+            meta: {},
+        }
+    }
+    return null
+})
+
 const currentIndex = computed<number>(() => {
     if (!activeKey.value) {
         return -1
@@ -145,9 +159,9 @@ useDialogFocusTrap(
 
             <div class="flex-1 overflow-y-auto p-5">
                 <TableExpandableRow
-                    v-if="activeRow !== null"
+                    v-if="resolvedActiveRow !== null"
                     :table="tableState"
-                    :row="activeRow"
+                    :row="resolvedActiveRow"
                     :components="components"
                     :ui="ui"
                 >

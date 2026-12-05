@@ -41,6 +41,12 @@ import TableViewsBar from '@tabula/components/TableViewsBar.vue'
 const TableExportModal = defineAsyncComponent(() => import('./TableExportModal.vue'))
 const TableImportModal = defineAsyncComponent(() => import('./TableImportModal.vue'))
 const TableSlideOverDrawer = defineAsyncComponent(() => import('./TableSlideOverDrawer.vue'))
+const TableChartStrip = defineAsyncComponent(() => import('./TableChartStrip.vue'))
+const TableBatchEditBar = defineAsyncComponent(() => import('./TableBatchEditBar.vue'))
+const TableCommandPalette = defineAsyncComponent(() => import('./TableCommandPalette.vue'))
+const TableRealtimeBanner = defineAsyncComponent(() => import('./TableRealtimeBanner.vue'))
+const TableRowContextMenu = defineAsyncComponent(() => import('./TableRowContextMenu.vue'))
+const TableCompareRowsModal = defineAsyncComponent(() => import('./TableCompareRowsModal.vue'))
 
 const BREAKPOINT_MAX_WIDTH: Record<string, number> = {
     sm: 639,
@@ -67,6 +73,7 @@ const props = defineProps<{
     options?: UseServerTableOptions<TCells> | undefined
     transport?: TableTransport<TableRow<TCells>> | TransportMode | undefined
     components?: UseServerTableOptions<TCells>['components'] | undefined
+    views?: UseServerTableOptions<TCells>['views'] | undefined
     ui?: DataTableUiClasses | undefined
     variant?: 'default' | 'embedded' | undefined
 }>()
@@ -80,6 +87,7 @@ const resolvedOptions: UseServerTableOptions<TCells> = {
     ...(props.options ?? {}),
     ...(props.transport !== undefined ? { transport: props.transport } : {}),
     ...(props.components !== undefined ? { components: props.components } : {}),
+    ...(props.views !== undefined ? { views: props.views } : {}),
     onFrontendAction: async (event) => {
         await props.options?.onFrontendAction?.(event)
         emit('action', event)
@@ -99,6 +107,9 @@ provideTabulaCellEnv({
     formatters: plugin.formatters,
     icons: plugin.icons,
     validateCellInteraction: tableState.validateCellInteraction,
+    isBatchEditMode: tableState.isBatchEditMode,
+    dirtyCells: tableState.dirtyCells,
+    stageCellChange: tableState.stageCellChange,
 })
 
 const toolbarRef = useTemplateRef<{ focusSearch: () => void }>('toolbarEl')
@@ -107,6 +118,14 @@ const isImportModalOpen = shallowRef(false)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
 const hasOpenedExport = shallowRef(false)
 const hasOpenedImport = shallowRef(false)
+const hasOpenedCommandPalette = shallowRef(false)
+const hasOpenedCompareModal = shallowRef(false)
+const hasOpenedContextMenu = shallowRef(false)
+const contextMenuState = shallowRef<{
+    row: TableRow<TCells>
+    x: number
+    y: number
+} | null>(null)
 const isSidebarOpen = shallowRef(tableState.schema.value.filter_layout === 'sidebar')
 const isMobileViewport = shallowRef(false)
 
@@ -119,6 +138,35 @@ watch(
     },
     { flush: 'sync' },
 )
+
+watch(
+    () => tableState.isCommandPaletteOpen.value,
+    (nextOpen) => {
+        if (nextOpen) {
+            hasOpenedCommandPalette.value = true
+        }
+    },
+    { flush: 'sync' },
+)
+
+watch(
+    () => tableState.compareModalRows.value,
+    (nextRows) => {
+        if (nextRows !== null && nextRows.length >= 2) {
+            hasOpenedCompareModal.value = true
+        }
+    },
+    { flush: 'sync' },
+)
+
+function onRowContextMenu(row: TableRow<TCells>, event: MouseEvent): void {
+    hasOpenedContextMenu.value = true
+    contextMenuState.value = {
+        row,
+        x: event.clientX,
+        y: event.clientY,
+    }
+}
 
 function openExportModal(): void {
     hasOpenedExport.value = true
@@ -253,8 +301,29 @@ function isFilterSlotName(name: string): name is `filter-${string}` {
     return name.startsWith('filter-') && name !== 'filter-chips'
 }
 
-function isSummarySlotName(name: string): name is `summary-${string}` {
-    return name.startsWith('summary-')
+const hasCustomTableViewOverride = computed<boolean>(() => {
+    if (tableState.viewMode.value !== 'table') {
+        return false
+    }
+    const mode = tableState.activeViewMode.value
+    const compName = mode?.component ?? 'tabula:view-table'
+    return Boolean(
+        props.views?.[compName] ??
+            props.options?.views?.[compName] ??
+            plugin.views[compName],
+    )
+})
+
+const useBuiltInTableGrid = computed<boolean>(
+    () => tableState.viewMode.value === 'table' && !hasCustomTableViewOverride.value,
+)
+
+function isChartSlotName(name: string): name is `chart-${string}` {
+    return name.startsWith('chart-')
+}
+
+function getChartSlotNames(): Array<`chart-${string}`> {
+    return Object.keys(slots).filter(isChartSlotName)
 }
 
 function getCellSlotNames(): Array<`cell-${string}`> {
@@ -271,6 +340,10 @@ function getFilterSlotNames(): Array<`filter-${string}`> {
 
 function getSummarySlotNames(): Array<`summary-${string}`> {
     return Object.keys(slots).filter(isSummarySlotName)
+}
+
+function isSummarySlotName(name: string): name is `summary-${string}` {
+    return name.startsWith('summary-')
 }
 
 function onSidebarFilterUpdate(key: string, value: FilterValue): void {
@@ -298,6 +371,12 @@ function onRootKeydown(event: KeyboardEvent): void {
         </p>
 
         <TableViewsBar :table="tableState" :ui="props.ui" />
+
+        <TableRealtimeBanner
+            v-if="tableState.pendingUpdatesCount.value > 0"
+            :table="tableState"
+            :ui="props.ui"
+        />
 
         <slot
             v-if="slots.tabs"
@@ -345,6 +424,16 @@ function onRootKeydown(event: KeyboardEvent): void {
             :ui="props.ui"
             @clear-all="tableState.clearAllFilters()"
         />
+
+        <TableChartStrip
+            v-if="tableState.schema.value.charts_enabled"
+            :table="tableState"
+            :ui="props.ui"
+        >
+            <template v-for="slotName in getChartSlotNames()" #[slotName]="slotProps">
+                <slot :name="slotName" v-bind="slotProps" />
+            </template>
+        </TableChartStrip>
 
         <template v-if="tableState.isError.value && tableState.error.value !== null">
             <slot
@@ -433,7 +522,7 @@ function onRootKeydown(event: KeyboardEvent): void {
 
             <div class="min-w-0 flex-1">
                 <TableMobileCards
-                    v-if="useMobileCards"
+                    v-if="useBuiltInTableGrid && useMobileCards"
                     :table="tableState"
                     :components="resolvedOptions.components"
                     :ui="props.ui"
@@ -454,11 +543,12 @@ function onRootKeydown(event: KeyboardEvent): void {
                 </TableMobileCards>
 
                 <TableGrid
-                    v-else
+                    v-else-if="useBuiltInTableGrid"
                     :table="tableState"
                     :components="resolvedOptions.components"
                     :ui="props.ui"
                     @row-click="(row, event) => emit('row-click', row, event)"
+                    @row-contextmenu="onRowContextMenu"
                 >
                     <template v-for="slotName in getCellSlotNames()" #[slotName]="slotProps">
                         <slot :name="slotName" v-bind="slotProps" />
@@ -482,6 +572,21 @@ function onRootKeydown(event: KeyboardEvent): void {
                         <slot name="empty" v-bind="slotProps" />
                     </template>
                 </TableGrid>
+
+                <component
+                    :is="tableState.resolveViewModeComponent()"
+                    v-else
+                    :table="tableState"
+                    :rows="tableState.rows.value"
+                    :schema="tableState.schema.value"
+                    :meta="tableState.meta.value"
+                    :view-props="tableState.activeViewMode.value?.props ?? {}"
+                    :is-fetching="tableState.isFetching.value"
+                    :is-placeholder-data="tableState.isPlaceholderData.value"
+                    :resolve-cell-component="tableState.resolveCellComponent"
+                    :invoke-cell-interaction="tableState.invokeCellInteraction"
+                    :trigger-row-action="tableState.triggerRowAction"
+                />
             </div>
         </div>
 
@@ -504,6 +609,18 @@ function onRootKeydown(event: KeyboardEvent): void {
                 :ui="props.ui"
             />
         </template>
+
+        <TableBatchEditBar
+            v-if="
+                tableState.schema.value.capabilities.batch_cell_editing &&
+                (tableState.isBatchEditMode.value ||
+                    tableState.hasUnsavedChanges.value ||
+                    tableState.isOffline.value ||
+                    tableState.batchCommitError.value !== null)
+            "
+            :table="tableState"
+            :ui="props.ui"
+        />
 
         <slot
             v-if="slots.pagination"
@@ -563,5 +680,28 @@ function onRootKeydown(event: KeyboardEvent): void {
             @close="isImportModalOpen = false"
         />
         <TableUndoToast :table="tableState" :ui="props.ui" />
+        <TableCommandPalette
+            v-if="tableState.isCommandPaletteOpen.value || hasOpenedCommandPalette"
+            :table="tableState"
+            :open="tableState.isCommandPaletteOpen.value"
+            :ui="props.ui"
+            @close="tableState.closeCommandPalette()"
+            @open-export="openExportModal()"
+            @open-import="openImportModal()"
+        />
+        <TableRowContextMenu
+            v-if="hasOpenedContextMenu"
+            :table="tableState"
+            :row="contextMenuState?.row ?? null"
+            :x="contextMenuState?.x ?? 0"
+            :y="contextMenuState?.y ?? 0"
+            :ui="props.ui"
+            @close="contextMenuState = null"
+        />
+        <TableCompareRowsModal
+            v-if="hasOpenedCompareModal"
+            :table="tableState"
+            :ui="props.ui"
+        />
     </section>
 </template>
