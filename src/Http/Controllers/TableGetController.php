@@ -6,6 +6,7 @@ namespace Tabula\Http\Controllers;
 
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Tabula\AbstractTable;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
@@ -34,6 +35,17 @@ final class TableGetController
         }
 
         [, $table] = $this->registry->resolveAuthorizedTable($request);
+
+        return $this->handleForTable($table, $request);
+    }
+
+    /**
+     * Execute validated query & payload serialization for an already-authorized root or scoped table.
+     *
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleForTable(AbstractTable $table, Request $request): JsonResponse
+    {
         $config = $table->resolveConfig();
         $builder = TableBuilder::resolve($table, $config, $request);
 

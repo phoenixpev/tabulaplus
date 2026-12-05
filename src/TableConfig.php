@@ -18,10 +18,12 @@ use Tabula\Columns\ColumnSet;
 use Tabula\Contracts\TablePlugin;
 use Tabula\Enums\CountStrategy;
 use Tabula\Enums\FilterLayout;
+use Tabula\Enums\MobileLayout;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\TabCountMode;
 use Tabula\Enums\TableDensity;
 use Tabula\Enums\TransportMode;
+use Tabula\Security\TableGuardrails;
 use Tabula\Summaries\Summarizer;
 use Throwable;
 
@@ -139,6 +141,35 @@ class TableConfig
 
     /** @var list<ColumnSet> */
     private array $columnSets = [];
+
+    private MobileLayout $mobileLayoutMode = MobileLayout::Scroll;
+
+    private string $mobileBreakpoint = 'md';
+
+    private bool $printable = false;
+
+    private ?string $printTitle = null;
+
+    private bool $printLandscape = false;
+
+    private ?int $pollSeconds = null;
+
+    private bool $pausePollWhenHidden = true;
+
+    /** @var list<string> */
+    private array $pollInclude = [];
+
+    private bool $autoLoadOnScroll = false;
+
+    private bool $rowUrlExternal = false;
+
+    private bool $allowGuestMutations = false;
+
+    private ?TableGuardrails $guardrails = null;
+
+    private bool $usePolicy = false;
+
+    private ?string $policyClass = null;
 
     public function __construct()
     {
@@ -815,6 +846,151 @@ class TableConfig
     public function getColumnSets(): array
     {
         return $this->columnSets;
+    }
+
+    public function mobileLayout(MobileLayout $mode, string $breakpoint = 'md'): self
+    {
+        $this->mobileLayoutMode = $mode;
+        $this->mobileBreakpoint = $breakpoint !== '' ? $breakpoint : 'md';
+
+        return $this;
+    }
+
+    public function getMobileLayoutMode(): MobileLayout
+    {
+        return $this->mobileLayoutMode;
+    }
+
+    public function getMobileBreakpoint(): string
+    {
+        return $this->mobileBreakpoint;
+    }
+
+    public function printable(bool $enabled = true, ?string $title = null, bool $landscape = false): self
+    {
+        $this->printable = $enabled;
+        $this->printTitle = $title;
+        $this->printLandscape = $landscape;
+
+        return $this;
+    }
+
+    public function isPrintable(): bool
+    {
+        return $this->printable;
+    }
+
+    public function getPrintTitle(): ?string
+    {
+        return $this->printTitle;
+    }
+
+    public function isPrintLandscape(): bool
+    {
+        return $this->printLandscape;
+    }
+
+    /**
+     * @param  list<string>  $include
+     */
+    public function poll(int $seconds, bool $pauseWhenHidden = true, array $include = []): self
+    {
+        $this->pollSeconds = $seconds > 0 ? $seconds : null;
+        $this->pausePollWhenHidden = $pauseWhenHidden;
+        $this->pollInclude = array_values(array_map('strval', $include));
+
+        return $this;
+    }
+
+    public function getPollIntervalMs(): ?int
+    {
+        return $this->pollSeconds !== null ? $this->pollSeconds * 1000 : null;
+    }
+
+    public function shouldPausePollWhenHidden(): bool
+    {
+        return $this->pausePollWhenHidden;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getPollInclude(): array
+    {
+        return $this->pollInclude;
+    }
+
+    public function autoLoadOnScroll(bool $enabled = true): self
+    {
+        $this->autoLoadOnScroll = $enabled;
+
+        return $this;
+    }
+
+    public function shouldAutoLoadOnScroll(): bool
+    {
+        return $this->autoLoadOnScroll;
+    }
+
+    public function rowUrlExternal(bool $external = true): self
+    {
+        $this->rowUrlExternal = $external;
+
+        return $this;
+    }
+
+    public function isRowUrlExternal(): bool
+    {
+        return $this->rowUrlExternal;
+    }
+
+    public function allowGuestMutations(bool $allow = true): self
+    {
+        $this->allowGuestMutations = $allow;
+
+        return $this;
+    }
+
+    public function allowsGuestMutations(): bool
+    {
+        return $this->allowGuestMutations;
+    }
+
+    public function guardrails(Closure $configure): self
+    {
+        $guardrails = $this->guardrails ?? TableGuardrails::make();
+        $configure($guardrails);
+        $this->guardrails = $guardrails;
+
+        return $this;
+    }
+
+    public function getGuardrails(): ?TableGuardrails
+    {
+        return $this->guardrails;
+    }
+
+    public function resolveGuardrails(): TableGuardrails
+    {
+        return $this->guardrails ?? TableGuardrails::make();
+    }
+
+    public function usePolicy(?string $policyClass = null): self
+    {
+        $this->usePolicy = true;
+        $this->policyClass = $policyClass;
+
+        return $this;
+    }
+
+    public function usesPolicy(): bool
+    {
+        return $this->usePolicy;
+    }
+
+    public function getPolicyClass(): ?string
+    {
+        return $this->policyClass;
     }
 
     private function resolveConfigRepository(): ?ConfigRepository

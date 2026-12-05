@@ -19,6 +19,8 @@ final class QuickCreateConfig
 
     private bool|Closure $authorize = true;
 
+    private bool $explicitAuthorize = false;
+
     /** @var list<ActionField> */
     private array $fields = [];
 
@@ -50,8 +52,14 @@ final class QuickCreateConfig
     public function authorize(bool|Closure $callback): self
     {
         $this->authorize = $callback;
+        $this->explicitAuthorize = true;
 
         return $this;
+    }
+
+    public function hasExplicitAuthorize(): bool
+    {
+        return $this->explicitAuthorize;
     }
 
     /**

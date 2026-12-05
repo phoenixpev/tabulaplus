@@ -13,11 +13,13 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
+use RuntimeException;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
 use Tabula\Actions\EmptyState;
 use Tabula\Actions\QuickCreateConfig;
 use Tabula\Columns\Column;
+use Tabula\Columns\ColumnGroup;
 use Tabula\Columns\ColumnSet;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\RowComponent;
@@ -30,6 +32,8 @@ use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableRequestValidator;
 use Tabula\Search\SearchConfig;
+use Tabula\Security\PolicyResolver;
+use Tabula\Tabs\TableTab;
 use Tabula\Views\PresetView;
 
 /**
@@ -97,7 +101,7 @@ abstract class AbstractTable
     }
 
     /**
-     * @return list<Column<TRow>>
+     * @return list<Column<TRow>|ColumnGroup>
      */
     abstract public function columns(): array;
 
@@ -110,6 +114,14 @@ abstract class AbstractTable
      * @return list<Filter<Model>>
      */
     public function filters(): array
+    {
+        return [];
+    }
+
+    /**
+     * @return list<TableTab>
+     */
+    public function tabs(): array
     {
         return [];
     }
@@ -312,11 +324,12 @@ abstract class AbstractTable
             ? $this->withContext(TableContext::fromRequest($request))
             : $this;
 
-        if (! $table->authorize($request)) {
+        $config = $table->resolveConfig();
+
+        if (! PolicyResolver::authorizeTable($table, $config, $request)) {
             throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
         }
 
-        $config = $table->resolveConfig();
         $builder = TableBuilder::resolve($table, $config, $request);
 
         foreach ($builder->columns() as $column) {
@@ -345,6 +358,31 @@ abstract class AbstractTable
         $serializer = $container->make(TablePayloadSerializer::class);
 
         return $serializer->serialize($table, $config, $state, $execution, $request, includeSchema: true);
+    }
+
+    /**
+     * Wrap initial table hydration inside Inertia::defer() for heavy reporting tables.
+     */
+    public function toDeferredInertiaProp(Request $request, ?string $group = null): mixed
+    {
+        if (! class_exists(Inertia::class)) {
+            throw new RuntimeException('Inertia is required to create a deferred table prop.');
+        }
+
+        $table = $this->context === null
+            ? $this->withContext(TableContext::fromRequest($request))
+            : $this;
+
+        $config = $table->resolveConfig();
+
+        if (! PolicyResolver::authorizeTable($table, $config, $request)) {
+            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
+
+        return Inertia::defer(
+            static fn (): array => $table->toInertiaProp($request),
+            $group ?? 'default',
+        );
     }
 
     private function hasVisibleMaskedTextCell(TableBuilder $builder, Request $request): bool

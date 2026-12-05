@@ -42,6 +42,7 @@ use Tabula\Query\TableRequestValidator;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\IdempotencyStore;
+use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
@@ -71,6 +72,15 @@ final class TableExportController
         }
 
         [, $table] = $this->registry->resolveAuthorizedTable($request);
+
+        return $this->handleStoreForTable($table, $request);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleStoreForTable(AbstractTable $table, Request $request): Response
+    {
         $config = $table->resolveConfig();
         $exportConfig = $table->export();
 
@@ -78,7 +88,7 @@ final class TableExportController
             throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
         }
 
-        if (! $exportConfig->isAuthorized($request)) {
+        if (! PolicyResolver::authorizeExport($exportConfig, $table, $config, $request)) {
             throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
         }
 
@@ -316,7 +326,6 @@ final class TableExportController
 
     public function status(Request $request): JsonResponse
     {
-        $exportId = (string) $request->route('exportId', '');
         $mismatch = $this->registry->contractMismatchResponse($request);
 
         if ($mismatch !== null) {
@@ -324,6 +333,17 @@ final class TableExportController
         }
 
         [, $table] = $this->registry->resolveAuthorizedTable($request);
+
+        return $this->handleStatusForTable($table, $request);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleStatusForTable(AbstractTable $table, Request $request): JsonResponse
+    {
+        $exportId = (string) $request->route('exportId', '');
+        $config = $table->resolveConfig();
         $exportConfig = $table->export();
 
         if (! $exportConfig instanceof ExportConfig) {
@@ -332,7 +352,7 @@ final class TableExportController
             ], 404);
         }
 
-        if (! $exportConfig->isAuthorized($request)) {
+        if (! PolicyResolver::authorizeExport($exportConfig, $table, $config, $request)) {
             return response()->json([
                 'message' => trans('tabula::tabula.errors.unauthorized'),
             ], 403);
@@ -366,8 +386,18 @@ final class TableExportController
 
     public function download(Request $request): Response
     {
-        $exportId = (string) $request->route('exportId', '');
         [, $table] = $this->registry->resolveAuthorizedTable($request);
+
+        return $this->handleDownloadForTable($table, $request);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleDownloadForTable(AbstractTable $table, Request $request): Response
+    {
+        $exportId = (string) $request->route('exportId', '');
+        $config = $table->resolveConfig();
 
         if (! URL::hasValidSignature($request, absolute: false) && ! URL::hasValidSignature($request, absolute: true)) {
             return response()->json([
@@ -383,7 +413,7 @@ final class TableExportController
             ], 404);
         }
 
-        if (! $exportConfig->isAuthorized($request)) {
+        if (! PolicyResolver::authorizeExport($exportConfig, $table, $config, $request)) {
             return response()->json([
                 'message' => trans('tabula::tabula.errors.unauthorized'),
             ], 403);
@@ -536,6 +566,7 @@ final class TableExportController
 
         if ($scope === 'selected') {
             $query = $table->query();
+            TableQueryEngine::applyReadConnectionToBuilder($query, $config, $queryContext->request, $table);
             $eagerLoads = [];
 
             foreach ($exportColumns as $col) {

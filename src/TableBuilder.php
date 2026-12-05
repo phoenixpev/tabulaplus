@@ -12,9 +12,11 @@ use InvalidArgumentException;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
 use Tabula\Columns\Column;
+use Tabula\Columns\ColumnGroup;
 use Tabula\Columns\ColumnSet;
 use Tabula\Contracts\TablePlugin;
 use Tabula\Filters\Filter;
+use Tabula\Tabs\TableTab;
 use Tabula\Views\PresetView;
 
 /**
@@ -25,8 +27,14 @@ final class TableBuilder
     /** @var list<Column<mixed>> */
     private array $columns = [];
 
+    /** @var list<ColumnGroup> */
+    private array $columnGroups = [];
+
     /** @var list<Filter<Model>> */
     private array $filters = [];
+
+    /** @var list<TableTab> */
+    private array $tabs = [];
 
     /** @var list<Action<mixed>|ActionGroup> */
     private array $headerActions = [];
@@ -51,8 +59,9 @@ final class TableBuilder
         private readonly TableConfig $config,
         private readonly Request $request,
     ) {
-        $this->columns = array_values($table->columns());
+        $this->ingestColumns($table->columns(), $request);
         $this->filters = array_values($table->filters());
+        $this->tabs = array_values($table->tabs());
         $this->headerActions = array_values($table->headerActions());
         $this->rowActions = array_values($table->rowActions());
         $this->bulkActions = array_values($table->bulkActions());
@@ -170,6 +179,71 @@ final class TableBuilder
         $this->columns = array_values(array_filter(
             $this->columns,
             static fn (Column $column): bool => $column->getKey() !== $key,
+        ));
+
+        return $this;
+    }
+
+    /**
+     * @return list<ColumnGroup>
+     */
+    public function columnGroups(): array
+    {
+        return $this->columnGroups;
+    }
+
+    public function addColumnGroup(ColumnGroup $group): self
+    {
+        foreach ($this->columnGroups as $existing) {
+            if ($existing->getKey() === $group->getKey()) {
+                return $this;
+            }
+        }
+
+        if ($group->isVisible($this->request)) {
+            $this->columnGroups[] = $group;
+
+            foreach ($group->flattenColumns($this->request) as $leaf) {
+                $this->addColumn($leaf);
+            }
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return list<TableTab>
+     */
+    public function tabs(): array
+    {
+        return $this->tabs;
+    }
+
+    public function hasTab(string $key): bool
+    {
+        foreach ($this->tabs as $tab) {
+            if ($tab->getKey() === $key) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public function addTab(TableTab $tab): self
+    {
+        if (! $this->hasTab($tab->getKey())) {
+            $this->tabs[] = $tab;
+        }
+
+        return $this;
+    }
+
+    public function removeTab(string $key): self
+    {
+        $this->tabs = array_values(array_filter(
+            $this->tabs,
+            static fn (TableTab $tab): bool => $tab->getKey() !== $key,
         ));
 
         return $this;
@@ -349,6 +423,32 @@ final class TableBuilder
         $this->columnSets[] = $set;
 
         return $this;
+    }
+
+    /**
+     * @param  list<Column<mixed>|ColumnGroup>  $items
+     */
+    private function ingestColumns(array $items, Request $request): void
+    {
+        foreach ($items as $item) {
+            if ($item instanceof ColumnGroup) {
+                if (! $item->isVisible($request)) {
+                    continue;
+                }
+
+                $this->columnGroups[] = $item;
+
+                foreach ($item->flattenColumns($request) as $leaf) {
+                    $this->addColumn($leaf);
+                }
+
+                continue;
+            }
+
+            if ($item instanceof Column) {
+                $this->addColumn($item);
+            }
+        }
     }
 
     /**

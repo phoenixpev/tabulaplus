@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace Tabula\Actions;
 
 use Illuminate\Http\Request;
+use Tabula\AbstractTable;
+use Tabula\Security\PolicyResolver;
+use Tabula\TableConfig;
 
 /**
  * Configurable empty-state copy, icon, and CTA distinguishing empty tables from empty filtered results.
@@ -84,6 +87,7 @@ final class EmptyState
     }
 
     /**
+     * @param  AbstractTable<mixed>|null  $table
      * @return array{
      *     heading: string,
      *     description: string,
@@ -93,12 +97,18 @@ final class EmptyState
      *     filtered_description: string,
      * }
      */
-    public function toSchema(Request $request): array
+    public function toSchema(Request $request, ?AbstractTable $table = null, ?TableConfig $config = null): array
     {
         $actionSchema = null;
 
-        if ($this->action !== null && $this->action->isAuthorizedForSchema($request)) {
-            $actionSchema = $this->action->toSchema($request);
+        if ($this->action !== null) {
+            $authorized = $table !== null
+                ? PolicyResolver::authorizeActionForSchema($this->action, $table, $config ?? $table->resolveConfig(), $request)
+                : $this->action->isAuthorizedForSchema($request);
+
+            if ($authorized) {
+                $actionSchema = $this->action->toSchema($request);
+            }
         }
 
         return [

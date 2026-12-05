@@ -40,6 +40,7 @@ use Tabula\Query\TableRequestValidator;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\IdempotencyStore;
+use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Snapshots\SnapshotManager;
 use Tabula\Summaries\Average;
@@ -49,6 +50,7 @@ use Tabula\Summaries\Max;
 use Tabula\Summaries\Min;
 use Tabula\Summaries\Sum;
 use Tabula\Summaries\Summarizer;
+use Tabula\Support\JsonPathSql;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\Views\ColumnPreferences;
@@ -84,6 +86,17 @@ final class TableSetController
 
         // Step 1: Table authorization (403 on fail)
         [, $table] = $this->registry->resolveAuthorizedTable($request);
+
+        return $this->handleForTable($table, $request);
+    }
+
+    /**
+     * Execute POST set operations for an already-authorized root or scoped table.
+     *
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleForTable(AbstractTable $table, Request $request): Response
+    {
         $config = $table->resolveConfig();
         $builder = TableBuilder::resolve($table, $config, $request);
 
@@ -185,7 +198,7 @@ final class TableSetController
         }
 
         // Step 5: Interaction authorization MUST precede _version check -> 403
-        if (! $interaction->isAuthorized($request, $model)) {
+        if (! PolicyResolver::authorizeInteraction($interaction, $table, $config, $request, $model)) {
             return $this->unauthorizedResponse();
         }
 
@@ -220,6 +233,8 @@ final class TableSetController
         // Step 8: Execute handler inside DB::transaction() when transactional
         $execute = static fn (): ComponentInteractionResult => $interaction->execute($model, $validatedPayload, $request, $column);
         $result = $interaction->isTransactional() ? DB::transaction($execute) : $execute();
+
+        TableQueryEngine::markFreshWriteSession($request, $table, $config);
 
         // Step 9: Dispatch events, issue undo token if any, and return response
         if ($column !== null && $column->getComponent() instanceof MaskedTextCell && $interaction->getName() === 'reveal' && $column->getComponent()->shouldAuditReveal()) {
@@ -353,7 +368,7 @@ final class TableSetController
         foreach ($resolvedItems as $item) {
             $model = $modelsById[(string) $item['decoded_id']];
 
-            if (! $item['interaction']->isAuthorized($request, $model)) {
+            if (! PolicyResolver::authorizeInteraction($item['interaction'], $table, $config, $request, $model)) {
                 return $this->unauthorizedResponse();
             }
         }
@@ -431,6 +446,8 @@ final class TableSetController
                 $touchedIds[$idKey] = $item['decoded_id'];
             }
         });
+
+        TableQueryEngine::markFreshWriteSession($request, $table, $config);
 
         foreach ($resolvedItems as $item) {
             $this->dispatchEvent(new TableComponentInteracted(
@@ -516,6 +533,8 @@ final class TableSetController
             cohort: is_array($cohort) ? $cohort : null,
         );
 
+        TableQueryEngine::applyReadConnectionToBuilder($query, $config, $request, $table);
+
         $needsRowFiltering = $selectionConfig !== null
             && ($selectionConfig->hasSelectablePredicate() || $selectionConfig->hasClosureCohort());
 
@@ -527,8 +546,8 @@ final class TableSetController
             /** @var EloquentCollection<int, Model> $matchedModels */
             $matchedModels = new EloquentCollection;
 
-            (clone $query)->chunkById(200, function (EloquentCollection $chunk) use ($request, $selectionConfig, $cohort, &$matchedModels): void {
-                $filtered = $this->actionExecutor->filterEligibleChunk($chunk, $request, $selectionConfig, null, is_array($cohort) ? $cohort : null);
+            (clone $query)->chunkById(200, function (EloquentCollection $chunk) use ($table, $config, $request, $selectionConfig, $cohort, &$matchedModels): void {
+                $filtered = $this->actionExecutor->filterEligibleChunk($chunk, $request, $selectionConfig, null, is_array($cohort) ? $cohort : null, $table, $config);
 
                 foreach ($filtered as $m) {
                     $matchedModels->push($m);
@@ -540,6 +559,8 @@ final class TableSetController
             $aggregateQuery = $eligibleIds === []
                 ? (clone $query)->whereRaw('1 = 0')
                 : $table->query()->whereIn($qualifiedKey, $eligibleIds);
+
+            TableQueryEngine::applyReadConnectionToBuilder($aggregateQuery, $config, $request, $table);
 
             $summaries = $this->computeSummaries($aggregateQuery, $matchedModels, $summaryDefinitions);
         } else {
@@ -565,7 +586,7 @@ final class TableSetController
             return $this->notFoundResponse();
         }
 
-        if (! $quickCreate->isAuthorized($request)) {
+        if (! PolicyResolver::authorizeQuickCreate($quickCreate, $table, $config, $request)) {
             return $this->unauthorizedResponse();
         }
 
@@ -603,6 +624,8 @@ final class TableSetController
 
             return $model->fresh() ?? $model;
         });
+
+        TableQueryEngine::markFreshWriteSession($request, $table, $config);
 
         if ($created instanceof Model) {
             $reloaded = $this->loadScopedModel($table, $config, $created->getAttribute($config->getRowKey()), $request);
@@ -694,7 +717,15 @@ final class TableSetController
                 }
 
                 $alias = "tabula_sel_sum_{$index}";
-                $targetCol = $summarizer instanceof Count ? '*' : $grammar->wrap($query->getModel()->qualifyColumn($columnKey));
+
+                if ($summarizer instanceof Count) {
+                    $targetCol = '*';
+                } elseif (JsonPathSql::isJsonPath($columnKey)) {
+                    $targetCol = JsonPathSql::extract($query, $columnKey, 'numeric');
+                } else {
+                    $targetCol = $grammar->wrap($query->getModel()->qualifyColumn($columnKey));
+                }
+
                 $sqlExpressions[] = "{$sqlFn}({$targetCol}) AS {$grammar->wrap($alias)}";
                 $sqlMeta[$alias] = [$columnKey, $pos, $summarizer];
                 $index++;

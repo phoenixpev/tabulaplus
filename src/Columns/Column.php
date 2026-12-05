@@ -21,6 +21,8 @@ use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PinPosition;
 use Tabula\Enums\WrapMode;
 use Tabula\Exceptions\InvalidEditableColumnException;
+use Tabula\Summaries\Summarizer;
+use Tabula\Support\JsonPathSql;
 use UnitEnum;
 
 /**
@@ -109,6 +111,19 @@ class Column
     /** @var array<string, mixed> */
     protected array $meta = [];
 
+    /** @var list<Summarizer> */
+    protected array $summarizers = [];
+
+    protected bool $unindexedOk = false;
+
+    protected bool $mobilePrimary = false;
+
+    protected bool $mobileBadge = false;
+
+    protected bool $mobileHidden = false;
+
+    protected ?int $priority = null;
+
     final protected function __construct(string $key, ?string $label = null)
     {
         $this->key = $key;
@@ -145,8 +160,9 @@ class Column
 
     public function jsonPath(string $path): static
     {
-        $this->jsonPath = $path;
-        $this->attribute = $path;
+        $normalized = JsonPathSql::toEloquentAttribute($path);
+        $this->jsonPath = $normalized;
+        $this->attribute = $normalized;
 
         return $this;
     }
@@ -373,6 +389,95 @@ class Column
         $this->meta = $meta;
 
         return $this;
+    }
+
+    /**
+     * @param  Summarizer|list<Summarizer>  $summarizers
+     */
+    public function summarize(Summarizer|array $summarizers): static
+    {
+        $items = is_array($summarizers) ? $summarizers : [$summarizers];
+
+        foreach ($items as $item) {
+            if ($item instanceof Summarizer) {
+                $this->summarizers[] = $item;
+            }
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return list<Summarizer>
+     */
+    public function getSummarizers(): array
+    {
+        return $this->summarizers;
+    }
+
+    public function hasSummarizers(): bool
+    {
+        return $this->summarizers !== [];
+    }
+
+    public function unindexedOk(bool $ok = true): static
+    {
+        $this->unindexedOk = $ok;
+
+        return $this;
+    }
+
+    public function isUnindexedOk(): bool
+    {
+        return $this->unindexedOk;
+    }
+
+    public function mobilePrimary(bool $primary = true): static
+    {
+        $this->mobilePrimary = $primary;
+
+        return $this;
+    }
+
+    public function isMobilePrimary(): bool
+    {
+        return $this->mobilePrimary;
+    }
+
+    public function mobileBadge(bool $badge = true): static
+    {
+        $this->mobileBadge = $badge;
+
+        return $this;
+    }
+
+    public function isMobileBadge(): bool
+    {
+        return $this->mobileBadge;
+    }
+
+    public function mobileHidden(bool $hidden = true): static
+    {
+        $this->mobileHidden = $hidden;
+
+        return $this;
+    }
+
+    public function isMobileHidden(): bool
+    {
+        return $this->mobileHidden;
+    }
+
+    public function priority(?int $priority): static
+    {
+        $this->priority = $priority;
+
+        return $this;
+    }
+
+    public function getPriority(): ?int
+    {
+        return $this->priority;
     }
 
     public function getKey(): string
@@ -870,6 +975,10 @@ class Column
      *     width: string|null,
      *     min_width: string|null,
      *     max_width: string|null,
+     *     mobile_primary: bool,
+     *     mobile_badge: bool,
+     *     mobile_hidden: bool,
+     *     priority: int|null,
      *     component: array{name: string, props: array<string, mixed>, interactions: list<mixed>},
      *     meta: array<string, mixed>,
      * }
@@ -904,6 +1013,10 @@ class Column
             'width' => $this->width,
             'min_width' => $this->minWidth,
             'max_width' => $this->maxWidth,
+            'mobile_primary' => $this->mobilePrimary,
+            'mobile_badge' => $this->mobileBadge,
+            'mobile_hidden' => $this->mobileHidden,
+            'priority' => $this->priority,
             'component' => [
                 'name' => $this->component->component(),
                 'props' => $this->component->schemaProps($request),

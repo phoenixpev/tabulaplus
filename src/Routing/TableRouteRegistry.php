@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\URL;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Exceptions\AmbiguousTableRouteException;
+use Tabula\Security\PolicyResolver;
 use Tabula\TableConfig;
 use Tabula\TableContext;
 use Tabula\TabulaManager;
@@ -77,6 +78,23 @@ final class TableRouteRegistry
     }
 
     /**
+     * @return list<class-string<AbstractTable>>
+     */
+    public function allTableClasses(): array
+    {
+        return array_keys($this->byTableClass);
+    }
+
+    /**
+     * @param  class-string<AbstractTable>  $tableClass
+     * @return list<TableRouteDefinition>
+     */
+    public function definitionsForTable(string $tableClass): array
+    {
+        return $this->byTableClass[$tableClass] ?? [];
+    }
+
+    /**
      * @param  class-string<AbstractTable>  $tableClass
      */
     public function resolveForTable(string $tableClass, ?string $routeNamePrefix = null): ?TableRouteDefinition
@@ -108,6 +126,20 @@ final class TableRouteRegistry
      */
     public function endpointsFor(AbstractTable $table, TableConfig $config, Request $request): array
     {
+        $scopeToken = $table->context()->scopeToken();
+
+        if ($scopeToken !== null && $scopeToken !== '') {
+            $rootClass = $table->context()->rootTableClass() ?? $table::class;
+            $rootPrefix = $table->context()->rootRoutePrefix() ?? $config->getRouteNamePrefix();
+            $definition = $this->resolveForTable($rootClass, $rootPrefix);
+
+            if ($definition === null) {
+                return [];
+            }
+
+            return $this->buildScopedEndpoints($definition, $table, $scopeToken);
+        }
+
         $definition = $this->resolveForTable($table::class, $config->getRouteNamePrefix());
 
         if ($definition === null) {
@@ -115,7 +147,6 @@ final class TableRouteRegistry
         }
 
         $normalizedParams = $this->normalizeRouteParameters($table->context()->routeParameters());
-        $routes = $this->router->getRoutes();
         $urls = [];
 
         foreach ($definition->endpoints as $capability => $routeName) {
@@ -123,38 +154,14 @@ final class TableRouteRegistry
                 continue;
             }
 
-            $route = $routes->getByName($routeName);
-
-            if ($route === null) {
+            if (str_starts_with($capability, 'scoped.') && $capability !== 'scoped.get') {
                 continue;
             }
 
-            $routeParams = [];
-            $placeholders = [];
+            $url = $this->generateEndpointUrl($routeName, $normalizedParams);
 
-            foreach ($route->parameterNames() as $paramName) {
-                if (array_key_exists($paramName, $normalizedParams)) {
-                    $routeParams[$paramName] = $normalizedParams[$paramName];
-
-                    continue;
-                }
-
-                if ($paramName === 'action') {
-                    $sentinel = 'tabulaphaction';
-                    $routeParams[$paramName] = $sentinel;
-                    $placeholders[$sentinel] = '{action}';
-                } elseif ($paramName === 'batchId') {
-                    $sentinel = 'tabulaphbatchid';
-                    $routeParams[$paramName] = $sentinel;
-                    $placeholders[$sentinel] = '{batchId}';
-                }
-            }
-
-            $absolute = $route->getDomain() !== null;
-            $url = route($routeName, $routeParams, $absolute);
-
-            foreach ($placeholders as $sentinel => $template) {
-                $url = str_replace($sentinel, $template, $url);
+            if ($url === null) {
+                continue;
             }
 
             $key = match ($capability) {
@@ -162,6 +169,9 @@ final class TableRouteRegistry
                 'action.status' => 'action_status',
                 'import.template' => 'import_template',
                 'import.preview' => 'import_preview',
+                'filter.options' => 'filter_options',
+                'row.details' => 'row_details',
+                'scoped.get' => 'scoped',
                 default => $capability,
             };
 
@@ -183,6 +193,113 @@ final class TableRouteRegistry
             'row_details' => $urls['row_details'] ?? null,
             'scoped' => $urls['scoped'] ?? null,
         ];
+    }
+
+    /**
+     * @return array<string, string|null>
+     */
+    private function buildScopedEndpoints(
+        TableRouteDefinition $definition,
+        AbstractTable $table,
+        string $scopeToken,
+    ): array {
+        $normalizedParams = $this->normalizeRouteParameters($table->context()->routeParameters());
+        $scopedParams = array_merge($normalizedParams, ['scope' => $scopeToken]);
+        $urls = [];
+
+        foreach ($definition->endpoints as $capability => $routeName) {
+            if (! str_starts_with($capability, 'scoped.')) {
+                continue;
+            }
+
+            if (in_array($capability, ['scoped.export.status', 'scoped.export.download', 'scoped.import.status', 'scoped.import.errors'], true)) {
+                continue;
+            }
+
+            $url = $this->generateEndpointUrl($routeName, $scopedParams);
+
+            if ($url === null) {
+                continue;
+            }
+
+            $short = substr($capability, strlen('scoped.'));
+            $key = match ($short) {
+                'action.modal' => 'action_modal',
+                'action.status' => 'action_status',
+                'import.template' => 'import_template',
+                'import.preview' => 'import_preview',
+                'filter.options' => 'filter_options',
+                'row.details' => 'row_details',
+                default => $short,
+            };
+
+            $urls[$key] = $url;
+        }
+
+        $scopedTemplate = isset($definition->endpoints['scoped.get'])
+            ? $this->generateEndpointUrl($definition->endpoints['scoped.get'], $normalizedParams)
+            : null;
+
+        return [
+            'page' => null,
+            'get' => $urls['get'] ?? '',
+            'set' => $urls['set'] ?? null,
+            'action' => $urls['action'] ?? null,
+            'action_modal' => $urls['action_modal'] ?? null,
+            'action_status' => $urls['action_status'] ?? null,
+            'export' => $urls['export'] ?? null,
+            'import_template' => $urls['import_template'] ?? null,
+            'import_preview' => $urls['import_preview'] ?? null,
+            'import' => $urls['import'] ?? null,
+            'filter_options' => $urls['filter_options'] ?? null,
+            'row_details' => $urls['row_details'] ?? null,
+            'scoped' => $scopedTemplate,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $normalizedParams
+     */
+    private function generateEndpointUrl(string $routeName, array $normalizedParams): ?string
+    {
+        $route = $this->router->getRoutes()->getByName($routeName);
+
+        if ($route === null) {
+            return null;
+        }
+
+        $routeParams = [];
+        $placeholders = [];
+        $sentinels = [
+            'action' => 'tabulaphaction',
+            'batchId' => 'tabulaphbatchid',
+            'filter' => 'tabulaphfilter',
+            'rowKey' => 'tabulaphrowkey',
+            'scope' => 'tabulaphscope',
+        ];
+
+        foreach ($route->parameterNames() as $paramName) {
+            if (array_key_exists($paramName, $normalizedParams)) {
+                $routeParams[$paramName] = $normalizedParams[$paramName];
+
+                continue;
+            }
+
+            if (isset($sentinels[$paramName])) {
+                $sentinel = $sentinels[$paramName];
+                $routeParams[$paramName] = $sentinel;
+                $placeholders[$sentinel] = "{{$paramName}}";
+            }
+        }
+
+        $absolute = $route->getDomain() !== null;
+        $url = route($routeName, $routeParams, $absolute);
+
+        foreach ($placeholders as $sentinel => $template) {
+            $url = str_replace($sentinel, $template, $url);
+        }
+
+        return $url;
     }
 
     public function actionStatusUrl(AbstractTable $table, TableConfig $config, string $batchId): ?string
@@ -215,13 +332,25 @@ final class TableRouteRegistry
      */
     private function buildCapabilityUrl(AbstractTable $table, TableConfig $config, string $capability, array $capabilityParams): ?string
     {
-        $definition = $this->resolveForTable($table::class, $config->getRouteNamePrefix());
+        $scopeToken = $table->context()->scopeToken();
 
-        if ($definition === null || ! isset($definition->endpoints[$capability])) {
+        if ($scopeToken !== null && $scopeToken !== '') {
+            $definition = $this->resolveForTable(
+                $table->context()->rootTableClass() ?? $table::class,
+                $table->context()->rootRoutePrefix() ?? $config->getRouteNamePrefix(),
+            );
+            $resolvedCapability = 'scoped.'.$capability;
+            $capabilityParams['scope'] = $scopeToken;
+        } else {
+            $definition = $this->resolveForTable($table::class, $config->getRouteNamePrefix());
+            $resolvedCapability = $capability;
+        }
+
+        if ($definition === null || ! isset($definition->endpoints[$resolvedCapability])) {
             return null;
         }
 
-        $routeName = $definition->endpoints[$capability];
+        $routeName = $definition->endpoints[$resolvedCapability];
         $route = $this->router->getRoutes()->getByName($routeName);
 
         if ($route === null) {
@@ -252,13 +381,25 @@ final class TableRouteRegistry
         array $capabilityParams,
         int $ttlMinutes,
     ): ?string {
-        $definition = $this->resolveForTable($table::class, $config->getRouteNamePrefix());
+        $scopeToken = $table->context()->scopeToken();
 
-        if ($definition === null || ! isset($definition->endpoints[$capability])) {
+        if ($scopeToken !== null && $scopeToken !== '') {
+            $definition = $this->resolveForTable(
+                $table->context()->rootTableClass() ?? $table::class,
+                $table->context()->rootRoutePrefix() ?? $config->getRouteNamePrefix(),
+            );
+            $resolvedCapability = 'scoped.'.$capability;
+            $capabilityParams['scope'] = $scopeToken;
+        } else {
+            $definition = $this->resolveForTable($table::class, $config->getRouteNamePrefix());
+            $resolvedCapability = $capability;
+        }
+
+        if ($definition === null || ! isset($definition->endpoints[$resolvedCapability])) {
             return null;
         }
 
-        $routeName = $definition->endpoints[$capability];
+        $routeName = $definition->endpoints[$resolvedCapability];
         $route = $this->router->getRoutes()->getByName($routeName);
 
         if ($route === null) {
@@ -330,20 +471,50 @@ final class TableRouteRegistry
         $context = TableContext::fromRequest($request);
 
         // Strip Tabula's own capability route parameters so host routeScope matches base table endpoints.
-        if ($routeName === ($definition->endpoints['action.modal'] ?? null)) {
-            $context = $context->withoutRouteParams(['action']);
-        } elseif ($routeName === ($definition->endpoints['action.status'] ?? null)) {
-            $context = $context->withoutRouteParams(['batchId']);
+        $stripParams = [];
+
+        if (str_starts_with((string) $routeName, $definition->routeNamePrefix.'.scoped.')) {
+            $stripParams[] = 'scope';
+        }
+
+        if (in_array($routeName, [
+            $definition->endpoints['action.modal'] ?? null,
+            $definition->endpoints['scoped.action.modal'] ?? null,
+        ], true)) {
+            $stripParams[] = 'action';
+        } elseif (in_array($routeName, [
+            $definition->endpoints['action.status'] ?? null,
+            $definition->endpoints['scoped.action.status'] ?? null,
+        ], true)) {
+            $stripParams[] = 'batchId';
         } elseif (in_array($routeName, [
             $definition->endpoints['export.status'] ?? null,
             $definition->endpoints['export.download'] ?? null,
+            $definition->endpoints['scoped.export.status'] ?? null,
+            $definition->endpoints['scoped.export.download'] ?? null,
         ], true)) {
-            $context = $context->withoutRouteParams(['exportId']);
+            $stripParams[] = 'exportId';
         } elseif (in_array($routeName, [
             $definition->endpoints['import.status'] ?? null,
             $definition->endpoints['import.errors'] ?? null,
+            $definition->endpoints['scoped.import.status'] ?? null,
+            $definition->endpoints['scoped.import.errors'] ?? null,
         ], true)) {
-            $context = $context->withoutRouteParams(['importId']);
+            $stripParams[] = 'importId';
+        } elseif (in_array($routeName, [
+            $definition->endpoints['filter.options'] ?? null,
+            $definition->endpoints['scoped.filter.options'] ?? null,
+        ], true)) {
+            $stripParams[] = 'filter';
+        } elseif (in_array($routeName, [
+            $definition->endpoints['row.details'] ?? null,
+            $definition->endpoints['scoped.row.details'] ?? null,
+        ], true)) {
+            $stripParams[] = 'rowKey';
+        }
+
+        if ($stripParams !== []) {
+            $context = $context->withoutRouteParams($stripParams);
         }
 
         /** @var AbstractTable<mixed> $table */
@@ -352,7 +523,7 @@ final class TableRouteRegistry
             ->withContext($context)
             ->forRoutePrefix($definition->routeNamePrefix);
 
-        if (! $table->authorize($request)) {
+        if (! PolicyResolver::authorizeTable($table, $table->resolveConfig(), $request)) {
             throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
         }
 

@@ -26,6 +26,7 @@ use Tabula\Snapshots\SnapshotManager;
 use Tabula\Sorting\SortClause;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
+use Tabula\Tabs\TableTab;
 use Tabula\Views\SavedViewData;
 
 /**
@@ -70,6 +71,7 @@ final class TableRequestValidator
 
         $visibleColumns = $this->resolveVisibleColumns($builder, $request);
         $visibleFilters = $this->resolveVisibleFilters($builder, $request);
+        $authorizedTabs = $this->resolveAuthorizedTabs($builder, $request);
         $explicitInput = $this->extractRawInput($config, $request);
         $rawInput = $this->applyReadStatePrecedence(
             table: $table,
@@ -82,7 +84,7 @@ final class TableRequestValidator
         );
         $rawInput = $this->normalizeRawInput($rawInput, $visibleFilters);
 
-        $rules = $this->buildRules($table, $config, $request, $visibleColumns, $visibleFilters);
+        $rules = $this->buildRules($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $rawInput);
         $visibleFilterKeys = array_map(
             static fn (Filter $filter): string => $filter->getKey(),
             $visibleFilters,
@@ -98,7 +100,7 @@ final class TableRequestValidator
             $unknownFilterKeys = [];
         }
 
-        $validator = $this->makeValidator($rawInput, $rules, $unknownFilterKeys);
+        $validator = $this->makeValidator($rawInput, $rules, $unknownFilterKeys, $config);
 
         if ($validator->fails()) {
             if (! $isWebPageVisit) {
@@ -118,7 +120,7 @@ final class TableRequestValidator
             $validated = $validator->validated();
         }
 
-        return $this->buildState($table, $config, $request, $visibleColumns, $visibleFilters, $validated);
+        return $this->buildState($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $validated);
     }
 
     /**
@@ -140,9 +142,10 @@ final class TableRequestValidator
 
         $visibleColumns = $this->resolveVisibleColumns($builder, $request);
         $visibleFilters = $this->resolveVisibleFilters($builder, $request);
+        $authorizedTabs = $this->resolveAuthorizedTabs($builder, $request);
         $rawInput = $this->normalizeRawInput($queryInput, $visibleFilters);
 
-        $rules = $this->buildRules($table, $config, $request, $visibleColumns, $visibleFilters);
+        $rules = $this->buildRules($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $rawInput);
         $rules['now'] = ['nullable', 'date'];
         $rules['timezone'] = ['nullable', 'string', 'max:64'];
 
@@ -161,7 +164,7 @@ final class TableRequestValidator
             $unknownFilterKeys = [];
         }
 
-        $validator = $this->makeValidator($rawInput, $rules, $unknownFilterKeys);
+        $validator = $this->makeValidator($rawInput, $rules, $unknownFilterKeys, $config);
 
         if ($validator->fails()) {
             throw new ValidationException($validator);
@@ -170,7 +173,7 @@ final class TableRequestValidator
         /** @var array<string, mixed> $validated */
         $validated = $validator->validated();
 
-        $state = $this->buildState($table, $config, $request, $visibleColumns, $visibleFilters, $validated);
+        $state = $this->buildState($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $validated);
 
         $now = $state->now;
 
@@ -229,6 +232,17 @@ final class TableRequestValidator
         return array_values(array_filter(
             $builder->filters(),
             static fn (Filter $filter): bool => $filter->isVisible($request),
+        ));
+    }
+
+    /**
+     * @return list<TableTab>
+     */
+    private function resolveAuthorizedTabs(TableBuilder $builder, Request $request): array
+    {
+        return array_values(array_filter(
+            $builder->tabs(),
+            static fn (TableTab $tab): bool => $tab->isAuthorized($request),
         ));
     }
 
@@ -481,6 +495,8 @@ final class TableRequestValidator
             }
 
             $validFilters = [];
+            /** @var array<string, mixed> $submittedFilters */
+            $submittedFilters = $normalized['filters'];
 
             foreach ($normalized['filters'] as $key => $val) {
                 $strKey = (string) $key;
@@ -491,7 +507,7 @@ final class TableRequestValidator
 
                 $filterRules = [];
 
-                foreach ($filterByKey[$strKey]->validationRules($request) as $subKey => $subRules) {
+                foreach ($filterByKey[$strKey]->validationRulesForTable($table, $request, $submittedFilters) as $subKey => $subRules) {
                     $path = $subKey === '' ? $strKey : "{$strKey}.{$subKey}";
                     $filterRules[$path] = $subRules;
                 }
@@ -682,6 +698,8 @@ final class TableRequestValidator
     /**
      * @param  list<Column<mixed>>  $visibleColumns
      * @param  list<Filter<Model>>  $visibleFilters
+     * @param  list<TableTab>  $authorizedTabs
+     * @param  array<string, mixed>  $rawInput
      * @return array<string, list<mixed>>
      */
     private function buildRules(
@@ -690,6 +708,8 @@ final class TableRequestValidator
         Request $request,
         array $visibleColumns,
         array $visibleFilters,
+        array $authorizedTabs = [],
+        array $rawInput = [],
     ): array {
         $sortableKeys = [];
 
@@ -702,6 +722,11 @@ final class TableRequestValidator
         $maxSort = $config->allowsMultiSort() ? max(1, $config->getMaxSortColumns()) : 1;
         $searchConfig = $table->search();
 
+        $tabKeys = array_map(
+            static fn (TableTab $tab): string => $tab->getKey(),
+            $authorizedTabs,
+        );
+
         $rules = [
             'page' => ['nullable', 'integer', 'min:1', 'max:'.$config->getMaxPage()],
             'cursor' => ['nullable', 'string', 'max:512'],
@@ -710,7 +735,9 @@ final class TableRequestValidator
             'sort.*.column' => ['required', 'string', Rule::in($sortableKeys)],
             'sort.*.direction' => ['required', 'string', Rule::in(['asc', 'desc'])],
             'filters' => ['nullable', 'array'],
-            'tab' => ['nullable', 'string', 'max:128'],
+            'tab' => $tabKeys !== []
+                ? ['nullable', 'string', 'max:128', Rule::in($tabKeys)]
+                : ['nullable', 'string', 'max:128'],
             'filter_presets' => ['nullable', 'array'],
             'filter_presets.*' => ['string', 'max:128'],
             'group_by' => ['nullable', 'string', 'max:128'],
@@ -724,8 +751,13 @@ final class TableRequestValidator
             $rules['search'] = ['nullable', 'prohibited'];
         }
 
+        /** @var array<string, mixed> $submittedFilters */
+        $submittedFilters = isset($rawInput['filters']) && is_array($rawInput['filters'])
+            ? $rawInput['filters']
+            : [];
+
         foreach ($visibleFilters as $filter) {
-            foreach ($filter->validationRules($request) as $subKey => $subRules) {
+            foreach ($filter->validationRulesForTable($table, $request, $submittedFilters) as $subKey => $subRules) {
                 $path = $subKey === ''
                     ? "filters.{$filter->getKey()}"
                     : "filters.{$filter->getKey()}.{$subKey}";
@@ -765,14 +797,54 @@ final class TableRequestValidator
      * @param  array<string, list<mixed>>  $rules
      * @param  list<string>  $unknownFilterKeys
      */
-    private function makeValidator(array $rawInput, array $rules, array $unknownFilterKeys): \Illuminate\Validation\Validator
-    {
+    private function makeValidator(
+        array $rawInput,
+        array $rules,
+        array $unknownFilterKeys,
+        ?TableConfig $config = null,
+    ): \Illuminate\Validation\Validator {
         $validator = Validator::make($rawInput, $rules);
+        $guardrails = $config?->resolveGuardrails();
 
-        if ($unknownFilterKeys !== []) {
-            $validator->after(static function (\Illuminate\Validation\Validator $v) use ($unknownFilterKeys): void {
+        if ($unknownFilterKeys !== [] || $guardrails !== null) {
+            $validator->after(static function (\Illuminate\Validation\Validator $v) use ($rawInput, $unknownFilterKeys, $guardrails): void {
                 foreach ($unknownFilterKeys as $unknownKey) {
                     $v->errors()->add("filters.{$unknownKey}", "Unknown filter [{$unknownKey}].");
+                }
+
+                if ($guardrails === null) {
+                    return;
+                }
+
+                $maxFilters = $guardrails->getMaxFilterCount();
+
+                if ($maxFilters !== null && isset($rawInput['filters']) && is_array($rawInput['filters'])) {
+                    $activeCount = 0;
+
+                    foreach ($rawInput['filters'] as $val) {
+                        if ($val !== null && $val !== '' && $val !== []) {
+                            $activeCount++;
+                        }
+                    }
+
+                    if ($activeCount > $maxFilters) {
+                        $v->errors()->add('filters', "Too many filters applied (maximum {$maxFilters}).");
+                    }
+                }
+
+                $maxSearchTerms = $guardrails->getMaxSearchTerms();
+
+                if ($maxSearchTerms !== null && isset($rawInput['search']) && is_string($rawInput['search'])) {
+                    $trimmed = trim($rawInput['search']);
+
+                    if ($trimmed !== '') {
+                        $parts = preg_split('/\s+/', $trimmed);
+                        $terms = is_array($parts) ? array_filter($parts, static fn (string $t): bool => $t !== '') : [];
+
+                        if (count($terms) > $maxSearchTerms) {
+                            $v->errors()->add('search', "Too many search terms (maximum {$maxSearchTerms}).");
+                        }
+                    }
                 }
             });
         }
@@ -904,6 +976,7 @@ final class TableRequestValidator
     /**
      * @param  list<Column<mixed>>  $visibleColumns
      * @param  list<Filter<Model>>  $visibleFilters
+     * @param  list<TableTab>  $authorizedTabs
      * @param  array<string, mixed>  $validated
      */
     private function buildState(
@@ -912,6 +985,7 @@ final class TableRequestValidator
         Request $request,
         array $visibleColumns,
         array $visibleFilters,
+        array $authorizedTabs,
         array $validated,
     ): TableQueryState {
         $page = isset($validated['page']) ? max(1, (int) $validated['page']) : 1;
@@ -920,16 +994,37 @@ final class TableRequestValidator
             : null;
         $perPage = isset($validated['per_page']) ? (int) $validated['per_page'] : $config->getDefaultPerPage();
 
-        $sorts = $this->resolveSortClauses($config, $visibleColumns, $validated);
+        $tab = isset($validated['tab']) && is_string($validated['tab']) && $validated['tab'] !== ''
+            ? $validated['tab']
+            : null;
+
+        $activeTab = null;
+
+        if ($tab !== null) {
+            foreach ($authorizedTabs as $candidate) {
+                if ($candidate->getKey() === $tab) {
+                    $activeTab = $candidate;
+
+                    break;
+                }
+            }
+        } elseif ($authorizedTabs !== []) {
+            foreach ($authorizedTabs as $candidate) {
+                if ($candidate->isDefault()) {
+                    $activeTab = $candidate;
+                    $tab = $candidate->getKey();
+
+                    break;
+                }
+            }
+        }
+
+        $sorts = $this->resolveSortClauses($config, $visibleColumns, $validated, $activeTab);
         $search = $table->search() !== null && isset($validated['search']) && is_string($validated['search'])
             ? $validated['search']
             : '';
 
         $filters = $this->resolveFiltersState($visibleFilters, $validated);
-
-        $tab = isset($validated['tab']) && is_string($validated['tab']) && $validated['tab'] !== ''
-            ? $validated['tab']
-            : null;
 
         /** @var list<string> $filterPresets */
         $filterPresets = isset($validated['filter_presets']) && is_array($validated['filter_presets'])
@@ -944,7 +1039,7 @@ final class TableRequestValidator
             : null;
         $mode = isset($validated['mode']) && is_string($validated['mode']) && $validated['mode'] !== ''
             ? $validated['mode']
-            : 'table';
+            : ($activeTab?->getViewMode() ?? 'table');
 
         return new TableQueryState(
             page: $page,
@@ -968,8 +1063,12 @@ final class TableRequestValidator
      * @param  array<string, mixed>  $validated
      * @return list<SortClause>
      */
-    private function resolveSortClauses(TableConfig $config, array $visibleColumns, array $validated): array
-    {
+    private function resolveSortClauses(
+        TableConfig $config,
+        array $visibleColumns,
+        array $validated,
+        ?TableTab $activeTab = null,
+    ): array {
         if (isset($validated['sort']) && is_array($validated['sort']) && $validated['sort'] !== []) {
             $seen = [];
             $clauses = [];
@@ -992,6 +1091,28 @@ final class TableRequestValidator
 
             if ($clauses !== []) {
                 return $clauses;
+            }
+        }
+
+        if ($activeTab !== null && $activeTab->getSort() !== null) {
+            $sortableSet = [];
+
+            foreach ($visibleColumns as $col) {
+                if ($col->isSortable()) {
+                    $sortableSet[$col->getKey()] = true;
+                }
+            }
+
+            $tabClauses = [];
+
+            foreach ($activeTab->getSort() as $entry) {
+                if (isset($sortableSet[$entry['column']])) {
+                    $tabClauses[] = new SortClause($entry['column'], $entry['direction']);
+                }
+            }
+
+            if ($tabClauses !== []) {
+                return $tabClauses;
             }
         }
 

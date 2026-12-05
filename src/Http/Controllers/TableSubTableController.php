@@ -1,0 +1,143 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tabula\Http\Controllers;
+
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\Response;
+use Tabula\AbstractTable;
+use Tabula\Exceptions\InvalidScopeTokenException;
+use Tabula\Routing\ScopedTableResolver;
+use Tabula\Routing\TableRouteRegistry;
+
+/**
+ * Dispatches signed tb_sc_... scoped sub-table and TableModalAction requests through standard table controllers.
+ */
+final class TableSubTableController
+{
+    public function __construct(
+        private readonly TableRouteRegistry $registry,
+        private readonly ScopedTableResolver $resolver,
+        private readonly TableGetController $getController,
+        private readonly TableSetController $setController,
+        private readonly TableActionController $actionController,
+        private readonly TableExportController $exportController,
+        private readonly TableImportController $importController,
+        private readonly TableFilterOptionsController $filterOptionsController,
+        private readonly TableRowDetailController $rowDetailController,
+    ) {}
+
+    public function get(Request $request): Response
+    {
+        return $this->dispatch($request, fn (AbstractTable $table): JsonResponse => $this->getController->handleForTable($table, $request));
+    }
+
+    public function set(Request $request): Response
+    {
+        return $this->dispatch($request, fn (AbstractTable $table): Response => $this->setController->handleForTable($table, $request));
+    }
+
+    public function action(Request $request): Response
+    {
+        return $this->dispatch($request, fn (AbstractTable $table): Response => $this->actionController->handleStoreForTable($table, $request));
+    }
+
+    public function actionModal(Request $request): Response
+    {
+        return $this->dispatch($request, fn (AbstractTable $table): JsonResponse => $this->actionController->handleModalPropsForTable($table, $request));
+    }
+
+    public function actionStatus(Request $request): Response
+    {
+        return $this->dispatch($request, fn (AbstractTable $table): JsonResponse => $this->actionController->handleStatusForTable($table, $request));
+    }
+
+    public function export(Request $request): Response
+    {
+        return $this->dispatch($request, fn (AbstractTable $table): Response => $this->exportController->handleStoreForTable($table, $request));
+    }
+
+    public function exportDownload(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): Response => $this->exportController->handleDownloadForTable($table, $request),
+            checkContract: false,
+        );
+    }
+
+    public function exportStatus(Request $request): Response
+    {
+        return $this->dispatch($request, fn (AbstractTable $table): JsonResponse => $this->exportController->handleStatusForTable($table, $request));
+    }
+
+    public function importTemplate(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): Response => $this->importController->handleTemplateForTable($table, $request),
+            checkContract: false,
+        );
+    }
+
+    public function importPreview(Request $request): Response
+    {
+        return $this->dispatch($request, fn (AbstractTable $table): Response => $this->importController->handlePreviewForTable($table, $request));
+    }
+
+    public function importErrors(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): Response => $this->importController->handleErrorsForTable($table, $request),
+            checkContract: false,
+        );
+    }
+
+    public function import(Request $request): Response
+    {
+        return $this->dispatch($request, fn (AbstractTable $table): Response => $this->importController->handleStoreForTable($table, $request));
+    }
+
+    public function importStatus(Request $request): Response
+    {
+        return $this->dispatch($request, fn (AbstractTable $table): JsonResponse => $this->importController->handleStatusForTable($table, $request));
+    }
+
+    public function filterOptions(Request $request): Response
+    {
+        return $this->dispatch($request, fn (AbstractTable $table): JsonResponse => $this->filterOptionsController->handleForTable($table, $request));
+    }
+
+    public function rowDetails(Request $request): Response
+    {
+        return $this->dispatch($request, fn (AbstractTable $table): JsonResponse => $this->rowDetailController->handleForTable($table, $request));
+    }
+
+    /**
+     * @param  callable(AbstractTable<mixed>): Response  $handler
+     */
+    private function dispatch(Request $request, callable $handler, bool $checkContract = true): Response
+    {
+        if ($checkContract) {
+            $mismatch = $this->registry->contractMismatchResponse($request);
+
+            if ($mismatch !== null) {
+                return $mismatch;
+            }
+        }
+
+        try {
+            [, $table] = $this->resolver->resolve($request);
+        } catch (InvalidScopeTokenException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'code' => 'invalid_scope_token',
+            ], 403);
+        }
+
+        return $handler($table);
+    }
+}

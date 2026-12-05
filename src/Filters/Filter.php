@@ -11,8 +11,11 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Support\Traits\Macroable;
+use Tabula\AbstractTable;
 use Tabula\Columns\Column;
 use Tabula\Query\TableQueryContext;
+use Tabula\Query\TableQueryEngine;
+use Tabula\Support\JsonPathSql;
 
 /**
  * Base declarative filter definition deriving UI schema, validation rules, and query clauses.
@@ -28,6 +31,16 @@ abstract class Filter
     protected string $label;
 
     protected string $column;
+
+    protected ?string $jsonPath = null;
+
+    protected ?string $dependsOn = null;
+
+    protected ?Closure $dependsOnScope = null;
+
+    protected bool $clearOnParentChange = true;
+
+    protected bool $disabledWhenParentEmpty = false;
 
     protected ?Closure $queryCallback = null;
 
@@ -59,6 +72,37 @@ abstract class Filter
     public function column(string $column): static
     {
         $this->column = $column;
+
+        return $this;
+    }
+
+    public function jsonPath(string $path): static
+    {
+        $normalized = JsonPathSql::toEloquentAttribute($path);
+        $this->jsonPath = $normalized;
+        $this->column = $normalized;
+
+        return $this;
+    }
+
+    public function dependsOn(string $parentFilter, Closure $scope): static
+    {
+        $this->dependsOn = $parentFilter;
+        $this->dependsOnScope = $scope;
+
+        return $this;
+    }
+
+    public function clearOnParentChange(bool $clear = true): static
+    {
+        $this->clearOnParentChange = $clear;
+
+        return $this;
+    }
+
+    public function disabledWhenParentEmpty(bool $disabled = true): static
+    {
+        $this->disabledWhenParentEmpty = $disabled;
 
         return $this;
     }
@@ -111,6 +155,18 @@ abstract class Filter
     abstract public function validationRules(Request $request): array;
 
     /**
+     * Table-aware validation rule map allowing async/cascading filters to verify values against scoped queries.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $allFilterValues
+     * @return array<string, list<mixed>>
+     */
+    public function validationRulesForTable(AbstractTable $table, Request $request, array $allFilterValues = []): array
+    {
+        return $this->validationRules($request);
+    }
+
+    /**
      * @param  Builder<TRow>  $query
      */
     abstract public function apply(Builder $query, mixed $value, TableQueryContext $context): void;
@@ -137,6 +193,36 @@ abstract class Filter
     public function getColumn(): string
     {
         return $this->column;
+    }
+
+    public function getJsonPath(): ?string
+    {
+        return $this->jsonPath;
+    }
+
+    public function hasJsonPath(): bool
+    {
+        return $this->jsonPath !== null;
+    }
+
+    public function getDependsOn(): ?string
+    {
+        return $this->dependsOn;
+    }
+
+    public function getDependsOnScope(): ?Closure
+    {
+        return $this->dependsOnScope;
+    }
+
+    public function shouldClearOnParentChange(): bool
+    {
+        return $this->clearOnParentChange;
+    }
+
+    public function isDisabledWhenParentEmpty(): bool
+    {
+        return $this->disabledWhenParentEmpty;
     }
 
     public function getDefault(): mixed
@@ -168,13 +254,15 @@ abstract class Filter
             'type' => $this->type(),
             'placeholder' => $this->placeholder,
             'default' => $this->default,
+            'depends_on' => $this->dependsOn,
+            'disabled_when_parent_empty' => $this->disabledWhenParentEmpty,
             'meta' => $this->meta,
         ];
     }
 
     protected function usesDotRelation(): bool
     {
-        return str_contains($this->column, '.');
+        return $this->jsonPath === null && str_contains($this->column, '.');
     }
 
     /**
@@ -207,6 +295,429 @@ abstract class Filter
         }
 
         $callback($query, $query->getModel()->qualifyColumn($this->column));
+    }
+
+    /**
+     * Apply parent dependsOn scope to an options query when a non-empty parent filter value is present.
+     *
+     * @param  Builder<Model>  $query
+     * @param  array<string, mixed>  $parentValues
+     */
+    protected function applyDependsOnScope(Builder $query, array $parentValues, Request $request): void
+    {
+        if ($this->dependsOn === null || $this->dependsOnScope === null) {
+            return;
+        }
+
+        $parentValue = $parentValues[$this->dependsOn] ?? null;
+
+        if ($this->isEmptyFilterValue($parentValue)) {
+            return;
+        }
+
+        ($this->dependsOnScope)($query, $parentValue, $request);
+    }
+
+    /**
+     * @param  array<string, mixed>  $parentValues
+     */
+    protected function isMissingRequiredParent(array $parentValues): bool
+    {
+        if (! $this->disabledWhenParentEmpty || $this->dependsOn === null) {
+            return false;
+        }
+
+        return $this->isEmptyFilterValue($parentValues[$this->dependsOn] ?? null);
+    }
+
+    protected function isEmptyFilterValue(mixed $value): bool
+    {
+        return $value === null || $value === '' || $value === [];
+    }
+
+    /**
+     * Shared paginated option resolver for SelectFilter and MultiSelectFilter.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $depends
+     * @param  array<int|string, mixed>|Closure|class-string<BackedEnum>  $staticOptions
+     * @return array{options: list<array{value: string, label: string}>, has_more: bool}
+     */
+    protected function queryFilterOptions(
+        AbstractTable $table,
+        Request $request,
+        string $search,
+        int $page,
+        int $perPage,
+        array $depends,
+        ?Closure $asyncBaseQuery,
+        ?Closure $asyncSearchUsing,
+        string $asyncValueKey,
+        string $asyncLabelKey,
+        bool $optionsFromQuery,
+        ?string $optionsLabelColumn,
+        ?string $optionsValueColumn,
+        array|Closure|string $staticOptions,
+    ): array {
+        if ($this->isMissingRequiredParent($depends)) {
+            return [
+                'options' => [],
+                'has_more' => false,
+            ];
+        }
+
+        $trimmed = trim($search);
+        $offset = max(0, ($page - 1) * $perPage);
+
+        if ($asyncBaseQuery !== null) {
+            /** @var Builder<Model> $query */
+            $query = $asyncBaseQuery($request);
+            $this->applyDependsOnScope($query, $depends, $request);
+
+            if ($trimmed !== '') {
+                if ($asyncSearchUsing !== null) {
+                    $asyncSearchUsing($query, $trimmed, $request);
+                } else {
+                    $this->applyOptionLikeFilter($query, $query->getModel()->qualifyColumn($asyncLabelKey), $trimmed);
+                }
+            }
+
+            if (empty($query->getQuery()->orders)) {
+                $query->orderBy($query->getModel()->qualifyColumn($asyncLabelKey));
+            }
+
+            $rows = $query->offset($offset)->limit($perPage + 1)->get();
+            $hasMore = $rows->count() > $perPage;
+            $items = [];
+
+            foreach ($rows->take($perPage) as $row) {
+                $val = data_get($row, $asyncValueKey);
+                $lbl = data_get($row, $asyncLabelKey);
+
+                if ($val === null) {
+                    continue;
+                }
+
+                $items[] = [
+                    'value' => $this->stringifyOptionScalar($val),
+                    'label' => $lbl !== null ? $this->stringifyOptionScalar($lbl) : $this->stringifyOptionScalar($val),
+                ];
+            }
+
+            return [
+                'options' => $items,
+                'has_more' => $hasMore,
+            ];
+        }
+
+        if ($optionsFromQuery) {
+            $query = $table->query();
+            $config = $table->resolveConfig();
+            TableQueryEngine::applyReadConnectionToBuilder($query, $config, $request, $table);
+            $this->applyDependsOnScope($query, $depends, $request);
+
+            if ($this->jsonPath !== null) {
+                $expr = JsonPathSql::extract($query, $this->jsonPath);
+                $base = (clone $query)
+                    ->toBase()
+                    ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
+                    ->cloneWithoutBindings(['select', 'order'])
+                    ->selectRaw("{$expr} AS tabula_opt_val")
+                    ->distinct()
+                    ->whereRaw("{$expr} IS NOT NULL");
+
+                if ($trimmed !== '') {
+                    $this->applyRawOptionLikeFilter($base, $query->getConnection()->getDriverName(), $expr, $trimmed);
+                }
+
+                $rows = $base
+                    ->orderByRaw("{$expr} ASC")
+                    ->offset($offset)
+                    ->limit($perPage + 1)
+                    ->get();
+
+                $hasMore = $rows->count() > $perPage;
+                $items = [];
+
+                foreach ($rows->take($perPage) as $row) {
+                    $val = $row->tabula_opt_val ?? null;
+
+                    if ($val === null || $val === '') {
+                        continue;
+                    }
+
+                    $str = $this->stringifyOptionScalar($val);
+                    $items[] = [
+                        'value' => $str,
+                        'label' => $str,
+                    ];
+                }
+
+                return [
+                    'options' => $items,
+                    'has_more' => $hasMore,
+                ];
+            }
+
+            $valueCol = $optionsValueColumn ?? $this->column;
+            $labelCol = $optionsLabelColumn ?? $valueCol;
+            $qualifiedVal = $query->getModel()->qualifyColumn($valueCol);
+            $qualifiedLbl = $query->getModel()->qualifyColumn($labelCol);
+
+            $base = (clone $query)
+                ->toBase()
+                ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
+                ->cloneWithoutBindings(['select', 'order']);
+
+            $grammar = $base->getGrammar();
+
+            if ($qualifiedVal === $qualifiedLbl) {
+                $base->selectRaw($grammar->wrap($qualifiedVal).' AS tabula_opt_val')
+                    ->distinct()
+                    ->whereNotNull($qualifiedVal);
+            } else {
+                $base->selectRaw($grammar->wrap($qualifiedVal).' AS tabula_opt_val, '.$grammar->wrap($qualifiedLbl).' AS tabula_opt_label')
+                    ->distinct()
+                    ->whereNotNull($qualifiedVal);
+            }
+
+            if ($trimmed !== '') {
+                $this->applyRawOptionLikeFilter(
+                    $base,
+                    $query->getConnection()->getDriverName(),
+                    $grammar->wrap($qualifiedLbl),
+                    $trimmed,
+                );
+            }
+
+            $orderCol = $qualifiedVal === $qualifiedLbl ? 'tabula_opt_val' : 'tabula_opt_label';
+            $rows = $base
+                ->orderBy($orderCol, 'asc')
+                ->offset($offset)
+                ->limit($perPage + 1)
+                ->get();
+
+            $hasMore = $rows->count() > $perPage;
+            $items = [];
+
+            foreach ($rows->take($perPage) as $row) {
+                $val = $row->tabula_opt_val ?? null;
+
+                if ($val === null || $val === '') {
+                    continue;
+                }
+
+                $lbl = $qualifiedVal === $qualifiedLbl ? $val : ($row->tabula_opt_label ?? $val);
+                $items[] = [
+                    'value' => $this->stringifyOptionScalar($val),
+                    'label' => $this->stringifyOptionScalar($lbl),
+                ];
+            }
+
+            return [
+                'options' => $items,
+                'has_more' => $hasMore,
+            ];
+        }
+
+        $all = $this->normalizeOptions($staticOptions, $request);
+
+        if ($trimmed !== '') {
+            $all = array_values(array_filter(
+                $all,
+                static fn (array $opt): bool => mb_stripos($opt['label'], $trimmed, 0, 'UTF-8') !== false
+                    || mb_stripos($opt['value'], $trimmed, 0, 'UTF-8') !== false,
+            ));
+        }
+
+        $slice = array_slice($all, $offset, $perPage + 1);
+        $hasMore = count($slice) > $perPage;
+
+        return [
+            'options' => array_slice($slice, 0, $perPage),
+            'has_more' => $hasMore,
+        ];
+    }
+
+    /**
+     * Shared tenant-safe selected-option hydration for SelectFilter and MultiSelectFilter.
+     *
+     * @param  list<string|int>  $selectedValues
+     * @param  AbstractTable<mixed>|null  $table
+     * @param  array<string, mixed>  $allFilterValues
+     * @param  array<int|string, mixed>|Closure|class-string<BackedEnum>  $staticOptions
+     * @return list<array{value: string, label: string}>
+     */
+    protected function resolveSelectedOptions(
+        array $selectedValues,
+        Request $request,
+        ?AbstractTable $table,
+        array $allFilterValues,
+        ?Closure $asyncBaseQuery,
+        string $asyncValueKey,
+        string $asyncLabelKey,
+        bool $optionsFromQuery,
+        ?string $optionsLabelColumn,
+        ?string $optionsValueColumn,
+        array|Closure|string $staticOptions,
+    ): array {
+        $normalized = array_values(array_unique(array_filter(
+            array_map(static fn (mixed $v): string => is_scalar($v) ? (string) $v : '', $selectedValues),
+            static fn (string $v): bool => $v !== '',
+        )));
+
+        if ($normalized === [] || $this->isMissingRequiredParent($allFilterValues)) {
+            return [];
+        }
+
+        if ($asyncBaseQuery !== null) {
+            /** @var Builder<Model> $query */
+            $query = $asyncBaseQuery($request);
+            $this->applyDependsOnScope($query, $allFilterValues, $request);
+
+            $qualifiedKey = $query->getModel()->qualifyColumn($asyncValueKey);
+            $rows = $query->whereIn($qualifiedKey, $normalized)->get();
+            $items = [];
+
+            foreach ($rows as $row) {
+                $val = data_get($row, $asyncValueKey);
+                $lbl = data_get($row, $asyncLabelKey);
+
+                if ($val === null) {
+                    continue;
+                }
+
+                $items[] = [
+                    'value' => $this->stringifyOptionScalar($val),
+                    'label' => $lbl !== null ? $this->stringifyOptionScalar($lbl) : $this->stringifyOptionScalar($val),
+                ];
+            }
+
+            return $items;
+        }
+
+        if ($optionsFromQuery && $table !== null) {
+            $query = $table->query();
+            $config = $table->resolveConfig();
+            TableQueryEngine::applyReadConnectionToBuilder($query, $config, $request, $table);
+            $this->applyDependsOnScope($query, $allFilterValues, $request);
+
+            if ($this->jsonPath !== null) {
+                $expr = JsonPathSql::extract($query, $this->jsonPath);
+                $rows = (clone $query)
+                    ->toBase()
+                    ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
+                    ->cloneWithoutBindings(['select', 'order'])
+                    ->selectRaw("{$expr} AS tabula_opt_val")
+                    ->distinct()
+                    ->whereIn(JsonPathSql::expression($query, $this->jsonPath), $normalized)
+                    ->get();
+
+                $items = [];
+
+                foreach ($rows as $row) {
+                    $val = $row->tabula_opt_val ?? null;
+
+                    if ($val === null || $val === '') {
+                        continue;
+                    }
+
+                    $str = $this->stringifyOptionScalar($val);
+                    $items[] = ['value' => $str, 'label' => $str];
+                }
+
+                return $items;
+            }
+
+            $valueCol = $optionsValueColumn ?? $this->column;
+            $labelCol = $optionsLabelColumn ?? $valueCol;
+            $qualifiedVal = $query->getModel()->qualifyColumn($valueCol);
+            $qualifiedLbl = $query->getModel()->qualifyColumn($labelCol);
+
+            $base = (clone $query)
+                ->toBase()
+                ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
+                ->cloneWithoutBindings(['select', 'order'])
+                ->whereIn($qualifiedVal, $normalized)
+                ->distinct();
+
+            $grammar = $base->getGrammar();
+
+            if ($qualifiedVal === $qualifiedLbl) {
+                $base->selectRaw($grammar->wrap($qualifiedVal).' AS tabula_opt_val');
+            } else {
+                $base->selectRaw($grammar->wrap($qualifiedVal).' AS tabula_opt_val, '.$grammar->wrap($qualifiedLbl).' AS tabula_opt_label');
+            }
+
+            $rows = $base->get();
+            $items = [];
+
+            foreach ($rows as $row) {
+                $val = $row->tabula_opt_val ?? null;
+
+                if ($val === null || $val === '') {
+                    continue;
+                }
+
+                $lbl = $qualifiedVal === $qualifiedLbl ? $val : ($row->tabula_opt_label ?? $val);
+                $items[] = [
+                    'value' => $this->stringifyOptionScalar($val),
+                    'label' => $this->stringifyOptionScalar($lbl),
+                ];
+            }
+
+            return $items;
+        }
+
+        $all = $this->normalizeOptions($staticOptions, $request);
+
+        return array_values(array_filter(
+            $all,
+            static fn (array $opt): bool => in_array($opt['value'], $normalized, true),
+        ));
+    }
+
+    /**
+     * @param  Builder<Model>  $query
+     */
+    private function applyOptionLikeFilter(Builder $query, string $qualifiedColumn, string $search): void
+    {
+        $this->applyRawOptionLikeFilter(
+            $query->getQuery(),
+            $query->getConnection()->getDriverName(),
+            $query->getQuery()->getGrammar()->wrap($qualifiedColumn),
+            $search,
+        );
+    }
+
+    private function applyRawOptionLikeFilter(
+        \Illuminate\Database\Query\Builder $base,
+        string $driver,
+        string $wrappedExpression,
+        string $search,
+    ): void {
+        $escaped = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $search);
+        $pattern = "%{$escaped}%";
+
+        if ($driver === 'pgsql') {
+            $base->whereRaw("{$wrappedExpression} ILIKE ? ESCAPE '\\'", [$pattern]);
+
+            return;
+        }
+
+        $base->whereRaw(
+            "LOWER({$wrappedExpression}) LIKE ? ESCAPE '\\'",
+            [mb_strtolower($pattern, 'UTF-8')],
+        );
+    }
+
+    private function stringifyOptionScalar(mixed $value): string
+    {
+        if ($value instanceof BackedEnum) {
+            return (string) $value->value;
+        }
+
+        return (string) $value;
     }
 
     /**

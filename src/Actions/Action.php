@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tabula\Actions;
 
 use Closure;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -19,6 +20,9 @@ use Tabula\Enums\ActionVariant;
 use Tabula\Enums\DetailPresentation;
 use Tabula\Enums\ExecutionMode;
 use Tabula\Enums\RouteDispatch;
+use Tabula\Routing\SubTableScopeToken;
+use Tabula\Security\PolicyResolver;
+use Tabula\Security\RowKeyEncoderManager;
 use Tabula\TableContext;
 
 /**
@@ -39,6 +43,10 @@ abstract class Action
     protected ActionType $type = ActionType::Function;
 
     protected bool|Closure $authorize = true;
+
+    protected bool $explicitAuthorize = false;
+
+    protected ?string $policyAbility = null;
 
     protected ?Closure $authorizeMany = null;
 
@@ -87,6 +95,11 @@ abstract class Action
     protected array|Closure $modalProps = [];
 
     protected ?Closure $modalLazyProps = null;
+
+    /** @var class-string<AbstractTable>|null */
+    protected ?string $tableModalClass = null;
+
+    protected ?Closure $tableModalConfigure = null;
 
     // Download primitive config
     protected ?Closure $downloadHandler = null;
@@ -182,8 +195,38 @@ abstract class Action
     public function authorize(bool|Closure $callback): static
     {
         $this->authorize = $callback;
+        $this->explicitAuthorize = true;
 
         return $this;
+    }
+
+    public function hasExplicitAuthorize(): bool
+    {
+        return $this->explicitAuthorize;
+    }
+
+    public function policyAbility(?string $ability): static
+    {
+        $this->policyAbility = $ability;
+
+        return $this;
+    }
+
+    public function getPolicyAbility(): ?string
+    {
+        if ($this->policyAbility !== null) {
+            return $this->policyAbility;
+        }
+
+        return match (true) {
+            $this instanceof CreateAction => 'create',
+            $this instanceof EditAction, $this instanceof BulkEditAction => 'update',
+            $this instanceof ForceDeleteAction => 'forceDelete',
+            $this instanceof RestoreAction => 'restore',
+            $this instanceof DeleteAction => 'delete',
+            $this instanceof OpenDetailAction => 'view',
+            default => null,
+        };
     }
 
     public function authorizeMany(Closure $callback): static
@@ -346,26 +389,36 @@ abstract class Action
         DetailPresentation $presentation = DetailPresentation::Modal,
         string $drawerWidth = 'xl',
     ): static {
+        $this->tableModalClass = $tableClass;
+        $this->tableModalConfigure = $configure;
+
         return $this->modal(
             component: 'tabula:table-modal',
             presentation: $presentation,
             props: ['table_class' => $tableClass],
-            lazyProps: static function (mixed $row, Request $request) use ($tableClass, $configure): array {
-                /** @var AbstractTable<mixed> $subTable */
-                $subTable = Container::getInstance()->make($tableClass)->withContext(TableContext::fromRequest($request));
-
-                if ($configure !== null) {
-                    $configured = $configure($subTable, $row, $request);
-
-                    if ($configured instanceof AbstractTable) {
-                        $subTable = $configured;
-                    }
-                }
-
-                return $subTable->toInertiaProp($request);
+            lazyProps: function (mixed $row, Request $request) use ($tableClass, $configure): array {
+                return $this->hydrateTableModalPayload($tableClass, $configure, $row, $request, null);
             },
             drawerWidth: $drawerWidth,
         );
+    }
+
+    public function isTableModal(): bool
+    {
+        return $this->tableModalClass !== null;
+    }
+
+    /**
+     * @return class-string<AbstractTable>|null
+     */
+    public function getTableModalClass(): ?string
+    {
+        return $this->tableModalClass;
+    }
+
+    public function getTableModalConfigure(): ?Closure
+    {
+        return $this->tableModalConfigure;
     }
 
     public function download(Closure $handler): static
@@ -763,6 +816,30 @@ abstract class Action
      */
     public function resolveModalProps(Request $request, mixed $row = null): array
     {
+        return $this->resolveModalPropsWithParent($request, $row, null);
+    }
+
+    /**
+     * @param  TRow|null  $row
+     * @param  AbstractTable<mixed>|null  $parentTable
+     * @return array<string, mixed>
+     */
+    public function resolveModalPropsForTable(?AbstractTable $parentTable, Request $request, mixed $row = null): array
+    {
+        if ($this->tableModalClass !== null && $parentTable !== null) {
+            return $this->resolveModalPropsWithParent($request, $row, $parentTable);
+        }
+
+        return $this->resolveModalProps($request, $row);
+    }
+
+    /**
+     * @param  TRow|null  $row
+     * @param  AbstractTable<mixed>|null  $parentTable
+     * @return array<string, mixed>
+     */
+    private function resolveModalPropsWithParent(Request $request, mixed $row = null, ?AbstractTable $parentTable = null): array
+    {
         $props = [];
 
         if (is_array($this->modalProps)) {
@@ -770,6 +847,18 @@ abstract class Action
         } elseif ($this->modalProps instanceof Closure) {
             $resolved = ($this->modalProps)($row, $request);
             $props = is_array($resolved) ? $resolved : [];
+        }
+
+        if ($this->tableModalClass !== null && $parentTable !== null) {
+            $lazy = $this->hydrateTableModalPayload(
+                $this->tableModalClass,
+                $this->tableModalConfigure,
+                $row,
+                $request,
+                $parentTable,
+            );
+
+            return array_merge($props, $lazy);
         }
 
         if ($this->modalLazyProps !== null) {
@@ -781,6 +870,128 @@ abstract class Action
         }
 
         return $props;
+    }
+
+    /**
+     * @param  class-string<AbstractTable>  $tableClass
+     * @param  AbstractTable<mixed>|null  $parentTable
+     * @return array<string, mixed>
+     */
+    private function hydrateTableModalPayload(
+        string $tableClass,
+        ?Closure $configure,
+        mixed $row,
+        Request $request,
+        ?AbstractTable $parentTable,
+    ): array {
+        $container = Container::getInstance();
+
+        if ($parentTable === null) {
+            /** @var AbstractTable<mixed> $subTable */
+            $subTable = $container->make($tableClass)->withContext(TableContext::fromRequest($request));
+
+            if ($configure !== null) {
+                $configured = $configure($subTable, $row, $request);
+
+                if ($configured instanceof AbstractTable) {
+                    $subTable = $configured;
+                }
+            }
+
+            return $subTable->toInertiaProp($this->duplicateCleanSubRequest($request));
+        }
+
+        $parentContext = $parentTable->context();
+        $parentConfig = $parentTable->resolveConfig();
+        $encoders = $container->make(RowKeyEncoderManager::class);
+        $scopeTokenHelper = $container->make(SubTableScopeToken::class);
+
+        $rootTableClass = $parentContext->rootTableClass() ?? $parentTable::class;
+        $rootRoutePrefix = $parentContext->rootRoutePrefix() ?? $parentConfig->getRouteNamePrefix();
+        $rootTable = $rootTableClass === $parentTable::class
+            ? $parentTable
+            : $container->make($rootTableClass)->withContext($parentContext)->forRoutePrefix($rootRoutePrefix);
+
+        $encodedRowKey = '';
+
+        if ($row !== null) {
+            $rawId = data_get($row, $parentConfig->getRowKey());
+
+            if (is_int($rawId) || (is_string($rawId) && $rawId !== '')) {
+                $encodedRowKey = $encoders
+                    ->encoder($parentConfig->getRowKeyEncoder())
+                    ->encode(
+                        $rawId,
+                        $encoders->tableScope($parentTable),
+                        $encoders->routeScope($parentTable),
+                        $encoders->actorScope($request),
+                    );
+            }
+        }
+
+        $chain = $parentContext->scopeChain();
+        $chain[] = [
+            'type' => 'table_modal',
+            'key' => $this->key,
+            'row_key' => $encodedRowKey,
+        ];
+
+        $scopeToken = $scopeTokenHelper->encode(
+            $chain,
+            $encoders->tableScope($rootTable),
+            $encoders->routeScope($rootTable),
+        );
+
+        $childContext = $parentContext->withScope(
+            $scopeToken,
+            $rootTableClass,
+            $rootRoutePrefix,
+            $chain,
+        );
+
+        if ($row !== null) {
+            $childContext = $childContext->withBoundParent($parentTable, $row);
+        }
+
+        /** @var AbstractTable<mixed> $subTable */
+        $subTable = $container->make($tableClass)->withContext($childContext);
+
+        if ($configure !== null) {
+            $configured = $configure($subTable, $row, $request);
+
+            if ($configured instanceof AbstractTable) {
+                $subTable = $configured;
+            }
+        }
+
+        $preserved = $subTable->context()->withScope($scopeToken, $rootTableClass, $rootRoutePrefix, $chain);
+
+        if ($row !== null) {
+            $preserved = $preserved->withBoundParent($parentTable, $row);
+        }
+
+        $subTable = $subTable->withContext($preserved);
+
+        $subConfig = $subTable->resolveConfig();
+
+        if (! PolicyResolver::authorizeTable($subTable, $subConfig, $request)) {
+            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
+
+        return $subTable->toInertiaProp($this->duplicateCleanSubRequest($request));
+    }
+
+    private function duplicateCleanSubRequest(Request $request): Request
+    {
+        $subRequest = $request->duplicate(query: []);
+        $subRequest->setUserResolver($request->getUserResolver());
+        $subRequest->setRouteResolver($request->getRouteResolver());
+
+        if ($request->hasSession()) {
+            $subRequest->setLaravelSession($request->session());
+        }
+
+        return $subRequest;
     }
 
     /**
