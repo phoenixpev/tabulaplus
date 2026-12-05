@@ -10,7 +10,10 @@ export function createDefaultTabulaContext(): TabulaContext {
         icons: {},
         formatters: {},
         components: {},
+        views: {},
         themes: {},
+        mapAdapter: undefined,
+        echo: undefined,
         t: undefined,
     }
 }
@@ -23,7 +26,10 @@ export const TabulaPlugin: ObjectPlugin<[TabulaPluginOptions?]> = {
             icons: options.icons ?? {},
             formatters: options.formatters ?? {},
             components: options.components ?? {},
+            views: options.views ?? {},
             themes: options.themes ?? {},
+            mapAdapter: options.mapAdapter,
+            echo: options.echo,
             t: options.t,
         }
 

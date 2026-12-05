@@ -1,0 +1,388 @@
+<script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
+import { computed, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
+import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
+import { translate } from '../formatters'
+import { resolveIcon } from '../icons'
+import { useTabulaContext } from '../plugin'
+import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
+import type { ActionSchema } from '../types/schema'
+
+interface CommandItem {
+    id: string
+    category: string
+    label: string
+    keywords: string
+    execute: () => void | Promise<void>
+}
+
+const props = defineProps<{
+    table: UseServerTableReturn<TCells>
+    open: boolean
+    ui?: DataTableUiClasses | undefined
+}>()
+
+const emit = defineEmits<{
+    close: []
+    'open-export': []
+    'open-import': []
+}>()
+
+const plugin = useTabulaContext()
+const commandIcon = computed(() => resolveIcon('command', plugin.icons))
+const searchIcon = computed(() => resolveIcon('search', plugin.icons))
+const closeIcon = computed(() => resolveIcon('x', plugin.icons))
+
+const panelRef = useTemplateRef<HTMLElement>('panelEl')
+const searchQuery = shallowRef('')
+const activeIndex = shallowRef(0)
+
+useDialogFocusTrap(
+    computed(() => props.open),
+    panelRef,
+    () => emit('close'),
+)
+
+watch(
+    () => props.open,
+    (isOpen) => {
+        props.table.registerActiveOverlay('command-palette', isOpen)
+        if (isOpen) {
+            searchQuery.value = ''
+            activeIndex.value = 0
+        }
+    },
+    { immediate: true },
+)
+
+onScopeDispose(() => {
+    props.table.registerActiveOverlay('command-palette', false)
+})
+
+function flattenActions(actions: readonly ActionSchema[]): ActionSchema[] {
+    const out: ActionSchema[] = []
+    for (const action of actions) {
+        if (action.type === 'group') {
+            out.push(...flattenActions(action.actions))
+        } else {
+            out.push(action)
+        }
+    }
+    return out
+}
+
+const allCommands = computed<CommandItem[]>(() => {
+    const schema = props.table.schema.value
+    const list: CommandItem[] = []
+
+    for (const view of props.table.views.value) {
+        list.push({
+            id: `view:${view.id}`,
+            category: 'View',
+            label: view.name,
+            keywords: `view saved ${view.group ?? ''} ${view.name}`,
+            execute: () => props.table.applyView(view.id),
+        })
+    }
+
+    for (const mode of schema.view_modes) {
+        list.push({
+            id: `mode:${mode.key}`,
+            category: 'Layout',
+            label: `Switch to ${mode.label}`,
+            keywords: `view mode layout ${mode.key} ${mode.label}`,
+            execute: () => props.table.setViewMode(mode.key),
+        })
+    }
+
+    for (const colSet of schema.column_sets) {
+        list.push({
+            id: `column-set:${colSet.key}`,
+            category: 'Columns',
+            label: colSet.label,
+            keywords: `column set ${colSet.key} ${colSet.label}`,
+            execute: () => props.table.applyColumnSet(colSet.key),
+        })
+    }
+
+    for (const preset of schema.filter_presets ?? []) {
+        const isActive = props.table.activeFilterPresets.value.includes(preset.key)
+        list.push({
+            id: `preset:${preset.key}`,
+            category: 'Filter Preset',
+            label: `${isActive ? 'Disable' : 'Apply'} preset: ${preset.label}`,
+            keywords: `filter preset ${preset.key} ${preset.label}`,
+            execute: () => props.table.toggleFilterPreset(preset.key),
+        })
+    }
+
+    for (const tab of schema.tabs) {
+        list.push({
+            id: `tab:${tab.key}`,
+            category: 'Tab',
+            label: `Tab: ${tab.label}`,
+            keywords: `tab ${tab.key} ${tab.label}`,
+            execute: () => props.table.setTab(tab.key),
+        })
+    }
+
+    for (const groupOpt of schema.group_by_options) {
+        list.push({
+            id: `group:${groupOpt.key}`,
+            category: 'Group By',
+            label: `Group by ${groupOpt.label}`,
+            keywords: `group by ${groupOpt.key} ${groupOpt.label}`,
+            execute: () => props.table.setGroupBy(groupOpt.key),
+        })
+    }
+
+    if (props.table.groupBy.value !== null) {
+        list.push({
+            id: 'group:none',
+            category: 'Group By',
+            label: translate(schema, plugin.t, 'group_by.none'),
+            keywords: 'clear ungroup group by none',
+            execute: () => props.table.setGroupBy(null),
+        })
+    }
+
+    for (const action of flattenActions(schema.header_actions)) {
+        list.push({
+            id: `header-action:${action.key}`,
+            category: 'Action',
+            label: action.label,
+            keywords: `header action ${action.key} ${action.label}`,
+            execute: async () => {
+                await props.table.triggerAction(action, 'table')
+            },
+        })
+    }
+
+    if (props.table.selectedCount.value > 0) {
+        for (const action of flattenActions(schema.bulk_actions)) {
+            if (!props.table.canRunBulkAction(action)) {
+                continue
+            }
+            list.push({
+                id: `bulk-action:${action.key}`,
+                category: 'Bulk Action',
+                label: action.label,
+                keywords: `bulk selected action ${action.key} ${action.label}`,
+                execute: async () => {
+                    await props.table.triggerAction(action, 'bulk')
+                },
+            })
+        }
+    }
+
+    if (schema.capabilities.exports && schema.exports !== null) {
+        list.push({
+            id: 'utility:export',
+            category: 'Export',
+            label: translate(schema, plugin.t, 'exports.label'),
+            keywords: 'export csv xlsx download',
+            execute: () => emit('open-export'),
+        })
+    }
+
+    if (schema.capabilities.imports && schema.imports) {
+        list.push({
+            id: 'utility:import',
+            category: 'Import',
+            label: translate(schema, plugin.t, 'imports.label'),
+            keywords: 'import csv xlsx upload',
+            execute: () => emit('open-import'),
+        })
+    }
+
+    if (schema.capabilities.batch_cell_editing) {
+        list.push({
+            id: 'utility:batch-edit',
+            category: 'Edit',
+            label: props.table.isBatchEditMode.value ? 'Exit batch edit mode' : 'Enter batch edit mode',
+            keywords: 'batch edit spreadsheet cells',
+            execute: () => props.table.toggleBatchEditMode(),
+        })
+    }
+
+    if (schema.charts_enabled) {
+        list.push({
+            id: 'utility:charts',
+            category: 'Analytics',
+            label: props.table.isChartsExpanded.value
+                ? translate(schema, plugin.t, 'charts.hide')
+                : translate(schema, plugin.t, 'charts.show'),
+            keywords: 'charts analytics toggle',
+            execute: async () => {
+                await props.table.toggleCharts()
+            },
+        })
+    }
+
+    if (schema.capabilities.printable && typeof window !== 'undefined' && typeof window.print === 'function') {
+        list.push({
+            id: 'utility:print',
+            category: 'Utility',
+            label: 'Print table',
+            keywords: 'print report',
+            execute: () => window.print(),
+        })
+    }
+
+    if (props.table.hasActiveFilters.value) {
+        list.push({
+            id: 'utility:clear-filters',
+            category: 'Filters',
+            label: translate(schema, plugin.t, 'empty.clear_filters'),
+            keywords: 'reset clear filters search',
+            execute: () => props.table.clearAllFilters(),
+        })
+    }
+
+    return list
+})
+
+const filteredCommands = computed<CommandItem[]>(() => {
+    const q = searchQuery.value.trim().toLowerCase()
+    if (q === '') {
+        return allCommands.value
+    }
+    return allCommands.value.filter(
+        (cmd) =>
+            cmd.label.toLowerCase().includes(q) ||
+            cmd.category.toLowerCase().includes(q) ||
+            cmd.keywords.toLowerCase().includes(q),
+    )
+})
+
+watch(filteredCommands, (next) => {
+    if (next.length === 0) {
+        activeIndex.value = 0
+    } else if (activeIndex.value >= next.length) {
+        activeIndex.value = 0
+    }
+})
+
+async function runCommand(item: CommandItem): Promise<void> {
+    emit('close')
+    await item.execute()
+}
+
+function onInputKeydown(event: KeyboardEvent): void {
+    const count = filteredCommands.value.length
+    if (event.key === 'ArrowDown') {
+        if (count === 0) {
+            return
+        }
+        event.preventDefault()
+        activeIndex.value = (activeIndex.value + 1) % count
+        return
+    }
+    if (event.key === 'ArrowUp') {
+        if (count === 0) {
+            return
+        }
+        event.preventDefault()
+        activeIndex.value = (activeIndex.value - 1 + count) % count
+        return
+    }
+    if (event.key === 'Enter') {
+        const selected = filteredCommands.value[activeIndex.value]
+        if (selected) {
+            event.preventDefault()
+            void runCommand(selected)
+        }
+    }
+}
+
+function onSearchInput(event: Event): void {
+    const target = event.target
+    if (target instanceof HTMLInputElement) {
+        searchQuery.value = target.value
+        activeIndex.value = 0
+    }
+}
+</script>
+
+<template>
+    <div
+        v-if="props.open"
+        data-tabula-command-palette
+        class="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/50 p-4 pt-16 sm:pt-24"
+        @click.self="emit('close')"
+        @keydown.escape.prevent.stop="emit('close')"
+    >
+        <div
+            ref="panelEl"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Command palette"
+            class="w-full max-w-lg overflow-hidden rounded-tabula border border-tabula-border bg-tabula-surface text-tabula-text shadow-2xl"
+            :class="props.ui?.commandPalette"
+        >
+            <div class="flex items-center gap-2 border-b border-tabula-border px-3.5 py-2.5">
+                <component :is="searchIcon" class="h-4 w-4 shrink-0 text-tabula-muted" />
+                <input
+                    data-tabula-command-palette-input
+                    type="search"
+                    :value="searchQuery"
+                    :placeholder="
+                        translate(props.table.schema.value, plugin.t, 'command_palette.placeholder')
+                    "
+                    :aria-label="
+                        translate(props.table.schema.value, plugin.t, 'command_palette.placeholder')
+                    "
+                    class="w-full bg-transparent text-sm text-tabula-text placeholder:text-tabula-muted focus:outline-none"
+                    @input="onSearchInput"
+                    @keydown="onInputKeydown"
+                />
+                <button
+                    type="button"
+                    data-tabula-command-palette-close
+                    :aria-label="translate(props.table.schema.value, plugin.t, 'actions.close')"
+                    class="inline-flex min-h-7 min-w-7 items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text"
+                    @click="emit('close')"
+                >
+                    <component :is="closeIcon" class="h-4 w-4" />
+                </button>
+            </div>
+
+            <div
+                role="listbox"
+                aria-label="Commands"
+                class="max-h-72 overflow-y-auto p-1.5"
+            >
+                <p
+                    v-if="filteredCommands.length === 0"
+                    class="px-3 py-6 text-center text-xs text-tabula-muted"
+                >
+                    {{ translate(props.table.schema.value, plugin.t, 'command_palette.no_results') }}
+                </p>
+
+                <button
+                    v-for="(item, index) in filteredCommands"
+                    :key="item.id"
+                    type="button"
+                    role="option"
+                    :aria-selected="index === activeIndex"
+                    :data-tabula-command-item="item.id"
+                    class="flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-start text-xs transition-colors"
+                    :class="
+                        index === activeIndex
+                            ? 'bg-tabula-accent/15 text-tabula-accent'
+                            : 'text-tabula-text hover:bg-tabula-surface-subtle'
+                    "
+                    @mouseenter="activeIndex = index"
+                    @click="runCommand(item)"
+                >
+                    <span class="flex min-w-0 items-center gap-2 font-medium">
+                        <component :is="commandIcon" class="h-3.5 w-3.5 shrink-0 text-tabula-muted" />
+                        <span class="truncate">{{ item.label }}</span>
+                    </span>
+                    <span class="shrink-0 rounded bg-tabula-surface-subtle px-1.5 py-0.5 text-[10px] font-medium text-tabula-muted">
+                        {{ item.category }}
+                    </span>
+                </button>
+            </div>
+        </div>
+    </div>
+</template>

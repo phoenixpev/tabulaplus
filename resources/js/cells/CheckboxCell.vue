@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { CellComponentProps } from '../types/components'
+import { useTabulaCellEnv } from './cellEnv'
 
 interface CheckboxCellProps {
     true_label?: string | undefined
@@ -9,18 +10,26 @@ interface CheckboxCellProps {
 }
 
 const props = defineProps<CellComponentProps<boolean | number | string | null, CheckboxCellProps>>()
+const env = useTabulaCellEnv()
 
 const canToggle = computed(() => props.allowedInteractions.includes('toggle'))
+const cellDirtyKey = computed(() => `${props.row._key}:${props.column.key}`)
+const stagedEntry = computed(() => env.dirtyCells.value.get(cellDirtyKey.value))
+const isDirty = computed(() => stagedEntry.value !== undefined)
+const effectiveValue = computed(() =>
+    stagedEntry.value !== undefined ? stagedEntry.value.value : props.value,
+)
 
 const isChecked = computed(() => {
-    if (typeof props.value === 'boolean') {
-        return props.value
+    const val = effectiveValue.value
+    if (typeof val === 'boolean') {
+        return val
     }
-    if (typeof props.value === 'number') {
-        return props.value !== 0
+    if (typeof val === 'number') {
+        return val !== 0
     }
-    if (typeof props.value === 'string') {
-        const lower = props.value.toLowerCase()
+    if (typeof val === 'string') {
+        const lower = val.toLowerCase()
         return lower === '1' || lower === 'true' || lower === 'yes'
     }
     return false
@@ -35,6 +44,13 @@ async function onChange(event: Event): Promise<void> {
         return
     }
     const nextChecked = target.checked
+    if (env.isBatchEditMode.value && env.stageCellChange) {
+        env.stageCellChange(props.row._key, props.column.key, nextChecked, {
+            interaction: 'toggle',
+            payload: { value: nextChecked },
+        })
+        return
+    }
     try {
         const res = await props.invoke(
             'toggle',
@@ -51,7 +67,11 @@ async function onChange(event: Event): Promise<void> {
 </script>
 
 <template>
-    <div class="flex flex-col gap-1">
+    <div
+        class="flex flex-col gap-1"
+        :data-tabula-cell-dirty="isDirty ? 'true' : undefined"
+        :class="isDirty ? 'rounded ring-2 ring-amber-400/70 bg-amber-50/40 dark:bg-amber-950/20' : ''"
+    >
         <label
             data-tabula-stop-row-click
             class="inline-flex min-h-6 min-w-6 items-center gap-2 text-xs font-medium text-tabula-text"
@@ -64,6 +84,7 @@ async function onChange(event: Event): Promise<void> {
                 :disabled="!canToggle || isBusy"
                 :aria-label="componentProps.label || column.label"
                 data-tabula-stop-row-click
+                data-tabula-editable-trigger
                 class="h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed"
                 @change="onChange"
             />

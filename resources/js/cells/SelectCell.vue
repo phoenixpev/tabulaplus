@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { CellComponentProps } from '../types/components'
 import type { SemanticTone } from '../types/schema'
+import { useTabulaCellEnv } from './cellEnv'
 
 interface SelectCellOption {
     value: string
@@ -34,14 +35,21 @@ const TONE_CLASSES: Record<SemanticTone, string> = {
 }
 
 const props = defineProps<CellComponentProps<string | number | null, SelectCellProps>>()
+const env = useTabulaCellEnv()
 
 const canUpdate = computed(() => props.allowedInteractions.includes('update'))
+const cellDirtyKey = computed(() => `${props.row._key}:${props.column.key}`)
+const stagedEntry = computed(() => env.dirtyCells.value.get(cellDirtyKey.value))
+const isDirty = computed(() => stagedEntry.value !== undefined)
+const effectiveValue = computed(() =>
+    stagedEntry.value !== undefined ? stagedEntry.value.value : props.value,
+)
 
 const rawKey = computed(() => {
-    if (props.value === null || props.value === undefined) {
+    if (effectiveValue.value === null || effectiveValue.value === undefined) {
         return ''
     }
-    return String(props.value)
+    return String(effectiveValue.value)
 })
 
 const displayLabel = computed(() => {
@@ -71,6 +79,13 @@ async function onChange(event: Event): Promise<void> {
         return
     }
     const nextValue = target.value === '' && props.componentProps.nullable ? null : target.value
+    if (env.isBatchEditMode.value && env.stageCellChange) {
+        env.stageCellChange(props.row._key, props.column.key, nextValue, {
+            interaction: 'update',
+            payload: { value: nextValue },
+        })
+        return
+    }
     try {
         const res = await props.invoke(
             'update',
@@ -87,7 +102,11 @@ async function onChange(event: Event): Promise<void> {
 </script>
 
 <template>
-    <div class="flex flex-col gap-1">
+    <div
+        class="flex flex-col gap-1"
+        :data-tabula-cell-dirty="isDirty ? 'true' : undefined"
+        :class="isDirty ? 'rounded ring-2 ring-amber-400/70 bg-amber-50/40 dark:bg-amber-950/20' : ''"
+    >
         <select
             v-if="canUpdate"
             :value="rawKey"
@@ -95,6 +114,7 @@ async function onChange(event: Event): Promise<void> {
             :aria-label="column.label"
             :aria-invalid="error !== null ? 'true' : undefined"
             data-tabula-stop-row-click
+            data-tabula-editable-trigger
             class="min-h-8 rounded-md border bg-tabula-surface px-2 py-1 text-xs font-medium text-tabula-text transition-colors hover:border-slate-400 focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-0 disabled:cursor-not-allowed disabled:opacity-60"
             :class="error !== null ? 'border-tabula-danger' : 'border-tabula-border'"
             @click.stop

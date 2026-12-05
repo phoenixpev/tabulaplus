@@ -34,11 +34,17 @@ onScopeDispose(() => {
 })
 
 const canEdit = computed(() => props.allowedInteractions.includes('update'))
+const cellDirtyKey = computed(() => `${props.row._key}:${props.column.key}`)
+const stagedEntry = computed(() => env.dirtyCells.value.get(cellDirtyKey.value))
+const isDirty = computed(() => stagedEntry.value !== undefined)
+const effectiveValue = computed(() =>
+    stagedEntry.value !== undefined ? stagedEntry.value.value : props.value,
+)
 const rawText = computed(() => {
-    if (props.value === null || props.value === undefined) {
+    if (effectiveValue.value === null || effectiveValue.value === undefined) {
         return ''
     }
-    return String(props.value)
+    return String(effectiveValue.value)
 })
 const isEmpty = computed(() => rawText.value === '')
 const displayError = computed(() => props.error ?? localError.value)
@@ -97,7 +103,15 @@ async function commitEditing(): Promise<void> {
     }
     localError.value = null
     const nextValue = buildPayloadValue()
-    const currentComparable = props.value === undefined ? null : props.value
+    if (env.isBatchEditMode.value && env.stageCellChange) {
+        env.stageCellChange(props.row._key, props.column.key, nextValue, {
+            interaction: 'update',
+            payload: { value: nextValue },
+        })
+        isEditing.value = false
+        return
+    }
+    const currentComparable = effectiveValue.value === undefined ? null : effectiveValue.value
     if (nextValue === currentComparable || (nextValue === '' && currentComparable === null && !props.componentProps.nullable)) {
         // If unchanged string value, skip no-op request unless clearing to non-nullable empty string.
         if (nextValue === rawText.value && !isEmpty.value) {
@@ -125,6 +139,29 @@ async function commitEditing(): Promise<void> {
     }
 }
 
+async function onTabKeydown(event: KeyboardEvent): Promise<void> {
+    if (!env.isBatchEditMode.value || !env.stageCellChange) {
+        return
+    }
+    const rootTable =
+        inputEl.value?.closest('[data-tabula-table]') ??
+        textareaEl.value?.closest('[data-tabula-table]')
+    await commitEditing()
+    await nextTick()
+    if (!rootTable || !triggerEl.value) {
+        return
+    }
+    const triggers = Array.from(
+        rootTable.querySelectorAll<HTMLElement>('[data-tabula-editable-trigger]'),
+    )
+    const idx = triggers.indexOf(triggerEl.value)
+    const target = idx >= 0 ? triggers[idx + (event.shiftKey ? -1 : 1)] : undefined
+    if (target) {
+        event.preventDefault()
+        target.focus()
+    }
+}
+
 async function copyText(): Promise<void> {
     if (rawText.value === '' || typeof navigator === 'undefined' || !navigator.clipboard) {
         return
@@ -146,7 +183,11 @@ async function copyText(): Promise<void> {
 </script>
 
 <template>
-    <div class="flex flex-col gap-1 text-start">
+    <div
+        class="flex flex-col gap-1 text-start"
+        :data-tabula-cell-dirty="isDirty ? 'true' : undefined"
+        :class="isDirty ? 'rounded ring-2 ring-amber-400/70 bg-amber-50/40 dark:bg-amber-950/20' : ''"
+    >
         <div v-if="isEditing" class="flex items-start gap-1.5" data-tabula-stop-row-click>
             <textarea
                 v-if="componentProps.multiline"
@@ -166,6 +207,7 @@ async function copyText(): Promise<void> {
                 @keydown.ctrl.enter.prevent="commitEditing"
                 @keydown.meta.enter.prevent="commitEditing"
                 @keydown.escape.prevent="cancelEditing"
+                @keydown.tab="onTabKeydown"
                 @blur="onBlur"
             />
             <input
@@ -185,6 +227,7 @@ async function copyText(): Promise<void> {
                 ]"
                 @keydown.enter.prevent="commitEditing"
                 @keydown.escape.prevent="cancelEditing"
+                @keydown.tab="onTabKeydown"
                 @blur="onBlur"
             />
 
@@ -219,6 +262,7 @@ async function copyText(): Promise<void> {
                 ref="triggerEl"
                 type="button"
                 data-tabula-stop-row-click
+                data-tabula-editable-trigger
                 :disabled="isBusy"
                 :aria-label="`Edit ${column.label}`"
                 class="group inline-flex min-h-7 min-w-6 items-center gap-1.5 rounded px-1.5 py-0.5 text-start transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"

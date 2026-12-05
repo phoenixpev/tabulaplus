@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { translate } from '../formatters'
 import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses, FilterSlotProps } from '../types/components'
@@ -51,6 +51,7 @@ const slots = defineSlots<{
 }>()
 
 const plugin = useTabulaContext()
+const TableQueryBuilder = defineAsyncComponent(() => import('./TableQueryBuilder.vue'))
 
 const filterRootRef = useTemplateRef<HTMLElement>('filterRootEl')
 const searchQueries = ref<Record<string, string>>({})
@@ -754,6 +755,18 @@ const layoutClasses = computed(() => {
                         @change="onHasRelationCountInput(filter.key, $event)"
                     />
                 </div>
+            </template>
+
+            <template v-else-if="filter.type === 'query_builder'">
+                <span v-if="!props.compact" class="text-xs font-medium text-tabula-muted">{{ filter.label }}</span>
+                <TableQueryBuilder
+                    :filter="filter"
+                    :value="getFilterValue(filter.key)"
+                    :schema="props.schema"
+                    :ui="props.ui"
+                    :compact="props.compact"
+                    @update="makeSetValue(filter.key)($event)"
+                />
             </template>
         </div>
     </div>

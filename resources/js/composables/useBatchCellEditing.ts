@@ -1,0 +1,271 @@
+import { router } from '@inertiajs/vue3'
+import { computed, onScopeDispose, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
+import { translate } from '../formatters'
+import { TableHttpError } from '../transports/types'
+import type { DirtyCellChange, TabulaTranslator } from '../types/components'
+import type { TableSchema } from '../types/schema'
+import type {
+    BatchComponentInteractionItem,
+    BatchComponentInteractionResponse,
+    TableRow,
+} from '../types/wire'
+
+export interface UseBatchCellEditingOptions<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    schema: ComputedRef<TableSchema>
+    rows: ComputedRef<readonly TableRow<TCells>[]>
+    pluginTranslator?: TabulaTranslator | undefined
+    clearCellError: (rowKey: string, colKey: string | null) => void
+    invokeBatchCellInteractions: (
+        changes: BatchComponentInteractionItem[],
+    ) => Promise<BatchComponentInteractionResponse<TCells>>
+}
+
+export interface UseBatchCellEditingReturn<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    isBatchEditMode: Readonly<Ref<boolean>>
+    toggleBatchEditMode: (enabled?: boolean) => void
+    dirtyCells: Readonly<Ref<ReadonlyMap<string, DirtyCellChange>>>
+    hasUnsavedChanges: ComputedRef<boolean>
+    isOffline: Readonly<Ref<boolean>>
+    batchCommitError: Readonly<Ref<string | null>>
+    isCommittingBatch: ComputedRef<boolean>
+    stageCellChange: (
+        rowKey: string,
+        columnKey: string,
+        value: unknown,
+        options?: { interaction?: string | undefined; payload?: Record<string, unknown> | undefined },
+    ) => void
+    commitBatchChanges: () => Promise<BatchComponentInteractionResponse<TCells>>
+    discardBatchChanges: () => void
+}
+
+export function useBatchCellEditing<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+>(
+    options: UseBatchCellEditingOptions<TCells>,
+): UseBatchCellEditingReturn<TCells> {
+    const isBatchEditMode = shallowRef(false)
+    const dirtyCells = shallowRef<ReadonlyMap<string, DirtyCellChange>>(new Map())
+    const isOffline = shallowRef(
+        typeof navigator !== 'undefined' && navigator.onLine === false,
+    )
+    const batchCommitError = shallowRef<string | null>(null)
+    const isCommitting = shallowRef(false)
+
+    const hasUnsavedChanges = computed(() => dirtyCells.value.size > 0)
+
+    let beforeUnloadAttached = false
+    let removeInertiaBefore: (() => void) | null = null
+
+    function handleBeforeUnload(event: BeforeUnloadEvent): void {
+        if (!hasUnsavedChanges.value) {
+            return
+        }
+        event.preventDefault()
+        event.returnValue = ''
+    }
+
+    function attachNavigationGuards(): void {
+        if (typeof window !== 'undefined' && !beforeUnloadAttached) {
+            window.addEventListener('beforeunload', handleBeforeUnload)
+            beforeUnloadAttached = true
+        }
+        if (removeInertiaBefore === null && typeof router?.on === 'function') {
+            removeInertiaBefore = router.on('before', () => {
+                if (!hasUnsavedChanges.value) {
+                    return true
+                }
+                const message = translate(
+                    options.schema.value,
+                    options.pluginTranslator,
+                    'batch.unsaved_confirm',
+                )
+                if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+                    return window.confirm(message)
+                }
+                return false
+            })
+        }
+    }
+
+    function detachNavigationGuards(): void {
+        if (typeof window !== 'undefined' && beforeUnloadAttached) {
+            window.removeEventListener('beforeunload', handleBeforeUnload)
+            beforeUnloadAttached = false
+        }
+        if (removeInertiaBefore !== null) {
+            removeInertiaBefore()
+            removeInertiaBefore = null
+        }
+    }
+
+    function handleOnline(): void {
+        isOffline.value = false
+    }
+
+    function handleOffline(): void {
+        isOffline.value = true
+    }
+
+    if (typeof window !== 'undefined') {
+        window.addEventListener('online', handleOnline)
+        window.addEventListener('offline', handleOffline)
+    }
+
+    watch(
+        hasUnsavedChanges,
+        (dirty) => {
+            if (dirty) {
+                attachNavigationGuards()
+            } else {
+                detachNavigationGuards()
+            }
+        },
+        { immediate: true, flush: 'sync' },
+    )
+
+    onScopeDispose(() => {
+        detachNavigationGuards()
+        if (typeof window !== 'undefined') {
+            window.removeEventListener('online', handleOnline)
+            window.removeEventListener('offline', handleOffline)
+        }
+    })
+
+    function toggleBatchEditMode(enabled?: boolean): void {
+        const next = enabled ?? !isBatchEditMode.value
+        if (next && !options.schema.value.capabilities.batch_cell_editing) {
+            return
+        }
+        isBatchEditMode.value = next
+    }
+
+    function stageCellChange(
+        rowKey: string,
+        columnKey: string,
+        value: unknown,
+        stageOptions?: {
+            interaction?: string | undefined
+            payload?: Record<string, unknown> | undefined
+        },
+    ): void {
+        const cellKey = `${rowKey}:${columnKey}`
+        const existing = dirtyCells.value.get(cellKey)
+        const currentRow = options.rows.value.find((row) => row._key === rowKey)
+        const originalValue =
+            existing !== undefined
+                ? existing.originalValue
+                : (currentRow?.cells[columnKey] ?? null)
+
+        const nextMap = new Map(dirtyCells.value)
+        if (Object.is(value, originalValue)) {
+            nextMap.delete(cellKey)
+        } else {
+            nextMap.set(cellKey, {
+                rowKey,
+                column: columnKey,
+                interaction: stageOptions?.interaction ?? 'update',
+                value,
+                originalValue,
+                payload: stageOptions?.payload ?? { value },
+                version: existing?.version ?? currentRow?._version ?? null,
+            })
+        }
+
+        dirtyCells.value = nextMap
+        batchCommitError.value = null
+        options.clearCellError(rowKey, columnKey)
+    }
+
+    function discardBatchChanges(): void {
+        for (const entry of dirtyCells.value.values()) {
+            options.clearCellError(entry.rowKey, entry.column)
+        }
+        dirtyCells.value = new Map()
+        batchCommitError.value = null
+        isOffline.value = typeof navigator !== 'undefined' && navigator.onLine === false
+    }
+
+    async function commitBatchChanges(): Promise<BatchComponentInteractionResponse<TCells>> {
+        if (dirtyCells.value.size === 0) {
+            return { ok: true, updated_rows: [], count: 0 }
+        }
+
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            isOffline.value = true
+            batchCommitError.value = translate(
+                options.schema.value,
+                options.pluginTranslator,
+                'errors.offline',
+            )
+            return { ok: false, updated_rows: [], count: 0 }
+        }
+
+        const changes: BatchComponentInteractionItem[] = Array.from(dirtyCells.value.values()).map(
+            (entry) => ({
+                row_key: entry.rowKey,
+                column: entry.column,
+                interaction: entry.interaction,
+                payload: entry.payload,
+                version: entry.version,
+            }),
+        )
+
+        isCommitting.value = true
+        batchCommitError.value = null
+
+        try {
+            const response = await options.invokeBatchCellInteractions(changes)
+            dirtyCells.value = new Map()
+            isOffline.value = false
+            batchCommitError.value = null
+            return response
+        } catch (err) {
+            if (err instanceof TableHttpError) {
+                isOffline.value = false
+                batchCommitError.value = err.message
+                if (err.isVersionConflict) {
+                    const nextMap = new Map(dirtyCells.value)
+                    const conflicts = err.payload?.conflicts ?? []
+                    for (const conflict of conflicts) {
+                        const key = `${conflict.row_key}:${conflict.column ?? '_row'}`
+                        const existing = nextMap.get(key)
+                        if (existing) {
+                            nextMap.set(key, {
+                                ...existing,
+                                version: conflict.row._version ?? null,
+                            })
+                        }
+                    }
+                    dirtyCells.value = nextMap
+                }
+            } else {
+                isOffline.value = true
+                batchCommitError.value = translate(
+                    options.schema.value,
+                    options.pluginTranslator,
+                    'errors.offline',
+                )
+            }
+            return { ok: false, updated_rows: [], count: 0 }
+        } finally {
+            isCommitting.value = false
+        }
+    }
+
+    return {
+        isBatchEditMode: isBatchEditMode as Readonly<Ref<boolean>>,
+        toggleBatchEditMode,
+        dirtyCells: dirtyCells as Readonly<Ref<ReadonlyMap<string, DirtyCellChange>>>,
+        hasUnsavedChanges,
+        isOffline: isOffline as Readonly<Ref<boolean>>,
+        batchCommitError: batchCommitError as Readonly<Ref<string | null>>,
+        isCommittingBatch: computed(() => isCommitting.value),
+        stageCellChange,
+        commitBatchChanges,
+        discardBatchChanges,
+    }
+}

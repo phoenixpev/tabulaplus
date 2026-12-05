@@ -9,6 +9,7 @@ import {
     type InertiaRouterAdapter,
 } from '../../resources/js/composables/useUrlStateCoordinator'
 import { createTablePayload } from '../../resources/js/testing'
+import type { QueryBuilderRuleGroup } from '../../resources/js/types/state'
 
 describe('useUrlStateCoordinator', () => {
     beforeEach(() => {
@@ -224,5 +225,155 @@ describe('useUrlStateCoordinator', () => {
         expect(Reflect.get({}, 'polluted')).toBeUndefined()
         expect(Object.hasOwn(Object.prototype, 'polluted')).toBe(false)
         expect(restoredOrders.filters).toEqual({ status: 'open' })
+    })
+
+    it('serializes nested QueryBuilderRuleGroup without [object Object] and round-trips arrays via parseUrlQueryState', () => {
+        const nestedQb: QueryBuilderRuleGroup = {
+            combinator: 'and',
+            rules: [
+                { field: 'status', operator: 'equals', value: 'pending' },
+                {
+                    combinator: 'or',
+                    rules: [
+                        { field: 'tags', operator: 'in', value: ['vip', 'urgent'] },
+                        { field: 'amount', operator: 'between', value: ['100', '500'] },
+                    ],
+                },
+            ],
+        }
+
+        const unprefixed = createTablePayload({
+            schema: { url_param_prefix: null },
+        })
+        const params = serializeUrlQueryParams(
+            { ...unprefixed.state, filters: { rules: nestedQb } },
+            unprefixed.schema,
+        )
+        const qs = formatQueryString(params)
+
+        expect(qs).not.toContain('object%20Object')
+        expect(qs).not.toContain('[object Object]')
+        expect(qs).toContain('filters[rules][combinator]=and')
+        expect(qs).toContain('filters[rules][rules][0][field]=status')
+        expect(qs).toContain('filters[rules][rules][1][combinator]=or')
+        expect(qs).toContain('filters[rules][rules][1][rules][0][value][]=vip')
+        expect(qs).toContain('filters[rules][rules][1][rules][0][value][]=urgent')
+
+        const restored = parseUrlQueryState(qs, unprefixed.schema, unprefixed.state)
+        expect(restored.filters['rules']).toEqual(nestedQb)
+        const restoredGroup = restored.filters['rules'] as QueryBuilderRuleGroup
+        expect(Array.isArray(restoredGroup.rules)).toBe(true)
+        const nestedGroup = restoredGroup.rules[1] as QueryBuilderRuleGroup
+        expect(Array.isArray(nestedGroup.rules)).toBe(true)
+
+        // Prefixed table round-trip + out-of-order numeric indices + nested array inside rules
+        const prefixed = createTablePayload({
+            schema: { name: 'orders', url_param_prefix: 'orders' },
+        })
+        const prefixedQs = formatQueryString(
+            serializeUrlQueryParams(
+                { ...prefixed.state, filters: { qb: nestedQb } },
+                prefixed.schema,
+            ),
+        )
+        const restoredPrefixed = parseUrlQueryState(prefixedQs, prefixed.schema, prefixed.state)
+        expect(restoredPrefixed.filters['qb']).toEqual(nestedQb)
+
+        const outOfOrderQs =
+            '?filters[qb][combinator]=and' +
+            '&filters[qb][rules][1][field]=country&filters[qb][rules][1][operator]=equals&filters[qb][rules][1][value]=US' +
+            '&filters[qb][rules][0][field]=status&filters[qb][rules][0][operator]=equals&filters[qb][rules][0][value]=pending' +
+            '&filters[qb][rules][0][extra][0][code]=A&filters[qb][rules][0][extra][1][code]=B'
+        const restoredOrdered = parseUrlQueryState(outOfOrderQs, unprefixed.schema, unprefixed.state)
+        expect(restoredOrdered.filters['qb']).toEqual({
+            combinator: 'and',
+            rules: [
+                {
+                    field: 'status',
+                    operator: 'equals',
+                    value: 'pending',
+                    extra: [{ code: 'A' }, { code: 'B' }],
+                },
+                {
+                    field: 'country',
+                    operator: 'equals',
+                    value: 'US',
+                },
+            ],
+        })
+    })
+
+    it('omits empty QueryBuilderRuleGroup filters and keeps non-contiguous keys, non-rules records, and sort untouched', () => {
+        const payload = createTablePayload({
+            schema: { url_param_prefix: null },
+        })
+
+        const emptyQs = formatQueryString(
+            serializeUrlQueryParams(
+                {
+                    ...payload.state,
+                    filters: {
+                        empty_root: { combinator: 'and', rules: [] },
+                        empty_nested: {
+                            combinator: 'or',
+                            rules: [{ combinator: 'and', rules: [] }],
+                        },
+                        partial: {
+                            combinator: 'and',
+                            rules: [
+                                { combinator: 'or', rules: [] },
+                                { field: 'status', operator: 'equals', value: 'paid' },
+                            ],
+                        },
+                    },
+                },
+                payload.schema,
+            ),
+        )
+
+        expect(emptyQs).not.toContain('empty_root')
+        expect(emptyQs).not.toContain('empty_nested')
+        expect(emptyQs).toContain('filters[partial][combinator]=and')
+        expect(emptyQs).toContain('filters[partial][rules][0][field]=status')
+        expect(emptyQs).not.toContain('filters[partial][rules][1]')
+
+        const nonContiguous = parseUrlQueryState(
+            '?filters[rules][combinator]=and' +
+                '&filters[rules][rules][0][field]=status' +
+                '&filters[rules][rules][2][field]=total' +
+                '&filters[gapped][combinator]=and' +
+                '&filters[gapped][rules][1][field]=only_one' +
+                '&filters[status_map][0]=open' +
+                '&filters[status_map][1]=closed' +
+                '&sort[0][column]=name&sort[0][direction]=desc' +
+                '&sort[1][column]=id&sort[1][direction]=asc',
+            payload.schema,
+            payload.state,
+        )
+
+        expect(Array.isArray((nonContiguous.filters['rules'] as { rules: unknown }).rules)).toBe(false)
+        expect(nonContiguous.filters['rules']).toEqual({
+            combinator: 'and',
+            rules: {
+                '0': { field: 'status' },
+                '2': { field: 'total' },
+            },
+        })
+        expect(Array.isArray((nonContiguous.filters['gapped'] as { rules: unknown }).rules)).toBe(false)
+        expect(nonContiguous.filters['gapped']).toEqual({
+            combinator: 'and',
+            rules: {
+                '1': { field: 'only_one' },
+            },
+        })
+        expect(Array.isArray(nonContiguous.filters['status_map'])).toBe(false)
+        expect(nonContiguous.filters['status_map']).toEqual({
+            '0': 'open',
+            '1': 'closed',
+        })
+        expect(nonContiguous.sort).toEqual([
+            { column: 'name', direction: 'desc' },
+            { column: 'id', direction: 'asc' },
+        ])
     })
 })

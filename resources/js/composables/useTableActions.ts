@@ -9,7 +9,7 @@ import {
     triggerBlobDownload,
     triggerUrlDownload,
 } from '../transports/types'
-import { sanitizeSafeUrl } from '../utils/url'
+import { isSameOriginSafeUrl, sanitizeSafeUrl } from '../utils/url'
 import type {
     FrontendActionEvent,
     ManagedModalState,
@@ -26,6 +26,7 @@ import type {
     TableSchema,
 } from '../types/schema'
 import type { NonPaginatedTableQueryState, TableQueryState } from '../types/state'
+import type { FilterValue } from '../types/state'
 import type { TableHttpClient, TableTransport, TransportConnection } from '../types/transport'
 import type {
     ActionDownloadResponse,
@@ -66,6 +67,7 @@ export interface UseTableActionsOptions<
     onFrontendAction?: ((event: FrontendActionEvent<TCells>) => void | Promise<void>) | undefined
     onActionResult?: ((result: ActionResult) => void) | undefined
     onRefreshDetail?: ((rowKey: string) => Promise<void>) | undefined
+    onApplyFilters?: ((filters: Record<string, FilterValue>) => void) | undefined
     onError?: ((error: Error) => void) | undefined
 }
 
@@ -120,6 +122,9 @@ export interface UseTableActionsReturn<
     validateQuickCreateField: (fieldName: string) => Promise<boolean>
     submitQuickCreate: () => Promise<boolean>
     resetQuickCreate: () => void
+    compareModalRows: Readonly<Ref<readonly TableRow<TCells>[] | null>>
+    openCompareModal: (rows?: readonly TableRow<TCells>[]) => void
+    closeCompareModal: () => void
 }
 
 export function evaluateActionFieldCondition(
@@ -308,6 +313,16 @@ export function useTableActions<
     const quickCreateErrors = shallowRef<Record<string, string[]>>({})
     const isCreatingRow = shallowRef(false)
 
+    const compareModalRows = shallowRef<readonly TableRow<TCells>[] | null>(null)
+    const printIframes = new Set<HTMLIFrameElement>()
+
+    function clearPrintIframes(): void {
+        for (const frame of printIframes) {
+            frame.remove()
+        }
+        printIframes.clear()
+    }
+
     function clearBatchPollTimer(): void {
         if (batchPollTimer !== undefined) {
             clearTimeout(batchPollTimer)
@@ -325,6 +340,7 @@ export function useTableActions<
     onScopeDispose(() => {
         clearBatchPollTimer()
         clearUndoTicker()
+        clearPrintIframes()
         batchPollSeq++
         summarySeq++
         actionPropsSeq++
@@ -995,6 +1011,160 @@ export function useTableActions<
         bulkActionBatch.value = null
     }
 
+    function openCompareModal(targetRows?: readonly TableRow<TCells>[]): void {
+        const source = targetRows ? [...targetRows] : [...selectedRowsOnPage.value]
+        if (source.length === 0) {
+            return
+        }
+        compareModalRows.value = source.slice(0, 4)
+    }
+
+    function closeCompareModal(): void {
+        compareModalRows.value = null
+    }
+
+    async function runBuiltInFrontendAction(
+        action: ActionSchema,
+        eventName: string,
+        event: FrontendActionEvent<TCells>,
+        row?: TableRow<TCells>,
+    ): Promise<void> {
+        if (eventName === 'tabula:clipboard' || eventName === 'clipboard') {
+            const rowMeta = row?._action_meta?.[action.key]
+            const colKey =
+                typeof event.data['column'] === 'string' ? event.data['column'] : null
+            const rawCopy =
+                rowMeta?.copy ??
+                event.data['copy'] ??
+                event.data['text'] ??
+                event.data['value'] ??
+                (colKey !== null && row ? row.cells[colKey] : undefined)
+
+            if (rawCopy !== undefined && rawCopy !== null) {
+                const text = String(rawCopy)
+                if (
+                    typeof navigator !== 'undefined' &&
+                    navigator.clipboard &&
+                    typeof navigator.clipboard.writeText === 'function'
+                ) {
+                    try {
+                        await navigator.clipboard.writeText(text)
+                    } catch {
+                        // Ignore clipboard permission errors cleanly.
+                    }
+                }
+            }
+            return
+        }
+
+        if (eventName === 'tabula:filter-by-row' || eventName === 'filter-by-row') {
+            const rowMeta = row?._action_meta?.[action.key]
+            const resolvedFilters: Record<string, FilterValue> = {}
+
+            if (rowMeta?.filters && typeof rowMeta.filters === 'object') {
+                Object.assign(resolvedFilters, rowMeta.filters)
+            } else if (
+                event.data['filters'] !== null &&
+                typeof event.data['filters'] === 'object' &&
+                !Array.isArray(event.data['filters'])
+            ) {
+                Object.assign(
+                    resolvedFilters,
+                    event.data['filters'] as Record<string, FilterValue>,
+                )
+            } else if (row) {
+                const colMap = event.data['columns']
+                if (Array.isArray(colMap)) {
+                    for (const entry of colMap) {
+                        if (typeof entry === 'string') {
+                            const val = row.cells[entry]
+                            if (val !== undefined) {
+                                resolvedFilters[entry] = val as FilterValue
+                            }
+                        } else if (entry !== null && typeof entry === 'object') {
+                            const item = entry as Record<string, unknown>
+                            const colKey =
+                                typeof item['column'] === 'string' ? item['column'] : null
+                            const filterKey =
+                                typeof item['filter'] === 'string' ? item['filter'] : colKey
+                            if (colKey && filterKey && row.cells[colKey] !== undefined) {
+                                resolvedFilters[filterKey] = row.cells[colKey] as FilterValue
+                            }
+                        }
+                    }
+                } else if (typeof event.data['column'] === 'string') {
+                    const colKey = event.data['column']
+                    const filterKey =
+                        typeof event.data['filter'] === 'string' ? event.data['filter'] : colKey
+                    if (row.cells[colKey] !== undefined) {
+                        resolvedFilters[filterKey] = row.cells[colKey] as FilterValue
+                    }
+                }
+            }
+
+            if (Object.keys(resolvedFilters).length > 0) {
+                options.onApplyFilters?.(resolvedFilters)
+            }
+            return
+        }
+
+        if (eventName === 'tabula:print-row' || eventName === 'print-row') {
+            const rowMeta = row?._action_meta?.[action.key]
+            const rawUrl = rowMeta?.url ?? event.data['url']
+            if (typeof rawUrl === 'string' && rawUrl.trim() !== '') {
+                const safeUrl = sanitizeSafeUrl(rawUrl)
+                if (
+                    safeUrl === '' ||
+                    !isSameOriginSafeUrl(safeUrl) ||
+                    typeof document === 'undefined'
+                ) {
+                    return
+                }
+                const iframe = document.createElement('iframe')
+                iframe.setAttribute('aria-hidden', 'true')
+                iframe.setAttribute('data-tabula-print-frame', 'true')
+                iframe.style.position = 'fixed'
+                iframe.style.width = '0'
+                iframe.style.height = '0'
+                iframe.style.border = '0'
+                iframe.style.visibility = 'hidden'
+                iframe.src = safeUrl
+                printIframes.add(iframe)
+                iframe.addEventListener(
+                    'load',
+                    () => {
+                        try {
+                            iframe.contentWindow?.focus()
+                            iframe.contentWindow?.print()
+                        } catch {
+                            // Ignore cross-origin print restrictions cleanly.
+                        }
+                    },
+                    { once: true },
+                )
+                document.body.appendChild(iframe)
+                return
+            }
+
+            if (typeof window !== 'undefined' && typeof window.print === 'function') {
+                window.print()
+            }
+            return
+        }
+
+        if (eventName === 'tabula:compare-rows' || eventName === 'compare-rows') {
+            const minRows = Math.max(2, Number(event.data['min_rows'] ?? 2) || 2)
+            const maxRows = Math.max(minRows, Number(event.data['max_rows'] ?? 4) || 4)
+            const candidateRows =
+                event.selectedRows && event.selectedRows.length > 0
+                    ? event.selectedRows
+                    : selectedRowsOnPage.value
+            if (candidateRows.length >= minRows) {
+                compareModalRows.value = candidateRows.slice(0, maxRows)
+            }
+        }
+    }
+
     async function dispatchFrontendAction(
         action: ActionSchema,
         scope: 'table' | 'row' | 'detail' | 'bulk',
@@ -1033,6 +1203,8 @@ export function useTableActions<
             options.frontendActions?.[action.key] ?? options.frontendActions?.[eventName]
         if (specificHandler) {
             await specificHandler(event)
+        } else {
+            await runBuiltInFrontendAction(action, eventName, event, row)
         }
         if (options.onFrontendAction) {
             await options.onFrontendAction(event)
@@ -1719,5 +1891,8 @@ export function useTableActions<
         validateQuickCreateField,
         submitQuickCreate,
         resetQuickCreate,
+        compareModalRows: compareModalRows as Readonly<Ref<readonly TableRow<TCells>[] | null>>,
+        openCompareModal,
+        closeCompareModal,
     }
 }
