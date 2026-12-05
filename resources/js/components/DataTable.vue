@@ -23,6 +23,10 @@ function isFilterSlotName(name: string): name is `filter-${string}` {
     return name.startsWith('filter-') && name !== 'filter-chips'
 }
 
+function isSummarySlotName(name: string): name is `summary-${string}` {
+    return name.startsWith('summary-')
+}
+
 function getCellSlotNames(): Array<`cell-${string}`> {
     return Object.keys(slots).filter(isCellSlotName)
 }
@@ -33,6 +37,10 @@ function getHeaderSlotNames(): Array<`header-${string}`> {
 
 function getFilterSlotNames(): Array<`filter-${string}`> {
     return Object.keys(slots).filter(isFilterSlotName)
+}
+
+function getSummarySlotNames(): Array<`summary-${string}`> {
+    return Object.keys(slots).filter(isSummarySlotName)
 }
 </script>
 
@@ -54,8 +62,14 @@ function getFilterSlotNames(): Array<`filter-${string}`> {
         @action="(event) => emit('action', event)"
         @error="(error) => emit('error', error)"
     >
+        <template v-if="slots.tabs" #tabs="slotProps">
+            <slot name="tabs" v-bind="slotProps" />
+        </template>
         <template v-if="slots.toolbar" #toolbar="slotProps">
             <slot name="toolbar" v-bind="slotProps" />
+        </template>
+        <template v-if="slots['toolbar-actions']" #toolbar-actions="slotProps">
+            <slot name="toolbar-actions" v-bind="slotProps" />
         </template>
         <template v-if="slots.filters" #filters="slotProps">
             <slot name="filters" v-bind="slotProps" />
@@ -75,11 +89,20 @@ function getFilterSlotNames(): Array<`filter-${string}`> {
         <template v-for="slotName in getCellSlotNames()" #[slotName]="slotProps">
             <slot :name="slotName" v-bind="slotProps" />
         </template>
+        <template v-for="slotName in getSummarySlotNames()" #[slotName]="slotProps">
+            <slot :name="slotName" v-bind="slotProps" />
+        </template>
         <template v-if="slots['bulk-bar']" #bulk-bar="slotProps">
             <slot name="bulk-bar" v-bind="slotProps" />
         </template>
         <template v-if="slots['quick-create']" #quick-create="slotProps">
             <slot name="quick-create" v-bind="slotProps" />
+        </template>
+        <template v-if="slots['mobile-card']" #mobile-card="slotProps">
+            <slot name="mobile-card" v-bind="slotProps" />
+        </template>
+        <template v-if="slots['row-detail']" #row-detail="slotProps">
+            <slot name="row-detail" v-bind="slotProps" />
         </template>
         <template v-if="slots['row-actions']" #row-actions="slotProps">
             <slot name="row-actions" v-bind="slotProps" />

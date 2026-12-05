@@ -103,7 +103,10 @@ export interface TransportConnection<TRow extends TableRow = TableRow> {
     error: ComputedRef<Error | null>
     patchRow: (rowKey: string, nextRow: TRow) => void
     insertRow?: ((row: TRow, position?: 'top' | 'bottom') => void) | undefined
-    refresh: (options?: { forceWriteConnection?: boolean | undefined }) => Promise<void>
+    refresh: (options?: {
+        forceWriteConnection?: boolean | undefined
+        include?: readonly IncludeSection[] | undefined
+    }) => Promise<void>
     prefetchPage?: ((state: TableQueryState) => void) | undefined
     dispose?: (() => void) | undefined
 }
@@ -165,5 +168,8 @@ export interface TableTransport<TRow extends TableRow = TableRow> {
 
     prefetchRowDetails?(endpoint: string): void
 
-    refresh(options?: { forceWriteConnection?: boolean | undefined }): Promise<void>
+    refresh(options?: {
+        forceWriteConnection?: boolean | undefined
+        include?: readonly IncludeSection[] | undefined
+    }): Promise<void>
 }

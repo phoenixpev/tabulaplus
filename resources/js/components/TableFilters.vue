@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { translate } from '../formatters'
 import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses, FilterSlotProps } from '../types/components'
-import type { FilterSchema, TableSchema } from '../types/schema'
+import type { FilterOption, FilterSchema, TableSchema } from '../types/schema'
 import type {
     DatePreset,
     DateRangeFilterValue,
@@ -11,6 +11,7 @@ import type {
     HasRelationFilterValue,
     NumberRangeFilterValue,
 } from '../types/state'
+import type { FilterOptionsResponse } from '../types/wire'
 
 const DATE_PRESETS: readonly DatePreset[] = [
     'today',
@@ -23,16 +24,22 @@ const DATE_PRESETS: readonly DatePreset[] = [
     'year_to_date',
 ]
 
-const {
-    filters,
-    values,
-    schema,
-    ui,
-} = defineProps<{
+const props = defineProps<{
     filters: readonly FilterSchema[]
     values: Record<string, FilterValue>
     schema: TableSchema
     ui?: DataTableUiClasses | undefined
+    compact?: boolean | undefined
+    fetchOptions?:
+        | ((
+              filterKey: string,
+              params?: { q?: string | undefined; page?: number | undefined },
+          ) => Promise<FilterOptionsResponse>)
+        | undefined
+    optionsCache?: Record<string, readonly FilterOption[]> | undefined
+    loadingOptions?: ReadonlySet<string> | undefined
+    optionsHasMore?: Record<string, boolean> | undefined
+    optionsError?: Record<string, string> | undefined
 }>()
 
 const emit = defineEmits<{
@@ -45,6 +52,76 @@ const slots = defineSlots<{
 
 const plugin = useTabulaContext()
 
+const filterRootRef = useTemplateRef<HTMLElement>('filterRootEl')
+const searchQueries = ref<Record<string, string>>({})
+const openAsyncKey = shallowRef<string | null>(null)
+const asyncPageNumbers = ref<Record<string, number>>({})
+const asyncTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+function handleDocumentClick(event: MouseEvent): void {
+    if (openAsyncKey.value === null) {
+        return
+    }
+    const target = event.target
+    if (target instanceof Node && filterRootRef.value?.contains(target)) {
+        const insideOpenFilter =
+            target instanceof Element &&
+            target.closest(`[data-tabula-filter="${openAsyncKey.value}"]`)
+        if (insideOpenFilter) {
+            return
+        }
+    }
+    openAsyncKey.value = null
+}
+
+function handleDocumentKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape' && openAsyncKey.value !== null) {
+        openAsyncKey.value = null
+    }
+}
+
+watch(openAsyncKey, (key) => {
+    if (typeof document === 'undefined') {
+        return
+    }
+    if (key !== null) {
+        document.addEventListener('click', handleDocumentClick)
+        document.addEventListener('keydown', handleDocumentKeydown)
+    } else {
+        document.removeEventListener('click', handleDocumentClick)
+        document.removeEventListener('keydown', handleDocumentKeydown)
+    }
+})
+
+onScopeDispose(() => {
+    for (const timer of asyncTimers.values()) {
+        clearTimeout(timer)
+    }
+    asyncTimers.clear()
+    if (typeof document !== 'undefined') {
+        document.removeEventListener('click', handleDocumentClick)
+        document.removeEventListener('keydown', handleDocumentKeydown)
+    }
+})
+
+watch(
+    () =>
+        props.filters
+            .filter((filter) => Boolean(filter.depends_on))
+            .map((filter) => `${filter.key}:${JSON.stringify(props.values[filter.depends_on ?? ''] ?? null)}`)
+            .join('|'),
+    () => {
+        for (const filter of props.filters) {
+            if (!filter.depends_on || !filter.async || !props.fetchOptions) {
+                continue
+            }
+            if (openAsyncKey.value === filter.key) {
+                void loadAsyncOptions(filter.key, searchQueries.value[filter.key] ?? '', 1)
+            }
+        }
+    },
+)
+
 function getFilterSlot(key: string) {
     return slots[`filter-${key}`]
 }
@@ -56,14 +133,14 @@ function makeSetValue(key: string): (value: FilterValue) => void {
 }
 
 function getFilterValue(key: string): FilterValue {
-    return values[key] ?? null
+    return props.values[key] ?? null
 }
 
 function isDisabled(filter: FilterSchema): boolean {
     if (!filter.disabled_when_parent_empty || !filter.depends_on) {
         return false
     }
-    const parentVal = values[filter.depends_on]
+    const parentVal = props.values[filter.depends_on]
     return (
         parentVal === null ||
         parentVal === undefined ||
@@ -73,7 +150,7 @@ function isDisabled(filter: FilterSchema): boolean {
 }
 
 function getStringValue(key: string): string {
-    const val = values[key]
+    const val = props.values[key]
     if (typeof val === 'string' || typeof val === 'number') {
         return String(val)
     }
@@ -81,7 +158,7 @@ function getStringValue(key: string): string {
 }
 
 function getBooleanValue(key: string): string {
-    const val = values[key]
+    const val = props.values[key]
     if (val === true || val === '1' || val === 'true') {
         return '1'
     }
@@ -92,7 +169,7 @@ function getBooleanValue(key: string): string {
 }
 
 function getMultiSelectValues(key: string): string[] {
-    const val = values[key]
+    const val = props.values[key]
     if (Array.isArray(val)) {
         return val.map((item) => String(item))
     }
@@ -108,12 +185,104 @@ function toggleMultiSelectOption(key: string, optionValue: string): void {
     emit('update:filter', key, next.length > 0 ? next : null)
 }
 
+function isSearchableCombobox(filter: FilterSchema): boolean {
+    return (
+        (filter.type === 'select' || filter.type === 'multi_select') &&
+        (filter.async === true || filter.searchable === true)
+    )
+}
+
+function resolvedOptionsForFilter(filter: FilterSchema): readonly FilterOption[] {
+    const baseOptions =
+        filter.async === true
+            ? (props.optionsCache?.[filter.key] ?? filter.options ?? [])
+            : (filter.options ?? [])
+
+    const q = (searchQueries.value[filter.key] ?? '').trim().toLowerCase()
+    if (!filter.async && q !== '') {
+        return baseOptions.filter(
+            (opt) =>
+                opt.label.toLowerCase().includes(q) ||
+                opt.value.toLowerCase().includes(q),
+        )
+    }
+
+    return baseOptions
+}
+
+async function loadAsyncOptions(filterKey: string, q: string, page: number): Promise<void> {
+    if (!props.fetchOptions) {
+        return
+    }
+    asyncPageNumbers.value = { ...asyncPageNumbers.value, [filterKey]: page }
+    await props.fetchOptions(filterKey, { q, page })
+}
+
+function openCombobox(filter: FilterSchema): void {
+    if (isDisabled(filter)) {
+        return
+    }
+    openAsyncKey.value = filter.key
+    if (filter.async && props.fetchOptions) {
+        void loadAsyncOptions(filter.key, searchQueries.value[filter.key] ?? '', 1)
+    }
+}
+
+function onComboboxSearch(filter: FilterSchema, event: Event): void {
+    const target = event.target
+    if (!(target instanceof HTMLInputElement)) {
+        return
+    }
+    const q = target.value
+    searchQueries.value = { ...searchQueries.value, [filter.key]: q }
+    openAsyncKey.value = filter.key
+
+    if (!filter.async || !props.fetchOptions) {
+        return
+    }
+
+    const existing = asyncTimers.get(filter.key)
+    if (existing !== undefined) {
+        clearTimeout(existing)
+    }
+    const timer = setTimeout(() => {
+        asyncTimers.delete(filter.key)
+        void loadAsyncOptions(filter.key, q, 1)
+    }, 150)
+    asyncTimers.set(filter.key, timer)
+}
+
+function loadMoreAsyncOptions(filter: FilterSchema): void {
+    if (!filter.async || !props.fetchOptions) {
+        return
+    }
+    const nextPage = (asyncPageNumbers.value[filter.key] ?? 1) + 1
+    void loadAsyncOptions(filter.key, searchQueries.value[filter.key] ?? '', nextPage)
+}
+
+function selectComboboxOption(filter: FilterSchema, optionValue: string): void {
+    if (filter.type === 'multi_select') {
+        toggleMultiSelectOption(filter.key, optionValue)
+        return
+    }
+    const current = getStringValue(filter.key)
+    emit('update:filter', filter.key, current === optionValue ? null : optionValue)
+    openAsyncKey.value = null
+}
+
+function isComboboxSelected(filter: FilterSchema, optionValue: string): boolean {
+    if (filter.type === 'multi_select') {
+        return getMultiSelectValues(filter.key).includes(optionValue)
+    }
+    return getStringValue(filter.key) === optionValue
+}
+
 function getDateRangeValue(key: string): {
     from: string
     to: string
     preset: DatePreset | null
 } {
-    const val = values[key]
+    const val = props.values[key]
     if (val !== null && typeof val === 'object' && !Array.isArray(val)) {
         const record = val as DateRangeFilterValue
         if ('preset' in record && typeof record.preset === 'string') {
@@ -153,7 +322,7 @@ function toggleDatePreset(key: string, preset: DatePreset): void {
 }
 
 function getNumberRangeValue(key: string): { min: string; max: string } {
-    const val = values[key]
+    const val = props.values[key]
     if (val !== null && typeof val === 'object' && !Array.isArray(val)) {
         const record = val as NumberRangeFilterValue
         return {
@@ -188,7 +357,7 @@ function updateNumberBoundary(key: string, side: 'min' | 'max', rawValue: string
 }
 
 function getHasRelationMode(key: string): string {
-    const val = values[key]
+    const val = props.values[key]
     if (val === 'has' || val === 'doesnt_have') {
         return val
     }
@@ -199,7 +368,7 @@ function getHasRelationMode(key: string): string {
 }
 
 function getHasRelationCount(key: string): number {
-    const val = values[key]
+    const val = props.values[key]
     if (val !== null && typeof val === 'object' && 'count' in val) {
         const count = Number((val as { count: unknown }).count)
         return Number.isFinite(count) ? count : 1
@@ -274,17 +443,21 @@ function onHasRelationCountInput(key: string, event: Event): void {
     updateHasRelationCount(key, target.value)
 }
 
-const layoutClasses = computed(() =>
-    schema.filter_layout === 'sidebar'
-        ? 'flex flex-col gap-3'
-        : 'flex flex-wrap items-end gap-3',
-)
+const layoutClasses = computed(() => {
+    if (props.compact) {
+        return 'flex flex-col gap-1.5'
+    }
+    if (props.schema.filter_layout === 'sidebar' || props.schema.filter_layout === 'popover') {
+        return 'flex flex-col gap-3'
+    }
+    return 'flex flex-wrap items-end gap-3'
+})
 </script>
 
 <template>
-    <div v-if="filters.length > 0" :class="[layoutClasses, ui?.filters]">
+    <div v-if="props.filters.length > 0" ref="filterRootEl" :class="[layoutClasses, props.ui?.filters]">
         <div
-            v-for="filter in filters"
+            v-for="filter in props.filters"
             :key="filter.key"
             :data-tabula-filter="filter.key"
             class="flex flex-col gap-1"
@@ -297,19 +470,107 @@ const layoutClasses = computed(() =>
                 :set-value="makeSetValue(filter.key)"
             />
 
+            <template v-else-if="isSearchableCombobox(filter)">
+                <label
+                    v-if="!props.compact"
+                    :for="`tabula-filter-${props.schema.name}-${filter.key}`"
+                    class="text-xs font-medium text-tabula-muted"
+                >
+                    {{ filter.label }}
+                </label>
+                <div class="relative">
+                    <input
+                        :id="`tabula-filter-${props.schema.name}-${filter.key}`"
+                        type="search"
+                        role="combobox"
+                        aria-autocomplete="list"
+                        :aria-expanded="openAsyncKey === filter.key"
+                        :aria-label="props.compact ? filter.label : undefined"
+                        :disabled="isDisabled(filter)"
+                        :value="searchQueries[filter.key] ?? ''"
+                        :placeholder="filter.placeholder ?? filter.label"
+                        :data-tabula-filter-search="filter.key"
+                        class="min-h-9 w-full min-w-44 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted disabled:cursor-not-allowed disabled:opacity-50"
+                        @focus="openCombobox(filter)"
+                        @input="onComboboxSearch(filter, $event)"
+                    />
+
+                    <div
+                        v-if="openAsyncKey === filter.key && !isDisabled(filter)"
+                        role="listbox"
+                        :aria-label="filter.label"
+                        class="absolute start-0 z-30 mt-1 max-h-52 w-full min-w-48 overflow-y-auto rounded-md border border-tabula-border bg-tabula-surface p-1 text-xs shadow-lg"
+                    >
+                        <p
+                            v-if="props.loadingOptions?.has(filter.key)"
+                            role="status"
+                            class="px-2.5 py-1.5 text-tabula-muted"
+                        >
+                            {{ translate(props.schema, plugin.t, 'search.searching') }}
+                        </p>
+                        <p
+                            v-else-if="props.optionsError?.[filter.key]"
+                            role="alert"
+                            class="px-2.5 py-1.5 text-tabula-danger"
+                        >
+                            {{ props.optionsError[filter.key] }}
+                        </p>
+                        <template v-else>
+                            <button
+                                v-for="option in resolvedOptionsForFilter(filter)"
+                                :key="option.value"
+                                type="button"
+                                role="option"
+                                :aria-selected="isComboboxSelected(filter, option.value)"
+                                :data-tabula-filter-option="`${filter.key}:${option.value}`"
+                                class="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-start hover:bg-tabula-surface-subtle"
+                                :class="
+                                    isComboboxSelected(filter, option.value)
+                                        ? 'bg-tabula-accent/10 font-semibold text-tabula-accent'
+                                        : 'text-tabula-text'
+                                "
+                                @click="selectComboboxOption(filter, option.value)"
+                            >
+                                <span>{{ option.label }}</span>
+                            </button>
+                            <p
+                                v-if="resolvedOptionsForFilter(filter).length === 0"
+                                class="px-2.5 py-1.5 text-tabula-muted"
+                            >
+                                {{ translate(props.schema, plugin.t, 'empty.heading') }}
+                            </p>
+                            <button
+                                v-if="props.optionsHasMore?.[filter.key]"
+                                type="button"
+                                data-tabula-filter-options-more
+                                class="mt-1 w-full rounded border-t border-tabula-border px-2.5 py-1.5 text-center font-medium text-tabula-accent hover:bg-tabula-surface-subtle"
+                                @click="loadMoreAsyncOptions(filter)"
+                            >
+                                {{ translate(props.schema, plugin.t, 'pagination.load_more') }}
+                            </button>
+                        </template>
+                    </div>
+                </div>
+            </template>
+
             <template v-else-if="filter.type === 'select'">
-                <label :for="`tabula-filter-${schema.name}-${filter.key}`" class="text-xs font-medium text-tabula-muted">
+                <label
+                    v-if="!props.compact"
+                    :for="`tabula-filter-${props.schema.name}-${filter.key}`"
+                    class="text-xs font-medium text-tabula-muted"
+                >
                     {{ filter.label }}
                 </label>
                 <select
-                    :id="`tabula-filter-${schema.name}-${filter.key}`"
+                    :id="`tabula-filter-${props.schema.name}-${filter.key}`"
+                    :aria-label="props.compact ? filter.label : undefined"
                     :value="getStringValue(filter.key)"
                     :disabled="isDisabled(filter)"
                     class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text shadow-2xs transition-colors hover:border-slate-400 disabled:cursor-not-allowed disabled:opacity-50"
                     @change="onSelectChange(filter.key, $event)"
                 >
                     <option value="">
-                        {{ filter.placeholder ?? translate(schema, plugin.t, 'filters.all') }}
+                        {{ filter.placeholder ?? translate(props.schema, plugin.t, 'filters.all') }}
                     </option>
                     <option
                         v-for="option in filter.options ?? []"
@@ -322,7 +583,7 @@ const layoutClasses = computed(() =>
             </template>
 
             <template v-else-if="filter.type === 'multi_select'">
-                <span class="text-xs font-medium text-tabula-muted">{{ filter.label }}</span>
+                <span v-if="!props.compact" class="text-xs font-medium text-tabula-muted">{{ filter.label }}</span>
                 <div
                     role="group"
                     :aria-label="filter.label"
@@ -334,7 +595,7 @@ const layoutClasses = computed(() =>
                         type="button"
                         :aria-pressed="getMultiSelectValues(filter.key).includes(option.value)"
                         :disabled="isDisabled(filter)"
-                        class="inline-flex min-h-9 items-center rounded-md border px-2.5 py-1 text-xs font-medium transition-colors"
+                        class="inline-flex min-h-9 items-center rounded-md border px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50"
                         :class="
                             getMultiSelectValues(filter.key).includes(option.value)
                                 ? 'border-tabula-accent bg-tabula-accent/10 text-tabula-accent'
@@ -348,65 +609,78 @@ const layoutClasses = computed(() =>
             </template>
 
             <template v-else-if="filter.type === 'boolean'">
-                <label :for="`tabula-filter-${schema.name}-${filter.key}`" class="text-xs font-medium text-tabula-muted">
+                <label
+                    v-if="!props.compact"
+                    :for="`tabula-filter-${props.schema.name}-${filter.key}`"
+                    class="text-xs font-medium text-tabula-muted"
+                >
                     {{ filter.label }}
                 </label>
                 <select
-                    :id="`tabula-filter-${schema.name}-${filter.key}`"
+                    :id="`tabula-filter-${props.schema.name}-${filter.key}`"
+                    :aria-label="props.compact ? filter.label : undefined"
+                    :disabled="isDisabled(filter)"
                     :value="getBooleanValue(filter.key)"
-                    class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text shadow-2xs transition-colors hover:border-slate-400"
+                    class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text shadow-2xs transition-colors hover:border-slate-400 disabled:cursor-not-allowed disabled:opacity-50"
                     @change="onSelectChange(filter.key, $event)"
                 >
                     <option value="">
-                        {{ filter.placeholder ?? translate(schema, plugin.t, 'filters.any') }}
+                        {{ filter.placeholder ?? translate(props.schema, plugin.t, 'filters.any') }}
                     </option>
-                    <option value="1">{{ translate(schema, plugin.t, 'filters.yes') }}</option>
-                    <option value="0">{{ translate(schema, plugin.t, 'filters.no') }}</option>
+                    <option value="1">{{ translate(props.schema, plugin.t, 'filters.yes') }}</option>
+                    <option value="0">{{ translate(props.schema, plugin.t, 'filters.no') }}</option>
                 </select>
             </template>
 
             <template v-else-if="filter.type === 'trashed'">
-                <label :for="`tabula-filter-${schema.name}-${filter.key}`" class="text-xs font-medium text-tabula-muted">
+                <label
+                    v-if="!props.compact"
+                    :for="`tabula-filter-${props.schema.name}-${filter.key}`"
+                    class="text-xs font-medium text-tabula-muted"
+                >
                     {{ filter.label }}
                 </label>
                 <select
-                    :id="`tabula-filter-${schema.name}-${filter.key}`"
+                    :id="`tabula-filter-${props.schema.name}-${filter.key}`"
+                    :aria-label="props.compact ? filter.label : undefined"
                     :value="getStringValue(filter.key)"
                     class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text shadow-2xs transition-colors hover:border-slate-400"
                     @change="onSelectChange(filter.key, $event)"
                 >
                     <option value="">
-                        {{ translate(schema, plugin.t, 'filters.without_trashed') }}
+                        {{ translate(props.schema, plugin.t, 'filters.without_trashed') }}
                     </option>
                     <option value="with">
-                        {{ translate(schema, plugin.t, 'filters.with_trashed') }}
+                        {{ translate(props.schema, plugin.t, 'filters.with_trashed') }}
                     </option>
                     <option value="only">
-                        {{ translate(schema, plugin.t, 'filters.only_trashed') }}
+                        {{ translate(props.schema, plugin.t, 'filters.only_trashed') }}
                     </option>
                 </select>
             </template>
 
             <template v-else-if="filter.type === 'date_range'">
-                <span class="text-xs font-medium text-tabula-muted">{{ filter.label }}</span>
+                <span v-if="!props.compact" class="text-xs font-medium text-tabula-muted">{{ filter.label }}</span>
                 <div class="flex flex-wrap items-center gap-2">
                     <input
                         type="date"
-                        :aria-label="`${filter.label} ${translate(schema, plugin.t, 'filters.from')}`"
+                        :aria-label="`${filter.label} ${translate(props.schema, plugin.t, 'filters.from')}`"
                         :value="getDateRangeValue(filter.key).from"
+                        :disabled="isDisabled(filter)"
                         class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-sm text-tabula-text"
                         @change="onDateInput(filter.key, 'from', $event)"
                     />
                     <span class="text-xs text-tabula-muted">–</span>
                     <input
                         type="date"
-                        :aria-label="`${filter.label} ${translate(schema, plugin.t, 'filters.to')}`"
+                        :aria-label="`${filter.label} ${translate(props.schema, plugin.t, 'filters.to')}`"
                         :value="getDateRangeValue(filter.key).to"
+                        :disabled="isDisabled(filter)"
                         class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-sm text-tabula-text"
                         @change="onDateInput(filter.key, 'to', $event)"
                     />
                 </div>
-                <div class="flex flex-wrap items-center gap-1 pt-0.5">
+                <div v-if="!props.compact" class="flex flex-wrap items-center gap-1 pt-0.5">
                     <button
                         v-for="preset in DATE_PRESETS"
                         :key="preset"
@@ -420,20 +694,21 @@ const layoutClasses = computed(() =>
                         "
                         @click="toggleDatePreset(filter.key, preset)"
                     >
-                        {{ translate(schema, plugin.t, `filters.presets.${preset}`) }}
+                        {{ translate(props.schema, plugin.t, `filters.presets.${preset}`) }}
                     </button>
                 </div>
             </template>
 
             <template v-else-if="filter.type === 'number_range'">
-                <span class="text-xs font-medium text-tabula-muted">{{ filter.label }}</span>
+                <span v-if="!props.compact" class="text-xs font-medium text-tabula-muted">{{ filter.label }}</span>
                 <div class="flex items-center gap-2">
                     <input
                         type="number"
                         step="any"
-                        :placeholder="translate(schema, plugin.t, 'filters.min')"
-                        :aria-label="`${filter.label} ${translate(schema, plugin.t, 'filters.min')}`"
+                        :placeholder="translate(props.schema, plugin.t, 'filters.min')"
+                        :aria-label="`${filter.label} ${translate(props.schema, plugin.t, 'filters.min')}`"
                         :value="getNumberRangeValue(filter.key).min"
+                        :disabled="isDisabled(filter)"
                         class="min-h-9 w-24 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-sm text-tabula-text"
                         @change="onNumberInput(filter.key, 'min', $event)"
                     />
@@ -441,9 +716,10 @@ const layoutClasses = computed(() =>
                     <input
                         type="number"
                         step="any"
-                        :placeholder="translate(schema, plugin.t, 'filters.max')"
-                        :aria-label="`${filter.label} ${translate(schema, plugin.t, 'filters.max')}`"
+                        :placeholder="translate(props.schema, plugin.t, 'filters.max')"
+                        :aria-label="`${filter.label} ${translate(props.schema, plugin.t, 'filters.max')}`"
                         :value="getNumberRangeValue(filter.key).max"
+                        :disabled="isDisabled(filter)"
                         class="min-h-9 w-24 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-sm text-tabula-text"
                         @change="onNumberInput(filter.key, 'max', $event)"
                     />
@@ -451,15 +727,16 @@ const layoutClasses = computed(() =>
             </template>
 
             <template v-else-if="filter.type === 'has_relation'">
-                <span class="text-xs font-medium text-tabula-muted">{{ filter.label }}</span>
+                <span v-if="!props.compact" class="text-xs font-medium text-tabula-muted">{{ filter.label }}</span>
                 <div class="flex items-center gap-2">
                     <select
                         :aria-label="filter.label"
                         :value="getHasRelationMode(filter.key)"
+                        :disabled="isDisabled(filter)"
                         class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text"
                         @change="onHasRelationSelect(filter.key, $event)"
                     >
-                        <option value="">{{ translate(schema, plugin.t, 'filters.any') }}</option>
+                        <option value="">{{ translate(props.schema, plugin.t, 'filters.any') }}</option>
                         <option value="has">Has</option>
                         <option value="doesnt_have">Does not have</option>
                         <option value="gte">At least (>=)</option>
@@ -472,6 +749,7 @@ const layoutClasses = computed(() =>
                         min="0"
                         :aria-label="`${filter.label} count`"
                         :value="getHasRelationCount(filter.key)"
+                        :disabled="isDisabled(filter)"
                         class="min-h-9 w-20 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-sm text-tabula-text"
                         @change="onHasRelationCountInput(filter.key, $event)"
                     />

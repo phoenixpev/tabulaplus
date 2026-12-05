@@ -55,7 +55,15 @@ export const defaultIcons: Record<
     | 'inbox'
     | 'arrowDownTray'
     | 'arrowUturnLeft'
-    | 'moreVertical',
+    | 'moreVertical'
+    | 'columns'
+    | 'lock'
+    | 'printer'
+    | 'upload'
+    | 'sliders'
+    | 'externalLink'
+    | 'arrowUp'
+    | 'arrowDown',
     Component
 > = {
     sortAsc: createSvgIcon('SortAsc', [{ tag: 'path', attrs: { d: 'M10 15V5m0 0l-4 4m4-4l4 4' } }]),
@@ -145,6 +153,39 @@ export const defaultIcons: Record<
         { tag: 'circle', attrs: { cx: '10', cy: '5', r: '1', fill: 'currentColor' } },
         { tag: 'circle', attrs: { cx: '10', cy: '10', r: '1', fill: 'currentColor' } },
         { tag: 'circle', attrs: { cx: '10', cy: '15', r: '1', fill: 'currentColor' } },
+    ]),
+    columns: createSvgIcon('Columns', [
+        { tag: 'rect', attrs: { x: '3', y: '4', width: '14', height: '12', rx: '1.5' } },
+        { tag: 'path', attrs: { d: 'M8 4v12M12.5 4v12' } },
+    ]),
+    lock: createSvgIcon('Lock', [
+        { tag: 'rect', attrs: { x: '4.5', y: '9', width: '11', height: '8', rx: '1.5' } },
+        { tag: 'path', attrs: { d: 'M7 9V6.5a3 3 0 016 0V9' } },
+    ]),
+    printer: createSvgIcon('Printer', [
+        { tag: 'path', attrs: { d: 'M6 7V3.5h8V7' } },
+        { tag: 'rect', attrs: { x: '3.5', y: '7', width: '13', height: '6.5', rx: '1.5' } },
+        { tag: 'path', attrs: { d: 'M6 12.5h8v4H6z' } },
+    ]),
+    upload: createSvgIcon('Upload', [
+        { tag: 'path', attrs: { d: 'M10 12.5V4m0 0L6.5 7.5M10 4l3.5 3.5' } },
+        { tag: 'path', attrs: { d: 'M4 13.5V15a1.5 1.5 0 001.5 1.5h9A1.5 1.5 0 0016 15v-1.5' } },
+    ]),
+    sliders: createSvgIcon('Sliders', [
+        { tag: 'path', attrs: { d: 'M4 6h12M4 10h12M4 14h12' } },
+        { tag: 'circle', attrs: { cx: '7', cy: '6', r: '1.25', fill: 'currentColor' } },
+        { tag: 'circle', attrs: { cx: '13', cy: '10', r: '1.25', fill: 'currentColor' } },
+        { tag: 'circle', attrs: { cx: '8.5', cy: '14', r: '1.25', fill: 'currentColor' } },
+    ]),
+    externalLink: createSvgIcon('ExternalLink', [
+        { tag: 'path', attrs: { d: 'M11 4h5v5M16 4l-7 7' } },
+        { tag: 'path', attrs: { d: 'M14 11.5V15a1.5 1.5 0 01-1.5 1.5h-7A1.5 1.5 0 014 15V7.5A1.5 1.5 0 015.5 6H9' } },
+    ]),
+    arrowUp: createSvgIcon('ArrowUp', [
+        { tag: 'path', attrs: { d: 'M10 15V5m0 0l-4 4m4-4l4 4' } },
+    ]),
+    arrowDown: createSvgIcon('ArrowDown', [
+        { tag: 'path', attrs: { d: 'M10 5v10m0 0l-4-4m4 4l4-4' } },
     ]),
 }
 
