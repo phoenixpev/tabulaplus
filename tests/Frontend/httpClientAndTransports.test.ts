@@ -1,7 +1,7 @@
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { computed, defineComponent, nextTick, ref } from 'vue'
+import { computed, defineComponent, effectScope, nextTick, ref } from 'vue'
 import { createTablePayload, createTableRow } from '../../resources/js/testing'
 import { createFetchTransport } from '../../resources/js/transports/fetchTransport'
 import { createDefaultHttpClient } from '../../resources/js/transports/httpClient'
@@ -10,10 +10,10 @@ import {
     buildTanStackQueryKey,
     createTanStackQueryTransport,
 } from '../../resources/js/transports/tanstackQueryTransport'
-import { TableHttpError } from '../../resources/js/transports/types'
+import { buildActionModalUrl, TableHttpError } from '../../resources/js/transports/types'
 import type { TableQueryState } from '../../resources/js/types/state'
 import type { TableHttpClient, TableHttpRequest, TableHttpResponse } from '../../resources/js/types/transport'
-import type { TableInitialPayload, TableRefreshPayload } from '../../resources/js/types/wire'
+import type { ActionDownloadResponse, TableInitialPayload, TableRefreshPayload } from '../../resources/js/types/wire'
 
 const { mockRouter } = vi.hoisted(() => ({
     mockRouter: {
@@ -152,6 +152,49 @@ describe('httpClientAndTransports', () => {
 
             expect(res.status).toBe(204)
             expect(res.data).toBeUndefined()
+        })
+
+        it('sends X-XSRF-TOKEN only to same-origin URLs and suppresses it on cross-origin URLs', async () => {
+            document.cookie = 'XSRF-TOKEN=secret-csrf-token'
+            const fetchSpy = vi.fn<typeof fetch>().mockImplementation(async () =>
+                new Response(JSON.stringify({ ok: true }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                }),
+            )
+            vi.stubGlobal('fetch', fetchSpy)
+
+            const client = createDefaultHttpClient()
+
+            const sameOriginUrls = [
+                '/tabula/orders/set',
+                'orders/set',
+                `${window.location.origin}/tabula/orders/set`,
+            ]
+
+            for (const url of sameOriginUrls) {
+                await client.request({ url, method: 'POST', body: {} })
+                const lastInit = fetchSpy.mock.calls[fetchSpy.mock.calls.length - 1]?.[1]
+                const headers = lastInit?.headers as Record<string, string> | undefined
+                expect(headers?.['X-XSRF-TOKEN']).toBe('secret-csrf-token')
+            }
+
+            const altPort = window.location.port === '8080' ? '8081' : '8080'
+            const altScheme = window.location.protocol === 'https:' ? 'http:' : 'https:'
+            const crossOriginUrls = [
+                'https://evil.example/tabula/orders/set',
+                `${window.location.protocol}//${window.location.hostname}:${altPort}/tabula/orders/set`,
+                `${altScheme}//${window.location.host}/tabula/orders/set`,
+                '//evil.example/tabula/orders/set',
+                '/\\evil.example/tabula/orders/set',
+            ]
+
+            for (const url of crossOriginUrls) {
+                await client.request({ url, method: 'POST', body: {} })
+                const lastInit = fetchSpy.mock.calls[fetchSpy.mock.calls.length - 1]?.[1]
+                const headers = lastInit?.headers as Record<string, string> | undefined
+                expect(headers?.['X-XSRF-TOKEN']).toBeUndefined()
+            }
         })
     })
 
@@ -618,6 +661,91 @@ describe('httpClientAndTransports', () => {
                 '../../resources/js/transports/resolveTransport'
             )
             expect(resolveWithQuery({ schema: payload.schema }).mode).toBe('tanstack-query')
+        })
+    })
+
+    describe('M2 download auto-detection, modal URL helper & insertRow', () => {
+        it('returns ActionDownloadResponse for attachment streams and supports buildActionModalUrl & insertRow', async () => {
+            const fetchSpy = vi
+                .fn<typeof fetch>()
+                .mockResolvedValueOnce(
+                    new Response('id,name\n1,Alice\n', {
+                        status: 200,
+                        headers: {
+                            'Content-Type': 'text/csv',
+                            'Content-Disposition': 'attachment; filename="orders-export.csv"',
+                        },
+                    }),
+                )
+                .mockResolvedValueOnce(
+                    new Response(
+                        JSON.stringify({ ok: true, status: 'success', message: 'Saved' }),
+                        {
+                            status: 200,
+                            headers: { 'Content-Type': 'application/json' },
+                        },
+                    ),
+                )
+            vi.stubGlobal('fetch', fetchSpy)
+
+            const client = createDefaultHttpClient()
+            const dlRes = await client.request<ActionDownloadResponse>({
+                url: '/tabula/orders/action',
+                method: 'POST',
+                body: { scope: 'table', action: 'export_csv', input: {} },
+                responseType: 'auto',
+            })
+            expect(dlRes.data.mode).toBe('download')
+            expect(dlRes.data.filename).toBe('orders-export.csv')
+            expect(dlRes.data.blob).toBeInstanceOf(Blob)
+
+            const jsonRes = await client.request<{ ok: boolean; status: string }>({
+                url: '/tabula/orders/action',
+                method: 'POST',
+                body: { scope: 'table', action: 'sync', input: {} },
+                responseType: 'auto',
+            })
+            expect(jsonRes.data).toEqual({ ok: true, status: 'success', message: 'Saved' })
+
+            expect(
+                buildActionModalUrl('/tabula/orders/action/{action}/modal', 'edit_row', 'r_1'),
+            ).toBe('/tabula/orders/action/edit_row/modal?row_key=r_1')
+            expect(
+                buildActionModalUrl('/tabula/orders/action/%7Baction%7D/modal', 'edit_row'),
+            ).toBe('/tabula/orders/action/edit_row/modal')
+
+            const transport = createFetchTransport({ httpClient: client })
+            const initial = createTablePayload({
+                rows: [createTableRow({ _key: 'r1', cells: { id: 1 } })],
+                meta: { mode: 'offset', current_page: 1, per_page: 15, total: 1, last_page: 1 },
+            })
+            const queryState = ref<TableQueryState>({ ...initial.state })
+            const schemaHash = ref(initial.schema_hash)
+            const scope = effectScope()
+            let conn!: ReturnType<typeof transport.connect>
+            scope.run(() => {
+                conn = transport.connect({
+                    initial,
+                    queryState,
+                    schema: computed(() => initial.schema),
+                    endpoints: computed(() => initial.endpoints),
+                    schemaHash,
+                    httpClient: client,
+                })
+            })
+
+            conn.insertRow?.(createTableRow({ _key: 'r_top', cells: { id: 2 } }), 'top')
+            expect(conn.rows.value.map((r) => r._key)).toEqual(['r_top', 'r1'])
+            expect(conn.meta.value.total).toBe(2)
+
+            conn.insertRow?.(createTableRow({ _key: 'r_top', cells: { id: 20 } }), 'bottom')
+            expect(conn.rows.value.map((r) => r._key)).toEqual(['r_top', 'r1'])
+            expect(conn.rows.value[0]?.cells['id']).toBe(20)
+
+            conn.insertRow?.(createTableRow({ _key: 'r_end', cells: { id: 30 } }), 'bottom')
+            expect(conn.rows.value.map((r) => r._key)).toEqual(['r_top', 'r1', 'r_end'])
+            expect(conn.meta.value.total).toBe(3)
+            scope.stop()
         })
     })
 })

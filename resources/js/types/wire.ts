@@ -120,6 +120,7 @@ export interface TableEndpoints {
     set: string | null
     action: string | null
     action_modal: string | null
+    action_status: string | null
     export: string | null
     import_template: string | null
     import_preview: string | null
@@ -139,6 +140,7 @@ export interface RowActionMeta {
     url?: string | undefined
     payload?: Record<string, unknown> | undefined
     data?: Record<string, unknown> | undefined
+    props?: Record<string, unknown> | undefined
     label?: string | undefined
     copy?: string | undefined
     filters?: Record<string, FilterValue> | undefined
@@ -148,6 +150,8 @@ export interface CellMetaEntry {
     tone?: SemanticTone | null | undefined
     tooltip?: string | null | undefined
 }
+
+export type CellMeta = CellMetaEntry
 
 export interface TableRow<TCells extends Record<string, unknown> = Record<string, unknown>> {
     _key: string
@@ -235,7 +239,7 @@ export type IncludeSection = 'schema' | 'counts' | 'summaries' | 'groups' | 'cha
 
 export interface BatchComponentInteractionItem {
     row_key: string
-    column: string
+    column: string | null
     interaction: string
     payload: Record<string, unknown>
     version?: string | null | undefined
@@ -339,6 +343,8 @@ export interface UndoTokenSchema {
     expires_at: string
 }
 
+export type UndoTokenPayload = UndoTokenSchema
+
 export interface ComponentInteractionResponse<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > {
@@ -407,10 +413,22 @@ export interface BulkActionQueuedResponse {
     batch_id: string
     status: 'pending' | 'processing'
     status_url: string
+    total_rows: number
     poll_interval_ms: number
 }
 
-export type BulkActionResponse = ActionResult | BulkActionQueuedResponse
+export interface ActionDownloadResponse {
+    mode: 'download'
+    filename: string | null
+    blob: Blob
+}
+
+export type ActionExecutionResponse =
+    | ActionResult
+    | BulkActionQueuedResponse
+    | ActionDownloadResponse
+
+export type BulkActionResponse = ActionExecutionResponse
 
 export interface BulkActionStatusResponse {
     batch_id: string
@@ -420,6 +438,48 @@ export interface BulkActionStatusResponse {
     message: string | null
     error: string | null
     result?: ActionResult | null | undefined
+}
+
+export type BulkActionBatchStatus = BulkActionStatusResponse
+
+export interface SelectionSummaryResponse {
+    ok: true
+    count: number
+    summaries: TableSummaries
+}
+
+export interface CreateRowResponse<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    ok: true
+    row: TableRow<TCells>
+    refresh: 'row' | 'table'
+    message: string | null
+}
+
+export interface SelectionDriftConflict {
+    message: string
+    code: 'selection_drift'
+    expected_count: number
+    actual_count: number
+}
+
+export interface BatchVersionConflictItem<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    index: number
+    row_key: string
+    column: string | null
+    row: TableRow<TCells>
+}
+
+export interface VersionConflict<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    message: string
+    code: 'version_conflict'
+    row: TableRow<TCells>
+    conflicts?: BatchVersionConflictItem<TCells>[] | undefined
 }
 
 export interface ExportRequestPayload {
@@ -538,6 +598,7 @@ export interface TabulaErrorPayload {
     code?: string | null | undefined
     errors?: Record<string, string[]> | undefined
     row?: TableRow | undefined
+    conflicts?: BatchVersionConflictItem[] | undefined
     expected_count?: number | undefined
     actual_count?: number | undefined
 }

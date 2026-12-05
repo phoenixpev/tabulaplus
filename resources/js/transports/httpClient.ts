@@ -1,6 +1,33 @@
 import type { TableHttpClient, TableHttpRequest, TableHttpResponse } from '../types/transport'
-import type { TabulaErrorPayload } from '../types/wire'
+import type { ActionDownloadResponse, TabulaErrorPayload } from '../types/wire'
 import { TableHttpError } from './types'
+
+function isSameOriginUrl(targetUrl: string): boolean {
+    const trimmed = targetUrl.trim()
+    if (trimmed === '') {
+        return false
+    }
+
+    if (
+        typeof window !== 'undefined' &&
+        window.location &&
+        window.location.origin &&
+        window.location.origin !== 'null'
+    ) {
+        try {
+            return new URL(trimmed, window.location.href).origin === window.location.origin
+        } catch {
+            return false
+        }
+    }
+
+    return (
+        !trimmed.startsWith('//') &&
+        !trimmed.startsWith('/\\') &&
+        !trimmed.startsWith('\\') &&
+        !/^[a-z][a-z0-9+.-]*:/i.test(trimmed)
+    )
+}
 
 function extractXsrfToken(): string | null {
     if (typeof document === 'undefined' || typeof document.cookie !== 'string') {
@@ -32,6 +59,29 @@ function extractXsrfToken(): string | null {
     }
 
     return null
+}
+
+function extractDownloadFilename(disposition: string | null): string | null {
+    if (!disposition) {
+        return null
+    }
+
+    const utf8Match = /filename\*=UTF-8''([^;\r\n]+)/i.exec(disposition)
+    if (utf8Match?.[1]) {
+        try {
+            return decodeURIComponent(utf8Match[1].trim())
+        } catch {
+            return utf8Match[1].trim()
+        }
+    }
+
+    const quotedMatch = /filename="([^"]+)"/i.exec(disposition)
+    if (quotedMatch?.[1]) {
+        return quotedMatch[1]
+    }
+
+    const bareMatch = /filename=([^;\r\n]+)/i.exec(disposition)
+    return bareMatch?.[1]?.trim() || null
 }
 
 function isErrorPayload(value: unknown): value is TabulaErrorPayload {
@@ -88,7 +138,11 @@ export function createDefaultHttpClient(): TableHttpClient {
             }
 
             const xsrfToken = extractXsrfToken()
-            if (xsrfToken !== null && headers['X-XSRF-TOKEN'] === undefined) {
+            if (
+                xsrfToken !== null &&
+                headers['X-XSRF-TOKEN'] === undefined &&
+                isSameOriginUrl(input.url)
+            ) {
                 headers['X-XSRF-TOKEN'] = xsrfToken
             }
 
@@ -167,6 +221,66 @@ export function createDefaultHttpClient(): TableHttpClient {
                     status: response.status,
                     headers: response.headers,
                     data: blob,
+                }
+            }
+
+            if (input.responseType === 'auto') {
+                const contentType = response.headers.get('content-type') ?? ''
+                const disposition = response.headers.get('content-disposition')
+                const isJsonContent =
+                    contentType.includes('application/json') || contentType.includes('+json')
+                const isAttachment =
+                    disposition !== null && disposition.toLowerCase().includes('attachment')
+
+                if (isJsonContent && !isAttachment) {
+                    const data = (await response.json()) as TResponse
+                    return {
+                        status: response.status,
+                        headers: response.headers,
+                        data,
+                    }
+                }
+
+                if (!isAttachment && (contentType === '' || contentType.startsWith('text/plain'))) {
+                    const text = await response.text()
+                    const trimmed = text.trim()
+                    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+                        try {
+                            const parsed = JSON.parse(trimmed) as TResponse
+                            return {
+                                status: response.status,
+                                headers: response.headers,
+                                data: parsed,
+                            }
+                        } catch {
+                            // Fall through to download blob response.
+                        }
+                    }
+
+                    const downloadPayload: ActionDownloadResponse = {
+                        mode: 'download',
+                        filename: extractDownloadFilename(disposition),
+                        blob: new Blob([text], {
+                            type: contentType || 'application/octet-stream',
+                        }),
+                    }
+                    return {
+                        status: response.status,
+                        headers: response.headers,
+                        data: downloadPayload as TResponse,
+                    }
+                }
+
+                const blob = await response.blob()
+                const downloadPayload: ActionDownloadResponse = {
+                    mode: 'download',
+                    filename: extractDownloadFilename(disposition),
+                    blob,
+                }
+                return {
+                    status: response.status,
+                    headers: response.headers,
+                    data: downloadPayload as TResponse,
                 }
             }
 

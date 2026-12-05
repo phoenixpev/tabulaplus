@@ -7,8 +7,18 @@ export interface TabulaCellEnvironment {
     highlightSearch: ComputedRef<boolean>
     locale: ComputedRef<string>
     timezone: ComputedRef<string>
+    precognitionEnabled: ComputedRef<boolean>
     formatters: TabulaFormatters
     icons: Partial<Record<TableIconName, TabulaIconEntry>>
+    validateCellInteraction?:
+        | ((
+              rowKey: string,
+              colKey: string | null,
+              interaction: string,
+              payload?: Record<string, unknown>,
+              validateOnly?: string[],
+          ) => Promise<boolean>)
+        | undefined
 }
 
 const CELL_ENV_KEY: InjectionKey<TabulaCellEnvironment> = Symbol('tabula-cell-env')
@@ -29,6 +39,7 @@ export function useTabulaCellEnv(): TabulaCellEnvironment {
         highlightSearch: computed(() => false),
         locale: computed(() => 'en'),
         timezone: computed(() => 'UTC'),
+        precognitionEnabled: computed(() => false),
         formatters: plugin.formatters,
         icons: plugin.icons,
     }

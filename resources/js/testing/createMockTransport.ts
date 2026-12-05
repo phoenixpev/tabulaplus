@@ -1,5 +1,5 @@
 import { computed, shallowRef, toValue, watch } from 'vue'
-import { buildTableGetUrl } from '../transports/types'
+import { buildTableGetUrl, insertRowIntoPayload } from '../transports/types'
 import type { TransportMode } from '../types/schema'
 import type { TableQueryState } from '../types/state'
 import type {
@@ -10,8 +10,7 @@ import type {
 } from '../types/transport'
 import type {
     ActionExecutionPayload,
-    ActionResult,
-    BulkActionResponse,
+    ActionExecutionResponse,
     BulkActionStatusResponse,
     ComponentInteractionResponse,
     ExportInitResponse,
@@ -49,6 +48,14 @@ export interface MockActionCall {
     options?: WriteRequestOptions | undefined
 }
 
+export interface MockActionModalCall {
+    endpoint: string
+}
+
+export interface MockActionStatusCall {
+    statusUrl: string
+}
+
 export interface MockRefreshCall {
     forceWriteConnection: boolean
 }
@@ -66,13 +73,26 @@ export type MockSetHandler = (call: MockSetCall) => unknown | Promise<unknown>
 
 export type MockActionHandler = (
     call: MockActionCall,
-) => ActionResult | BulkActionResponse | Promise<ActionResult | BulkActionResponse>
+) => ActionExecutionResponse | Promise<ActionExecutionResponse>
+
+export type MockActionModalHandler = (
+    endpoint: string,
+) =>
+    | Record<string, unknown>
+    | TableInitialPayload
+    | Promise<Record<string, unknown> | TableInitialPayload>
+
+export type MockActionStatusHandler = (
+    statusUrl: string,
+) => BulkActionStatusResponse | Promise<BulkActionStatusResponse>
 
 export interface CreateMockTransportOptions<TRow extends TableRow = TableRow> {
     mode?: TransportMode | (string & {}) | undefined
     getHandler?: MockGetHandler<TRow> | undefined
     setHandler?: MockSetHandler | undefined
     actionHandler?: MockActionHandler | undefined
+    actionModalHandler?: MockActionModalHandler | undefined
+    actionStatusHandler?: MockActionStatusHandler | undefined
     filterOptionsHandler?:
         | ((
               endpoint: string,
@@ -89,15 +109,23 @@ export interface MockTableTransport<TRow extends TableRow = TableRow> extends Ta
     readonly getCalls: readonly MockGetCall[]
     readonly setCalls: readonly MockSetCall[]
     readonly actionCalls: readonly MockActionCall[]
+    readonly actionModalCalls: readonly MockActionModalCall[]
+    readonly actionStatusCalls: readonly MockActionStatusCall[]
     readonly refreshCalls: readonly MockRefreshCall[]
     readonly prefetchCalls: readonly MockPrefetchCall[]
     resetCalls(): void
     setGetHandler(handler: MockGetHandler<TRow> | undefined): void
     setSetHandler(handler: MockSetHandler | undefined): void
     setActionHandler(handler: MockActionHandler | undefined): void
+    setActionModalPropsHandler(handler: MockActionModalHandler | undefined): void
+    setActionStatusHandler(handler: MockActionStatusHandler | undefined): void
     enqueueGetResponse(response: TableRefreshPayload<TRow['cells'], TRow> | Error): void
     enqueueSetResponse(response: unknown | Error): void
-    enqueueActionResponse(response: ActionResult | BulkActionResponse | Error): void
+    enqueueActionResponse(response: ActionExecutionResponse | Error): void
+    enqueueActionModalPropsResponse(
+        response: Record<string, unknown> | TableInitialPayload | Error,
+    ): void
+    enqueueActionStatusResponse(response: BulkActionStatusResponse | Error): void
 }
 
 function cloneQueryState(state: TableQueryState): TableQueryState {
@@ -124,16 +152,22 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
     const getCalls: MockGetCall[] = []
     const setCalls: MockSetCall[] = []
     const actionCalls: MockActionCall[] = []
+    const actionModalCalls: MockActionModalCall[] = []
+    const actionStatusCalls: MockActionStatusCall[] = []
     const refreshCalls: MockRefreshCall[] = []
     const prefetchCalls: MockPrefetchCall[] = []
 
     const getQueue: Array<TableRefreshPayload | Error> = []
     const setQueue: Array<unknown> = []
-    const actionQueue: Array<ActionResult | BulkActionResponse | Error> = []
+    const actionQueue: Array<ActionExecutionResponse | Error> = []
+    const actionModalQueue: Array<Record<string, unknown> | TableInitialPayload | Error> = []
+    const actionStatusQueue: Array<BulkActionStatusResponse | Error> = []
 
     let activeGetHandler: MockGetHandler | undefined = options.getHandler
     let activeSetHandler: MockSetHandler | undefined = options.setHandler
     let activeActionHandler: MockActionHandler | undefined = options.actionHandler
+    let activeActionModalHandler: MockActionModalHandler | undefined = options.actionModalHandler
+    let activeActionStatusHandler: MockActionStatusHandler | undefined = options.actionStatusHandler
 
     let activeRefresh:
         | ((refreshOptions?: { forceWriteConnection?: boolean | undefined }) => Promise<void>)
@@ -146,6 +180,8 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
         getCalls,
         setCalls,
         actionCalls,
+        actionModalCalls,
+        actionStatusCalls,
         refreshCalls,
         prefetchCalls,
 
@@ -153,6 +189,8 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             getCalls.length = 0
             setCalls.length = 0
             actionCalls.length = 0
+            actionModalCalls.length = 0
+            actionStatusCalls.length = 0
             refreshCalls.length = 0
             prefetchCalls.length = 0
         },
@@ -169,6 +207,14 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             activeActionHandler = handler
         },
 
+        setActionModalPropsHandler(handler: MockActionModalHandler | undefined): void {
+            activeActionModalHandler = handler
+        },
+
+        setActionStatusHandler(handler: MockActionStatusHandler | undefined): void {
+            activeActionStatusHandler = handler
+        },
+
         enqueueGetResponse(response: TableRefreshPayload<TRow['cells'], TRow> | Error): void {
             getQueue.push(response)
         },
@@ -177,8 +223,18 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             setQueue.push(response)
         },
 
-        enqueueActionResponse(response: ActionResult | BulkActionResponse | Error): void {
+        enqueueActionResponse(response: ActionExecutionResponse | Error): void {
             actionQueue.push(response)
+        },
+
+        enqueueActionModalPropsResponse(
+            response: Record<string, unknown> | TableInitialPayload | Error,
+        ): void {
+            actionModalQueue.push(response)
+        },
+
+        enqueueActionStatusResponse(response: BulkActionStatusResponse | Error): void {
+            actionStatusQueue.push(response)
         },
 
         connect<TBoundRow extends TableRow = TRow>(
@@ -329,6 +385,9 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
                         ),
                     }
                 },
+                insertRow(row, position = 'top') {
+                    currentPayload.value = insertRowIntoPayload(currentPayload.value, row, position)
+                },
                 refresh,
                 prefetchPage,
                 dispose() {
@@ -381,7 +440,7 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             endpoint: string,
             payload: ActionExecutionPayload,
             writeOptions?: WriteRequestOptions,
-        ): Promise<ActionResult | BulkActionResponse> {
+        ): Promise<ActionExecutionResponse> {
             const call: MockActionCall = {
                 endpoint,
                 payload,
@@ -419,13 +478,43 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
         },
 
         async fetchActionModalProps<TProps = Record<string, unknown>>(
-            _endpoint: string,
+            endpoint: string,
         ): Promise<TProps> {
-            const emptyProps: unknown = {}
-            return emptyProps as TProps
+            actionModalCalls.push({ endpoint })
+
+            if (actionModalQueue.length > 0) {
+                const queued = actionModalQueue.shift()
+                if (queued instanceof Error) {
+                    throw queued
+                }
+                return (queued ?? {}) as TProps
+            }
+
+            if (activeActionModalHandler !== undefined) {
+                return (await activeActionModalHandler(endpoint)) as TProps
+            }
+
+            return {} as TProps
         },
 
-        async pollActionStatus(_statusUrl: string): Promise<BulkActionStatusResponse> {
+        async pollActionStatus(statusUrl: string): Promise<BulkActionStatusResponse> {
+            actionStatusCalls.push({ statusUrl })
+
+            if (actionStatusQueue.length > 0) {
+                const queued = actionStatusQueue.shift()
+                if (queued instanceof Error) {
+                    throw queued
+                }
+                if (queued === undefined) {
+                    throw new Error('Unexpected empty mock action status response.')
+                }
+                return queued
+            }
+
+            if (activeActionStatusHandler !== undefined) {
+                return await activeActionStatusHandler(statusUrl)
+            }
+
             return {
                 batch_id: 'mock-batch',
                 status: 'completed',
