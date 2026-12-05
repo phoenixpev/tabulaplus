@@ -32,6 +32,8 @@ class SearchConfig
 
     protected SearchMode $mode = SearchMode::Contains;
 
+    protected bool $structured = false;
+
     protected ?Closure $queryCallback = null;
 
     final protected function __construct(bool $auto = false)
@@ -102,6 +104,18 @@ class SearchConfig
         return $this;
     }
 
+    public function structured(bool $enabled = true): static
+    {
+        $this->structured = $enabled;
+
+        return $this;
+    }
+
+    public function isStructured(): bool
+    {
+        return $this->structured;
+    }
+
     public function query(Closure $callback): static
     {
         $this->queryCallback = $callback;
@@ -159,6 +173,7 @@ class SearchConfig
      *     min_length: int,
      *     max_length: int,
      *     mode: string,
+     *     structured: bool,
      * }
      */
     public function toSchema(): array
@@ -169,6 +184,7 @@ class SearchConfig
             'min_length' => $this->minLength,
             'max_length' => $this->maxLength,
             'mode' => $this->mode->value,
+            'structured' => $this->structured,
         ];
     }
 

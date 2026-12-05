@@ -42,6 +42,7 @@ use Tabula\Security\ActorResolver;
 use Tabula\Security\IdempotencyStore;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
+use Tabula\Security\RowLockManager;
 use Tabula\Snapshots\SnapshotManager;
 use Tabula\Summaries\Average;
 use Tabula\Summaries\Count;
@@ -54,6 +55,8 @@ use Tabula\Support\JsonPathSql;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\Views\ColumnPreferences;
+use Tabula\Views\Modes\CalendarView;
+use Tabula\Views\Modes\KanbanView;
 use Tabula\Views\SavedViewData;
 
 /**
@@ -74,6 +77,7 @@ final class TableSetController
         private readonly ?PreferenceManager $preferenceManager = null,
         private readonly ?StateManager $stateManager = null,
         private readonly ?SnapshotManager $snapshotManager = null,
+        private readonly ?RowLockManager $rowLocks = null,
     ) {}
 
     public function __invoke(Request $request): Response
@@ -119,7 +123,12 @@ final class TableSetController
         $supported = [
             'component_interaction',
             'batch_component_interaction',
+            'view_mode_action',
             'create_row',
+            'acquire_lock',
+            'heartbeat_lock',
+            'release_lock',
+            'reorder',
             'save_preferences',
             'reset_preferences',
             'save_view',
@@ -142,7 +151,12 @@ final class TableSetController
             return match ($operation) {
                 'component_interaction' => $this->handleComponentInteraction($table, $config, $request),
                 'batch_component_interaction' => $this->handleBatchComponentInteraction($table, $config, $request),
+                'view_mode_action' => $this->handleViewModeAction($table, $config, $builder, $request),
                 'create_row' => $this->handleCreateRow($table, $config, $request),
+                'acquire_lock' => $this->handleAcquireLock($table, $config, $request),
+                'heartbeat_lock' => $this->handleHeartbeatLock($table, $config, $request),
+                'release_lock' => $this->handleReleaseLock($table, $config, $request),
+                'reorder' => $this->handleReorder($table, $config, $request),
                 'save_preferences' => $this->handleSavePreferences($table, $config, $builder, $request),
                 'reset_preferences' => $this->handleResetPreferences($table, $config, $builder, $request),
                 'save_view' => $this->handleSaveView($table, $config, $builder, $request),
@@ -179,6 +193,16 @@ final class TableSetController
         $resolved = $this->resolveComponentInteraction($table, $columnKey, $interactionName, $request);
 
         if ($resolved === null) {
+            if ($columnKey === null && $this->supportsViewModeInteraction($interactionName)) {
+                return $this->handleViewModeAction(
+                    $table,
+                    $config,
+                    TableBuilder::resolve($table, $config, $request),
+                    $request,
+                    forcedAction: $interactionName,
+                );
+            }
+
             return $this->notFoundResponse();
         }
 
@@ -200,6 +224,12 @@ final class TableSetController
         // Step 5: Interaction authorization MUST precede _version check -> 403
         if (! PolicyResolver::authorizeInteraction($interaction, $table, $config, $request, $model)) {
             return $this->unauthorizedResponse();
+        }
+
+        $lockResponse = $this->checkRowLockResponse($table, $config, $decodedId, $model, $request);
+
+        if ($lockResponse !== null) {
+            return $lockResponse;
         }
 
         // Step 6: Optimistic _version check -> 409 with fresh row
@@ -292,11 +322,23 @@ final class TableSetController
 
     private function handleBatchComponentInteraction(AbstractTable $table, TableConfig $config, Request $request): Response
     {
+        if ($config->hasExplicitBatchCellEditing() && ! $config->allowsBatchCellEditing()) {
+            return $this->unauthorizedResponse();
+        }
+
         $changes = $request->input('changes');
 
         if (! is_array($changes) || $changes === []) {
             throw ValidationException::withMessages([
                 'changes' => ['The changes list must not be empty.'],
+            ]);
+        }
+
+        $maxChanges = $config->getMaxChangesPerBatch();
+
+        if (count($changes) > $maxChanges) {
+            throw ValidationException::withMessages([
+                'changes' => ["Maximum {$maxChanges} changes allowed per batch."],
             ]);
         }
 
@@ -373,13 +415,45 @@ final class TableSetController
             }
         }
 
-        // 4. Check ALL _version values -> 409
+        $transactional = $config->isBatchCellEditingTransactional();
+
+        if (! $transactional) {
+            return $this->executePartialBatchComponentInteraction($table, $config, $request, $resolvedItems, $modelsById);
+        }
+
+        // 4. Check ALL soft locks when blockOtherEditors is enabled -> 409
         $versionColumn = $config->getVersionColumn();
+        $conflicts = [];
+        $firstConflictRow = null;
+        $firstConflictCode = null;
+        $firstConflictMessage = null;
 
-        if ($versionColumn !== null) {
-            $conflicts = [];
-            $firstConflictRow = null;
+        if ($config->usesLockOnEdit() && $config->shouldBlockOtherEditors() && $request->user() !== null) {
+            $lockMgr = $this->resolveRowLockManager();
 
+            foreach ($resolvedItems as $index => $item) {
+                $holder = $lockMgr->otherHolder($table->name(), $item['decoded_id'], $request);
+
+                if ($holder !== null) {
+                    $model = $modelsById[(string) $item['decoded_id']];
+                    $freshRow = $this->serializer->serializeRow($table, $config, $model, $request);
+                    $firstConflictRow ??= $freshRow;
+                    $firstConflictCode ??= 'row_locked';
+                    $firstConflictMessage ??= trans('tabula::tabula.errors.row_locked', ['name' => $holder['name']]);
+                    $conflicts[] = [
+                        'index' => $index,
+                        'row_key' => $item['row_key'],
+                        'column' => $item['column']?->getKey(),
+                        'code' => 'row_locked',
+                        'locked_by' => $holder,
+                        'row' => $freshRow,
+                    ];
+                }
+            }
+        }
+
+        // 5. Check ALL _version values -> 409
+        if ($versionColumn !== null && $conflicts === []) {
             foreach ($resolvedItems as $index => $item) {
                 if (! $item['has_version']) {
                     continue;
@@ -391,27 +465,31 @@ final class TableSetController
                 if ($item['version'] !== $serverVersion) {
                     $freshRow = $this->serializer->serializeRow($table, $config, $model, $request);
                     $firstConflictRow ??= $freshRow;
+                    $firstConflictCode ??= 'version_conflict';
+                    $firstConflictMessage ??= trans('tabula::tabula.errors.version_conflict');
                     $conflicts[] = [
                         'index' => $index,
                         'row_key' => $item['row_key'],
                         'column' => $item['column']?->getKey(),
+                        'code' => 'version_conflict',
                         'row' => $freshRow,
                     ];
                 }
             }
-
-            if ($conflicts !== []) {
-                return response()->json([
-                    'message' => trans('tabula::tabula.errors.version_conflict'),
-                    'code' => 'version_conflict',
-                    'row' => $firstConflictRow,
-                    'conflicts' => $conflicts,
-                ], 409);
-            }
         }
 
-        // 5. Validate ALL payloads -> 422 / Precognition 204
+        if ($conflicts !== []) {
+            return response()->json([
+                'message' => $firstConflictMessage ?? trans('tabula::tabula.errors.version_conflict'),
+                'code' => $firstConflictCode ?? 'version_conflict',
+                'row' => $firstConflictRow,
+                'conflicts' => $conflicts,
+            ], 409);
+        }
+
+        // 6. Validate ALL payloads -> 422 / Precognition 204
         $validationErrors = [];
+        $cellErrors = [];
         $validateOnly = $this->precognitionValidateOnly($request);
 
         foreach ($resolvedItems as $index => &$item) {
@@ -420,22 +498,35 @@ final class TableSetController
             try {
                 $item['validated'] = $item['interaction']->validatePayload($item['payload'], $model, $request, $validateOnly);
             } catch (ValidationException $e) {
+                $cellKey = $item['row_key'].':'.($item['column']?->getKey() ?? '_row');
+
                 foreach ($e->errors() as $field => $messages) {
                     $validationErrors["changes.{$index}.payload.{$field}"] = $messages;
+
+                    foreach ($messages as $msg) {
+                        $cellErrors[$cellKey][] = $msg;
+                    }
                 }
             }
         }
         unset($item);
 
         if ($validationErrors !== []) {
-            throw ValidationException::withMessages($validationErrors);
+            $ex = ValidationException::withMessages($validationErrors);
+            $ex->response = response()->json([
+                'message' => $ex->getMessage(),
+                'errors' => $validationErrors,
+                'cell_errors' => $cellErrors,
+            ], 422);
+
+            throw $ex;
         }
 
         if ($this->isPrecognition($request)) {
             return $this->precognitionSuccessResponse();
         }
 
-        // 6. Execute atomically in a single DB transaction
+        // 7. Execute atomically in a single DB transaction
         $touchedIds = [];
 
         DB::transaction(static function () use (&$resolvedItems, $modelsById, $request, &$touchedIds): void {
@@ -474,6 +565,171 @@ final class TableSetController
             'ok' => true,
             'updated_rows' => $updatedRows,
             'count' => count($updatedRows),
+        ]);
+    }
+
+    /**
+     * @param  array<int|string, array<string, mixed>>  $resolvedItems
+     * @param  array<string, Model>  $modelsById
+     */
+    private function executePartialBatchComponentInteraction(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        array $resolvedItems,
+        array $modelsById,
+    ): Response {
+        $versionColumn = $config->getVersionColumn();
+        $checkLocks = $config->usesLockOnEdit() && $config->shouldBlockOtherEditors() && $request->user() !== null;
+        $lockMgr = $checkLocks ? $this->resolveRowLockManager() : null;
+        $validateOnly = $this->precognitionValidateOnly($request);
+
+        $conflicts = [];
+        $validationErrors = [];
+        $cellErrors = [];
+        $validItems = [];
+
+        foreach ($resolvedItems as $index => $item) {
+            $idKey = (string) $item['decoded_id'];
+            $model = $modelsById[$idKey];
+            $colKey = $item['column']?->getKey();
+            $cellKey = $item['row_key'].':'.($colKey ?? '_row');
+
+            if ($lockMgr !== null) {
+                $holder = $lockMgr->otherHolder($table->name(), $item['decoded_id'], $request);
+
+                if ($holder !== null) {
+                    $freshRow = $this->serializer->serializeRow($table, $config, $model, $request);
+                    $msg = trans('tabula::tabula.errors.row_locked', ['name' => $holder['name']]);
+                    $conflicts[] = [
+                        'index' => $index,
+                        'row_key' => $item['row_key'],
+                        'column' => $colKey,
+                        'code' => 'row_locked',
+                        'locked_by' => $holder,
+                        'row' => $freshRow,
+                    ];
+                    $cellErrors[$cellKey][] = $msg;
+
+                    continue;
+                }
+            }
+
+            if ($versionColumn !== null && $item['has_version']) {
+                $serverVersion = $this->serializer->resolveRowVersion($config, $model);
+
+                if ($item['version'] !== $serverVersion) {
+                    $freshRow = $this->serializer->serializeRow($table, $config, $model, $request);
+                    $msg = trans('tabula::tabula.errors.version_conflict');
+                    $conflicts[] = [
+                        'index' => $index,
+                        'row_key' => $item['row_key'],
+                        'column' => $colKey,
+                        'code' => 'version_conflict',
+                        'row' => $freshRow,
+                    ];
+                    $cellErrors[$cellKey][] = $msg;
+
+                    continue;
+                }
+            }
+
+            try {
+                $item['validated'] = $item['interaction']->validatePayload($item['payload'], $model, $request, $validateOnly);
+                $validItems[] = $item;
+            } catch (ValidationException $e) {
+                foreach ($e->errors() as $field => $messages) {
+                    $validationErrors["changes.{$index}.payload.{$field}"] = $messages;
+
+                    foreach ($messages as $msg) {
+                        $cellErrors[$cellKey][] = $msg;
+                    }
+                }
+            }
+        }
+
+        if ($this->isPrecognition($request)) {
+            if ($validationErrors !== []) {
+                $ex = ValidationException::withMessages($validationErrors);
+                $ex->response = response()->json([
+                    'message' => $ex->getMessage(),
+                    'errors' => $validationErrors,
+                    'cell_errors' => $cellErrors,
+                ], 422);
+
+                throw $ex;
+            }
+
+            return $this->precognitionSuccessResponse();
+        }
+
+        $touchedIds = [];
+
+        foreach ($validItems as $item) {
+            $idKey = (string) $item['decoded_id'];
+            $model = $modelsById[$idKey];
+
+            DB::transaction(static function () use ($item, $model, $request): void {
+                $item['interaction']->execute($model, $item['validated'], $request, $item['column']);
+            });
+
+            $touchedIds[$idKey] = $item['decoded_id'];
+            $this->dispatchEvent(new TableComponentInteracted(
+                tableClass: $table::class,
+                tableName: $table->name(),
+                rowKey: $item['row_key'],
+                columnKey: $item['column']?->getKey(),
+                interaction: $item['interaction']->getName(),
+                user: $request->user(),
+                ip: $request->ip(),
+            ));
+        }
+
+        if ($touchedIds !== []) {
+            TableQueryEngine::markFreshWriteSession($request, $table, $config);
+        }
+
+        $freshModels = $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request);
+        $updatedRows = [];
+
+        foreach ($touchedIds as $idKey => $_) {
+            if (isset($freshModels[$idKey])) {
+                $updatedRows[] = $this->serializer->serializeRow($table, $config, $freshModels[$idKey], $request);
+            }
+        }
+
+        if ($updatedRows === [] && $conflicts !== [] && $validationErrors === []) {
+            return response()->json([
+                'ok' => false,
+                'message' => trans('tabula::tabula.errors.version_conflict'),
+                'code' => $conflicts[0]['code'] ?? 'version_conflict',
+                'row' => $conflicts[0]['row'] ?? null,
+                'conflicts' => $conflicts,
+                'cell_errors' => $cellErrors,
+            ], 409);
+        }
+
+        if ($updatedRows === [] && $validationErrors !== []) {
+            $ex = ValidationException::withMessages($validationErrors);
+            $ex->response = response()->json([
+                'ok' => false,
+                'message' => $ex->getMessage(),
+                'errors' => $validationErrors,
+                'cell_errors' => $cellErrors,
+                'conflicts' => $conflicts,
+            ], 422);
+
+            throw $ex;
+        }
+
+        return response()->json([
+            'ok' => $conflicts === [] && $cellErrors === [],
+            'partial' => $conflicts !== [] || $cellErrors !== [],
+            'updated_rows' => $updatedRows,
+            'count' => count($updatedRows),
+            'errors' => $validationErrors,
+            'cell_errors' => $cellErrors,
+            'conflicts' => $conflicts,
         ]);
     }
 
@@ -940,6 +1196,236 @@ final class TableSetController
         return response()->json([
             'message' => trans('tabula::tabula.errors.unauthorized'),
         ], 403);
+    }
+
+    private function supportsViewModeInteraction(string $interactionName): bool
+    {
+        return in_array(strtolower($interactionName), ['move', 'kanban:move', 'reschedule', 'calendar:reschedule'], true);
+    }
+
+    private function handleViewModeAction(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+        ?string $forcedAction = null,
+    ): Response {
+        $rowKey = $request->input('row_key');
+        $rawAction = $forcedAction ?? $request->input('action') ?? $request->input('interaction');
+        $rawPayload = $request->input('payload', []);
+
+        if (! is_string($rowKey) || $rowKey === '' || ! is_string($rawAction) || $rawAction === '' || ! is_array($rawPayload)) {
+            throw ValidationException::withMessages([
+                'operation' => ['Invalid view_mode_action payload.'],
+            ]);
+        }
+
+        [$modeKey, $normalizedAction] = $this->resolveViewModeAndAction($request->input('mode'), $rawAction);
+
+        if ($modeKey === null) {
+            return $this->notFoundResponse();
+        }
+
+        $targetMode = null;
+
+        foreach ($builder->viewModes() as $viewMode) {
+            if ($viewMode->key() === $modeKey) {
+                $targetMode = $viewMode;
+
+                break;
+            }
+        }
+
+        if ($targetMode === null) {
+            return $this->notFoundResponse();
+        }
+
+        if (! $targetMode->isAuthorized($request)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $isSupported = ($targetMode instanceof KanbanView && $normalizedAction === 'move' && $targetMode->hasMoveHandler())
+            || ($targetMode instanceof CalendarView && $normalizedAction === 'reschedule' && $targetMode->hasRescheduleHandler());
+
+        if (! $isSupported) {
+            return $this->notFoundResponse();
+        }
+
+        try {
+            $decodedId = $this->decodeRowKey($table, $config, $request, $rowKey);
+        } catch (InvalidRowKeyException) {
+            return $this->unauthorizedResponse();
+        }
+
+        $model = $this->loadScopedModel($table, $config, $decodedId, $request);
+
+        if (! $model instanceof Model) {
+            return $this->notFoundResponse();
+        }
+
+        if ($targetMode instanceof KanbanView && ! PolicyResolver::authorizeKanbanMove($targetMode, $table, $config, $request, $model)) {
+            return $this->unauthorizedResponse();
+        }
+
+        if ($targetMode instanceof CalendarView && ! PolicyResolver::authorizeCalendarReschedule($targetMode, $table, $config, $request, $model)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $lockResponse = $this->checkRowLockResponse($table, $config, $decodedId, $model, $request);
+
+        if ($lockResponse !== null) {
+            return $lockResponse;
+        }
+
+        $versionColumn = $config->getVersionColumn();
+        $body = $request->all();
+
+        if ($versionColumn !== null && array_key_exists('version', $body)) {
+            $serverVersion = $this->serializer->resolveRowVersion($config, $model);
+
+            if ($body['version'] !== $serverVersion) {
+                return response()->json([
+                    'message' => trans('tabula::tabula.errors.version_conflict'),
+                    'code' => 'version_conflict',
+                    'row' => $this->serializer->serializeRow($table, $config, $model, $request),
+                ], 409);
+            }
+        }
+
+        if ($targetMode instanceof KanbanView) {
+            $groupCol = $targetMode->getGroupByColumn();
+            $candidate = $rawPayload['to']
+                ?? $rawPayload['value']
+                ?? $rawPayload['group']
+                ?? $rawPayload['target']
+                ?? $rawPayload['column_value']
+                ?? ($groupCol !== null ? ($rawPayload[$groupCol] ?? null) : null)
+                ?? $request->input('to')
+                ?? $request->input('value')
+                ?? $request->input('group');
+
+            if (is_int($candidate) || is_float($candidate)) {
+                $candidate = (string) $candidate;
+            }
+
+            $valueRules = ['required', 'string', 'max:255'];
+            $allowedTargets = $targetMode->allowedMoveTargets();
+
+            if ($allowedTargets !== null && $allowedTargets !== []) {
+                $valueRules[] = Rule::in($allowedTargets);
+            }
+
+            $validated = Validator::make(['value' => $candidate], ['value' => $valueRules])->validate();
+
+            if ($this->isPrecognition($request)) {
+                return $this->precognitionSuccessResponse();
+            }
+
+            $targetValue = (string) $validated['value'];
+            $execute = static fn (): ComponentInteractionResult => $targetMode->executeMove($model, $targetValue, $request);
+            $result = $targetMode->isTransactionalMove() ? DB::transaction($execute) : $execute();
+        } else {
+            /** @var CalendarView $targetMode */
+            $startCandidate = $rawPayload['date']
+                ?? $rawPayload['start']
+                ?? $rawPayload['start_date']
+                ?? $rawPayload['value']
+                ?? $request->input('date')
+                ?? $request->input('start');
+            $endCandidate = $rawPayload['end_date']
+                ?? $rawPayload['end']
+                ?? $request->input('end_date')
+                ?? $request->input('end');
+
+            $validated = Validator::make(
+                ['date' => $startCandidate, 'end_date' => $endCandidate],
+                [
+                    'date' => ['required', 'date'],
+                    'end_date' => ['nullable', 'date', 'after_or_equal:date'],
+                ],
+            )->validate();
+
+            if ($this->isPrecognition($request)) {
+                return $this->precognitionSuccessResponse();
+            }
+
+            $request->attributes->set('tabula.timezone', $config->resolveTimezone($request));
+            $startDate = (string) $validated['date'];
+            $endDate = isset($validated['end_date']) && $validated['end_date'] !== '' ? (string) $validated['end_date'] : null;
+
+            $execute = static fn (): ComponentInteractionResult => $targetMode->executeReschedule($model, $startDate, $endDate, $request);
+            $result = $targetMode->isTransactionalReschedule() ? DB::transaction($execute) : $execute();
+        }
+
+        TableQueryEngine::markFreshWriteSession($request, $table, $config);
+
+        $interactionKey = $targetMode->key().':'.$normalizedAction;
+
+        $this->dispatchEvent(new TableComponentInteracted(
+            tableClass: $table::class,
+            tableName: $table->name(),
+            rowKey: $rowKey,
+            columnKey: null,
+            interaction: $interactionKey,
+            user: $request->user(),
+            ip: $request->ip(),
+            meta: $result->getMeta(),
+        ));
+
+        $serializedUndo = null;
+        $undo = $result->getUndo();
+
+        if ($undo !== null) {
+            $serializedUndo = $this->undoStore->issue(
+                actorId: $this->actorResolver->resolve($request),
+                tableName: $table->name(),
+                actionKey: 'view_mode:'.$interactionKey,
+                columnKey: null,
+                handler: $undo['handler'],
+                payload: $undo['payload'],
+                label: $undo['label'],
+                ttlSeconds: $undo['ttl_seconds'],
+            );
+        }
+
+        $serializedRow = null;
+
+        if ($result->getRefresh() === 'row' && $result->getRow() !== null) {
+            $rowModel = $result->getRow();
+
+            if ($rowModel instanceof Model) {
+                $reloaded = $this->loadScopedModel($table, $config, $rowModel->getAttribute($config->getRowKey()), $request);
+                $rowModel = $reloaded ?? $rowModel;
+            }
+
+            $serializedRow = $this->serializer->serializeRow($table, $config, $rowModel, $request);
+        }
+
+        return response()->json($result->toArray($serializedRow, $serializedUndo));
+    }
+
+    /**
+     * @return array{0: string|null, 1: string}
+     */
+    private function resolveViewModeAndAction(mixed $explicitMode, string $rawAction): array
+    {
+        $normalized = strtolower($rawAction);
+
+        if (str_contains($normalized, ':')) {
+            [$prefix, $action] = explode(':', $normalized, 2);
+
+            return [is_string($explicitMode) && $explicitMode !== '' ? $explicitMode : $prefix, $action];
+        }
+
+        if (is_string($explicitMode) && $explicitMode !== '') {
+            return [$explicitMode, $normalized];
+        }
+
+        return match ($normalized) {
+            'move' => ['kanban', 'move'],
+            'reschedule' => ['calendar', 'reschedule'],
+            default => [null, $normalized],
+        };
     }
 
     /**
@@ -1623,5 +2109,375 @@ final class TableSetController
         return $container->bound(SnapshotManager::class)
             ? $container->make(SnapshotManager::class)
             : new SnapshotManager;
+    }
+
+    private function resolveRowLockManager(): RowLockManager
+    {
+        if ($this->rowLocks !== null) {
+            return $this->rowLocks;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(RowLockManager::class)
+            ? $container->make(RowLockManager::class)
+            : new RowLockManager($this->actorResolver);
+    }
+
+    private function checkRowLockResponse(
+        AbstractTable $table,
+        TableConfig $config,
+        mixed $decodedId,
+        Model $model,
+        Request $request,
+    ): ?JsonResponse {
+        if (! $config->usesLockOnEdit() || ! $config->shouldBlockOtherEditors() || $request->user() === null) {
+            return null;
+        }
+
+        $holder = $this->resolveRowLockManager()->otherHolder($table->name(), $decodedId, $request);
+
+        if ($holder === null) {
+            return null;
+        }
+
+        return response()->json([
+            'message' => trans('tabula::tabula.errors.row_locked', ['name' => $holder['name']]),
+            'code' => 'row_locked',
+            'locked_by' => $holder,
+            'row' => $this->serializer->serializeRow($table, $config, $model, $request),
+        ], 409);
+    }
+
+    private function handleAcquireLock(AbstractTable $table, TableConfig $config, Request $request): Response
+    {
+        if (! $config->usesLockOnEdit()) {
+            return $this->notFoundResponse();
+        }
+
+        if ($request->user() === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $rowKey = $request->input('row_key');
+
+        if (! is_string($rowKey) || $rowKey === '') {
+            throw ValidationException::withMessages([
+                'row_key' => ['The row_key field is required.'],
+            ]);
+        }
+
+        try {
+            $decodedId = $this->decodeRowKey($table, $config, $request, $rowKey);
+        } catch (InvalidRowKeyException) {
+            return $this->unauthorizedResponse();
+        }
+
+        $model = $this->loadScopedModel($table, $config, $decodedId, $request);
+
+        if (! $model instanceof Model) {
+            return $this->notFoundResponse();
+        }
+
+        if ($config->usesPolicy() && ! PolicyResolver::allows($request, $config, $table, 'update', $model)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $ttl = $config->getLockTtlSeconds();
+        $result = $this->resolveRowLockManager()->acquire(
+            $table->name(),
+            $decodedId,
+            $request,
+            $ttl,
+            $config->shouldBlockOtherEditors(),
+        );
+
+        if ($result['status'] === 'locked') {
+            return response()->json([
+                'ok' => false,
+                'message' => trans('tabula::tabula.errors.row_locked', ['name' => $result['locked_by']['name'] ?? 'another user']),
+                'code' => 'row_locked',
+                'locked_by' => $result['locked_by'],
+                'row' => $this->serializer->serializeRow($table, $config, $model, $request),
+            ], 409);
+        }
+
+        $acquired = $result['status'] === 'acquired';
+
+        return response()->json([
+            'ok' => true,
+            'acquired' => $acquired,
+            'advisory' => $result['status'] === 'advisory',
+            'locked_by' => $result['locked_by'],
+            'expires_at' => $result['expires_at'],
+            'heartbeat_seconds' => $config->getLockHeartbeatSeconds(),
+            'release_url' => $acquired ? $this->registry->lockReleaseSignedUrl($table, $config, $ttl + 120) : null,
+        ]);
+    }
+
+    private function handleHeartbeatLock(AbstractTable $table, TableConfig $config, Request $request): Response
+    {
+        if (! $config->usesLockOnEdit()) {
+            return $this->notFoundResponse();
+        }
+
+        if ($request->user() === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $rowKey = $request->input('row_key');
+
+        if (! is_string($rowKey) || $rowKey === '') {
+            throw ValidationException::withMessages([
+                'row_key' => ['The row_key field is required.'],
+            ]);
+        }
+
+        try {
+            $decodedId = $this->decodeRowKey($table, $config, $request, $rowKey);
+        } catch (InvalidRowKeyException) {
+            return $this->unauthorizedResponse();
+        }
+
+        $model = $this->loadScopedModel($table, $config, $decodedId, $request);
+
+        if (! $model instanceof Model) {
+            return $this->notFoundResponse();
+        }
+
+        if ($config->usesPolicy() && ! PolicyResolver::allows($request, $config, $table, 'update', $model)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $ttl = $config->getLockTtlSeconds();
+        $result = $this->resolveRowLockManager()->heartbeat(
+            $table->name(),
+            $decodedId,
+            $request,
+            $ttl,
+            $config->shouldBlockOtherEditors(),
+        );
+
+        if ($result['status'] === 'locked') {
+            return response()->json([
+                'ok' => false,
+                'message' => trans('tabula::tabula.errors.row_locked', ['name' => $result['locked_by']['name'] ?? 'another user']),
+                'code' => 'row_locked',
+                'locked_by' => $result['locked_by'],
+            ], 409);
+        }
+
+        return response()->json([
+            'ok' => true,
+            'expires_at' => $result['expires_at'],
+            'heartbeat_seconds' => $config->getLockHeartbeatSeconds(),
+            'release_url' => $this->registry->lockReleaseSignedUrl($table, $config, $ttl + 120),
+        ]);
+    }
+
+    private function handleReleaseLock(AbstractTable $table, TableConfig $config, Request $request): Response
+    {
+        if (! $config->usesLockOnEdit()) {
+            return $this->notFoundResponse();
+        }
+
+        if ($request->user() === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $rowKey = $request->input('row_key');
+
+        if (! is_string($rowKey) || $rowKey === '') {
+            throw ValidationException::withMessages([
+                'row_key' => ['The row_key field is required.'],
+            ]);
+        }
+
+        try {
+            $decodedId = $this->decodeRowKey($table, $config, $request, $rowKey);
+        } catch (InvalidRowKeyException) {
+            return $this->unauthorizedResponse();
+        }
+
+        $released = $this->resolveRowLockManager()->release($table->name(), $decodedId, $request);
+
+        return response()->json([
+            'ok' => true,
+            'released' => $released,
+        ]);
+    }
+
+    private function handleReorder(AbstractTable $table, TableConfig $config, Request $request): Response
+    {
+        if (! $config->isReorderable()) {
+            return $this->notFoundResponse();
+        }
+
+        if (! PolicyResolver::authorizeReorder($table, $config, $request)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $reorderCol = (string) $config->getReorderColumn();
+
+        if (! $config->allowsReorderWhileFiltered() && $this->isFilteredOrCustomSortedForReorder($request, $reorderCol)) {
+            throw ValidationException::withMessages([
+                'ordered_keys' => [trans('tabula::tabula.errors.reorder_blocked_filtered')],
+            ]);
+        }
+
+        $validated = Validator::make($request->all(), [
+            'ordered_keys' => ['required', 'array', 'min:1'],
+            'ordered_keys.*' => ['required', 'string', 'max:255'],
+            'after_key' => ['nullable', 'string', 'max:255'],
+            'before_key' => ['nullable', 'string', 'max:255'],
+        ])->validate();
+
+        $orderedIds = [];
+        $allIds = [];
+
+        foreach ($validated['ordered_keys'] as $token) {
+            try {
+                $decoded = $this->decodeRowKey($table, $config, $request, (string) $token);
+            } catch (InvalidRowKeyException) {
+                return $this->unauthorizedResponse();
+            }
+
+            $orderedIds[] = $decoded;
+            $allIds[] = $decoded;
+        }
+
+        $afterId = null;
+
+        if (isset($validated['after_key']) && is_string($validated['after_key']) && $validated['after_key'] !== '') {
+            try {
+                $afterId = $this->decodeRowKey($table, $config, $request, $validated['after_key']);
+                $allIds[] = $afterId;
+            } catch (InvalidRowKeyException) {
+                return $this->unauthorizedResponse();
+            }
+        }
+
+        $beforeId = null;
+
+        if (isset($validated['before_key']) && is_string($validated['before_key']) && $validated['before_key'] !== '') {
+            try {
+                $beforeId = $this->decodeRowKey($table, $config, $request, $validated['before_key']);
+                $allIds[] = $beforeId;
+            } catch (InvalidRowKeyException) {
+                return $this->unauthorizedResponse();
+            }
+        }
+
+        $uniqueIds = array_values(array_unique($allIds));
+        $modelsById = $this->loadScopedModelsById($table, $config, $uniqueIds, $request);
+
+        foreach ($uniqueIds as $id) {
+            if (! isset($modelsById[(string) $id])) {
+                return $this->notFoundResponse();
+            }
+        }
+
+        if ($config->usesPolicy() && ! $config->hasExplicitReorderAuthorize()) {
+            foreach ($orderedIds as $id) {
+                $targetModel = $modelsById[(string) $id] ?? null;
+
+                if ($targetModel === null || ! PolicyResolver::allows($request, $config, $table, 'update', $targetModel)) {
+                    return $this->unauthorizedResponse();
+                }
+            }
+        }
+
+        if ($this->isPrecognition($request)) {
+            return $this->precognitionSuccessResponse();
+        }
+
+        $saveUsing = $config->getReorderSaveUsing();
+
+        DB::transaction(static function () use ($saveUsing, $orderedIds, $afterId, $beforeId, $modelsById, $reorderCol, $request): void {
+            if ($saveUsing !== null) {
+                $saveUsing($orderedIds, $request, $afterId, $beforeId);
+
+                return;
+            }
+
+            $startOrder = null;
+
+            if ($afterId !== null && isset($modelsById[(string) $afterId])) {
+                $afterOrder = $modelsById[(string) $afterId]->getAttribute($reorderCol);
+
+                if (is_numeric($afterOrder)) {
+                    $startOrder = (int) $afterOrder + 1;
+                }
+            }
+
+            if ($startOrder === null) {
+                $existingOrders = [];
+
+                foreach ($orderedIds as $id) {
+                    $val = $modelsById[(string) $id]->getAttribute($reorderCol);
+
+                    if (is_numeric($val)) {
+                        $existingOrders[] = (int) $val;
+                    }
+                }
+
+                if ($existingOrders !== [] && count(array_unique($existingOrders)) > 1) {
+                    $startOrder = min($existingOrders);
+                } else {
+                    $startOrder = 1;
+                }
+            }
+
+            $position = $startOrder;
+
+            foreach ($orderedIds as $id) {
+                $model = $modelsById[(string) $id];
+                $model->forceFill([$reorderCol => $position])->save();
+                $position++;
+            }
+        });
+
+        TableQueryEngine::markFreshWriteSession($request, $table, $config);
+
+        return response()->json([
+            'ok' => true,
+            'count' => count($orderedIds),
+        ]);
+    }
+
+    private function isFilteredOrCustomSortedForReorder(Request $request, string $reorderColumn): bool
+    {
+        if ($request->boolean('is_filtered', false)) {
+            return true;
+        }
+
+        $state = $request->input('state');
+        $source = is_array($state) ? $state : $request->all();
+
+        if (isset($source['search']) && is_string($source['search']) && trim($source['search']) !== '') {
+            return true;
+        }
+
+        if (isset($source['filter_presets']) && is_array($source['filter_presets']) && $source['filter_presets'] !== []) {
+            return true;
+        }
+
+        if (isset($source['filters']) && is_array($source['filters'])) {
+            foreach ($source['filters'] as $val) {
+                if ($val !== null && $val !== '' && $val !== []) {
+                    return true;
+                }
+            }
+        }
+
+        if (isset($source['sort']) && is_array($source['sort']) && $source['sort'] !== []) {
+            $first = $source['sort'][0] ?? null;
+
+            if (is_array($first) && isset($first['column']) && $first['column'] !== $reorderColumn) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

@@ -13,10 +13,12 @@ use Illuminate\Routing\Router;
 use Illuminate\Support\Str;
 use Tabula\AbstractTable;
 use Tabula\Http\Controllers\TableActionController;
+use Tabula\Http\Controllers\TableEmbedController;
 use Tabula\Http\Controllers\TableExportController;
 use Tabula\Http\Controllers\TableFilterOptionsController;
 use Tabula\Http\Controllers\TableGetController;
 use Tabula\Http\Controllers\TableImportController;
+use Tabula\Http\Controllers\TableLockController;
 use Tabula\Http\Controllers\TablePageController;
 use Tabula\Http\Controllers\TableRowDetailController;
 use Tabula\Http\Controllers\TableSetController;
@@ -216,7 +218,9 @@ final class PendingTableRoute
 
         $baseUri = trim($this->uri, '/');
         $dataUri = $baseUri === '' ? 'data' : "{$baseUri}/data";
+        $embedUri = $baseUri === '' ? 'embed' : "{$baseUri}/embed";
         $setUri = $baseUri === '' ? 'set' : "{$baseUri}/set";
+        $lockReleaseUri = $baseUri === '' ? 'lock/release' : "{$baseUri}/lock/release";
         $actionUri = $baseUri === '' ? 'action' : "{$baseUri}/action";
         $actionModalUri = "{$actionUri}/{action}/modal";
         $actionStatusUri = "{$actionUri}/{batchId}";
@@ -245,7 +249,9 @@ final class PendingTableRoute
             $enabled,
             $baseUri,
             $dataUri,
+            $embedUri,
             $setUri,
+            $lockReleaseUri,
             $actionUri,
             $actionModalUri,
             $actionStatusUri,
@@ -276,10 +282,23 @@ final class PendingTableRoute
                 $endpoints['get'] = (string) $getRoute->getName();
             }
 
+            if ($enabled['embed']) {
+                $embedRoute = $this->router->get($embedUri, TableEmbedController::class)->name('embed');
+                $this->applyRouteOptions($embedRoute, 'embed', $getThrottle);
+                $endpoints['embed'] = (string) $embedRoute->getName();
+            }
+
             if ($enabled['set']) {
                 $setRoute = $this->router->post($setUri, TableSetController::class)->name('set');
                 $this->applyRouteOptions($setRoute, 'set', $getThrottle);
                 $endpoints['set'] = (string) $setRoute->getName();
+            }
+
+            if ($enabled['lock.release']) {
+                $lockReleaseRoute = $this->router->post($lockReleaseUri, [TableLockController::class, 'release'])->name('lock.release');
+                $this->withoutCsrfMiddleware($lockReleaseRoute);
+                $this->applyRouteOptions($lockReleaseRoute, 'lock.release', $getThrottle);
+                $endpoints['lock.release'] = (string) $lockReleaseRoute->getName();
             }
 
             if ($enabled['action']) {
@@ -396,6 +415,7 @@ final class PendingTableRoute
         $definitions = [
             'scoped.get' => ['get', $scopedUri, 'get'],
             'scoped.set' => ['post', "{$scopedUri}/set", 'set'],
+            'scoped.lock.release' => ['post', "{$scopedUri}/lock/release", 'lockRelease'],
             'scoped.action' => ['post', "{$scopedUri}/action", 'action'],
             'scoped.action.modal' => ['get', "{$scopedUri}/action/{action}/modal", 'actionModal'],
             'scoped.action.status' => ['get', "{$scopedUri}/action/{batchId}", 'actionStatus'],
@@ -417,6 +437,9 @@ final class PendingTableRoute
             }
 
             $route = $this->router->{$method}($uri, [TableSubTableController::class, $actionMethod])->name($key);
+            if ($key === 'scoped.lock.release') {
+                $this->withoutCsrfMiddleware($route);
+            }
             $this->applyRouteOptions($route, $key, $getThrottle);
             $endpoints[$key] = (string) $route->getName();
         }
@@ -430,7 +453,9 @@ final class PendingTableRoute
         $enabled = [
             'page' => $this->hasPage,
             'get' => true,
+            'embed' => true,
             'set' => true,
+            'lock.release' => true,
             'action' => true,
             'action.modal' => true,
             'action.status' => true,
@@ -446,6 +471,7 @@ final class PendingTableRoute
             'row.details' => true,
             'scoped.get' => true,
             'scoped.set' => true,
+            'scoped.lock.release' => true,
             'scoped.action' => true,
             'scoped.action.modal' => true,
             'scoped.action.status' => true,
@@ -464,7 +490,9 @@ final class PendingTableRoute
         if ($this->only !== null) {
             $enabled['page'] = $this->hasPage && in_array('page', $this->only, true);
             $enabled['get'] = in_array('get', $this->only, true);
+            $enabled['embed'] = in_array('embed', $this->only, true);
             $enabled['set'] = in_array('set', $this->only, true);
+            $enabled['lock.release'] = $enabled['set'] || in_array('lock.release', $this->only, true);
             $enabled['filter.options'] = in_array('filter.options', $this->only, true);
             $enabled['row.details'] = in_array('row.details', $this->only, true);
 
@@ -502,9 +530,15 @@ final class PendingTableRoute
             $enabled['get'] = false;
         }
 
+        if (in_array('embed', $this->except, true)) {
+            $enabled['embed'] = false;
+        }
+
         if (in_array('set', $this->except, true)) {
             $enabled['set'] = false;
+            $enabled['lock.release'] = false;
             $enabled['scoped.set'] = false;
+            $enabled['scoped.lock.release'] = false;
         }
 
         if (in_array('action', $this->except, true)) {
@@ -656,6 +690,23 @@ final class PendingTableRoute
 
         if (isset($this->endpointMiddleware[$endpoint]) && $this->endpointMiddleware[$endpoint] !== []) {
             $route->middleware($this->endpointMiddleware[$endpoint]);
+        }
+    }
+
+    private function withoutCsrfMiddleware(Route $route): void
+    {
+        $candidates = [
+            'Illuminate\Foundation\Http\Middleware\ValidateCsrfToken',
+            'Illuminate\Foundation\Http\Middleware\VerifyCsrfToken',
+        ];
+
+        $toRemove = array_values(array_filter(
+            $candidates,
+            static fn (string $class): bool => class_exists($class),
+        ));
+
+        if ($toRemove !== []) {
+            $route->withoutMiddleware($toRemove);
         }
     }
 

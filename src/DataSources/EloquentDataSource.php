@@ -10,9 +10,14 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\LazyCollection;
 use InvalidArgumentException;
 use Tabula\AbstractTable;
+use Tabula\Charts\ChartDataResolver;
+use Tabula\Charts\ChartSeries;
+use Tabula\Columns\Column;
 use Tabula\Contracts\DataSource;
 use Tabula\Contracts\DataSourceCapabilities;
 use Tabula\Contracts\DataSourceResult;
+use Tabula\Grouping\GroupSummaryResolver;
+use Tabula\Grouping\RowGroup;
 use Tabula\Query\DebugTelemetryCollector;
 use Tabula\Query\QueryCacheBuffer;
 use Tabula\Query\TableQueryContext;
@@ -199,9 +204,18 @@ final class EloquentDataSource implements DataSource
      */
     public function groupCounts(object $context, object $group, array $summaries): array
     {
-        $this->assertQueryContext($context);
+        $queryContext = $this->assertQueryContext($context);
 
-        return [];
+        if (! $group instanceof RowGroup) {
+            return [];
+        }
+
+        $summaryColumns = array_values(array_filter(
+            $summaries !== [] ? $summaries : $queryContext->visibleColumns,
+            static fn (mixed $col): bool => $col instanceof Column && $col->hasSummarizers(),
+        ));
+
+        return (new GroupSummaryResolver)->resolve($this->engine, $queryContext, $group, $summaryColumns);
     }
 
     /**
@@ -225,9 +239,13 @@ final class EloquentDataSource implements DataSource
      */
     public function chartSeries(object $context, array $charts): array
     {
-        $this->assertQueryContext($context);
+        $queryContext = $this->assertQueryContext($context);
+        $validCharts = array_values(array_filter(
+            $charts,
+            static fn (mixed $c): bool => $c instanceof ChartSeries,
+        ));
 
-        return [];
+        return (new ChartDataResolver)->resolve($this->engine, $queryContext, $validCharts);
     }
 
     /**

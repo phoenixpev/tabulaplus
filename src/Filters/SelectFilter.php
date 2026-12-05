@@ -114,6 +114,14 @@ class SelectFilter extends Filter
         int $perPage = 25,
         array $depends = [],
     ): array {
+        $customDs = $table->dataSource();
+
+        if ($customDs !== null && $this->asyncBaseQuery === null && $this->optionsFromQuery) {
+            return $this->isMissingRequiredParent($depends)
+                ? ['options' => [], 'has_more' => false]
+                : DataSourceOptionResolver::fetch($customDs, $table, $this, $this->optionsFromQueryValueColumn, $request, $search, $page, $perPage, $depends);
+        }
+
         return $this->queryFilterOptions(
             table: $table,
             request: $request,
@@ -144,6 +152,14 @@ class SelectFilter extends Filter
         ?AbstractTable $table = null,
         array $allFilterValues = [],
     ): array {
+        $customDs = $table?->dataSource();
+
+        if ($customDs !== null && $this->asyncBaseQuery === null && $this->optionsFromQuery) {
+            return $this->isMissingRequiredParent($allFilterValues)
+                ? []
+                : DataSourceOptionResolver::resolveSelected($customDs, $table, $this, $this->optionsFromQueryValueColumn, $selectedValues, $request, $allFilterValues);
+        }
+
         return $this->resolveSelectedOptions(
             selectedValues: $selectedValues,
             request: $request,

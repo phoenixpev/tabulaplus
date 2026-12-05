@@ -9,12 +9,15 @@ use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Bus\Queueable;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Contracts\Mail\Mailable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Http\Request;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 use Tabula\AbstractTable;
@@ -25,9 +28,11 @@ use Tabula\Columns\SumColumn;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Events\TableExportCompleted;
 use Tabula\Events\TableExportFailed;
+use Tabula\Exports\DataSourceExportHelper;
 use Tabula\Exports\ExportConfig;
 use Tabula\Exports\ExportManager;
 use Tabula\Exports\ExportStatusManager;
+use Tabula\Exports\ScheduledExport;
 use Tabula\Filters\Filter;
 use Tabula\Query\TableExecutionContext;
 use Tabula\Query\TableQueryContext;
@@ -37,6 +42,7 @@ use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\PolicyResolver;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
+use Tabula\TabulaManager;
 use Throwable;
 
 /**
@@ -53,6 +59,7 @@ final class GenerateTableExportJob implements ShouldQueue
      * @param  list<string|int>  $rawIds
      * @param  list<string|int>  $excludedIds
      * @param  list<list<scalar|null>>  $metadataHeader
+     * @param  list<string>  $deliveryRecipients
      */
     public function __construct(
         public readonly string $exportId,
@@ -68,6 +75,16 @@ final class GenerateTableExportJob implements ShouldQueue
         public readonly ?string $password = null,
         public readonly bool $sanitizeFormulas = true,
         public readonly int $chunkSize = 1000,
+        public readonly ?string $disk = null,
+        public readonly ?string $path = null,
+        public readonly bool $isScheduled = false,
+        public readonly bool $enforceScheduleAuthorization = false,
+        public readonly ?string $scheduleKey = null,
+        public readonly string $deliveryTarget = 'storage',
+        public readonly array $deliveryRecipients = [],
+        public readonly ?string $mailableClass = null,
+        public readonly ?string $notificationClass = null,
+        public readonly ?ExportConfig $fallbackExportConfig = null,
     ) {}
 
     public function handle(
@@ -82,13 +99,19 @@ final class GenerateTableExportJob implements ShouldQueue
         try {
             ['table' => $table, 'request' => $request, 'state' => $state, 'config' => $config] = $this->executionContext->rehydrate();
 
-            if (! PolicyResolver::authorizeTable($table, $config, $request)) {
+            $shouldAuthorize = ! $this->isScheduled || $this->enforceScheduleAuthorization;
+
+            if ($shouldAuthorize && ! PolicyResolver::authorizeTable($table, $config, $request)) {
                 throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
             }
 
-            $exportConfig = $table->export();
+            $exportConfig = $table->export() ?? ($this->isScheduled ? ($this->fallbackExportConfig ?? ExportConfig::make()->formats([$this->format])) : null);
 
-            if (! $exportConfig instanceof ExportConfig || ! PolicyResolver::authorizeExport($exportConfig, $table, $config, $request)) {
+            if (! $exportConfig instanceof ExportConfig) {
+                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            }
+
+            if ($shouldAuthorize && ! PolicyResolver::authorizeExport($exportConfig, $table, $config, $request)) {
                 throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
             }
 
@@ -118,8 +141,6 @@ final class GenerateTableExportJob implements ShouldQueue
                 endpoint: 'export',
             );
 
-            $query = $this->buildExportQuery($table, $config, $state, $queryContext, $engine, $exportColumns);
-
             $driver = $exportManager->driver($this->format, [
                 'metadata_header' => $this->metadataHeader,
                 'watermark' => $this->watermark,
@@ -129,23 +150,45 @@ final class GenerateTableExportJob implements ShouldQueue
 
             $headers = array_map(static fn (Column $col): string => $col->getLabel(), $exportColumns);
             $processed = 0;
+            $onChunkProcessed = function (int $chunkCount) use ($statusManager, &$processed): void {
+                $processed += $chunkCount;
+                $statusManager->update($this->exportId, [
+                    'status' => 'processing',
+                    'processed_rows' => $processed,
+                ]);
+            };
 
-            $rowsGenerator = $this->buildChunkedGenerator(
-                table: $table,
-                config: $config,
-                state: $state,
-                query: $query,
-                queryContext: $queryContext,
-                exportColumns: $exportColumns,
-                request: $request,
-                onChunkProcessed: function (int $chunkCount) use ($statusManager, &$processed): void {
-                    $processed += $chunkCount;
-                    $statusManager->update($this->exportId, [
-                        'status' => 'processing',
-                        'processed_rows' => $processed,
-                    ]);
-                },
-            );
+            $customDataSource = $table->dataSource();
+
+            if ($customDataSource !== null) {
+                $rowsGenerator = DataSourceExportHelper::generateChunks(
+                    dataSource: $customDataSource,
+                    table: $table,
+                    config: $config,
+                    queryContext: $queryContext,
+                    scope: $this->scope,
+                    rawIds: $this->rawIds,
+                    excludedIds: $this->excludedIds,
+                    exportColumns: $exportColumns,
+                    request: $request,
+                    chunkSize: $this->chunkSize,
+                    extractRow: $this->extractRow(...),
+                    onChunkProcessed: $onChunkProcessed,
+                );
+            } else {
+                $query = $this->buildExportQuery($table, $config, $state, $queryContext, $engine, $exportColumns);
+
+                $rowsGenerator = $this->buildChunkedGenerator(
+                    table: $table,
+                    config: $config,
+                    state: $state,
+                    query: $query,
+                    queryContext: $queryContext,
+                    exportColumns: $exportColumns,
+                    request: $request,
+                    onChunkProcessed: $onChunkProcessed,
+                );
+            }
 
             $tempBase = tempnam(sys_get_temp_dir(), 'tabula_exp_');
 
@@ -207,6 +250,10 @@ final class GenerateTableExportJob implements ShouldQueue
                     downloadUrl: $downloadUrl,
                     user: $request->user(),
                 ));
+            }
+
+            if ($this->isScheduled) {
+                $this->deliverScheduledResult($statusManager->get($this->exportId));
             }
         } catch (Throwable $e) {
             $statusManager->update($this->exportId, [
@@ -419,6 +466,10 @@ final class GenerateTableExportJob implements ShouldQueue
 
     private function resolveExportDisk(): string
     {
+        if (is_string($this->disk) && $this->disk !== '') {
+            return $this->disk;
+        }
+
         $container = Container::getInstance();
 
         if (! $container->bound('config')) {
@@ -434,6 +485,10 @@ final class GenerateTableExportJob implements ShouldQueue
 
     private function resolveExportPath(): string
     {
+        if ($this->path !== null) {
+            return $this->path;
+        }
+
         $container = Container::getInstance();
 
         if (! $container->bound('config')) {
@@ -445,5 +500,90 @@ final class GenerateTableExportJob implements ShouldQueue
         $path = $repo->get('tabula.exports.queue.path', 'tabula/exports');
 
         return is_string($path) ? $path : 'tabula/exports';
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $record
+     */
+    private function deliverScheduledResult(?array $record): void
+    {
+        $schedule = $this->resolveScheduledExport();
+
+        try {
+            $container = Container::getInstance();
+
+            if ($this->deliveryTarget === 'mail' && $this->mailableClass !== null && $this->deliveryRecipients !== []) {
+                $mailable = $container->make($this->mailableClass, [
+                    'record' => $record,
+                    'schedule' => $schedule,
+                ]);
+
+                if ($mailable instanceof Mailable) {
+                    Mail::to($this->deliveryRecipients)->send($mailable);
+                }
+            } elseif ($this->deliveryTarget === 'notification' && $this->notificationClass !== null && $this->deliveryRecipients !== []) {
+                $notification = $container->make($this->notificationClass, [
+                    'record' => $record,
+                    'schedule' => $schedule,
+                ]);
+
+                foreach ($this->deliveryRecipients as $recipient) {
+                    if (is_string($recipient) && $recipient !== '') {
+                        Notification::route('mail', $recipient)->notify($notification);
+                    }
+                }
+            }
+
+            $callback = $schedule?->getDeliveryCallback();
+
+            if ($callback !== null) {
+                $callback($record, $schedule);
+            }
+        } catch (Throwable) {
+            // Leave completed export record intact if post-delivery hook throws.
+        }
+    }
+
+    private function resolveScheduledExport(): ?ScheduledExport
+    {
+        if ($this->scheduleKey === null || $this->scheduleKey === '') {
+            return null;
+        }
+
+        $container = Container::getInstance();
+
+        if ($container->bound(TabulaManager::class)) {
+            /** @var TabulaManager $tabula */
+            $tabula = $container->make(TabulaManager::class);
+            $registered = $tabula->scheduledExports();
+
+            if (isset($registered[$this->scheduleKey])) {
+                return $registered[$this->scheduleKey];
+            }
+        }
+
+        if ($container->bound('config')) {
+            /** @var ConfigRepository $repo */
+            $repo = $container->make('config');
+            $configured = $repo->get('tabula.exports.schedules', []);
+
+            if (is_array($configured)) {
+                foreach ($configured as $entry) {
+                    if (is_callable($entry)) {
+                        $entry = $entry();
+                    }
+
+                    if ($entry instanceof ScheduledExport && $entry->getKey() === $this->scheduleKey) {
+                        return $entry;
+                    }
+
+                    if (is_array($entry) && (string) ($entry['key'] ?? '') === $this->scheduleKey) {
+                        return ScheduledExport::fromArray($entry);
+                    }
+                }
+            }
+        }
+
+        return null;
     }
 }

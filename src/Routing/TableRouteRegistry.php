@@ -150,7 +150,7 @@ final class TableRouteRegistry
         $urls = [];
 
         foreach ($definition->endpoints as $capability => $routeName) {
-            if (in_array($capability, ['export.status', 'export.download', 'import.status', 'import.errors'], true)) {
+            if (in_array($capability, ['export.status', 'export.download', 'import.status', 'import.errors', 'lock.release', 'embed'], true)) {
                 continue;
             }
 
@@ -212,7 +212,7 @@ final class TableRouteRegistry
                 continue;
             }
 
-            if (in_array($capability, ['scoped.export.status', 'scoped.export.download', 'scoped.import.status', 'scoped.import.errors'], true)) {
+            if (in_array($capability, ['scoped.export.status', 'scoped.export.download', 'scoped.import.status', 'scoped.import.errors', 'scoped.lock.release'], true)) {
                 continue;
             }
 
@@ -327,6 +327,68 @@ final class TableRouteRegistry
         return $this->buildSignedCapabilityUrl($table, $config, 'import.errors', ['importId' => $importId], $ttlMinutes);
     }
 
+    public function lockReleaseSignedUrl(AbstractTable $table, TableConfig $config, int $ttlSeconds = 300): ?string
+    {
+        return $this->buildSignedCapabilityUrlSeconds($table, $config, 'lock.release', [], $ttlSeconds);
+    }
+
+    /**
+     * @param  array<string, mixed>  $queryParams
+     * @param  array<string, mixed>  $routeParams
+     */
+    public function embedSignedUrl(
+        AbstractTable $table,
+        TableConfig $config,
+        array $queryParams = [],
+        ?int $ttlMinutes = null,
+        ?string $snapshotId = null,
+        array $routeParams = [],
+    ): ?string {
+        $definition = $this->resolveForTable($table::class, $config->getRouteNamePrefix());
+        $routeName = $definition?->endpoints['embed'] ?? null;
+
+        if (! is_string($routeName) || $routeName === '') {
+            return null;
+        }
+
+        $route = $this->router->getRoutes()->getByName($routeName);
+
+        if ($route === null) {
+            return null;
+        }
+
+        $normalizedParams = $this->normalizeRouteParameters(
+            $routeParams !== [] ? $routeParams : $table->context()->routeParameters(),
+        );
+
+        $signedParams = [];
+
+        foreach ($route->parameterNames() as $paramName) {
+            if (array_key_exists($paramName, $normalizedParams)) {
+                $signedParams[$paramName] = $normalizedParams[$paramName];
+            }
+        }
+
+        foreach ($queryParams as $k => $v) {
+            if (! array_key_exists((string) $k, $signedParams)) {
+                $signedParams[(string) $k] = $v;
+            }
+        }
+
+        if ($snapshotId !== null && $snapshotId !== '') {
+            $signedParams['snapshot'] = $snapshotId;
+        }
+
+        $ttl = $ttlMinutes ?? $config->getEmbedDefaultTtlMinutes();
+
+        return URL::temporarySignedRoute(
+            $routeName,
+            now()->addMinutes(max(1, $ttl)),
+            $signedParams,
+            $route->getDomain() !== null,
+        );
+    }
+
     /**
      * @param  array<string, string>  $capabilityParams
      */
@@ -381,6 +443,25 @@ final class TableRouteRegistry
         array $capabilityParams,
         int $ttlMinutes,
     ): ?string {
+        return $this->buildSignedCapabilityUrlSeconds(
+            $table,
+            $config,
+            $capability,
+            $capabilityParams,
+            max(1, $ttlMinutes) * 60,
+        );
+    }
+
+    /**
+     * @param  array<string, string>  $capabilityParams
+     */
+    private function buildSignedCapabilityUrlSeconds(
+        AbstractTable $table,
+        TableConfig $config,
+        string $capability,
+        array $capabilityParams,
+        int $ttlSeconds,
+    ): ?string {
         $scopeToken = $table->context()->scopeToken();
 
         if ($scopeToken !== null && $scopeToken !== '') {
@@ -419,7 +500,7 @@ final class TableRouteRegistry
 
         return URL::temporarySignedRoute(
             $routeName,
-            now()->addMinutes(max(1, $ttlMinutes)),
+            now()->addSeconds(max(10, $ttlSeconds)),
             $routeParams,
             $route->getDomain() !== null,
         );

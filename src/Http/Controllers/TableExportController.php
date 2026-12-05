@@ -29,6 +29,7 @@ use Tabula\Enums\ExecutionMode;
 use Tabula\Events\TableExportDownloaded;
 use Tabula\Events\TableExportRequested;
 use Tabula\Exceptions\InvalidRowKeyException;
+use Tabula\Exports\DataSourceExportHelper;
 use Tabula\Exports\ExportConfig;
 use Tabula\Exports\ExportManager;
 use Tabula\Exports\ExportStatusManager;
@@ -194,8 +195,22 @@ final class TableExportController
                 endpoint: 'export',
             );
 
-            $query = $this->buildExportQuery($table, $config, $scope, $rawIds, $excludedIds, $exportColumns, $queryContext);
-            $actualCount = $this->countExportRows($query, $scope, $state);
+            $customDataSource = $table->dataSource();
+            $query = null;
+
+            if ($customDataSource !== null) {
+                $actualCount = DataSourceExportHelper::countRows(
+                    $customDataSource,
+                    $config,
+                    $queryContext,
+                    $scope,
+                    $rawIds,
+                    $excludedIds,
+                );
+            } else {
+                $query = $this->buildExportQuery($table, $config, $scope, $rawIds, $excludedIds, $exportColumns, $queryContext);
+                $actualCount = $this->countExportRows($query, $scope, $state);
+            }
 
             if ($request->has('expected_count') && $request->input('expected_count') !== null) {
                 $expectedCount = (int) $request->input('expected_count');
@@ -250,17 +265,31 @@ final class TableExportController
 
             if (! $isQueued) {
                 $headers = array_map(static fn (Column $col): string => $col->getLabel(), $exportColumns);
-                $rowsGenerator = $this->buildSyncGenerator(
-                    table: $table,
-                    config: $config,
-                    state: $state,
-                    scope: $scope,
-                    query: $query,
-                    queryContext: $queryContext,
-                    exportColumns: $exportColumns,
-                    request: $request,
-                    chunkSize: $exportConfig->getChunkSize(),
-                );
+                $rowsGenerator = $customDataSource !== null
+                    ? DataSourceExportHelper::generateChunks(
+                        dataSource: $customDataSource,
+                        table: $table,
+                        config: $config,
+                        queryContext: $queryContext,
+                        scope: $scope,
+                        rawIds: $rawIds,
+                        excludedIds: $excludedIds,
+                        exportColumns: $exportColumns,
+                        request: $request,
+                        chunkSize: $exportConfig->getChunkSize(),
+                        extractRow: $this->extractRow(...),
+                    )
+                    : $this->buildSyncGenerator(
+                        table: $table,
+                        config: $config,
+                        state: $state,
+                        scope: $scope,
+                        query: $query,
+                        queryContext: $queryContext,
+                        exportColumns: $exportColumns,
+                        request: $request,
+                        chunkSize: $exportConfig->getChunkSize(),
+                    );
 
                 return $driver->stream($filename, $headers, $rowsGenerator);
             }
