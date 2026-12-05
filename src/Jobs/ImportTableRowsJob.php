@@ -15,6 +15,7 @@ use Tabula\Imports\ImportConfig;
 use Tabula\Imports\ImportExecutor;
 use Tabula\Imports\ImportPreviewService;
 use Tabula\Query\TableExecutionContext;
+use Tabula\Security\PolicyResolver;
 use Throwable;
 
 /**
@@ -53,15 +54,15 @@ final class ImportTableRowsJob implements ShouldQueue
         }
 
         try {
-            ['table' => $table, 'request' => $request] = $this->executionContext->rehydrate();
+            ['table' => $table, 'request' => $request, 'config' => $config] = $this->executionContext->rehydrate();
 
-            if (! $table->authorize($request)) {
+            if (! PolicyResolver::authorizeTable($table, $config, $request)) {
                 throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
             }
 
             $importConfig = $table->import();
 
-            if (! $importConfig instanceof ImportConfig || ! $importConfig->isAuthorized($request)) {
+            if (! $importConfig instanceof ImportConfig || ! PolicyResolver::authorizeImport($importConfig, $table, $config, $request)) {
                 throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
             }
 

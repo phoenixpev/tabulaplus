@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Tabula\Columns\ExistsColumn;
 use Tabula\Query\TableQueryContext;
+use Tabula\Support\JsonPathSql;
 
 /**
  * Boolean filter supporting custom true/false query callbacks and ExistsColumn relation targets.
@@ -87,6 +88,12 @@ class BooleanFilter extends Filter
             } else {
                 $query->whereDoesntHave($relation, $constraint);
             }
+
+            return;
+        }
+
+        if ($this->jsonPath !== null) {
+            $query->where(JsonPathSql::expression($query, $this->jsonPath, 'boolean'), '=', $bool);
 
             return;
         }

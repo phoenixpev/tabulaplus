@@ -6,6 +6,7 @@ namespace Tabula\Tests\Fixtures;
 
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
+use Tabula\Query\TableQueryEngine;
 
 /**
  * Creates the shared in-memory SQLite tables for Tabula unit and feature tests.
@@ -14,6 +15,7 @@ final class TestSchema
 {
     public static function migrate(): void
     {
+        TableQueryEngine::clearNullableColumnCache();
         Schema::dropAllTables();
 
         Schema::create('teams', static function (Blueprint $table): void {

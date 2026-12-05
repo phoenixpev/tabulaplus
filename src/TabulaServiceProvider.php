@@ -5,24 +5,37 @@ declare(strict_types=1);
 namespace Tabula;
 
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Routing\Router;
 use Illuminate\Support\ServiceProvider;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\UndoTokenStore;
+use Tabula\Console\DiffComponentsCommand;
+use Tabula\Console\DoctorCommand;
+use Tabula\Console\GenerateFixturesCommand;
+use Tabula\Console\GenerateTypesCommand;
+use Tabula\Console\InspectTableCommand;
+use Tabula\Console\InstallCommand;
 use Tabula\Console\MakeTableCommand;
 use Tabula\Console\MakeTableComponentCommand;
 use Tabula\Console\PruneCommand;
+use Tabula\Console\TableDiscoverer;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Drivers\State\StateManager;
+use Tabula\Events\TableQueryExecuted;
 use Tabula\Exports\ExportManager;
 use Tabula\Exports\ExportStatusManager;
 use Tabula\Imports\ImportExecutor;
 use Tabula\Imports\ImportPreviewService;
+use Tabula\Observability\Pulse\TablePerformanceRecorder;
+use Tabula\Observability\SlowTableLogger;
 use Tabula\Query\DebugTelemetryCollector;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableRequestValidator;
 use Tabula\Routing\RouteMacroRegistrar;
+use Tabula\Routing\ScopedTableResolver;
+use Tabula\Routing\SubTableScopeToken;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Search\SearchQueryApplier;
 use Tabula\Security\ActorResolver;
@@ -120,14 +133,30 @@ final class TabulaServiceProvider extends ServiceProvider
             static fn (Container $app): TableQueryEngine => new TableQueryEngine($app->make(SearchQueryApplier::class)),
         );
 
+        $this->app->singleton(SubTableScopeToken::class);
+
+        $this->app->singleton(
+            ScopedTableResolver::class,
+            static fn (Container $app): ScopedTableResolver => new ScopedTableResolver(
+                $app->make(TableRouteRegistry::class),
+                $app->make(RowKeyEncoderManager::class),
+                $app->make(SubTableScopeToken::class),
+            ),
+        );
+
         $this->app->singleton(
             TablePayloadSerializer::class,
             static fn (Container $app): TablePayloadSerializer => new TablePayloadSerializer(
                 $app->make(RowKeyEncoderManager::class),
                 $app->make(TableRouteRegistry::class),
                 $app->make(PreferenceManager::class),
+                $app->make(SubTableScopeToken::class),
             ),
         );
+
+        $this->app->singleton(SlowTableLogger::class);
+        $this->app->singleton(TablePerformanceRecorder::class);
+        $this->app->singleton(TableDiscoverer::class);
 
         $this->app->singleton(
             IdempotencyStore::class,
@@ -155,6 +184,16 @@ final class TabulaServiceProvider extends ServiceProvider
 
         DebugTelemetryCollector::registerListener();
 
+        if ($this->app->bound('events')) {
+            /** @var Dispatcher $events */
+            $events = $this->app->make('events');
+            $app = $this->app;
+            $events->listen(TableQueryExecuted::class, static function (TableQueryExecuted $event) use ($app): void {
+                $app->make(SlowTableLogger::class)->handle($event);
+                $app->make(TablePerformanceRecorder::class)->handle($event);
+            });
+        }
+
         if ($this->app->bound('router')) {
             /** @var Router $router */
             $router = $this->app->make('router');
@@ -163,27 +202,40 @@ final class TabulaServiceProvider extends ServiceProvider
 
         if ($this->app->runningInConsole()) {
             $this->commands([
+                InstallCommand::class,
                 MakeTableCommand::class,
                 MakeTableComponentCommand::class,
+                GenerateTypesCommand::class,
+                DoctorCommand::class,
+                InspectTableCommand::class,
+                DiffComponentsCommand::class,
+                GenerateFixturesCommand::class,
                 PruneCommand::class,
             ]);
             $this->registerPublishables();
         }
     }
 
-    private function registerPublishables(): void
+    public function registerPublishables(): void
     {
-        $this->publishes([
-            __DIR__.'/../config/tabula.php' => config_path('tabula.php'),
-        ], 'tabula-config');
+        $configDest = $this->app->configPath('tabula.php');
+        self::$publishes[self::class] = [];
+        self::$publishGroups['tabula-config'] = [
+            __DIR__.'/../config/tabula.php' => $configDest,
+        ];
+        self::$publishes[self::class][__DIR__.'/../config/tabula.php'] = $configDest;
 
-        $this->publishes([
-            __DIR__.'/../lang' => $this->app->langPath('vendor/tabula'),
-        ], 'tabula-lang');
+        $langDest = $this->app->langPath('vendor/tabula');
+        self::$publishGroups['tabula-lang'] = [
+            __DIR__.'/../lang' => $langDest,
+        ];
+        self::$publishes[self::class][__DIR__.'/../lang'] = $langDest;
 
-        $this->publishes([
-            __DIR__.'/../resources/js/components' => resource_path('js/vendor/tabula/components'),
-        ], 'tabula-components');
+        $compDest = $this->app->resourcePath('js/vendor/tabula/components');
+        self::$publishGroups['tabula-components'] = [
+            __DIR__.'/../resources/js/components' => $compDest,
+        ];
+        self::$publishes[self::class][__DIR__.'/../resources/js/components'] = $compDest;
 
         $migrationStubs = [
             'create_tabula_user_preferences_table.php.stub',
@@ -197,13 +249,19 @@ final class TabulaServiceProvider extends ServiceProvider
         foreach ($migrationStubs as $offset => $stub) {
             $timestamp = date('Y_m_d_His', $baseTimestamp + $offset);
             $targetFilename = str_replace('.php.stub', '.php', $stub);
-            $migrationPublishes[__DIR__."/../database/migrations/{$stub}"] = database_path("migrations/{$timestamp}_{$targetFilename}");
+            $migrationPublishes[__DIR__."/../database/migrations/{$stub}"] = $this->app->databasePath("migrations/{$timestamp}_{$targetFilename}");
         }
 
-        $this->publishes($migrationPublishes, 'tabula-migrations');
+        self::$publishGroups['tabula-migrations'] = $migrationPublishes;
 
-        $this->publishes([
-            __DIR__.'/../stubs' => base_path('stubs/tabula'),
-        ], 'tabula-stubs');
+        foreach ($migrationPublishes as $from => $to) {
+            self::$publishes[self::class][$from] = $to;
+        }
+
+        $stubsDest = $this->app->basePath('stubs/tabula');
+        self::$publishGroups['tabula-stubs'] = [
+            __DIR__.'/../stubs' => $stubsDest,
+        ];
+        self::$publishes[self::class][__DIR__.'/../stubs'] = $stubsDest;
     }
 }

@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Tabula\Query;
 
+use BackedEnum;
 use Illuminate\Container\Container;
-use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Eloquent\Builder;
@@ -18,30 +18,52 @@ use Tabula\Columns\Column;
 use Tabula\Columns\ComputedColumn;
 use Tabula\Columns\CountColumn;
 use Tabula\Columns\ExistsColumn;
+use Tabula\Columns\NumberColumn;
 use Tabula\Columns\SumColumn;
+use Tabula\Components\Cells\MoneyCell;
+use Tabula\Contracts\DataSource;
 use Tabula\Contracts\DataSourceResult;
 use Tabula\DataSources\EloquentDataSource;
 use Tabula\Enums\CountStrategy;
 use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PaginationMode;
+use Tabula\Enums\SummaryScope;
 use Tabula\Events\TableQueryExecuted;
 use Tabula\Exceptions\UnsupportedCursorSortException;
 use Tabula\Filters\Filter;
 use Tabula\Search\SearchQueryApplier;
+use Tabula\Summaries\Average;
+use Tabula\Summaries\Count;
+use Tabula\Summaries\CustomSummary;
+use Tabula\Summaries\Max;
+use Tabula\Summaries\Min;
+use Tabula\Summaries\Sum;
+use Tabula\Summaries\Summarizer;
+use Tabula\Support\JsonPathSql;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
+use Tabula\Tabs\TabCountResolver;
+use UnitEnum;
 
 /**
  * Executes scoped table queries across Eloquent or custom DataSource adapters with telemetry and pagination strategies.
  */
 final class TableQueryEngine
 {
+    /** @var array<string, array<string, array<string, bool>>> */
+    private static array $nullableColumnCache = [];
+
     public function __construct(
         private readonly SearchQueryApplier $searchApplier = new SearchQueryApplier,
     ) {}
 
+    public static function clearNullableColumnCache(): void
+    {
+        self::$nullableColumnCache = [];
+    }
+
     /**
-     * @param  array{endpoint?: string}  $options
+     * @param  array{endpoint?: string, include_counts?: bool, include_summaries?: bool}  $options
      */
     public function execute(
         AbstractTable $table,
@@ -73,6 +95,11 @@ final class TableQueryEngine
         ));
 
         $endpoint = $options['endpoint'] ?? 'get';
+        $isInitialHydration = $endpoint === 'inertia';
+        $includeCounts = $options['include_counts']
+            ?? ($isInitialHydration ? true : self::shouldIncludeSection($request, 'counts', default: true));
+        $includeSummaries = $options['include_summaries']
+            ?? ($isInitialHydration ? true : self::shouldIncludeSection($request, 'summaries', default: true));
 
         $context = new TableQueryContext(
             table: $table,
@@ -100,21 +127,93 @@ final class TableQueryEngine
             }
         }
 
+        $tabs = $builder->tabs();
+        $summaryColumns = array_values(array_filter(
+            $visibleColumns,
+            static fn (Column $column): bool => $column->hasSummarizers(),
+        ));
+
         $collector = DebugTelemetryCollector::start();
+        $summaries = [];
+        $tabCounts = [];
+        $cacheBuffer = new QueryCacheBuffer;
+        $tabCountResolver = new TabCountResolver;
+
+        if (
+            $customDataSource === null
+            && $config->getPaginationMode() === PaginationMode::Offset
+            && $config->getCountStrategy() === CountStrategy::Cached
+        ) {
+            $cacheBuffer->preload(QueryCacheBuffer::buildScopedKey($context, 'tabula:count:', 'rows', includeTab: true));
+        }
+
+        if ($includeCounts && $tabs !== []) {
+            $tabCountResolver->preloadCache($context, $tabs, $cacheBuffer);
+        }
 
         try {
-            /** @var DataSourceResult<mixed> $result */
-            $result = $collector->measureStage('rows_ms', static function () use ($dataSource, $context, $hiddenColumnKeys, $customDataSource): DataSourceResult {
-                if ($customDataSource === null && $dataSource instanceof EloquentDataSource) {
-                    return $dataSource->executeWithCollector($context, $hiddenColumnKeys);
+            $run = function () use (
+                $table,
+                $request,
+                $dataSource,
+                $customDataSource,
+                &$context,
+                $hiddenColumnKeys,
+                $collector,
+                $cacheBuffer,
+                $tabCountResolver,
+                $includeCounts,
+                $includeSummaries,
+                $tabs,
+                $summaryColumns,
+                &$summaries,
+                &$tabCounts,
+            ): DataSourceResult {
+                /** @var DataSourceResult<mixed> $result */
+                $result = $collector->measureStage('rows_ms', static function () use ($dataSource, $context, $hiddenColumnKeys, $customDataSource, $collector, $cacheBuffer): DataSourceResult {
+                    if ($customDataSource === null && $dataSource instanceof EloquentDataSource) {
+                        return $dataSource->executeWithCollector($context, $hiddenColumnKeys, $collector, $cacheBuffer);
+                    }
+
+                    return $dataSource->execute($context);
+                });
+
+                $pageData = $table->afterPaginate($result->rows, $context);
+                $context = $context->withPageData($pageData);
+                $table->authorizeMany($result->rows, $request);
+
+                if ($includeCounts && $tabs !== []) {
+                    $tabCounts = $collector->measureStage(
+                        'tabs_ms',
+                        fn (): array => $tabCountResolver->resolve($this, $context, $tabs, $cacheBuffer),
+                    );
                 }
 
-                return $dataSource->execute($context);
-            });
+                if ($includeSummaries && $summaryColumns !== []) {
+                    $summaries = $collector->measureStage(
+                        'summaries_ms',
+                        fn (): array => $this->computeColumnSummaries($context, $summaryColumns, $result->rows, $customDataSource),
+                    );
+                }
 
-            $pageData = $table->afterPaginate($result->rows, $context);
-            $context = $context->withPageData($pageData);
-            $table->authorizeMany($result->rows, $request);
+                return $result;
+            };
+
+            $guardrails = $config->resolveGuardrails();
+
+            if ($customDataSource === null && $guardrails->getMaxExecutionMs() !== null) {
+                $probeQuery = $table->query();
+                self::applyReadConnectionToBuilder($probeQuery, $config, $request, $table);
+                $result = $guardrails->runWithTimeout(
+                    $probeQuery->getConnection(),
+                    $run,
+                    $table::class,
+                );
+            } else {
+                $result = $run();
+            }
+
+            $cacheBuffer->flushWrites();
         } finally {
             $collector->stop();
         }
@@ -128,8 +227,109 @@ final class TableQueryEngine
         return new TableExecutionResult(
             result: $result,
             context: $context,
+            summaries: $summaries,
             debug: $debug,
+            tabCounts: $tabCounts,
         );
+    }
+
+    public static function shouldIncludeSection(Request $request, string $section, bool $default = true): bool
+    {
+        if (! $request->query->has('include')) {
+            return $default;
+        }
+
+        $raw = $request->query('include');
+
+        if (is_array($raw)) {
+            $items = array_values(array_filter(
+                array_map('strval', $raw),
+                static fn (string $v): bool => $v !== '',
+            ));
+
+            return in_array($section, $items, true);
+        }
+
+        if (is_string($raw)) {
+            $items = array_values(array_filter(
+                array_map('trim', explode(',', $raw)),
+                static fn (string $v): bool => $v !== '',
+            ));
+
+            return in_array($section, $items, true);
+        }
+
+        return false;
+    }
+
+    public static function markFreshWriteSession(Request $request, AbstractTable $table, TableConfig $config): void
+    {
+        if ($config->getReadConnection() === null || ! $config->shouldForceWriteAfterMutation()) {
+            return;
+        }
+
+        if (! $request->hasSession()) {
+            return;
+        }
+
+        $request->session()->put('tabula.fresh.'.$table->name(), time() + 5);
+    }
+
+    public static function shouldBypassReadConnection(Request $request, AbstractTable $table, TableConfig $config): bool
+    {
+        if ($request->header('X-Tabula-Fresh') === '1') {
+            return true;
+        }
+
+        if ($config->shouldForceWriteAfterMutation() && $request->hasSession()) {
+            $expiresAt = $request->session()->get('tabula.fresh.'.$table->name());
+
+            if (is_numeric($expiresAt) && (int) $expiresAt >= time()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  Builder<Model>  $query
+     */
+    public static function applyReadConnectionToBuilder(
+        Builder $query,
+        TableConfig $config,
+        Request $request,
+        ?AbstractTable $table = null,
+    ): void {
+        $readConnection = $config->getReadConnection();
+
+        if ($readConnection === null) {
+            return;
+        }
+
+        $bypass = $table !== null
+            ? self::shouldBypassReadConnection($request, $table, $config)
+            : $request->header('X-Tabula-Fresh') === '1';
+
+        if ($bypass) {
+            return;
+        }
+
+        $container = Container::getInstance();
+
+        if (! $container->bound('db')) {
+            return;
+        }
+
+        $connection = $container->make('db')->connection($readConnection);
+
+        if ($connection instanceof ConnectionInterface) {
+            $query->getModel()->setConnection($readConnection);
+            $base = $query->getQuery();
+            $base->connection = $connection;
+            $base->grammar = $connection->getQueryGrammar();
+            $base->processor = $connection->getPostProcessor();
+        }
     }
 
     /**
@@ -142,6 +342,7 @@ final class TableQueryEngine
         TableQueryContext $context,
         ?DebugTelemetryCollector $collector = null,
         array $hiddenColumnKeys = [],
+        ?QueryCacheBuffer $cacheBuffer = null,
     ): DataSourceResult {
         $this->assertCursorSortSafety($context);
 
@@ -160,14 +361,14 @@ final class TableQueryEngine
         $mode = $context->config->getPaginationMode();
 
         return match ($mode) {
-            PaginationMode::Offset => $this->paginateOffset($query, $context, $collector),
+            PaginationMode::Offset => $this->paginateOffset($query, $context, $collector, $cacheBuffer),
             PaginationMode::Simple => $this->paginateSimple($query, $context),
             PaginationMode::Cursor, PaginationMode::LoadMore => $this->paginateCursor($query, $context, $mode),
         };
     }
 
     /**
-     * Build a scoped Eloquent query applying read connection, selects, eager loads, aggregates, beforeQuery, search, filters, and sorting.
+     * Build a scoped Eloquent query applying read connection, selects, eager loads, aggregates, beforeQuery, active tab, search, filters, and sorting.
      *
      * @param  list<string>  $hiddenColumnKeys
      * @return Builder<Model>
@@ -176,6 +377,7 @@ final class TableQueryEngine
         TableQueryContext $context,
         bool $forListing = true,
         array $hiddenColumnKeys = [],
+        bool $applyTab = true,
     ): Builder {
         $table = $context->table;
         $config = $context->config;
@@ -183,7 +385,7 @@ final class TableQueryEngine
 
         $query = $table->query();
 
-        $this->applyReadConnection($query, $config, $context->request);
+        self::applyReadConnectionToBuilder($query, $config, $context->request, $table);
 
         if ($forListing) {
             $this->applyColumnSelects($query, $context->visibleColumns);
@@ -192,6 +394,18 @@ final class TableQueryEngine
         }
 
         $table->beforeQuery($query, $context);
+
+        if ($applyTab && $state->tab !== null && $state->tab !== '') {
+            $builder = TableBuilder::resolve($table, $config, $context->request);
+
+            foreach ($builder->tabs() as $tab) {
+                if ($tab->getKey() === $state->tab && $tab->isAuthorized($context->request)) {
+                    $tab->apply($query, $context);
+
+                    break;
+                }
+            }
+        }
 
         $searchConfig = $table->search();
 
@@ -237,6 +451,7 @@ final class TableQueryEngine
             return;
         }
 
+        $nullableColumns = $this->resolveNullableDbColumns($context);
         $offending = [];
 
         foreach ($context->visibleColumns as $column) {
@@ -245,6 +460,22 @@ final class TableQueryEngine
             }
 
             if ($column->isSubqueryAlias() || $column->getSortCallback() !== null || $column->usesDotRelation()) {
+                $offending[] = $column->getKey();
+
+                continue;
+            }
+
+            $hasSafety = $column->hasCoalesce();
+
+            if ($column->hasJsonPath() && ! $hasSafety) {
+                $offending[] = $column->getKey();
+
+                continue;
+            }
+
+            $attr = $column->getAttribute();
+
+            if (($nullableColumns[$attr] ?? false) === true && ! $hasSafety) {
                 $offending[] = $column->getKey();
             }
         }
@@ -255,31 +486,48 @@ final class TableQueryEngine
     }
 
     /**
+     * @return array<string, bool>
+     */
+    private function resolveNullableDbColumns(TableQueryContext $context): array
+    {
+        try {
+            $query = $context->table->query();
+            self::applyReadConnectionToBuilder($query, $context->config, $context->request, $context->table);
+            $connection = $query->getConnection();
+            $connectionName = method_exists($connection, 'getName') ? ((string) ($connection->getName() ?? '')) : '';
+            $tableName = $query->getModel()->getTable();
+
+            if (isset(self::$nullableColumnCache[$connectionName][$tableName])) {
+                return self::$nullableColumnCache[$connectionName][$tableName];
+            }
+
+            $schema = $connection->getSchemaBuilder();
+            $columns = $schema->getColumns($tableName);
+        } catch (\Throwable) {
+            return [];
+        }
+
+        $map = [];
+
+        foreach ($columns as $colInfo) {
+            if (is_array($colInfo) && isset($colInfo['name'])) {
+                $map[(string) $colInfo['name']] = (bool) ($colInfo['nullable'] ?? false);
+            }
+        }
+
+        if ($map !== []) {
+            self::$nullableColumnCache[$connectionName][$tableName] = $map;
+        }
+
+        return $map;
+    }
+
+    /**
      * @param  Builder<Model>  $query
      */
     private function applyReadConnection(Builder $query, TableConfig $config, Request $request): void
     {
-        $readConnection = $config->getReadConnection();
-
-        if ($readConnection === null || $request->header('X-Tabula-Fresh') === '1') {
-            return;
-        }
-
-        $container = Container::getInstance();
-
-        if (! $container->bound('db')) {
-            return;
-        }
-
-        $connection = $container->make('db')->connection($readConnection);
-
-        if ($connection instanceof ConnectionInterface) {
-            $query->getModel()->setConnection($readConnection);
-            $base = $query->getQuery();
-            $base->connection = $connection;
-            $base->grammar = $connection->getQueryGrammar();
-            $base->processor = $connection->getPostProcessor();
-        }
+        self::applyReadConnectionToBuilder($query, $config, $request);
     }
 
     /**
@@ -380,11 +628,49 @@ final class TableQueryEngine
                 continue;
             }
 
+            $nulls = $column->getNullsPosition();
+
+            if ($column->hasJsonPath()) {
+                $cast = $column instanceof NumberColumn ? 'numeric' : null;
+                $expr = JsonPathSql::extract($query, (string) $column->getJsonPath(), $cast);
+
+                if ($isCursorMode) {
+                    $sortExpr = $column->hasCoalesce()
+                        ? $this->buildCoalesceSql($query, $expr, $column->getCoalesceValue())
+                        : $expr;
+                    $alias = '__tabula_sort_'.$column->getKey();
+                    $this->ensureBaseStarSelect($query);
+                    $query->selectRaw($sortExpr.' AS '.$query->getQuery()->getGrammar()->wrap($alias));
+                    $query->orderBy($alias, $direction);
+
+                    continue;
+                }
+
+                if ($nulls !== null) {
+                    $this->applyPortableRawNullsSort($query, $expr, $direction, $nulls);
+
+                    continue;
+                }
+
+                $query->orderByRaw("{$expr} ".strtoupper($direction));
+
+                continue;
+            }
+
             $sortTarget = $column->isSubqueryAlias()
                 ? $column->getAttribute()
                 : $query->getModel()->qualifyColumn($column->getAttribute());
 
-            $nulls = $column->getNullsPosition();
+            if ($isCursorMode && $column->hasCoalesce()) {
+                $wrapped = $query->getQuery()->getGrammar()->wrap($sortTarget);
+                $coalesceExpr = $this->buildCoalesceSql($query, $wrapped, $column->getCoalesceValue());
+                $alias = '__tabula_sort_'.$column->getKey();
+                $this->ensureBaseStarSelect($query);
+                $query->selectRaw($coalesceExpr.' AS '.$query->getQuery()->getGrammar()->wrap($alias));
+                $query->orderBy($alias, $direction);
+
+                continue;
+            }
 
             if ($nulls !== null && ! $isCursorMode) {
                 $this->applyPortableNullsSort($query, $sortTarget, $direction, $nulls);
@@ -398,6 +684,7 @@ final class TableQueryEngine
         $rowKey = $context->config->getRowKey();
         $isFinalColumnRowKey = $lastColumn !== null
             && ! $lastColumn->isSubqueryAlias()
+            && ! $lastColumn->hasJsonPath()
             && $lastColumn->getSortCallback() === null
             && ($lastColumn->getKey() === $rowKey || $lastColumn->getAttribute() === $rowKey);
 
@@ -418,13 +705,25 @@ final class TableQueryEngine
         string $direction,
         NullsPosition $nulls,
     ): void {
-        $driver = $query->getConnection()->getDriverName();
         $wrapped = $query->getQuery()->getGrammar()->wrap($sortTarget);
+        $this->applyPortableRawNullsSort($query, $wrapped, $direction, $nulls);
+    }
+
+    /**
+     * @param  Builder<Model>  $query
+     */
+    private function applyPortableRawNullsSort(
+        Builder $query,
+        string $wrappedExpression,
+        string $direction,
+        NullsPosition $nulls,
+    ): void {
+        $driver = $query->getConnection()->getDriverName();
+        $dirSql = strtoupper($direction);
 
         if (in_array($driver, ['pgsql', 'sqlite'], true)) {
-            $dirSql = strtoupper($direction);
             $nullsSql = $nulls === NullsPosition::First ? 'NULLS FIRST' : 'NULLS LAST';
-            $query->orderByRaw("{$wrapped} {$dirSql} {$nullsSql}");
+            $query->orderByRaw("{$wrappedExpression} {$dirSql} {$nullsSql}");
 
             return;
         }
@@ -432,8 +731,36 @@ final class TableQueryEngine
         $whenNull = $nulls === NullsPosition::First ? 0 : 1;
         $whenNotNull = $nulls === NullsPosition::First ? 1 : 0;
 
-        $query->orderByRaw("CASE WHEN {$wrapped} IS NULL THEN {$whenNull} ELSE {$whenNotNull} END ASC");
-        $query->orderBy($sortTarget, $direction);
+        $query->orderByRaw("CASE WHEN {$wrappedExpression} IS NULL THEN {$whenNull} ELSE {$whenNotNull} END ASC");
+        $query->orderByRaw("{$wrappedExpression} {$dirSql}");
+    }
+
+    /**
+     * @param  Builder<Model>  $query
+     */
+    private function ensureBaseStarSelect(Builder $query): void
+    {
+        if ($query->getQuery()->columns === null) {
+            $query->select([$query->getModel()->qualifyColumn('*')]);
+        }
+    }
+
+    /**
+     * @param  Builder<Model>  $query
+     */
+    private function buildCoalesceSql(Builder $query, string $wrappedExpression, mixed $fallback): string
+    {
+        if (is_int($fallback) || is_float($fallback)) {
+            $literal = (string) $fallback;
+        } elseif (is_bool($fallback)) {
+            $literal = $fallback ? '1' : '0';
+        } elseif ($fallback === null) {
+            $literal = 'NULL';
+        } else {
+            $literal = $query->getQuery()->getGrammar()->quoteString((string) $fallback);
+        }
+
+        return "COALESCE({$wrappedExpression}, {$literal})";
     }
 
     /**
@@ -444,6 +771,7 @@ final class TableQueryEngine
         Builder $query,
         TableQueryContext $context,
         ?DebugTelemetryCollector $collector,
+        ?QueryCacheBuffer $cacheBuffer = null,
     ): DataSourceResult {
         $config = $context->config;
         $state = $context->state;
@@ -463,7 +791,7 @@ final class TableQueryEngine
             $total = $measureCount(fn (): int => $this->countExact($query));
         } elseif ($strategy === CountStrategy::Cached) {
             /** @var int $total */
-            $total = $measureCount(fn (): int => $this->countCached($query, $context));
+            $total = $measureCount(fn (): int => $this->countCached($query, $context, $cacheBuffer));
         } elseif ($strategy === CountStrategy::Estimated) {
             /** @var array{total: int, is_estimate: bool, capped: bool} $counted */
             $counted = $measureCount(fn (): array => $this->countEstimated($query, $context));
@@ -700,7 +1028,7 @@ final class TableQueryEngine
     /**
      * @param  Builder<Model>  $query
      */
-    private function countCached(Builder $query, TableQueryContext $context): int
+    private function countCached(Builder $query, TableQueryContext $context, ?QueryCacheBuffer $cacheBuffer = null): int
     {
         $container = Container::getInstance();
 
@@ -708,34 +1036,379 @@ final class TableQueryEngine
             return $this->countExact($query);
         }
 
-        $routeParams = [];
-
-        foreach ($context->table->context()->routeParameters() as $key => $value) {
-            $routeParams[(string) $key] = $value instanceof Model ? $value->getRouteKey() : $value;
-        }
-
-        ksort($routeParams);
-
-        $filters = $context->state->filters;
-        ksort($filters);
-
-        $cachePayload = [
-            $context->table::class,
-            $context->table->name(),
-            $routeParams,
-            $context->state->search,
-            $filters,
-            $context->state->tab,
-            $context->state->filterPresets,
-        ];
-
-        $cacheKey = 'tabula:count:'.hash('sha256', json_encode($cachePayload, JSON_THROW_ON_ERROR));
+        $cacheKey = QueryCacheBuffer::buildScopedKey($context, 'tabula:count:', 'rows', includeTab: true);
         $ttl = max(1, $context->config->getCountCacheTtl());
 
-        /** @var CacheFactory $cache */
-        $cache = $container->make('cache');
+        if ($cacheBuffer === null) {
+            $buffer = new QueryCacheBuffer;
+            $buffer->preload($cacheKey);
+            $count = (int) $buffer->resolveOrDefer($cacheKey, $ttl, fn (): int => $this->countExact($query));
+            $buffer->flushWrites();
 
-        return (int) $cache->store()->remember($cacheKey, $ttl, fn (): int => $this->countExact($query));
+            return $count;
+        }
+
+        return (int) $cacheBuffer->resolveOrDefer($cacheKey, $ttl, fn (): int => $this->countExact($query));
+    }
+
+    /**
+     * Compute batched footer summaries across columns (supporting Filtered, Page, Both, and groupByCurrency).
+     *
+     * @param  list<Column<mixed>>  $summaryColumns
+     * @param  Collection<int, mixed>  $pageModels
+     * @param  DataSource<mixed>|null  $customDataSource
+     * @return array<string, list<array{key: string, label: string, value: mixed, scope: string}>>
+     */
+    public function computeColumnSummaries(
+        TableQueryContext $context,
+        array $summaryColumns,
+        Collection $pageModels,
+        ?DataSource $customDataSource = null,
+    ): array {
+        if ($summaryColumns === []) {
+            return [];
+        }
+
+        $needsFiltered = false;
+
+        foreach ($summaryColumns as $column) {
+            foreach ($column->getSummarizers() as $summarizer) {
+                if (in_array($summarizer->getScope(), [SummaryScope::Filtered, SummaryScope::Both], true)) {
+                    $needsFiltered = true;
+
+                    break 2;
+                }
+            }
+        }
+
+        $filteredResults = [];
+
+        if ($needsFiltered) {
+            if ($customDataSource !== null) {
+                if ($customDataSource->capabilities()->summaries) {
+                    $specs = [];
+
+                    foreach ($summaryColumns as $col) {
+                        foreach ($col->getSummarizers() as $idx => $sum) {
+                            if (in_array($sum->getScope(), [SummaryScope::Filtered, SummaryScope::Both], true)) {
+                                $specs["{$col->getKey()}:{$idx}"] = [
+                                    'column' => $col->getAttribute(),
+                                    'aggregate' => $sum->aggregateName(),
+                                ];
+                            }
+                        }
+                    }
+
+                    $dsValues = $customDataSource->summarize($context, $specs);
+
+                    foreach ($summaryColumns as $col) {
+                        foreach ($col->getSummarizers() as $idx => $sum) {
+                            if (in_array($sum->getScope(), [SummaryScope::Filtered, SummaryScope::Both], true)) {
+                                $filteredResults[$col->getKey()][$idx] = $dsValues["{$col->getKey()}:{$idx}"] ?? null;
+                            }
+                        }
+                    }
+                }
+            } else {
+                $filteredQuery = $this->buildScopedQuery($context, forListing: false, applyTab: true);
+                $filteredResults = $this->executeBatchedFilteredSummaries($filteredQuery, $summaryColumns);
+            }
+        }
+
+        $output = [];
+
+        foreach ($summaryColumns as $column) {
+            $colKey = $column->getKey();
+            $entries = [];
+
+            foreach ($column->getSummarizers() as $idx => $summarizer) {
+                $scope = $summarizer->getScope();
+
+                if ($scope === SummaryScope::Filtered || $scope === SummaryScope::Both) {
+                    $entries[] = [
+                        'key' => $summarizer->getKey(),
+                        'label' => $summarizer->getLabel(),
+                        'value' => $filteredResults[$colKey][$idx] ?? ($summarizer instanceof Count ? 0 : null),
+                        'scope' => SummaryScope::Filtered->value,
+                    ];
+                }
+
+                if ($scope === SummaryScope::Page || $scope === SummaryScope::Both) {
+                    $entries[] = [
+                        'key' => $summarizer->getKey(),
+                        'label' => $summarizer->getLabel(),
+                        'value' => $this->computeInMemorySummary($column, $summarizer, $pageModels),
+                        'scope' => SummaryScope::Page->value,
+                    ];
+                }
+            }
+
+            if ($entries !== []) {
+                $output[$colKey] = $entries;
+            }
+        }
+
+        return $output;
+    }
+
+    /**
+     * Execute batched SQL summaries for Filtered/Both summarizers (1 query for standard aggregates + 1 GROUP BY query per currency column).
+     *
+     * @param  Builder<Model>  $query
+     * @param  list<Column<mixed>>  $summaryColumns
+     * @return array<string, array<int, mixed>>
+     */
+    private function executeBatchedFilteredSummaries(Builder $query, array $summaryColumns): array
+    {
+        $base = (clone $query)
+            ->toBase()
+            ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
+            ->cloneWithoutBindings(['select', 'order']);
+        $grammar = $base->getGrammar();
+
+        $results = [];
+        $scalarExpressions = [];
+        $scalarMeta = [];
+        $groupedByCurrencyCol = [];
+        $scalarIndex = 0;
+
+        foreach ($summaryColumns as $column) {
+            $colKey = $column->getKey();
+
+            foreach ($column->getSummarizers() as $idx => $summarizer) {
+                if (! in_array($summarizer->getScope(), [SummaryScope::Filtered, SummaryScope::Both], true)) {
+                    continue;
+                }
+
+                if ($summarizer instanceof CustomSummary) {
+                    $results[$colKey][$idx] = ($summarizer->getResolver())(clone $query, $colKey);
+
+                    continue;
+                }
+
+                $sqlFn = $this->resolveAggregateSqlFunction($summarizer);
+
+                if ($sqlFn === null) {
+                    continue;
+                }
+
+                $targetSql = $this->resolveSummaryColumnSql($query, $column, $summarizer);
+
+                if ($summarizer->isGroupByCurrency()) {
+                    $component = $column->getComponent();
+                    $currencyCol = $component instanceof MoneyCell ? $component->getCurrencyColumn() : null;
+
+                    if ($currencyCol !== null) {
+                        $groupedByCurrencyCol[$currencyCol][] = [
+                            'colKey' => $colKey,
+                            'idx' => $idx,
+                            'sqlFn' => $sqlFn,
+                            'targetSql' => $targetSql,
+                        ];
+
+                        continue;
+                    }
+                }
+
+                $alias = "tabula_sum_{$scalarIndex}";
+                $scalarExpressions[] = "{$sqlFn}({$targetSql}) AS {$grammar->wrap($alias)}";
+                $scalarMeta[$alias] = [
+                    'colKey' => $colKey,
+                    'idx' => $idx,
+                    'column' => $column,
+                    'summarizer' => $summarizer,
+                ];
+                $scalarIndex++;
+            }
+        }
+
+        if ($scalarExpressions !== []) {
+            $row = (clone $base)->selectRaw(implode(', ', $scalarExpressions))->first();
+
+            foreach ($scalarMeta as $alias => $meta) {
+                $val = $row?->{$alias} ?? null;
+                $val = $this->normalizeSummaryNumeric($val);
+
+                if ($meta['summarizer']->isGroupByCurrency()) {
+                    $component = $meta['column']->getComponent();
+                    $currency = $component instanceof MoneyCell ? $component->getCurrency() : 'USD';
+                    $val = $val === null ? [] : [$currency => $val];
+                }
+
+                $results[$meta['colKey']][$meta['idx']] = $val;
+            }
+        }
+
+        foreach ($groupedByCurrencyCol as $currencyCol => $items) {
+            $qualifiedCurrency = $query->getModel()->qualifyColumn($currencyCol);
+            $wrappedCurrency = $grammar->wrap($qualifiedCurrency);
+            $selects = ["{$wrappedCurrency} AS tabula_currency"];
+
+            foreach ($items as $itemIdx => $item) {
+                $alias = "tabula_gsum_{$itemIdx}";
+                $selects[] = "{$item['sqlFn']}({$item['targetSql']}) AS {$grammar->wrap($alias)}";
+                $results[$item['colKey']][$item['idx']] = [];
+            }
+
+            $rows = (clone $base)
+                ->selectRaw(implode(', ', $selects))
+                ->groupBy($qualifiedCurrency)
+                ->get();
+
+            foreach ($rows as $row) {
+                $currency = $row->tabula_currency ?? null;
+                $currencyKey = $currency !== null && $currency !== '' ? (string) $currency : 'UNKNOWN';
+
+                foreach ($items as $itemIdx => $item) {
+                    $alias = "tabula_gsum_{$itemIdx}";
+                    $val = $this->normalizeSummaryNumeric($row->{$alias} ?? null);
+
+                    if ($val !== null) {
+                        $results[$item['colKey']][$item['idx']][$currencyKey] = $val;
+                    }
+                }
+            }
+        }
+
+        return $results;
+    }
+
+    /**
+     * @param  Column<mixed>  $column
+     * @param  Collection<int, mixed>  $pageModels
+     */
+    private function computeInMemorySummary(Column $column, Summarizer $summarizer, Collection $pageModels): mixed
+    {
+        if ($summarizer instanceof CustomSummary) {
+            return ($summarizer->getResolver())($pageModels, $column->getKey());
+        }
+
+        if ($summarizer instanceof Count) {
+            return $pageModels->count();
+        }
+
+        if ($summarizer->isGroupByCurrency()) {
+            $component = $column->getComponent();
+            $currencyCol = $component instanceof MoneyCell ? $component->getCurrencyColumn() : null;
+            $fallbackCurrency = $component instanceof MoneyCell ? $component->getCurrency() : 'USD';
+
+            $buckets = [];
+
+            foreach ($pageModels as $row) {
+                $rawVal = $column->extractValue($row);
+
+                if (! is_numeric($rawVal)) {
+                    continue;
+                }
+
+                $rawCurr = $currencyCol !== null ? data_get($row, $currencyCol) : $fallbackCurrency;
+
+                if ($rawCurr instanceof BackedEnum) {
+                    $rawCurr = $rawCurr->value;
+                } elseif ($rawCurr instanceof UnitEnum) {
+                    $rawCurr = $rawCurr->name;
+                }
+
+                $currKey = is_string($rawCurr) && $rawCurr !== '' ? $rawCurr : $fallbackCurrency;
+                $buckets[$currKey][] = (float) $rawVal;
+            }
+
+            $grouped = [];
+
+            foreach ($buckets as $curr => $vals) {
+                $grouped[$curr] = $this->aggregateNumericList($summarizer, $vals);
+            }
+
+            return $grouped;
+        }
+
+        $values = [];
+
+        foreach ($pageModels as $row) {
+            $raw = $column->extractValue($row);
+
+            if (is_numeric($raw)) {
+                $values[] = (float) $raw;
+            }
+        }
+
+        return $this->aggregateNumericList($summarizer, $values);
+    }
+
+    /**
+     * @param  list<float>  $values
+     */
+    private function aggregateNumericList(Summarizer $summarizer, array $values): int|float|null
+    {
+        if ($values === []) {
+            return null;
+        }
+
+        $result = match (true) {
+            $summarizer instanceof Sum => array_sum($values),
+            $summarizer instanceof Average => array_sum($values) / count($values),
+            $summarizer instanceof Min => min($values),
+            $summarizer instanceof Max => max($values),
+            default => null,
+        };
+
+        if ($result === null) {
+            return null;
+        }
+
+        return fmod((float) $result, 1.0) === 0.0 ? (int) $result : round((float) $result, 6);
+    }
+
+    private function resolveAggregateSqlFunction(Summarizer $summarizer): ?string
+    {
+        return match (true) {
+            $summarizer instanceof Sum => 'SUM',
+            $summarizer instanceof Average => 'AVG',
+            $summarizer instanceof Min => 'MIN',
+            $summarizer instanceof Max => 'MAX',
+            $summarizer instanceof Count => 'COUNT',
+            default => null,
+        };
+    }
+
+    /**
+     * @param  Builder<Model>  $query
+     * @param  Column<mixed>  $column
+     */
+    private function resolveSummaryColumnSql(Builder $query, Column $column, Summarizer $summarizer): string
+    {
+        if ($summarizer instanceof Count) {
+            return '*';
+        }
+
+        if ($column->hasJsonPath()) {
+            return JsonPathSql::extract($query, (string) $column->getJsonPath(), 'numeric');
+        }
+
+        if ($column instanceof ComputedColumn && $column->getSelectRaw() !== null) {
+            $stripped = preg_replace('/\s+as\s+[A-Za-z0-9_"`]+$/i', '', trim($column->getSelectRaw()));
+
+            return is_string($stripped) && $stripped !== '' ? $stripped : $column->getAttribute();
+        }
+
+        return $query->getQuery()->getGrammar()->wrap($query->getModel()->qualifyColumn($column->getAttribute()));
+    }
+
+    private function normalizeSummaryNumeric(mixed $value): int|float|null
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        if (is_int($value) || is_float($value)) {
+            return $value;
+        }
+
+        if (is_string($value) && is_numeric($value)) {
+            return str_contains($value, '.') ? (float) $value : (int) $value;
+        }
+
+        return null;
     }
 
     private function dispatchExecutedEvent(

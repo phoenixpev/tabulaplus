@@ -23,6 +23,8 @@ trait InteractsWithModelAttribute
 
     protected bool|Closure $authorize = true;
 
+    protected bool $explicitAuthorize = false;
+
     protected ?Closure $authorizeMany = null;
 
     /** @var array{title: string, message: string, confirm_label: string|null, cancel_label: string|null}|null */
@@ -48,6 +50,7 @@ trait InteractsWithModelAttribute
     public function authorize(bool|Closure $callback): static
     {
         $this->authorize = $callback;
+        $this->explicitAuthorize = true;
 
         return $this;
     }
@@ -112,6 +115,8 @@ trait InteractsWithModelAttribute
     ): ComponentInteraction {
         $interaction = ComponentInteraction::make($name)
             ->authorize($this->authorize)
+            ->explicitAuthorize($this->explicitAuthorize)
+            ->policyAbility('update')
             ->transactional($this->transactional);
 
         if ($this->authorizeMany !== null) {

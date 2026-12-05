@@ -1,0 +1,681 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tabula\Testing;
+
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Foundation\Application;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Routing\Route;
+use Illuminate\Testing\TestResponse;
+use Illuminate\Validation\ValidationException;
+use PHPUnit\Framework\TestCase;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+use Tabula\AbstractTable;
+use Tabula\Exceptions\InvalidScopeTokenException;
+use Tabula\Exceptions\TableQueryTimeoutException;
+use Tabula\Http\Controllers\TableActionController;
+use Tabula\Http\Controllers\TableExportController;
+use Tabula\Http\Controllers\TableFilterOptionsController;
+use Tabula\Http\Controllers\TableGetController;
+use Tabula\Http\Controllers\TableRowDetailController;
+use Tabula\Http\Controllers\TableSetController;
+use Tabula\Routing\TableRouteRegistry;
+use Tabula\Security\PolicyResolver;
+use Tabula\Security\RowKeyEncoderManager;
+use Tabula\TableConfig;
+use Throwable;
+
+/**
+ * Fluent test builder for exercising AbstractTable HTTP endpoints and row/bulk/set pipelines in PHPUnit tests.
+ */
+final class PendingTableTest
+{
+    /** @var array<string, mixed> */
+    private array $queryFilters = [];
+
+    /** @var list<array{column: string, direction: string}> */
+    private array $sorts = [];
+
+    private ?string $search = null;
+
+    private ?string $tab = null;
+
+    private ?int $page = null;
+
+    private ?string $cursor = null;
+
+    private ?int $perPage = null;
+
+    /** @var list<string>|null */
+    private ?array $includes = null;
+
+    /** @var array<string, mixed> */
+    private array $routeParams = [];
+
+    private ?string $routePrefix = null;
+
+    private ?string $urlPrefix = null;
+
+    /** @var array<string, string> */
+    private array $headers = [];
+
+    /**
+     * @param  class-string<AbstractTable>  $tableClass
+     */
+    public function __construct(
+        private readonly TestCase $testCase,
+        private readonly Application $app,
+        private readonly string $tableClass,
+    ) {}
+
+    public function filter(string $key, mixed $value): self
+    {
+        $this->queryFilters[$key] = $value;
+
+        return $this;
+    }
+
+    /**
+     * @param  array<string, mixed>  $filters
+     */
+    public function filters(array $filters): self
+    {
+        $this->queryFilters = array_merge($this->queryFilters, $filters);
+
+        return $this;
+    }
+
+    public function sort(string $column, string $direction = 'asc'): self
+    {
+        $this->sorts[] = [
+            'column' => $column,
+            'direction' => strtolower($direction) === 'desc' ? 'desc' : 'asc',
+        ];
+
+        return $this;
+    }
+
+    public function search(?string $term): self
+    {
+        $this->search = $term;
+
+        return $this;
+    }
+
+    public function tab(?string $tabKey): self
+    {
+        $this->tab = $tabKey;
+
+        return $this;
+    }
+
+    public function page(int $page): self
+    {
+        $this->page = max(1, $page);
+
+        return $this;
+    }
+
+    public function cursor(?string $cursor): self
+    {
+        $this->cursor = $cursor;
+
+        return $this;
+    }
+
+    public function perPage(int $perPage): self
+    {
+        $this->perPage = $perPage;
+
+        return $this;
+    }
+
+    public function include(string ...$sections): self
+    {
+        $this->includes = array_values($sections);
+
+        return $this;
+    }
+
+    /**
+     * @param  array<string, mixed>  $params
+     */
+    public function withRouteParams(array $params): self
+    {
+        $this->routeParams = array_merge($this->routeParams, $params);
+
+        return $this;
+    }
+
+    public function forRoutePrefix(string $prefix): self
+    {
+        $this->routePrefix = $prefix;
+
+        return $this;
+    }
+
+    public function withUrlPrefix(string $prefix): self
+    {
+        $this->urlPrefix = $prefix;
+
+        return $this;
+    }
+
+    /**
+     * @param  array<string, string>  $headers
+     */
+    public function withHeaders(array $headers): self
+    {
+        $this->headers = array_merge($this->headers, $headers);
+
+        return $this;
+    }
+
+    public function fresh(): self
+    {
+        $this->headers['X-Tabula-Fresh'] = '1';
+
+        return $this;
+    }
+
+    public function get(): TableTestResponse
+    {
+        [$table, $config] = $this->resolveTableAndConfig();
+        $params = $this->buildQueryParameters($config);
+
+        $url = $this->resolveMountedEndpointUrl($table, $config, 'get');
+
+        if ($url !== null && method_exists($this->testCase, 'getJson')) {
+            $query = http_build_query($params);
+            $fullUrl = $query !== '' ? $url.'?'.$query : $url;
+
+            /** @var TestResponse<Response> $httpResponse */
+            $httpResponse = $this->testCase->getJson($fullUrl, $this->headers);
+
+            return $this->wrapTestResponse($httpResponse);
+        }
+
+        return $this->dispatchUnmounted(
+            'GET',
+            '/tabula/test/'.$table->name(),
+            $params,
+            [],
+            fn (Request $request): Response => $this->app->make(TableGetController::class)->handleForTable($table, $request),
+        );
+    }
+
+    public function payload(?Request $request = null): TableTestResponse
+    {
+        [$table, $config] = $this->resolveTableAndConfig();
+        $params = $this->buildQueryParameters($config);
+        $targetRequest = $request ?? $this->createSyntheticRequest('GET', '/tabula/test/'.$table->name(), $params);
+
+        return TableTestResponse::fromArray($table->toInertiaProp($targetRequest));
+    }
+
+    public function rowDetails(Model|string|int $row): TableTestResponse
+    {
+        [$table, $config] = $this->resolveTableAndConfig();
+        $rowKey = $this->encodeRowIdentifier($table, $config, $row);
+        $template = $this->resolveMountedEndpointUrl($table, $config, 'row_details');
+
+        if ($template !== null && method_exists($this->testCase, 'getJson')) {
+            $url = str_replace('{rowKey}', urlencode($rowKey), $template);
+
+            /** @var TestResponse<Response> $httpResponse */
+            $httpResponse = $this->testCase->getJson($url, $this->headers);
+
+            return $this->wrapTestResponse($httpResponse);
+        }
+
+        return $this->dispatchUnmounted(
+            'GET',
+            '/tabula/test/'.$table->name().'/row/'.$rowKey.'/details',
+            [],
+            ['rowKey' => $rowKey],
+            fn (Request $request): Response => $this->app->make(TableRowDetailController::class)->handleForTable($table, $request),
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $depends
+     */
+    public function filterOptions(string $filterKey, string $q = '', int $page = 1, array $depends = []): TableTestResponse
+    {
+        [$table, $config] = $this->resolveTableAndConfig();
+        $params = array_filter([
+            'q' => $q !== '' ? $q : null,
+            'page' => $page > 1 ? $page : null,
+            'depends' => $depends !== [] ? $depends : null,
+        ], static fn (mixed $v): bool => $v !== null);
+
+        $template = $this->resolveMountedEndpointUrl($table, $config, 'filter_options');
+
+        if ($template !== null && method_exists($this->testCase, 'getJson')) {
+            $url = str_replace('{filter}', urlencode($filterKey), $template);
+            $qs = http_build_query($params);
+
+            /** @var TestResponse<Response> $httpResponse */
+            $httpResponse = $this->testCase->getJson($qs !== '' ? "{$url}?{$qs}" : $url, $this->headers);
+
+            return $this->wrapTestResponse($httpResponse);
+        }
+
+        return $this->dispatchUnmounted(
+            'GET',
+            '/tabula/test/'.$table->name().'/filters/'.$filterKey.'/options',
+            $params,
+            ['filter' => $filterKey],
+            fn (Request $request): Response => $this->app->make(TableFilterOptionsController::class)->handleForTable($table, $request),
+        );
+    }
+
+    /**
+     * @param  list<Model|string|int>  $rows
+     * @param  array<string, mixed>  $input
+     * @param  list<Model|string|int>  $excludedRows
+     * @param  array<string, mixed>|null  $cohort
+     */
+    public function bulkAction(
+        string $actionKey,
+        array $rows = [],
+        array $input = [],
+        bool $selectAllMatching = false,
+        array $excludedRows = [],
+        ?array $cohort = null,
+        ?int $expectedCount = null,
+    ): TableTestResponse {
+        [$table, $config] = $this->resolveTableAndConfig();
+
+        $encodedKeys = array_map(
+            fn (Model|string|int $row): string => $this->encodeRowIdentifier($table, $config, $row),
+            $rows,
+        );
+        $encodedExcluded = array_map(
+            fn (Model|string|int $row): string => $this->encodeRowIdentifier($table, $config, $row),
+            $excludedRows,
+        );
+
+        $payload = [
+            'scope' => 'bulk',
+            'action' => $actionKey,
+            'select_all_matching' => $selectAllMatching,
+            'keys' => array_values($encodedKeys),
+            'excluded_keys' => array_values($encodedExcluded),
+            'input' => $input,
+        ];
+
+        if ($cohort !== null) {
+            $payload['cohort'] = $cohort;
+        }
+
+        if ($expectedCount !== null) {
+            $payload['expected_count'] = $expectedCount;
+        }
+
+        if ($selectAllMatching) {
+            $payload['query'] = $this->buildQueryParameters($config);
+        }
+
+        return $this->dispatchAction($table, $config, $payload);
+    }
+
+    /**
+     * @param  array<string, mixed>  $input
+     */
+    public function rowAction(
+        string $actionKey,
+        Model|string|int $row,
+        array $input = [],
+        string $scope = 'row',
+    ): TableTestResponse {
+        [$table, $config] = $this->resolveTableAndConfig();
+
+        return $this->dispatchAction($table, $config, [
+            'scope' => $scope,
+            'action' => $actionKey,
+            'row_key' => $this->encodeRowIdentifier($table, $config, $row),
+            'input' => $input,
+        ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $input
+     */
+    public function headerAction(string $actionKey, array $input = []): TableTestResponse
+    {
+        [$table, $config] = $this->resolveTableAndConfig();
+
+        return $this->dispatchAction($table, $config, [
+            'scope' => 'table',
+            'action' => $actionKey,
+            'input' => $input,
+        ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    public function interact(
+        Model|string|int $row,
+        ?string $column,
+        string $interaction,
+        array $payload = [],
+        ?string $version = null,
+    ): TableTestResponse {
+        [$table, $config] = $this->resolveTableAndConfig();
+
+        $body = [
+            'operation' => 'component_interaction',
+            'row_key' => $this->encodeRowIdentifier($table, $config, $row),
+            'column' => $column,
+            'interaction' => $interaction,
+            'payload' => $payload,
+        ];
+
+        if ($version !== null) {
+            $body['version'] = $version;
+        }
+
+        return $this->set($body);
+    }
+
+    /**
+     * @param  array<string, mixed>  $body
+     */
+    public function set(array $body): TableTestResponse
+    {
+        [$table, $config] = $this->resolveTableAndConfig();
+        $url = $this->resolveMountedEndpointUrl($table, $config, 'set');
+
+        if ($url !== null && method_exists($this->testCase, 'postJson')) {
+            /** @var TestResponse<Response> $httpResponse */
+            $httpResponse = $this->testCase->postJson($url, $body, $this->headers);
+
+            return $this->wrapTestResponse($httpResponse);
+        }
+
+        return $this->dispatchUnmounted(
+            'POST',
+            '/tabula/test/'.$table->name().'/set',
+            $body,
+            [],
+            fn (Request $request): Response => $this->app->make(TableSetController::class)->handleForTable($table, $request),
+        );
+    }
+
+    /**
+     * @param  list<Model|string|int>  $rows
+     * @param  list<string>  $columns
+     */
+    public function export(
+        string $format = 'csv',
+        string $scope = 'filtered',
+        array $rows = [],
+        array $columns = [],
+    ): TableTestResponse {
+        [$table, $config] = $this->resolveTableAndConfig();
+        $encodedKeys = array_map(
+            fn (Model|string|int $row): string => $this->encodeRowIdentifier($table, $config, $row),
+            $rows,
+        );
+
+        $body = [
+            'format' => $format,
+            'scope' => $scope,
+            'columns' => $columns,
+            'keys' => array_values($encodedKeys),
+            'excluded_keys' => [],
+            'query' => $this->buildQueryParameters($config),
+        ];
+
+        $url = $this->resolveMountedEndpointUrl($table, $config, 'export');
+
+        if ($url !== null && method_exists($this->testCase, 'postJson')) {
+            /** @var TestResponse<Response> $httpResponse */
+            $httpResponse = $this->testCase->postJson($url, $body, $this->headers);
+
+            return $this->wrapTestResponse($httpResponse);
+        }
+
+        return $this->dispatchUnmounted(
+            'POST',
+            '/tabula/test/'.$table->name().'/export',
+            $body,
+            [],
+            fn (Request $request): Response => $this->app->make(TableExportController::class)->handleStoreForTable($table, $request),
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $payload
+     */
+    private function dispatchAction(AbstractTable $table, TableConfig $config, array $payload): TableTestResponse
+    {
+        $url = $this->resolveMountedEndpointUrl($table, $config, 'action');
+
+        if ($url !== null && method_exists($this->testCase, 'postJson')) {
+            /** @var TestResponse<Response> $httpResponse */
+            $httpResponse = $this->testCase->postJson($url, $payload, $this->headers);
+
+            return $this->wrapTestResponse($httpResponse);
+        }
+
+        return $this->dispatchUnmounted(
+            'POST',
+            '/tabula/test/'.$table->name().'/action',
+            $payload,
+            [],
+            fn (Request $request): Response => $this->app->make(TableActionController::class)->handleStoreForTable($table, $request),
+        );
+    }
+
+    /**
+     * @return array{0: AbstractTable<mixed>, 1: TableConfig}
+     */
+    private function resolveTableAndConfig(): array
+    {
+        /** @var AbstractTable<mixed> $table */
+        $table = $this->app->make($this->tableClass);
+
+        if ($this->routeParams !== []) {
+            $table = $table->withRouteParams($this->routeParams);
+        }
+
+        if ($this->routePrefix !== null) {
+            $table = $table->forRoutePrefix($this->routePrefix);
+        }
+
+        if ($this->urlPrefix !== null) {
+            $table = $table->withUrlPrefix($this->urlPrefix);
+        }
+
+        return [$table, $table->resolveConfig()];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function buildQueryParameters(TableConfig $config): array
+    {
+        $params = [];
+
+        if ($this->page !== null) {
+            $params['page'] = $this->page;
+        }
+
+        if ($this->cursor !== null) {
+            $params['cursor'] = $this->cursor;
+        }
+
+        if ($this->perPage !== null) {
+            $params['per_page'] = $this->perPage;
+        }
+
+        if ($this->search !== null) {
+            $params['search'] = $this->search;
+        }
+
+        if ($this->tab !== null) {
+            $params['tab'] = $this->tab;
+        }
+
+        if ($this->sorts !== []) {
+            $params['sort'] = $this->sorts;
+        }
+
+        if ($this->queryFilters !== []) {
+            $params['filters'] = $this->queryFilters;
+        }
+
+        $prefix = $config->getUrlParamPrefix();
+
+        if ($prefix !== null && $prefix !== '' && $params !== []) {
+            $params = [$prefix => $params];
+        }
+
+        if ($this->includes !== null) {
+            $params['include'] = $this->includes;
+        }
+
+        return $params;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function resolveMountedEndpointUrl(AbstractTable $table, TableConfig $config, string $key): ?string
+    {
+        /** @var TableRouteRegistry $registry */
+        $registry = $this->app->make(TableRouteRegistry::class);
+
+        try {
+            $endpoints = $registry->endpointsFor($table, $config, Request::create('/'));
+        } catch (Throwable) {
+            return null;
+        }
+
+        $url = $endpoints[$key] ?? null;
+
+        return is_string($url) && $url !== '' ? $url : null;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function encodeRowIdentifier(AbstractTable $table, TableConfig $config, Model|string|int $row): string
+    {
+        if (is_string($row) && str_starts_with($row, 'tb1_')) {
+            return $row;
+        }
+
+        $rawId = $row instanceof Model
+            ? ($row->getAttribute($config->getRowKey()) ?? $row->getKey())
+            : $row;
+
+        /** @var RowKeyEncoderManager $encoders */
+        $encoders = $this->app->make(RowKeyEncoderManager::class);
+        $actorProbe = $this->createSyntheticRequest('GET', '/');
+
+        return $encoders
+            ->encoder($config->getRowKeyEncoder())
+            ->encode(
+                is_int($rawId) || is_string($rawId) ? $rawId : (string) $rawId,
+                $encoders->tableScope($table),
+                $encoders->routeScope($table),
+                $encoders->actorScope($actorProbe),
+            );
+    }
+
+    /**
+     * @param  array<string, mixed>  $params
+     * @param  array<string, string>  $routeParams
+     * @param  callable(Request): Response  $handler
+     */
+    private function dispatchUnmounted(
+        string $method,
+        string $uri,
+        array $params,
+        array $routeParams,
+        callable $handler,
+    ): TableTestResponse {
+        $request = $this->createSyntheticRequest($method, $uri, $params, $routeParams);
+        [$table, $config] = $this->resolveTableAndConfig();
+
+        try {
+            if (! PolicyResolver::authorizeTable($table, $config, $request)) {
+                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            }
+
+            $response = $handler($request);
+        } catch (ValidationException|AuthorizationException|HttpExceptionInterface|TableQueryTimeoutException $e) {
+            $response = $this->app->make(ExceptionHandler::class)->render($request, $e);
+        } catch (InvalidScopeTokenException $e) {
+            $response = new JsonResponse(['message' => $e->getMessage()], 403);
+        }
+
+        /** @var TestResponse<Response> $wrapped */
+        $wrapped = TestResponse::fromBaseResponse($response);
+
+        return new TableTestResponse($wrapped);
+    }
+
+    /**
+     * @param  array<string, mixed>  $params
+     * @param  array<string, string>  $routeParams
+     */
+    private function createSyntheticRequest(
+        string $method,
+        string $uri,
+        array $params = [],
+        array $routeParams = [],
+    ): Request {
+        $request = Request::create($uri, $method, $params);
+        $request->headers->set('Accept', 'application/json');
+
+        foreach ($this->headers as $name => $value) {
+            $request->headers->set($name, $value);
+        }
+
+        $user = $this->app->bound('auth') ? $this->app->make('auth')->user() : null;
+
+        if ($user !== null) {
+            $request->setUserResolver(static fn (): mixed => $user);
+        }
+
+        if ($this->app->bound('session')) {
+            $request->setLaravelSession($this->app->make('session')->driver());
+        }
+
+        if ($routeParams !== [] || $this->routeParams !== []) {
+            $allRouteParams = array_merge($this->routeParams, $routeParams);
+            $request->setRouteResolver(static function () use ($uri, $method, $allRouteParams, $request): Route {
+                $route = new Route([$method], ltrim($uri, '/'), static fn (): null => null);
+                $route->bind($request);
+
+                foreach ($allRouteParams as $key => $val) {
+                    $route->setParameter((string) $key, $val);
+                }
+
+                return $route;
+            });
+        }
+
+        return $request;
+    }
+
+    /**
+     * @param  TestResponse<Response>  $response
+     */
+    private function wrapTestResponse(TestResponse $response): TableTestResponse
+    {
+        return new TableTestResponse($response);
+    }
+}

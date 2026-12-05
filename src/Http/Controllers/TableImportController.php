@@ -14,12 +14,15 @@ use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+use Tabula\AbstractTable;
 use Tabula\Imports\ImportConfig;
 use Tabula\Imports\ImportExecutor;
 use Tabula\Imports\ImportPreviewService;
+use Tabula\Query\TableQueryEngine;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\IdempotencyStore;
+use Tabula\Security\PolicyResolver;
 
 /**
  * Handles import template download, Precognition-safe preview, signed error report CSV, commit, and status polling.
@@ -37,13 +40,23 @@ final class TableImportController
     public function template(Request $request): StreamedResponse
     {
         [, $table] = $this->registry->resolveAuthorizedTable($request);
+
+        return $this->handleTemplateForTable($table, $request);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleTemplateForTable(AbstractTable $table, Request $request): StreamedResponse
+    {
+        $config = $table->resolveConfig();
         $importConfig = $table->import();
 
         if (! $importConfig instanceof ImportConfig) {
             throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
         }
 
-        if (! $importConfig->isAuthorized($request)) {
+        if (! PolicyResolver::authorizeImport($importConfig, $table, $config, $request)) {
             throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
         }
 
@@ -103,6 +116,15 @@ final class TableImportController
         }
 
         [, $table] = $this->registry->resolveAuthorizedTable($request);
+
+        return $this->handlePreviewForTable($table, $request);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handlePreviewForTable(AbstractTable $table, Request $request): Response
+    {
         $config = $table->resolveConfig();
         $importConfig = $table->import();
 
@@ -110,7 +132,7 @@ final class TableImportController
             throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
         }
 
-        if (! $importConfig->isAuthorized($request)) {
+        if (! PolicyResolver::authorizeImport($importConfig, $table, $config, $request)) {
             throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
         }
 
@@ -169,6 +191,15 @@ final class TableImportController
         }
 
         [, $table] = $this->registry->resolveAuthorizedTable($request);
+
+        return $this->handleStoreForTable($table, $request);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleStoreForTable(AbstractTable $table, Request $request): Response
+    {
         $config = $table->resolveConfig();
         $importConfig = $table->import();
 
@@ -176,7 +207,7 @@ final class TableImportController
             throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
         }
 
-        if (! $importConfig->isAuthorized($request)) {
+        if (! PolicyResolver::authorizeImport($importConfig, $table, $config, $request)) {
             throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
         }
 
@@ -204,13 +235,14 @@ final class TableImportController
                 request: $request,
             );
 
+            TableQueryEngine::markFreshWriteSession($request, $table, $config);
+
             return response()->json($outcome['body'], $outcome['http_status']);
         });
     }
 
     public function status(Request $request): JsonResponse
     {
-        $importId = (string) $request->route('importId', '');
         $mismatch = $this->registry->contractMismatchResponse($request);
 
         if ($mismatch !== null) {
@@ -218,6 +250,17 @@ final class TableImportController
         }
 
         [, $table] = $this->registry->resolveAuthorizedTable($request);
+
+        return $this->handleStatusForTable($table, $request);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleStatusForTable(AbstractTable $table, Request $request): JsonResponse
+    {
+        $importId = (string) $request->route('importId', '');
+        $config = $table->resolveConfig();
         $importConfig = $table->import();
 
         if (! $importConfig instanceof ImportConfig) {
@@ -226,7 +269,7 @@ final class TableImportController
             ], 404);
         }
 
-        if (! $importConfig->isAuthorized($request)) {
+        if (! PolicyResolver::authorizeImport($importConfig, $table, $config, $request)) {
             return response()->json([
                 'message' => trans('tabula::tabula.errors.unauthorized'),
             ], 403);
@@ -263,8 +306,18 @@ final class TableImportController
 
     public function errors(Request $request): Response
     {
-        $importId = (string) $request->route('importId', '');
         [, $table] = $this->registry->resolveAuthorizedTable($request);
+
+        return $this->handleErrorsForTable($table, $request);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleErrorsForTable(AbstractTable $table, Request $request): Response
+    {
+        $importId = (string) $request->route('importId', '');
+        $config = $table->resolveConfig();
 
         if (! URL::hasValidSignature($request, absolute: false) && ! URL::hasValidSignature($request, absolute: true)) {
             return response()->json([
@@ -280,7 +333,7 @@ final class TableImportController
             ], 404);
         }
 
-        if (! $importConfig->isAuthorized($request)) {
+        if (! PolicyResolver::authorizeImport($importConfig, $table, $config, $request)) {
             return response()->json([
                 'message' => trans('tabula::tabula.errors.unauthorized'),
             ], 403);

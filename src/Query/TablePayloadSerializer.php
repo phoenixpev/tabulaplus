@@ -15,12 +15,20 @@ use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
 use Tabula\Actions\SelectionConfig;
 use Tabula\Columns\Column;
+use Tabula\Columns\ColumnGroup;
 use Tabula\Columns\ColumnSet;
 use Tabula\Components\ComponentInteraction;
+use Tabula\Components\ExpandableRow;
 use Tabula\Drivers\Preferences\PreferenceManager;
+use Tabula\Enums\ActionType;
+use Tabula\Enums\ExpandMode;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Filters\Filter;
+use Tabula\Filters\MultiSelectFilter;
+use Tabula\Filters\SelectFilter;
+use Tabula\Routing\SubTableScopeToken;
 use Tabula\Routing\TableRouteRegistry;
+use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
@@ -36,6 +44,7 @@ final class TablePayloadSerializer
         private readonly RowKeyEncoderManager $rowKeyEncoders,
         private readonly TableRouteRegistry $routeRegistry,
         private readonly ?PreferenceManager $preferenceManager = null,
+        private readonly ?SubTableScopeToken $scopeTokens = null,
     ) {}
 
     /**
@@ -78,7 +87,7 @@ final class TablePayloadSerializer
             $includeSchema = false;
         }
 
-        $dynamic = $this->buildDynamic($table, $config, $builder, $state, $context->visibleColumns, $context->visibleFilters, $request);
+        $dynamic = $this->buildDynamic($table, $config, $builder, $state, $execution, $context->visibleColumns, $context->visibleFilters, $request);
         $data = $this->serializeRows($table, $config, $builder, $context, $execution, $request);
         $endpoints = $this->routeRegistry->endpointsFor($table, $config, $request);
 
@@ -199,10 +208,22 @@ final class TablePayloadSerializer
             }
         }
 
-        $filterSchemas = array_map(
-            static fn (Filter $filter): array => $filter->toSchema($request),
-            $visibleFilters,
-        );
+        $filterSchemas = [];
+
+        foreach ($visibleFilters as $filter) {
+            $filterSchema = $filter->toSchema($request);
+
+            if (($filter instanceof SelectFilter || $filter instanceof MultiSelectFilter) && $filter->isAsync()) {
+                $submittedVal = $state->filters[$filter->getKey()] ?? null;
+
+                if ($submittedVal !== null && $submittedVal !== '' && $submittedVal !== []) {
+                    $selectedValues = is_array($submittedVal) ? array_values($submittedVal) : [$submittedVal];
+                    $filterSchema['options'] = $filter->resolveSelected($selectedValues, $request, $table, $state->filters);
+                }
+            }
+
+            $filterSchemas[] = $filterSchema;
+        }
 
         $locale = app()->getLocale();
         $primaryLocale = strtolower(explode('_', str_replace('-', '_', $locale))[0]);
@@ -233,7 +254,7 @@ final class TablePayloadSerializer
             )
             : [];
 
-        $emptyStateSchema = $table->emptyState()?->toSchema($request) ?? [
+        $emptyStateSchema = $table->emptyState()?->toSchema($request, $table, $config) ?? [
             'heading' => trans('tabula::tabula.empty.heading'),
             'description' => trans('tabula::tabula.empty.description'),
             'icon' => 'inbox',
@@ -251,16 +272,41 @@ final class TablePayloadSerializer
             && $request->user() !== null;
 
         $exportConfig = $table->export();
-        $exportsEnabled = $exportConfig !== null && $exportConfig->isAuthorized($request);
+        $exportsEnabled = $exportConfig !== null && PolicyResolver::authorizeExport($exportConfig, $table, $config, $request);
 
         $importConfig = $table->import();
-        $importsEnabled = $importConfig !== null && $importConfig->isAuthorized($request);
+        $importsEnabled = $importConfig !== null && PolicyResolver::authorizeImport($importConfig, $table, $config, $request);
+
+        $quickCreateConfig = $table->quickCreate();
+        $quickCreateSchema = ($quickCreateConfig !== null && PolicyResolver::authorizeQuickCreate($quickCreateConfig, $table, $config, $request))
+            ? $quickCreateConfig->toSchema($request)
+            : null;
 
         $columnSetSchemas = [];
 
         foreach ($builder->columnSets() as $set) {
             if ($set instanceof ColumnSet && $set->isVisible($request)) {
                 $columnSetSchemas[] = $set->toSchema($visibleColumnKeys);
+            }
+        }
+
+        $columnGroupSchemas = [];
+
+        foreach ($builder->columnGroups() as $group) {
+            if ($group instanceof ColumnGroup && $group->isVisible($request)) {
+                $groupSchema = $group->toSchema($visibleColumnKeys, $request);
+
+                if ($groupSchema !== null) {
+                    $columnGroupSchemas[] = $groupSchema;
+                }
+            }
+        }
+
+        $tabSchemas = [];
+
+        foreach ($builder->tabs() as $tab) {
+            if ($tab->isAuthorized($request)) {
+                $tabSchemas[] = $tab->toSchema();
             }
         }
 
@@ -285,7 +331,7 @@ final class TablePayloadSerializer
                 'column_resizing' => $config->allowsColumnResizing(),
                 'density_toggle' => $config->allowsDensityToggle(),
                 'keyboard_navigation' => $config->allowsKeyboardNavigation(),
-                'row_expanding' => false,
+                'row_expanding' => $rowComponent instanceof ExpandableRow,
                 'row_selection' => $rowSelectionEnabled,
                 'select_all_matching' => $selectAllMatchingEnabled,
                 'selection_summaries' => $selectionSummaryKeys !== [],
@@ -299,7 +345,7 @@ final class TablePayloadSerializer
                 'context_menu' => false,
                 'exports' => $exportsEnabled,
                 'imports' => $importsEnabled,
-                'printable' => false,
+                'printable' => $config->isPrintable(),
                 'reorderable' => false,
                 'shareable_snapshots' => $config->allowsShareableSnapshots(),
             ],
@@ -322,17 +368,17 @@ final class TablePayloadSerializer
             'charts_enabled' => false,
             'filter_layout' => $config->getFilterLayout()->value,
             'selection' => $selectionSchema,
-            'quick_create' => $table->quickCreate()?->toSchema($request),
+            'quick_create' => $quickCreateSchema,
             'mobile_layout' => [
-                'mode' => 'scroll',
-                'breakpoint' => 'md',
+                'mode' => $config->getMobileLayoutMode()->value,
+                'breakpoint' => $config->getMobileBreakpoint(),
             ],
             'broadcast' => null,
-            'poll_interval_ms' => null,
+            'poll_interval_ms' => $config->getPollIntervalMs(),
             'default_density' => $config->getDefaultDensity()->value,
-            'column_groups' => [],
-            'tabs' => [],
-            'header_actions' => $this->serializeActionsSchema($builder->headerActions(), $request, forBulk: false),
+            'column_groups' => $columnGroupSchemas,
+            'tabs' => $tabSchemas,
+            'header_actions' => $this->serializeActionsSchema($builder->headerActions(), $table, $config, $request, forBulk: false),
             'empty_state' => $emptyStateSchema,
             'search' => $searchConfig?->toSchema(),
             'row_component' => $rowComponent !== null
@@ -344,8 +390,8 @@ final class TablePayloadSerializer
                 : null,
             'columns' => $columnSchemas,
             'filters' => $filterSchemas,
-            'row_actions' => $this->serializeActionsSchema($builder->rowActions(), $request, forBulk: false),
-            'bulk_actions' => $this->serializeActionsSchema($bulkActionItems, $request, forBulk: true),
+            'row_actions' => $this->serializeActionsSchema($builder->rowActions(), $table, $config, $request, forBulk: false),
+            'bulk_actions' => $this->serializeActionsSchema($bulkActionItems, $table, $config, $request, forBulk: true),
             'exports' => $exportsEnabled ? $exportConfig->toSchema() : null,
             'imports' => $importsEnabled ? $importConfig->toSchema() : null,
             'preference_driver' => $effectivePreferenceDriver,
@@ -403,6 +449,7 @@ final class TablePayloadSerializer
         TableConfig $config,
         TableBuilder $builder,
         TableQueryState $state,
+        TableExecutionResult $execution,
         array $visibleColumns,
         array $visibleFilters,
         Request $request,
@@ -448,7 +495,7 @@ final class TablePayloadSerializer
             : "{$routePart}:{$userPart}";
 
         return [
-            'tab_counts' => [],
+            'tab_counts' => $execution->tabCounts,
             'views' => $views,
             'preferences' => $effectivePrefs->toDynamicArray($config, $state->perPage),
             'client_storage_scope' => $clientStorageScope,
@@ -596,7 +643,7 @@ final class TablePayloadSerializer
                 $intName = $interaction->getName();
                 $batchMap = $interactionAuthManyMaps[$colKey][$intName] ?? null;
 
-                if ($this->resolveAuthorizedFromBatchOrCallback($batchMap, $rawKey, $encodedKey, fn (): bool => $interaction->isAuthorized($request, $row))) {
+                if ($this->resolveAuthorizedFromBatchOrCallback($batchMap, $rawKey, $encodedKey, fn (): bool => PolicyResolver::authorizeInteraction($interaction, $table, $config, $request, $row))) {
                     $allowedColInteractions[] = $intName;
                 }
             }
@@ -606,11 +653,28 @@ final class TablePayloadSerializer
             }
         }
 
+        $isExpandable = false;
+
         if ($rowComponent !== null) {
             $rowCompProps = $rowComponent->rowProps($row, $request);
 
             if ($rowCompProps !== []) {
                 $componentProps['_row'] = $rowCompProps;
+            }
+
+            if ($rowComponent instanceof ExpandableRow) {
+                $isExpandable = PolicyResolver::authorizeExpandableRow($rowComponent, $table, $config, $request, $row);
+
+                if ($isExpandable && $rowComponent->getMode() === ExpandMode::Eager) {
+                    $componentProps['_row']['detail'] = $this->serializeRowDetail(
+                        table: $table,
+                        config: $config,
+                        expandable: $rowComponent,
+                        row: $row,
+                        encodedRowKey: $encodedKey,
+                        request: $request,
+                    );
+                }
             }
 
             $allowedRowInteractions = [];
@@ -623,7 +687,7 @@ final class TablePayloadSerializer
                 $intName = $interaction->getName();
                 $batchMap = $interactionAuthManyMaps['_row'][$intName] ?? null;
 
-                if ($this->resolveAuthorizedFromBatchOrCallback($batchMap, $rawKey, $encodedKey, fn (): bool => $interaction->isAuthorized($request, $row))) {
+                if ($this->resolveAuthorizedFromBatchOrCallback($batchMap, $rawKey, $encodedKey, fn (): bool => PolicyResolver::authorizeInteraction($interaction, $table, $config, $request, $row))) {
                     $allowedRowInteractions[] = $intName;
                 }
             }
@@ -655,7 +719,7 @@ final class TablePayloadSerializer
         $allowedBulkActions = [];
 
         foreach ($bulkActions as $bulkAction) {
-            if ($bulkAction->isRowEligible($row, $request) && $bulkAction->isAuthorized($request, $row)) {
+            if ($bulkAction->isRowEligible($row, $request) && PolicyResolver::authorizeAction($bulkAction, $table, $config, $request, $row)) {
                 $allowedBulkActions[] = $bulkAction->getKey();
             }
         }
@@ -667,7 +731,7 @@ final class TablePayloadSerializer
             $actionKey = $rowAction->getKey();
             $batchMap = $actionAuthManyMaps[$actionKey] ?? null;
 
-            if (! $this->resolveAuthorizedFromBatchOrCallback($batchMap, $rawKey, $encodedKey, fn (): bool => $rowAction->isAuthorized($request, $row))) {
+            if (! $this->resolveAuthorizedFromBatchOrCallback($batchMap, $rawKey, $encodedKey, fn (): bool => PolicyResolver::authorizeAction($rowAction, $table, $config, $request, $row))) {
                 continue;
             }
 
@@ -685,7 +749,7 @@ final class TablePayloadSerializer
             '_version' => $version,
             '_tone' => $table->rowTone($row),
             '_url' => $table->rowUrl($row, $request),
-            '_expandable' => false,
+            '_expandable' => $isExpandable,
             '_pinned' => null,
             '_locked_by' => null,
             '_selectable' => $isSelectable,
@@ -728,25 +792,279 @@ final class TablePayloadSerializer
     }
 
     /**
-     * @param  list<Action<mixed>|ActionGroup>  $items
+     * Serialize an expandable row's RowDetail panel including actions and scoped child sub-tables.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  ExpandableRow<mixed>  $expandable
+     * @return array{
+     *     row_key: string,
+     *     version: string|null,
+     *     heading: string|null,
+     *     sections: list<array<string, mixed>>,
+     *     actions: list<array<string, mixed>>,
+     *     sub_tables: array<string, array<string, mixed>>,
+     * }
+     */
+    public function serializeRowDetail(
+        AbstractTable $table,
+        TableConfig $config,
+        ExpandableRow $expandable,
+        mixed $row,
+        string $encodedRowKey,
+        Request $request,
+    ): array {
+        $detail = $expandable->buildDetail($row, $request);
+        $version = $this->resolveRowVersion($config, $row);
+
+        $actionsPayload = $this->serializeDetailActions($detail->getActionItems(), $table, $config, $row, $request);
+
+        $parentContext = $table->context();
+        $rootTableClass = $parentContext->rootTableClass() ?? $table::class;
+        $rootRoutePrefix = $parentContext->rootRoutePrefix() ?? $config->getRouteNamePrefix();
+        $container = Container::getInstance();
+
+        $rootTable = $rootTableClass === $table::class
+            ? $table
+            : $container->make($rootTableClass)->withContext($parentContext)->forRoutePrefix($rootRoutePrefix);
+
+        $rootTableScope = $this->rowKeyEncoders->tableScope($rootTable);
+        $rootRouteScope = $this->rowKeyEncoders->routeScope($rootTable);
+        $scopeTokenHelper = $this->resolveScopeTokens();
+
+        $subTablesPayload = [];
+        $blockedSubTableKeys = [];
+
+        foreach ($detail->getSubTables() as $subKey => $subDef) {
+            $chain = $parentContext->scopeChain();
+            $chain[] = [
+                'type' => 'sub_table',
+                'key' => $subKey,
+                'row_key' => $encodedRowKey,
+            ];
+
+            $scopeToken = $scopeTokenHelper->encode($chain, $rootTableScope, $rootRouteScope);
+            $childContext = $parentContext
+                ->withBoundParent($table, $row)
+                ->withScope($scopeToken, $rootTableClass, $rootRoutePrefix, $chain);
+
+            /** @var AbstractTable<mixed> $subTable */
+            $subTable = $container->make($subDef->tableClass)->withContext($childContext);
+            $subTable = $subDef->apply($subTable, $row, $request);
+
+            $subTable = $subTable->withContext(
+                $subTable->context()
+                    ->withBoundParent($table, $row)
+                    ->withScope($scopeToken, $rootTableClass, $rootRoutePrefix, $chain),
+            );
+
+            $subConfig = $subTable->resolveConfig();
+
+            if (! PolicyResolver::authorizeTable($subTable, $subConfig, $request)) {
+                $blockedSubTableKeys[$subKey] = true;
+
+                continue;
+            }
+
+            $subTablesPayload[$subKey] = $subTable->toInertiaProp($this->duplicateCleanSubRequest($request));
+        }
+
+        $sections = $this->filterUnauthorizedSubTableSections($detail->toSectionsArray(), $blockedSubTableKeys);
+
+        return [
+            'row_key' => $encodedRowKey,
+            'version' => $version,
+            'heading' => $detail->getHeading(),
+            'sections' => $sections,
+            'actions' => $actionsPayload,
+            'sub_tables' => $subTablesPayload,
+        ];
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $sections
+     * @param  array<string, bool>  $blockedSubTableKeys
      * @return list<array<string, mixed>>
      */
-    private function serializeActionsSchema(array $items, Request $request, bool $forBulk): array
+    private function filterUnauthorizedSubTableSections(array $sections, array $blockedSubTableKeys): array
     {
-        $schemas = [];
+        if ($blockedSubTableKeys === []) {
+            return $sections;
+        }
+
+        $filtered = [];
+
+        foreach ($sections as $section) {
+            $type = $section['type'] ?? null;
+
+            if ($type === 'sub_table') {
+                $subKey = $section['data']['sub_table_key'] ?? null;
+
+                if (is_string($subKey) && isset($blockedSubTableKeys[$subKey])) {
+                    continue;
+                }
+            } elseif ($type === 'tabs' && is_array($section['data']['tabs'] ?? null)) {
+                $tabs = [];
+
+                foreach ($section['data']['tabs'] as $tabEntry) {
+                    if (! is_array($tabEntry)) {
+                        continue;
+                    }
+
+                    $tabSections = is_array($tabEntry['sections'] ?? null)
+                        ? $this->filterUnauthorizedSubTableSections($tabEntry['sections'], $blockedSubTableKeys)
+                        : [];
+                    $tabEntry['sections'] = $tabSections;
+                    $tabs[] = $tabEntry;
+                }
+
+                $section['data']['tabs'] = $tabs;
+            }
+
+            $filtered[] = $section;
+        }
+
+        return $filtered;
+    }
+
+    /**
+     * @param  list<Action<mixed>|ActionGroup>  $items
+     * @param  AbstractTable<mixed>  $table
+     * @return list<array<string, mixed>>
+     */
+    private function serializeDetailActions(
+        array $items,
+        AbstractTable $table,
+        TableConfig $config,
+        mixed $row,
+        Request $request,
+    ): array {
+        $serialized = [];
 
         foreach ($items as $item) {
             if ($item instanceof ActionGroup) {
-                $groupSchema = $item->toSchema($request, $forBulk);
+                if (! $item->isAuthorized($request)) {
+                    continue;
+                }
 
-                if ($groupSchema !== null) {
-                    $schemas[] = $groupSchema;
+                $children = [];
+
+                foreach ($item->getActions() as $child) {
+                    if (PolicyResolver::authorizeAction($child, $table, $config, $request, $row)) {
+                        $children[] = $this->serializeDetailSingleAction($child, $row, $request);
+                    }
+                }
+
+                if ($children !== []) {
+                    $groupSchema = $item->toSchema($request, false);
+
+                    if ($groupSchema !== null) {
+                        $groupSchema['actions'] = $children;
+                        $serialized[] = $groupSchema;
+                    }
                 }
 
                 continue;
             }
 
-            if ($item instanceof Action && $item->isAuthorizedForSchema($request)) {
+            if ($item instanceof Action && PolicyResolver::authorizeAction($item, $table, $config, $request, $row)) {
+                $serialized[] = $this->serializeDetailSingleAction($item, $row, $request);
+            }
+        }
+
+        return $serialized;
+    }
+
+    /**
+     * @param  Action<mixed>  $action
+     * @return array<string, mixed>
+     */
+    private function serializeDetailSingleAction(Action $action, mixed $row, Request $request): array
+    {
+        $schema = $action->toSchema($request, forBulk: false);
+        $schema['label'] = $action->getLabel($row, $request);
+
+        if ($action->getType() === ActionType::Route) {
+            $meta = $action->resolveRowMeta($row, $request);
+
+            if (isset($meta['url']) && is_string($meta['url'])) {
+                $schema['route']['url'] = $meta['url'];
+            }
+
+            if (isset($meta['payload']) && is_array($meta['payload'])) {
+                $schema['route']['payload'] = $meta['payload'];
+            }
+        }
+
+        return $schema;
+    }
+
+    private function duplicateCleanSubRequest(Request $request): Request
+    {
+        $subRequest = $request->duplicate(query: []);
+        $subRequest->setUserResolver($request->getUserResolver());
+        $subRequest->setRouteResolver($request->getRouteResolver());
+
+        if ($request->hasSession()) {
+            $subRequest->setLaravelSession($request->session());
+        }
+
+        return $subRequest;
+    }
+
+    private function resolveScopeTokens(): SubTableScopeToken
+    {
+        if ($this->scopeTokens !== null) {
+            return $this->scopeTokens;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(SubTableScopeToken::class)
+            ? $container->make(SubTableScopeToken::class)
+            : new SubTableScopeToken;
+    }
+
+    /**
+     * @param  list<Action<mixed>|ActionGroup>  $items
+     * @param  AbstractTable<mixed>  $table
+     * @return list<array<string, mixed>>
+     */
+    private function serializeActionsSchema(
+        array $items,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        bool $forBulk,
+    ): array {
+        $schemas = [];
+
+        foreach ($items as $item) {
+            if ($item instanceof ActionGroup) {
+                if (! $item->isAuthorized($request)) {
+                    continue;
+                }
+
+                $children = [];
+
+                foreach ($item->getActions() as $child) {
+                    if (PolicyResolver::authorizeActionForSchema($child, $table, $config, $request)) {
+                        $children[] = $child->toSchema($request, $forBulk);
+                    }
+                }
+
+                if ($children !== []) {
+                    $groupSchema = $item->toSchema($request, $forBulk);
+
+                    if ($groupSchema !== null) {
+                        $groupSchema['actions'] = $children;
+                        $schemas[] = $groupSchema;
+                    }
+                }
+
+                continue;
+            }
+
+            if ($item instanceof Action && PolicyResolver::authorizeActionForSchema($item, $table, $config, $request)) {
                 $schemas[] = $item->toSchema($request, $forBulk);
             }
         }
