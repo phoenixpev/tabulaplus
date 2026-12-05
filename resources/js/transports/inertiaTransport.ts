@@ -8,7 +8,7 @@ import type {
     TransportConnection,
     TransportContext,
 } from '../types/transport'
-import type { TableInitialPayload, TableRow } from '../types/wire'
+import type { IncludeSection, TableInitialPayload, TableRow } from '../types/wire'
 import { createDefaultHttpClient } from './httpClient'
 import { createBaseTransportWriteMethods } from './types'
 
@@ -159,8 +159,12 @@ export function createInertiaTransport(
     options: InertiaTransportOptions = {},
 ): TableTransport {
     const defaultClient = options.httpClient ?? createDefaultHttpClient()
-    let activeRefresh: ((opts?: { forceWriteConnection?: boolean | undefined }) => Promise<void>) | null =
-        null
+    let activeRefresh:
+        | ((opts?: {
+              forceWriteConnection?: boolean | undefined
+              include?: readonly IncludeSection[] | undefined
+          }) => Promise<void>)
+        | null = null
     let activePrefetch: ((state: TableQueryState) => void) | null = null
 
     return {
@@ -267,13 +271,21 @@ export function createInertiaTransport(
 
             function refresh(refreshOptions?: {
                 forceWriteConnection?: boolean | undefined
+                include?: readonly IncludeSection[] | undefined
             }): Promise<void> {
                 const seq = ++requestSeq
                 const inertiaProp = context.schema.value.inertia_prop
+                const includeData =
+                    refreshOptions?.include !== undefined
+                        ? refreshOptions.include.length === 0
+                            ? { include_schema: 0, include_charts: 0 }
+                            : { include: [...refreshOptions.include] }
+                        : undefined
 
                 return new Promise<void>((resolve) => {
                     router.reload({
                         only: [inertiaProp],
+                        ...(includeData !== undefined ? { data: includeData } : {}),
                         ...(refreshOptions?.forceWriteConnection
                             ? { headers: { 'X-Tabula-Fresh': '1' } }
                             : {}),
@@ -355,6 +367,7 @@ export function createInertiaTransport(
 
         async refresh(refreshOptions?: {
             forceWriteConnection?: boolean | undefined
+            include?: readonly IncludeSection[] | undefined
         }): Promise<void> {
             if (activeRefresh) {
                 await activeRefresh(refreshOptions)

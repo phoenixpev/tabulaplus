@@ -4,6 +4,7 @@ import type {
     SemanticTone,
     TableDensity,
     TableSchema,
+    WrapMode,
 } from './schema'
 import type {
     FilterValue,
@@ -75,6 +76,7 @@ export interface ColumnPreferencesState {
     order: string[]
     pinned: ColumnPinningPreference
     widths?: Record<string, number> | undefined
+    wrap_mode?: WrapMode | undefined
 }
 
 export interface SavedViewStateSchema {
@@ -82,6 +84,10 @@ export interface SavedViewStateSchema {
     search?: string | undefined
     sort?: SortClause[] | undefined
     per_page?: number | undefined
+    tab?: string | null | undefined
+    filter_presets?: string[] | undefined
+    group_by?: string | null | undefined
+    mode?: string | undefined
     columns?: {
         visible?: string[] | undefined
         order?: string[] | undefined
@@ -179,6 +185,7 @@ export interface TableSummaryItem {
     key: string
     label: string
     value: number | string | Record<string, number> | null
+    formatted?: string | null | undefined
     scope: 'filtered' | 'page'
 }
 
@@ -235,7 +242,7 @@ export interface TableInitialPayload<
     schema: TableSchema
 }
 
-export type IncludeSection = 'schema' | 'counts' | 'summaries' | 'groups' | 'charts'
+export type { IncludeSection } from './schema'
 
 export interface BatchComponentInteractionItem {
     row_key: string
@@ -278,7 +285,11 @@ export type SetOperationPayload =
     | {
           operation: 'save_view'
           name: string
+          group?: string | null | undefined
           is_shared?: boolean | undefined
+          is_locked?: boolean | undefined
+          is_pinned?: boolean | undefined
+          visible_to_roles?: string[] | undefined
           shared_with_users?: Array<string | number> | undefined
           shared_with_teams?: Array<string | number> | undefined
           is_default?: boolean | undefined
@@ -288,7 +299,11 @@ export type SetOperationPayload =
           operation: 'update_view'
           view_id: string
           name?: string | undefined
+          group?: string | null | undefined
           is_shared?: boolean | undefined
+          is_locked?: boolean | undefined
+          is_pinned?: boolean | undefined
+          visible_to_roles?: string[] | undefined
           shared_with_users?: Array<string | number> | undefined
           shared_with_teams?: Array<string | number> | undefined
           is_default?: boolean | undefined
@@ -442,6 +457,29 @@ export interface BulkActionStatusResponse {
 
 export type BulkActionBatchStatus = BulkActionStatusResponse
 
+export interface SavePreferencesResponse {
+    ok: true
+    columns: ColumnPreferencesState
+    density: TableDensity
+    per_page: number
+}
+
+export interface SaveViewResponse {
+    ok: true
+    view: SavedViewSchema
+}
+
+export interface DeleteViewResponse {
+    ok: true
+    deleted_id: string
+}
+
+export interface CreateSnapshotResponse {
+    ok: true
+    snapshot_id: string
+    url: string
+}
+
 export interface SelectionSummaryResponse {
     ok: true
     count: number
@@ -491,10 +529,17 @@ export interface ExportRequestPayload {
     expected_count?: number | undefined
     query: NonPaginatedTableQueryState & {
         sort?: SortClause[] | undefined
+        page?: number | undefined
+        per_page?: number | undefined
     }
 }
 
 export type ExportInitResponse =
+    | {
+          mode: 'download'
+          filename: string | null
+          blob: Blob
+      }
     | {
           mode: 'sync'
           filename?: string | undefined
@@ -529,12 +574,15 @@ export interface FilterOptionsResponse {
 export interface RowDetailSection {
     key: string
     title?: string | undefined
-    type: 'fields' | 'stats' | 'sub_table' | 'component' | (string & {})
+    tab?: string | undefined
+    type: 'fields' | 'key_value' | 'stats' | 'sub_table' | 'component' | (string & {})
     data: Record<string, unknown>
 }
 
 export interface RowDetailPayload {
     row_key: string
+    heading?: string | null | undefined
+    version?: string | null | undefined
     sections: RowDetailSection[]
     actions: ActionSchema[]
     sub_tables?: Record<string, TableInitialPayload> | undefined

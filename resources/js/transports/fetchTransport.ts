@@ -7,6 +7,7 @@ import type {
 } from '../types/transport'
 import type { TableQueryState } from '../types/state'
 import type {
+    IncludeSection,
     TableInitialPayload,
     TableRefreshPayload,
     TableRow,
@@ -27,8 +28,12 @@ function isAbortError(error: unknown): boolean {
 
 export function createFetchTransport(options: FetchTransportOptions = {}): TableTransport {
     const defaultClient = options.httpClient ?? createDefaultHttpClient()
-    let activeRefresh: ((opts?: { forceWriteConnection?: boolean | undefined }) => Promise<void>) | null =
-        null
+    let activeRefresh:
+        | ((opts?: {
+              forceWriteConnection?: boolean | undefined
+              include?: readonly IncludeSection[] | undefined
+          }) => Promise<void>)
+        | null = null
 
     return {
         mode: 'fetch',
@@ -72,6 +77,7 @@ export function createFetchTransport(options: FetchTransportOptions = {}): Table
             async function executeGet(
                 state: TableQueryState,
                 forceWriteConnection = false,
+                includeOverride?: readonly IncludeSection[],
             ): Promise<void> {
                 cancelInFlight()
                 const controller = new AbortController()
@@ -82,7 +88,12 @@ export function createFetchTransport(options: FetchTransportOptions = {}): Table
                 error.value = null
 
                 try {
-                    const include = context.include ? toValue(context.include) : undefined
+                    const include =
+                        includeOverride !== undefined
+                            ? includeOverride
+                            : context.include
+                              ? toValue(context.include)
+                              : undefined
                     const url = buildTableGetUrl(context.endpoints.value.get, state, include)
                     const response = await context.httpClient.request<
                         TableRefreshPayload<TBoundRow['cells'], TBoundRow>
@@ -135,10 +146,12 @@ export function createFetchTransport(options: FetchTransportOptions = {}): Table
 
             async function refresh(refreshOptions?: {
                 forceWriteConnection?: boolean | undefined
+                include?: readonly IncludeSection[] | undefined
             }): Promise<void> {
                 await executeGet(
                     context.queryState.value,
                     refreshOptions?.forceWriteConnection ?? false,
+                    refreshOptions?.include,
                 )
             }
 
@@ -177,6 +190,7 @@ export function createFetchTransport(options: FetchTransportOptions = {}): Table
 
         async refresh(refreshOptions?: {
             forceWriteConnection?: boolean | undefined
+            include?: readonly IncludeSection[] | undefined
         }): Promise<void> {
             if (activeRefresh) {
                 await activeRefresh(refreshOptions)

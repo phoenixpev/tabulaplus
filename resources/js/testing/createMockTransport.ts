@@ -58,11 +58,51 @@ export interface MockActionStatusCall {
 
 export interface MockRefreshCall {
     forceWriteConnection: boolean
+    include?: readonly IncludeSection[] | undefined
 }
 
 export interface MockPrefetchCall {
     state: TableQueryState
     url: string
+}
+
+export interface MockExportCall {
+    endpoint: string
+    payload: ExportRequestPayload
+    options?: WriteRequestOptions | undefined
+}
+
+export interface MockExportStatusCall {
+    statusUrl: string
+}
+
+export interface MockFilterOptionsCall {
+    endpoint: string
+    params: {
+        q?: string | undefined
+        page?: number | undefined
+        depends?: Record<string, unknown> | undefined
+    }
+}
+
+export interface MockRowDetailsCall {
+    endpoint: string
+}
+
+export interface MockImportPreviewCall {
+    endpoint: string
+    formData: FormData
+    options?: WriteRequestOptions | undefined
+}
+
+export interface MockImportCommitCall {
+    endpoint: string
+    payload: ImportCommitPayload
+    options?: WriteRequestOptions | undefined
+}
+
+export interface MockImportStatusCall {
+    statusUrl: string
 }
 
 export type MockGetHandler<TRow extends TableRow = TableRow> = (
@@ -86,6 +126,30 @@ export type MockActionStatusHandler = (
     statusUrl: string,
 ) => BulkActionStatusResponse | Promise<BulkActionStatusResponse>
 
+export type MockExportHandler = (
+    call: MockExportCall,
+) => ExportInitResponse | Promise<ExportInitResponse>
+
+export type MockExportStatusHandler = (
+    statusUrl: string,
+) => ExportStatusResponse | Promise<ExportStatusResponse>
+
+export type MockRowDetailsHandler = (
+    endpoint: string,
+) => RowDetailPayload | Promise<RowDetailPayload>
+
+export type MockImportPreviewHandler = (
+    call: MockImportPreviewCall,
+) => ImportPreviewResponse | Promise<ImportPreviewResponse>
+
+export type MockImportCommitHandler = (
+    call: MockImportCommitCall,
+) => ImportCommitResponse | Promise<ImportCommitResponse>
+
+export type MockImportStatusHandler = (
+    statusUrl: string,
+) => ImportStatusResponse | Promise<ImportStatusResponse>
+
 export interface CreateMockTransportOptions<TRow extends TableRow = TableRow> {
     mode?: TransportMode | (string & {}) | undefined
     getHandler?: MockGetHandler<TRow> | undefined
@@ -93,6 +157,12 @@ export interface CreateMockTransportOptions<TRow extends TableRow = TableRow> {
     actionHandler?: MockActionHandler | undefined
     actionModalHandler?: MockActionModalHandler | undefined
     actionStatusHandler?: MockActionStatusHandler | undefined
+    exportHandler?: MockExportHandler | undefined
+    exportStatusHandler?: MockExportStatusHandler | undefined
+    rowDetailsHandler?: MockRowDetailsHandler | undefined
+    importPreviewHandler?: MockImportPreviewHandler | undefined
+    importCommitHandler?: MockImportCommitHandler | undefined
+    importStatusHandler?: MockImportStatusHandler | undefined
     filterOptionsHandler?:
         | ((
               endpoint: string,
@@ -113,12 +183,26 @@ export interface MockTableTransport<TRow extends TableRow = TableRow> extends Ta
     readonly actionStatusCalls: readonly MockActionStatusCall[]
     readonly refreshCalls: readonly MockRefreshCall[]
     readonly prefetchCalls: readonly MockPrefetchCall[]
+    readonly exportCalls: readonly MockExportCall[]
+    readonly exportStatusCalls: readonly MockExportStatusCall[]
+    readonly filterOptionsCalls: readonly MockFilterOptionsCall[]
+    readonly rowDetailsCalls: readonly MockRowDetailsCall[]
+    readonly importPreviewCalls: readonly MockImportPreviewCall[]
+    readonly importCommitCalls: readonly MockImportCommitCall[]
+    readonly importStatusCalls: readonly MockImportStatusCall[]
+    readonly prefetchRowDetailsCalls: readonly string[]
     resetCalls(): void
     setGetHandler(handler: MockGetHandler<TRow> | undefined): void
     setSetHandler(handler: MockSetHandler | undefined): void
     setActionHandler(handler: MockActionHandler | undefined): void
     setActionModalPropsHandler(handler: MockActionModalHandler | undefined): void
     setActionStatusHandler(handler: MockActionStatusHandler | undefined): void
+    setExportHandler(handler: MockExportHandler | undefined): void
+    setExportStatusHandler(handler: MockExportStatusHandler | undefined): void
+    setRowDetailsHandler(handler: MockRowDetailsHandler | undefined): void
+    setImportPreviewHandler(handler: MockImportPreviewHandler | undefined): void
+    setImportCommitHandler(handler: MockImportCommitHandler | undefined): void
+    setImportStatusHandler(handler: MockImportStatusHandler | undefined): void
     enqueueGetResponse(response: TableRefreshPayload<TRow['cells'], TRow> | Error): void
     enqueueSetResponse(response: unknown | Error): void
     enqueueActionResponse(response: ActionExecutionResponse | Error): void
@@ -126,6 +210,13 @@ export interface MockTableTransport<TRow extends TableRow = TableRow> extends Ta
         response: Record<string, unknown> | TableInitialPayload | Error,
     ): void
     enqueueActionStatusResponse(response: BulkActionStatusResponse | Error): void
+    enqueueExportResponse(response: ExportInitResponse | Error): void
+    enqueueExportStatusResponse(response: ExportStatusResponse | Error): void
+    enqueueFilterOptionsResponse(response: FilterOptionsResponse | Error): void
+    enqueueRowDetailsResponse(response: RowDetailPayload | Error): void
+    enqueueImportPreviewResponse(response: ImportPreviewResponse | Error): void
+    enqueueImportCommitResponse(response: ImportCommitResponse | Error): void
+    enqueueImportStatusResponse(response: ImportStatusResponse | Error): void
 }
 
 function cloneQueryState(state: TableQueryState): TableQueryState {
@@ -156,21 +247,46 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
     const actionStatusCalls: MockActionStatusCall[] = []
     const refreshCalls: MockRefreshCall[] = []
     const prefetchCalls: MockPrefetchCall[] = []
+    const exportCalls: MockExportCall[] = []
+    const exportStatusCalls: MockExportStatusCall[] = []
+    const filterOptionsCalls: MockFilterOptionsCall[] = []
+    const rowDetailsCalls: MockRowDetailsCall[] = []
+    const importPreviewCalls: MockImportPreviewCall[] = []
+    const importCommitCalls: MockImportCommitCall[] = []
+    const importStatusCalls: MockImportStatusCall[] = []
+    const prefetchRowDetailsCalls: string[] = []
 
     const getQueue: Array<TableRefreshPayload | Error> = []
     const setQueue: Array<unknown> = []
     const actionQueue: Array<ActionExecutionResponse | Error> = []
     const actionModalQueue: Array<Record<string, unknown> | TableInitialPayload | Error> = []
     const actionStatusQueue: Array<BulkActionStatusResponse | Error> = []
+    const exportQueue: Array<ExportInitResponse | Error> = []
+    const exportStatusQueue: Array<ExportStatusResponse | Error> = []
+    const filterOptionsQueue: Array<FilterOptionsResponse | Error> = []
+    const rowDetailsQueue: Array<RowDetailPayload | Error> = []
+    const importPreviewQueue: Array<ImportPreviewResponse | Error> = []
+    const importCommitQueue: Array<ImportCommitResponse | Error> = []
+    const importStatusQueue: Array<ImportStatusResponse | Error> = []
 
     let activeGetHandler: MockGetHandler | undefined = options.getHandler
     let activeSetHandler: MockSetHandler | undefined = options.setHandler
     let activeActionHandler: MockActionHandler | undefined = options.actionHandler
     let activeActionModalHandler: MockActionModalHandler | undefined = options.actionModalHandler
     let activeActionStatusHandler: MockActionStatusHandler | undefined = options.actionStatusHandler
+    let activeExportHandler: MockExportHandler | undefined = options.exportHandler
+    let activeExportStatusHandler: MockExportStatusHandler | undefined = options.exportStatusHandler
+    let activeRowDetailsHandler: MockRowDetailsHandler | undefined = options.rowDetailsHandler
+    let activeImportPreviewHandler: MockImportPreviewHandler | undefined =
+        options.importPreviewHandler
+    let activeImportCommitHandler: MockImportCommitHandler | undefined = options.importCommitHandler
+    let activeImportStatusHandler: MockImportStatusHandler | undefined = options.importStatusHandler
 
     let activeRefresh:
-        | ((refreshOptions?: { forceWriteConnection?: boolean | undefined }) => Promise<void>)
+        | ((refreshOptions?: {
+              forceWriteConnection?: boolean | undefined
+              include?: readonly IncludeSection[] | undefined
+          }) => Promise<void>)
         | null = null
     let activePrefetch: ((state: TableQueryState) => void) | null = null
     let activeEndpoint = '/tabula/mock/data'
@@ -184,6 +300,14 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
         actionStatusCalls,
         refreshCalls,
         prefetchCalls,
+        exportCalls,
+        exportStatusCalls,
+        filterOptionsCalls,
+        rowDetailsCalls,
+        importPreviewCalls,
+        importCommitCalls,
+        importStatusCalls,
+        prefetchRowDetailsCalls,
 
         resetCalls(): void {
             getCalls.length = 0
@@ -193,6 +317,14 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             actionStatusCalls.length = 0
             refreshCalls.length = 0
             prefetchCalls.length = 0
+            exportCalls.length = 0
+            exportStatusCalls.length = 0
+            filterOptionsCalls.length = 0
+            rowDetailsCalls.length = 0
+            importPreviewCalls.length = 0
+            importCommitCalls.length = 0
+            importStatusCalls.length = 0
+            prefetchRowDetailsCalls.length = 0
         },
 
         setGetHandler(handler: MockGetHandler<TRow> | undefined): void {
@@ -215,6 +347,30 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             activeActionStatusHandler = handler
         },
 
+        setExportHandler(handler: MockExportHandler | undefined): void {
+            activeExportHandler = handler
+        },
+
+        setExportStatusHandler(handler: MockExportStatusHandler | undefined): void {
+            activeExportStatusHandler = handler
+        },
+
+        setRowDetailsHandler(handler: MockRowDetailsHandler | undefined): void {
+            activeRowDetailsHandler = handler
+        },
+
+        setImportPreviewHandler(handler: MockImportPreviewHandler | undefined): void {
+            activeImportPreviewHandler = handler
+        },
+
+        setImportCommitHandler(handler: MockImportCommitHandler | undefined): void {
+            activeImportCommitHandler = handler
+        },
+
+        setImportStatusHandler(handler: MockImportStatusHandler | undefined): void {
+            activeImportStatusHandler = handler
+        },
+
         enqueueGetResponse(response: TableRefreshPayload<TRow['cells'], TRow> | Error): void {
             getQueue.push(response)
         },
@@ -235,6 +391,34 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
 
         enqueueActionStatusResponse(response: BulkActionStatusResponse | Error): void {
             actionStatusQueue.push(response)
+        },
+
+        enqueueExportResponse(response: ExportInitResponse | Error): void {
+            exportQueue.push(response)
+        },
+
+        enqueueExportStatusResponse(response: ExportStatusResponse | Error): void {
+            exportStatusQueue.push(response)
+        },
+
+        enqueueFilterOptionsResponse(response: FilterOptionsResponse | Error): void {
+            filterOptionsQueue.push(response)
+        },
+
+        enqueueRowDetailsResponse(response: RowDetailPayload | Error): void {
+            rowDetailsQueue.push(response)
+        },
+
+        enqueueImportPreviewResponse(response: ImportPreviewResponse | Error): void {
+            importPreviewQueue.push(response)
+        },
+
+        enqueueImportCommitResponse(response: ImportCommitResponse | Error): void {
+            importCommitQueue.push(response)
+        },
+
+        enqueueImportStatusResponse(response: ImportStatusResponse | Error): void {
+            importStatusQueue.push(response)
         },
 
         connect<TBoundRow extends TableRow = TRow>(
@@ -267,10 +451,16 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             async function executeGet(
                 state: TableQueryState,
                 forceWriteConnection = false,
+                includeOverride?: readonly IncludeSection[],
             ): Promise<void> {
                 const seq = ++requestCounter
                 const snapshotState = cloneQueryState(state)
-                const include = context.include ? toValue(context.include) : undefined
+                const include =
+                    includeOverride !== undefined
+                        ? includeOverride
+                        : context.include
+                          ? toValue(context.include)
+                          : undefined
                 const url = buildTableGetUrl(context.endpoints.value.get, snapshotState, include)
                 const call: MockGetCall = {
                     url,
@@ -346,10 +536,20 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
 
             async function refresh(refreshOptions?: {
                 forceWriteConnection?: boolean | undefined
+                include?: readonly IncludeSection[] | undefined
             }): Promise<void> {
                 const forceWriteConnection = refreshOptions?.forceWriteConnection ?? false
-                refreshCalls.push({ forceWriteConnection })
-                await executeGet(context.queryState.value, forceWriteConnection)
+                refreshCalls.push({
+                    forceWriteConnection,
+                    ...(refreshOptions?.include !== undefined
+                        ? { include: refreshOptions.include }
+                        : {}),
+                })
+                await executeGet(
+                    context.queryState.value,
+                    forceWriteConnection,
+                    refreshOptions?.include,
+                )
             }
 
             function prefetchPage(state: TableQueryState): void {
@@ -424,6 +624,88 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
 
             if (activeSetHandler !== undefined) {
                 return (await activeSetHandler(call)) as TResponse
+            }
+
+            if (payload.operation === 'save_preferences') {
+                return {
+                    ok: true,
+                    columns: payload.columns,
+                    density: payload.density,
+                    per_page: payload.per_page,
+                } as TResponse
+            }
+
+            if (payload.operation === 'reset_preferences') {
+                return { ok: true } as TResponse
+            }
+
+            if (payload.operation === 'save_view') {
+                return {
+                    ok: true,
+                    view: {
+                        id: `mock_view_${setCalls.length}`,
+                        name: payload.name,
+                        group: payload.group ?? null,
+                        is_preset: false,
+                        is_shared: payload.is_shared ?? false,
+                        is_locked: payload.is_locked ?? false,
+                        is_pinned: payload.is_pinned ?? false,
+                        is_default: payload.is_default ?? false,
+                        can_edit: true,
+                        state: payload.state,
+                    },
+                } as TResponse
+            }
+
+            if (payload.operation === 'update_view') {
+                return {
+                    ok: true,
+                    view: {
+                        id: payload.view_id,
+                        name: payload.name ?? payload.view_id,
+                        group: payload.group ?? null,
+                        is_preset: false,
+                        is_shared: payload.is_shared ?? false,
+                        is_locked: payload.is_locked ?? false,
+                        is_pinned: payload.is_pinned ?? false,
+                        is_default: payload.is_default ?? false,
+                        can_edit: true,
+                        state: payload.state ?? {},
+                    },
+                } as TResponse
+            }
+
+            if (payload.operation === 'duplicate_view') {
+                return {
+                    ok: true,
+                    view: {
+                        id: `mock_dup_${setCalls.length}`,
+                        name: payload.name ?? `${payload.view_id} (Copy)`,
+                        group: null,
+                        is_preset: false,
+                        is_shared: false,
+                        is_locked: false,
+                        is_pinned: false,
+                        is_default: false,
+                        can_edit: true,
+                        state: {},
+                    },
+                } as TResponse
+            }
+
+            if (payload.operation === 'delete_view') {
+                return {
+                    ok: true,
+                    deleted_id: payload.view_id,
+                } as TResponse
+            }
+
+            if (payload.operation === 'create_snapshot') {
+                return {
+                    ok: true,
+                    snapshot_id: `snap_${setCalls.length}`,
+                    url: `/tabula/test-table?tb_s=snap_${setCalls.length}`,
+                } as TResponse
             }
 
             const defaultResponse: ComponentInteractionResponse = {
@@ -527,10 +809,31 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
         },
 
         async requestExport(
-            _endpoint: string,
-            _payload: ExportRequestPayload,
-            _writeOptions?: WriteRequestOptions,
+            endpoint: string,
+            payload: ExportRequestPayload,
+            writeOptions?: WriteRequestOptions,
         ): Promise<ExportInitResponse> {
+            const call: MockExportCall = {
+                endpoint,
+                payload,
+                ...(writeOptions !== undefined ? { options: writeOptions } : {}),
+            }
+            exportCalls.push(call)
+
+            if (exportQueue.length > 0) {
+                const queued = exportQueue.shift()
+                if (queued instanceof Error) {
+                    throw queued
+                }
+                if (queued !== undefined) {
+                    return queued
+                }
+            }
+
+            if (activeExportHandler !== undefined) {
+                return await activeExportHandler(call)
+            }
+
             return {
                 mode: 'sync',
                 filename: 'export.csv',
@@ -538,7 +841,23 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             }
         },
 
-        async pollExportStatus(_statusUrl: string): Promise<ExportStatusResponse> {
+        async pollExportStatus(statusUrl: string): Promise<ExportStatusResponse> {
+            exportStatusCalls.push({ statusUrl })
+
+            if (exportStatusQueue.length > 0) {
+                const queued = exportStatusQueue.shift()
+                if (queued instanceof Error) {
+                    throw queued
+                }
+                if (queued !== undefined) {
+                    return queued
+                }
+            }
+
+            if (activeExportStatusHandler !== undefined) {
+                return await activeExportStatusHandler(statusUrl)
+            }
+
             return {
                 export_id: 'mock-export',
                 status: 'completed',
@@ -558,13 +877,41 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             },
             _signal?: AbortSignal,
         ): Promise<FilterOptionsResponse> {
+            filterOptionsCalls.push({ endpoint, params })
+
+            if (filterOptionsQueue.length > 0) {
+                const queued = filterOptionsQueue.shift()
+                if (queued instanceof Error) {
+                    throw queued
+                }
+                if (queued !== undefined) {
+                    return queued
+                }
+            }
+
             if (options.filterOptionsHandler) {
                 return await options.filterOptionsHandler(endpoint, params)
             }
             return { options: [], has_more: false }
         },
 
-        async fetchRowDetails(_endpoint: string, _signal?: AbortSignal): Promise<RowDetailPayload> {
+        async fetchRowDetails(endpoint: string, _signal?: AbortSignal): Promise<RowDetailPayload> {
+            rowDetailsCalls.push({ endpoint })
+
+            if (rowDetailsQueue.length > 0) {
+                const queued = rowDetailsQueue.shift()
+                if (queued instanceof Error) {
+                    throw queued
+                }
+                if (queued !== undefined) {
+                    return queued
+                }
+            }
+
+            if (activeRowDetailsHandler !== undefined) {
+                return await activeRowDetailsHandler(endpoint)
+            }
+
             return {
                 row_key: '1',
                 sections: [],
@@ -573,10 +920,31 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
         },
 
         async importPreview(
-            _endpoint: string,
-            _formData: FormData,
-            _writeOptions?: WriteRequestOptions,
+            endpoint: string,
+            formData: FormData,
+            writeOptions?: WriteRequestOptions,
         ): Promise<ImportPreviewResponse> {
+            const call: MockImportPreviewCall = {
+                endpoint,
+                formData,
+                ...(writeOptions !== undefined ? { options: writeOptions } : {}),
+            }
+            importPreviewCalls.push(call)
+
+            if (importPreviewQueue.length > 0) {
+                const queued = importPreviewQueue.shift()
+                if (queued instanceof Error) {
+                    throw queued
+                }
+                if (queued !== undefined) {
+                    return queued
+                }
+            }
+
+            if (activeImportPreviewHandler !== undefined) {
+                return await activeImportPreviewHandler(call)
+            }
+
             return {
                 import_token: 'mock-import-token',
                 headers: [],
@@ -592,10 +960,31 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
         },
 
         async importCommit(
-            _endpoint: string,
-            _payload: ImportCommitPayload,
-            _writeOptions?: WriteRequestOptions,
+            endpoint: string,
+            payload: ImportCommitPayload,
+            writeOptions?: WriteRequestOptions,
         ): Promise<ImportCommitResponse> {
+            const call: MockImportCommitCall = {
+                endpoint,
+                payload,
+                ...(writeOptions !== undefined ? { options: writeOptions } : {}),
+            }
+            importCommitCalls.push(call)
+
+            if (importCommitQueue.length > 0) {
+                const queued = importCommitQueue.shift()
+                if (queued instanceof Error) {
+                    throw queued
+                }
+                if (queued !== undefined) {
+                    return queued
+                }
+            }
+
+            if (activeImportCommitHandler !== undefined) {
+                return await activeImportCommitHandler(call)
+            }
+
             return {
                 ok: true,
                 mode: 'sync',
@@ -605,7 +994,23 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             }
         },
 
-        async pollImportStatus(_statusUrl: string): Promise<ImportStatusResponse> {
+        async pollImportStatus(statusUrl: string): Promise<ImportStatusResponse> {
+            importStatusCalls.push({ statusUrl })
+
+            if (importStatusQueue.length > 0) {
+                const queued = importStatusQueue.shift()
+                if (queued instanceof Error) {
+                    throw queued
+                }
+                if (queued !== undefined) {
+                    return queued
+                }
+            }
+
+            if (activeImportStatusHandler !== undefined) {
+                return await activeImportStatusHandler(statusUrl)
+            }
+
             return {
                 import_id: 'mock-import',
                 status: 'completed',
@@ -631,10 +1036,13 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             })
         },
 
-        prefetchRowDetails(_endpoint: string): void {},
+        prefetchRowDetails(endpoint: string): void {
+            prefetchRowDetailsCalls.push(endpoint)
+        },
 
         async refresh(refreshOptions?: {
             forceWriteConnection?: boolean | undefined
+            include?: readonly IncludeSection[] | undefined
         }): Promise<void> {
             if (activeRefresh) {
                 await activeRefresh(refreshOptions)
@@ -642,6 +1050,9 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             }
             refreshCalls.push({
                 forceWriteConnection: refreshOptions?.forceWriteConnection ?? false,
+                ...(refreshOptions?.include !== undefined
+                    ? { include: refreshOptions.include }
+                    : {}),
             })
         },
     }

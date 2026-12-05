@@ -202,6 +202,8 @@ export interface ColumnComponentSchema {
     interactions: ColumnComponentInteractionSchema[]
 }
 
+export type IncludeSection = 'schema' | 'counts' | 'summaries' | 'groups' | 'charts'
+
 export interface ColumnSchema {
     key: string
     label: string
@@ -221,6 +223,10 @@ export interface ColumnSchema {
     max_width?: string | null | undefined
     resizable?: boolean | undefined
     wrap?: WrapMode | undefined
+    mobile_primary?: boolean | undefined
+    mobile_badge?: boolean | undefined
+    mobile_hidden?: boolean | undefined
+    priority?: number | undefined
     component: ColumnComponentSchema
     meta: Record<string, unknown>
 }
@@ -243,6 +249,7 @@ export interface FilterSchema {
     async?: boolean | undefined
     depends_on?: string | null | undefined
     disabled_when_parent_empty?: boolean | undefined
+    clear_on_parent_change?: boolean | undefined
     multiplier?: number | undefined
     meta: Record<string, unknown>
 }
@@ -256,7 +263,14 @@ export interface TableTabSchema {
     key: string
     label: string
     badge_tone: SemanticTone
-    defaults: Record<string, unknown> | null
+    resets_filters?: boolean | undefined
+    defaults:
+        | ({
+              columns?: string[] | undefined
+              sort?: SortClause[] | undefined
+              view_mode?: string | undefined
+          } & Record<string, unknown>)
+        | null
 }
 
 export interface TableViewModeSchema {
@@ -320,6 +334,32 @@ export interface ExportSchema {
     allow_scope_selection: boolean
 }
 
+export interface ImportColumnSchema {
+    key: string
+    label: string
+    required: boolean
+    default: unknown
+}
+
+export interface ImportSchema {
+    formats: string[]
+    max_rows: number
+    max_file_size_kb: number
+    columns: ImportColumnSchema[]
+}
+
+export interface LinkedFromSchema {
+    source_table: string
+    target_filter: string
+    source_key?: string | undefined
+    empty_behavior?: 'show_all' | 'show_empty' | undefined
+}
+
+export interface PrintableConfigSchema {
+    title?: string | null | undefined
+    landscape?: boolean | undefined
+}
+
 export interface MobileLayoutSchema {
     mode: 'scroll' | 'cards' | 'auto'
     breakpoint: string
@@ -341,6 +381,10 @@ export interface RowComponentSchema {
     name: string
     props: Record<string, unknown>
     interactions: ColumnComponentInteractionSchema[]
+    presentation?: 'inline' | 'slide_over' | undefined
+    drawer_width?: 'md' | 'lg' | 'xl' | '2xl' | (string & {}) | undefined
+    allow_multiple?: boolean | undefined
+    mode?: 'lazy' | 'eager' | undefined
 }
 
 export interface GroupByOptionSchema {
@@ -376,6 +420,7 @@ export interface TableSchema {
     mobile_layout: MobileLayoutSchema
     broadcast: BroadcastSchema | null
     poll_interval_ms: number | null
+    poll_include?: IncludeSection[] | undefined
     default_density: TableDensity
     column_groups: ColumnGroupSchema[]
     tabs: TableTabSchema[]
@@ -389,6 +434,9 @@ export interface TableSchema {
     row_actions: ActionSchema[]
     bulk_actions: ActionSchema[]
     exports: ExportSchema | null
+    imports?: ImportSchema | null | undefined
+    linked_from?: LinkedFromSchema | null | undefined
+    printable_config?: PrintableConfigSchema | null | undefined
     preference_driver: string
     state_driver?: string | undefined
     command_palette?: boolean | undefined
