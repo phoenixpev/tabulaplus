@@ -42,8 +42,10 @@ final class TestSchema
             $table->boolean('is_priority')->default(false);
             $table->timestamp('ordered_at')->nullable();
             $table->timestamp('shipped_at')->nullable();
+            $table->timestamp('due_at')->nullable();
             $table->text('notes')->nullable();
             $table->string('internal_secret')->nullable();
+            $table->json('metadata')->nullable();
             $table->softDeletes();
             $table->timestamps();
         });

@@ -103,7 +103,7 @@ final class TableRouteRegistry
     }
 
     /**
-     * @return array<string, string>
+     * @return array<string, string|null>
      */
     public function endpointsFor(AbstractTable $table, TableConfig $config, Request $request): array
     {
@@ -113,13 +113,7 @@ final class TableRouteRegistry
             return [];
         }
 
-        $params = $table->context()->routeParameters();
-        $normalizedParams = [];
-
-        foreach ($params as $key => $value) {
-            $normalizedParams[(string) $key] = $this->normalizeRouteParameter($value);
-        }
-
+        $normalizedParams = $this->normalizeRouteParameters($table->context()->routeParameters());
         $routes = $this->router->getRoutes();
         $urls = [];
 
@@ -131,18 +125,94 @@ final class TableRouteRegistry
             }
 
             $routeParams = [];
+            $placeholders = [];
 
             foreach ($route->parameterNames() as $paramName) {
                 if (array_key_exists($paramName, $normalizedParams)) {
                     $routeParams[$paramName] = $normalizedParams[$paramName];
+
+                    continue;
+                }
+
+                if ($paramName === 'action') {
+                    $sentinel = 'tabulaphaction';
+                    $routeParams[$paramName] = $sentinel;
+                    $placeholders[$sentinel] = '{action}';
+                } elseif ($paramName === 'batchId') {
+                    $sentinel = 'tabulaphbatchid';
+                    $routeParams[$paramName] = $sentinel;
+                    $placeholders[$sentinel] = '{batchId}';
                 }
             }
 
             $absolute = $route->getDomain() !== null;
-            $urls[$capability] = route($routeName, $routeParams, $absolute);
+            $url = route($routeName, $routeParams, $absolute);
+
+            foreach ($placeholders as $sentinel => $template) {
+                $url = str_replace($sentinel, $template, $url);
+            }
+
+            $key = match ($capability) {
+                'action.modal' => 'action_modal',
+                'action.status' => 'action_status',
+                default => $capability,
+            };
+
+            $urls[$key] = $url;
         }
 
-        return $urls;
+        return [
+            'page' => $urls['page'] ?? null,
+            'get' => $urls['get'] ?? '',
+            'set' => $urls['set'] ?? null,
+            'action' => $urls['action'] ?? null,
+            'action_modal' => $urls['action_modal'] ?? null,
+            'action_status' => $urls['action_status'] ?? null,
+        ];
+    }
+
+    public function actionStatusUrl(AbstractTable $table, TableConfig $config, string $batchId): ?string
+    {
+        $definition = $this->resolveForTable($table::class, $config->getRouteNamePrefix());
+
+        if ($definition === null || ! isset($definition->endpoints['action.status'])) {
+            return null;
+        }
+
+        $routeName = $definition->endpoints['action.status'];
+        $route = $this->router->getRoutes()->getByName($routeName);
+
+        if ($route === null) {
+            return null;
+        }
+
+        $normalizedParams = $this->normalizeRouteParameters($table->context()->routeParameters());
+        $routeParams = [];
+
+        foreach ($route->parameterNames() as $paramName) {
+            if ($paramName === 'batchId') {
+                $routeParams['batchId'] = $batchId;
+            } elseif (array_key_exists($paramName, $normalizedParams)) {
+                $routeParams[$paramName] = $normalizedParams[$paramName];
+            }
+        }
+
+        return route($routeName, $routeParams, $route->getDomain() !== null);
+    }
+
+    /**
+     * @param  array<string, mixed>  $params
+     * @return array<string, mixed>
+     */
+    private function normalizeRouteParameters(array $params): array
+    {
+        $normalized = [];
+
+        foreach ($params as $key => $value) {
+            $normalized[(string) $key] = $this->normalizeRouteParameter($value);
+        }
+
+        return $normalized;
     }
 
     public function contractMismatchResponse(Request $request): ?JsonResponse
@@ -166,16 +236,26 @@ final class TableRouteRegistry
      */
     public function resolveAuthorizedTable(Request $request): array
     {
-        $definition = $this->findByRouteName($request->route()?->getName());
+        $routeName = $request->route()?->getName();
+        $definition = $this->findByRouteName($routeName);
 
         if ($definition === null) {
             throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
         }
 
+        $context = TableContext::fromRequest($request);
+
+        // Strip Tabula's own capability route parameters so host routeScope matches base table endpoints.
+        if ($routeName === ($definition->endpoints['action.modal'] ?? null)) {
+            $context = $context->withoutRouteParams(['action']);
+        } elseif ($routeName === ($definition->endpoints['action.status'] ?? null)) {
+            $context = $context->withoutRouteParams(['batchId']);
+        }
+
         /** @var AbstractTable<mixed> $table */
         $table = Container::getInstance()->make($definition->tableClass);
         $table = $table
-            ->withContext(TableContext::fromRequest($request))
+            ->withContext($context)
             ->forRoutePrefix($definition->routeNamePrefix);
 
         if (! $table->authorize($request)) {

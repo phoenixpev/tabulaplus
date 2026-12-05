@@ -1,0 +1,11 @@
+<script setup lang="ts">
+import type { CellComponentProps } from '@tabula'
+
+const props = defineProps<CellComponentProps<unknown>>()
+{{ scriptBody }}</script>
+
+<template>
+  <div class="inline-flex items-center gap-2">
+    <span>{{ props.value }}</span>
+{{ templateBody }}  </div>
+</template>
