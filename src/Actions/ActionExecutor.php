@@ -17,6 +17,7 @@ use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
 use Tabula\AbstractTable;
 use Tabula\Components\ComponentInteractionResult;
+use Tabula\Components\ExpandableRow;
 use Tabula\Enums\ActionType;
 use Tabula\Enums\ExecutionMode;
 use Tabula\Events\TableActionExecuted;
@@ -32,6 +33,7 @@ use Tabula\Query\TableQueryState;
 use Tabula\Query\TableRequestValidator;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
+use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
@@ -120,7 +122,7 @@ final class ActionExecutor
             return $this->notFoundResponse();
         }
 
-        if (! $action->isAuthorized($request)) {
+        if (! PolicyResolver::authorizeAction($action, $table, $config, $request)) {
             throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
         }
 
@@ -133,6 +135,8 @@ final class ActionExecutor
 
         $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
         $outcome = $this->runTransactional($action->isTransactional(), static fn (): mixed => $action->execute(null, $validatedInput, $request, $context));
+
+        TableQueryEngine::markFreshWriteSession($request, $table, $config);
 
         if ($outcome instanceof Response) {
             $this->dispatchActionExecuted($table, $action->getKey(), 'table', 0, [], [], $request);
@@ -157,32 +161,67 @@ final class ActionExecutor
             ]);
         }
 
-        $action = $this->findAction($table, $actionKey, $scope, $request);
-
-        if ($action === null) {
-            return $this->notFoundResponse();
-        }
-
         try {
             $decodedId = $this->decodeRowKey($table, $config, $request, $rowKey);
         } catch (InvalidRowKeyException) {
             return $this->unauthorizedResponse();
         }
 
+        $action = $this->findAction($table, $actionKey, $scope, $request);
+
+        if ($action === null && $scope !== 'detail') {
+            return $this->notFoundResponse();
+        }
+
         $query = $table->query();
 
-        if ($action->includesTrashed() && $query->hasMacro('withTrashed')) {
+        if ($action !== null && $action->includesTrashed() && $query->hasMacro('withTrashed')) {
             $query->withTrashed();
         }
 
         $qualifiedKey = $query->getModel()->qualifyColumn($config->getRowKey());
         $model = $query->where($qualifiedKey, $decodedId)->first();
 
+        if (! $model instanceof Model && $action === null && $scope === 'detail' && $query->hasMacro('withTrashed')) {
+            $trashedQuery = $table->query();
+            $trashedQuery->withTrashed();
+            $model = $trashedQuery->where($qualifiedKey, $decodedId)->first();
+        }
+
         if (! $model instanceof Model) {
             return $this->notFoundResponse();
         }
 
-        if (! $action->isAuthorized($request, $model)) {
+        if ($scope === 'detail') {
+            $rowComponent = $table->rowComponent();
+
+            if (! $rowComponent instanceof ExpandableRow) {
+                return $this->notFoundResponse();
+            }
+
+            if (! PolicyResolver::authorizeExpandableRow($rowComponent, $table, $config, $request, $model)) {
+                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            }
+
+            if ($action === null) {
+                $detail = $rowComponent->buildDetail($model, $request);
+                $action = $detail->findAction($actionKey);
+
+                if ($action === null) {
+                    return $this->notFoundResponse();
+                }
+
+                if ($this->isModelSoftDeleted($model) && ! $action->includesTrashed()) {
+                    return $this->notFoundResponse();
+                }
+            }
+        }
+
+        if ($action === null) {
+            return $this->notFoundResponse();
+        }
+
+        if (! PolicyResolver::authorizeAction($action, $table, $config, $request, $model)) {
             throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
         }
 
@@ -195,6 +234,8 @@ final class ActionExecutor
 
         $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
         $outcome = $this->runTransactional($action->isTransactional(), static fn (): mixed => $action->execute($model, $validatedInput, $request, $context));
+
+        TableQueryEngine::markFreshWriteSession($request, $table, $config);
 
         if ($outcome instanceof Response) {
             $this->dispatchActionExecuted($table, $action->getKey(), $scope, 1, [$rowKey], [], $request);
@@ -217,7 +258,7 @@ final class ActionExecutor
             return $this->notFoundResponse();
         }
 
-        if (! $action->isAuthorized($request)) {
+        if (! PolicyResolver::authorizeAction($action, $table, $config, $request)) {
             throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
         }
 
@@ -303,7 +344,7 @@ final class ActionExecutor
                 $ineligibleKeys[] = $encoded;
             }
 
-            if (! $action->isAuthorized($request, $model)) {
+            if (! PolicyResolver::authorizeAction($action, $table, $config, $request, $model)) {
                 throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
             }
         }
@@ -397,6 +438,8 @@ final class ActionExecutor
         $outcome = $this->runTransactional($action->isTransactional(), static fn (): mixed => $action->execute($models, $validatedInput, $request, $context));
         $result = $outcome instanceof ActionResult ? $outcome : ActionResult::success();
 
+        TableQueryEngine::markFreshWriteSession($request, $table, $config);
+
         $this->dispatchActionExecuted($table, $action->getKey(), 'bulk', $totalRows, $affectedKeys, $changedFields, $request);
 
         return $this->serializeActionResult($table, $config, $action, $result, $request);
@@ -478,6 +521,8 @@ final class ActionExecutor
         if ($needsRowFiltering) {
             $eligibleIds = [];
             (clone $query)->chunkById(max(1, $action->getChunkSize()), function (EloquentCollection $chunk) use (
+                $table,
+                $config,
                 $request,
                 $selectionConfig,
                 $action,
@@ -491,6 +536,8 @@ final class ActionExecutor
                     selectionConfig: $selectionConfig,
                     action: $action,
                     targetCohort: is_array($cohort) ? $cohort : null,
+                    table: $table,
+                    config: $config,
                 );
 
                 foreach ($filtered as $model) {
@@ -543,11 +590,17 @@ final class ActionExecutor
             ? $action->extractChangedAttributes($validatedInput)
             : [];
 
+        $executionQuery = $eligibleIds !== null
+            ? ($eligibleIds === []
+                ? (clone $query)->whereRaw('1 = 0')
+                : $this->buildBulkTargetQuery($table, $config, $queryContext, $this->engine, $action, false, $eligibleIds, [], null))
+            : $query;
+
         if ($action->getType() === ActionType::Download) {
             /** @var EloquentCollection<int, Model> $allModels */
-            $allModels = $eligibleIds !== null
-                ? ($eligibleIds === [] ? new EloquentCollection : $table->query()->whereIn($qualifiedKey, $eligibleIds)->get())
-                : (clone $query)->get();
+            $allModels = $eligibleIds === [] ? new EloquentCollection : (clone $executionQuery)->get();
+
+            $this->authorizeBulkModels($table, $config, $queryContext, $action, $allModels, $request);
 
             $outcome = $this->runTransactional($action->isTransactional(), static fn (): mixed => $action->execute($allModels, $validatedInput, $request, $context));
 
@@ -563,14 +616,9 @@ final class ActionExecutor
         $affectedKeys = [];
         $lastResult = ActionResult::success();
 
-        $executionQuery = $eligibleIds !== null
-            ? ($eligibleIds === []
-                ? (clone $query)->whereRaw('1 = 0')
-                : $this->buildBulkTargetQuery($table, $config, $queryContext, $this->engine, $action, false, $eligibleIds, [], null))
-            : $query;
-
         $executionQuery->chunkById(max(1, $action->getChunkSize()), function (EloquentCollection $chunk) use (
             $table,
+            $config,
             $queryContext,
             $request,
             $action,
@@ -580,14 +628,7 @@ final class ActionExecutor
             &$affectedKeys,
             &$lastResult,
         ): void {
-            $table->afterPaginate($chunk, $queryContext);
-            $table->authorizeMany($chunk, $request);
-
-            foreach ($chunk as $model) {
-                if (! $action->isAuthorized($request, $model)) {
-                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
-                }
-            }
+            $this->authorizeBulkModels($table, $config, $queryContext, $action, $chunk, $request);
 
             $outcome = $this->runTransactional($action->isTransactional(), static fn (): mixed => $action->execute($chunk, $validatedInput, $request, $context));
 
@@ -601,6 +642,8 @@ final class ActionExecutor
 
             $processed += $chunk->count();
         }, $qualifiedKey, $rowKey);
+
+        TableQueryEngine::markFreshWriteSession($request, $table, $config);
 
         $finalResult = $lastResult->clearSelection()->refreshTable();
         $this->dispatchActionExecuted($table, $action->getKey(), 'bulk', $processed, $affectedKeys, $changedFields, $request);
@@ -628,7 +671,7 @@ final class ActionExecutor
             ], $e->httpStatus);
         }
 
-        $handler = $this->resolveUndoHandler($table, $entry['action_key'], $entry['column_key'], $entry['handler'], $request);
+        $handler = $this->resolveUndoHandler($table, $entry['action_key'], $entry['column_key'], $entry['handler'], $request, $entry['payload']);
 
         if ($handler === null) {
             return $this->notFoundResponse();
@@ -636,6 +679,8 @@ final class ActionExecutor
 
         $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
         $outcome = DB::transaction(static fn (): mixed => $handler($entry['payload'], $request, $context));
+
+        TableQueryEngine::markFreshWriteSession($request, $table, $config);
 
         if ($outcome instanceof ComponentInteractionResult) {
             $result = ActionResult::success($outcome->getMessage());
@@ -657,12 +702,16 @@ final class ActionExecutor
         return response()->json($result->toArray(null, $serializedRow));
     }
 
+    /**
+     * @param  array<string, mixed>  $undoPayload
+     */
     private function resolveUndoHandler(
         AbstractTable $table,
         string $actionKey,
         ?string $columnKey,
         string $handlerName,
         Request $request,
+        array $undoPayload = [],
     ): ?\Closure {
         if (str_starts_with($actionKey, 'interaction:')) {
             $parts = explode(':', $actionKey, 3);
@@ -699,7 +748,37 @@ final class ActionExecutor
 
         $action = $this->findAction($table, $actionKey, null, $request);
 
+        if ($action === null && is_string($undoPayload['row_key'] ?? null) && $undoPayload['row_key'] !== '') {
+            $rowComponent = $table->rowComponent();
+
+            if ($rowComponent instanceof ExpandableRow) {
+                $config = $table->resolveConfig();
+
+                try {
+                    $decodedId = $this->decodeRowKey($table, $config, $request, $undoPayload['row_key']);
+                    $query = $table->query();
+
+                    if ($query->hasMacro('withTrashed')) {
+                        $query->withTrashed();
+                    }
+
+                    $model = $query->where($query->getModel()->qualifyColumn($config->getRowKey()), $decodedId)->first();
+
+                    if ($model instanceof Model) {
+                        $action = $rowComponent->buildDetail($model, $request)->findAction($actionKey);
+                    }
+                } catch (InvalidRowKeyException) {
+                    return null;
+                }
+            }
+        }
+
         return $action?->getUndoHandler($handlerName);
+    }
+
+    private function isModelSoftDeleted(Model $model): bool
+    {
+        return method_exists($model, 'trashed') && (bool) $model->trashed();
     }
 
     /**
@@ -778,6 +857,7 @@ final class ActionExecutor
     /**
      * @param  EloquentCollection<int, Model>  $chunk
      * @param  array<string, mixed>|null  $targetCohort
+     * @param  AbstractTable<mixed>|null  $table
      * @return EloquentCollection<int, Model>
      */
     public function filterEligibleChunk(
@@ -786,9 +866,11 @@ final class ActionExecutor
         ?SelectionConfig $selectionConfig,
         ?Action $action,
         ?array $targetCohort,
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
     ): EloquentCollection {
         /** @var EloquentCollection<int, Model> $filtered */
-        $filtered = $chunk->filter(static function (Model $model) use ($request, $selectionConfig, $action, $targetCohort): bool {
+        $filtered = $chunk->filter(static function (Model $model) use ($request, $selectionConfig, $action, $targetCohort, $table, $config): bool {
             if ($selectionConfig !== null && ! $selectionConfig->isRowSelectable($model, $request)) {
                 return false;
             }
@@ -797,8 +879,14 @@ final class ActionExecutor
                 return false;
             }
 
-            if ($action !== null && ! $action->isAuthorized($request, $model)) {
-                return false;
+            if ($action !== null) {
+                $authorized = ($table !== null && $config !== null)
+                    ? PolicyResolver::authorizeAction($action, $table, $config, $request, $model)
+                    : $action->isAuthorized($request, $model);
+
+                if (! $authorized) {
+                    return false;
+                }
             }
 
             if ($targetCohort !== null && $targetCohort !== []) {
@@ -1014,6 +1102,29 @@ final class ActionExecutor
     private function runTransactional(bool $transactional, callable $callback): mixed
     {
         return $transactional ? DB::transaction($callback) : $callback();
+    }
+
+    /**
+     * Run afterPaginate(), table-level authorizeMany(), and per-row PolicyResolver checks before executing a bulk batch.
+     *
+     * @param  EloquentCollection<int, Model>  $models
+     */
+    private function authorizeBulkModels(
+        AbstractTable $table,
+        TableConfig $config,
+        TableQueryContext $queryContext,
+        Action $action,
+        EloquentCollection $models,
+        Request $request,
+    ): void {
+        $table->afterPaginate($models, $queryContext);
+        $table->authorizeMany($models, $request);
+
+        foreach ($models as $model) {
+            if (! PolicyResolver::authorizeAction($action, $table, $config, $request, $model)) {
+                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            }
+        }
     }
 
     /**

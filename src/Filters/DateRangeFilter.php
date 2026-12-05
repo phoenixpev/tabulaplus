@@ -12,6 +12,7 @@ use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Tabula\Enums\DatePreset;
 use Tabula\Query\TableQueryContext;
+use Tabula\Support\JsonPathSql;
 
 /**
  * Date range filter supporting explicit {from, to} bounds and timezone-aware rolling DatePresets converted to UTC.
@@ -104,27 +105,36 @@ class DateRangeFilter extends Filter
         }
 
         $useWhereDate = $this->useWhereDate;
-
-        $this->applyQualifiedColumn($query, static function (Builder $q, string $qualifiedColumn) use ($startLocal, $endLocal, $useWhereDate): void {
+        $applyBounds = static function (Builder $q, mixed $target) use ($startLocal, $endLocal, $useWhereDate): void {
             if ($useWhereDate) {
                 if ($startLocal !== null) {
-                    $q->whereDate($qualifiedColumn, '>=', $startLocal->toDateString());
+                    $q->whereDate($target, '>=', $startLocal->toDateString());
                 }
 
                 if ($endLocal !== null) {
-                    $q->whereDate($qualifiedColumn, '<=', $endLocal->toDateString());
+                    $q->whereDate($target, '<=', $endLocal->toDateString());
                 }
 
                 return;
             }
 
             if ($startLocal !== null) {
-                $q->where($qualifiedColumn, '>=', $startLocal->setMicrosecond(0)->utc());
+                $q->where($target, '>=', $startLocal->setMicrosecond(0)->utc());
             }
 
             if ($endLocal !== null) {
-                $q->where($qualifiedColumn, '<=', $endLocal->setMicrosecond(0)->utc());
+                $q->where($target, '<=', $endLocal->setMicrosecond(0)->utc());
             }
+        };
+
+        if ($this->jsonPath !== null) {
+            $applyBounds($query, JsonPathSql::expression($query, $this->jsonPath));
+
+            return;
+        }
+
+        $this->applyQualifiedColumn($query, static function (Builder $q, string $qualifiedColumn) use ($applyBounds): void {
+            $applyBounds($q, $qualifiedColumn);
         });
     }
 

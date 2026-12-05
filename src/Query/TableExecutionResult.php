@@ -17,6 +17,7 @@ final readonly class TableExecutionResult
      * @param  list<array<string, mixed>>  $groups
      * @param  array<string, mixed>  $charts
      * @param  array<string, mixed>|null  $debug
+     * @param  array<string, int>  $tabCounts
      */
     public function __construct(
         public DataSourceResult $result,
@@ -25,5 +26,6 @@ final readonly class TableExecutionResult
         public array $groups = [],
         public array $charts = [],
         public ?array $debug = null,
+        public array $tabCounts = [],
     ) {}
 }

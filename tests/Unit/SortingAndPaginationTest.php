@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tabula\Tests\Unit;
 
+use Illuminate\Auth\GenericUser;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\MySqlConnection;
 use Illuminate\Database\PostgresConnection;
@@ -32,6 +33,7 @@ use Tabula\Tests\Fixtures\Models\Customer;
 use Tabula\Tests\Fixtures\Models\Order;
 use Tabula\Tests\Fixtures\Models\OrderItem;
 use Tabula\Tests\Fixtures\Models\Payment;
+use Tabula\Tests\Fixtures\Models\Team;
 use Tabula\Tests\Fixtures\TestSchema;
 use Tabula\Tests\TestCase;
 
@@ -367,5 +369,72 @@ final class SortingAndPaginationTest extends TestCase
         $method->invoke(new TableQueryEngine, $query, 'orders.shipped_at', 'desc', NullsPosition::Last);
 
         $this->assertStringContainsString($expectedSqlFragment, $query->toSql());
+    }
+
+    public function test_cached_count_keys_are_scoped_by_tenant_actor_scope_token_and_parents(): void
+    {
+        Cache::flush();
+
+        $teamA = Team::create(['name' => 'Team A', 'slug' => 'team-a']);
+        $teamB = Team::create(['name' => 'Team B', 'slug' => 'team-b']);
+        Order::create(['team_id' => $teamA->id, 'order_number' => 'ORD-TA-1']);
+        Order::create(['team_id' => $teamB->id, 'order_number' => 'ORD-TB-1']);
+        Order::create(['team_id' => $teamB->id, 'order_number' => 'ORD-TB-2']);
+
+        $table = new class extends AbstractTable
+        {
+            public function query(): Builder
+            {
+                $team = $this->context()->parent('team');
+
+                return Order::query()->when($team instanceof Team, static fn (Builder $q) => $q->where('team_id', $team->id));
+            }
+
+            public function columns(): array
+            {
+                return [TextColumn::make('order_number')];
+            }
+
+            public function configure(TableConfig $config): void
+            {
+                $config->countStrategy(CountStrategy::Cached, cacheTtl: 60);
+            }
+        };
+
+        $engine = $this->app->make(TableQueryEngine::class);
+        $state = new TableQueryState(page: 1, perPage: 10);
+
+        // 1. Different parent context + scopeToken -> distinct cached count.
+        $reqUser1 = Request::create('/orders');
+        $reqUser1->setUserResolver(static fn (): GenericUser => new GenericUser(['id' => 1]));
+
+        $tableA = $table->withContext(
+            $table->context()->withBoundParent($table, $teamA)->withScope('tb_sc_team_a', $table::class, null, []),
+        );
+        $tableB = $table->withContext(
+            $table->context()->withBoundParent($table, $teamB)->withScope('tb_sc_team_b', $table::class, null, []),
+        );
+
+        $this->assertSame(1, $engine->execute($tableA, $tableA->resolveConfig(), $state, $reqUser1)->result->total);
+        $this->assertSame(2, $engine->execute($tableB, $tableB->resolveConfig(), $state, $reqUser1)->result->total);
+
+        // 2. Different actor -> distinct cached count (never serves user1's cached count after DB change).
+        Order::create(['team_id' => $teamA->id, 'order_number' => 'ORD-TA-2']);
+        $reqUser2 = Request::create('/orders');
+        $reqUser2->setUserResolver(static fn (): GenericUser => new GenericUser(['id' => 2]));
+
+        $this->assertSame(1, $engine->execute($tableA, $tableA->resolveConfig(), $state, $reqUser1)->result->total);
+        $this->assertSame(2, $engine->execute($tableA, $tableA->resolveConfig(), $state, $reqUser2)->result->total);
+
+        // 3. Different tenant scope -> distinct cached count.
+        $activeTenant = 'tenant-1';
+        config()->set('tabula.preferences.drivers.database.scope_resolver', static function () use (&$activeTenant): string {
+            return $activeTenant;
+        });
+
+        $this->assertSame(2, $engine->execute($tableA, $tableA->resolveConfig(), $state, $reqUser1)->result->total);
+        Order::create(['team_id' => $teamA->id, 'order_number' => 'ORD-TA-3']);
+        $activeTenant = 'tenant-2';
+        $this->assertSame(3, $engine->execute($tableA, $tableA->resolveConfig(), $state, $reqUser1)->result->total);
     }
 }

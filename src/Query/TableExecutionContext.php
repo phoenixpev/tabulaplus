@@ -45,6 +45,9 @@ final readonly class TableExecutionContext
         public array $scopeChain,
         public string $actorId,
         public ?string $ip = null,
+        public ?string $scopeToken = null,
+        public ?string $rootTableClass = null,
+        public ?string $rootRoutePrefix = null,
     ) {}
 
     /**
@@ -88,9 +91,12 @@ final readonly class TableExecutionContext
             queryState: $state->toArray(),
             urlParamPrefix: $config->getUrlParamPrefix(),
             routeNamePrefix: $config->getRouteNamePrefix(),
-            scopeChain: $scopeChain,
+            scopeChain: $scopeChain !== [] ? $scopeChain : $table->context()->scopeChain(),
             actorId: $actorId,
             ip: $request->ip(),
+            scopeToken: $table->context()->scopeToken(),
+            rootTableClass: $table->context()->rootTableClass(),
+            rootRoutePrefix: $table->context()->rootRoutePrefix(),
         );
     }
 
@@ -139,9 +145,16 @@ final readonly class TableExecutionContext
             }
         }
 
+        /** @var list<array{type: string, key: string, row_key: string}> $normalizedChain */
+        $normalizedChain = $this->scopeChain;
+
         $tableContext = new TableContext(
             routeParameters: self::deserializeContextBag($this->routeParams),
             parents: self::deserializeContextBag($this->parents),
+            scopeToken: $this->scopeToken,
+            rootTableClass: $this->rootTableClass,
+            rootRoutePrefix: $this->rootRoutePrefix,
+            scopeChain: $normalizedChain,
         );
 
         /** @var AbstractTable<mixed> $table */

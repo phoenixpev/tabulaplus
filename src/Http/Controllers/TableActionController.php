@@ -9,12 +9,19 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Tabula\AbstractTable;
+use Tabula\Actions\Action;
 use Tabula\Actions\ActionExecutor;
+use Tabula\Actions\ActionGroup;
+use Tabula\Components\ExpandableRow;
 use Tabula\Exceptions\InvalidRowKeyException;
+use Tabula\Exceptions\InvalidScopeTokenException;
 use Tabula\Jobs\RunBulkActionJob;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\IdempotencyStore;
+use Tabula\Security\PolicyResolver;
+use Tabula\TableBuilder;
 
 /**
  * Handles POST {uri}/action, GET {uri}/action/{action}/modal, and GET {uri}/action/{batchId}.
@@ -37,9 +44,19 @@ final class TableActionController
         }
 
         [, $table] = $this->registry->resolveAuthorizedTable($request);
-        $config = $table->resolveConfig();
 
-        foreach ($table->columns() as $column) {
+        return $this->handleStoreForTable($table, $request);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleStoreForTable(AbstractTable $table, Request $request): Response
+    {
+        $config = $table->resolveConfig();
+        $builder = TableBuilder::resolve($table, $config, $request);
+
+        foreach ($builder->columns() as $column) {
             $column->assertValidEditableConfiguration();
         }
 
@@ -50,7 +67,6 @@ final class TableActionController
 
     public function modalProps(Request $request): JsonResponse
     {
-        $action = (string) $request->route('action', '');
         $mismatch = $this->registry->contractMismatchResponse($request);
 
         if ($mismatch !== null) {
@@ -58,24 +74,38 @@ final class TableActionController
         }
 
         [, $table] = $this->registry->resolveAuthorizedTable($request);
-        $config = $table->resolveConfig();
 
-        foreach ($table->columns() as $column) {
+        return $this->handleModalPropsForTable($table, $request);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleModalPropsForTable(AbstractTable $table, Request $request): JsonResponse
+    {
+        $action = (string) $request->route('action', '');
+        $config = $table->resolveConfig();
+        $builder = TableBuilder::resolve($table, $config, $request);
+
+        foreach ($builder->columns() as $column) {
             $column->assertValidEditableConfiguration();
         }
 
-        $actionObj = $this->executor->findAction($table, $action, null, $request);
+        $rowKey = $request->query('row_key');
 
-        if ($actionObj === null) {
+        if ($request->query->has('row_key') && $rowKey !== null && ! is_string($rowKey)) {
             return response()->json([
-                'message' => trans('tabula::tabula.errors.not_found'),
-            ], 404);
+                'message' => trans('tabula::tabula.errors.validation_failed'),
+            ], 422);
         }
 
-        $rowKey = $request->query('row_key');
         $model = null;
 
-        if (is_string($rowKey) && $rowKey !== '') {
+        if (! is_string($rowKey) || $rowKey === '') {
+            $actionObj = $this->findActionInItems($builder->headerActions(), $action, $request);
+        } else {
+            $actionObj = $this->findActionInItems($builder->rowActions(), $action, $request);
+
             try {
                 $decodedId = $this->executor->decodeRowKey($table, $config, $request, $rowKey);
             } catch (InvalidRowKeyException) {
@@ -86,30 +116,65 @@ final class TableActionController
 
             $query = $table->query();
 
-            if ($actionObj->includesTrashed() && $query->hasMacro('withTrashed')) {
+            if ($actionObj !== null && $actionObj->includesTrashed() && $query->hasMacro('withTrashed')) {
                 $query->withTrashed();
             }
 
             $qualifiedKey = $query->getModel()->qualifyColumn($config->getRowKey());
             $model = $query->where($qualifiedKey, $decodedId)->first();
 
+            if (! $model instanceof Model && $actionObj === null && $query->hasMacro('withTrashed')) {
+                $trashedQuery = $table->query();
+                $trashedQuery->withTrashed();
+                $model = $trashedQuery->where($qualifiedKey, $decodedId)->first();
+            }
+
             if (! $model instanceof Model) {
                 return response()->json([
                     'message' => trans('tabula::tabula.errors.not_found'),
                 ], 404);
             }
+
+            if ($actionObj === null) {
+                $rowComponent = $table->rowComponent();
+
+                if ($rowComponent instanceof ExpandableRow && PolicyResolver::authorizeExpandableRow($rowComponent, $table, $config, $request, $model)) {
+                    $detailAction = $this->findActionInItems(
+                        $rowComponent->buildDetail($model, $request)->getActionItems(),
+                        $action,
+                        $request,
+                    );
+
+                    if ($detailAction !== null && (! (method_exists($model, 'trashed') && $model->trashed()) || $detailAction->includesTrashed())) {
+                        $actionObj = $detailAction;
+                    }
+                }
+            }
         }
 
-        if (! $actionObj->isAuthorized($request, $model)) {
+        if ($actionObj === null) {
+            return response()->json([
+                'message' => trans('tabula::tabula.errors.not_found'),
+            ], 404);
+        }
+
+        if (! PolicyResolver::authorizeAction($actionObj, $table, $config, $request, $model)) {
             throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
         }
 
-        return response()->json($actionObj->resolveModalProps($request, $model));
+        try {
+            $props = $actionObj->resolveModalPropsForTable($table, $request, $model);
+        } catch (InvalidScopeTokenException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+            ], 403);
+        }
+
+        return response()->json($props);
     }
 
     public function status(Request $request): JsonResponse
     {
-        $batchId = (string) $request->route('batchId', '');
         $mismatch = $this->registry->contractMismatchResponse($request);
 
         if ($mismatch !== null) {
@@ -117,6 +182,16 @@ final class TableActionController
         }
 
         [, $table] = $this->registry->resolveAuthorizedTable($request);
+
+        return $this->handleStatusForTable($table, $request);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleStatusForTable(AbstractTable $table, Request $request): JsonResponse
+    {
+        $batchId = (string) $request->route('batchId', '');
         $record = RunBulkActionJob::readBatchState($batchId);
 
         if ($record === null || ($record['table_name'] ?? null) !== $table->name()) {
@@ -142,5 +217,33 @@ final class TableActionController
             'error' => $record['error'],
             'result' => $record['result'],
         ]);
+    }
+
+    /**
+     * @param  list<Action<mixed>|ActionGroup>  $items
+     */
+    private function findActionInItems(array $items, string $actionKey, Request $request): ?Action
+    {
+        foreach ($items as $item) {
+            if ($item instanceof ActionGroup) {
+                if (! $item->isAuthorized($request)) {
+                    continue;
+                }
+
+                foreach ($item->getActions() as $child) {
+                    if ($child->getKey() === $actionKey) {
+                        return $child;
+                    }
+                }
+
+                continue;
+            }
+
+            if ($item instanceof Action && $item->getKey() === $actionKey) {
+                return $item;
+            }
+        }
+
+        return null;
     }
 }

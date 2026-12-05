@@ -31,6 +31,14 @@ class EnumCell extends BadgeCell
     }
 
     /**
+     * @return class-string<BackedEnum>|null
+     */
+    public function getEnumClass(): ?string
+    {
+        return $this->enumClass;
+    }
+
+    /**
      * @return array{colors: array<int|string, string>, labels: array<int|string, string>, default_tone: string}
      */
     public function schemaProps(Request $request): array

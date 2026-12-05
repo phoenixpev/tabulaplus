@@ -14,8 +14,12 @@ use Tabula\Contracts\DataSource;
 use Tabula\Contracts\DataSourceCapabilities;
 use Tabula\Contracts\DataSourceResult;
 use Tabula\Query\DebugTelemetryCollector;
+use Tabula\Query\QueryCacheBuffer;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
+use Tabula\Support\JsonPathSql;
+use Tabula\Tabs\TabCountResolver;
+use Tabula\Tabs\TableTab;
 
 /**
  * Default Eloquent DataSource wrapping AbstractTable::query() with full capability support.
@@ -63,9 +67,10 @@ final class EloquentDataSource implements DataSource
         TableQueryContext $context,
         array $hiddenColumnKeys = [],
         ?DebugTelemetryCollector $collector = null,
+        ?QueryCacheBuffer $cacheBuffer = null,
     ): DataSourceResult {
         /** @var DataSourceResult<TRow> $result */
-        $result = $this->engine->executeEloquent($context, $collector, $hiddenColumnKeys);
+        $result = $this->engine->executeEloquent($context, $collector, $hiddenColumnKeys, $cacheBuffer);
 
         return $result;
     }
@@ -153,7 +158,15 @@ final class EloquentDataSource implements DataSource
             };
 
             $alias = "tabula_sum_{$index}";
-            $wrappedCol = $column === '*' ? '*' : $grammar->wrap($query->getModel()->qualifyColumn($column));
+
+            if ($column === '*') {
+                $wrappedCol = '*';
+            } elseif (JsonPathSql::isJsonPath($column)) {
+                $wrappedCol = JsonPathSql::extract($query, $column, 'numeric');
+            } else {
+                $wrappedCol = $grammar->wrap($query->getModel()->qualifyColumn($column));
+            }
+
             $expressions[] = sprintf('%s(%s) AS %s', $sqlFn, $wrappedCol, $grammar->wrap($alias));
             $keyMap[$alias] = (string) $summaryKey;
             $index++;
@@ -197,9 +210,13 @@ final class EloquentDataSource implements DataSource
      */
     public function tabCounts(object $context, array $tabs): array
     {
-        $this->assertQueryContext($context);
+        $queryContext = $this->assertQueryContext($context);
+        $validTabs = array_values(array_filter(
+            $tabs,
+            static fn (mixed $tab): bool => $tab instanceof TableTab,
+        ));
 
-        return [];
+        return (new TabCountResolver)->resolve($this->engine, $queryContext, $validTabs);
     }
 
     /**

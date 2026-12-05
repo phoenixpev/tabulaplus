@@ -10,10 +10,12 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
+use Tabula\AbstractTable;
 use Tabula\Query\TableQueryContext;
+use Tabula\Support\JsonPathSql;
 
 /**
- * Single-value allowlisted select filter.
+ * Single-value allowlisted select filter with optional async, query-derived, and cascading options.
  *
  * @template TRow of Model = Model
  *
@@ -23,6 +25,22 @@ class SelectFilter extends Filter
 {
     /** @var array<int|string, mixed>|Closure|class-string<BackedEnum> */
     protected array|Closure|string $options = [];
+
+    protected bool $searchable = false;
+
+    protected bool $optionsFromQuery = false;
+
+    protected ?string $optionsFromQueryLabelColumn = null;
+
+    protected ?string $optionsFromQueryValueColumn = null;
+
+    protected ?Closure $asyncBaseQuery = null;
+
+    protected ?Closure $asyncSearchUsing = null;
+
+    protected string $asyncValueKey = 'id';
+
+    protected string $asyncLabelKey = 'name';
 
     public function type(): string
     {
@@ -39,12 +57,156 @@ class SelectFilter extends Filter
         return $this;
     }
 
+    public function searchable(bool $searchable = true): static
+    {
+        $this->searchable = $searchable;
+
+        return $this;
+    }
+
+    public function optionsFromQuery(?string $labelColumn = null, ?string $valueColumn = null): static
+    {
+        $this->optionsFromQuery = true;
+        $this->optionsFromQueryLabelColumn = $labelColumn;
+        $this->optionsFromQueryValueColumn = $valueColumn;
+
+        return $this;
+    }
+
+    public function asyncOptions(
+        Closure $baseQuery,
+        ?Closure $searchUsing = null,
+        string $valueKey = 'id',
+        string $labelKey = 'name',
+    ): static {
+        $this->asyncBaseQuery = $baseQuery;
+        $this->asyncSearchUsing = $searchUsing;
+        $this->asyncValueKey = $valueKey;
+        $this->asyncLabelKey = $labelKey;
+
+        return $this;
+    }
+
+    public function isSearchable(): bool
+    {
+        return $this->searchable;
+    }
+
+    public function isAsync(): bool
+    {
+        return $this->asyncBaseQuery !== null || $this->optionsFromQuery;
+    }
+
+    public function supportsOptionsEndpoint(): bool
+    {
+        return $this->isAsync() || $this->searchable;
+    }
+
+    /**
+     * @param  array<string, mixed>  $depends
+     * @return array{options: list<array{value: string, label: string}>, has_more: bool}
+     */
+    public function fetchOptions(
+        AbstractTable $table,
+        Request $request,
+        string $search = '',
+        int $page = 1,
+        int $perPage = 25,
+        array $depends = [],
+    ): array {
+        return $this->queryFilterOptions(
+            table: $table,
+            request: $request,
+            search: $search,
+            page: $page,
+            perPage: $perPage,
+            depends: $depends,
+            asyncBaseQuery: $this->asyncBaseQuery,
+            asyncSearchUsing: $this->asyncSearchUsing,
+            asyncValueKey: $this->asyncValueKey,
+            asyncLabelKey: $this->asyncLabelKey,
+            optionsFromQuery: $this->optionsFromQuery,
+            optionsLabelColumn: $this->optionsFromQueryLabelColumn,
+            optionsValueColumn: $this->optionsFromQueryValueColumn,
+            staticOptions: $this->options,
+        );
+    }
+
+    /**
+     * @param  list<string|int>  $selectedValues
+     * @param  AbstractTable<mixed>|null  $table
+     * @param  array<string, mixed>  $allFilterValues
+     * @return list<array{value: string, label: string}>
+     */
+    public function resolveSelected(
+        array $selectedValues,
+        Request $request,
+        ?AbstractTable $table = null,
+        array $allFilterValues = [],
+    ): array {
+        return $this->resolveSelectedOptions(
+            selectedValues: $selectedValues,
+            request: $request,
+            table: $table,
+            allFilterValues: $allFilterValues,
+            asyncBaseQuery: $this->asyncBaseQuery,
+            asyncValueKey: $this->asyncValueKey,
+            asyncLabelKey: $this->asyncLabelKey,
+            optionsFromQuery: $this->optionsFromQuery,
+            optionsLabelColumn: $this->optionsFromQueryLabelColumn,
+            optionsValueColumn: $this->optionsFromQueryValueColumn,
+            staticOptions: $this->options,
+        );
+    }
+
     public function validationRules(Request $request): array
     {
+        if ($this->isAsync()) {
+            return [
+                '' => ['nullable', 'string', 'max:255'],
+            ];
+        }
+
         $values = array_column($this->normalizeOptions($this->options, $request), 'value');
 
         return [
             '' => ['nullable', 'string', Rule::in($values)],
+        ];
+    }
+
+    public function validationRulesForTable(AbstractTable $table, Request $request, array $allFilterValues = []): array
+    {
+        if (! $this->isAsync()) {
+            $rules = $this->validationRules($request);
+
+            if ($this->disabledWhenParentEmpty && $this->dependsOn !== null) {
+                $rules[''][] = function (string $attribute, mixed $value, Closure $fail) use ($allFilterValues): void {
+                    if (! $this->isEmptyFilterValue($value) && $this->isMissingRequiredParent($allFilterValues)) {
+                        $fail("Filter [{$this->key}] requires [{$this->dependsOn}] to be selected first.");
+                    }
+                };
+            }
+
+            return $rules;
+        }
+
+        return [
+            '' => [
+                'nullable',
+                'string',
+                'max:255',
+                function (string $attribute, mixed $value, Closure $fail) use ($table, $request, $allFilterValues): void {
+                    if ($value === null || $value === '') {
+                        return;
+                    }
+
+                    $resolved = $this->resolveSelected([(string) $value], $request, $table, $allFilterValues);
+
+                    if ($resolved === []) {
+                        $fail("The selected {$this->key} is invalid.");
+                    }
+                },
+            ],
         ];
     }
 
@@ -62,6 +224,12 @@ class SelectFilter extends Filter
 
         $scalar = (string) $value;
 
+        if ($this->jsonPath !== null) {
+            $query->where(JsonPathSql::expression($query, $this->jsonPath), '=', $scalar);
+
+            return;
+        }
+
         $this->applyQualifiedColumn($query, static function (Builder $q, string $qualifiedColumn) use ($scalar): void {
             $q->where($qualifiedColumn, $scalar);
         });
@@ -71,7 +239,9 @@ class SelectFilter extends Filter
     {
         return [
             ...parent::toSchema($request),
-            'options' => $this->normalizeOptions($this->options, $request),
+            'searchable' => $this->searchable,
+            'async' => $this->isAsync(),
+            'options' => $this->isAsync() ? [] : $this->normalizeOptions($this->options, $request),
         ];
     }
 }

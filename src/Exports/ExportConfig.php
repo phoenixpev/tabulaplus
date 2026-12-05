@@ -37,6 +37,8 @@ class ExportConfig
 
     protected bool|Closure $authorize = true;
 
+    protected bool $explicitAuthorize = false;
+
     protected bool $allowColumnSelection = true;
 
     protected bool $allowScopeSelection = true;
@@ -187,8 +189,14 @@ class ExportConfig
     public function authorize(bool|Closure $callback): static
     {
         $this->authorize = $callback;
+        $this->explicitAuthorize = true;
 
         return $this;
+    }
+
+    public function hasExplicitAuthorize(): bool
+    {
+        return $this->explicitAuthorize;
     }
 
     public function allowColumnSelection(bool $allow = true): static

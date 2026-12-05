@@ -34,6 +34,8 @@ class ImportConfig
 
     protected bool|Closure $authorize = true;
 
+    protected bool $explicitAuthorize = false;
+
     /** @var array<string, mixed>|Closure|null */
     protected array|Closure|null $fillScope = null;
 
@@ -143,8 +145,14 @@ class ImportConfig
     public function authorize(bool|Closure $callback): static
     {
         $this->authorize = $callback;
+        $this->explicitAuthorize = true;
 
         return $this;
+    }
+
+    public function hasExplicitAuthorize(): bool
+    {
+        return $this->explicitAuthorize;
     }
 
     /**
