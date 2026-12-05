@@ -503,6 +503,7 @@ export function createTablePayload(
         set: '/tabula/test-table/set',
         action: '/tabula/test-table/action',
         action_modal: null,
+        action_status: null,
         export: null,
         import_template: null,
         import_preview: null,
