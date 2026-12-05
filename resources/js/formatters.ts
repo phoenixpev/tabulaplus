@@ -1,9 +1,10 @@
-import type { TableSchema } from './types/schema'
+import type { ColumnSchema, TableSchema } from './types/schema'
 import type {
     TabulaFormatterContext,
     TabulaFormatters,
     TabulaTranslator,
 } from './types/components'
+import type { TableSummaryItem } from './types/wire'
 
 const ISO_4217_MINOR_UNITS: Record<string, number> = {
     BIF: 0,
@@ -109,17 +110,70 @@ const DEFAULT_I18N: Record<string, string> = {
     'quick_create.trigger': 'Quick add',
     'quick_create.submit': 'Add',
     'quick_create.reset': 'Reset',
+    'columns.label': 'Columns',
+    'columns.show_all': 'Show all',
+    'columns.hide': 'Hide column',
+    'columns.pin_left': 'Pin left',
+    'columns.pin_right': 'Pin right',
+    'columns.unpin': 'Unpin',
+    'columns.reset': 'Reset columns',
+    'columns.resize': 'Resize :column column',
+    'columns.density': 'Density',
+    'columns.densities.compact': 'Compact',
+    'columns.densities.comfortable': 'Comfortable',
+    'columns.densities.spacious': 'Spacious',
+    'views.label': 'Views',
+    'views.presets': 'Preset views',
+    'views.saved': 'Saved views',
+    'views.save': 'Save view',
+    'views.update': 'Update view',
+    'views.delete': 'Delete view',
+    'views.duplicate': 'Duplicate as personal view',
+    'views.rename': 'Rename view',
+    'views.set_default': 'Set as default',
+    'views.share': 'Share with team',
+    'views.locked': 'Locked view',
+    'views.name_placeholder': 'View name...',
+    'exports.label': 'Export',
+    'exports.export': 'Export :format',
+    'exports.format': 'Format',
+    'exports.scope_filtered': 'All matching rows',
+    'exports.scope_selected': 'Selected rows',
+    'exports.scope_page': 'Current page',
+    'exports.columns': 'Columns to export',
+    'exports.queued': 'Export queued...',
+    'exports.processing': 'Preparing export (:processed / :total rows)...',
+    'exports.ready': 'Export ready.',
+    'exports.download': 'Download export',
+    'exports.failed': 'Export failed.',
+    'imports.label': 'Import',
+    'imports.download_template': 'Download template',
+    'imports.upload': 'Upload file',
+    'imports.preview': 'Preview import',
+    'imports.commit': 'Run import',
+    'imports.valid_rows': ':count valid rows',
+    'imports.invalid_rows': ':count invalid rows',
+    'imports.download_errors': 'Download rejected rows CSV',
+    'imports.skip_invalid': 'Skip invalid rows',
+    'imports.processing': 'Importing rows...',
+    'imports.completed': 'Import complete.',
+    'imports.failed': 'Import failed.',
     'accessibility.table_label': 'Data table',
+    'accessibility.table_region': 'Interactive data table',
     'accessibility.loading': 'Loading table data',
     'accessibility.sort_ascending': 'Sorted ascending',
     'accessibility.sort_descending': 'Sorted descending',
     'accessibility.sort_none': 'Not sorted',
+    'accessibility.expand_row': 'Expand row details',
+    'accessibility.collapse_row': 'Collapse row details',
     'accessibility.select_all_rows': 'Select all rows on this page',
     'accessibility.select_row': 'Select row :key',
     'accessibility.row_actions': 'Row actions',
     'accessibility.pagination_nav': 'Table pagination',
     'accessibility.close_modal': 'Close dialog',
     'accessibility.close_drawer': 'Close detail drawer',
+    'accessibility.previous_row': 'Previous row',
+    'accessibility.next_row': 'Next row',
 }
 
 function getCachedNumberFormatter(
@@ -529,4 +583,88 @@ export function translate(
 
     const fallback = DEFAULT_I18N[key] ?? key
     return interpolateParams(fallback, params)
+}
+
+export function formatSummaryItem(
+    item: TableSummaryItem,
+    column: ColumnSchema | undefined,
+    schema: TableSchema,
+    overrides?: TabulaFormatters,
+): string {
+    if (typeof item.formatted === 'string' && item.formatted !== '') {
+        return item.formatted
+    }
+
+    const val = item.value
+    if (val === null || val === undefined) {
+        return '—'
+    }
+
+    const componentName = column?.component.name
+    const componentProps = column?.component.props ?? {}
+    const inCents =
+        typeof componentProps['in_cents'] === 'boolean' ? componentProps['in_cents'] : true
+
+    if (typeof val === 'object' && !Array.isArray(val)) {
+        const entries = Object.entries(val)
+        if (entries.length === 0) {
+            return '—'
+        }
+        return entries
+            .map(([currency, amount]) =>
+                formatMoney(
+                    amount,
+                    currency,
+                    {
+                        locale: schema.locale,
+                        timezone: schema.timezone,
+                        inCents,
+                        ...(column !== undefined ? { column } : {}),
+                    },
+                    overrides,
+                ),
+            )
+            .join(' · ')
+    }
+
+    if (
+        item.key !== 'count' &&
+        (componentName === 'tabula:money' || componentName === 'tabula:editable-money') &&
+        (typeof val === 'number' || typeof val === 'string')
+    ) {
+        const currency =
+            typeof componentProps['currency'] === 'string' ? componentProps['currency'] : 'USD'
+        return formatMoney(
+            val,
+            currency,
+            {
+                locale: schema.locale,
+                timezone: schema.timezone,
+                inCents,
+                ...(column !== undefined ? { column } : {}),
+            },
+            overrides,
+        )
+    }
+
+    if (typeof val === 'number' || typeof val === 'string') {
+        const decimals =
+            item.key === 'count'
+                ? 0
+                : typeof componentProps['decimals'] === 'number'
+                  ? componentProps['decimals']
+                  : undefined
+        return formatNumber(
+            val,
+            {
+                locale: schema.locale,
+                timezone: schema.timezone,
+                ...(decimals !== undefined ? { decimals } : {}),
+                ...(column !== undefined ? { column } : {}),
+            },
+            overrides,
+        )
+    }
+
+    return JSON.stringify(val)
 }

@@ -418,6 +418,9 @@ export function createTablePayload(
         },
         broadcast: schemaOverride?.broadcast ?? null,
         poll_interval_ms: schemaOverride?.poll_interval_ms ?? null,
+        ...(schemaOverride?.poll_include !== undefined
+            ? { poll_include: schemaOverride.poll_include }
+            : {}),
         default_density: schemaOverride?.default_density ?? 'comfortable',
         column_groups: schemaOverride?.column_groups ?? [],
         tabs: schemaOverride?.tabs ?? [],
@@ -436,6 +439,13 @@ export function createTablePayload(
         row_actions: schemaOverride?.row_actions ?? [],
         bulk_actions: schemaOverride?.bulk_actions ?? [],
         exports: schemaOverride?.exports ?? null,
+        ...(schemaOverride?.imports !== undefined ? { imports: schemaOverride.imports } : {}),
+        ...(schemaOverride?.linked_from !== undefined
+            ? { linked_from: schemaOverride.linked_from }
+            : {}),
+        ...(schemaOverride?.printable_config !== undefined
+            ? { printable_config: schemaOverride.printable_config }
+            : {}),
         preference_driver: schemaOverride?.preference_driver ?? 'null',
         ...(schemaOverride?.state_driver !== undefined
             ? { state_driver: schemaOverride.state_driver }
@@ -504,12 +514,12 @@ export function createTablePayload(
         action: '/tabula/test-table/action',
         action_modal: null,
         action_status: null,
-        export: null,
-        import_template: null,
-        import_preview: null,
-        import: null,
-        filter_options: null,
-        row_details: null,
+        export: '/tabula/test-table/export',
+        import_template: '/tabula/test-table/import/template',
+        import_preview: '/tabula/test-table/import/preview',
+        import: '/tabula/test-table/import',
+        filter_options: '/tabula/test-table/filters/{filter}/options',
+        row_details: '/tabula/test-table/row/{rowKey}/details',
         scoped: null,
         ...(overrides.endpoints ?? {}),
     }

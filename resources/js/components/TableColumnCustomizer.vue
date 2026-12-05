@@ -1,0 +1,367 @@
+<script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
+import { computed, onScopeDispose, shallowRef, watch } from 'vue'
+import { translate } from '../formatters'
+import { resolveIcon } from '../icons'
+import { useTabulaContext } from '../plugin'
+import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
+import type { ColumnSchema, PinPosition, TableDensity, WrapMode } from '../types/schema'
+
+const {
+    table: tableState,
+    ui,
+} = defineProps<{
+    table: UseServerTableReturn<TCells>
+    ui?: DataTableUiClasses | undefined
+}>()
+
+const plugin = useTabulaContext()
+
+const columnsIcon = computed(() => resolveIcon('columns', plugin.icons))
+const arrowUpIcon = computed(() => resolveIcon('arrowUp', plugin.icons))
+const arrowDownIcon = computed(() => resolveIcon('arrowDown', plugin.icons))
+const refreshIcon = computed(() => resolveIcon('refresh', plugin.icons))
+
+const isOpen = shallowRef(false)
+
+const densityOptions: readonly TableDensity[] = ['compact', 'comfortable', 'spacious']
+const wrapOptions: readonly { value: WrapMode; label: string }[] = [
+    { value: 'truncate', label: 'Truncate' },
+    { value: 'wrap', label: 'Wrap' },
+]
+
+const showCustomizer = computed(() => {
+    const caps = tableState.schema.value.capabilities
+    return (
+        caps.column_visibility ||
+        caps.column_ordering ||
+        caps.column_pinning ||
+        tableState.schema.value.column_sets.length > 0
+    )
+})
+
+const isServerBacked = computed(() => {
+    const driver = tableState.schema.value.preference_driver
+    return driver === 'session' || driver === 'database'
+})
+
+const orderedColumns = computed<readonly ColumnSchema[]>(() => {
+    const byKey = new Map<string, ColumnSchema>()
+    for (const col of tableState.schema.value.columns) {
+        byKey.set(col.key, col)
+    }
+
+    const result: ColumnSchema[] = []
+    const seen = new Set<string>()
+    for (const key of tableState.columnOrder.value) {
+        const col = byKey.get(key)
+        if (col) {
+            result.push(col)
+            seen.add(key)
+        }
+    }
+    for (const col of tableState.schema.value.columns) {
+        if (!seen.has(col.key)) {
+            result.push(col)
+        }
+    }
+    return result
+})
+
+function persistIfNeeded(): void {
+    if (isServerBacked.value) {
+        void tableState.savePreferences()
+    }
+}
+
+function isColumnVisible(col: ColumnSchema): boolean {
+    const entry = tableState.columnVisibility.value[col.key]
+    return entry !== undefined ? entry : !col.hidden_by_default
+}
+
+function toggleColumnVisibility(col: ColumnSchema): void {
+    if (!col.toggleable) {
+        return
+    }
+    tableState.setColumnVisible(col.key, !isColumnVisible(col))
+    persistIfNeeded()
+}
+
+function moveColumn(key: string, delta: -1 | 1): void {
+    const current = orderedColumns.value.map((col) => col.key)
+    const idx = current.indexOf(key)
+    const targetIdx = idx + delta
+    if (idx < 0 || targetIdx < 0 || targetIdx >= current.length) {
+        return
+    }
+    const next = [...current]
+    const moving = next[idx]
+    const displaced = next[targetIdx]
+    if (moving === undefined || displaced === undefined) {
+        return
+    }
+    next[idx] = displaced
+    next[targetIdx] = moving
+    tableState.reorderColumns(next)
+    persistIfNeeded()
+}
+
+function getPinPosition(key: string): PinPosition | false {
+    if (tableState.columnPinning.value.start.includes(key)) {
+        return 'left'
+    }
+    if (tableState.columnPinning.value.end.includes(key)) {
+        return 'right'
+    }
+    return false
+}
+
+function togglePin(key: string, side: PinPosition): void {
+    const current = getPinPosition(key)
+    tableState.pinColumn(key, current === side ? false : side)
+    persistIfNeeded()
+}
+
+function onSelectColumnSet(setKey: string): void {
+    tableState.applyColumnSet(setKey)
+    persistIfNeeded()
+}
+
+function onSelectDensity(mode: TableDensity): void {
+    tableState.setDensity(mode)
+    persistIfNeeded()
+}
+
+function onSelectWrapMode(mode: WrapMode): void {
+    tableState.setWrapMode(mode)
+}
+
+async function onReset(): Promise<void> {
+    await tableState.resetPreferences()
+}
+
+function handleDocumentClick(event: MouseEvent): void {
+    if (!isOpen.value) {
+        return
+    }
+    const target = event.target
+    if (target instanceof Element && target.closest('[data-tabula-column-customizer-root]')) {
+        return
+    }
+    isOpen.value = false
+}
+
+function handleDocumentKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape' && isOpen.value) {
+        isOpen.value = false
+    }
+}
+
+watch(isOpen, (open) => {
+    if (typeof document === 'undefined') {
+        return
+    }
+    if (open) {
+        document.addEventListener('click', handleDocumentClick)
+        document.addEventListener('keydown', handleDocumentKeydown)
+    } else {
+        document.removeEventListener('click', handleDocumentClick)
+        document.removeEventListener('keydown', handleDocumentKeydown)
+    }
+})
+
+onScopeDispose(() => {
+    if (typeof document !== 'undefined') {
+        document.removeEventListener('click', handleDocumentClick)
+        document.removeEventListener('keydown', handleDocumentKeydown)
+    }
+})
+</script>
+
+<template>
+    <div
+        v-if="showCustomizer"
+        data-tabula-column-customizer-root
+        class="relative inline-block"
+    >
+        <button
+            type="button"
+            data-tabula-column-customizer-trigger
+            aria-haspopup="true"
+            :aria-expanded="isOpen"
+            class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
+            @click.stop="isOpen = !isOpen"
+        >
+            <component :is="columnsIcon" class="h-3.5 w-3.5 shrink-0 text-tabula-muted" />
+            <span>{{ translate(tableState.schema.value, plugin.t, 'columns.label') }}</span>
+        </button>
+
+        <div
+            v-if="isOpen"
+            data-tabula-column-customizer
+            role="dialog"
+            :aria-label="translate(tableState.schema.value, plugin.t, 'columns.label')"
+            class="absolute end-0 z-40 mt-1.5 w-80 max-w-[92vw] rounded-tabula border border-tabula-border bg-tabula-surface p-3 text-start text-tabula-text shadow-xl"
+            :class="ui?.modal"
+        >
+            <div v-if="tableState.schema.value.column_sets.length > 0" class="mb-3 border-b border-tabula-border pb-3">
+                <p class="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-tabula-muted">
+                    Column sets
+                </p>
+                <div class="flex flex-wrap gap-1.5">
+                    <button
+                        v-for="set in tableState.schema.value.column_sets"
+                        :key="set.key"
+                        type="button"
+                        :data-tabula-column-set="set.key"
+                        class="inline-flex min-h-7 items-center rounded border border-tabula-border bg-tabula-surface-subtle px-2 py-0.5 text-xs font-medium text-tabula-text hover:border-tabula-accent hover:text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click="onSelectColumnSet(set.key)"
+                    >
+                        {{ set.label }}
+                    </button>
+                </div>
+            </div>
+
+            <div class="max-h-60 space-y-1 overflow-y-auto pe-1">
+                <div
+                    v-for="(col, index) in orderedColumns"
+                    :key="col.key"
+                    :data-tabula-customizer-col="col.key"
+                    class="flex items-center justify-between gap-2 rounded px-1.5 py-1 hover:bg-tabula-surface-subtle"
+                >
+                    <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-xs">
+                        <input
+                            type="checkbox"
+                            :checked="isColumnVisible(col)"
+                            :disabled="!col.toggleable"
+                            :data-tabula-col-toggle="col.key"
+                            class="h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-50"
+                            @change="toggleColumnVisibility(col)"
+                        />
+                        <span class="truncate">{{ col.label }}</span>
+                    </label>
+
+                    <div class="flex shrink-0 items-center gap-1">
+                        <template v-if="tableState.schema.value.capabilities.column_ordering">
+                            <button
+                                type="button"
+                                :disabled="index === 0"
+                                :data-tabula-col-up="col.key"
+                                :aria-label="`Move ${col.label} up`"
+                                class="inline-flex min-h-7 min-w-7 items-center justify-center rounded border border-tabula-border bg-tabula-surface text-tabula-muted hover:text-tabula-text disabled:cursor-not-allowed disabled:opacity-35 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                @click="moveColumn(col.key, -1)"
+                            >
+                                <component :is="arrowUpIcon" class="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                                type="button"
+                                :disabled="index === orderedColumns.length - 1"
+                                :data-tabula-col-down="col.key"
+                                :aria-label="`Move ${col.label} down`"
+                                class="inline-flex min-h-7 min-w-7 items-center justify-center rounded border border-tabula-border bg-tabula-surface text-tabula-muted hover:text-tabula-text disabled:cursor-not-allowed disabled:opacity-35 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                @click="moveColumn(col.key, 1)"
+                            >
+                                <component :is="arrowDownIcon" class="h-3.5 w-3.5" />
+                            </button>
+                        </template>
+
+                        <template v-if="tableState.schema.value.capabilities.column_pinning && col.pinnable">
+                            <button
+                                type="button"
+                                :data-tabula-col-pin-left="col.key"
+                                :aria-pressed="getPinPosition(col.key) === 'left'"
+                                :title="translate(tableState.schema.value, plugin.t, 'columns.pin_left')"
+                                class="inline-flex min-h-7 items-center rounded border px-1.5 text-[10px] font-semibold focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                :class="
+                                    getPinPosition(col.key) === 'left'
+                                        ? 'border-tabula-accent bg-tabula-accent/10 text-tabula-accent'
+                                        : 'border-tabula-border bg-tabula-surface text-tabula-muted hover:text-tabula-text'
+                                "
+                                @click="togglePin(col.key, 'left')"
+                            >
+                                L
+                            </button>
+                            <button
+                                type="button"
+                                :data-tabula-col-pin-right="col.key"
+                                :aria-pressed="getPinPosition(col.key) === 'right'"
+                                :title="translate(tableState.schema.value, plugin.t, 'columns.pin_right')"
+                                class="inline-flex min-h-7 items-center rounded border px-1.5 text-[10px] font-semibold focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                :class="
+                                    getPinPosition(col.key) === 'right'
+                                        ? 'border-tabula-accent bg-tabula-accent/10 text-tabula-accent'
+                                        : 'border-tabula-border bg-tabula-surface text-tabula-muted hover:text-tabula-text'
+                                "
+                                @click="togglePin(col.key, 'right')"
+                            >
+                                R
+                            </button>
+                        </template>
+                    </div>
+                </div>
+            </div>
+
+            <div class="mt-3 space-y-2 border-t border-tabula-border pt-3">
+                <div
+                    v-if="tableState.schema.value.capabilities.density_toggle"
+                    class="flex items-center justify-between gap-2"
+                >
+                    <span class="text-[11px] font-medium text-tabula-muted">
+                        {{ translate(tableState.schema.value, plugin.t, 'columns.density') }}
+                    </span>
+                    <div class="inline-flex rounded border border-tabula-border bg-tabula-surface-subtle p-0.5">
+                        <button
+                            v-for="mode in densityOptions"
+                            :key="mode"
+                            type="button"
+                            :data-tabula-density-option="mode"
+                            :aria-pressed="tableState.density.value === mode"
+                            class="min-h-7 rounded px-2 text-[11px] font-medium capitalize"
+                            :class="
+                                tableState.density.value === mode
+                                    ? 'bg-tabula-surface text-tabula-text shadow-2xs'
+                                    : 'text-tabula-muted hover:text-tabula-text'
+                            "
+                            @click="onSelectDensity(mode)"
+                        >
+                            {{ translate(tableState.schema.value, plugin.t, `columns.densities.${mode}`) }}
+                        </button>
+                    </div>
+                </div>
+
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-[11px] font-medium text-tabula-muted">Text wrap</span>
+                    <div class="inline-flex rounded border border-tabula-border bg-tabula-surface-subtle p-0.5">
+                        <button
+                            v-for="option in wrapOptions"
+                            :key="option.value"
+                            type="button"
+                            :data-tabula-wrap-option="option.value"
+                            :aria-pressed="tableState.wrapMode.value === option.value"
+                            class="min-h-7 rounded px-2 text-[11px] font-medium"
+                            :class="
+                                tableState.wrapMode.value === option.value
+                                    ? 'bg-tabula-surface text-tabula-text shadow-2xs'
+                                    : 'text-tabula-muted hover:text-tabula-text'
+                            "
+                            @click="onSelectWrapMode(option.value)"
+                        >
+                            {{ option.label }}
+                        </button>
+                    </div>
+                </div>
+
+                <div class="flex justify-end pt-1">
+                    <button
+                        type="button"
+                        data-tabula-columns-reset
+                        class="inline-flex min-h-8 items-center gap-1 rounded border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click="onReset"
+                    >
+                        <component :is="refreshIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                        <span>{{ translate(tableState.schema.value, plugin.t, 'columns.reset') }}</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</template>

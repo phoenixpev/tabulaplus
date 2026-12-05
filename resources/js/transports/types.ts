@@ -1,3 +1,4 @@
+import { sanitizeSafeUrl } from '../utils/url'
 import type { TableQueryState } from '../types/state'
 import type {
     ActionExecutionPayload,
@@ -173,9 +174,14 @@ export function buildFlatQueryParams(
         params.set('timezone', state.timezone)
     }
 
-    if (include) {
-        for (const section of include) {
-            params.append('include[]', section)
+    if (include !== undefined) {
+        if (include.length === 0) {
+            params.set('include_schema', '0')
+            params.set('include_charts', '0')
+        } else {
+            for (const section of include) {
+                params.append('include[]', section)
+            }
         }
     }
 
@@ -207,6 +213,50 @@ export function buildActionModalUrl(
     }
     const separator = base.includes('?') ? '&' : '?'
     return `${base}${separator}row_key=${encodeURIComponent(rowKey)}`
+}
+
+export function buildFilterOptionsUrl(template: string, filterKey: string): string {
+    return template.replace(/\{filter\}|%7Bfilter%7D/gi, encodeURIComponent(filterKey))
+}
+
+export function buildRowDetailsUrl(template: string, rowKey: string): string {
+    return template.replace(
+        /\{rowKey\}|\{row_key\}|%7BrowKey%7D|%7Brow_key%7D/gi,
+        encodeURIComponent(rowKey),
+    )
+}
+
+export function triggerBlobDownload(blob: Blob, filename: string): void {
+    if (
+        typeof document === 'undefined' ||
+        typeof URL === 'undefined' ||
+        typeof URL.createObjectURL !== 'function'
+    ) {
+        return
+    }
+    const objectUrl = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = objectUrl
+    link.download = filename
+    link.style.display = 'none'
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+}
+
+export function triggerUrlDownload(url: string): void {
+    const safeUrl = sanitizeSafeUrl(url)
+    if (!safeUrl || typeof document === 'undefined') {
+        return
+    }
+    const link = document.createElement('a')
+    link.href = safeUrl
+    link.download = ''
+    link.style.display = 'none'
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
 }
 
 export function insertRowIntoPayload<
@@ -306,6 +356,7 @@ export function createBaseTransportWriteMethods(
                 url: endpoint,
                 method: 'POST',
                 body: payload,
+                responseType: 'auto',
                 idempotencyKey: options?.idempotencyKey ?? generateIdempotencyKey(),
                 ...(options?.signal !== undefined ? { signal: options.signal } : {}),
             })

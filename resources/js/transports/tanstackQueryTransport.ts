@@ -8,6 +8,8 @@ import type {
     TransportContext,
 } from '../types/transport'
 import type {
+    IncludeSection,
+    RowDetailPayload,
     TableInitialPayload,
     TableRefreshPayload,
     TableRow,
@@ -73,9 +75,14 @@ export function createTanStackQueryTransport(
     options: TanStackQueryTransportOptions = {},
 ): TableTransport {
     const defaultClient = options.httpClient ?? createDefaultHttpClient()
-    let activeRefresh: ((opts?: { forceWriteConnection?: boolean | undefined }) => Promise<void>) | null =
-        null
+    let activeRefresh:
+        | ((opts?: {
+              forceWriteConnection?: boolean | undefined
+              include?: readonly IncludeSection[] | undefined
+          }) => Promise<void>)
+        | null = null
     let activePrefetch: ((state: TableQueryState) => void) | null = null
+    let activePrefetchRowDetails: ((endpoint: string) => void) | null = null
 
     return {
         mode: 'tanstack-query',
@@ -88,6 +95,7 @@ export function createTanStackQueryTransport(
             const initialSnapshot = toValue(context.initial)
             const lastValidSchema = shallowRef(initialSnapshot.schema)
             let forceNextWriteConnection = false
+            let nextRefreshInclude: readonly IncludeSection[] | undefined = undefined
 
             function makeKey(state: TableQueryState) {
                 return buildTanStackQueryKey(
@@ -120,7 +128,14 @@ export function createTanStackQueryTransport(
                 state: TableQueryState,
                 signal?: AbortSignal,
             ): Promise<TableInitialPayload<TBoundRow['cells'], TBoundRow>> {
-                const include = context.include ? toValue(context.include) : undefined
+                const includeOverride = nextRefreshInclude
+                nextRefreshInclude = undefined
+                const include =
+                    includeOverride !== undefined
+                        ? includeOverride
+                        : context.include
+                          ? toValue(context.include)
+                          : undefined
                 const url = buildTableGetUrl(context.endpoints.value.get, state, include)
                 const forceWrite = forceNextWriteConnection
                 forceNextWriteConnection = false
@@ -164,9 +179,13 @@ export function createTanStackQueryTransport(
 
             async function refresh(refreshOptions?: {
                 forceWriteConnection?: boolean | undefined
+                include?: readonly IncludeSection[] | undefined
             }): Promise<void> {
                 if (refreshOptions?.forceWriteConnection) {
                     forceNextWriteConnection = true
+                }
+                if (refreshOptions?.include !== undefined) {
+                    nextRefreshInclude = refreshOptions.include
                 }
                 await queryClient.invalidateQueries({
                     queryKey: [
@@ -184,8 +203,24 @@ export function createTanStackQueryTransport(
                 })
             }
 
+            function prefetchRowDetails(endpoint: string): void {
+                void queryClient.prefetchQuery({
+                    queryKey: ['tabula-row-details', endpoint],
+                    queryFn: async ({ signal }) => {
+                        const res = await context.httpClient.request<RowDetailPayload>({
+                            url: endpoint,
+                            method: 'GET',
+                            signal,
+                        })
+                        return res.data
+                    },
+                    staleTime,
+                })
+            }
+
             activeRefresh = refresh
             activePrefetch = prefetchPage
+            activePrefetchRowDetails = prefetchRowDetails
 
             return {
                 rows: computed(() => activePayload.value.data),
@@ -242,8 +277,13 @@ export function createTanStackQueryTransport(
             activePrefetch?.(state)
         },
 
+        prefetchRowDetails(endpoint: string): void {
+            activePrefetchRowDetails?.(endpoint)
+        },
+
         async refresh(refreshOptions?: {
             forceWriteConnection?: boolean | undefined
+            include?: readonly IncludeSection[] | undefined
         }): Promise<void> {
             if (activeRefresh) {
                 await activeRefresh(refreshOptions)

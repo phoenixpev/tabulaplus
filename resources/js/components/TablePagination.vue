@@ -12,17 +12,20 @@ const {
     perPage,
     schema,
     ui,
+    isLoadingMore = false,
 } = defineProps<{
     meta: PaginationMeta
     perPage: number
     schema: TableSchema
     ui?: DataTableUiClasses | undefined
+    isLoadingMore?: boolean | undefined
 }>()
 
 const emit = defineEmits<{
     firstPage: []
     previousPage: []
     nextPage: []
+    loadMore: []
     lastPage: []
     'update:perPage': [size: number]
 }>()
@@ -169,6 +172,7 @@ function onPerPageChange(event: Event): void {
                 </button>
 
                 <button
+                    v-if="meta.mode !== 'load_more'"
                     type="button"
                     :aria-label="translate(schema, plugin.t, 'pagination.previous')"
                     :disabled="!meta.has_previous"
@@ -189,14 +193,17 @@ function onPerPageChange(event: Event): void {
                 <button
                     type="button"
                     :aria-label="translate(schema, plugin.t, 'pagination.next')"
-                    :disabled="!meta.has_more"
+                    :disabled="!meta.has_more || (meta.mode === 'load_more' && isLoadingMore)"
+                    :data-tabula-load-more="meta.mode === 'load_more' ? 'true' : undefined"
                     class="inline-flex min-h-9 min-w-9 items-center justify-center gap-1 rounded-md border border-tabula-border bg-tabula-surface px-2.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle disabled:cursor-not-allowed disabled:opacity-45"
-                    @click="emit('nextPage')"
+                    @click="meta.mode === 'load_more' ? emit('loadMore') : emit('nextPage')"
                 >
                     <span>
                         {{
                             meta.mode === 'load_more'
-                                ? translate(schema, plugin.t, 'pagination.load_more')
+                                ? isLoadingMore
+                                    ? translate(schema, plugin.t, 'pagination.loading_more')
+                                    : translate(schema, plugin.t, 'pagination.load_more')
                                 : translate(schema, plugin.t, 'pagination.next')
                         }}
                     </span>
