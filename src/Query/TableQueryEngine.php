@@ -14,12 +14,15 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use InvalidArgumentException;
 use Tabula\AbstractTable;
+use Tabula\Charts\ChartDataResolver;
+use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
 use Tabula\Columns\ComputedColumn;
 use Tabula\Columns\CountColumn;
 use Tabula\Columns\ExistsColumn;
 use Tabula\Columns\NumberColumn;
 use Tabula\Columns\SumColumn;
+use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\Cells\MoneyCell;
 use Tabula\Contracts\DataSource;
 use Tabula\Contracts\DataSourceResult;
@@ -31,6 +34,9 @@ use Tabula\Enums\SummaryScope;
 use Tabula\Events\TableQueryExecuted;
 use Tabula\Exceptions\UnsupportedCursorSortException;
 use Tabula\Filters\Filter;
+use Tabula\Filters\QueryBuilderFilter;
+use Tabula\Grouping\GroupSummaryResolver;
+use Tabula\Grouping\RowGroup;
 use Tabula\Search\SearchQueryApplier;
 use Tabula\Summaries\Average;
 use Tabula\Summaries\Count;
@@ -43,6 +49,7 @@ use Tabula\Support\JsonPathSql;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\Tabs\TabCountResolver;
+use Tabula\Views\Modes\TableViewMode;
 use UnitEnum;
 
 /**
@@ -63,7 +70,7 @@ final class TableQueryEngine
     }
 
     /**
-     * @param  array{endpoint?: string, include_counts?: bool, include_summaries?: bool}  $options
+     * @param  array{endpoint?: string, include_counts?: bool, include_summaries?: bool, include_groups?: bool, include_charts?: bool}  $options
      */
     public function execute(
         AbstractTable $table,
@@ -78,28 +85,52 @@ final class TableQueryEngine
             $column->assertValidEditableConfiguration();
         }
 
+        $endpoint = $options['endpoint'] ?? 'get';
+        $stripSensitiveForEmbed = $endpoint === 'embed' && $config->shouldEmbedStripSensitiveColumns();
+        $sensitiveTargets = $stripSensitiveForEmbed
+            ? self::resolveSensitiveColumnTargets($builder)
+            : ['keys' => [], 'attributes' => []];
+        $sensitiveAttributes = $sensitiveTargets['attributes'];
+
         $visibleColumns = [];
-        $hiddenColumnKeys = [];
 
         foreach ($builder->columns() as $column) {
+            if ($stripSensitiveForEmbed && $column->getComponent() instanceof MaskedTextCell) {
+                continue;
+            }
+
             if ($column->isVisible($request)) {
                 $visibleColumns[] = $column;
-            } else {
-                $hiddenColumnKeys[] = $column->getKey();
             }
         }
 
+        $hiddenColumnKeys = self::resolveHiddenSearchColumnKeys($builder, $config, $request, $endpoint);
+
         $visibleFilters = array_values(array_filter(
             $builder->filters(),
-            static fn (Filter $filter): bool => $filter->isVisible($request),
-        ));
+            static function (Filter $filter) use ($request, $stripSensitiveForEmbed, $sensitiveAttributes): bool {
+                if (! $filter->isVisible($request)) {
+                    return false;
+                }
 
-        $endpoint = $options['endpoint'] ?? 'get';
+                if (! $stripSensitiveForEmbed || $sensitiveAttributes === [] || $filter instanceof QueryBuilderFilter) {
+                    return true;
+                }
+
+                return ! self::matchesSensitiveTarget($filter->getKey(), $sensitiveAttributes)
+                    && ! self::matchesSensitiveTarget($filter->getColumn(), $sensitiveAttributes)
+                    && ! self::matchesSensitiveTarget($filter->getJsonPath(), $sensitiveAttributes);
+            },
+        ));
         $isInitialHydration = $endpoint === 'inertia';
         $includeCounts = $options['include_counts']
             ?? ($isInitialHydration ? true : self::shouldIncludeSection($request, 'counts', default: true));
         $includeSummaries = $options['include_summaries']
             ?? ($isInitialHydration ? true : self::shouldIncludeSection($request, 'summaries', default: true));
+        $includeGroups = $options['include_groups']
+            ?? ($isInitialHydration ? true : self::shouldIncludeSection($request, 'groups', default: true));
+        $includeCharts = $options['include_charts']
+            ?? self::shouldIncludeCharts($request);
 
         $context = new TableQueryContext(
             table: $table,
@@ -132,9 +163,28 @@ final class TableQueryEngine
             $visibleColumns,
             static fn (Column $column): bool => $column->hasSummarizers(),
         ));
+        $activeGroup = self::resolveActiveGroup($context);
+        $authorizedCharts = array_values(array_filter(
+            $builder->charts(),
+            static function (ChartSeries $chart) use ($request, $stripSensitiveForEmbed, $sensitiveAttributes): bool {
+                if (! $chart->isAuthorized($request)) {
+                    return false;
+                }
+
+                if (! $stripSensitiveForEmbed || $sensitiveAttributes === []) {
+                    return true;
+                }
+
+                return ! self::matchesSensitiveTarget($chart->getGroupColumn(), $sensitiveAttributes)
+                    && ! self::matchesSensitiveTarget($chart->getAggregateColumn(), $sensitiveAttributes)
+                    && ! self::matchesSensitiveTarget($chart->getJsonPath(), $sensitiveAttributes);
+            },
+        ));
 
         $collector = DebugTelemetryCollector::start();
         $summaries = [];
+        $groups = [];
+        $charts = [];
         $tabCounts = [];
         $cacheBuffer = new QueryCacheBuffer;
         $tabCountResolver = new TabCountResolver;
@@ -164,9 +214,15 @@ final class TableQueryEngine
                 $tabCountResolver,
                 $includeCounts,
                 $includeSummaries,
+                $includeGroups,
+                $includeCharts,
                 $tabs,
                 $summaryColumns,
+                $activeGroup,
+                $authorizedCharts,
                 &$summaries,
+                &$groups,
+                &$charts,
                 &$tabCounts,
             ): DataSourceResult {
                 /** @var DataSourceResult<mixed> $result */
@@ -174,6 +230,9 @@ final class TableQueryEngine
                     if ($customDataSource === null && $dataSource instanceof EloquentDataSource) {
                         return $dataSource->executeWithCollector($context, $hiddenColumnKeys, $collector, $cacheBuffer);
                     }
+
+                    $activeMode = TableQueryEngine::resolveActiveViewMode($context);
+                    $activeMode?->modifyQuery($context);
 
                     return $dataSource->execute($context);
                 });
@@ -193,6 +252,20 @@ final class TableQueryEngine
                     $summaries = $collector->measureStage(
                         'summaries_ms',
                         fn (): array => $this->computeColumnSummaries($context, $summaryColumns, $result->rows, $customDataSource),
+                    );
+                }
+
+                if ($includeGroups && $activeGroup !== null) {
+                    $groups = $collector->measureStage(
+                        'groups_ms',
+                        fn (): array => $this->computeGroups($context, $activeGroup, $summaryColumns, $customDataSource),
+                    );
+                }
+
+                if ($includeCharts && $authorizedCharts !== []) {
+                    $charts = $collector->measureStage(
+                        'charts_ms',
+                        fn (): array => $this->computeCharts($context, $authorizedCharts, $customDataSource),
                     );
                 }
 
@@ -228,9 +301,57 @@ final class TableQueryEngine
             result: $result,
             context: $context,
             summaries: $summaries,
+            groups: $groups,
+            charts: $charts,
             debug: $debug,
             tabCounts: $tabCounts,
         );
+    }
+
+    private static function shouldIncludeCharts(Request $request): bool
+    {
+        $legacy = $request->query('include_charts');
+
+        if ($legacy === '0' || $legacy === 'false' || $legacy === false) {
+            return false;
+        }
+
+        if ($request->query->has('include')) {
+            return self::shouldIncludeSection($request, 'charts', default: false);
+        }
+
+        return $legacy === '1' || $legacy === 'true' || $legacy === true;
+    }
+
+    public static function resolveActiveGroup(TableQueryContext $context): ?RowGroup
+    {
+        $key = $context->state->groupBy;
+
+        if ($key === null || $key === '') {
+            return null;
+        }
+
+        $builder = TableBuilder::resolve($context->table, $context->config, $context->request);
+        $stripSensitiveForEmbed = $context->endpoint === 'embed' && $context->config->shouldEmbedStripSensitiveColumns();
+        $sensitiveAttributes = $stripSensitiveForEmbed
+            ? self::resolveSensitiveColumnTargets($builder)['attributes']
+            : [];
+
+        foreach ($builder->groupByOptions() as $group) {
+            if ($group->getKey() === $key && $group->isAuthorized($context->request)) {
+                if ($sensitiveAttributes !== [] && (
+                    self::matchesSensitiveTarget($group->getKey(), $sensitiveAttributes)
+                    || self::matchesSensitiveTarget($group->getColumn(), $sensitiveAttributes)
+                    || self::matchesSensitiveTarget($group->getJsonPath(), $sensitiveAttributes)
+                )) {
+                    return null;
+                }
+
+                return $group;
+            }
+        }
+
+        return null;
     }
 
     public static function shouldIncludeSection(Request $request, string $section, bool $default = true): bool
@@ -264,6 +385,10 @@ final class TableQueryEngine
 
     public static function markFreshWriteSession(Request $request, AbstractTable $table, TableConfig $config): void
     {
+        if ($config->usesResponseCache()) {
+            TableResponseCache::flushIfConfigured($table, $config);
+        }
+
         if ($config->getReadConnection() === null || ! $config->shouldForceWriteAfterMutation()) {
             return;
         }
@@ -348,12 +473,7 @@ final class TableQueryEngine
 
         if ($hiddenColumnKeys === []) {
             $builder = TableBuilder::resolve($context->table, $context->config, $context->request);
-
-            foreach ($builder->columns() as $column) {
-                if (! $column->isVisible($context->request)) {
-                    $hiddenColumnKeys[] = $column->getKey();
-                }
-            }
+            $hiddenColumnKeys = self::resolveHiddenSearchColumnKeys($builder, $context->config, $context->request, $context->endpoint);
         }
 
         $query = $this->buildScopedQuery($context, forListing: true, hiddenColumnKeys: $hiddenColumnKeys);
@@ -410,6 +530,15 @@ final class TableQueryEngine
         $searchConfig = $table->search();
 
         if ($searchConfig !== null && trim($state->search) !== '') {
+            if ($hiddenColumnKeys === []) {
+                $hiddenColumnKeys = self::resolveHiddenSearchColumnKeys(
+                    TableBuilder::resolve($table, $config, $context->request),
+                    $config,
+                    $context->request,
+                    $context->endpoint,
+                );
+            }
+
             $this->searchApplier->apply(
                 $query,
                 $searchConfig,
@@ -436,11 +565,44 @@ final class TableQueryEngine
             $filter->apply($query, $value, $context);
         }
 
+        if ($state->filterPresets !== []) {
+            $presetBuilder = TableBuilder::resolve($table, $config, $context->request);
+            $presetsByKey = [];
+
+            foreach ($presetBuilder->filterPresets() as $preset) {
+                if ($preset->isAuthorized($context->request)) {
+                    $presetsByKey[$preset->getKey()] = $preset;
+                }
+            }
+
+            foreach ($state->filterPresets as $presetKey) {
+                if (isset($presetsByKey[$presetKey])) {
+                    $presetsByKey[$presetKey]->apply($query, $context);
+                }
+            }
+        }
+
         if ($forListing) {
+            $activeMode = self::resolveActiveViewMode($context);
+            $activeMode?->modifyQuery($context->withQuery($query));
+
             $this->applySorting($query, $context);
         }
 
         return $query;
+    }
+
+    public static function resolveActiveViewMode(TableQueryContext $context): ?TableViewMode
+    {
+        $builder = TableBuilder::resolve($context->table, $context->config, $context->request);
+
+        foreach ($builder->viewModes() as $viewMode) {
+            if ($viewMode->key() === $context->state->mode && $viewMode->isAuthorized($context->request)) {
+                return $viewMode;
+            }
+        }
+
+        return null;
     }
 
     private function assertCursorSortSafety(TableQueryContext $context): void
@@ -605,6 +767,33 @@ final class TableQueryEngine
             [PaginationMode::Cursor, PaginationMode::LoadMore],
             true,
         );
+
+        $activeGroup = self::resolveActiveGroup($context);
+
+        if ($activeGroup !== null) {
+            $groupDirection = $activeGroup->getDirection();
+
+            if ($activeGroup->getDateBucket() !== null || $activeGroup->getJsonPath() !== null) {
+                $groupSql = (new GroupSummaryResolver)->resolveEloquentGroupExpression(
+                    $query,
+                    $query->getConnection()->getDriverName(),
+                    $activeGroup,
+                );
+
+                if ($isCursorMode) {
+                    $this->ensureBaseStarSelect($query);
+                    $query->selectRaw("({$groupSql}) AS ".$query->getQuery()->getGrammar()->wrap('__tabula_group'));
+                    $query->orderBy('__tabula_group', $groupDirection);
+                } else {
+                    $query->orderByRaw("({$groupSql}) ".strtoupper($groupDirection));
+                }
+            } else {
+                $query->orderBy(
+                    $query->getModel()->qualifyColumn($activeGroup->getColumn()),
+                    $groupDirection,
+                );
+            }
+        }
 
         $lastDirection = null;
         $lastColumn = null;
@@ -1052,6 +1241,50 @@ final class TableQueryEngine
     }
 
     /**
+     * @param  list<Column<mixed>>  $summaryColumns
+     * @return list<array<string, mixed>>
+     */
+    private function computeGroups(
+        TableQueryContext $context,
+        RowGroup $group,
+        array $summaryColumns,
+        ?DataSource $customDataSource,
+    ): array {
+        if ($customDataSource !== null) {
+            if (! $customDataSource->capabilities()->grouping) {
+                return [];
+            }
+
+            /** @var list<array<string, mixed>> $dsGroups */
+            $dsGroups = $customDataSource->groupCounts($context, $group, $summaryColumns);
+
+            return $dsGroups;
+        }
+
+        return (new GroupSummaryResolver)->resolve($this, $context, $group, $summaryColumns);
+    }
+
+    /**
+     * @param  list<ChartSeries>  $charts
+     * @return array<string, mixed>
+     */
+    private function computeCharts(
+        TableQueryContext $context,
+        array $charts,
+        ?DataSource $customDataSource,
+    ): array {
+        if ($customDataSource !== null) {
+            if (! $customDataSource->capabilities()->charts) {
+                return [];
+            }
+
+            return $customDataSource->chartSeries($context, $charts);
+        }
+
+        return (new ChartDataResolver)->resolve($this, $context, $charts);
+    }
+
+    /**
      * Compute batched footer summaries across columns (supporting Filtered, Page, Both, and groupByCurrency).
      *
      * @param  list<Column<mixed>>  $summaryColumns
@@ -1461,5 +1694,98 @@ final class TableQueryEngine
         $repo = $container->make('config');
 
         return $repo->get('tabula.debug', false) === true;
+    }
+
+    /**
+     * Collect keys, attributes, and jsonPaths of MaskedTextCell columns for embed stripping/hardening.
+     *
+     * @return array{keys: array<string, true>, attributes: array<string, true>}
+     */
+    public static function resolveSensitiveColumnTargets(TableBuilder $builder): array
+    {
+        $keys = [];
+        $attributes = [];
+
+        foreach ($builder->columns() as $col) {
+            if ($col instanceof Column && $col->getComponent() instanceof MaskedTextCell) {
+                $keys[$col->getKey()] = true;
+                $attributes[$col->getKey()] = true;
+                $attributes[$col->getAttribute()] = true;
+
+                if ($col->getJsonPath() !== null) {
+                    $attributes[(string) $col->getJsonPath()] = true;
+                }
+            }
+        }
+
+        return [
+            'keys' => $keys,
+            'attributes' => $attributes,
+        ];
+    }
+
+    /**
+     * Check whether a column/filter/group/chart target matches any sensitive column identifier or jsonPath.
+     *
+     * @param  array<string, true>  $sensitiveAttributes
+     */
+    public static function matchesSensitiveTarget(?string $target, array $sensitiveAttributes): bool
+    {
+        if ($target === null || $target === '' || $sensitiveAttributes === []) {
+            return false;
+        }
+
+        if (isset($sensitiveAttributes[$target])) {
+            return true;
+        }
+
+        if (JsonPathSql::isJsonPath($target)) {
+            try {
+                if (isset($sensitiveAttributes[JsonPathSql::toEloquentAttribute($target)])) {
+                    return true;
+                }
+            } catch (InvalidArgumentException) {
+            }
+        } elseif (str_contains($target, '.') && isset($sensitiveAttributes[str_replace('.', '->', $target)])) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Resolve column keys (plus attributes and jsonPaths for stripped MaskedTextCell columns on embed) excluded from search.
+     *
+     * @return list<string>
+     */
+    public static function resolveHiddenSearchColumnKeys(
+        TableBuilder $builder,
+        TableConfig $config,
+        Request $request,
+        string $endpoint,
+    ): array {
+        $stripSensitiveForEmbed = $endpoint === 'embed' && $config->shouldEmbedStripSensitiveColumns();
+        $hidden = [];
+
+        foreach ($builder->columns() as $column) {
+            $isSensitiveMasked = $stripSensitiveForEmbed && $column->getComponent() instanceof MaskedTextCell;
+
+            if ($isSensitiveMasked) {
+                $hidden[] = $column->getKey();
+                $hidden[] = $column->getAttribute();
+
+                if ($column->getJsonPath() !== null) {
+                    $hidden[] = (string) $column->getJsonPath();
+                }
+
+                continue;
+            }
+
+            if (! $column->isVisible($request)) {
+                $hidden[] = $column->getKey();
+            }
+        }
+
+        return array_values(array_unique($hidden));
     }
 }

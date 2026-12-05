@@ -196,6 +196,92 @@ final class GuardrailsReadConnectionAndPolicyHttpTest extends TestCase
         ])->assertOk()->assertJsonPath('row.cells.notes', 'approved');
     }
 
+    public function test_policy_resolver_enforces_update_ability_on_reorder_and_row_locks(): void
+    {
+        $openA = Order::create(['order_number' => 'POL-ORD-1', 'status' => 'pending', 'amount_cents' => 1]);
+        $openB = Order::create(['order_number' => 'POL-ORD-2', 'status' => 'pending', 'amount_cents' => 2]);
+        $locked = Order::create(['order_number' => 'POL-ORD-LOCK', 'status' => 'locked', 'amount_cents' => 3]);
+
+        Route::table('/policy-lock-reorder', PolicyLockAndReorderTable::class)->name('policy.lock_reorder');
+        Route::table('/policy-schema-reorder', PolicySchemaReorderTable::class)->name('policy.schema_reorder');
+
+        $viewer = new GenericUser(['id' => 1, 'name' => 'Viewer', 'role' => 'viewer']);
+        $editor = new GenericUser(['id' => 2, 'name' => 'Editor', 'role' => 'editor']);
+
+        // Schema-level policy update($user) disables capabilities.reorderable for viewer.
+        $this->actingAs($viewer)->getJson('/policy-schema-reorder')
+            ->assertOk()
+            ->assertJsonPath('schema.capabilities.reorderable', false);
+        $this->actingAs($editor)->getJson('/policy-schema-reorder')
+            ->assertOk()
+            ->assertJsonPath('schema.capabilities.reorderable', true);
+
+        // Fetch row keys as viewer & editor.
+        $viewerList = $this->actingAs($viewer)->getJson('/policy-lock-reorder')->assertOk();
+        $viewerKey1 = (string) $viewerList->json('data.0._key');
+        $viewerKey2 = (string) $viewerList->json('data.1._key');
+
+        // Viewer denied (403) on acquire_lock, heartbeat_lock, and reorder.
+        $this->actingAs($viewer)->postJson('/policy-lock-reorder/set', [
+            'operation' => 'acquire_lock',
+            'row_key' => $viewerKey1,
+        ])->assertStatus(403);
+
+        $this->actingAs($viewer)->postJson('/policy-lock-reorder/set', [
+            'operation' => 'heartbeat_lock',
+            'row_key' => $viewerKey1,
+        ])->assertStatus(403);
+
+        $this->actingAs($viewer)->postJson('/policy-lock-reorder/set', [
+            'operation' => 'reorder',
+            'ordered_keys' => [$viewerKey2, $viewerKey1],
+        ])->assertStatus(403);
+
+        $editorList = $this->actingAs($editor)->getJson('/policy-lock-reorder')->assertOk();
+        $this->assertTrue($editorList->json('schema.capabilities.reorderable'));
+        $editorKey1 = (string) $editorList->json('data.0._key');
+        $editorKey2 = (string) $editorList->json('data.1._key');
+        $editorLockedKey = (string) $editorList->json('data.2._key');
+
+        // Editor denied (403) on acquire_lock & heartbeat_lock for policy-locked row.
+        $this->actingAs($editor)->postJson('/policy-lock-reorder/set', [
+            'operation' => 'acquire_lock',
+            'row_key' => $editorLockedKey,
+        ])->assertStatus(403);
+
+        $this->actingAs($editor)->postJson('/policy-lock-reorder/set', [
+            'operation' => 'heartbeat_lock',
+            'row_key' => $editorLockedKey,
+        ])->assertStatus(403);
+
+        // Editor allowed (200) on acquire_lock & heartbeat_lock for unlocked row.
+        $this->actingAs($editor)->postJson('/policy-lock-reorder/set', [
+            'operation' => 'acquire_lock',
+            'row_key' => $editorKey1,
+        ])->assertOk()->assertJsonPath('acquired', true);
+
+        $this->actingAs($editor)->postJson('/policy-lock-reorder/set', [
+            'operation' => 'heartbeat_lock',
+            'row_key' => $editorKey1,
+        ])->assertOk()->assertJsonPath('ok', true);
+
+        // Editor denied (403) when reorder includes a policy-locked target row.
+        $this->actingAs($editor)->postJson('/policy-lock-reorder/set', [
+            'operation' => 'reorder',
+            'ordered_keys' => [$editorLockedKey, $editorKey1],
+        ])->assertStatus(403);
+
+        // Editor allowed (200) when all reordered rows pass policy update.
+        $this->actingAs($editor)->postJson('/policy-lock-reorder/set', [
+            'operation' => 'reorder',
+            'ordered_keys' => [$editorKey2, $editorKey1],
+        ])->assertOk()->assertJsonPath('count', 2);
+
+        $this->assertSame(1, $openB->fresh()->amount_cents);
+        $this->assertSame(2, $openA->fresh()->amount_cents);
+        $this->assertSame(3, $locked->fresh()->amount_cents);
+    }
+
     public function test_queued_jobs_and_resolves_table_row_keys_enforce_policy_resolver(): void
     {
         Storage::fake('local');
@@ -531,5 +617,73 @@ final class JobOrderPolicy
     public function import(?GenericUser $user = null): bool
     {
         return false;
+    }
+}
+
+final class PolicyLockAndReorderTable extends AbstractTable
+{
+    public function query(): Builder
+    {
+        return Order::query()->orderBy('amount_cents');
+    }
+
+    public function columns(): array
+    {
+        return [
+            TextColumn::make('order_number'),
+            TextColumn::make('notes')->component(EditableTextCell::make()),
+        ];
+    }
+
+    public function configure(TableConfig $config): void
+    {
+        $config->usePolicy(LockAndReorderPolicy::class)
+            ->lockOnEdit(ttlSeconds: 60, heartbeatSeconds: 20, blockOtherEditors: true)
+            ->reorderable('amount_cents');
+    }
+}
+
+final class LockAndReorderPolicy
+{
+    public function viewAny(?GenericUser $user = null): bool
+    {
+        return $user !== null;
+    }
+
+    public function update(?GenericUser $user, Order $order): bool
+    {
+        return $user !== null && ($user->role ?? null) === 'editor' && $order->status !== 'locked';
+    }
+}
+
+final class PolicySchemaReorderTable extends AbstractTable
+{
+    public function query(): Builder
+    {
+        return Order::query();
+    }
+
+    public function columns(): array
+    {
+        return [TextColumn::make('order_number')];
+    }
+
+    public function configure(TableConfig $config): void
+    {
+        $config->usePolicy(SchemaReorderPolicy::class)
+            ->reorderable('amount_cents');
+    }
+}
+
+final class SchemaReorderPolicy
+{
+    public function viewAny(?GenericUser $user = null): bool
+    {
+        return $user !== null;
+    }
+
+    public function update(?GenericUser $user = null): bool
+    {
+        return $user !== null && ($user->role ?? null) === 'editor';
     }
 }

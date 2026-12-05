@@ -15,6 +15,7 @@ use Tabula\Imports\ImportConfig;
 use Tabula\Imports\ImportExecutor;
 use Tabula\Imports\ImportPreviewService;
 use Tabula\Query\TableExecutionContext;
+use Tabula\Query\TableResponseCache;
 use Tabula\Security\PolicyResolver;
 use Throwable;
 
@@ -108,6 +109,10 @@ final class ImportTableRowsJob implements ShouldQueue
                 $metadata['imported'] = $imported;
                 $metadata['updated'] = $updated;
                 $previewService->writeMetadata($disk, $this->importId, $metadata);
+            }
+
+            if ($config->usesResponseCache()) {
+                TableResponseCache::flushIfConfigured($table, $config);
             }
 
             $metadata['status'] = 'completed';

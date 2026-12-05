@@ -4,8 +4,9 @@ declare(strict_types=1);
 
 namespace Tabula\Support;
 
-use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Database\Query\Expression;
 use InvalidArgumentException;
 
@@ -58,16 +59,23 @@ final class JsonPathSql
     }
 
     /**
-     * Generate a driver-aware SQL expression extracting the JSON path as scalar text or numeric value.
+     * Generate a driver-aware SQL expression extracting the JSON path as scalar text, numeric, boolean, or timestamp value.
      *
-     * @param  Builder<Model>  $query
+     * @param  EloquentBuilder<Model>|QueryBuilder  $query
      */
-    public static function extract(Builder $query, string $path, ?string $cast = null): string
+    public static function extract(EloquentBuilder|QueryBuilder $query, string $path, ?string $cast = null): string
     {
         [$column] = self::parse($path);
         $driver = $query->getConnection()->getDriverName();
-        $grammar = $query->getQuery()->getGrammar();
-        $qualified = $query->getModel()->qualifyColumn($column);
+
+        if ($query instanceof EloquentBuilder) {
+            $grammar = $query->getQuery()->getGrammar();
+            $qualified = $query->getModel()->qualifyColumn($column);
+        } else {
+            $grammar = $query->getGrammar();
+            $qualified = self::qualifyColumnForQueryBuilder($query, $column);
+        }
+
         $wrapped = $grammar->wrap($qualified);
 
         return self::compileForDriver($driver, $wrapped, $path, $cast);
@@ -91,6 +99,10 @@ final class JsonPathSql
 
             if ($cast === 'boolean') {
                 return "({$expr})::boolean";
+            }
+
+            if ($cast === 'timestamp') {
+                return "({$expr})::timestamp";
             }
 
             return $expr;
@@ -126,11 +138,40 @@ final class JsonPathSql
     }
 
     /**
-     * @param  Builder<Model>  $query
+     * @param  EloquentBuilder<Model>|QueryBuilder  $query
      */
-    public static function expression(Builder $query, string $path, ?string $cast = null): Expression
+    public static function expression(EloquentBuilder|QueryBuilder $query, string $path, ?string $cast = null): Expression
     {
         return new Expression(self::extract($query, $path, $cast));
+    }
+
+    private static function qualifyColumnForQueryBuilder(QueryBuilder $query, string $column): string
+    {
+        $from = $query->from;
+
+        if (! is_string($from)) {
+            return $column;
+        }
+
+        $trimmed = trim($from);
+
+        if ($trimmed === '') {
+            return $column;
+        }
+
+        if (preg_match('/\s+as\s+([A-Za-z_][A-Za-z0-9_]*)\s*$/i', $trimmed, $matches) === 1) {
+            return "{$matches[1]}.{$column}";
+        }
+
+        if (preg_match('/^[A-Za-z_][A-Za-z0-9_.]*\s+([A-Za-z_][A-Za-z0-9_]*)$/', $trimmed, $matches) === 1) {
+            return "{$matches[1]}.{$column}";
+        }
+
+        if (preg_match('/^[A-Za-z_][A-Za-z0-9_.]*$/', $trimmed) === 1) {
+            return "{$trimmed}.{$column}";
+        }
+
+        return $column;
     }
 
     /**

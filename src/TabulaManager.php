@@ -7,6 +7,7 @@ namespace Tabula;
 use Closure;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
+use Tabula\Exports\ScheduledExport;
 
 /**
  * Central package manager for contract versioning, configuration lookup, and custom driver extensions.
@@ -26,6 +27,9 @@ class TabulaManager
 
     /** @var array<string, Closure> */
     private array $rowKeyEncoderExtensions = [];
+
+    /** @var array<string, ScheduledExport> */
+    private array $scheduledExports = [];
 
     public function __construct(
         private readonly Container $app,
@@ -89,6 +93,28 @@ class TabulaManager
     public function rowKeyEncoderExtensions(): array
     {
         return $this->rowKeyEncoderExtensions;
+    }
+
+    public function scheduleExport(ScheduledExport $schedule): static
+    {
+        $this->scheduledExports[$schedule->getKey()] = $schedule;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, ScheduledExport>
+     */
+    public function scheduledExports(): array
+    {
+        return $this->scheduledExports;
+    }
+
+    public function clearScheduledExports(): static
+    {
+        $this->scheduledExports = [];
+
+        return $this;
     }
 
     public function contractVersion(): int

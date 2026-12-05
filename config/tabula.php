@@ -85,6 +85,14 @@ return [
     'charts' => [
         'max_buckets' => 60,
     ],
+    'actions' => [
+        'allowed_artisan_commands' => null,
+    ],
+    'cache' => [
+        'store' => null,
+        'prefix' => 'tabula:cache',
+        'default_ttl_seconds' => 60,
+    ],
     'theme' => 'default',
 
     /*
@@ -190,6 +198,7 @@ return [
         'chunk_size' => 1000,
         'max_rows' => 100000,
         'sanitize_formulas' => true,
+        'schedules' => [],
         'queue' => [
             'connection' => null,
             'queue' => 'default',

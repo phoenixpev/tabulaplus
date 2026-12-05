@@ -56,7 +56,15 @@ final class DoctorCommand extends Command
         'tabula:masked-text',
         'tabula:expandable-row',
         'tabula:table-modal',
+        'tabula:compare-rows',
         'tabula:view-table',
+        'tabula:view-list',
+        'tabula:view-split',
+        'tabula:view-grid',
+        'tabula:view-kanban',
+        'tabula:view-calendar',
+        'tabula:view-timeline',
+        'tabula:view-map',
     ];
 
     protected $signature = 'tabula:doctor
@@ -169,6 +177,14 @@ final class DoctorCommand extends Command
             if ($builder->tabs() !== [] && ! $caps->tabCounts && $config->getTabCountsMode()->value !== 'none') {
                 $warnings[] = "{$short}: tabs() defined while DataSource capabilities->tabCounts is false.";
             }
+
+            if ($builder->groupByOptions() !== [] && ! $caps->grouping) {
+                $warnings[] = "{$short}: groupByOptions() defined while DataSource capabilities->grouping is false.";
+            }
+
+            if ($builder->charts() !== [] && ! $caps->charts) {
+                $warnings[] = "{$short}: charts() defined while DataSource capabilities->charts is false.";
+            }
         } else {
             $this->inspectEloquentTable($table, $config, $builder, $short, $errors, $warnings, $notices);
         }
@@ -197,6 +213,10 @@ final class DoctorCommand extends Command
             if ($rowComponent instanceof ExpandableRow && $rowComponent->getDetailComponent() !== null) {
                 $this->checkComponentKey($rowComponent->getDetailComponent(), '_row.detail_component', $short, $errors, $notices);
             }
+        }
+
+        foreach ($builder->viewModes() as $viewMode) {
+            $this->checkComponentKey((string) $viewMode->component(), 'view_mode:'.$viewMode->key(), $short, $errors, $notices);
         }
 
         // 4. Unauthenticated mutation safety check
@@ -363,7 +383,7 @@ final class DoctorCommand extends Command
             return;
         }
 
-        $hasMutations = $table->quickCreate() !== null || $table->import() !== null;
+        $hasMutations = $table->quickCreate() !== null || $table->import() !== null || $config->isReorderable();
 
         if (! $hasMutations) {
             foreach ($builder->columns() as $column) {

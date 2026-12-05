@@ -196,6 +196,8 @@ return [
         'idempotency_key_reused' => 'Idempotency key cannot be reused with a different request payload.',
         'query_timeout' => 'This query took too long. Try narrowing your filters.',
         'validation_failed' => 'The given data was invalid.',
+        'row_locked' => 'This row is currently being edited by :name.',
+        'reorder_blocked_filtered' => 'Clear search, filters, and custom sorting before reordering rows.',
         'offline' => 'Offline — your changes are preserved locally until reconnected.',
         'generic' => 'Something went wrong. Please try again.',
     ],

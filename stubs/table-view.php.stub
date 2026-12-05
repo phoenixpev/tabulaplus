@@ -1,0 +1,44 @@
+<?php
+
+declare(strict_types=1);
+
+namespace {{ namespace }};
+
+use Illuminate\Http\Request;
+use Tabula\Query\TableQueryContext;
+use Tabula\Views\Modes\TableViewMode;
+
+class {{ class }} extends TableViewMode
+{
+    public static function make(): static
+    {
+        return new static;
+    }
+
+    public function key(): string
+    {
+        return '{{ modeKey }}';
+    }
+
+    public function label(): string
+    {
+        return '{{ modeLabel }}';
+    }
+
+    public function component(): string
+    {
+        return '{{ componentKey }}';
+    }
+
+    public function schemaProps(Request $request): array
+    {
+        return [
+            ...parent::schemaProps($request),
+        ];
+    }
+
+    public function modifyQuery(TableQueryContext $context): void
+    {
+        //
+    }
+}

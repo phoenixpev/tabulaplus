@@ -11,6 +11,7 @@ use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableRequestValidator;
+use Tabula\Query\TableResponseCache;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\TableBuilder;
 
@@ -24,6 +25,7 @@ final class TableGetController
         private readonly TableRequestValidator $validator,
         private readonly TableQueryEngine $engine,
         private readonly TablePayloadSerializer $serializer,
+        private readonly ?TableResponseCache $responseCache = null,
     ) {}
 
     public function __invoke(Request $request): JsonResponse
@@ -57,8 +59,25 @@ final class TableGetController
         $includeSchema = $this->shouldIncludeSchema($request);
 
         try {
-            $execution = $this->engine->execute($table, $config, $state, $request, ['endpoint' => 'get']);
-            $payload = $this->serializer->serialize($table, $config, $state, $execution, $request, $includeSchema);
+            if ($config->usesResponseCache() && $this->responseCache !== null) {
+                $schemaHash = $this->serializer->computeSchemaHash($table, $config, $state, $request);
+                $payload = $this->responseCache->rememberPayload(
+                    table: $table,
+                    config: $config,
+                    state: $state,
+                    request: $request,
+                    schemaHash: $schemaHash,
+                    includeSchema: $includeSchema,
+                    producer: function () use ($table, $config, $state, $request, $includeSchema): array {
+                        $execution = $this->engine->execute($table, $config, $state, $request, ['endpoint' => 'get']);
+
+                        return $this->serializer->serialize($table, $config, $state, $execution, $request, $includeSchema);
+                    },
+                );
+            } else {
+                $execution = $this->engine->execute($table, $config, $state, $request, ['endpoint' => 'get']);
+                $payload = $this->serializer->serialize($table, $config, $state, $execution, $request, $includeSchema);
+            }
         } catch (InvalidRowKeyException) {
             return response()->json([
                 'message' => trans('tabula::tabula.errors.unauthorized'),
