@@ -17,30 +17,69 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
+use Tabula\Drivers\Preferences\PreferenceManager;
+use Tabula\Drivers\State\StateManager;
 use Tabula\Filters\BooleanFilter;
 use Tabula\Filters\Filter;
 use Tabula\Filters\MultiSelectFilter;
+use Tabula\Snapshots\SnapshotManager;
 use Tabula\Sorting\SortClause;
+use Tabula\TableBuilder;
 use Tabula\TableConfig;
+use Tabula\Views\SavedViewData;
 
 /**
  * Derives dynamic Laravel validation rules from an AbstractTable and normalizes inputs into TableQueryState.
  */
 final class TableRequestValidator
 {
+    /** @var list<string> */
+    private const array TABLE_QUERY_KEYS = [
+        'page',
+        'cursor',
+        'per_page',
+        'sort',
+        'direction',
+        'search',
+        'filters',
+        'tab',
+        'filter_presets',
+        'group_by',
+        'mode',
+        'view',
+        'snapshot',
+    ];
+
+    public function __construct(
+        private readonly ?PreferenceManager $preferenceManager = null,
+        private readonly ?StateManager $stateManager = null,
+        private readonly ?SnapshotManager $snapshotManager = null,
+    ) {}
+
     public function validate(
         AbstractTable $table,
         TableConfig $config,
         Request $request,
         bool $isWebPageVisit = false,
     ): TableQueryState {
-        foreach ($table->columns() as $column) {
+        $builder = TableBuilder::resolve($table, $config, $request);
+
+        foreach ($builder->columns() as $column) {
             $column->assertValidEditableConfiguration();
         }
 
-        $visibleColumns = $this->resolveVisibleColumns($table, $request);
-        $visibleFilters = $this->resolveVisibleFilters($table, $request);
-        $rawInput = $this->extractRawInput($config, $request);
+        $visibleColumns = $this->resolveVisibleColumns($builder, $request);
+        $visibleFilters = $this->resolveVisibleFilters($builder, $request);
+        $explicitInput = $this->extractRawInput($config, $request);
+        $rawInput = $this->applyReadStatePrecedence(
+            table: $table,
+            config: $config,
+            builder: $builder,
+            request: $request,
+            explicitInput: $explicitInput,
+            visibleColumns: $visibleColumns,
+            visibleFilters: $visibleFilters,
+        );
         $rawInput = $this->normalizeRawInput($rawInput, $visibleFilters);
 
         $rules = $this->buildRules($table, $config, $request, $visibleColumns, $visibleFilters);
@@ -93,12 +132,14 @@ final class TableRequestValidator
         array $queryInput,
         Request $request,
     ): TableQueryState {
-        foreach ($table->columns() as $column) {
+        $builder = TableBuilder::resolve($table, $config, $request);
+
+        foreach ($builder->columns() as $column) {
             $column->assertValidEditableConfiguration();
         }
 
-        $visibleColumns = $this->resolveVisibleColumns($table, $request);
-        $visibleFilters = $this->resolveVisibleFilters($table, $request);
+        $visibleColumns = $this->resolveVisibleColumns($builder, $request);
+        $visibleFilters = $this->resolveVisibleFilters($builder, $request);
         $rawInput = $this->normalizeRawInput($queryInput, $visibleFilters);
 
         $rules = $this->buildRules($table, $config, $request, $visibleColumns, $visibleFilters);
@@ -172,10 +213,10 @@ final class TableRequestValidator
     /**
      * @return list<Column<mixed>>
      */
-    private function resolveVisibleColumns(AbstractTable $table, Request $request): array
+    private function resolveVisibleColumns(TableBuilder $builder, Request $request): array
     {
         return array_values(array_filter(
-            $table->columns(),
+            $builder->columns(),
             static fn (Column $column): bool => $column->isVisible($request),
         ));
     }
@@ -183,12 +224,328 @@ final class TableRequestValidator
     /**
      * @return list<Filter<Model>>
      */
-    private function resolveVisibleFilters(AbstractTable $table, Request $request): array
+    private function resolveVisibleFilters(TableBuilder $builder, Request $request): array
     {
         return array_values(array_filter(
-            $table->filters(),
+            $builder->filters(),
             static fn (Filter $filter): bool => $filter->isVisible($request),
         ));
+    }
+
+    /**
+     * Apply the deterministic 6-tier read state precedence:
+     * 1. Explicit URL params > 2. ?view= / ?snapshot= > 3. StateStore > 4. Personal default view > 5. defaultView() > 6. Table defaults.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $explicitInput
+     * @param  list<Column<mixed>>  $visibleColumns
+     * @param  list<Filter<Model>>  $visibleFilters
+     * @return array<string, mixed>
+     */
+    private function applyReadStatePrecedence(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+        array $explicitInput,
+        array $visibleColumns,
+        array $visibleFilters,
+    ): array {
+        $snapshotParam = isset($explicitInput['snapshot']) && is_string($explicitInput['snapshot'])
+            ? trim($explicitInput['snapshot'])
+            : '';
+        $viewParam = isset($explicitInput['view']) && is_string($explicitInput['view'])
+            ? trim($explicitInput['view'])
+            : '';
+
+        unset($explicitInput['snapshot']);
+
+        $hasOtherExplicitParams = false;
+
+        foreach (self::TABLE_QUERY_KEYS as $key) {
+            if ($key === 'view' || $key === 'snapshot') {
+                continue;
+            }
+
+            if (array_key_exists($key, $explicitInput)) {
+                $hasOtherExplicitParams = true;
+
+                break;
+            }
+        }
+
+        $baseState = [];
+
+        if ($snapshotParam !== '') {
+            if ($config->allowsShareableSnapshots()) {
+                $snapshotState = $this->resolveSnapshotManager()->resolve($snapshotParam, $table, $request);
+
+                if (is_array($snapshotState)) {
+                    $baseState = $this->sanitizeInheritedState($snapshotState, $table, $config, $request, $visibleColumns, $visibleFilters);
+                }
+            }
+        } elseif ($viewParam !== '') {
+            $resolvedView = $this->resolveViewById($viewParam, $table, $config, $builder, $request, $visibleColumns, $visibleFilters);
+
+            if ($resolvedView !== null) {
+                $baseState = $this->sanitizeInheritedState($resolvedView->state, $table, $config, $request, $visibleColumns, $visibleFilters);
+                $baseState['view'] = $resolvedView->id;
+                $explicitInput['view'] = $resolvedView->id;
+            } else {
+                $store = $this->resolvePreferenceManager()->resolveForTable($config);
+                $matchesUnauthorizedPreset = $this->matchesUnauthorizedPreset($viewParam, $builder, $request);
+
+                if ($matchesUnauthorizedPreset || $store->isServerBacked()) {
+                    $explicitInput['view'] = null;
+                }
+            }
+        } elseif (! $hasOtherExplicitParams) {
+            $persisted = $this->resolveStateManager()->resolveForTable($config)->get($request, $table->name());
+
+            if (is_array($persisted) && $persisted !== []) {
+                $baseState = $this->sanitizeInheritedState($persisted, $table, $config, $request, $visibleColumns, $visibleFilters);
+
+                if (isset($persisted['view']) && is_string($persisted['view']) && $persisted['view'] !== '') {
+                    $resolvedView = $this->resolveViewById($persisted['view'], $table, $config, $builder, $request, $visibleColumns, $visibleFilters);
+                    $baseState['view'] = $resolvedView?->id;
+                }
+            } else {
+                $personalDefault = $this->findPersonalDefaultView($table, $config, $request, $visibleColumns, $visibleFilters);
+
+                if ($personalDefault !== null) {
+                    $baseState = $this->sanitizeInheritedState($personalDefault->state, $table, $config, $request, $visibleColumns, $visibleFilters);
+                    $baseState['view'] = $personalDefault->id;
+                } else {
+                    $phpDefaultId = $table->defaultView($request);
+
+                    if ($phpDefaultId === null || $phpDefaultId === '') {
+                        foreach ($builder->presetViews() as $preset) {
+                            if ($preset->isDefault() && $preset->isAuthorized($request)) {
+                                $phpDefaultId = $preset->getId();
+
+                                break;
+                            }
+                        }
+                    }
+
+                    if (is_string($phpDefaultId) && $phpDefaultId !== '') {
+                        $resolvedDefault = $this->resolveViewById($phpDefaultId, $table, $config, $builder, $request, $visibleColumns, $visibleFilters);
+
+                        if ($resolvedDefault !== null) {
+                            $baseState = $this->sanitizeInheritedState($resolvedDefault->state, $table, $config, $request, $visibleColumns, $visibleFilters);
+                            $baseState['view'] = $resolvedDefault->id;
+                        }
+                    }
+                }
+            }
+        }
+
+        if ($baseState === []) {
+            return $explicitInput;
+        }
+
+        $merged = $baseState;
+
+        foreach ($explicitInput as $key => $value) {
+            if ($key === 'filters' && is_array($value) && isset($merged['filters']) && is_array($merged['filters'])) {
+                $merged['filters'] = array_merge($merged['filters'], $value);
+
+                continue;
+            }
+
+            $merged[$key] = $value;
+        }
+
+        return $merged;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  list<Column<mixed>>  $visibleColumns
+     * @param  list<Filter<Model>>  $visibleFilters
+     */
+    private function resolveViewById(
+        string $viewId,
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+        array $visibleColumns,
+        array $visibleFilters,
+    ): ?SavedViewData {
+        foreach ($builder->presetViews() as $preset) {
+            if (! $preset->isAuthorized($request)) {
+                continue;
+            }
+
+            if ($preset->getId() === $viewId || $preset->getKey() === $viewId) {
+                return $preset
+                    ->toSavedViewData($table->schemaVersion())
+                    ->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters);
+            }
+        }
+
+        if (! $config->allowsSavedViews()) {
+            return null;
+        }
+
+        $store = $this->resolvePreferenceManager()->resolveForTable($config);
+
+        foreach ($store->listViews($request, $table->name()) as $savedView) {
+            if ($savedView->id === $viewId) {
+                return $savedView->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters);
+            }
+        }
+
+        return null;
+    }
+
+    private function matchesUnauthorizedPreset(string $viewId, TableBuilder $builder, Request $request): bool
+    {
+        foreach ($builder->presetViews() as $preset) {
+            if (($preset->getId() === $viewId || $preset->getKey() === $viewId) && ! $preset->isAuthorized($request)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  list<Column<mixed>>  $visibleColumns
+     * @param  list<Filter<Model>>  $visibleFilters
+     */
+    private function findPersonalDefaultView(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        array $visibleColumns,
+        array $visibleFilters,
+    ): ?SavedViewData {
+        if (! $config->allowsSavedViews()) {
+            return null;
+        }
+
+        $store = $this->resolvePreferenceManager()->resolveForTable($config);
+
+        foreach ($store->listViews($request, $table->name()) as $view) {
+            if ($view->isDefault) {
+                return $view->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters);
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Sanitize state resolved from a view, snapshot, or persisted StateStore against current schema and rules.
+     *
+     * @param  array<string, mixed>  $state
+     * @param  AbstractTable<mixed>  $table
+     * @param  list<Column<mixed>>  $visibleColumns
+     * @param  list<Filter<Model>>  $visibleFilters
+     * @return array<string, mixed>
+     */
+    private function sanitizeInheritedState(
+        array $state,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        array $visibleColumns,
+        array $visibleFilters,
+    ): array {
+        $storedVersion = isset($state['schema_version']) && is_numeric($state['schema_version'])
+            ? (int) $state['schema_version']
+            : $table->schemaVersion();
+
+        if ($storedVersion < $table->schemaVersion()) {
+            $state = $table->migrateSavedState($state, $storedVersion);
+        }
+
+        $sanitized = SavedViewData::sanitizeState($state, $config, $visibleColumns, $visibleFilters);
+
+        foreach (['page', 'cursor'] as $paginationKey) {
+            if (array_key_exists($paginationKey, $state)) {
+                $sanitized[$paginationKey] = $state[$paginationKey];
+            }
+        }
+
+        $normalized = $this->normalizeRawInput($sanitized, $visibleFilters);
+
+        if (isset($normalized['filters']) && is_array($normalized['filters'])) {
+            $filterByKey = [];
+
+            foreach ($visibleFilters as $filter) {
+                $filterByKey[$filter->getKey()] = $filter;
+            }
+
+            $validFilters = [];
+
+            foreach ($normalized['filters'] as $key => $val) {
+                $strKey = (string) $key;
+
+                if (! isset($filterByKey[$strKey])) {
+                    continue;
+                }
+
+                $filterRules = [];
+
+                foreach ($filterByKey[$strKey]->validationRules($request) as $subKey => $subRules) {
+                    $path = $subKey === '' ? $strKey : "{$strKey}.{$subKey}";
+                    $filterRules[$path] = $subRules;
+                }
+
+                $check = Validator::make([$strKey => $val], $filterRules);
+
+                if (! $check->fails()) {
+                    $validFilters[$strKey] = $val;
+                }
+            }
+
+            $normalized['filters'] = $validFilters;
+        }
+
+        return $normalized;
+    }
+
+    private function resolvePreferenceManager(): PreferenceManager
+    {
+        if ($this->preferenceManager !== null) {
+            return $this->preferenceManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(PreferenceManager::class)
+            ? $container->make(PreferenceManager::class)
+            : new PreferenceManager;
+    }
+
+    private function resolveStateManager(): StateManager
+    {
+        if ($this->stateManager !== null) {
+            return $this->stateManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(StateManager::class)
+            ? $container->make(StateManager::class)
+            : new StateManager;
+    }
+
+    private function resolveSnapshotManager(): SnapshotManager
+    {
+        if ($this->snapshotManager !== null) {
+            return $this->snapshotManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(SnapshotManager::class)
+            ? $container->make(SnapshotManager::class)
+            : new SnapshotManager;
     }
 
     /**

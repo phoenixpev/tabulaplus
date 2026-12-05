@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tabula\Jobs;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Bus\Queueable;
 use Illuminate\Container\Container;
@@ -28,6 +29,7 @@ use Tabula\Query\TableExecutionContext;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Security\RowKeyEncoderManager;
+use Tabula\TableBuilder;
 use Throwable;
 
 /**
@@ -35,6 +37,8 @@ use Throwable;
  */
 final class RunBulkActionJob implements ShouldQueue
 {
+    private const string INDEX_KEY = 'tabula:bulk_batches:index';
+
     use Dispatchable;
     use InteractsWithQueue;
     use Queueable;
@@ -70,9 +74,11 @@ final class RunBulkActionJob implements ShouldQueue
                 throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
             }
 
+            $builder = TableBuilder::resolve($table, $config, $request);
+
             $action = null;
 
-            foreach (ActionGroup::flatten($table->bulkActions()) as $candidate) {
+            foreach (ActionGroup::flatten($builder->bulkActions()) as $candidate) {
                 if ($candidate->getKey() === $this->actionKey) {
                     $action = $candidate;
 
@@ -94,14 +100,14 @@ final class RunBulkActionJob implements ShouldQueue
 
             $visibleColumns = [];
 
-            foreach ($table->columns() as $col) {
+            foreach ($builder->columns() as $col) {
                 if ($col->isVisible($request)) {
                     $visibleColumns[] = $col;
                 }
             }
 
             $visibleFilters = array_values(array_filter(
-                $table->filters(),
+                $builder->filters(),
                 static fn (Filter $filter): bool => $filter->isVisible($request),
             ));
 
@@ -240,8 +246,20 @@ final class RunBulkActionJob implements ShouldQueue
 
         $existing = $cache->get($key);
         $merged = is_array($existing) ? array_merge($existing, $attributes) : $attributes;
+        $expiresAt = is_string($merged['expires_at'] ?? null)
+            ? $merged['expires_at']
+            : CarbonImmutable::now()->addMinutes($ttlMinutes)->toIso8601String();
+        $merged['expires_at'] = $expiresAt;
 
         $cache->put($key, $merged, now()->addMinutes($ttlMinutes));
+
+        $index = $cache->get(self::INDEX_KEY);
+        $entries = is_array($index) ? $index : [];
+        $entries[$batchId] = [
+            'status' => (string) ($merged['status'] ?? 'pending'),
+            'expires_at' => $expiresAt,
+        ];
+        $cache->forever(self::INDEX_KEY, $entries);
     }
 
     /**
@@ -251,7 +269,59 @@ final class RunBulkActionJob implements ShouldQueue
     {
         $entry = self::resolveCacheRepository()->get(self::cacheKey($batchId));
 
-        return is_array($entry) ? $entry : null;
+        if (! is_array($entry)) {
+            return null;
+        }
+
+        if (is_string($entry['expires_at'] ?? null) && CarbonImmutable::parse($entry['expires_at'])->isPast()) {
+            return null;
+        }
+
+        return $entry;
+    }
+
+    public static function pruneBatches(bool $includeCompleted = true): int
+    {
+        $cache = self::resolveCacheRepository();
+        $index = $cache->get(self::INDEX_KEY);
+
+        if (! is_array($index) || $index === []) {
+            return 0;
+        }
+
+        $now = CarbonImmutable::now();
+        $pruned = 0;
+        $remaining = [];
+
+        foreach ($index as $batchId => $meta) {
+            $idStr = (string) $batchId;
+            $metaArr = is_array($meta) ? $meta : [];
+            $record = $cache->get(self::cacheKey($idStr));
+            $status = is_array($record)
+                ? (string) ($record['status'] ?? ($metaArr['status'] ?? 'pending'))
+                : (string) ($metaArr['status'] ?? 'pending');
+            $expiresIso = is_array($record) && is_string($record['expires_at'] ?? null)
+                ? $record['expires_at']
+                : (is_string($metaArr['expires_at'] ?? null) ? $metaArr['expires_at'] : null);
+            $expiresAt = $expiresIso !== null ? CarbonImmutable::parse($expiresIso) : null;
+
+            $isExpired = $expiresAt === null || $expiresAt->lte($now);
+            $isCompleted = $includeCompleted && $status === 'completed';
+
+            if ($isExpired || $isCompleted) {
+                $cache->forget(self::cacheKey($idStr));
+                $pruned++;
+            } else {
+                $remaining[$idStr] = [
+                    'status' => $status,
+                    'expires_at' => $expiresIso,
+                ];
+            }
+        }
+
+        $cache->forever(self::INDEX_KEY, $remaining);
+
+        return $pruned;
     }
 
     /**

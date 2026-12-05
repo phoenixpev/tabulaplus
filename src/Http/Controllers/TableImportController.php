@@ -1,0 +1,318 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tabula\Http\Controllers;
+
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\URL;
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+use Tabula\Imports\ImportConfig;
+use Tabula\Imports\ImportExecutor;
+use Tabula\Imports\ImportPreviewService;
+use Tabula\Routing\TableRouteRegistry;
+use Tabula\Security\ActorResolver;
+use Tabula\Security\IdempotencyStore;
+
+/**
+ * Handles import template download, Precognition-safe preview, signed error report CSV, commit, and status polling.
+ */
+final class TableImportController
+{
+    public function __construct(
+        private readonly TableRouteRegistry $registry,
+        private readonly IdempotencyStore $idempotency,
+        private readonly ImportPreviewService $previewService,
+        private readonly ImportExecutor $executor,
+        private readonly ActorResolver $actorResolver,
+    ) {}
+
+    public function template(Request $request): StreamedResponse
+    {
+        [, $table] = $this->registry->resolveAuthorizedTable($request);
+        $importConfig = $table->import();
+
+        if (! $importConfig instanceof ImportConfig) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        if (! $importConfig->isAuthorized($request)) {
+            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
+
+        $filename = $table->name().'-import-template.csv';
+        $columns = $importConfig->getColumns();
+        $includeExample = $importConfig->shouldIncludeExampleRow();
+
+        return new StreamedResponse(static function () use ($columns, $includeExample): void {
+            $stream = fopen('php://output', 'wb');
+
+            if ($stream === false) {
+                return;
+            }
+
+            try {
+                fwrite($stream, "\xEF\xBB\xBF");
+                $headers = array_map(static fn ($col): string => $col->getKey(), $columns);
+                fputcsv($stream, $headers, ',', '"', '');
+
+                if ($includeExample) {
+                    $exampleRow = array_map(static function ($col): string {
+                        $val = $col->getExample();
+
+                        return is_scalar($val) ? (string) $val : '';
+                    }, $columns);
+
+                    $hasNonEmpty = false;
+
+                    foreach ($exampleRow as $cell) {
+                        if ($cell !== '') {
+                            $hasNonEmpty = true;
+
+                            break;
+                        }
+                    }
+
+                    if ($hasNonEmpty) {
+                        fputcsv($stream, $exampleRow, ',', '"', '');
+                    }
+                }
+            } finally {
+                fclose($stream);
+            }
+        }, 200, [
+            'Content-Type' => 'text/csv; charset=UTF-8',
+            'Content-Disposition' => "attachment; filename=\"{$filename}\"",
+            'Cache-Control' => 'no-store, no-cache, must-revalidate',
+        ]);
+    }
+
+    public function preview(Request $request): Response
+    {
+        $mismatch = $this->registry->contractMismatchResponse($request);
+
+        if ($mismatch !== null) {
+            return $mismatch;
+        }
+
+        [, $table] = $this->registry->resolveAuthorizedTable($request);
+        $config = $table->resolveConfig();
+        $importConfig = $table->import();
+
+        if (! $importConfig instanceof ImportConfig) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        if (! $importConfig->isAuthorized($request)) {
+            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
+
+        $request->validate([
+            'file' => ['required', 'file'],
+            'mapping' => ['nullable', 'array'],
+            'mapping.*' => ['nullable', 'string', 'max:128'],
+        ]);
+
+        $file = $request->file('file');
+
+        if (! $file instanceof UploadedFile) {
+            throw ValidationException::withMessages([
+                'file' => ['A valid import file is required.'],
+            ]);
+        }
+
+        $rawMapping = $request->input('mapping');
+        $mapping = null;
+
+        if (is_array($rawMapping)) {
+            $mapping = [];
+
+            foreach ($rawMapping as $key => $header) {
+                $mapping[(string) $key] = is_string($header) ? $header : '';
+            }
+        }
+
+        $isPrecognition = strtolower((string) $request->header('Precognition')) === 'true';
+
+        $result = $this->previewService->preview(
+            table: $table,
+            config: $config,
+            importConfig: $importConfig,
+            file: $file,
+            request: $request,
+            requestedMapping: $mapping,
+            precognitionOnly: $isPrecognition,
+        );
+
+        if ($isPrecognition) {
+            return response()->noContent(204, [
+                'Precognition-Success' => 'true',
+            ]);
+        }
+
+        return response()->json($result);
+    }
+
+    public function store(Request $request): Response
+    {
+        $mismatch = $this->registry->contractMismatchResponse($request);
+
+        if ($mismatch !== null) {
+            return $mismatch;
+        }
+
+        [, $table] = $this->registry->resolveAuthorizedTable($request);
+        $config = $table->resolveConfig();
+        $importConfig = $table->import();
+
+        if (! $importConfig instanceof ImportConfig) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        if (! $importConfig->isAuthorized($request)) {
+            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
+
+        return $this->idempotency->execute($request, $table->name(), 'import', function () use ($table, $config, $importConfig, $request): Response {
+            $validated = $request->validate([
+                'import_token' => ['required', 'string', 'regex:/^[A-Za-z0-9_-]{1,64}$/'],
+                'mapping' => ['present', 'array'],
+                'mapping.*' => ['nullable', 'string', 'max:128'],
+                'skip_invalid_rows' => ['required', 'boolean'],
+            ]);
+
+            $mapping = [];
+
+            foreach ($validated['mapping'] as $key => $header) {
+                $mapping[(string) $key] = is_string($header) ? $header : '';
+            }
+
+            $outcome = $this->executor->commit(
+                table: $table,
+                config: $config,
+                importConfig: $importConfig,
+                importToken: (string) $validated['import_token'],
+                mapping: $mapping,
+                skipInvalidRows: (bool) $validated['skip_invalid_rows'],
+                request: $request,
+            );
+
+            return response()->json($outcome['body'], $outcome['http_status']);
+        });
+    }
+
+    public function status(Request $request): JsonResponse
+    {
+        $importId = (string) $request->route('importId', '');
+        $mismatch = $this->registry->contractMismatchResponse($request);
+
+        if ($mismatch !== null) {
+            return $mismatch;
+        }
+
+        [, $table] = $this->registry->resolveAuthorizedTable($request);
+        $importConfig = $table->import();
+
+        if (! $importConfig instanceof ImportConfig) {
+            return response()->json([
+                'message' => trans('tabula::tabula.errors.not_found'),
+            ], 404);
+        }
+
+        if (! $importConfig->isAuthorized($request)) {
+            return response()->json([
+                'message' => trans('tabula::tabula.errors.unauthorized'),
+            ], 403);
+        }
+
+        $record = $this->previewService->readMetadata($importId);
+
+        if ($record === null || ($record['table_name'] ?? null) !== $table->name()) {
+            return response()->json([
+                'message' => trans('tabula::tabula.errors.not_found'),
+            ], 404);
+        }
+
+        $actorId = $this->actorResolver->resolve($request);
+
+        if (($record['owner_id'] ?? null) !== $actorId) {
+            return response()->json([
+                'message' => trans('tabula::tabula.errors.unauthorized'),
+            ], 403);
+        }
+
+        return response()->json([
+            'import_id' => $record['import_id'],
+            'status' => $record['status'],
+            'processed_rows' => (int) ($record['processed_rows'] ?? 0),
+            'total_rows' => $record['total_rows'] ?? null,
+            'imported' => (int) ($record['imported'] ?? 0),
+            'updated' => (int) ($record['updated'] ?? 0),
+            'skipped' => (int) ($record['skipped'] ?? 0),
+            'error_report_url' => $record['error_report_url'] ?? null,
+            'error' => $record['error'] ?? null,
+        ]);
+    }
+
+    public function errors(Request $request): Response
+    {
+        $importId = (string) $request->route('importId', '');
+        [, $table] = $this->registry->resolveAuthorizedTable($request);
+
+        if (! URL::hasValidSignature($request, absolute: false) && ! URL::hasValidSignature($request, absolute: true)) {
+            return response()->json([
+                'message' => trans('tabula::tabula.errors.unauthorized'),
+            ], 403);
+        }
+
+        $importConfig = $table->import();
+
+        if (! $importConfig instanceof ImportConfig) {
+            return response()->json([
+                'message' => trans('tabula::tabula.errors.not_found'),
+            ], 404);
+        }
+
+        if (! $importConfig->isAuthorized($request)) {
+            return response()->json([
+                'message' => trans('tabula::tabula.errors.unauthorized'),
+            ], 403);
+        }
+
+        $record = $this->previewService->readMetadata($importId);
+
+        if ($record === null || ($record['table_name'] ?? null) !== $table->name()) {
+            return response()->json([
+                'message' => trans('tabula::tabula.errors.not_found'),
+            ], 404);
+        }
+
+        $actorId = $this->actorResolver->resolve($request);
+
+        if (($record['owner_id'] ?? null) !== $actorId) {
+            return response()->json([
+                'message' => trans('tabula::tabula.errors.unauthorized'),
+            ], 403);
+        }
+
+        $disk = $this->previewService->disk();
+        $path = $record['error_report_path'] ?? null;
+
+        if (! is_string($path) || $path === '' || ! Storage::disk($disk)->exists($path)) {
+            return response()->json([
+                'message' => trans('tabula::tabula.errors.not_found'),
+            ], 404);
+        }
+
+        return Storage::disk($disk)->download($path, $table->name()."-import-errors-{$importId}.csv", [
+            'Content-Type' => 'text/csv; charset=UTF-8',
+        ]);
+    }
+}
