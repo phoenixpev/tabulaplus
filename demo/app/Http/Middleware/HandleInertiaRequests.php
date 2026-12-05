@@ -1,8 +1,13 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Http\Middleware;
 
+use App\Enums\UserRole;
+use App\Models\User;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Route;
 use Inertia\Middleware;
 
 class HandleInertiaRequests extends Middleware
@@ -38,6 +43,125 @@ class HandleInertiaRequests extends Middleware
         return [
             ...parent::share($request),
             'appName' => config('app.name'),
+            'demoPersona' => $this->resolveDemoPersona($request),
+            'demoNav' => $this->resolveDemoNav($request),
         ];
+    }
+
+    /**
+     * @return array{role: string, name: string, email: string|null}
+     */
+    private function resolveDemoPersona(Request $request): array
+    {
+        $user = $request->user();
+
+        if ($user instanceof User) {
+            $role = $user->role instanceof UserRole
+                ? $user->role->value
+                : (string) ($user->role ?? UserRole::Viewer->value);
+
+            return [
+                'role' => $role,
+                'name' => $user->name,
+                'email' => $user->email,
+            ];
+        }
+
+        return [
+            'role' => 'guest',
+            'name' => 'Guest Visitor',
+            'email' => null,
+        ];
+    }
+
+    /**
+     * @return list<array{
+     *     key: string,
+     *     label: string,
+     *     href: string,
+     *     milestone: string,
+     *     description: string,
+     *     status: 'live'|'upcoming',
+     *     active: bool,
+     * }>
+     */
+    private function resolveDemoNav(Request $request): array
+    {
+        $livePaths = [];
+        foreach (Route::getRoutes()->get('GET') as $route) {
+            if (! $route->isFallback) {
+                $livePaths['/'.ltrim($route->uri(), '/')] = true;
+            }
+        }
+
+        $currentPath = '/'.ltrim($request->path(), '/');
+
+        $items = [
+            [
+                'key' => 'orders',
+                'label' => 'Core Orders',
+                'href' => '/demo/orders',
+                'milestone' => 'M1',
+                'description' => 'Query Engine, Pagination & Transports',
+            ],
+            [
+                'key' => 'components',
+                'label' => 'Cell Components',
+                'href' => '/demo/components',
+                'milestone' => 'M2',
+                'description' => '24 Built-in Cells & Custom Stepper',
+            ],
+            [
+                'key' => 'actions',
+                'label' => 'Actions & Bulk',
+                'href' => '/demo/actions',
+                'milestone' => 'M2',
+                'description' => 'Action Primitives, Cohorts & Precognition',
+            ],
+            [
+                'key' => 'views-and-io',
+                'label' => 'Views & I/O',
+                'href' => '/demo/views-and-io',
+                'milestone' => 'M3',
+                'description' => 'Saved Views, Multi-Table & CSV/XLSX',
+            ],
+            [
+                'key' => 'details-and-querying',
+                'label' => 'Details & Sub-Tables',
+                'href' => '/demo/details-and-querying',
+                'milestone' => 'M4',
+                'description' => 'Drawers, Scope Chains & Aggregates',
+            ],
+            [
+                'key' => 'view-modes',
+                'label' => 'View Modes & UX',
+                'href' => '/demo/view-modes',
+                'milestone' => 'M5',
+                'description' => 'Kanban, Calendar, Maps & Batch Edit',
+            ],
+            [
+                'key' => 'extensions',
+                'label' => 'Extensions (v2)',
+                'href' => '/demo/extensions',
+                'milestone' => 'M6',
+                'description' => 'Public Embeds, Caching & Diff Modal',
+            ],
+            [
+                'key' => 'headless',
+                'label' => 'Headless Markup',
+                'href' => '/demo/headless',
+                'milestone' => 'M1',
+                'description' => 'Pure @tabula/headless Custom UI',
+            ],
+        ];
+
+        return array_map(
+            static fn (array $item): array => [
+                ...$item,
+                'status' => isset($livePaths[$item['href']]) ? 'live' : 'upcoming',
+                'active' => $currentPath === $item['href'] || str_starts_with($currentPath, $item['href'].'/'),
+            ],
+            $items,
+        );
     }
 }
