@@ -27,6 +27,7 @@ final class TableSubTableController
         private readonly TableImportController $importController,
         private readonly TableFilterOptionsController $filterOptionsController,
         private readonly TableRowDetailController $rowDetailController,
+        private readonly ?TableLockController $lockController = null,
     ) {}
 
     public function get(Request $request): Response
@@ -114,6 +115,19 @@ final class TableSubTableController
     public function rowDetails(Request $request): Response
     {
         return $this->dispatch($request, fn (AbstractTable $table): JsonResponse => $this->rowDetailController->handleForTable($table, $request));
+    }
+
+    public function lockRelease(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            function (AbstractTable $table) use ($request): JsonResponse {
+                $controller = $this->lockController ?? app(TableLockController::class);
+
+                return $controller->handleReleaseForTable($table, $request);
+            },
+            checkContract: false,
+        );
     }
 
     /**

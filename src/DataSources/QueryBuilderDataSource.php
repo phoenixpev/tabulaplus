@@ -1,0 +1,757 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tabula\DataSources;
+
+use Carbon\CarbonImmutable;
+use Closure;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Pagination\Cursor;
+use Illuminate\Support\Collection;
+use Illuminate\Support\LazyCollection;
+use InvalidArgumentException;
+use ReflectionFunction;
+use ReflectionNamedType;
+use Tabula\Charts\ChartDataResolver;
+use Tabula\Charts\ChartSeries;
+use Tabula\Columns\Column;
+use Tabula\Contracts\DataSource;
+use Tabula\Contracts\DataSourceCapabilities;
+use Tabula\Contracts\DataSourceResult;
+use Tabula\Enums\DatePreset;
+use Tabula\Enums\NullsPosition;
+use Tabula\Enums\PaginationMode;
+use Tabula\Filters\BooleanFilter;
+use Tabula\Filters\DateRangeFilter;
+use Tabula\Filters\Filter;
+use Tabula\Filters\MultiSelectFilter;
+use Tabula\Filters\NumberRangeFilter;
+use Tabula\Filters\QueryBuilderFilter;
+use Tabula\Filters\SelectFilter;
+use Tabula\Grouping\GroupSummaryResolver;
+use Tabula\Grouping\RowGroup;
+use Tabula\Query\TableQueryContext;
+use Tabula\Query\TableQueryEngine;
+use Tabula\Search\SearchQueryApplier;
+use Tabula\Support\JsonPathSql;
+use Tabula\TableBuilder;
+use Tabula\Tabs\TableTab;
+
+/**
+ * Query-builder DataSource wrapping Illuminate\Database\Query\Builder with SQL search, filters, grouping, and charts.
+ *
+ * @template TRow of object = object
+ *
+ * @implements DataSource<TRow>
+ */
+class QueryBuilderDataSource implements DataSource
+{
+    public function __construct(
+        protected readonly Builder|Closure $builder,
+        protected readonly string $keyColumn = 'id',
+    ) {}
+
+    public static function make(Builder|Closure $builder, string $keyColumn = 'id'): static
+    {
+        return new static($builder, $keyColumn);
+    }
+
+    public function capabilities(): DataSourceCapabilities
+    {
+        return new DataSourceCapabilities(
+            offsetPagination: true,
+            simplePagination: true,
+            cursorPagination: true,
+            grouping: true,
+            summaries: true,
+            tabCounts: true,
+            charts: true,
+            distinctOptions: true,
+            jsonPaths: true,
+            fullTextSearch: true,
+            mutations: false,
+            relations: false,
+        );
+    }
+
+    /**
+     * @return DataSourceResult<TRow>
+     */
+    public function execute(object $context): DataSourceResult
+    {
+        $queryContext = $this->assertQueryContext($context);
+        $query = $this->buildScopedQuery($queryContext, forListing: true);
+
+        $mode = $queryContext->config->getPaginationMode();
+        $perPage = max(1, $queryContext->state->perPage);
+        $page = max(1, $queryContext->state->page);
+
+        if ($mode === PaginationMode::Simple) {
+            $paginator = $query->simplePaginate(perPage: $perPage, page: $page);
+            /** @var Collection<int, TRow> $rows */
+            $rows = collect($paginator->items());
+            $count = $rows->count();
+            $from = $count > 0 ? (($paginator->currentPage() - 1) * $perPage) + 1 : null;
+            $to = $count > 0 ? ($from + $count - 1) : null;
+
+            return new DataSourceResult(
+                rows: $rows,
+                mode: $mode,
+                currentPage: $paginator->currentPage(),
+                perPage: $perPage,
+                from: $from,
+                to: $to,
+                hasMore: $paginator->hasMorePages(),
+                hasPrevious: $paginator->currentPage() > 1,
+            );
+        }
+
+        if ($mode === PaginationMode::Cursor || $mode === PaginationMode::LoadMore) {
+            $cursor = $queryContext->state->cursor !== null
+                ? Cursor::fromEncoded($queryContext->state->cursor)
+                : null;
+            $paginator = $query->cursorPaginate(perPage: $perPage, cursor: $cursor);
+            /** @var Collection<int, TRow> $rows */
+            $rows = collect($paginator->items());
+            $nextCursor = $paginator->nextCursor()?->encode();
+            $prevCursor = $paginator->previousCursor()?->encode();
+
+            return new DataSourceResult(
+                rows: $rows,
+                mode: $mode,
+                perPage: $perPage,
+                nextCursor: $nextCursor,
+                prevCursor: $prevCursor,
+                hasMore: $nextCursor !== null,
+                hasPrevious: $prevCursor !== null,
+            );
+        }
+
+        $total = (int) (clone $query)
+            ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
+            ->cloneWithoutBindings(['select', 'order'])
+            ->count();
+
+        $lastPage = max(1, (int) ceil($total / $perPage));
+        $effectivePage = $queryContext->config->shouldClampOutOfRangePage() && $page > $lastPage
+            ? $lastPage
+            : $page;
+
+        $items = (clone $query)
+            ->forPage($effectivePage, $perPage)
+            ->get();
+
+        $count = $items->count();
+        $from = $count > 0 ? (($effectivePage - 1) * $perPage) + 1 : null;
+        $to = $count > 0 ? ($from + $count - 1) : null;
+
+        /** @var Collection<int, TRow> $items */
+        return new DataSourceResult(
+            rows: $items,
+            mode: PaginationMode::Offset,
+            currentPage: $effectivePage,
+            perPage: $perPage,
+            total: $total,
+            lastPage: $lastPage,
+            from: $from,
+            to: $to,
+            hasMore: $effectivePage < $lastPage,
+            hasPrevious: $effectivePage > 1,
+        );
+    }
+
+    /**
+     * @return TRow|null
+     */
+    public function findRow(string $rowKey, object $context): mixed
+    {
+        $queryContext = $this->assertQueryContext($context);
+        $query = $this->buildScopedQuery($queryContext, forListing: false, applyTab: false);
+
+        /** @var TRow|null $row */
+        $row = $query->where($this->qualifyKeyColumn($query, $queryContext), $rowKey)->first();
+
+        return $row;
+    }
+
+    /**
+     * @return LazyCollection<int, TRow>
+     */
+    public function cursor(object $context): iterable
+    {
+        $queryContext = $this->assertQueryContext($context);
+
+        /** @var LazyCollection<int, TRow> $cursor */
+        $cursor = $this->buildScopedQuery($queryContext, forListing: true)->cursor();
+
+        return $cursor;
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $summaries
+     * @return array<string, mixed>
+     */
+    public function summarize(object $context, array $summaries): array
+    {
+        $queryContext = $this->assertQueryContext($context);
+
+        if ($summaries === []) {
+            return [];
+        }
+
+        $query = $this->buildScopedQuery($queryContext, forListing: false);
+        $base = (clone $query)
+            ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
+            ->cloneWithoutBindings(['select', 'order']);
+
+        $grammar = $base->getGrammar();
+        $expressions = [];
+        $keyMap = [];
+        $index = 0;
+
+        foreach ($summaries as $summaryKey => $definition) {
+            $column = is_array($definition) && is_string($definition['column'] ?? null)
+                ? $definition['column']
+                : (string) $summaryKey;
+            $aggregate = is_array($definition) && is_string($definition['aggregate'] ?? null)
+                ? strtolower($definition['aggregate'])
+                : (is_string($definition) ? strtolower($definition) : 'sum');
+
+            $sqlFn = match ($aggregate) {
+                'sum' => 'SUM',
+                'avg', 'average' => 'AVG',
+                'min' => 'MIN',
+                'max' => 'MAX',
+                'count' => 'COUNT',
+                default => throw new InvalidArgumentException("Unsupported summary aggregate [{$aggregate}]."),
+            };
+
+            $alias = "tabula_qb_sum_{$index}";
+            $target = $column === '*'
+                ? '*'
+                : (JsonPathSql::isJsonPath($column)
+                    ? JsonPathSql::extract($base, $column, 'numeric')
+                    : $grammar->wrap($column));
+
+            $expressions[] = "{$sqlFn}({$target}) AS {$grammar->wrap($alias)}";
+            $keyMap[$alias] = (string) $summaryKey;
+            $index++;
+        }
+
+        $row = $base->selectRaw(implode(', ', $expressions))->first();
+
+        if ($row === null) {
+            return [];
+        }
+
+        $results = [];
+
+        foreach ($keyMap as $alias => $outputKey) {
+            $val = $row->{$alias} ?? null;
+
+            if (is_string($val) && is_numeric($val)) {
+                $val = str_contains($val, '.') ? (float) $val : (int) $val;
+            }
+
+            $results[$outputKey] = $val;
+        }
+
+        return $results;
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $summaries
+     * @return list<array<string, mixed>>
+     */
+    public function groupCounts(object $context, object $group, array $summaries): array
+    {
+        $queryContext = $this->assertQueryContext($context);
+
+        if (! $group instanceof RowGroup) {
+            return [];
+        }
+
+        $query = $this->buildScopedQuery($queryContext, forListing: false);
+        $summaryColumns = array_values(array_filter(
+            $summaries !== [] ? $summaries : $queryContext->visibleColumns,
+            static fn (mixed $col): bool => $col instanceof Column && $col->hasSummarizers(),
+        ));
+
+        return (new GroupSummaryResolver)->resolveFromQueryBuilder($query, $group, $summaryColumns);
+    }
+
+    /**
+     * @param  list<mixed>  $tabs
+     * @return array<string, int>
+     */
+    public function tabCounts(object $context, array $tabs): array
+    {
+        $queryContext = $this->assertQueryContext($context);
+        $validTabs = array_values(array_filter(
+            $tabs,
+            static fn (mixed $tab): bool => $tab instanceof TableTab,
+        ));
+
+        if ($validTabs === []) {
+            return [];
+        }
+
+        $baseQuery = $this->buildScopedQuery($queryContext, forListing: false, applyTab: false);
+        $counts = [];
+
+        foreach ($validTabs as $tab) {
+            $tabQuery = clone $baseQuery;
+            $this->applyTabCondition($tabQuery, $tab, $queryContext);
+            $counts[$tab->getKey()] = (int) $tabQuery
+                ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
+                ->cloneWithoutBindings(['select', 'order'])
+                ->count();
+        }
+
+        return $counts;
+    }
+
+    /**
+     * @param  list<mixed>  $charts
+     * @return array<string, mixed>
+     */
+    public function chartSeries(object $context, array $charts): array
+    {
+        $queryContext = $this->assertQueryContext($context);
+        $validCharts = array_values(array_filter(
+            $charts,
+            static fn (mixed $c): bool => $c instanceof ChartSeries,
+        ));
+
+        if ($validCharts === []) {
+            return [];
+        }
+
+        $query = $this->buildScopedQuery($queryContext, forListing: false);
+
+        return (new ChartDataResolver)->resolveFromQueryBuilder($query, $validCharts);
+    }
+
+    /**
+     * @return list<array{value: string, label: string}>
+     */
+    public function distinctOptions(object $context, string $column, string $search, int $limit): array
+    {
+        $queryContext = $this->assertQueryContext($context);
+        $query = $this->buildScopedQuery($queryContext, forListing: false);
+        $base = (clone $query)
+            ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
+            ->cloneWithoutBindings(['select', 'order'])
+            ->select($column)
+            ->distinct()
+            ->whereNotNull($column);
+
+        $trimmed = trim($search);
+
+        if ($trimmed !== '') {
+            $escaped = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $trimmed);
+            $wrapped = $base->getGrammar()->wrap($column);
+            $driver = $base->getConnection()->getDriverName();
+
+            if ($driver === 'pgsql') {
+                $base->whereRaw("{$wrapped} ILIKE ? ESCAPE '\\'", ["%{$escaped}%"]);
+            } else {
+                $base->whereRaw("LOWER({$wrapped}) LIKE ? ESCAPE '\\'", ['%'.mb_strtolower($escaped, 'UTF-8').'%']);
+            }
+        }
+
+        $rows = $base->orderBy($column)->limit(max(1, $limit))->pluck($column);
+        $options = [];
+
+        foreach ($rows as $val) {
+            $strVal = (string) $val;
+            $options[] = ['value' => $strVal, 'label' => $strVal];
+        }
+
+        return $options;
+    }
+
+    protected function buildScopedQuery(
+        TableQueryContext $context,
+        bool $forListing = true,
+        bool $applyTab = true,
+    ): Builder {
+        $raw = $this->builder instanceof Closure
+            ? ($this->builder)($context)
+            : (clone $this->builder);
+
+        if (! $raw instanceof Builder) {
+            throw new InvalidArgumentException('QueryBuilderDataSource builder must resolve to an Illuminate\Database\Query\Builder instance.');
+        }
+
+        $table = $context->table;
+        $config = $context->config;
+        $state = $context->state;
+        $builder = TableBuilder::resolve($table, $config, $context->request);
+
+        if ($applyTab && $state->tab !== null && $state->tab !== '') {
+            foreach ($builder->tabs() as $tab) {
+                if ($tab->getKey() === $state->tab && $tab->isAuthorized($context->request)) {
+                    $this->applyTabCondition($raw, $tab, $context);
+
+                    break;
+                }
+            }
+        }
+
+        $searchConfig = $table->search();
+
+        if ($searchConfig !== null && trim($state->search) !== '') {
+            $hiddenColumnKeys = TableQueryEngine::resolveHiddenSearchColumnKeys($builder, $config, $context->request, $context->endpoint);
+            (new SearchQueryApplier)->applyToQueryBuilder(
+                $raw,
+                $searchConfig,
+                $state->search,
+                $context->visibleColumns,
+                $context,
+                $hiddenColumnKeys,
+            );
+        }
+
+        foreach ($context->visibleFilters as $filter) {
+            $key = $filter->getKey();
+
+            if (! array_key_exists($key, $state->filters)) {
+                continue;
+            }
+
+            $value = $state->filters[$key];
+
+            if ($value === null || $value === '' || $value === []) {
+                continue;
+            }
+
+            $this->applyFilter($raw, $filter, $value, $context);
+        }
+
+        if ($state->filterPresets !== []) {
+            $presetMap = [];
+
+            foreach ($builder->filterPresets() as $preset) {
+                if ($preset->isAuthorized($context->request)) {
+                    $presetMap[$preset->getKey()] = $preset;
+                }
+            }
+
+            foreach ($state->filterPresets as $presetKey) {
+                $preset = $presetMap[$presetKey] ?? null;
+
+                if ($preset !== null && $preset->getQueryCallback() !== null && $this->closureAcceptsBaseQuery($preset->getQueryCallback())) {
+                    $preset->apply($raw, $context);
+                }
+            }
+        }
+
+        if ($forListing) {
+            $this->applySorting($raw, $context);
+        }
+
+        return $raw;
+    }
+
+    /**
+     * @param  Filter<mixed>  $filter
+     */
+    private function applyFilter(Builder $query, Filter $filter, mixed $value, TableQueryContext $context): void
+    {
+        if ($filter instanceof QueryBuilderFilter) {
+            $filter->applyToQueryBuilder($query, $value, $context);
+
+            return;
+        }
+
+        $col = $filter->getColumn();
+
+        if ($col === '' || str_contains($col, '.')) {
+            return;
+        }
+
+        $cast = match (true) {
+            $filter instanceof NumberRangeFilter => 'numeric',
+            $filter instanceof BooleanFilter => 'boolean',
+            default => null,
+        };
+        $wrapped = $filter->hasJsonPath()
+            ? JsonPathSql::extract($query, (string) $filter->getJsonPath(), $cast)
+            : $query->getGrammar()->wrap($col);
+
+        if ($filter instanceof SelectFilter) {
+            $query->whereRaw("{$wrapped} = ?", [(string) $value]);
+
+            return;
+        }
+
+        if ($filter instanceof MultiSelectFilter && is_array($value)) {
+            $items = array_values(array_map('strval', $value));
+
+            if ($items !== []) {
+                $placeholders = implode(', ', array_fill(0, count($items), '?'));
+                $query->whereRaw("{$wrapped} IN ({$placeholders})", $items);
+            }
+
+            return;
+        }
+
+        if ($filter instanceof BooleanFilter) {
+            $query->whereRaw("{$wrapped} = ?", [(bool) $value]);
+
+            return;
+        }
+
+        if ($filter instanceof NumberRangeFilter && is_array($value)) {
+            $factor = (float) $filter->getMultiplier();
+            $rawMin = $value['min'] ?? null;
+            $rawMax = $value['max'] ?? null;
+
+            if (is_numeric($rawMin)) {
+                $query->whereRaw("{$wrapped} >= ?", [(float) $rawMin * $factor]);
+            }
+
+            if (is_numeric($rawMax)) {
+                $query->whereRaw("{$wrapped} <= ?", [(float) $rawMax * $factor]);
+            }
+
+            return;
+        }
+
+        if ($filter instanceof DateRangeFilter && is_array($value)) {
+            $tz = $context->state->timezone !== '' ? $context->state->timezone : 'UTC';
+            $presetRaw = $value['preset'] ?? null;
+
+            if (is_string($presetRaw) && $presetRaw !== '') {
+                $preset = DatePreset::tryFrom($presetRaw);
+
+                if ($preset === null) {
+                    return;
+                }
+
+                $now = CarbonImmutable::parse($context->state->now !== '' ? $context->state->now : 'now', 'UTC')->setTimezone($tz);
+                [$startLocal, $endLocal] = match ($preset) {
+                    DatePreset::Today => [$now->startOfDay(), $now->endOfDay()],
+                    DatePreset::Yesterday => [$now->subDay()->startOfDay(), $now->subDay()->endOfDay()],
+                    DatePreset::Last7Days => [$now->subDays(6)->startOfDay(), $now->endOfDay()],
+                    DatePreset::Last30Days => [$now->subDays(29)->startOfDay(), $now->endOfDay()],
+                    DatePreset::ThisMonth => [$now->startOfMonth()->startOfDay(), $now->endOfMonth()->endOfDay()],
+                    DatePreset::LastMonth => [$now->subMonthNoOverflow()->startOfMonth()->startOfDay(), $now->subMonthNoOverflow()->endOfMonth()->endOfDay()],
+                    DatePreset::ThisQuarter => [$now->firstOfQuarter()->startOfDay(), $now->lastOfQuarter()->endOfDay()],
+                    DatePreset::YearToDate => [$now->startOfYear()->startOfDay(), $now->endOfDay()],
+                };
+            } else {
+                $from = $value['from'] ?? null;
+                $to = $value['to'] ?? null;
+                $startLocal = is_string($from) && $from !== '' ? CarbonImmutable::parse($from, $tz)->startOfDay() : null;
+                $endLocal = is_string($to) && $to !== '' ? CarbonImmutable::parse($to, $tz)->endOfDay() : null;
+            }
+
+            if ($startLocal !== null) {
+                $query->whereRaw("{$wrapped} >= ?", [$startLocal->utc()->toDateTimeString()]);
+            }
+
+            if ($endLocal !== null) {
+                $query->whereRaw("{$wrapped} <= ?", [$endLocal->utc()->toDateTimeString()]);
+            }
+        }
+    }
+
+    private function applyTabCondition(Builder $query, TableTab $tab, TableQueryContext $context): void
+    {
+        if ($tab->hasMatchesValue() && $tab->getMatchColumn() !== null) {
+            $col = $tab->getMatchColumn();
+            $val = $tab->getMatchValue();
+
+            if (JsonPathSql::isJsonPath($col)) {
+                $query->whereRaw(JsonPathSql::extract($query, $col).' = ?', [$val]);
+            } else {
+                $query->where($col, $val);
+            }
+
+            return;
+        }
+
+        $cb = $tab->getQueryCallback();
+
+        if ($cb !== null && $this->closureAcceptsBaseQuery($cb)) {
+            $cb($query, $context);
+        }
+    }
+
+    private function applySorting(Builder $query, TableQueryContext $context): void
+    {
+        $activeGroup = TableQueryEngine::resolveActiveGroup($context);
+
+        if ($activeGroup !== null) {
+            $dir = strtoupper($activeGroup->getDirection());
+
+            if ($activeGroup->getDateBucket() !== null || $activeGroup->getJsonPath() !== null) {
+                $groupSql = (new GroupSummaryResolver)->resolveBaseGroupExpression(
+                    $query,
+                    $query->getConnection()->getDriverName(),
+                    $activeGroup,
+                );
+                $query->orderByRaw("({$groupSql}) {$dir}");
+            } else {
+                $query->orderBy($activeGroup->getColumn(), $activeGroup->getDirection());
+            }
+        }
+
+        $sortableByKey = [];
+
+        foreach ($context->visibleColumns as $column) {
+            if ($column->isSortable()) {
+                $sortableByKey[$column->getKey()] = $column;
+            }
+        }
+
+        $lastDirection = null;
+        $lastCol = null;
+        $isCursorMode = in_array($context->config->getPaginationMode(), [PaginationMode::Cursor, PaginationMode::LoadMore], true);
+
+        foreach ($context->state->sort as $clause) {
+            $column = $sortableByKey[$clause->column] ?? null;
+
+            if ($column === null || $column->usesDotRelation()) {
+                continue;
+            }
+
+            $direction = $clause->direction;
+            $lastDirection = $direction;
+            $lastCol = $column;
+            $nulls = $column->getNullsPosition();
+
+            if ($column->hasJsonPath()) {
+                $expr = JsonPathSql::extract($query, (string) $column->getJsonPath());
+
+                if ($isCursorMode && $column->hasCoalesce()) {
+                    $coalesceExpr = $this->buildCoalesceSql($query, $expr, $column->getCoalesceValue());
+                    $alias = '__tabula_sort_'.$column->getKey();
+                    $this->ensureBaseStarSelect($query);
+                    $query->selectRaw($coalesceExpr.' AS '.$query->getGrammar()->wrap($alias));
+                    $query->orderBy($alias, $direction);
+
+                    continue;
+                }
+
+                if ($nulls !== null && ! $isCursorMode) {
+                    $this->applyPortableRawSort($query, $expr, $direction, $nulls);
+
+                    continue;
+                }
+
+                $query->orderByRaw("{$expr} ".strtoupper($direction));
+
+                continue;
+            }
+
+            if ($isCursorMode && $column->hasCoalesce()) {
+                $wrapped = $query->getGrammar()->wrap($column->getAttribute());
+                $coalesceExpr = $this->buildCoalesceSql($query, $wrapped, $column->getCoalesceValue());
+                $alias = '__tabula_sort_'.$column->getKey();
+                $this->ensureBaseStarSelect($query);
+                $query->selectRaw($coalesceExpr.' AS '.$query->getGrammar()->wrap($alias));
+                $query->orderBy($alias, $direction);
+
+                continue;
+            }
+
+            if ($nulls !== null && ! $isCursorMode) {
+                $wrapped = $query->getGrammar()->wrap($column->getAttribute());
+                $this->applyPortableRawSort($query, $wrapped, $direction, $nulls);
+
+                continue;
+            }
+
+            $query->orderBy($column->getAttribute(), $direction);
+        }
+
+        $rowKey = $this->qualifyKeyColumn($query, $context);
+
+        if ($lastCol === null || ($lastCol->getAttribute() !== $rowKey && $lastCol->getKey() !== $rowKey)) {
+            $query->orderBy($rowKey, $lastDirection ?? 'asc');
+        }
+    }
+
+    private function applyPortableRawSort(Builder $query, string $wrappedExpr, string $direction, ?NullsPosition $nulls): void
+    {
+        $dirSql = strtoupper($direction);
+
+        if ($nulls === null) {
+            $query->orderByRaw("{$wrappedExpr} {$dirSql}");
+
+            return;
+        }
+
+        $driver = $query->getConnection()->getDriverName();
+
+        if (in_array($driver, ['pgsql', 'sqlite'], true)) {
+            $nullsSql = $nulls === NullsPosition::First ? 'NULLS FIRST' : 'NULLS LAST';
+            $query->orderByRaw("{$wrappedExpr} {$dirSql} {$nullsSql}");
+
+            return;
+        }
+
+        $whenNull = $nulls === NullsPosition::First ? 0 : 1;
+        $whenNotNull = $nulls === NullsPosition::First ? 1 : 0;
+        $query->orderByRaw("CASE WHEN {$wrappedExpr} IS NULL THEN {$whenNull} ELSE {$whenNotNull} END ASC");
+        $query->orderByRaw("{$wrappedExpr} {$dirSql}");
+    }
+
+    private function ensureBaseStarSelect(Builder $query): void
+    {
+        if ($query->columns === null) {
+            $from = is_string($query->from) && $query->from !== '' ? "{$query->from}.*" : '*';
+            $query->select([$from]);
+        }
+    }
+
+    private function buildCoalesceSql(Builder $query, string $wrappedExpression, mixed $fallback): string
+    {
+        if (is_int($fallback) || is_float($fallback)) {
+            $literal = (string) $fallback;
+        } elseif (is_bool($fallback)) {
+            $literal = $fallback ? '1' : '0';
+        } elseif ($fallback === null) {
+            $literal = 'NULL';
+        } else {
+            $literal = $query->getGrammar()->quoteString((string) $fallback);
+        }
+
+        return "COALESCE({$wrappedExpression}, {$literal})";
+    }
+
+    private function qualifyKeyColumn(Builder $query, TableQueryContext $context): string
+    {
+        return $this->keyColumn !== '' ? $this->keyColumn : $context->config->getRowKey();
+    }
+
+    private function closureAcceptsBaseQuery(Closure $callback): bool
+    {
+        $params = (new ReflectionFunction($callback))->getParameters();
+
+        if ($params === []) {
+            return true;
+        }
+
+        $type = $params[0]->getType();
+
+        return ! ($type instanceof ReflectionNamedType && $type->getName() === \Illuminate\Database\Eloquent\Builder::class);
+    }
+
+    private function assertQueryContext(object $context): TableQueryContext
+    {
+        if (! $context instanceof TableQueryContext) {
+            throw new InvalidArgumentException(sprintf(
+                'QueryBuilderDataSource expects a %s context, %s given.',
+                TableQueryContext::class,
+                $context::class,
+            ));
+        }
+
+        return $context;
+    }
+}

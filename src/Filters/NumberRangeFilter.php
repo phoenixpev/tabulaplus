@@ -44,6 +44,11 @@ class NumberRangeFilter extends Filter
         return $this;
     }
 
+    public function getMultiplier(): int|float
+    {
+        return $this->multiplier;
+    }
+
     public function min(int|float|null $min): static
     {
         $this->min = $min;

@@ -1,0 +1,18 @@
+<script setup lang="ts">
+import type { ViewModeComponentProps } from '@tabula'
+
+const props = defineProps<ViewModeComponentProps>()
+</script>
+
+<template>
+  <div class="tabula-custom-view-mode" data-view="{{ modeKey }}">
+    <div v-if="props.rows.length === 0" class="p-6 text-center text-sm text-muted-foreground">
+      No rows to display.
+    </div>
+    <div v-else class="divide-y">
+      <div v-for="row in props.rows" :key="row._key" class="py-2 px-3">
+        {{ row._key }}
+      </div>
+    </div>
+  </div>
+</template>
