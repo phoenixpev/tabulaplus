@@ -1,0 +1,378 @@
+import type { FilterValue, SortClause } from './state'
+
+export type PaginationMode = 'offset' | 'simple' | 'cursor' | 'load_more'
+
+export type CountStrategy = 'exact' | 'estimated' | 'capped' | 'cached'
+
+export type TransportMode = 'tanstack-query' | 'inertia' | 'fetch'
+
+export type TableDensity = 'compact' | 'comfortable' | 'spacious'
+
+export type ColumnAlignment = 'left' | 'center' | 'right'
+
+export type NullsPosition = 'first' | 'last'
+
+export type PinPosition = 'left' | 'right'
+
+export type WrapMode = 'truncate' | 'wrap' | 'nowrap'
+
+export type FilterLayout = 'toolbar' | 'popover' | 'header_row' | 'sidebar'
+
+export type ActionVariant = 'default' | 'primary' | 'secondary' | 'danger'
+
+export type ActionResultStatus = 'success' | 'info' | 'warning' | 'error'
+
+export type SemanticTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'muted'
+
+export type RouteDispatch = 'inertia' | 'fetch' | 'browser' | 'download'
+
+export type FilterType =
+    | 'select'
+    | 'multi_select'
+    | 'boolean'
+    | 'date_range'
+    | 'number_range'
+    | 'trashed'
+    | 'has_relation'
+    | 'query_builder'
+    | 'callback'
+    | (string & {})
+
+export interface TableCapabilities {
+    search: boolean
+    multi_sort: boolean
+    max_sort_columns: number
+    column_visibility: boolean
+    column_ordering: boolean
+    column_pinning: boolean
+    column_resizing: boolean
+    density_toggle: boolean
+    keyboard_navigation: boolean
+    row_expanding: boolean
+    row_selection: boolean
+    select_all_matching: boolean
+    selection_summaries: boolean
+    saved_views: boolean
+    shared_views: boolean
+    component_interactions: boolean
+    precognition: boolean
+    batch_cell_editing: boolean
+    row_pinning: boolean
+    highlight_search: boolean
+    context_menu: boolean
+    exports: boolean
+    imports: boolean
+    printable: boolean
+    reorderable: boolean
+    shareable_snapshots: boolean
+}
+
+export interface ActionConfirmSchema {
+    title: string
+    message: string
+    confirm_label?: string | undefined
+    cancel_label?: string | undefined
+}
+
+export interface ActionFieldOption {
+    value: string
+    label: string
+}
+
+export interface ActionFieldSchema {
+    name: string
+    label: string
+    type: 'text' | 'textarea' | 'number' | 'select' | 'checkbox' | 'date' | (string & {})
+    placeholder?: string | null | undefined
+    default?: unknown
+    options?: ActionFieldOption[] | undefined
+    required?: boolean | undefined
+    rules?: readonly string[] | undefined
+    visible_when?: Record<string, unknown> | null | undefined
+    required_when?: Record<string, unknown> | null | undefined
+}
+
+export interface ActionRouteSchema {
+    url?: string | undefined
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+    dispatch: RouteDispatch
+    open_in_new_tab: boolean
+    payload?: Record<string, unknown> | undefined
+    refresh_after: boolean
+}
+
+export interface ActionFrontendSchema {
+    event: string
+    data: Record<string, unknown>
+}
+
+export interface ActionModalSchema {
+    component: string
+    presentation?: 'modal' | 'slide_over' | undefined
+    drawer_width?: 'md' | 'lg' | 'xl' | '2xl' | undefined
+    props?: Record<string, unknown> | undefined
+    lazy?: boolean | undefined
+}
+
+interface ActionSchemaBase {
+    key: string
+    label: string
+    icon: string | null
+    variant: ActionVariant
+    confirm: ActionConfirmSchema | null
+    fields: ActionFieldSchema[]
+    match_columns?: string[] | undefined
+    match_reason?: string | null | undefined
+    max_records?: number | undefined
+}
+
+export interface FunctionActionSchema extends ActionSchemaBase {
+    type: 'function'
+    route: null
+    frontend: null
+    modal?: null | undefined
+}
+
+export interface RouteActionSchema extends ActionSchemaBase {
+    type: 'route'
+    route: ActionRouteSchema
+    frontend: null
+    modal?: null | undefined
+}
+
+export interface FrontendActionSchema extends ActionSchemaBase {
+    type: 'frontend'
+    route: null
+    frontend: ActionFrontendSchema
+    modal?: null | undefined
+}
+
+export interface ModalActionSchema extends ActionSchemaBase {
+    type: 'modal'
+    route: null
+    frontend: null
+    modal: ActionModalSchema
+}
+
+export interface DownloadActionSchema extends ActionSchemaBase {
+    type: 'download'
+    route: null
+    frontend: null
+    modal?: null | undefined
+}
+
+export interface GroupActionSchema extends ActionSchemaBase {
+    type: 'group'
+    actions: ActionSchema[]
+    route?: null | undefined
+    frontend?: null | undefined
+    modal?: null | undefined
+}
+
+export type ActionSchema =
+    | FunctionActionSchema
+    | RouteActionSchema
+    | FrontendActionSchema
+    | ModalActionSchema
+    | DownloadActionSchema
+    | GroupActionSchema
+
+export interface ColumnComponentInteractionSchema {
+    name: string
+    confirm?: ActionConfirmSchema | null | undefined
+}
+
+export interface ColumnComponentSchema {
+    name: string
+    props: Record<string, unknown>
+    interactions: ColumnComponentInteractionSchema[]
+}
+
+export interface ColumnSchema {
+    key: string
+    label: string
+    description: string | null
+    unit: string | null
+    dynamic: boolean
+    align: ColumnAlignment
+    sortable: boolean
+    nulls: NullsPosition | null
+    searchable: boolean
+    toggleable: boolean
+    hidden_by_default: boolean
+    pinnable: boolean
+    default_pin: PinPosition | null
+    width: string | null
+    min_width: string | null
+    max_width?: string | null | undefined
+    resizable?: boolean | undefined
+    wrap?: WrapMode | undefined
+    component: ColumnComponentSchema
+    meta: Record<string, unknown>
+}
+
+export interface FilterOption {
+    value: string
+    label: string
+    tone?: SemanticTone | undefined
+}
+
+export interface FilterSchema {
+    key: string
+    label: string
+    type: FilterType
+    placeholder: string | null
+    default: FilterValue | undefined
+    options?: FilterOption[] | undefined
+    multiple?: boolean | undefined
+    searchable?: boolean | undefined
+    async?: boolean | undefined
+    depends_on?: string | null | undefined
+    disabled_when_parent_empty?: boolean | undefined
+    multiplier?: number | undefined
+    meta: Record<string, unknown>
+}
+
+export interface FilterPresetSchema {
+    key: string
+    label: string
+}
+
+export interface TableTabSchema {
+    key: string
+    label: string
+    badge_tone: SemanticTone
+    defaults: Record<string, unknown> | null
+}
+
+export interface TableViewModeSchema {
+    key: string
+    label: string
+    icon: string | null
+    component: string
+    default: boolean
+    props: Record<string, unknown>
+}
+
+export interface ColumnGroupSchema {
+    key: string
+    label: string
+    columns: string[]
+    align?: ColumnAlignment | undefined
+    meta?: Record<string, unknown> | undefined
+}
+
+export interface ColumnSetSchema {
+    key: string
+    label: string
+    columns: string[]
+}
+
+export interface SelectionConfigSchema {
+    enabled: boolean
+    select_all_matching: boolean
+    summaries: string[]
+    match_columns: string[]
+    match_reason: string | null
+}
+
+export interface EmptyStateSchema {
+    heading: string
+    description: string
+    icon: string | null
+    action: ActionSchema | null
+    filtered_heading: string
+    filtered_description: string
+}
+
+export interface SearchSchema {
+    placeholder: string
+    debounce_ms: number
+    min_length: number
+    max_length: number
+    structured?: boolean | undefined
+}
+
+export interface ExportFormatSchema {
+    key: string
+    label: string
+}
+
+export interface ExportSchema {
+    formats: ExportFormatSchema[]
+    allow_column_selection: boolean
+    allow_scope_selection: boolean
+}
+
+export interface MobileLayoutSchema {
+    mode: 'scroll' | 'cards' | 'auto'
+    breakpoint: string
+}
+
+export interface QuickCreateSchema {
+    position?: 'top' | 'bottom' | undefined
+    fields: ActionFieldSchema[]
+}
+
+export interface BroadcastSchema {
+    channel: string
+    events: string[]
+    mode: 'banner' | 'auto_refresh' | 'patch_row'
+}
+
+export interface RowComponentSchema {
+    name: string
+    props: Record<string, unknown>
+    interactions: ColumnComponentInteractionSchema[]
+}
+
+export interface GroupByOptionSchema {
+    key: string
+    label: string
+}
+
+export interface TableSchema {
+    name: string
+    schema_version: number
+    inertia_prop: string
+    url_param_prefix: string | null
+    transport: TransportMode
+    row_key: string
+    pagination_mode: PaginationMode
+    count_strategy?: CountStrategy | undefined
+    per_page_options: number[]
+    default_per_page: number
+    default_sort: SortClause[]
+    capabilities: TableCapabilities
+    locale: string
+    dir: 'ltr' | 'rtl'
+    timezone: string
+    i18n: Record<string, unknown>
+    theme?: string | undefined
+    view_modes: TableViewModeSchema[]
+    group_by_options: GroupByOptionSchema[]
+    column_sets: ColumnSetSchema[]
+    charts_enabled: boolean
+    filter_layout: FilterLayout
+    selection: SelectionConfigSchema
+    quick_create: QuickCreateSchema | null
+    mobile_layout: MobileLayoutSchema
+    broadcast: BroadcastSchema | null
+    poll_interval_ms: number | null
+    default_density: TableDensity
+    column_groups: ColumnGroupSchema[]
+    tabs: TableTabSchema[]
+    filter_presets?: FilterPresetSchema[] | undefined
+    header_actions: ActionSchema[]
+    empty_state: EmptyStateSchema
+    search: SearchSchema | null
+    row_component: RowComponentSchema | null
+    columns: ColumnSchema[]
+    filters: FilterSchema[]
+    row_actions: ActionSchema[]
+    bulk_actions: ActionSchema[]
+    exports: ExportSchema | null
+    preference_driver: string
+    state_driver?: string | undefined
+    command_palette?: boolean | undefined
+}

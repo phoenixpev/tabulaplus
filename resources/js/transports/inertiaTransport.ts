@@ -1,0 +1,361 @@
+import { computed, onScopeDispose, shallowRef, toValue, watch } from 'vue'
+import { router } from '@inertiajs/vue3'
+import type { TableQueryState } from '../types/state'
+import type { TableSchema } from '../types/schema'
+import type {
+    InertiaTransportOptions,
+    TableTransport,
+    TransportConnection,
+    TransportContext,
+} from '../types/transport'
+import type { TableInitialPayload, TableRow } from '../types/wire'
+import { createDefaultHttpClient } from './httpClient'
+import { createBaseTransportWriteMethods } from './types'
+
+type CancelHandle = { cancel: () => void }
+
+type QueryParamValue =
+    | string
+    | number
+    | boolean
+    | null
+    | undefined
+    | QueryParamValue[]
+    | { [key: string]: QueryParamValue }
+
+function toFormDataValue(value: unknown): QueryParamValue {
+    if (
+        value === null ||
+        value === undefined ||
+        typeof value === 'string' ||
+        typeof value === 'number' ||
+        typeof value === 'boolean'
+    ) {
+        return value
+    }
+
+    if (Array.isArray(value)) {
+        return value.map(toFormDataValue)
+    }
+
+    if (typeof value === 'object') {
+        const record: Record<string, QueryParamValue> = {}
+        for (const [k, v] of Object.entries(value)) {
+            record[k] = toFormDataValue(v)
+        }
+        return record
+    }
+
+    return String(value)
+}
+
+function areSortsEqual(
+    a: readonly { column: string; direction: string }[],
+    b: readonly { column: string; direction: string }[],
+): boolean {
+    if (a.length !== b.length) {
+        return false
+    }
+    return a.every((entry, idx) => entry.column === b[idx]?.column && entry.direction === b[idx]?.direction)
+}
+
+function canonicalizeJsonValue(value: unknown): unknown {
+    if (Array.isArray(value)) {
+        return value.map(canonicalizeJsonValue)
+    }
+
+    if (value !== null && typeof value === 'object') {
+        const sortedEntries = Object.entries(value).sort(([a], [b]) =>
+            a < b ? -1 : a > b ? 1 : 0,
+        )
+        const canonical: Record<string, unknown> = Object.create(null)
+        for (const [key, entryValue] of sortedEntries) {
+            if (entryValue !== undefined) {
+                canonical[key] = canonicalizeJsonValue(entryValue)
+            }
+        }
+        return canonical
+    }
+
+    return value
+}
+
+function serializeStateKey(state: TableQueryState): string {
+    return JSON.stringify(canonicalizeJsonValue(state))
+}
+
+function buildInertiaVisitParams(
+    state: TableQueryState,
+    schema: TableSchema,
+): Record<string, QueryParamValue> {
+    const inner: Record<string, QueryParamValue> = {}
+
+    if (state.cursor !== null && state.cursor !== '') {
+        inner['cursor'] = state.cursor
+    } else if (state.page > 1) {
+        inner['page'] = state.page
+    }
+
+    if (state.per_page !== schema.default_per_page) {
+        inner['per_page'] = state.per_page
+    }
+
+    if (state.search !== '') {
+        inner['search'] = state.search
+    }
+
+    if (!areSortsEqual(state.sort, schema.default_sort)) {
+        inner['sort'] = state.sort.map((clause) => ({
+            column: clause.column,
+            direction: clause.direction,
+        }))
+    }
+
+    const activeFilters: Record<string, QueryParamValue> = {}
+    for (const [key, val] of Object.entries(state.filters)) {
+        if (val === null || val === undefined || val === '') {
+            continue
+        }
+        if (Array.isArray(val) && val.length === 0) {
+            continue
+        }
+        activeFilters[key] = toFormDataValue(val)
+    }
+    if (Object.keys(activeFilters).length > 0) {
+        inner['filters'] = activeFilters
+    }
+
+    const defaultTab = schema.tabs[0]?.key ?? null
+    if (state.tab !== null && state.tab !== '' && state.tab !== defaultTab) {
+        inner['tab'] = state.tab
+    }
+
+    if (state.filter_presets.length > 0) {
+        inner['filter_presets'] = [...state.filter_presets]
+    }
+
+    if (state.group_by !== null && state.group_by !== '') {
+        inner['group_by'] = state.group_by
+    }
+
+    if (state.view !== null && state.view !== '') {
+        inner['view'] = state.view
+    }
+
+    if (state.mode !== '' && state.mode !== 'table') {
+        inner['mode'] = state.mode
+    }
+
+    if (schema.url_param_prefix !== null && schema.url_param_prefix !== '') {
+        return Object.keys(inner).length > 0
+            ? { [schema.url_param_prefix]: inner }
+            : {}
+    }
+
+    return inner
+}
+
+export function createInertiaTransport(
+    options: InertiaTransportOptions = {},
+): TableTransport {
+    const defaultClient = options.httpClient ?? createDefaultHttpClient()
+    let activeRefresh: ((opts?: { forceWriteConnection?: boolean | undefined }) => Promise<void>) | null =
+        null
+    let activePrefetch: ((state: TableQueryState) => void) | null = null
+
+    return {
+        mode: 'inertia',
+        ...createBaseTransportWriteMethods(defaultClient),
+
+        connect<TBoundRow extends TableRow = TableRow>(
+            context: TransportContext<TBoundRow>,
+        ): TransportConnection<TBoundRow> {
+            const initialPayload = toValue(context.initial)
+            const currentPayload = shallowRef<TableInitialPayload<TBoundRow['cells'], TBoundRow>>(
+                initialPayload,
+            )
+            const isFetching = shallowRef(false)
+            const error = shallowRef<Error | null>(null)
+            const lastLoadedStateKey = shallowRef(serializeStateKey(initialPayload.state))
+
+            let requestSeq = 0
+            let activeCancelToken: CancelHandle | null = null
+
+            function cancelCurrentVisit(): void {
+                if (activeCancelToken !== null) {
+                    activeCancelToken.cancel()
+                    activeCancelToken = null
+                }
+            }
+
+            onScopeDispose(cancelCurrentVisit)
+
+            watch(
+                () => toValue(context.initial),
+                (nextInitial) => {
+                    currentPayload.value = nextInitial
+                    context.schemaHash.value = nextInitial.schema_hash
+                    lastLoadedStateKey.value = serializeStateKey(nextInitial.state)
+                    isFetching.value = false
+                    error.value = null
+                },
+            )
+
+            function resolvePageUrl(): string {
+                const configured = context.endpoints.value.page
+                if (configured !== null && configured !== '') {
+                    return configured
+                }
+                if (typeof window !== 'undefined') {
+                    return window.location.pathname
+                }
+                return '/'
+            }
+
+            function visitState(state: TableQueryState): void {
+                cancelCurrentVisit()
+                const seq = ++requestSeq
+                const params = buildInertiaVisitParams(state, context.schema.value)
+                const inertiaProp = context.schema.value.inertia_prop
+
+                router.get(resolvePageUrl(), params, {
+                    only: [inertiaProp],
+                    preserveState: true,
+                    preserveScroll: true,
+                    replace: true,
+                    onCancelToken: (token) => {
+                        if (seq === requestSeq) {
+                            activeCancelToken = token
+                        } else {
+                            token.cancel()
+                        }
+                    },
+                    onStart: () => {
+                        if (seq === requestSeq) {
+                            isFetching.value = true
+                            error.value = null
+                        }
+                    },
+                    onError: (errors) => {
+                        if (seq === requestSeq) {
+                            const firstErr = Object.values(errors)[0]
+                            error.value = new Error(
+                                typeof firstErr === 'string' && firstErr !== ''
+                                    ? firstErr
+                                    : 'Failed to load table data.',
+                            )
+                        }
+                    },
+                    onFinish: () => {
+                        if (seq === requestSeq) {
+                            isFetching.value = false
+                            activeCancelToken = null
+                        }
+                    },
+                })
+            }
+
+            watch(
+                () => serializeStateKey(context.queryState.value),
+                (nextKey) => {
+                    if (nextKey === lastLoadedStateKey.value) {
+                        return
+                    }
+                    visitState(context.queryState.value)
+                },
+            )
+
+            function refresh(refreshOptions?: {
+                forceWriteConnection?: boolean | undefined
+            }): Promise<void> {
+                const seq = ++requestSeq
+                const inertiaProp = context.schema.value.inertia_prop
+
+                return new Promise<void>((resolve) => {
+                    router.reload({
+                        only: [inertiaProp],
+                        ...(refreshOptions?.forceWriteConnection
+                            ? { headers: { 'X-Tabula-Fresh': '1' } }
+                            : {}),
+                        onStart: () => {
+                            if (seq === requestSeq) {
+                                isFetching.value = true
+                                error.value = null
+                            }
+                        },
+                        onError: (errors) => {
+                            if (seq === requestSeq) {
+                                const firstErr = Object.values(errors)[0]
+                                error.value = new Error(
+                                    typeof firstErr === 'string' && firstErr !== ''
+                                        ? firstErr
+                                        : 'Failed to refresh table data.',
+                                )
+                            }
+                        },
+                        onFinish: () => {
+                            if (seq === requestSeq) {
+                                isFetching.value = false
+                            }
+                            resolve()
+                        },
+                    })
+                })
+            }
+
+            function prefetchPage(state: TableQueryState): void {
+                const params = buildInertiaVisitParams(state, context.schema.value)
+                router.prefetch?.(resolvePageUrl(), {
+                    method: 'get',
+                    data: params,
+                    only: [context.schema.value.inertia_prop],
+                    preserveState: true,
+                    preserveScroll: true,
+                })
+            }
+
+            activeRefresh = refresh
+            activePrefetch = prefetchPage
+
+            return {
+                rows: computed(() => currentPayload.value.data),
+                dynamic: computed(() => currentPayload.value.dynamic),
+                meta: computed(() => currentPayload.value.meta),
+                summaries: computed(() => currentPayload.value.summaries),
+                groups: computed(() => currentPayload.value.groups),
+                charts: computed(() => currentPayload.value.charts),
+                debug: computed(() => currentPayload.value.debug),
+                serverState: computed(() => currentPayload.value.state),
+                isFetching: computed(() => isFetching.value),
+                isPlaceholderData: computed(
+                    () => isFetching.value && currentPayload.value.data.length > 0,
+                ),
+                isError: computed(() => error.value !== null),
+                error: computed(() => error.value),
+                patchRow(rowKey, nextRow) {
+                    currentPayload.value = {
+                        ...currentPayload.value,
+                        data: currentPayload.value.data.map((row) =>
+                            row._key === rowKey ? nextRow : row,
+                        ),
+                    }
+                },
+                refresh,
+                prefetchPage,
+                dispose: cancelCurrentVisit,
+            }
+        },
+
+        prefetchPage(state: TableQueryState): void {
+            activePrefetch?.(state)
+        },
+
+        async refresh(refreshOptions?: {
+            forceWriteConnection?: boolean | undefined
+        }): Promise<void> {
+            if (activeRefresh) {
+                await activeRefresh(refreshOptions)
+            }
+        },
+    }
+}
