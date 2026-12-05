@@ -33,6 +33,7 @@ use Tabula\Query\TableRequestValidator;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\RowKeyEncoderManager;
+use Tabula\TableBuilder;
 use Tabula\TableConfig;
 
 /**
@@ -67,11 +68,14 @@ final class ActionExecutor
 
     public function findAction(AbstractTable $table, string $actionKey, ?string $scope = null, ?Request $request = null): ?Action
     {
+        $config = $table->resolveConfig();
+        $builder = TableBuilder::resolve($table, $config, $request ?? Request::create('/'));
+
         $groups = match ($scope) {
-            'table' => [$table->headerActions()],
-            'row', 'detail' => [$table->rowActions()],
-            'bulk' => [$table->bulkActions()],
-            default => [$table->headerActions(), $table->rowActions(), $table->bulkActions()],
+            'table' => [$builder->headerActions()],
+            'row', 'detail' => [$builder->rowActions()],
+            'bulk' => [$builder->bulkActions()],
+            default => [$builder->headerActions(), $builder->rowActions(), $builder->bulkActions()],
         };
 
         foreach ($groups as $items) {
@@ -678,7 +682,9 @@ final class ActionExecutor
                 return null;
             }
 
-            foreach ($table->columns() as $col) {
+            $builder = TableBuilder::resolve($table, $table->resolveConfig(), $request);
+
+            foreach ($builder->columns() as $col) {
                 if ($col->isVisible($request) && $col->getKey() === $columnKey) {
                     foreach ($col->getComponent()->interactions() as $interaction) {
                         if ($interaction->getName() === $interactionName) {
@@ -817,16 +823,17 @@ final class ActionExecutor
         TableQueryState $state,
         Request $request,
     ): TableQueryContext {
+        $builder = TableBuilder::resolve($table, $config, $request);
         $visibleColumns = [];
 
-        foreach ($table->columns() as $col) {
+        foreach ($builder->columns() as $col) {
             if ($col->isVisible($request)) {
                 $visibleColumns[] = $col;
             }
         }
 
         $visibleFilters = array_values(array_filter(
-            $table->filters(),
+            $builder->filters(),
             static fn (Filter $filter): bool => $filter->isVisible($request),
         ));
 

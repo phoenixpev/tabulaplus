@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Router;
+use Illuminate\Support\Facades\URL;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Exceptions\AmbiguousTableRouteException;
@@ -118,6 +119,10 @@ final class TableRouteRegistry
         $urls = [];
 
         foreach ($definition->endpoints as $capability => $routeName) {
+            if (in_array($capability, ['export.status', 'export.download', 'import.status', 'import.errors'], true)) {
+                continue;
+            }
+
             $route = $routes->getByName($routeName);
 
             if ($route === null) {
@@ -155,6 +160,8 @@ final class TableRouteRegistry
             $key = match ($capability) {
                 'action.modal' => 'action_modal',
                 'action.status' => 'action_status',
+                'import.template' => 'import_template',
+                'import.preview' => 'import_preview',
                 default => $capability,
             };
 
@@ -168,18 +175,53 @@ final class TableRouteRegistry
             'action' => $urls['action'] ?? null,
             'action_modal' => $urls['action_modal'] ?? null,
             'action_status' => $urls['action_status'] ?? null,
+            'export' => $urls['export'] ?? null,
+            'import_template' => $urls['import_template'] ?? null,
+            'import_preview' => $urls['import_preview'] ?? null,
+            'import' => $urls['import'] ?? null,
+            'filter_options' => $urls['filter_options'] ?? null,
+            'row_details' => $urls['row_details'] ?? null,
+            'scoped' => $urls['scoped'] ?? null,
         ];
     }
 
     public function actionStatusUrl(AbstractTable $table, TableConfig $config, string $batchId): ?string
     {
+        return $this->buildCapabilityUrl($table, $config, 'action.status', ['batchId' => $batchId]);
+    }
+
+    public function exportStatusUrl(AbstractTable $table, TableConfig $config, string $exportId): ?string
+    {
+        return $this->buildCapabilityUrl($table, $config, 'export.status', ['exportId' => $exportId]);
+    }
+
+    public function exportDownloadSignedUrl(AbstractTable $table, TableConfig $config, string $exportId, int $ttlMinutes): ?string
+    {
+        return $this->buildSignedCapabilityUrl($table, $config, 'export.download', ['exportId' => $exportId], $ttlMinutes);
+    }
+
+    public function importStatusUrl(AbstractTable $table, TableConfig $config, string $importId): ?string
+    {
+        return $this->buildCapabilityUrl($table, $config, 'import.status', ['importId' => $importId]);
+    }
+
+    public function importErrorsSignedUrl(AbstractTable $table, TableConfig $config, string $importId, int $ttlMinutes): ?string
+    {
+        return $this->buildSignedCapabilityUrl($table, $config, 'import.errors', ['importId' => $importId], $ttlMinutes);
+    }
+
+    /**
+     * @param  array<string, string>  $capabilityParams
+     */
+    private function buildCapabilityUrl(AbstractTable $table, TableConfig $config, string $capability, array $capabilityParams): ?string
+    {
         $definition = $this->resolveForTable($table::class, $config->getRouteNamePrefix());
 
-        if ($definition === null || ! isset($definition->endpoints['action.status'])) {
+        if ($definition === null || ! isset($definition->endpoints[$capability])) {
             return null;
         }
 
-        $routeName = $definition->endpoints['action.status'];
+        $routeName = $definition->endpoints[$capability];
         $route = $this->router->getRoutes()->getByName($routeName);
 
         if ($route === null) {
@@ -190,14 +232,56 @@ final class TableRouteRegistry
         $routeParams = [];
 
         foreach ($route->parameterNames() as $paramName) {
-            if ($paramName === 'batchId') {
-                $routeParams['batchId'] = $batchId;
+            if (array_key_exists($paramName, $capabilityParams)) {
+                $routeParams[$paramName] = $capabilityParams[$paramName];
             } elseif (array_key_exists($paramName, $normalizedParams)) {
                 $routeParams[$paramName] = $normalizedParams[$paramName];
             }
         }
 
         return route($routeName, $routeParams, $route->getDomain() !== null);
+    }
+
+    /**
+     * @param  array<string, string>  $capabilityParams
+     */
+    private function buildSignedCapabilityUrl(
+        AbstractTable $table,
+        TableConfig $config,
+        string $capability,
+        array $capabilityParams,
+        int $ttlMinutes,
+    ): ?string {
+        $definition = $this->resolveForTable($table::class, $config->getRouteNamePrefix());
+
+        if ($definition === null || ! isset($definition->endpoints[$capability])) {
+            return null;
+        }
+
+        $routeName = $definition->endpoints[$capability];
+        $route = $this->router->getRoutes()->getByName($routeName);
+
+        if ($route === null) {
+            return null;
+        }
+
+        $normalizedParams = $this->normalizeRouteParameters($table->context()->routeParameters());
+        $routeParams = [];
+
+        foreach ($route->parameterNames() as $paramName) {
+            if (array_key_exists($paramName, $capabilityParams)) {
+                $routeParams[$paramName] = $capabilityParams[$paramName];
+            } elseif (array_key_exists($paramName, $normalizedParams)) {
+                $routeParams[$paramName] = $normalizedParams[$paramName];
+            }
+        }
+
+        return URL::temporarySignedRoute(
+            $routeName,
+            now()->addMinutes(max(1, $ttlMinutes)),
+            $routeParams,
+            $route->getDomain() !== null,
+        );
     }
 
     /**
@@ -250,6 +334,16 @@ final class TableRouteRegistry
             $context = $context->withoutRouteParams(['action']);
         } elseif ($routeName === ($definition->endpoints['action.status'] ?? null)) {
             $context = $context->withoutRouteParams(['batchId']);
+        } elseif (in_array($routeName, [
+            $definition->endpoints['export.status'] ?? null,
+            $definition->endpoints['export.download'] ?? null,
+        ], true)) {
+            $context = $context->withoutRouteParams(['exportId']);
+        } elseif (in_array($routeName, [
+            $definition->endpoints['import.status'] ?? null,
+            $definition->endpoints['import.errors'] ?? null,
+        ], true)) {
+            $context = $context->withoutRouteParams(['importId']);
         }
 
         /** @var AbstractTable<mixed> $table */

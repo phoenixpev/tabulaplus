@@ -1,0 +1,448 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tabula\Jobs;
+
+use Generator;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Bus\Queueable;
+use Illuminate\Container\Container;
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Foundation\Bus\Dispatchable;
+use Illuminate\Http\Request;
+use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Support\Facades\Storage;
+use RuntimeException;
+use Tabula\AbstractTable;
+use Tabula\Columns\Column;
+use Tabula\Columns\CountColumn;
+use Tabula\Columns\ExistsColumn;
+use Tabula\Columns\SumColumn;
+use Tabula\Components\Cells\MaskedTextCell;
+use Tabula\Events\TableExportCompleted;
+use Tabula\Events\TableExportFailed;
+use Tabula\Exports\ExportConfig;
+use Tabula\Exports\ExportManager;
+use Tabula\Exports\ExportStatusManager;
+use Tabula\Filters\Filter;
+use Tabula\Query\TableExecutionContext;
+use Tabula\Query\TableQueryContext;
+use Tabula\Query\TableQueryEngine;
+use Tabula\Query\TableQueryState;
+use Tabula\Routing\TableRouteRegistry;
+use Tabula\TableBuilder;
+use Tabula\TableConfig;
+use Throwable;
+
+/**
+ * Queued table export generator chunking rows via keyset pagination, running afterPaginate per chunk, and storing the resulting file on disk.
+ */
+final class GenerateTableExportJob implements ShouldQueue
+{
+    use Dispatchable;
+    use InteractsWithQueue;
+    use Queueable;
+
+    /**
+     * @param  list<string>  $columnKeys
+     * @param  list<string|int>  $rawIds
+     * @param  list<string|int>  $excludedIds
+     * @param  list<list<scalar|null>>  $metadataHeader
+     */
+    public function __construct(
+        public readonly string $exportId,
+        public readonly TableExecutionContext $executionContext,
+        public readonly string $format,
+        public readonly string $scope,
+        public readonly array $columnKeys,
+        public readonly array $rawIds = [],
+        public readonly array $excludedIds = [],
+        public readonly string $filename = 'export',
+        public readonly array $metadataHeader = [],
+        public readonly ?string $watermark = null,
+        public readonly ?string $password = null,
+        public readonly bool $sanitizeFormulas = true,
+        public readonly int $chunkSize = 1000,
+    ) {}
+
+    public function handle(
+        ExportManager $exportManager,
+        ExportStatusManager $statusManager,
+        TableQueryEngine $engine,
+        TableRouteRegistry $routeRegistry,
+    ): void {
+        $table = null;
+        $request = null;
+
+        try {
+            ['table' => $table, 'request' => $request, 'state' => $state, 'config' => $config] = $this->executionContext->rehydrate();
+
+            if (! $table->authorize($request)) {
+                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            }
+
+            $exportConfig = $table->export();
+
+            if (! $exportConfig instanceof ExportConfig || ! $exportConfig->isAuthorized($request)) {
+                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            }
+
+            $statusManager->update($this->exportId, [
+                'status' => 'processing',
+            ]);
+
+            $builder = TableBuilder::resolve($table, $config, $request);
+            $exportColumns = $this->resolveExportColumns($builder, $request);
+
+            $visibleColumns = array_values(array_filter(
+                $builder->columns(),
+                static fn (Column $c): bool => $c->isVisible($request),
+            ));
+            $visibleFilters = array_values(array_filter(
+                $builder->filters(),
+                static fn (Filter $f): bool => $f->isVisible($request),
+            ));
+
+            $queryContext = new TableQueryContext(
+                table: $table,
+                config: $config,
+                state: $state,
+                request: $request,
+                visibleColumns: $visibleColumns,
+                visibleFilters: $visibleFilters,
+                endpoint: 'export',
+            );
+
+            $query = $this->buildExportQuery($table, $config, $state, $queryContext, $engine, $exportColumns);
+
+            $driver = $exportManager->driver($this->format, [
+                'metadata_header' => $this->metadataHeader,
+                'watermark' => $this->watermark,
+                'password' => $this->password,
+                'sanitize_formulas' => $this->sanitizeFormulas,
+            ]);
+
+            $headers = array_map(static fn (Column $col): string => $col->getLabel(), $exportColumns);
+            $processed = 0;
+
+            $rowsGenerator = $this->buildChunkedGenerator(
+                table: $table,
+                config: $config,
+                state: $state,
+                query: $query,
+                queryContext: $queryContext,
+                exportColumns: $exportColumns,
+                request: $request,
+                onChunkProcessed: function (int $chunkCount) use ($statusManager, &$processed): void {
+                    $processed += $chunkCount;
+                    $statusManager->update($this->exportId, [
+                        'status' => 'processing',
+                        'processed_rows' => $processed,
+                    ]);
+                },
+            );
+
+            $tempBase = tempnam(sys_get_temp_dir(), 'tabula_exp_');
+
+            if ($tempBase === false) {
+                throw new RuntimeException('Unable to allocate temporary file for export generation.');
+            }
+
+            $localTemp = $tempBase.'.'.$driver->extension();
+            @unlink($tempBase);
+
+            $disk = $this->resolveExportDisk();
+            $storagePrefix = trim($this->resolveExportPath(), '/');
+            $downloadFilename = $this->normalizeDownloadFilename($this->filename, $driver->extension());
+            $storagePath = ($storagePrefix !== '' ? $storagePrefix.'/' : '').$this->exportId.'-'.$downloadFilename;
+
+            try {
+                $driver->writeToFile($localTemp, $headers, $rowsGenerator);
+
+                $stream = fopen($localTemp, 'rb');
+
+                if ($stream === false) {
+                    throw new RuntimeException("Unable to open generated export temp file [{$localTemp}].");
+                }
+
+                try {
+                    Storage::disk($disk)->put($storagePath, $stream);
+                } finally {
+                    fclose($stream);
+                }
+            } finally {
+                @unlink($localTemp);
+            }
+
+            $ttlMinutes = $statusManager->ttlMinutes();
+            $downloadUrl = $routeRegistry->exportDownloadSignedUrl($table, $config, $this->exportId, $ttlMinutes);
+
+            $statusManager->update($this->exportId, [
+                'status' => 'completed',
+                'processed_rows' => $processed,
+                'total_rows' => $processed,
+                'disk' => $disk,
+                'path' => $storagePath,
+                'filename' => $downloadFilename,
+                'download_url' => $downloadUrl,
+                'expires_at' => now()->addMinutes($ttlMinutes)->toIso8601String(),
+            ]);
+
+            $container = Container::getInstance();
+
+            if ($container->bound('events')) {
+                $container->make('events')->dispatch(new TableExportCompleted(
+                    tableClass: $table::class,
+                    tableName: $table->name(),
+                    exportId: $this->exportId,
+                    format: $this->format,
+                    disk: $disk,
+                    path: $storagePath,
+                    rowCount: $processed,
+                    downloadUrl: $downloadUrl,
+                    user: $request->user(),
+                ));
+            }
+        } catch (Throwable $e) {
+            $statusManager->update($this->exportId, [
+                'status' => 'failed',
+                'error' => $e->getMessage(),
+            ]);
+
+            $container = Container::getInstance();
+
+            if ($container->bound('events') && $table instanceof AbstractTable) {
+                $container->make('events')->dispatch(new TableExportFailed(
+                    tableClass: $table::class,
+                    tableName: $table->name(),
+                    exportId: $this->exportId,
+                    format: $this->format,
+                    error: $e->getMessage(),
+                    user: $request?->user(),
+                ));
+            }
+
+            throw $e;
+        }
+    }
+
+    /**
+     * @return list<Column<mixed>>
+     */
+    private function resolveExportColumns(TableBuilder $builder, Request $request): array
+    {
+        $byKey = [];
+
+        foreach ($builder->columns() as $col) {
+            if ($col->isVisible($request)) {
+                $byKey[$col->getKey()] = $col;
+            }
+        }
+
+        $selected = [];
+
+        foreach ($this->columnKeys as $key) {
+            if (! isset($byKey[$key])) {
+                continue;
+            }
+
+            $col = $byKey[$key];
+
+            if (! $col->isExportable()) {
+                continue;
+            }
+
+            $component = $col->getComponent();
+
+            if ($component instanceof MaskedTextCell && ! $component->allowsExportUnmasked($request)) {
+                continue;
+            }
+
+            $selected[] = $col;
+        }
+
+        return $selected;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  list<Column<mixed>>  $exportColumns
+     * @return Builder<Model>
+     */
+    private function buildExportQuery(
+        AbstractTable $table,
+        TableConfig $config,
+        TableQueryState $state,
+        TableQueryContext $queryContext,
+        TableQueryEngine $engine,
+        array $exportColumns,
+    ): Builder {
+        $rowKey = $config->getRowKey();
+
+        if ($this->scope === 'selected') {
+            $query = $table->query();
+
+            $eagerLoads = [];
+
+            foreach ($exportColumns as $col) {
+                foreach ($col->getEagerLoads() as $rel) {
+                    $eagerLoads[] = $rel;
+                }
+
+                if ($col instanceof CountColumn || $col instanceof SumColumn || $col instanceof ExistsColumn) {
+                    $col->applyAggregate($query);
+                }
+            }
+
+            if ($eagerLoads !== []) {
+                $query->with(array_values(array_unique($eagerLoads)));
+            }
+
+            $table->beforeQuery($query, $queryContext);
+            $qualifiedKey = $query->getModel()->qualifyColumn($rowKey);
+
+            return $this->rawIds === []
+                ? $query->whereRaw('1 = 0')
+                : $query->whereIn($qualifiedKey, $this->rawIds);
+        }
+
+        $query = $engine->buildScopedQuery($queryContext, forListing: true);
+        $qualifiedKey = $query->getModel()->qualifyColumn($rowKey);
+
+        if ($this->excludedIds !== []) {
+            $query->whereNotIn($qualifiedKey, $this->excludedIds);
+        }
+
+        return $query;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  Builder<Model>  $query
+     * @param  list<Column<mixed>>  $exportColumns
+     * @param  callable(int): void  $onChunkProcessed
+     * @return Generator<int, list<scalar|null>>
+     */
+    private function buildChunkedGenerator(
+        AbstractTable $table,
+        TableConfig $config,
+        TableQueryState $state,
+        Builder $query,
+        TableQueryContext $queryContext,
+        array $exportColumns,
+        Request $request,
+        callable $onChunkProcessed,
+    ): Generator {
+        if ($this->scope === 'page') {
+            $pageModels = (clone $query)
+                ->forPage(max(1, $state->page), max(1, $state->perPage))
+                ->get();
+
+            if ($pageModels->isEmpty()) {
+                return;
+            }
+
+            $pageData = $table->afterPaginate($pageModels, $queryContext);
+            $chunkContext = $queryContext->withPageData($pageData);
+            $table->authorizeMany($pageModels, $request);
+
+            foreach ($pageModels as $row) {
+                yield $this->extractRow($row, $exportColumns, $request);
+            }
+
+            $onChunkProcessed($pageModels->count());
+
+            return;
+        }
+
+        $rowKey = $config->getRowKey();
+        $qualifiedKey = $query->getModel()->qualifyColumn($rowKey);
+        $chunkSize = max(1, $this->chunkSize);
+        $lastId = null;
+
+        do {
+            $chunkQuery = (clone $query)->reorder();
+            $results = $chunkQuery->forPageAfterId($chunkSize, $lastId, $qualifiedKey)->get();
+            $count = $results->count();
+
+            if ($count === 0) {
+                break;
+            }
+
+            $pageData = $table->afterPaginate($results, $queryContext);
+            $chunkContext = $queryContext->withPageData($pageData);
+            $table->authorizeMany($results, $request);
+
+            foreach ($results as $row) {
+                yield $this->extractRow($row, $exportColumns, $request);
+                $lastId = $row->getAttribute($rowKey);
+            }
+
+            $onChunkProcessed($count);
+            unset($results, $chunkContext);
+        } while ($count === $chunkSize);
+    }
+
+    /**
+     * @param  list<Column<mixed>>  $exportColumns
+     * @return list<scalar|null>
+     */
+    private function extractRow(mixed $row, array $exportColumns, Request $request): array
+    {
+        $values = [];
+
+        foreach ($exportColumns as $column) {
+            $val = $column->formatForExport($row, $request);
+            $values[] = is_scalar($val) || $val === null ? $val : json_encode($val, JSON_THROW_ON_ERROR);
+        }
+
+        return $values;
+    }
+
+    private function normalizeDownloadFilename(string $filename, string $extension): string
+    {
+        $clean = str_replace(['"', "\r", "\n", '/', '\\'], '-', trim($filename));
+
+        if ($clean === '') {
+            $clean = 'export';
+        }
+
+        $suffix = '.'.strtolower($extension);
+
+        return str_ends_with(strtolower($clean), $suffix) ? $clean : "{$clean}{$suffix}";
+    }
+
+    private function resolveExportDisk(): string
+    {
+        $container = Container::getInstance();
+
+        if (! $container->bound('config')) {
+            return 'local';
+        }
+
+        /** @var ConfigRepository $repo */
+        $repo = $container->make('config');
+        $disk = $repo->get('tabula.exports.queue.disk', 'local');
+
+        return is_string($disk) && $disk !== '' ? $disk : 'local';
+    }
+
+    private function resolveExportPath(): string
+    {
+        $container = Container::getInstance();
+
+        if (! $container->bound('config')) {
+            return 'tabula/exports';
+        }
+
+        /** @var ConfigRepository $repo */
+        $repo = $container->make('config');
+        $path = $repo->get('tabula.exports.queue.path', 'tabula/exports');
+
+        return is_string($path) ? $path : 'tabula/exports';
+    }
+}

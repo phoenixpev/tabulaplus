@@ -13,7 +13,9 @@ use Illuminate\Routing\Router;
 use Illuminate\Support\Str;
 use Tabula\AbstractTable;
 use Tabula\Http\Controllers\TableActionController;
+use Tabula\Http\Controllers\TableExportController;
 use Tabula\Http\Controllers\TableGetController;
+use Tabula\Http\Controllers\TableImportController;
 use Tabula\Http\Controllers\TablePageController;
 use Tabula\Http\Controllers\TableSetController;
 
@@ -188,6 +190,11 @@ final class PendingTableRoute
         return $this->except(['export']);
     }
 
+    public function withoutImports(): self
+    {
+        return $this->except(['import']);
+    }
+
     public function register(): void
     {
         if ($this->registered) {
@@ -208,6 +215,14 @@ final class PendingTableRoute
         $actionUri = $baseUri === '' ? 'action' : "{$baseUri}/action";
         $actionModalUri = "{$actionUri}/{action}/modal";
         $actionStatusUri = "{$actionUri}/{batchId}";
+        $exportUri = $baseUri === '' ? 'export' : "{$baseUri}/export";
+        $exportDownloadUri = "{$exportUri}/{exportId}/download";
+        $exportStatusUri = "{$exportUri}/{exportId}";
+        $importUri = $baseUri === '' ? 'import' : "{$baseUri}/import";
+        $importTemplateUri = "{$importUri}/template";
+        $importPreviewUri = "{$importUri}/preview";
+        $importErrorsUri = "{$importUri}/{importId}/errors";
+        $importStatusUri = "{$importUri}/{importId}";
 
         $enabled = $this->resolveEnabledEndpoints();
         $ownAttributes = $this->buildOwnGroupAttributes($localName);
@@ -218,7 +233,24 @@ final class PendingTableRoute
 
         $endpoints = [];
 
-        $this->router->group($groupAttributes, function () use ($enabled, $baseUri, $dataUri, $setUri, $actionUri, $actionModalUri, $actionStatusUri, &$endpoints): void {
+        $this->router->group($groupAttributes, function () use (
+            $enabled,
+            $baseUri,
+            $dataUri,
+            $setUri,
+            $actionUri,
+            $actionModalUri,
+            $actionStatusUri,
+            $exportUri,
+            $exportDownloadUri,
+            $exportStatusUri,
+            $importUri,
+            $importTemplateUri,
+            $importPreviewUri,
+            $importErrorsUri,
+            $importStatusUri,
+            &$endpoints,
+        ): void {
             if ($enabled['page']) {
                 $pageRoute = $this->router->get($baseUri, TablePageController::class)->name('page');
                 $this->applyRouteOptions($pageRoute, 'page');
@@ -255,6 +287,54 @@ final class PendingTableRoute
                 $this->applyRouteOptions($statusRoute, 'action.status');
                 $endpoints['action.status'] = (string) $statusRoute->getName();
             }
+
+            if ($enabled['export']) {
+                $exportRoute = $this->router->post($exportUri, [TableExportController::class, 'store'])->name('export');
+                $this->applyRouteOptions($exportRoute, 'export');
+                $endpoints['export'] = (string) $exportRoute->getName();
+            }
+
+            if ($enabled['export.download']) {
+                $exportDownloadRoute = $this->router->get($exportDownloadUri, [TableExportController::class, 'download'])->name('export.download');
+                $this->applyRouteOptions($exportDownloadRoute, 'export.download');
+                $endpoints['export.download'] = (string) $exportDownloadRoute->getName();
+            }
+
+            if ($enabled['export.status']) {
+                $exportStatusRoute = $this->router->get($exportStatusUri, [TableExportController::class, 'status'])->name('export.status');
+                $this->applyRouteOptions($exportStatusRoute, 'export.status');
+                $endpoints['export.status'] = (string) $exportStatusRoute->getName();
+            }
+
+            if ($enabled['import.template']) {
+                $importTemplateRoute = $this->router->get($importTemplateUri, [TableImportController::class, 'template'])->name('import.template');
+                $this->applyRouteOptions($importTemplateRoute, 'import.template');
+                $endpoints['import.template'] = (string) $importTemplateRoute->getName();
+            }
+
+            if ($enabled['import.preview']) {
+                $importPreviewRoute = $this->router->post($importPreviewUri, [TableImportController::class, 'preview'])->name('import.preview');
+                $this->applyRouteOptions($importPreviewRoute, 'import.preview');
+                $endpoints['import.preview'] = (string) $importPreviewRoute->getName();
+            }
+
+            if ($enabled['import.errors']) {
+                $importErrorsRoute = $this->router->get($importErrorsUri, [TableImportController::class, 'errors'])->name('import.errors');
+                $this->applyRouteOptions($importErrorsRoute, 'import.errors');
+                $endpoints['import.errors'] = (string) $importErrorsRoute->getName();
+            }
+
+            if ($enabled['import']) {
+                $importRoute = $this->router->post($importUri, [TableImportController::class, 'store'])->name('import');
+                $this->applyRouteOptions($importRoute, 'import');
+                $endpoints['import'] = (string) $importRoute->getName();
+            }
+
+            if ($enabled['import.status']) {
+                $importStatusRoute = $this->router->get($importStatusUri, [TableImportController::class, 'status'])->name('import.status');
+                $this->applyRouteOptions($importStatusRoute, 'import.status');
+                $endpoints['import.status'] = (string) $importStatusRoute->getName();
+            }
         });
 
         $this->router->getRoutes()->refreshNameLookups();
@@ -278,7 +358,7 @@ final class PendingTableRoute
     }
 
     /**
-     * @return array{page: bool, get: bool, set: bool, action: bool, 'action.modal': bool, 'action.status': bool}
+     * @return array<string, bool>
      */
     private function resolveEnabledEndpoints(): array
     {
@@ -289,16 +369,37 @@ final class PendingTableRoute
             'action' => true,
             'action.modal' => true,
             'action.status' => true,
+            'export' => true,
+            'export.download' => true,
+            'export.status' => true,
+            'import.template' => true,
+            'import.preview' => true,
+            'import.errors' => true,
+            'import' => true,
+            'import.status' => true,
         ];
 
         if ($this->only !== null) {
             $enabled['page'] = $this->hasPage && in_array('page', $this->only, true);
             $enabled['get'] = in_array('get', $this->only, true);
             $enabled['set'] = in_array('set', $this->only, true);
+
             $actionGroupEnabled = in_array('action', $this->only, true);
             $enabled['action'] = $actionGroupEnabled;
             $enabled['action.modal'] = $actionGroupEnabled || in_array('action.modal', $this->only, true);
             $enabled['action.status'] = $actionGroupEnabled || in_array('action.status', $this->only, true);
+
+            $exportGroupEnabled = in_array('export', $this->only, true);
+            $enabled['export'] = $exportGroupEnabled;
+            $enabled['export.download'] = $exportGroupEnabled || in_array('export.download', $this->only, true);
+            $enabled['export.status'] = $exportGroupEnabled || in_array('export.status', $this->only, true);
+
+            $importGroupEnabled = in_array('import', $this->only, true);
+            $enabled['import'] = $importGroupEnabled;
+            $enabled['import.template'] = $importGroupEnabled || in_array('import.template', $this->only, true);
+            $enabled['import.preview'] = $importGroupEnabled || in_array('import.preview', $this->only, true);
+            $enabled['import.errors'] = $importGroupEnabled || in_array('import.errors', $this->only, true);
+            $enabled['import.status'] = $importGroupEnabled || in_array('import.status', $this->only, true);
         }
 
         if (in_array('page', $this->except, true)) {
@@ -325,6 +426,34 @@ final class PendingTableRoute
 
         if (in_array('action.status', $this->except, true)) {
             $enabled['action.status'] = false;
+        }
+
+        if (in_array('export', $this->except, true)) {
+            $enabled['export'] = false;
+            $enabled['export.download'] = false;
+            $enabled['export.status'] = false;
+        }
+
+        if (in_array('export.download', $this->except, true)) {
+            $enabled['export.download'] = false;
+        }
+
+        if (in_array('export.status', $this->except, true)) {
+            $enabled['export.status'] = false;
+        }
+
+        if (in_array('import', $this->except, true)) {
+            $enabled['import'] = false;
+            $enabled['import.template'] = false;
+            $enabled['import.preview'] = false;
+            $enabled['import.errors'] = false;
+            $enabled['import.status'] = false;
+        }
+
+        foreach (['import.template', 'import.preview', 'import.errors', 'import.status'] as $sub) {
+            if (in_array($sub, $this->except, true)) {
+                $enabled[$sub] = false;
+            }
         }
 
         return $enabled;
@@ -387,8 +516,31 @@ final class PendingTableRoute
             $route->scopeBindings();
         }
 
+        if ($endpoint === 'export') {
+            $throttle = $this->resolveExportThrottle();
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
+        }
+
         if (isset($this->endpointMiddleware[$endpoint]) && $this->endpointMiddleware[$endpoint] !== []) {
             $route->middleware($this->endpointMiddleware[$endpoint]);
         }
+    }
+
+    private function resolveExportThrottle(): ?string
+    {
+        $container = Container::getInstance();
+
+        if (! $container->bound('config')) {
+            return '10,1';
+        }
+
+        /** @var ConfigRepository $repo */
+        $repo = $container->make('config');
+        $throttle = $repo->get('tabula.routing.export_throttle', '10,1');
+
+        return is_string($throttle) && trim($throttle) !== '' ? trim($throttle) : null;
     }
 }

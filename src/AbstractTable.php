@@ -18,15 +18,19 @@ use Tabula\Actions\ActionGroup;
 use Tabula\Actions\EmptyState;
 use Tabula\Actions\QuickCreateConfig;
 use Tabula\Columns\Column;
+use Tabula\Columns\ColumnSet;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\RowComponent;
 use Tabula\Contracts\DataSource;
+use Tabula\Exports\ExportConfig;
 use Tabula\Filters\Filter;
+use Tabula\Imports\ImportConfig;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableRequestValidator;
 use Tabula\Search\SearchConfig;
+use Tabula\Views\PresetView;
 
 /**
  * Stateless, Octane-safe base class defining a server-driven table's query, schema, and lifecycle hooks.
@@ -155,9 +159,53 @@ abstract class AbstractTable
         return null;
     }
 
+    /**
+     * Code-defined immutable preset views merged ahead of user saved views.
+     *
+     * @return list<PresetView>
+     */
+    public function presetViews(): array
+    {
+        return [];
+    }
+
+    public function defaultView(Request $request): ?string
+    {
+        return null;
+    }
+
+    /**
+     * @return list<ColumnSet>
+     */
+    public function columnSets(): array
+    {
+        return [];
+    }
+
+    public function export(): ?ExportConfig
+    {
+        return null;
+    }
+
+    public function import(): ?ImportConfig
+    {
+        return null;
+    }
+
     public function schemaVersion(): int
     {
         return 1;
+    }
+
+    /**
+     * Upgrade persisted column preferences or saved-view state from an older schema version.
+     *
+     * @param  array<string, mixed>  $state
+     * @return array<string, mixed>
+     */
+    public function migrateSavedState(array $state, int $fromVersion): array
+    {
+        return $state;
     }
 
     public function configure(TableConfig $config): void {}
@@ -269,14 +317,15 @@ abstract class AbstractTable
         }
 
         $config = $table->resolveConfig();
+        $builder = TableBuilder::resolve($table, $config, $request);
 
-        foreach ($table->columns() as $column) {
+        foreach ($builder->columns() as $column) {
             $column->assertValidEditableConfiguration();
         }
 
         $encryptHistory = $config->getEncryptInertiaHistory();
         $shouldEncryptHistory = $encryptHistory === true
-            || ($encryptHistory === 'auto' && $this->hasVisibleMaskedTextCell($table, $request));
+            || ($encryptHistory === 'auto' && $this->hasVisibleMaskedTextCell($builder, $request));
 
         if ($shouldEncryptHistory && class_exists(Inertia::class)) {
             Inertia::encryptHistory();
@@ -298,9 +347,9 @@ abstract class AbstractTable
         return $serializer->serialize($table, $config, $state, $execution, $request, includeSchema: true);
     }
 
-    private function hasVisibleMaskedTextCell(AbstractTable $table, Request $request): bool
+    private function hasVisibleMaskedTextCell(TableBuilder $builder, Request $request): bool
     {
-        foreach ($table->columns() as $column) {
+        foreach ($builder->columns() as $column) {
             if ($column->isVisible($request) && $column->getComponent() instanceof MaskedTextCell) {
                 return true;
             }
