@@ -1,0 +1,409 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tabula\Exports;
+
+use Closure;
+use Illuminate\Container\Container;
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Http\Request;
+use Illuminate\Support\Str;
+use ReflectionFunction;
+use ReflectionNamedType;
+use Tabula\Enums\ExecutionMode;
+
+/**
+ * Per-table declarative export configuration for formats, execution mode, authorization, headers, watermarks, and sanitization.
+ */
+class ExportConfig
+{
+    /** @var array<string, string> */
+    protected array $formats = ['csv' => 'CSV (.csv)'];
+
+    protected string|Closure|null $filename = null;
+
+    protected ExecutionMode $mode = ExecutionMode::Auto;
+
+    protected int $queueThreshold = 2000;
+
+    protected int $chunkSize = 1000;
+
+    protected int $maxRows = 100000;
+
+    protected ?string $queue = null;
+
+    protected ?string $queueConnection = null;
+
+    protected bool|Closure $authorize = true;
+
+    protected bool $allowColumnSelection = true;
+
+    protected bool $allowScopeSelection = true;
+
+    protected bool $withMetadataHeader = false;
+
+    protected string|Closure|null $watermark = null;
+
+    protected string|Closure|null $password = null;
+
+    protected bool $sanitizeFormulas = true;
+
+    final protected function __construct()
+    {
+        $repo = $this->resolveConfig();
+
+        if ($repo !== null) {
+            $defaultFormat = $repo->get('tabula.exports.default_format', 'csv');
+
+            if (is_string($defaultFormat) && $defaultFormat !== '') {
+                $this->formats([$defaultFormat]);
+            }
+
+            $modeVal = $repo->get('tabula.exports.mode', 'auto');
+
+            if (is_string($modeVal)) {
+                $this->mode = ExecutionMode::tryFrom($modeVal) ?? ExecutionMode::Auto;
+            }
+
+            $threshold = $repo->get('tabula.exports.auto_queue_threshold', 2000);
+
+            if (is_numeric($threshold)) {
+                $this->queueThreshold = max(0, (int) $threshold);
+            }
+
+            $chunk = $repo->get('tabula.exports.chunk_size', 1000);
+
+            if (is_numeric($chunk)) {
+                $this->chunkSize = max(1, (int) $chunk);
+            }
+
+            $max = $repo->get('tabula.exports.max_rows', 100000);
+
+            if (is_numeric($max)) {
+                $this->maxRows = max(1, (int) $max);
+            }
+
+            $this->sanitizeFormulas = $repo->get('tabula.exports.sanitize_formulas', true) === true;
+
+            $queue = $repo->get('tabula.exports.queue.queue');
+
+            if (is_string($queue) && $queue !== '') {
+                $this->queue = $queue;
+            }
+
+            $conn = $repo->get('tabula.exports.queue.connection');
+
+            if (is_string($conn) && $conn !== '') {
+                $this->queueConnection = $conn;
+            }
+        }
+    }
+
+    public static function make(): static
+    {
+        return new static;
+    }
+
+    /**
+     * @param  list<string>|array<string, string>  $formats
+     */
+    public function formats(array $formats): static
+    {
+        $normalized = [];
+
+        foreach ($formats as $key => $value) {
+            if (is_int($key)) {
+                $formatKey = strtolower(trim((string) $value));
+
+                if ($formatKey !== '') {
+                    $normalized[$formatKey] = $this->defaultFormatLabel($formatKey);
+                }
+            } else {
+                $formatKey = strtolower(trim((string) $key));
+
+                if ($formatKey !== '') {
+                    $normalized[$formatKey] = (string) $value;
+                }
+            }
+        }
+
+        if ($normalized !== []) {
+            $this->formats = $normalized;
+        }
+
+        return $this;
+    }
+
+    public function filename(string|Closure $filename): static
+    {
+        $this->filename = $filename;
+
+        return $this;
+    }
+
+    public function mode(ExecutionMode $mode): static
+    {
+        $this->mode = $mode;
+
+        return $this;
+    }
+
+    public function queueThreshold(int $threshold): static
+    {
+        $this->queueThreshold = max(0, $threshold);
+
+        return $this;
+    }
+
+    public function chunkSize(int $size): static
+    {
+        $this->chunkSize = max(1, $size);
+
+        return $this;
+    }
+
+    public function maxRows(int $maxRows): static
+    {
+        $this->maxRows = max(1, $maxRows);
+
+        return $this;
+    }
+
+    public function queue(?string $queue): static
+    {
+        $this->queue = $queue;
+
+        return $this;
+    }
+
+    public function queueConnection(?string $connection): static
+    {
+        $this->queueConnection = $connection;
+
+        return $this;
+    }
+
+    public function authorize(bool|Closure $callback): static
+    {
+        $this->authorize = $callback;
+
+        return $this;
+    }
+
+    public function allowColumnSelection(bool $allow = true): static
+    {
+        $this->allowColumnSelection = $allow;
+
+        return $this;
+    }
+
+    public function allowScopeSelection(bool $allow = true): static
+    {
+        $this->allowScopeSelection = $allow;
+
+        return $this;
+    }
+
+    public function withMetadataHeader(bool $enabled = true): static
+    {
+        $this->withMetadataHeader = $enabled;
+
+        return $this;
+    }
+
+    public function watermark(string|Closure|null $watermark): static
+    {
+        $this->watermark = $watermark;
+
+        return $this;
+    }
+
+    public function password(string|Closure|null $password): static
+    {
+        $this->password = $password;
+
+        return $this;
+    }
+
+    public function sanitizeFormulas(bool $enabled = true): static
+    {
+        $this->sanitizeFormulas = $enabled;
+
+        return $this;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getFormatKeys(): array
+    {
+        return array_keys($this->formats);
+    }
+
+    public function getMode(): ExecutionMode
+    {
+        return $this->mode;
+    }
+
+    public function getQueueThreshold(): int
+    {
+        return $this->queueThreshold;
+    }
+
+    public function getChunkSize(): int
+    {
+        return $this->chunkSize;
+    }
+
+    public function getMaxRows(): int
+    {
+        return $this->maxRows;
+    }
+
+    public function getQueue(): ?string
+    {
+        return $this->queue;
+    }
+
+    public function getQueueConnection(): ?string
+    {
+        return $this->queueConnection;
+    }
+
+    public function allowsColumnSelection(): bool
+    {
+        return $this->allowColumnSelection;
+    }
+
+    public function allowsScopeSelection(): bool
+    {
+        return $this->allowScopeSelection;
+    }
+
+    public function hasMetadataHeader(): bool
+    {
+        return $this->withMetadataHeader;
+    }
+
+    public function shouldSanitizeFormulas(): bool
+    {
+        return $this->sanitizeFormulas;
+    }
+
+    public function isAuthorized(Request $request): bool
+    {
+        if (is_bool($this->authorize)) {
+            return $this->authorize;
+        }
+
+        $reflection = new ReflectionFunction($this->authorize);
+        $params = $reflection->getParameters();
+
+        if ($params === []) {
+            return (bool) ($this->authorize)();
+        }
+
+        $firstType = $params[0]->getType();
+
+        if ($firstType instanceof ReflectionNamedType && $firstType->getName() !== Request::class && ! is_a($request, $firstType->getName())) {
+            return (bool) ($this->authorize)($request->user(), $request);
+        }
+
+        return (bool) ($this->authorize)($request);
+    }
+
+    public function resolveFilename(Request $request, string $tableName = 'export'): string
+    {
+        $base = null;
+
+        if ($this->filename instanceof Closure) {
+            $resolved = ($this->filename)($request);
+            $base = is_string($resolved) && $resolved !== '' ? $resolved : null;
+        } elseif (is_string($this->filename) && $this->filename !== '') {
+            $base = $this->filename;
+        }
+
+        $name = $base ?? "{$tableName}-".now()->format('Y-m-d');
+        $clean = preg_replace('/[^A-Za-z0-9._-]+/', '-', trim($name));
+
+        return is_string($clean) && $clean !== '' ? $clean : 'export';
+    }
+
+    public function resolveWatermark(Request $request): ?string
+    {
+        if ($this->watermark instanceof Closure) {
+            $val = ($this->watermark)($request);
+
+            return is_string($val) && $val !== '' ? $val : null;
+        }
+
+        return is_string($this->watermark) && $this->watermark !== '' ? $this->watermark : null;
+    }
+
+    public function resolvePassword(Request $request): ?string
+    {
+        if ($this->password instanceof Closure) {
+            $val = ($this->password)($request);
+
+            return is_string($val) && $val !== '' ? $val : null;
+        }
+
+        return is_string($this->password) && $this->password !== '' ? $this->password : null;
+    }
+
+    /**
+     * @return list<array{key: string, label: string}>
+     */
+    public function toFormatsSchema(): array
+    {
+        $items = [];
+
+        foreach ($this->formats as $key => $label) {
+            $items[] = [
+                'key' => $key,
+                'label' => $label,
+            ];
+        }
+
+        return $items;
+    }
+
+    /**
+     * @return array{
+     *     formats: list<array{key: string, label: string}>,
+     *     allow_column_selection: bool,
+     *     allow_scope_selection: bool,
+     * }
+     */
+    public function toSchema(): array
+    {
+        return [
+            'formats' => $this->toFormatsSchema(),
+            'allow_column_selection' => $this->allowColumnSelection,
+            'allow_scope_selection' => $this->allowScopeSelection,
+        ];
+    }
+
+    private function defaultFormatLabel(string $key): string
+    {
+        return match ($key) {
+            'csv' => 'CSV (.csv)',
+            'xlsx' => 'Excel (.xlsx)',
+            default => Str::upper($key),
+        };
+    }
+
+    private function resolveConfig(): ?ConfigRepository
+    {
+        $container = Container::getInstance();
+
+        if (! $container->bound('config')) {
+            return null;
+        }
+
+        $repo = $container->make('config');
+
+        return $repo instanceof ConfigRepository ? $repo : null;
+    }
+}

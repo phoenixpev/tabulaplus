@@ -191,6 +191,7 @@ return [
         'version_conflict' => 'This record was modified by someone else. Refreshing with the latest data.',
         'contract_mismatch' => 'A newer version of this page is available. Please reload.',
         'selection_drift' => 'The matching rows changed before confirmation. Please review and try again.',
+        'import_already_committed' => 'This import has already been committed or is currently processing.',
         'idempotency_in_flight' => 'This request is already being processed.',
         'idempotency_key_reused' => 'Idempotency key cannot be reused with a different request payload.',
         'query_timeout' => 'This query took too long. Try narrowing your filters.',

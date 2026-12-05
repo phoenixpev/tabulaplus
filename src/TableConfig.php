@@ -14,7 +14,10 @@ use Illuminate\Support\Traits\Macroable;
 use ReflectionEnum;
 use ReflectionNamedType;
 use Tabula\Actions\SelectionConfig;
+use Tabula\Columns\ColumnSet;
+use Tabula\Contracts\TablePlugin;
 use Tabula\Enums\CountStrategy;
+use Tabula\Enums\FilterLayout;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\TabCountMode;
 use Tabula\Enums\TableDensity;
@@ -123,6 +126,20 @@ class TableConfig
 
     private bool $debug;
 
+    private FilterLayout $filterLayout = FilterLayout::Toolbar;
+
+    private bool $shareableSnapshots = false;
+
+    private int $shareableSnapshotTtlDays;
+
+    private ?Closure $manageLockedViews = null;
+
+    /** @var list<TablePlugin> */
+    private array $plugins = [];
+
+    /** @var list<ColumnSet> */
+    private array $columnSets = [];
+
     public function __construct()
     {
         $config = $this->resolveConfigRepository();
@@ -155,6 +172,7 @@ class TableConfig
         $this->encryptInertiaHistory = $this->configBoolOrString($config, 'tabula.security.encrypt_inertia_history', 'auto');
         $this->strictApiValidation = $this->configBool($config, 'tabula.defaults.strict_api_validation', true);
         $this->debug = $this->configBool($config, 'tabula.debug', false);
+        $this->shareableSnapshotTtlDays = max(1, $this->configInt($config, 'tabula.snapshots.default_ttl_days', 30));
     }
 
     public static function make(): self
@@ -713,6 +731,90 @@ class TableConfig
     public function isDebug(): bool
     {
         return $this->debug;
+    }
+
+    public function filterLayout(FilterLayout $layout): self
+    {
+        $this->filterLayout = $layout;
+
+        return $this;
+    }
+
+    public function getFilterLayout(): FilterLayout
+    {
+        return $this->filterLayout;
+    }
+
+    public function shareableSnapshots(bool $enabled = true, int $ttlDays = 30): self
+    {
+        $this->shareableSnapshots = $enabled;
+        $this->shareableSnapshotTtlDays = max(1, $ttlDays);
+
+        return $this;
+    }
+
+    public function allowsShareableSnapshots(): bool
+    {
+        return $this->shareableSnapshots;
+    }
+
+    public function getShareableSnapshotTtlDays(): int
+    {
+        return $this->shareableSnapshotTtlDays;
+    }
+
+    public function manageLockedViews(Closure $authorize): self
+    {
+        $this->manageLockedViews = $authorize;
+
+        return $this;
+    }
+
+    public function canManageLockedViews(Request $request): bool
+    {
+        if ($this->manageLockedViews === null) {
+            return false;
+        }
+
+        return (bool) ($this->manageLockedViews)($request);
+    }
+
+    public function use(TablePlugin ...$plugins): self
+    {
+        foreach ($plugins as $plugin) {
+            $this->plugins[] = $plugin;
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return list<TablePlugin>
+     */
+    public function getPlugins(): array
+    {
+        return $this->plugins;
+    }
+
+    /**
+     * @param  list<ColumnSet>  $sets
+     */
+    public function columnSets(array $sets): self
+    {
+        $this->columnSets = array_values(array_filter(
+            $sets,
+            static fn (mixed $set): bool => $set instanceof ColumnSet,
+        ));
+
+        return $this;
+    }
+
+    /**
+     * @return list<ColumnSet>
+     */
+    public function getColumnSets(): array
+    {
+        return $this->columnSets;
     }
 
     private function resolveConfigRepository(): ?ConfigRepository

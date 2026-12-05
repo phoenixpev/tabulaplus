@@ -11,6 +11,7 @@ use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableRequestValidator;
 use Tabula\Routing\TableRouteRegistry;
+use Tabula\TableBuilder;
 
 /**
  * Handles JSON table data and schema requests for Route::table() get endpoints.
@@ -34,8 +35,9 @@ final class TableGetController
 
         [, $table] = $this->registry->resolveAuthorizedTable($request);
         $config = $table->resolveConfig();
+        $builder = TableBuilder::resolve($table, $config, $request);
 
-        foreach ($table->columns() as $column) {
+        foreach ($builder->columns() as $column) {
             $column->assertValidEditableConfiguration();
         }
 

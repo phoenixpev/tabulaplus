@@ -13,6 +13,7 @@ use Illuminate\Support\Str;
 use Illuminate\Support\Traits\Macroable;
 use InvalidArgumentException;
 use Tabula\Components\CellComponent;
+use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\Cells\TextCell;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Enums\Alignment;
@@ -100,6 +101,10 @@ class Column
     protected ?string $maxWidth = null;
 
     protected bool|Closure $visible = true;
+
+    protected bool $exportable = true;
+
+    protected ?Closure $exportFormatter = null;
 
     /** @var array<string, mixed> */
     protected array $meta = [];
@@ -346,6 +351,20 @@ class Column
         return $this;
     }
 
+    public function exportable(bool $exportable = true): static
+    {
+        $this->exportable = $exportable;
+
+        return $this;
+    }
+
+    public function exportFormat(Closure $formatter): static
+    {
+        $this->exportFormatter = $formatter;
+
+        return $this;
+    }
+
     /**
      * @param  array<string, mixed>  $meta
      */
@@ -532,6 +551,84 @@ class Column
         }
 
         return $this->visible;
+    }
+
+    public function isExportable(): bool
+    {
+        return $this->exportable;
+    }
+
+    public function hasExportFormatter(): bool
+    {
+        return $this->exportFormatter !== null;
+    }
+
+    /**
+     * Format the column value for export (respecting MaskedTextCell unmasked opt-in).
+     *
+     * @param  TRow  $row
+     */
+    public function formatForExport(mixed $row, Request $request): mixed
+    {
+        $raw = $this->extractValue($row);
+
+        if ($this->exportFormatter !== null) {
+            return ($this->exportFormatter)($raw, $row, $request);
+        }
+
+        if ($this->component instanceof MaskedTextCell) {
+            if ($this->component->allowsExportUnmasked($request)) {
+                return $this->normalizeExportValue($raw);
+            }
+
+            return $this->component->serializeValue($raw, $row);
+        }
+
+        return $this->normalizeExportValue($this->component->serializeValue($raw, $row));
+    }
+
+    private function normalizeExportValue(mixed $value): mixed
+    {
+        if ($value === null || is_scalar($value)) {
+            return $value;
+        }
+
+        if ($value instanceof BackedEnum) {
+            return $value->value;
+        }
+
+        if ($value instanceof UnitEnum) {
+            return $value->name;
+        }
+
+        if ($value instanceof DateTimeInterface) {
+            return $value->format(DateTimeInterface::ATOM);
+        }
+
+        if (is_array($value)) {
+            $scalarItems = [];
+            $allScalar = true;
+
+            foreach ($value as $item) {
+                if (! is_scalar($item) && $item !== null) {
+                    $allScalar = false;
+
+                    break;
+                }
+
+                $scalarItems[] = (string) ($item ?? '');
+            }
+
+            return $allScalar
+                ? implode(', ', $scalarItems)
+                : json_encode($value, JSON_THROW_ON_ERROR);
+        }
+
+        if (is_object($value) && method_exists($value, '__toString')) {
+            return (string) $value;
+        }
+
+        return json_encode($value, JSON_THROW_ON_ERROR);
     }
 
     /**

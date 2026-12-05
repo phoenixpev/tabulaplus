@@ -28,6 +28,7 @@ use Tabula\Events\TableQueryExecuted;
 use Tabula\Exceptions\UnsupportedCursorSortException;
 use Tabula\Filters\Filter;
 use Tabula\Search\SearchQueryApplier;
+use Tabula\TableBuilder;
 use Tabula\TableConfig;
 
 /**
@@ -49,14 +50,16 @@ final class TableQueryEngine
         Request $request,
         array $options = [],
     ): TableExecutionResult {
-        foreach ($table->columns() as $column) {
+        $builder = TableBuilder::resolve($table, $config, $request);
+
+        foreach ($builder->columns() as $column) {
             $column->assertValidEditableConfiguration();
         }
 
         $visibleColumns = [];
         $hiddenColumnKeys = [];
 
-        foreach ($table->columns() as $column) {
+        foreach ($builder->columns() as $column) {
             if ($column->isVisible($request)) {
                 $visibleColumns[] = $column;
             } else {
@@ -65,7 +68,7 @@ final class TableQueryEngine
         }
 
         $visibleFilters = array_values(array_filter(
-            $table->filters(),
+            $builder->filters(),
             static fn (Filter $filter): bool => $filter->isVisible($request),
         ));
 
@@ -143,7 +146,9 @@ final class TableQueryEngine
         $this->assertCursorSortSafety($context);
 
         if ($hiddenColumnKeys === []) {
-            foreach ($context->table->columns() as $column) {
+            $builder = TableBuilder::resolve($context->table, $context->config, $context->request);
+
+            foreach ($builder->columns() as $column) {
                 if (! $column->isVisible($context->request)) {
                     $hiddenColumnKeys[] = $column->getKey();
                 }

@@ -1,0 +1,306 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tabula\Views;
+
+use Illuminate\Database\Eloquent\Model;
+use Tabula\AbstractTable;
+use Tabula\Columns\Column;
+use Tabula\Filters\Filter;
+use Tabula\TableConfig;
+
+/**
+ * Immutable saved/preset/shared view representation with schema migration and pruning helpers.
+ */
+final readonly class SavedViewData
+{
+    /**
+     * @param  array<string, mixed>  $state
+     * @param  list<string>|null  $visibleToRoles
+     * @param  list<string|int>|null  $sharedWithUsers
+     * @param  list<string|int>|null  $sharedWithTeams
+     */
+    public function __construct(
+        public string $id,
+        public string $name,
+        public ?string $group = null,
+        public bool $isPreset = false,
+        public bool $isShared = false,
+        public bool $isLocked = false,
+        public bool $isPinned = false,
+        public bool $isDefault = false,
+        public bool $canEdit = true,
+        public array $state = [],
+        public int $schemaVersion = 1,
+        public ?string $ownerType = null,
+        public ?string $ownerId = null,
+        public ?string $tenantScope = null,
+        public ?array $visibleToRoles = null,
+        public ?array $sharedWithUsers = null,
+        public ?array $sharedWithTeams = null,
+    ) {}
+
+    public function withCanEdit(bool $canEdit): self
+    {
+        return new self(
+            id: $this->id,
+            name: $this->name,
+            group: $this->group,
+            isPreset: $this->isPreset,
+            isShared: $this->isShared,
+            isLocked: $this->isLocked,
+            isPinned: $this->isPinned,
+            isDefault: $this->isDefault,
+            canEdit: $canEdit,
+            state: $this->state,
+            schemaVersion: $this->schemaVersion,
+            ownerType: $this->ownerType,
+            ownerId: $this->ownerId,
+            tenantScope: $this->tenantScope,
+            visibleToRoles: $this->visibleToRoles,
+            sharedWithUsers: $this->sharedWithUsers,
+            sharedWithTeams: $this->sharedWithTeams,
+        );
+    }
+
+    /**
+     * Migrate stale schema versions and strip deleted/unauthorized columns, sorts, and filters.
+     *
+     * @param  list<Column<mixed>>  $visibleColumns
+     * @param  list<Filter<Model>>  $visibleFilters
+     */
+    public function migrateAndSanitize(
+        AbstractTable $table,
+        TableConfig $config,
+        array $visibleColumns,
+        array $visibleFilters,
+    ): self {
+        $targetVersion = $table->schemaVersion();
+        $state = $this->state;
+
+        if ($this->schemaVersion < $targetVersion) {
+            $state = $table->migrateSavedState($state, $this->schemaVersion);
+        }
+
+        $sanitized = self::sanitizeState($state, $config, $visibleColumns, $visibleFilters);
+
+        return new self(
+            id: $this->id,
+            name: $this->name,
+            group: $this->group,
+            isPreset: $this->isPreset,
+            isShared: $this->isShared,
+            isLocked: $this->isLocked,
+            isPinned: $this->isPinned,
+            isDefault: $this->isDefault,
+            canEdit: $this->canEdit,
+            state: $sanitized,
+            schemaVersion: $targetVersion,
+            ownerType: $this->ownerType,
+            ownerId: $this->ownerId,
+            tenantScope: $this->tenantScope,
+            visibleToRoles: $this->visibleToRoles,
+            sharedWithUsers: $this->sharedWithUsers,
+            sharedWithTeams: $this->sharedWithTeams,
+        );
+    }
+
+    /**
+     * Sanitize view/snapshot state against visible columns, sortable columns, visible filters, and per-page options.
+     *
+     * @param  array<string, mixed>  $state
+     * @param  list<Column<mixed>>  $visibleColumns
+     * @param  list<Filter<Model>>  $visibleFilters
+     * @return array<string, mixed>
+     */
+    public static function sanitizeState(
+        array $state,
+        TableConfig $config,
+        array $visibleColumns,
+        array $visibleFilters,
+    ): array {
+        $allowedColumnKeys = [];
+        $sortableKeys = [];
+        $pinnableKeys = [];
+
+        foreach ($visibleColumns as $column) {
+            $key = $column->getKey();
+            $allowedColumnKeys[] = $key;
+
+            if ($column->isSortable()) {
+                $sortableKeys[] = $key;
+            }
+
+            if ($column->isPinnable()) {
+                $pinnableKeys[] = $key;
+            }
+        }
+
+        $allowedFilterKeys = array_map(
+            static fn (Filter $filter): string => $filter->getKey(),
+            $visibleFilters,
+        );
+
+        $sanitized = [];
+
+        if (isset($state['filters']) && is_array($state['filters'])) {
+            $filters = [];
+
+            foreach ($state['filters'] as $key => $value) {
+                $strKey = (string) $key;
+
+                if (in_array($strKey, $allowedFilterKeys, true)) {
+                    $filters[$strKey] = $value;
+                }
+            }
+
+            $sanitized['filters'] = $filters;
+        }
+
+        if (array_key_exists('search', $state) && is_string($state['search'])) {
+            $sanitized['search'] = $state['search'];
+        }
+
+        if (isset($state['sort']) && is_array($state['sort'])) {
+            $sorts = [];
+            $seen = [];
+            $maxSort = $config->allowsMultiSort() ? max(1, $config->getMaxSortColumns()) : 1;
+
+            foreach ($state['sort'] as $clause) {
+                if (! is_array($clause)) {
+                    continue;
+                }
+
+                $col = $clause['column'] ?? null;
+                $dir = strtolower((string) ($clause['direction'] ?? 'asc'));
+
+                if (! is_string($col) || ! in_array($col, $sortableKeys, true) || isset($seen[$col])) {
+                    continue;
+                }
+
+                $seen[$col] = true;
+                $sorts[] = [
+                    'column' => $col,
+                    'direction' => $dir === 'desc' ? 'desc' : 'asc',
+                ];
+
+                if (count($sorts) >= $maxSort) {
+                    break;
+                }
+            }
+
+            $sanitized['sort'] = $sorts;
+        }
+
+        if (isset($state['per_page']) && (is_int($state['per_page']) || is_numeric($state['per_page']))) {
+            $perPage = (int) $state['per_page'];
+
+            if (in_array($perPage, $config->getPerPageOptions(), true)) {
+                $sanitized['per_page'] = $perPage;
+            }
+        }
+
+        if (array_key_exists('tab', $state) && (is_string($state['tab']) || $state['tab'] === null)) {
+            $sanitized['tab'] = $state['tab'];
+        }
+
+        if (isset($state['filter_presets']) && is_array($state['filter_presets'])) {
+            $sanitized['filter_presets'] = array_values(array_map('strval', $state['filter_presets']));
+        }
+
+        if (array_key_exists('group_by', $state) && (is_string($state['group_by']) || $state['group_by'] === null)) {
+            $sanitized['group_by'] = $state['group_by'];
+        }
+
+        if (array_key_exists('mode', $state) && is_string($state['mode']) && $state['mode'] !== '') {
+            $sanitized['mode'] = $state['mode'];
+        }
+
+        if (isset($state['columns']) && is_array($state['columns'])) {
+            $cols = [];
+
+            if (isset($state['columns']['visible']) && is_array($state['columns']['visible'])) {
+                $cols['visible'] = array_values(array_filter(
+                    array_unique(array_map('strval', $state['columns']['visible'])),
+                    static fn (string $k): bool => in_array($k, $allowedColumnKeys, true),
+                ));
+            }
+
+            if (isset($state['columns']['order']) && is_array($state['columns']['order'])) {
+                $cols['order'] = array_values(array_filter(
+                    array_unique(array_map('strval', $state['columns']['order'])),
+                    static fn (string $k): bool => in_array($k, $allowedColumnKeys, true),
+                ));
+            }
+
+            if (isset($state['columns']['pinned']) && is_array($state['columns']['pinned'])) {
+                $left = isset($state['columns']['pinned']['left']) && is_array($state['columns']['pinned']['left'])
+                    ? array_values(array_filter(
+                        array_unique(array_map('strval', $state['columns']['pinned']['left'])),
+                        static fn (string $k): bool => in_array($k, $pinnableKeys, true),
+                    ))
+                    : [];
+                $right = isset($state['columns']['pinned']['right']) && is_array($state['columns']['pinned']['right'])
+                    ? array_values(array_filter(
+                        array_unique(array_map('strval', $state['columns']['pinned']['right'])),
+                        static fn (string $k): bool => in_array($k, $pinnableKeys, true) && ! in_array($k, $left, true),
+                    ))
+                    : [];
+
+                $cols['pinned'] = [
+                    'left' => $left,
+                    'right' => $right,
+                ];
+            }
+
+            if (isset($state['columns']['widths']) && is_array($state['columns']['widths'])) {
+                $widths = [];
+
+                foreach ($state['columns']['widths'] as $colKey => $width) {
+                    if (in_array((string) $colKey, $allowedColumnKeys, true) && (is_int($width) || is_float($width)) && $width > 0) {
+                        $widths[(string) $colKey] = is_float($width) && floor($width) === $width ? (int) $width : $width;
+                    }
+                }
+
+                $cols['widths'] = $widths;
+            }
+
+            if ($cols !== []) {
+                $sanitized['columns'] = $cols;
+            }
+        }
+
+        return $sanitized;
+    }
+
+    /**
+     * @return array{
+     *     id: string,
+     *     name: string,
+     *     group: string|null,
+     *     is_preset: bool,
+     *     is_shared: bool,
+     *     is_locked: bool,
+     *     is_pinned: bool,
+     *     is_default: bool,
+     *     can_edit: bool,
+     *     state: array<string, mixed>,
+     * }
+     */
+    public function toWireArray(): array
+    {
+        return [
+            'id' => $this->id,
+            'name' => $this->name,
+            'group' => $this->group,
+            'is_preset' => $this->isPreset,
+            'is_shared' => $this->isShared,
+            'is_locked' => $this->isLocked,
+            'is_pinned' => $this->isPinned,
+            'is_default' => $this->isDefault,
+            'can_edit' => $this->canEdit,
+            'state' => $this->state,
+        ];
+    }
+}

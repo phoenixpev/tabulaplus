@@ -15,14 +15,17 @@ use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
 use Tabula\Actions\SelectionConfig;
 use Tabula\Columns\Column;
+use Tabula\Columns\ColumnSet;
 use Tabula\Components\ComponentInteraction;
-use Tabula\Enums\PinPosition;
+use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Filters\Filter;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\RowKeyEncoderManager;
+use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\TabulaManager;
+use Tabula\Views\ColumnPreferences;
 
 /**
  * Serializes table schema, dynamic state, encrypted row keys, pagination metadata, and endpoints into the frozen v1 wire envelope.
@@ -32,6 +35,7 @@ final class TablePayloadSerializer
     public function __construct(
         private readonly RowKeyEncoderManager $rowKeyEncoders,
         private readonly TableRouteRegistry $routeRegistry,
+        private readonly ?PreferenceManager $preferenceManager = null,
     ) {}
 
     /**
@@ -58,12 +62,14 @@ final class TablePayloadSerializer
         Request $request,
         bool $includeSchema = true,
     ): array {
-        foreach ($table->columns() as $column) {
+        $builder = TableBuilder::resolve($table, $config, $request);
+
+        foreach ($builder->columns() as $column) {
             $column->assertValidEditableConfiguration();
         }
 
         $context = $execution->context;
-        $schema = $this->buildSchema($table, $config, $state, $context->visibleColumns, $context->visibleFilters, $request);
+        $schema = $this->buildSchema($table, $config, $builder, $state, $context->visibleColumns, $context->visibleFilters, $request);
         $schemaHash = hash('sha256', json_encode($schema, JSON_THROW_ON_ERROR));
 
         $ifNoneMatch = $request->header('If-None-Match-Schema');
@@ -72,8 +78,8 @@ final class TablePayloadSerializer
             $includeSchema = false;
         }
 
-        $dynamic = $this->buildDynamic($table, $config, $state, $context->visibleColumns, $request);
-        $data = $this->serializeRows($table, $config, $context, $execution, $request);
+        $dynamic = $this->buildDynamic($table, $config, $builder, $state, $context->visibleColumns, $context->visibleFilters, $request);
+        $data = $this->serializeRows($table, $config, $builder, $context, $execution, $request);
         $endpoints = $this->routeRegistry->endpointsFor($table, $config, $request);
 
         return [
@@ -104,8 +110,9 @@ final class TablePayloadSerializer
         Request $request,
         ?TableQueryContext $context = null,
     ): array {
+        $builder = TableBuilder::resolve($table, $config, $request);
         $visibleColumns = $context?->visibleColumns ?? array_values(array_filter(
-            $table->columns(),
+            $builder->columns(),
             static fn (Column $col): bool => $col->isVisible($request),
         ));
 
@@ -122,12 +129,13 @@ final class TablePayloadSerializer
             endpoint: 'set',
         );
 
-        $rowActions = $this->flattenAuthorizedActions($table->rowActions(), $request);
-        $bulkActions = $this->flattenAuthorizedActions($table->bulkActions(), $request);
+        $rowActions = $this->flattenAuthorizedActions($builder->rowActions(), $request);
+        $bulkActions = $this->flattenAuthorizedActions($builder->bulkActions(), $request);
 
         return $this->serializeSingleRow(
             table: $table,
             config: $config,
+            builder: $builder,
             context: $queryContext,
             row: $row,
             request: $request,
@@ -169,6 +177,7 @@ final class TablePayloadSerializer
     private function buildSchema(
         AbstractTable $table,
         TableConfig $config,
+        TableBuilder $builder,
         TableQueryState $state,
         array $visibleColumns,
         array $visibleFilters,
@@ -179,8 +188,10 @@ final class TablePayloadSerializer
 
         $hasInteractions = $rowComponent !== null && $rowComponent->interactions() !== [];
         $columnSchemas = [];
+        $visibleColumnKeys = [];
 
         foreach ($visibleColumns as $column) {
+            $visibleColumnKeys[] = $column->getKey();
             $columnSchemas[] = $column->toSchema($request);
 
             if ($column->getComponent()->interactions() !== []) {
@@ -198,7 +209,7 @@ final class TablePayloadSerializer
         $rtlLocales = $this->resolveRtlLocales();
 
         $selectionConfig = $config->getSelectionConfig();
-        $bulkActionItems = $table->bulkActions();
+        $bulkActionItems = $builder->bulkActions();
         $rowSelectionEnabled = $this->isRowSelectionEnabled($config, $selectionConfig, $bulkActionItems);
         $selectAllMatchingEnabled = $this->isSelectAllMatchingEnabled($config, $selectionConfig);
         $selectionSummaryKeys = array_keys($config->getSelectionSummaries());
@@ -231,6 +242,28 @@ final class TablePayloadSerializer
             'filtered_description' => trans('tabula::tabula.empty.filtered_description'),
         ];
 
+        $preferenceManager = $this->resolvePreferenceManager();
+        $effectivePreferenceDriver = $preferenceManager->resolveEffectiveDriverName($config, $request);
+        $savedViewsEnabled = $config->allowsSavedViews() && $effectivePreferenceDriver !== 'null';
+        $sharedViewsEnabled = $config->allowsSharedViews()
+            && $effectivePreferenceDriver !== 'null'
+            && $effectivePreferenceDriver !== 'client'
+            && $request->user() !== null;
+
+        $exportConfig = $table->export();
+        $exportsEnabled = $exportConfig !== null && $exportConfig->isAuthorized($request);
+
+        $importConfig = $table->import();
+        $importsEnabled = $importConfig !== null && $importConfig->isAuthorized($request);
+
+        $columnSetSchemas = [];
+
+        foreach ($builder->columnSets() as $set) {
+            if ($set instanceof ColumnSet && $set->isVisible($request)) {
+                $columnSetSchemas[] = $set->toSchema($visibleColumnKeys);
+            }
+        }
+
         return [
             'name' => $table->name(),
             'schema_version' => $table->schemaVersion(),
@@ -256,19 +289,19 @@ final class TablePayloadSerializer
                 'row_selection' => $rowSelectionEnabled,
                 'select_all_matching' => $selectAllMatchingEnabled,
                 'selection_summaries' => $selectionSummaryKeys !== [],
-                'saved_views' => $config->allowsSavedViews(),
-                'shared_views' => $config->allowsSharedViews(),
+                'saved_views' => $savedViewsEnabled,
+                'shared_views' => $sharedViewsEnabled,
                 'component_interactions' => $hasInteractions,
                 'precognition' => true,
                 'batch_cell_editing' => false,
                 'row_pinning' => false,
                 'highlight_search' => $config->highlightsSearch(),
                 'context_menu' => false,
-                'exports' => false,
-                'imports' => false,
+                'exports' => $exportsEnabled,
+                'imports' => $importsEnabled,
                 'printable' => false,
                 'reorderable' => false,
-                'shareable_snapshots' => false,
+                'shareable_snapshots' => $config->allowsShareableSnapshots(),
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',
@@ -285,9 +318,9 @@ final class TablePayloadSerializer
                 ],
             ],
             'group_by_options' => [],
-            'column_sets' => [],
+            'column_sets' => $columnSetSchemas,
             'charts_enabled' => false,
-            'filter_layout' => 'toolbar',
+            'filter_layout' => $config->getFilterLayout()->value,
             'selection' => $selectionSchema,
             'quick_create' => $table->quickCreate()?->toSchema($request),
             'mobile_layout' => [
@@ -299,7 +332,7 @@ final class TablePayloadSerializer
             'default_density' => $config->getDefaultDensity()->value,
             'column_groups' => [],
             'tabs' => [],
-            'header_actions' => $this->serializeActionsSchema($table->headerActions(), $request, forBulk: false),
+            'header_actions' => $this->serializeActionsSchema($builder->headerActions(), $request, forBulk: false),
             'empty_state' => $emptyStateSchema,
             'search' => $searchConfig?->toSchema(),
             'row_component' => $rowComponent !== null
@@ -311,10 +344,12 @@ final class TablePayloadSerializer
                 : null,
             'columns' => $columnSchemas,
             'filters' => $filterSchemas,
-            'row_actions' => $this->serializeActionsSchema($table->rowActions(), $request, forBulk: false),
+            'row_actions' => $this->serializeActionsSchema($builder->rowActions(), $request, forBulk: false),
             'bulk_actions' => $this->serializeActionsSchema($bulkActionItems, $request, forBulk: true),
-            'exports' => null,
-            'preference_driver' => $config->getPreferenceDriver(),
+            'exports' => $exportsEnabled ? $exportConfig->toSchema() : null,
+            'imports' => $importsEnabled ? $importConfig->toSchema() : null,
+            'preference_driver' => $effectivePreferenceDriver,
+            'state_driver' => $config->getStateDriver(),
         ];
     }
 
@@ -360,32 +395,44 @@ final class TablePayloadSerializer
 
     /**
      * @param  list<Column<mixed>>  $visibleColumns
+     * @param  list<Filter<Model>>  $visibleFilters
      * @return array<string, mixed>
      */
     private function buildDynamic(
         AbstractTable $table,
         TableConfig $config,
+        TableBuilder $builder,
         TableQueryState $state,
         array $visibleColumns,
+        array $visibleFilters,
         Request $request,
     ): array {
-        $defaultVisible = [];
-        $order = [];
-        $leftPinned = [];
-        $rightPinned = [];
+        $preferenceManager = $this->resolvePreferenceManager();
+        $store = $preferenceManager->resolveForTable($config);
+        $storedPrefs = $store->getPreferences($request, $table->name());
+        $effectivePrefs = ($storedPrefs ?? ColumnPreferences::defaults($visibleColumns, $config, $table->schemaVersion()))
+            ->reconcile($visibleColumns, $table, $config);
 
-        foreach ($visibleColumns as $column) {
-            $key = $column->getKey();
-            $order[] = $key;
+        $views = [];
 
-            if (! $column->isHiddenByDefault()) {
-                $defaultVisible[] = $key;
+        foreach ($builder->presetViews() as $preset) {
+            if (! $preset->isAuthorized($request)) {
+                continue;
             }
 
-            if ($column->getDefaultPin() === PinPosition::Left) {
-                $leftPinned[] = $key;
-            } elseif ($column->getDefaultPin() === PinPosition::Right) {
-                $rightPinned[] = $key;
+            $views[] = $preset
+                ->toSavedViewData($table->schemaVersion())
+                ->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters)
+                ->toWireArray();
+        }
+
+        if ($config->allowsSavedViews()) {
+            foreach ($store->listViews($request, $table->name()) as $savedView) {
+                $canEdit = $preferenceManager->canEditView($savedView, $request, $config);
+                $views[] = $savedView
+                    ->withCanEdit($canEdit)
+                    ->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters)
+                    ->toWireArray();
             }
         }
 
@@ -395,24 +442,16 @@ final class TablePayloadSerializer
         $userPart = $user !== null
             ? 'u_'.substr(hash('sha256', (string) $user->getAuthIdentifier()), 0, 12)
             : 'guest';
+        $tenantScope = $preferenceManager->resolveTenantScope($request);
+        $clientStorageScope = $tenantScope !== null
+            ? 't_'.substr(hash('sha256', $tenantScope), 0, 12).":{$routePart}:{$userPart}"
+            : "{$routePart}:{$userPart}";
 
         return [
             'tab_counts' => [],
-            'views' => [],
-            'preferences' => [
-                'density' => $config->getDefaultDensity()->value,
-                'per_page' => $state->perPage,
-                'columns' => [
-                    'visible' => $defaultVisible,
-                    'order' => $order,
-                    'pinned' => [
-                        'left' => $leftPinned,
-                        'right' => $rightPinned,
-                    ],
-                    'widths' => [],
-                ],
-            ],
-            'client_storage_scope' => "{$routePart}:{$userPart}",
+            'views' => $views,
+            'preferences' => $effectivePrefs->toDynamicArray($config, $state->perPage),
+            'client_storage_scope' => $clientStorageScope,
         ];
     }
 
@@ -422,13 +461,14 @@ final class TablePayloadSerializer
     private function serializeRows(
         AbstractTable $table,
         TableConfig $config,
+        TableBuilder $builder,
         TableQueryContext $context,
         TableExecutionResult $execution,
         Request $request,
     ): array {
         $pageModels = $execution->result->rows;
-        $rowActions = $this->flattenAuthorizedActions($table->rowActions(), $request);
-        $bulkActions = $this->flattenAuthorizedActions($table->bulkActions(), $request);
+        $rowActions = $this->flattenAuthorizedActions($builder->rowActions(), $request);
+        $bulkActions = $this->flattenAuthorizedActions($builder->bulkActions(), $request);
 
         $actionAuthManyMaps = [];
 
@@ -468,6 +508,7 @@ final class TablePayloadSerializer
             $rows[] = $this->serializeSingleRow(
                 table: $table,
                 config: $config,
+                builder: $builder,
                 context: $context,
                 row: $row,
                 request: $request,
@@ -493,6 +534,7 @@ final class TablePayloadSerializer
     private function serializeSingleRow(
         AbstractTable $table,
         TableConfig $config,
+        TableBuilder $builder,
         TableQueryContext $context,
         mixed $row,
         Request $request,
@@ -592,7 +634,7 @@ final class TablePayloadSerializer
         }
 
         $selectionConfig = $config->getSelectionConfig();
-        $rowSelectionEnabled = $this->isRowSelectionEnabled($config, $selectionConfig, $table->bulkActions());
+        $rowSelectionEnabled = $this->isRowSelectionEnabled($config, $selectionConfig, $builder->bulkActions());
 
         $isSelectable = $rowSelectionEnabled
             ? ($selectionConfig === null || $selectionConfig->isRowSelectable($row, $request))
@@ -782,5 +824,18 @@ final class TablePayloadSerializer
         }
 
         return array_values(array_map('strval', $locales));
+    }
+
+    private function resolvePreferenceManager(): PreferenceManager
+    {
+        if ($this->preferenceManager !== null) {
+            return $this->preferenceManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(PreferenceManager::class)
+            ? $container->make(PreferenceManager::class)
+            : new PreferenceManager;
     }
 }
