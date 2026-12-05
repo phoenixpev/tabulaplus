@@ -1,4 +1,34 @@
 import type { PageProps } from '@inertiajs/core'
+import type { CountStrategy, TransportMode } from '@tabula/headless'
+import type { OrderCategory, OrderStatus } from '@/types/orders'
+
+export interface DemoOrderCells extends Record<string, unknown> {
+    order_number: string
+    customer_name: string
+    status: OrderStatus
+    category: OrderCategory
+    amount_cents: number
+    items_count: number
+    is_priority: boolean
+    shipped_at: string | null
+    ordered_at: string
+}
+
+export interface HeadlessOrderCells extends Record<string, unknown> {
+    order_number: string
+    customer_name: string
+    status: OrderStatus
+    category: OrderCategory
+    items_count: number
+    amount_cents: number
+    ordered_at: string
+}
+
+export interface DemoOrdersShowcaseState {
+    pagination_mode: 'offset' | 'simple' | 'cursor'
+    count_strategy: CountStrategy
+    transport_mode: TransportMode
+}
 
 export type DemoPersonaRole = 'admin' | 'manager' | 'viewer' | 'guest'
 
@@ -46,7 +76,7 @@ export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
         href: '/demo/orders',
         milestone: 'M1',
         description: 'Query Engine, Pagination & Transports',
-        status: 'upcoming',
+        status: 'live',
         active: false,
     },
     {
@@ -109,7 +139,7 @@ export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
         href: '/demo/headless',
         milestone: 'M1',
         description: 'Pure @tabula/headless Custom UI',
-        status: 'upcoming',
+        status: 'live',
         active: false,
     },
 ]

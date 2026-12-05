@@ -15,7 +15,9 @@
         "skipLibCheck": true,
         "noEmit": true,
         "paths": {
-            "@/*": ["./resources/js/*"]
+            "@/*": ["./resources/js/*"],
+            "@tabula": ["./vendor/resurgencebird/tabulaplus/resources/js/index.ts"],
+            "@tabula/*": ["./vendor/resurgencebird/tabulaplus/resources/js/*"]
         }
     },
     "include": [
@@ -24,6 +26,7 @@
         "resources/js/**/*.vue",
         "tests/Frontend/**/*.ts",
         "vite.config.ts",
-        "vitest.config.ts"
+        "vitest.config.ts",
+        "./vendor/resurgencebird/tabulaplus/resources/js/env.d.ts"
     ]
 }
