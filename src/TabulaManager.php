@@ -1,0 +1,111 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tabula;
+
+use Closure;
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Contracts\Container\Container;
+
+/**
+ * Central package manager for contract versioning, configuration lookup, and custom driver extensions.
+ */
+class TabulaManager
+{
+    public const int CONTRACT_VERSION = 1;
+
+    /** @var array<string, Closure> */
+    private array $preferenceDriverExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $stateDriverExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $exportDriverExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $rowKeyEncoderExtensions = [];
+
+    public function __construct(
+        private readonly Container $app,
+    ) {}
+
+    public function extendPreferenceDriver(string $driver, Closure $callback): static
+    {
+        $this->preferenceDriverExtensions[$driver] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function preferenceDriverExtensions(): array
+    {
+        return $this->preferenceDriverExtensions;
+    }
+
+    public function extendStateDriver(string $driver, Closure $callback): static
+    {
+        $this->stateDriverExtensions[$driver] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function stateDriverExtensions(): array
+    {
+        return $this->stateDriverExtensions;
+    }
+
+    public function extendExportDriver(string $driver, Closure $callback): static
+    {
+        $this->exportDriverExtensions[$driver] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function exportDriverExtensions(): array
+    {
+        return $this->exportDriverExtensions;
+    }
+
+    public function extendRowKeyEncoder(string $driver, Closure $callback): static
+    {
+        $this->rowKeyEncoderExtensions[$driver] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function rowKeyEncoderExtensions(): array
+    {
+        return $this->rowKeyEncoderExtensions;
+    }
+
+    public function contractVersion(): int
+    {
+        return self::CONTRACT_VERSION;
+    }
+
+    public function config(?string $key = null, mixed $default = null): mixed
+    {
+        if (! $this->app->bound('config')) {
+            return $default;
+        }
+
+        /** @var ConfigRepository $repository */
+        $repository = $this->app->make('config');
+        $fullKey = $key === null || $key === '' ? 'tabula' : "tabula.{$key}";
+
+        return $repository->get($fullKey, $default);
+    }
+}

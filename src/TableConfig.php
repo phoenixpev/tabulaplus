@@ -1,0 +1,761 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tabula;
+
+use BackedEnum;
+use Closure;
+use Illuminate\Container\Container;
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Http\Request;
+use Illuminate\Support\Traits\Macroable;
+use Tabula\Enums\CountStrategy;
+use Tabula\Enums\PaginationMode;
+use Tabula\Enums\TabCountMode;
+use Tabula\Enums\TableDensity;
+use Tabula\Enums\TransportMode;
+
+/**
+ * Fluent per-table configuration populated from config('tabula.*') defaults.
+ */
+class TableConfig
+{
+    use Macroable;
+
+    private string $rowKey = 'id';
+
+    private string $rowKeyEncoder;
+
+    private ?string $versionColumn = 'updated_at';
+
+    private bool $explicitVersionColumn = false;
+
+    private PaginationMode $paginationMode;
+
+    private CountStrategy $countStrategy;
+
+    private int $countCap;
+
+    private int $countCacheTtl;
+
+    private ?string $readConnection;
+
+    private bool $forceWriteAfterMutation;
+
+    /** @var list<int> */
+    private array $perPageOptions;
+
+    private int $defaultPerPage;
+
+    private int $maxPage;
+
+    private bool $clampOutOfRangePage;
+
+    private bool $multiSort;
+
+    private int $maxSortColumns;
+
+    private bool $columnVisibility = true;
+
+    private bool $columnOrdering = true;
+
+    private bool $columnPinning = true;
+
+    private bool $columnResizing;
+
+    private TableDensity $defaultDensity;
+
+    private bool $densityToggle = true;
+
+    private bool $keyboardNavigation;
+
+    private TabCountMode $tabCountsMode;
+
+    private bool $rowSelection = false;
+
+    private bool $explicitRowSelection = false;
+
+    private bool $selectAllMatching = true;
+
+    private bool $highlightSearch = true;
+
+    private string $theme;
+
+    private string|Closure $timezone;
+
+    private bool $savedViews;
+
+    private bool $sharedViews;
+
+    private ?string $urlParamPrefix = null;
+
+    private bool $explicitUrlParamPrefix = false;
+
+    private TransportMode $transport;
+
+    private string $preferenceDriver;
+
+    private string $stateDriver;
+
+    private ?string $routeNamePrefix = null;
+
+    private ?string $inertiaPropName = null;
+
+    private bool|string $encryptInertiaHistory;
+
+    private bool $strictApiValidation;
+
+    private bool $includeCursorTotal = false;
+
+    private bool $debug;
+
+    public function __construct()
+    {
+        $config = $this->resolveConfigRepository();
+
+        $this->rowKeyEncoder = $this->configString($config, 'tabula.security.row_key_encoder', 'encrypted');
+        $this->paginationMode = $this->configEnum($config, 'tabula.defaults.pagination_mode', PaginationMode::class, PaginationMode::Offset);
+        $this->countStrategy = $this->configEnum($config, 'tabula.defaults.count_strategy', CountStrategy::class, CountStrategy::Exact);
+        $this->countCap = $this->configInt($config, 'tabula.defaults.count_cap', 10000);
+        $this->countCacheTtl = $this->configInt($config, 'tabula.defaults.count_cache_ttl', 60);
+        $this->readConnection = $this->configNullableString($config, 'tabula.defaults.read_connection');
+        $this->forceWriteAfterMutation = $this->configBool($config, 'tabula.defaults.force_write_after_mutation', true);
+        $this->perPageOptions = $this->configIntList($config, 'tabula.defaults.per_page_options', [10, 25, 50]);
+        $this->defaultPerPage = $this->configInt($config, 'tabula.defaults.per_page', 10);
+        $this->maxPage = $this->configInt($config, 'tabula.defaults.max_page', 10000);
+        $this->clampOutOfRangePage = $this->configBool($config, 'tabula.defaults.clamp_out_of_range_page', false);
+        $this->multiSort = $this->configBool($config, 'tabula.defaults.multi_sort', false);
+        $this->maxSortColumns = $this->configInt($config, 'tabula.defaults.max_sort_columns', 3);
+        $this->columnResizing = $this->configBool($config, 'tabula.defaults.column_resizing', true);
+        $this->defaultDensity = $this->configEnum($config, 'tabula.defaults.density', TableDensity::class, TableDensity::Comfortable);
+        $this->keyboardNavigation = $this->configBool($config, 'tabula.defaults.keyboard_navigation', false);
+        $this->tabCountsMode = $this->configEnum($config, 'tabula.defaults.tab_counts', TabCountMode::class, TabCountMode::Auto);
+        $this->theme = $this->configString($config, 'tabula.theme', 'default');
+        $this->timezone = $this->resolveInitialTimezone($config);
+        $this->savedViews = $this->configBool($config, 'tabula.preferences.allow_saved_views', true);
+        $this->sharedViews = $this->configBool($config, 'tabula.preferences.allow_shared_views', false);
+        $this->transport = $this->configEnum($config, 'tabula.transport', TransportMode::class, TransportMode::TanStackQuery);
+        $this->preferenceDriver = $this->configString($config, 'tabula.preferences.driver', 'client');
+        $this->stateDriver = $this->configString($config, 'tabula.state.driver', 'url');
+        $this->encryptInertiaHistory = $this->configBoolOrString($config, 'tabula.security.encrypt_inertia_history', 'auto');
+        $this->strictApiValidation = $this->configBool($config, 'tabula.defaults.strict_api_validation', true);
+        $this->debug = $this->configBool($config, 'tabula.debug', false);
+    }
+
+    public static function make(): self
+    {
+        return new self;
+    }
+
+    public function rowKey(string $column): self
+    {
+        $this->rowKey = $column;
+
+        return $this;
+    }
+
+    public function getRowKey(): string
+    {
+        return $this->rowKey;
+    }
+
+    public function rowKeyEncoder(string $driver): self
+    {
+        $this->rowKeyEncoder = $driver;
+
+        return $this;
+    }
+
+    public function getRowKeyEncoder(): string
+    {
+        return $this->rowKeyEncoder;
+    }
+
+    public function versionColumn(?string $column): self
+    {
+        $this->versionColumn = $column;
+        $this->explicitVersionColumn = true;
+
+        return $this;
+    }
+
+    public function getVersionColumn(): ?string
+    {
+        return $this->versionColumn;
+    }
+
+    public function hasExplicitVersionColumn(): bool
+    {
+        return $this->explicitVersionColumn;
+    }
+
+    public function paginationMode(PaginationMode $mode): self
+    {
+        $this->paginationMode = $mode;
+
+        return $this;
+    }
+
+    public function getPaginationMode(): PaginationMode
+    {
+        return $this->paginationMode;
+    }
+
+    public function countStrategy(CountStrategy $strategy, ?int $cap = null, ?int $cacheTtl = null): self
+    {
+        $this->countStrategy = $strategy;
+
+        if ($cap !== null) {
+            $this->countCap = $cap;
+        }
+
+        if ($cacheTtl !== null) {
+            $this->countCacheTtl = $cacheTtl;
+        }
+
+        return $this;
+    }
+
+    public function getCountStrategy(): CountStrategy
+    {
+        return $this->countStrategy;
+    }
+
+    public function countCap(int $cap): self
+    {
+        $this->countCap = $cap;
+
+        return $this;
+    }
+
+    public function getCountCap(): int
+    {
+        return $this->countCap;
+    }
+
+    public function countCacheTtl(int $seconds): self
+    {
+        $this->countCacheTtl = $seconds;
+
+        return $this;
+    }
+
+    public function getCountCacheTtl(): int
+    {
+        return $this->countCacheTtl;
+    }
+
+    public function connection(?string $readConnection, bool $forceWriteAfterMutation = true): self
+    {
+        $this->readConnection = $readConnection;
+        $this->forceWriteAfterMutation = $forceWriteAfterMutation;
+
+        return $this;
+    }
+
+    public function getReadConnection(): ?string
+    {
+        return $this->readConnection;
+    }
+
+    public function shouldForceWriteAfterMutation(): bool
+    {
+        return $this->forceWriteAfterMutation;
+    }
+
+    /**
+     * @param  list<int>  $options
+     */
+    public function perPageOptions(array $options): self
+    {
+        $this->perPageOptions = array_values(array_map('intval', $options));
+
+        return $this;
+    }
+
+    /**
+     * @return list<int>
+     */
+    public function getPerPageOptions(): array
+    {
+        return $this->perPageOptions;
+    }
+
+    public function defaultPerPage(int $perPage): self
+    {
+        $this->defaultPerPage = $perPage;
+
+        return $this;
+    }
+
+    public function getDefaultPerPage(): int
+    {
+        return $this->defaultPerPage;
+    }
+
+    public function maxPage(int $maxPage): self
+    {
+        $this->maxPage = $maxPage;
+
+        return $this;
+    }
+
+    public function getMaxPage(): int
+    {
+        return $this->maxPage;
+    }
+
+    public function clampOutOfRangePage(bool $enabled = true): self
+    {
+        $this->clampOutOfRangePage = $enabled;
+
+        return $this;
+    }
+
+    public function shouldClampOutOfRangePage(): bool
+    {
+        return $this->clampOutOfRangePage;
+    }
+
+    public function allowMultiSort(bool $enabled = true, int $maxColumns = 3): self
+    {
+        $this->multiSort = $enabled;
+        $this->maxSortColumns = $maxColumns;
+
+        return $this;
+    }
+
+    public function allowsMultiSort(): bool
+    {
+        return $this->multiSort;
+    }
+
+    public function getMaxSortColumns(): int
+    {
+        return $this->maxSortColumns;
+    }
+
+    public function allowColumnVisibility(bool $enabled = true): self
+    {
+        $this->columnVisibility = $enabled;
+
+        return $this;
+    }
+
+    public function allowsColumnVisibility(): bool
+    {
+        return $this->columnVisibility;
+    }
+
+    public function allowColumnOrdering(bool $enabled = true): self
+    {
+        $this->columnOrdering = $enabled;
+
+        return $this;
+    }
+
+    public function allowsColumnOrdering(): bool
+    {
+        return $this->columnOrdering;
+    }
+
+    public function allowColumnPinning(bool $enabled = true): self
+    {
+        $this->columnPinning = $enabled;
+
+        return $this;
+    }
+
+    public function allowsColumnPinning(): bool
+    {
+        return $this->columnPinning;
+    }
+
+    public function allowColumnResizing(bool $enabled = true): self
+    {
+        $this->columnResizing = $enabled;
+
+        return $this;
+    }
+
+    public function allowsColumnResizing(): bool
+    {
+        return $this->columnResizing;
+    }
+
+    public function defaultDensity(TableDensity $density): self
+    {
+        $this->defaultDensity = $density;
+
+        return $this;
+    }
+
+    public function getDefaultDensity(): TableDensity
+    {
+        return $this->defaultDensity;
+    }
+
+    public function allowDensityToggle(bool $enabled = true): self
+    {
+        $this->densityToggle = $enabled;
+
+        return $this;
+    }
+
+    public function allowsDensityToggle(): bool
+    {
+        return $this->densityToggle;
+    }
+
+    public function keyboardNavigation(bool $enabled = true): self
+    {
+        $this->keyboardNavigation = $enabled;
+
+        return $this;
+    }
+
+    public function allowsKeyboardNavigation(): bool
+    {
+        return $this->keyboardNavigation;
+    }
+
+    public function tabCounts(TabCountMode $mode): self
+    {
+        $this->tabCountsMode = $mode;
+
+        return $this;
+    }
+
+    public function getTabCountsMode(): TabCountMode
+    {
+        return $this->tabCountsMode;
+    }
+
+    public function allowRowSelection(bool $enabled = true, bool $allowSelectAllMatching = true): self
+    {
+        $this->rowSelection = $enabled;
+        $this->explicitRowSelection = true;
+        $this->selectAllMatching = $allowSelectAllMatching;
+
+        return $this;
+    }
+
+    public function allowsRowSelection(): bool
+    {
+        return $this->rowSelection;
+    }
+
+    public function hasExplicitRowSelection(): bool
+    {
+        return $this->explicitRowSelection;
+    }
+
+    public function allowsSelectAllMatching(): bool
+    {
+        return $this->selectAllMatching;
+    }
+
+    public function highlightSearch(bool $enabled = true): self
+    {
+        $this->highlightSearch = $enabled;
+
+        return $this;
+    }
+
+    public function highlightsSearch(): bool
+    {
+        return $this->highlightSearch;
+    }
+
+    public function theme(string|BackedEnum $theme): self
+    {
+        $this->theme = $theme instanceof BackedEnum ? (string) $theme->value : $theme;
+
+        return $this;
+    }
+
+    public function getTheme(): string
+    {
+        return $this->theme;
+    }
+
+    public function timezone(string|Closure $timezone): self
+    {
+        $this->timezone = $timezone;
+
+        return $this;
+    }
+
+    public function getTimezone(): string|Closure
+    {
+        return $this->timezone;
+    }
+
+    public function resolveTimezone(?Request $request = null): string
+    {
+        if (! $this->timezone instanceof Closure) {
+            return $this->timezone;
+        }
+
+        $resolved = ($this->timezone)($request);
+
+        return is_string($resolved) && $resolved !== '' ? $resolved : 'UTC';
+    }
+
+    public function allowSavedViews(bool $enabled = true, bool $allowShared = false): self
+    {
+        $this->savedViews = $enabled;
+        $this->sharedViews = $allowShared;
+
+        return $this;
+    }
+
+    public function allowsSavedViews(): bool
+    {
+        return $this->savedViews;
+    }
+
+    public function allowsSharedViews(): bool
+    {
+        return $this->sharedViews;
+    }
+
+    public function urlParamPrefix(?string $prefix): self
+    {
+        $this->urlParamPrefix = $prefix;
+        $this->explicitUrlParamPrefix = true;
+
+        return $this;
+    }
+
+    public function getUrlParamPrefix(): ?string
+    {
+        return $this->urlParamPrefix;
+    }
+
+    public function hasExplicitUrlParamPrefix(): bool
+    {
+        return $this->explicitUrlParamPrefix;
+    }
+
+    public function transport(TransportMode $mode): self
+    {
+        $this->transport = $mode;
+
+        return $this;
+    }
+
+    public function getTransport(): TransportMode
+    {
+        return $this->transport;
+    }
+
+    public function preferenceDriver(string $driver): self
+    {
+        $this->preferenceDriver = $driver;
+
+        return $this;
+    }
+
+    public function getPreferenceDriver(): string
+    {
+        return $this->preferenceDriver;
+    }
+
+    public function stateDriver(string $driver): self
+    {
+        $this->stateDriver = $driver;
+
+        return $this;
+    }
+
+    public function getStateDriver(): string
+    {
+        return $this->stateDriver;
+    }
+
+    public function routeNamePrefix(?string $prefix): self
+    {
+        $this->routeNamePrefix = $prefix;
+
+        return $this;
+    }
+
+    public function getRouteNamePrefix(): ?string
+    {
+        return $this->routeNamePrefix;
+    }
+
+    public function inertiaPropName(?string $prop): self
+    {
+        $this->inertiaPropName = $prop;
+
+        return $this;
+    }
+
+    public function getInertiaPropName(): ?string
+    {
+        return $this->inertiaPropName;
+    }
+
+    public function encryptInertiaHistory(bool|string $enabled = true): self
+    {
+        $this->encryptInertiaHistory = $enabled;
+
+        return $this;
+    }
+
+    public function getEncryptInertiaHistory(): bool|string
+    {
+        return $this->encryptInertiaHistory;
+    }
+
+    public function strictApiValidation(bool $enabled = true): self
+    {
+        $this->strictApiValidation = $enabled;
+
+        return $this;
+    }
+
+    public function usesStrictApiValidation(): bool
+    {
+        return $this->strictApiValidation;
+    }
+
+    public function includeCursorTotal(bool $enabled = true): self
+    {
+        $this->includeCursorTotal = $enabled;
+
+        return $this;
+    }
+
+    public function shouldIncludeCursorTotal(): bool
+    {
+        return $this->includeCursorTotal;
+    }
+
+    public function debug(bool $enabled = true): self
+    {
+        $this->debug = $enabled;
+
+        return $this;
+    }
+
+    public function isDebug(): bool
+    {
+        return $this->debug;
+    }
+
+    private function resolveConfigRepository(): ?ConfigRepository
+    {
+        $container = Container::getInstance();
+
+        if (! $container->bound('config')) {
+            return null;
+        }
+
+        $repository = $container->make('config');
+
+        return $repository instanceof ConfigRepository ? $repository : null;
+    }
+
+    private function configString(?ConfigRepository $config, string $key, string $default): string
+    {
+        $value = $config?->get($key, $default);
+
+        return is_string($value) && $value !== '' ? $value : $default;
+    }
+
+    private function configNullableString(?ConfigRepository $config, string $key): ?string
+    {
+        $value = $config?->get($key);
+
+        return is_string($value) && $value !== '' ? $value : null;
+    }
+
+    private function configInt(?ConfigRepository $config, string $key, int $default): int
+    {
+        $value = $config?->get($key, $default);
+
+        return is_int($value) || is_numeric($value) ? (int) $value : $default;
+    }
+
+    private function configBool(?ConfigRepository $config, string $key, bool $default): bool
+    {
+        $value = $config?->get($key, $default);
+
+        return is_bool($value) ? $value : $default;
+    }
+
+    private function configBoolOrString(?ConfigRepository $config, string $key, bool|string $default): bool|string
+    {
+        $value = $config?->get($key, $default);
+
+        return is_bool($value) || is_string($value) ? $value : $default;
+    }
+
+    /**
+     * @param  list<int>  $default
+     * @return list<int>
+     */
+    private function configIntList(?ConfigRepository $config, string $key, array $default): array
+    {
+        $value = $config?->get($key, $default);
+
+        if (! is_array($value) || $value === []) {
+            return $default;
+        }
+
+        $items = [];
+
+        foreach ($value as $item) {
+            if (is_int($item) || is_numeric($item)) {
+                $items[] = (int) $item;
+            }
+        }
+
+        return $items !== [] ? $items : $default;
+    }
+
+    /**
+     * @template TEnum of BackedEnum
+     *
+     * @param  class-string<TEnum>  $enumClass
+     * @param  TEnum  $fallback
+     * @return TEnum
+     */
+    private function configEnum(?ConfigRepository $config, string $key, string $enumClass, BackedEnum $fallback): BackedEnum
+    {
+        $value = $config?->get($key);
+
+        if ($value instanceof $enumClass) {
+            return $value;
+        }
+
+        if (is_string($value) || is_int($value)) {
+            $resolved = $enumClass::tryFrom($value);
+
+            if ($resolved !== null) {
+                return $resolved;
+            }
+        }
+
+        return $fallback;
+    }
+
+    private function resolveInitialTimezone(?ConfigRepository $config): string|Closure
+    {
+        $resolver = $config?->get('tabula.localization.timezone_resolver');
+
+        if ($resolver instanceof Closure) {
+            return $resolver;
+        }
+
+        if (is_string($resolver) && $resolver !== '') {
+            return $resolver;
+        }
+
+        return $this->configString($config, 'app.timezone', 'UTC');
+    }
+}

@@ -6,24 +6,25 @@
         "lib": ["ES2022", "DOM", "DOM.Iterable"],
         "types": ["node"],
         "strict": true,
+        "exactOptionalPropertyTypes": true,
+        "noUncheckedIndexedAccess": true,
+        "verbatimModuleSyntax": true,
+        "noImplicitOverride": true,
+        "noFallthroughCasesInSwitch": true,
         "noUnusedLocals": true,
         "noUnusedParameters": true,
-        "noFallthroughCasesInSwitch": true,
         "isolatedModules": true,
-        "verbatimModuleSyntax": true,
         "resolveJsonModule": true,
         "skipLibCheck": true,
         "noEmit": true,
         "paths": {
-            "@/*": ["./resources/js/*"]
+            "@tabula": ["./resources/js/index.ts"],
+            "@tabula/*": ["./resources/js/*"]
         }
     },
     "include": [
-        "resources/js/**/*.ts",
-        "resources/js/**/*.d.ts",
-        "resources/js/**/*.vue",
-        "tests/Frontend/**/*.ts",
-        "vite.config.ts",
+        "resources/js/**/*",
+        "tests/Frontend/**/*",
         "vitest.config.ts"
     ]
 }
