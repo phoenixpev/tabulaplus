@@ -18,6 +18,8 @@ use Tabula\Components\ExpandableRow;
 use Tabula\Exports\ExportConfig;
 use Tabula\Imports\ImportConfig;
 use Tabula\TableConfig;
+use Tabula\Views\Modes\CalendarView;
+use Tabula\Views\Modes\KanbanView;
 use Throwable;
 use WeakMap;
 
@@ -195,6 +197,94 @@ final class PolicyResolver
         }
 
         return $importConfig->isAuthorized($request);
+    }
+
+    public static function authorizeReorder(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        $auth = $config->getReorderAuthorize();
+
+        if ($auth !== null) {
+            return (bool) $auth($request);
+        }
+
+        if ($config->usesPolicy()) {
+            return self::allowsSchemaLevel($request, $config, $table, 'update');
+        }
+
+        return true;
+    }
+
+    public static function authorizeKanbanMoveForSchema(
+        KanbanView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if (! $view->isMoveAuthorized($request)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeMove() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        return self::allowsSchemaLevel($request, $config, $table, 'update');
+    }
+
+    public static function authorizeKanbanMove(
+        KanbanView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $row,
+    ): bool {
+        if (! $view->isMoveAuthorized($request, $row)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeMove() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        return self::allows($request, $config, $table, 'update', $row);
+    }
+
+    public static function authorizeCalendarRescheduleForSchema(
+        CalendarView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if (! $view->isRescheduleAuthorized($request)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeReschedule() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        return self::allowsSchemaLevel($request, $config, $table, 'update');
+    }
+
+    public static function authorizeCalendarReschedule(
+        CalendarView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $row,
+    ): bool {
+        if (! $view->isRescheduleAuthorized($request, $row)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeReschedule() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        return self::allows($request, $config, $table, 'update', $row);
     }
 
     public static function allows(

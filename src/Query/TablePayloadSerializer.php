@@ -6,17 +6,26 @@ namespace Tabula\Query;
 
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
 use Tabula\Actions\SelectionConfig;
+use Tabula\Broadcasting\TableBroadcastHelper;
+use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
 use Tabula\Columns\ColumnGroup;
 use Tabula\Columns\ColumnSet;
+use Tabula\Columns\ComputedColumn;
+use Tabula\Columns\CountColumn;
+use Tabula\Columns\ExistsColumn;
+use Tabula\Columns\SumColumn;
+use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
 use Tabula\Drivers\Preferences\PreferenceManager;
@@ -24,16 +33,23 @@ use Tabula\Enums\ActionType;
 use Tabula\Enums\ExpandMode;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Filters\Filter;
+use Tabula\Filters\FilterPreset;
 use Tabula\Filters\MultiSelectFilter;
+use Tabula\Filters\QueryBuilderFilter;
 use Tabula\Filters\SelectFilter;
+use Tabula\Grouping\RowGroup;
 use Tabula\Routing\SubTableScopeToken;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
+use Tabula\Security\RowLockManager;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\TabulaManager;
 use Tabula\Views\ColumnPreferences;
+use Tabula\Views\Modes\TableView;
+use Tabula\Views\Modes\TableViewMode;
+use Throwable;
 
 /**
  * Serializes table schema, dynamic state, encrypted row keys, pagination metadata, and endpoints into the frozen v1 wire envelope.
@@ -45,6 +61,7 @@ final class TablePayloadSerializer
         private readonly TableRouteRegistry $routeRegistry,
         private readonly ?PreferenceManager $preferenceManager = null,
         private readonly ?SubTableScopeToken $scopeTokens = null,
+        private readonly ?RowLockManager $rowLocks = null,
     ) {}
 
     /**
@@ -105,6 +122,424 @@ final class TablePayloadSerializer
             'endpoints' => $endpoints,
             'debug' => $execution->debug,
         ];
+    }
+
+    public function computeSchemaHash(
+        AbstractTable $table,
+        TableConfig $config,
+        TableQueryState $state,
+        Request $request,
+    ): string {
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $visibleColumns = array_values(array_filter(
+            $builder->columns(),
+            static fn (Column $col): bool => $col->isVisible($request),
+        ));
+        $visibleFilters = array_values(array_filter(
+            $builder->filters(),
+            static fn (Filter $filter): bool => $filter->isVisible($request),
+        ));
+
+        $schema = $this->buildSchema($table, $config, $builder, $state, $visibleColumns, $visibleFilters, $request);
+
+        return hash('sha256', json_encode($schema, JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * Strip all mutation endpoints, interactive actions, and sensitive MaskedTextCell columns for read-only public embeds.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    public function stripPayloadForEmbed(
+        array $payload,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        ?string $embedGetUrl = null,
+    ): array {
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $sensitiveKeys = [];
+        $sensitiveAttributes = [];
+        $sensitiveChartKeys = [];
+
+        if ($config->shouldEmbedStripSensitiveColumns()) {
+            $targets = TableQueryEngine::resolveSensitiveColumnTargets($builder);
+            $sensitiveKeys = $targets['keys'];
+            $sensitiveAttributes = $targets['attributes'];
+
+            if ($sensitiveAttributes !== []) {
+                foreach ($builder->charts() as $chart) {
+                    if (! $chart instanceof ChartSeries) {
+                        continue;
+                    }
+
+                    if (TableQueryEngine::matchesSensitiveTarget($chart->getGroupColumn(), $sensitiveAttributes)
+                        || TableQueryEngine::matchesSensitiveTarget($chart->getAggregateColumn(), $sensitiveAttributes)
+                        || TableQueryEngine::matchesSensitiveTarget($chart->getJsonPath(), $sensitiveAttributes)) {
+                        $sensitiveChartKeys[$chart->getKey()] = true;
+                    }
+                }
+            }
+        }
+
+        if (is_array($payload['schema'] ?? null)) {
+            $schema = $payload['schema'];
+
+            if ($sensitiveKeys !== [] && is_array($schema['columns'] ?? null)) {
+                $schema['columns'] = array_values(array_filter(
+                    $schema['columns'],
+                    static fn (mixed $col): bool => is_array($col) && ! isset($sensitiveKeys[(string) ($col['key'] ?? '')]),
+                ));
+            }
+
+            if ($sensitiveKeys !== [] && is_array($schema['column_groups'] ?? null)) {
+                $cleanedGroups = [];
+
+                foreach ($schema['column_groups'] as $group) {
+                    if (! is_array($group)) {
+                        continue;
+                    }
+
+                    $groupCols = array_values(array_filter(
+                        (array) ($group['columns'] ?? []),
+                        static fn (mixed $k): bool => ! isset($sensitiveKeys[(string) $k]),
+                    ));
+
+                    if ($groupCols !== []) {
+                        $group['columns'] = $groupCols;
+                        $cleanedGroups[] = $group;
+                    }
+                }
+
+                $schema['column_groups'] = $cleanedGroups;
+            }
+
+            if ($sensitiveKeys !== [] && is_array($schema['column_sets'] ?? null)) {
+                foreach ($schema['column_sets'] as &$set) {
+                    if (is_array($set) && is_array($set['columns'] ?? null)) {
+                        $set['columns'] = array_values(array_filter(
+                            $set['columns'],
+                            static fn (mixed $k): bool => ! isset($sensitiveKeys[(string) $k]),
+                        ));
+                    }
+                }
+                unset($set);
+            }
+
+            if ($sensitiveAttributes !== [] && is_array($schema['group_by_options'] ?? null)) {
+                $sensitiveGroupKeys = [];
+
+                foreach ($builder->groupByOptions() as $group) {
+                    if (! $group instanceof RowGroup) {
+                        continue;
+                    }
+
+                    if (TableQueryEngine::matchesSensitiveTarget($group->getKey(), $sensitiveAttributes)
+                        || TableQueryEngine::matchesSensitiveTarget($group->getColumn(), $sensitiveAttributes)
+                        || TableQueryEngine::matchesSensitiveTarget($group->getJsonPath(), $sensitiveAttributes)) {
+                        $sensitiveGroupKeys[$group->getKey()] = true;
+                    }
+                }
+
+                $schema['group_by_options'] = array_values(array_filter(
+                    $schema['group_by_options'],
+                    static function (mixed $option) use ($sensitiveGroupKeys, $sensitiveAttributes): bool {
+                        if (! is_array($option)) {
+                            return false;
+                        }
+
+                        $optKey = (string) ($option['key'] ?? '');
+
+                        return ! isset($sensitiveGroupKeys[$optKey])
+                            && ! TableQueryEngine::matchesSensitiveTarget($optKey, $sensitiveAttributes);
+                    },
+                ));
+            }
+
+            if ($sensitiveAttributes !== [] && is_array($schema['filters'] ?? null)) {
+                $filtersByKey = [];
+
+                foreach ($builder->filters() as $filterObj) {
+                    $filtersByKey[$filterObj->getKey()] = $filterObj;
+                }
+
+                $cleanedFilters = [];
+
+                foreach ($schema['filters'] as $filterSchema) {
+                    if (! is_array($filterSchema)) {
+                        continue;
+                    }
+
+                    $fKey = (string) ($filterSchema['key'] ?? '');
+                    $filterObj = $filtersByKey[$fKey] ?? null;
+
+                    if ($filterObj instanceof QueryBuilderFilter) {
+                        $allowedFieldKeys = [];
+
+                        foreach ($filterObj->getFields() as $field) {
+                            if (! TableQueryEngine::matchesSensitiveTarget($field->getKey(), $sensitiveAttributes)
+                                && ! TableQueryEngine::matchesSensitiveTarget($field->getColumn(), $sensitiveAttributes)
+                                && ! TableQueryEngine::matchesSensitiveTarget($field->getJsonPath(), $sensitiveAttributes)) {
+                                $allowedFieldKeys[$field->getKey()] = true;
+                            }
+                        }
+
+                        if (is_array($filterSchema['meta']['fields'] ?? null)) {
+                            $filterSchema['meta']['fields'] = array_values(array_filter(
+                                $filterSchema['meta']['fields'],
+                                static fn (mixed $f): bool => is_array($f) && isset($allowedFieldKeys[(string) ($f['key'] ?? '')]),
+                            ));
+                        }
+
+                        $cleanedFilters[] = $filterSchema;
+
+                        continue;
+                    }
+
+                    if ($filterObj !== null) {
+                        if (TableQueryEngine::matchesSensitiveTarget($filterObj->getKey(), $sensitiveAttributes)
+                            || TableQueryEngine::matchesSensitiveTarget($filterObj->getColumn(), $sensitiveAttributes)
+                            || TableQueryEngine::matchesSensitiveTarget($filterObj->getJsonPath(), $sensitiveAttributes)) {
+                            continue;
+                        }
+                    } elseif (TableQueryEngine::matchesSensitiveTarget($fKey, $sensitiveAttributes)) {
+                        continue;
+                    }
+
+                    $cleanedFilters[] = $filterSchema;
+                }
+
+                $schema['filters'] = $cleanedFilters;
+            }
+
+            if ($sensitiveChartKeys !== [] && array_key_exists('charts_enabled', $schema)) {
+                $hasNonSensitiveChart = false;
+
+                foreach ($builder->charts() as $chart) {
+                    if ($chart instanceof ChartSeries && $chart->isAuthorized($request) && ! isset($sensitiveChartKeys[$chart->getKey()])) {
+                        $hasNonSensitiveChart = true;
+
+                        break;
+                    }
+                }
+
+                $schema['charts_enabled'] = $hasNonSensitiveChart;
+            }
+
+            $schema['row_actions'] = [];
+            $schema['bulk_actions'] = [];
+            $schema['header_actions'] = [];
+            $schema['quick_create'] = null;
+            $schema['exports'] = null;
+            $schema['imports'] = null;
+            $schema['locking'] = null;
+            $schema['broadcast'] = null;
+            $schema['command_palette'] = false;
+
+            if (is_array($schema['row_component'] ?? null)) {
+                $schema['row_component']['interactions'] = [];
+            }
+
+            if (is_array($schema['view_modes'] ?? null)) {
+                foreach ($schema['view_modes'] as &$mode) {
+                    if (! is_array($mode) || ! is_array($mode['props'] ?? null)) {
+                        continue;
+                    }
+
+                    $modeKey = $mode['key'] ?? null;
+
+                    if (array_key_exists('can_move', $mode['props']) || $modeKey === 'kanban') {
+                        $mode['props']['can_move'] = false;
+                    }
+
+                    if (array_key_exists('can_reschedule', $mode['props']) || $modeKey === 'calendar') {
+                        $mode['props']['can_reschedule'] = false;
+                    }
+                }
+                unset($mode);
+            }
+
+            $schema['selection'] = [
+                'enabled' => false,
+                'select_all_matching' => false,
+                'summaries' => [],
+                'match_columns' => [],
+                'match_reason' => null,
+            ];
+
+            if (is_array($schema['capabilities'] ?? null)) {
+                $schema['capabilities'] = array_merge($schema['capabilities'], [
+                    'row_expanding' => false,
+                    'row_selection' => false,
+                    'select_all_matching' => false,
+                    'selection_summaries' => false,
+                    'saved_views' => false,
+                    'shared_views' => false,
+                    'component_interactions' => false,
+                    'precognition' => false,
+                    'batch_cell_editing' => false,
+                    'context_menu' => false,
+                    'command_palette' => false,
+                    'exports' => false,
+                    'imports' => false,
+                    'reorderable' => false,
+                    'shareable_snapshots' => false,
+                    'embed_read_only' => true,
+                ]);
+            }
+
+            $payload['schema'] = $schema;
+            $payload['schema_hash'] = hash('sha256', json_encode($schema, JSON_THROW_ON_ERROR));
+        }
+
+        if (is_array($payload['data'] ?? null)) {
+            $cleanedRows = [];
+
+            foreach ($payload['data'] as $row) {
+                if (! is_array($row)) {
+                    continue;
+                }
+
+                if ($sensitiveKeys !== []) {
+                    foreach ($sensitiveKeys as $sKey => $_) {
+                        unset(
+                            $row['cells'][$sKey],
+                            $row['_cell_meta'][$sKey],
+                            $row['_interactions'][$sKey],
+                            $row['_component_props'][$sKey],
+                        );
+                    }
+                }
+
+                if (is_array($row['_component_props']['_row'] ?? null)) {
+                    unset($row['_component_props']['_row']['detail']);
+
+                    if ($row['_component_props']['_row'] === []) {
+                        unset($row['_component_props']['_row']);
+                    }
+                }
+
+                $row['_expandable'] = false;
+                $row['_actions'] = [];
+                $row['_bulk_actions'] = [];
+                $row['_action_meta'] = [];
+                $row['_interactions'] = [];
+                $row['_selectable'] = false;
+                $row['_unselectable_reason'] = null;
+                $row['_selection_cohort'] = [];
+                $row['_locked_by'] = null;
+                $row['_ref'] = null;
+                $row['_version'] = null;
+                $cleanedRows[] = $row;
+            }
+
+            $payload['data'] = $cleanedRows;
+        }
+
+        if ($sensitiveKeys !== [] && is_array($payload['summaries'] ?? null)) {
+            foreach ($sensitiveKeys as $sKey => $_) {
+                unset($payload['summaries'][$sKey]);
+            }
+        }
+
+        if ($sensitiveKeys !== [] && is_array($payload['groups'] ?? null)) {
+            foreach ($payload['groups'] as &$groupEntry) {
+                if (! is_array($groupEntry)) {
+                    continue;
+                }
+
+                foreach ($sensitiveKeys as $sKey => $_) {
+                    if (is_array($groupEntry['summaries'] ?? null)) {
+                        unset($groupEntry['summaries'][$sKey]);
+                    }
+
+                    if (is_array($groupEntry['subtotals'] ?? null)) {
+                        unset($groupEntry['subtotals'][$sKey]);
+                    }
+                }
+            }
+            unset($groupEntry);
+        }
+
+        if ($sensitiveAttributes !== [] && is_array($payload['charts'] ?? null)) {
+            foreach ($payload['charts'] as $chartKey => $chartData) {
+                $strKey = (string) $chartKey;
+                $meta = is_array($chartData) && is_array($chartData['meta'] ?? null) ? $chartData['meta'] : [];
+                $groupBy = is_string($meta['group_by'] ?? null) ? $meta['group_by'] : null;
+                $aggCol = is_string($meta['aggregate_column'] ?? null) ? $meta['aggregate_column'] : null;
+
+                if (isset($sensitiveChartKeys[$strKey])
+                    || isset($sensitiveKeys[$strKey])
+                    || TableQueryEngine::matchesSensitiveTarget($groupBy, $sensitiveAttributes)
+                    || TableQueryEngine::matchesSensitiveTarget($aggCol, $sensitiveAttributes)) {
+                    unset($payload['charts'][$chartKey]);
+                }
+            }
+        }
+
+        if (is_array($payload['dynamic'] ?? null)) {
+            $payload['dynamic']['views'] = [];
+            $payload['dynamic']['client_storage_scope'] = null;
+            $payload['dynamic']['deep_link'] = null;
+            $payload['dynamic']['tab_counts'] = $payload['dynamic']['tab_counts'] ?? [];
+            unset($payload['dynamic']['saved_views']);
+
+            if ($sensitiveKeys !== [] && is_array($payload['dynamic']['preferences']['columns'] ?? null)) {
+                $cols = $payload['dynamic']['preferences']['columns'];
+
+                if (is_array($cols['visible'] ?? null)) {
+                    $cols['visible'] = array_values(array_filter(
+                        $cols['visible'],
+                        static fn (mixed $k): bool => ! isset($sensitiveKeys[(string) $k]),
+                    ));
+                }
+
+                if (is_array($cols['order'] ?? null)) {
+                    $cols['order'] = array_values(array_filter(
+                        $cols['order'],
+                        static fn (mixed $k): bool => ! isset($sensitiveKeys[(string) $k]),
+                    ));
+                }
+
+                if (is_array($cols['pinned'] ?? null)) {
+                    foreach (['left', 'right'] as $side) {
+                        if (is_array($cols['pinned'][$side] ?? null)) {
+                            $cols['pinned'][$side] = array_values(array_filter(
+                                $cols['pinned'][$side],
+                                static fn (mixed $k): bool => ! isset($sensitiveKeys[(string) $k]),
+                            ));
+                        }
+                    }
+                }
+
+                if (is_array($cols['widths'] ?? null)) {
+                    foreach ($sensitiveKeys as $sKey => $_) {
+                        unset($cols['widths'][$sKey]);
+                    }
+                }
+
+                $payload['dynamic']['preferences']['columns'] = $cols;
+            }
+        }
+
+        $payload['endpoints'] = [
+            'page' => null,
+            'get' => $embedGetUrl ?? '',
+            'set' => null,
+            'action' => null,
+            'action_modal' => null,
+            'action_status' => null,
+            'export' => null,
+            'import_template' => null,
+            'import_preview' => null,
+            'import' => null,
+            'filter_options' => null,
+            'row_details' => null,
+            'scoped' => null,
+        ];
+
+        return $payload;
     }
 
     /**
@@ -339,33 +774,27 @@ final class TablePayloadSerializer
                 'shared_views' => $sharedViewsEnabled,
                 'component_interactions' => $hasInteractions,
                 'precognition' => true,
-                'batch_cell_editing' => false,
-                'row_pinning' => false,
+                'batch_cell_editing' => $config->allowsBatchCellEditing(),
+                'row_pinning' => $config->allowsRowPinning(),
                 'highlight_search' => $config->highlightsSearch(),
-                'context_menu' => false,
+                'context_menu' => $config->allowsContextMenu(),
+                'command_palette' => $config->allowsCommandPalette(),
+                'clipboard_copy' => $config->allowsClipboardCopy(),
+                'public_embed' => $config->allowsPublicEmbed(),
                 'exports' => $exportsEnabled,
                 'imports' => $importsEnabled,
                 'printable' => $config->isPrintable(),
-                'reorderable' => false,
+                'reorderable' => $config->isReorderable() && PolicyResolver::authorizeReorder($table, $config, $request),
                 'shareable_snapshots' => $config->allowsShareableSnapshots(),
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',
             'timezone' => $state->timezone,
             'i18n' => [],
-            'view_modes' => [
-                [
-                    'key' => 'table',
-                    'label' => 'Table',
-                    'icon' => 'table',
-                    'component' => 'tabula:view-table',
-                    'default' => true,
-                    'props' => [],
-                ],
-            ],
-            'group_by_options' => [],
+            'view_modes' => $this->serializeViewModesSchema($builder, $request, $table, $config),
+            'group_by_options' => $this->serializeGroupByOptionsSchema($builder, $request),
             'column_sets' => $columnSetSchemas,
-            'charts_enabled' => false,
+            'charts_enabled' => $this->hasAuthorizedCharts($builder, $request),
             'filter_layout' => $config->getFilterLayout()->value,
             'selection' => $selectionSchema,
             'quick_create' => $quickCreateSchema,
@@ -373,11 +802,20 @@ final class TablePayloadSerializer
                 'mode' => $config->getMobileLayoutMode()->value,
                 'breakpoint' => $config->getMobileBreakpoint(),
             ],
-            'broadcast' => null,
+            'broadcast' => $config->getBroadcastConfig($request),
+            'locking' => $config->usesLockOnEdit() && $request->user() !== null
+                ? [
+                    'enabled' => true,
+                    'ttl_seconds' => $config->getLockTtlSeconds(),
+                    'heartbeat_seconds' => $config->getLockHeartbeatSeconds(),
+                    'block_other_editors' => $config->shouldBlockOtherEditors(),
+                ]
+                : null,
             'poll_interval_ms' => $config->getPollIntervalMs(),
             'default_density' => $config->getDefaultDensity()->value,
             'column_groups' => $columnGroupSchemas,
             'tabs' => $tabSchemas,
+            'filter_presets' => $this->serializeFilterPresetsSchema($builder, $request),
             'header_actions' => $this->serializeActionsSchema($builder->headerActions(), $table, $config, $request, forBulk: false),
             'empty_state' => $emptyStateSchema,
             'search' => $searchConfig?->toSchema(),
@@ -396,7 +834,86 @@ final class TablePayloadSerializer
             'imports' => $importsEnabled ? $importConfig->toSchema() : null,
             'preference_driver' => $effectivePreferenceDriver,
             'state_driver' => $config->getStateDriver(),
+            'command_palette' => $config->allowsCommandPalette(),
         ];
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function serializeFilterPresetsSchema(TableBuilder $builder, Request $request): array
+    {
+        $presets = [];
+
+        foreach ($builder->filterPresets() as $preset) {
+            if ($preset instanceof FilterPreset && $preset->isAuthorized($request)) {
+                $presets[] = $preset->toSchema();
+            }
+        }
+
+        return $presets;
+    }
+
+    /**
+     * @return list<array{key: string, label: string}>
+     */
+    private function serializeGroupByOptionsSchema(TableBuilder $builder, Request $request): array
+    {
+        $options = [];
+
+        foreach ($builder->groupByOptions() as $group) {
+            if ($group instanceof RowGroup && $group->isAuthorized($request)) {
+                $options[] = $group->toSchema();
+            }
+        }
+
+        return $options;
+    }
+
+    private function hasAuthorizedCharts(TableBuilder $builder, Request $request): bool
+    {
+        foreach ($builder->charts() as $chart) {
+            if ($chart instanceof ChartSeries && $chart->isAuthorized($request)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>|null  $table
+     * @return list<array<string, mixed>>
+     */
+    private function serializeViewModesSchema(
+        TableBuilder $builder,
+        Request $request,
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
+    ): array {
+        $authorized = array_values(array_filter(
+            $builder->viewModes(),
+            static fn (TableViewMode $mode): bool => $mode->isAuthorized($request),
+        ));
+
+        if ($authorized === []) {
+            return [TableView::make()->default()->toSchema($request, true, $table, $config)];
+        }
+
+        $defaultKey = $authorized[0]->key();
+
+        foreach ($authorized as $mode) {
+            if ($mode->isDefault()) {
+                $defaultKey = $mode->key();
+
+                break;
+            }
+        }
+
+        return array_map(
+            static fn (TableViewMode $mode): array => $mode->toSchema($request, $mode->key() === $defaultKey, $table, $config),
+            $authorized,
+        );
     }
 
     /**
@@ -499,6 +1016,9 @@ final class TablePayloadSerializer
             'views' => $views,
             'preferences' => $effectivePrefs->toDynamicArray($config, $state->perPage),
             'client_storage_scope' => $clientStorageScope,
+            'deep_link' => $execution->context->endpoint === 'embed'
+                ? null
+                : $this->resolveDeepLink($table, $config, $builder, $execution->context, $request),
         ];
     }
 
@@ -549,6 +1069,23 @@ final class TablePayloadSerializer
 
         $timezone = $context->state->timezone;
         $now = $context->state->now;
+        $rowLockMap = null;
+
+        if ($config->usesLockOnEdit() && $request->user() !== null) {
+            $rawIds = [];
+            $rowKeyCol = $config->getRowKey();
+
+            foreach ($pageModels as $modelItem) {
+                $rawId = data_get($modelItem, $rowKeyCol);
+
+                if ((is_int($rawId) || is_string($rawId)) && $rawId !== '') {
+                    $rawIds[] = $rawId;
+                }
+            }
+
+            $rowLockMap = $this->resolveRowLockManager()->locksForRows($table->name(), $rawIds, $request);
+        }
+
         $rows = [];
 
         foreach ($pageModels as $row) {
@@ -565,6 +1102,7 @@ final class TablePayloadSerializer
                 interactionAuthManyMaps: $interactionAuthManyMaps,
                 timezone: $timezone,
                 now: $now,
+                rowLockMap: $rowLockMap,
             );
         }
 
@@ -576,6 +1114,7 @@ final class TablePayloadSerializer
      * @param  list<Action<mixed>>  $bulkActions
      * @param  array<string, array<string|int, bool>>  $actionAuthManyMaps
      * @param  array<string, array<string, array<string|int, bool>>>  $interactionAuthManyMaps
+     * @param  array<string, array{user_id: string|int, name: string, expires_at: string}|null>|null  $rowLockMap
      * @return array<string, mixed>
      */
     private function serializeSingleRow(
@@ -591,6 +1130,7 @@ final class TablePayloadSerializer
         array $interactionAuthManyMaps,
         string $timezone,
         string $now,
+        ?array $rowLockMap = null,
     ): array {
         $encoder = $this->rowKeyEncoders->encoder($config->getRowKeyEncoder());
         $tableScope = $this->rowKeyEncoders->tableScope($table);
@@ -743,15 +1283,24 @@ final class TablePayloadSerializer
             }
         }
 
+        $broadcastEnabled = $config->getBroadcastConfig($request) !== null;
+        $lockedBy = null;
+
+        if ($config->usesLockOnEdit() && $request->user() !== null) {
+            $lockedBy = $rowLockMap !== null
+                ? ($rowLockMap[(string) $rawKey] ?? null)
+                : $this->resolveRowLockManager()->otherHolder($table->name(), $rawKey, $request);
+        }
+
         $serializedRow = [
             '_key' => $encodedKey,
-            '_ref' => null,
+            '_ref' => $broadcastEnabled ? TableBroadcastHelper::encodeRef($table->name(), $rawKey) : null,
             '_version' => $version,
             '_tone' => $table->rowTone($row),
             '_url' => $table->rowUrl($row, $request),
             '_expandable' => $isExpandable,
-            '_pinned' => null,
-            '_locked_by' => null,
+            '_pinned' => $config->resolveRowPin($row, $request),
+            '_locked_by' => $lockedBy,
             '_selectable' => $isSelectable,
             '_unselectable_reason' => $unselectableReason,
             '_selection_cohort' => $selectionCohort,
@@ -1155,5 +1704,155 @@ final class TablePayloadSerializer
         return $container->bound(PreferenceManager::class)
             ? $container->make(PreferenceManager::class)
             : new PreferenceManager;
+    }
+
+    private function resolveRowLockManager(): RowLockManager
+    {
+        if ($this->rowLocks !== null) {
+            return $this->rowLocks;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(RowLockManager::class)
+            ? $container->make(RowLockManager::class)
+            : new RowLockManager;
+    }
+
+    /**
+     * @return array{
+     *     highlight_key: string|null,
+     *     open_key: string|null,
+     *     highlight_row: array<string, mixed>|null,
+     *     open_row: array<string, mixed>|null,
+     *     open_detail: array<string, mixed>|null,
+     * }|null
+     */
+    private function resolveDeepLink(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        TableQueryContext $context,
+        Request $request,
+    ): ?array {
+        $prefix = $config->getUrlParamPrefix();
+        $rawHighlight = $prefix !== null && $prefix !== ''
+            ? $request->query("{$prefix}.highlight")
+            : $request->query('highlight');
+        $rawOpen = $prefix !== null && $prefix !== ''
+            ? $request->query("{$prefix}.open")
+            : $request->query('open');
+
+        $highlightToken = is_string($rawHighlight) && trim($rawHighlight) !== '' ? trim($rawHighlight) : null;
+        $openToken = is_string($rawOpen) && trim($rawOpen) !== '' ? trim($rawOpen) : null;
+
+        if ($highlightToken === null && $openToken === null) {
+            return null;
+        }
+
+        [$hlModel, $hlRow] = $highlightToken !== null
+            ? $this->resolveDeepLinkEntry($highlightToken, $table, $config, $context, $request)
+            : [null, null];
+
+        if ($openToken === null) {
+            [$openModel, $openRow] = [null, null];
+        } elseif ($openToken === $highlightToken) {
+            [$openModel, $openRow] = [$hlModel, $hlRow];
+        } else {
+            [$openModel, $openRow] = $this->resolveDeepLinkEntry($openToken, $table, $config, $context, $request);
+        }
+
+        $openDetail = null;
+        $rowComponent = $table->rowComponent();
+
+        if ($openModel !== null
+            && $openRow !== null
+            && $rowComponent instanceof ExpandableRow
+            && PolicyResolver::authorizeExpandableRow($rowComponent, $table, $config, $request, $openModel)) {
+            $openDetail = $this->serializeRowDetail($table, $config, $rowComponent, $openModel, (string) $openRow['_key'], $request);
+        }
+
+        return [
+            'highlight_key' => $hlRow !== null ? (string) $hlRow['_key'] : null,
+            'open_key' => $openRow !== null ? (string) $openRow['_key'] : null,
+            'highlight_row' => $hlRow,
+            'open_row' => $openRow,
+            'open_detail' => $openDetail,
+        ];
+    }
+
+    /**
+     * @return array{0: mixed, 1: array<string, mixed>|null}
+     */
+    private function resolveDeepLinkEntry(
+        string $encodedKey,
+        AbstractTable $table,
+        TableConfig $config,
+        TableQueryContext $context,
+        Request $request,
+    ): array {
+        try {
+            $decodedId = $this->rowKeyEncoders->encoder($config->getRowKeyEncoder())->decode(
+                $encodedKey,
+                $this->rowKeyEncoders->tableScope($table),
+                $this->rowKeyEncoders->routeScope($table),
+                $this->rowKeyEncoders->actorScope($request),
+            );
+        } catch (Throwable) {
+            return [null, null];
+        }
+
+        $model = $this->loadDeepLinkModel($table, $config, $decodedId, $context, $request);
+
+        if ($model === null) {
+            return [null, null];
+        }
+
+        try {
+            $table->authorizeMany(new Collection([$model]), $request);
+        } catch (AuthorizationException) {
+            return [null, null];
+        }
+
+        return [$model, $this->serializeRow($table, $config, $model, $request, $context)];
+    }
+
+    private function loadDeepLinkModel(
+        AbstractTable $table,
+        TableConfig $config,
+        string|int $decodedId,
+        TableQueryContext $context,
+        Request $request,
+    ): mixed {
+        $customDs = $table->dataSource();
+
+        if ($customDs !== null) {
+            return $customDs->findRow((string) $decodedId, $context);
+        }
+
+        $query = $table->query();
+        TableQueryEngine::applyReadConnectionToBuilder($query, $config, $request, $table);
+
+        $eagerLoads = [];
+
+        foreach ($context->visibleColumns as $column) {
+            foreach ($column->getEagerLoads() as $rel) {
+                $eagerLoads[] = $rel;
+            }
+
+            if ($column instanceof ComputedColumn) {
+                $column->applySelectRaw($query);
+            } elseif ($column instanceof CountColumn || $column instanceof SumColumn || $column instanceof ExistsColumn) {
+                $column->applyAggregate($query);
+            }
+        }
+
+        if ($eagerLoads !== []) {
+            $query->with(array_values(array_unique($eagerLoads)));
+        }
+
+        $table->beforeQuery($query, $context);
+
+        return $query->where($query->getModel()->qualifyColumn($config->getRowKey()), $decodedId)->first();
     }
 }

@@ -16,6 +16,7 @@ use ReflectionNamedType;
 use Tabula\Actions\SelectionConfig;
 use Tabula\Columns\ColumnSet;
 use Tabula\Contracts\TablePlugin;
+use Tabula\Enums\BroadcastMode;
 use Tabula\Enums\CountStrategy;
 use Tabula\Enums\FilterLayout;
 use Tabula\Enums\MobileLayout;
@@ -170,6 +171,68 @@ class TableConfig
     private bool $usePolicy = false;
 
     private ?string $policyClass = null;
+
+    private bool $batchCellEditing = false;
+
+    private bool $explicitBatchCellEditing = false;
+
+    private bool $batchCellEditingTransactional = true;
+
+    private int $maxChangesPerBatch = 200;
+
+    private bool $rowPinning = false;
+
+    private ?Closure $pinRowWhen = null;
+
+    private string $pinRowPosition = 'top';
+
+    private bool $commandPalette = false;
+
+    private bool $contextMenu = false;
+
+    private bool $lockOnEdit = false;
+
+    private int $lockTtlSeconds = 60;
+
+    private int $lockHeartbeatSeconds = 20;
+
+    private bool $blockOtherEditors = false;
+
+    private string|Closure|null $broadcastChannel = null;
+
+    /** @var list<string> */
+    private array $broadcastEvents = [];
+
+    private BroadcastMode $broadcastMode = BroadcastMode::Banner;
+
+    private ?string $reorderColumn = null;
+
+    private ?Closure $reorderAuthorize = null;
+
+    private ?Closure $reorderSaveUsing = null;
+
+    private bool $reorderAllowWhileFiltered = false;
+
+    private bool $clipboardCopy = false;
+
+    private bool $publicEmbed = false;
+
+    private int $embedDefaultTtlMinutes = 60;
+
+    private bool $embedStripSensitiveColumns = true;
+
+    private ?Closure $embedAuthorizeSnapshot = null;
+
+    private bool $cacheEnabled = false;
+
+    private int $cacheTtlSeconds = 60;
+
+    /** @var list<string> */
+    private array $cacheTags = [];
+
+    private bool $cacheVaryByUser = true;
+
+    private ?string $cacheStore = null;
 
     public function __construct()
     {
@@ -991,6 +1054,313 @@ class TableConfig
     public function getPolicyClass(): ?string
     {
         return $this->policyClass;
+    }
+
+    public function allowBatchCellEditing(
+        bool $enabled = true,
+        bool $transactional = true,
+        int $maxChangesPerBatch = 200,
+    ): self {
+        $this->batchCellEditing = $enabled;
+        $this->explicitBatchCellEditing = true;
+        $this->batchCellEditingTransactional = $transactional;
+        $this->maxChangesPerBatch = max(1, $maxChangesPerBatch);
+
+        return $this;
+    }
+
+    public function allowsBatchCellEditing(): bool
+    {
+        return $this->batchCellEditing;
+    }
+
+    public function hasExplicitBatchCellEditing(): bool
+    {
+        return $this->explicitBatchCellEditing;
+    }
+
+    public function isBatchCellEditingTransactional(): bool
+    {
+        return $this->batchCellEditingTransactional;
+    }
+
+    public function getMaxChangesPerBatch(): int
+    {
+        return $this->maxChangesPerBatch;
+    }
+
+    public function allowRowPinning(bool $enabled = true): self
+    {
+        $this->rowPinning = $enabled;
+
+        return $this;
+    }
+
+    public function pinRowWhen(Closure $predicate, string $position = 'top'): self
+    {
+        $this->rowPinning = true;
+        $this->pinRowWhen = $predicate;
+        $this->pinRowPosition = strtolower($position) === 'bottom' ? 'bottom' : 'top';
+
+        return $this;
+    }
+
+    public function allowsRowPinning(): bool
+    {
+        return $this->rowPinning || $this->pinRowWhen !== null;
+    }
+
+    public function resolveRowPin(mixed $row, Request $request): ?string
+    {
+        if (! $this->allowsRowPinning() || $this->pinRowWhen === null) {
+            return null;
+        }
+
+        $result = ($this->pinRowWhen)($row, $request);
+
+        if ($result === 'top' || $result === 'bottom') {
+            return $result;
+        }
+
+        return $result === true ? $this->pinRowPosition : null;
+    }
+
+    public function commandPalette(bool $enabled = true): self
+    {
+        $this->commandPalette = $enabled;
+
+        return $this;
+    }
+
+    public function allowsCommandPalette(): bool
+    {
+        return $this->commandPalette;
+    }
+
+    public function contextMenu(bool $enabled = true): self
+    {
+        $this->contextMenu = $enabled;
+
+        return $this;
+    }
+
+    public function allowsContextMenu(): bool
+    {
+        return $this->contextMenu;
+    }
+
+    public function lockOnEdit(
+        int $ttlSeconds = 60,
+        int $heartbeatSeconds = 20,
+        bool $blockOtherEditors = false,
+        bool $enabled = true,
+    ): self {
+        $this->lockOnEdit = $enabled;
+        $this->lockTtlSeconds = max(5, $ttlSeconds);
+        $this->lockHeartbeatSeconds = max(2, $heartbeatSeconds);
+        $this->blockOtherEditors = $blockOtherEditors;
+
+        return $this;
+    }
+
+    public function usesLockOnEdit(): bool
+    {
+        return $this->lockOnEdit;
+    }
+
+    public function getLockTtlSeconds(): int
+    {
+        return $this->lockTtlSeconds;
+    }
+
+    public function getLockHeartbeatSeconds(): int
+    {
+        return $this->lockHeartbeatSeconds;
+    }
+
+    public function shouldBlockOtherEditors(): bool
+    {
+        return $this->blockOtherEditors;
+    }
+
+    /**
+     * @param  string|Closure(Request): (?string)  $channel
+     * @param  list<string>  $events
+     */
+    public function listen(
+        string|Closure $channel,
+        array $events = [],
+        BroadcastMode $mode = BroadcastMode::Banner,
+    ): self {
+        $this->broadcastChannel = $channel;
+        $this->broadcastEvents = array_values(array_map('strval', $events));
+        $this->broadcastMode = $mode;
+
+        return $this;
+    }
+
+    /**
+     * @return array{channel: string, events: list<string>, mode: string}|null
+     */
+    public function getBroadcastConfig(Request $request): ?array
+    {
+        if ($this->broadcastChannel === null) {
+            return null;
+        }
+
+        $resolvedChannel = $this->broadcastChannel instanceof Closure
+            ? ($this->broadcastChannel)($request)
+            : $this->broadcastChannel;
+
+        if (! is_string($resolvedChannel) || trim($resolvedChannel) === '') {
+            return null;
+        }
+
+        return [
+            'channel' => trim($resolvedChannel),
+            'events' => $this->broadcastEvents,
+            'mode' => $this->broadcastMode->value,
+        ];
+    }
+
+    public function reorderable(
+        string $column = 'sort_order',
+        ?Closure $authorize = null,
+        ?Closure $saveUsing = null,
+        bool $allowWhileFiltered = false,
+    ): self {
+        $this->reorderColumn = $column !== '' ? $column : 'sort_order';
+        $this->reorderAuthorize = $authorize;
+        $this->reorderSaveUsing = $saveUsing;
+        $this->reorderAllowWhileFiltered = $allowWhileFiltered;
+
+        return $this;
+    }
+
+    public function isReorderable(): bool
+    {
+        return $this->reorderColumn !== null;
+    }
+
+    public function getReorderColumn(): ?string
+    {
+        return $this->reorderColumn;
+    }
+
+    public function getReorderAuthorize(): ?Closure
+    {
+        return $this->reorderAuthorize;
+    }
+
+    public function hasExplicitReorderAuthorize(): bool
+    {
+        return $this->reorderAuthorize !== null;
+    }
+
+    public function getReorderSaveUsing(): ?Closure
+    {
+        return $this->reorderSaveUsing;
+    }
+
+    public function allowsReorderWhileFiltered(): bool
+    {
+        return $this->reorderAllowWhileFiltered;
+    }
+
+    public function allowClipboardCopy(bool $enabled = true): self
+    {
+        $this->clipboardCopy = $enabled;
+
+        return $this;
+    }
+
+    public function allowsClipboardCopy(): bool
+    {
+        return $this->clipboardCopy;
+    }
+
+    public function publicEmbed(
+        bool $enabled = true,
+        int $defaultTtlMinutes = 60,
+        bool $stripSensitiveColumns = true,
+        ?Closure $authorizeSnapshot = null,
+    ): self {
+        $this->publicEmbed = $enabled;
+        $this->embedDefaultTtlMinutes = max(1, $defaultTtlMinutes);
+        $this->embedStripSensitiveColumns = $stripSensitiveColumns;
+        $this->embedAuthorizeSnapshot = $authorizeSnapshot;
+
+        return $this;
+    }
+
+    public function allowsPublicEmbed(): bool
+    {
+        return $this->publicEmbed;
+    }
+
+    public function getEmbedDefaultTtlMinutes(): int
+    {
+        return $this->embedDefaultTtlMinutes;
+    }
+
+    public function shouldEmbedStripSensitiveColumns(): bool
+    {
+        return $this->embedStripSensitiveColumns;
+    }
+
+    public function getEmbedAuthorizeSnapshot(): ?Closure
+    {
+        return $this->embedAuthorizeSnapshot;
+    }
+
+    /**
+     * @param  list<string>  $tags
+     */
+    public function cache(
+        int $ttlSeconds = 60,
+        array $tags = [],
+        bool $varyByUser = true,
+        ?string $store = null,
+        bool $enabled = true,
+    ): self {
+        $this->cacheEnabled = $enabled;
+        $this->cacheTtlSeconds = max(1, $ttlSeconds);
+        $this->cacheTags = array_values(array_unique(array_filter(
+            array_map('strval', $tags),
+            static fn (string $tag): bool => $tag !== '',
+        )));
+        $this->cacheVaryByUser = $varyByUser;
+        $this->cacheStore = $store;
+
+        return $this;
+    }
+
+    public function usesResponseCache(): bool
+    {
+        return $this->cacheEnabled;
+    }
+
+    public function getCacheTtlSeconds(): int
+    {
+        return $this->cacheTtlSeconds;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getCacheTags(): array
+    {
+        return $this->cacheTags;
+    }
+
+    public function cacheVariesByUser(): bool
+    {
+        return $this->cacheVaryByUser;
+    }
+
+    public function getCacheStore(): ?string
+    {
+        return $this->cacheStore;
     }
 
     private function resolveConfigRepository(): ?ConfigRepository

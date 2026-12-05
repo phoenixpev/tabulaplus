@@ -68,6 +68,38 @@ final class JsonPathColumnGroupAndLoadMoreTest extends TestCase
             JsonPathSql::compileForDriver('sqlite', '"orders"."metadata"', 'metadata->score', 'numeric'),
         );
 
+        $this->assertSame(
+            '(("orders"."metadata"->>\'ordered_at\'))::timestamp',
+            JsonPathSql::compileForDriver('pgsql', '"orders"."metadata"', 'metadata->ordered_at', 'timestamp'),
+        );
+
+        $this->assertSame(
+            '(("orders"."metadata"#>>\'{nested,ordered_at}\'))::timestamp',
+            JsonPathSql::compileForDriver('pgsql', '"orders"."metadata"', 'metadata->nested->ordered_at', 'timestamp'),
+        );
+
+        $baseQuery = DB::table('orders');
+        $this->assertSame(
+            'json_extract("orders"."metadata", \'$.tier\')',
+            JsonPathSql::extract($baseQuery, 'metadata->tier'),
+        );
+        $this->assertSame(
+            'json_extract("orders"."metadata", \'$.tier\')',
+            JsonPathSql::expression($baseQuery, 'metadata->tier')->getValue($baseQuery->getGrammar()),
+        );
+
+        $aliasedQuery = DB::table('orders as o');
+        $this->assertSame(
+            'json_extract("o"."metadata", \'$.tier\')',
+            JsonPathSql::extract($aliasedQuery, 'metadata->tier'),
+        );
+
+        $spaceAliasedQuery = DB::table('orders o');
+        $this->assertSame(
+            'json_extract("o"."metadata", \'$.tier\')',
+            JsonPathSql::extract($spaceAliasedQuery, 'metadata->tier'),
+        );
+
         $this->expectException(InvalidArgumentException::class);
         JsonPathSql::validate("metadata->priority'); DROP TABLE orders;--");
     }

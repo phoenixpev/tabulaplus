@@ -12,13 +12,16 @@ use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\UndoTokenStore;
 use Tabula\Console\DiffComponentsCommand;
 use Tabula\Console\DoctorCommand;
+use Tabula\Console\ExportSchemaCommand;
 use Tabula\Console\GenerateFixturesCommand;
 use Tabula\Console\GenerateTypesCommand;
 use Tabula\Console\InspectTableCommand;
 use Tabula\Console\InstallCommand;
 use Tabula\Console\MakeTableCommand;
 use Tabula\Console\MakeTableComponentCommand;
+use Tabula\Console\MakeTableViewCommand;
 use Tabula\Console\PruneCommand;
+use Tabula\Console\RunScheduledExportsCommand;
 use Tabula\Console\TableDiscoverer;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Drivers\State\StateManager;
@@ -33,6 +36,7 @@ use Tabula\Query\DebugTelemetryCollector;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableRequestValidator;
+use Tabula\Query\TableResponseCache;
 use Tabula\Routing\RouteMacroRegistrar;
 use Tabula\Routing\ScopedTableResolver;
 use Tabula\Routing\SubTableScopeToken;
@@ -43,6 +47,7 @@ use Tabula\Security\DeterministicEncryptedRowKeyEncoder;
 use Tabula\Security\IdempotencyStore;
 use Tabula\Security\PlainRowKeyEncoder;
 use Tabula\Security\RowKeyEncoderManager;
+use Tabula\Security\RowLockManager;
 use Tabula\Snapshots\SnapshotManager;
 
 /**
@@ -162,6 +167,14 @@ final class TabulaServiceProvider extends ServiceProvider
             IdempotencyStore::class,
             static fn (Container $app): IdempotencyStore => new IdempotencyStore($app->make(ActorResolver::class)),
         );
+        $this->app->singleton(
+            RowLockManager::class,
+            static fn (Container $app): RowLockManager => new RowLockManager($app->make(ActorResolver::class)),
+        );
+        $this->app->singleton(
+            TableResponseCache::class,
+            static fn (Container $app): TableResponseCache => new TableResponseCache($app->make(ActorResolver::class)),
+        );
         $this->app->singleton(UndoTokenStore::class);
 
         $this->app->singleton(
@@ -205,12 +218,15 @@ final class TabulaServiceProvider extends ServiceProvider
                 InstallCommand::class,
                 MakeTableCommand::class,
                 MakeTableComponentCommand::class,
+                MakeTableViewCommand::class,
                 GenerateTypesCommand::class,
                 DoctorCommand::class,
                 InspectTableCommand::class,
                 DiffComponentsCommand::class,
+                ExportSchemaCommand::class,
                 GenerateFixturesCommand::class,
                 PruneCommand::class,
+                RunScheduledExportsCommand::class,
             ]);
             $this->registerPublishables();
         }

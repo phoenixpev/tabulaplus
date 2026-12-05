@@ -391,6 +391,18 @@ final class ActionExecutor
 
         $totalRows = $models->count();
 
+        if ($action instanceof CompareRowsAction && $totalRows < $action->getMinRows()) {
+            throw ValidationException::withMessages([
+                'keys' => ["Select at least {$action->getMinRows()} rows to compare."],
+            ]);
+        }
+
+        if ($action instanceof CompareRowsAction && $totalRows > $action->getMaxRows()) {
+            throw ValidationException::withMessages([
+                'keys' => ["You can compare at most {$action->getMaxRows()} rows at once."],
+            ]);
+        }
+
         if ($totalRows > $action->getMaxRecords()) {
             throw ValidationException::withMessages([
                 'keys' => ["Selected rows ({$totalRows}) exceed maximum allowed ({$action->getMaxRecords()})."],
@@ -561,6 +573,18 @@ final class ActionExecutor
                     'actual_count' => $actualCount,
                 ], 409);
             }
+        }
+
+        if ($action instanceof CompareRowsAction && $actualCount < $action->getMinRows()) {
+            throw ValidationException::withMessages([
+                'action' => ["Select at least {$action->getMinRows()} rows to compare."],
+            ]);
+        }
+
+        if ($action instanceof CompareRowsAction && $actualCount > $action->getMaxRows()) {
+            throw ValidationException::withMessages([
+                'action' => ["You can compare at most {$action->getMaxRows()} rows at once."],
+            ]);
         }
 
         if ($actualCount > $action->getMaxRecords()) {

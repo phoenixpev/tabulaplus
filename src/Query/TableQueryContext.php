@@ -29,6 +29,7 @@ final readonly class TableQueryContext
         public array $visibleFilters = [],
         public array $pageData = [],
         public string $endpoint = 'get',
+        public ?object $query = null,
     ) {}
 
     /**
@@ -45,7 +46,28 @@ final readonly class TableQueryContext
             visibleFilters: $this->visibleFilters,
             pageData: $pageData,
             endpoint: $this->endpoint,
+            query: $this->query,
         );
+    }
+
+    public function withQuery(?object $query): self
+    {
+        return new self(
+            table: $this->table,
+            config: $this->config,
+            state: $this->state,
+            request: $this->request,
+            visibleColumns: $this->visibleColumns,
+            visibleFilters: $this->visibleFilters,
+            pageData: $this->pageData,
+            endpoint: $this->endpoint,
+            query: $query,
+        );
+    }
+
+    public function query(): ?object
+    {
+        return $this->query;
     }
 
     public function pageData(?string $key = null, mixed $default = null): mixed

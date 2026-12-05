@@ -27,6 +27,7 @@ use Tabula\Filters\Filter;
 use Tabula\Query\TableExecutionContext;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
+use Tabula\Query\TableResponseCache;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\TableBuilder;
@@ -212,6 +213,10 @@ final class RunBulkActionJob implements ShouldQueue
             $finalResult = $lastResult
                 ->clearSelection()
                 ->refreshTable();
+
+            if ($config->usesResponseCache()) {
+                TableResponseCache::flushIfConfigured($table, $config);
+            }
 
             $this->updateBatch([
                 'status' => 'completed',

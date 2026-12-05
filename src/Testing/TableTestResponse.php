@@ -228,6 +228,46 @@ final class TableTestResponse
         Assert::fail("Summary [{$columnKey}.{$summaryKey}] not found.");
     }
 
+    public function assertViewMode(string $expectedMode): self
+    {
+        Assert::assertSame($expectedMode, $this->json('state.mode'));
+
+        return $this;
+    }
+
+    public function assertGroupCount(string $groupKey, int $expectedCount): self
+    {
+        foreach ($this->groups() as $group) {
+            if (($group['key'] ?? null) === $groupKey) {
+                Assert::assertSame($expectedCount, $group['count'] ?? null);
+
+                return $this;
+            }
+        }
+
+        Assert::fail("Group [{$groupKey}] not found in response.");
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public function groups(): array
+    {
+        $groups = $this->json('groups', []);
+
+        return is_array($groups) ? array_values($groups) : [];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function charts(): array
+    {
+        $charts = $this->json('charts', []);
+
+        return is_array($charts) ? $charts : [];
+    }
+
     /**
      * @return list<array<string, mixed>>
      */

@@ -18,6 +18,7 @@ use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
 use Tabula\Actions\EmptyState;
 use Tabula\Actions\QuickCreateConfig;
+use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
 use Tabula\Columns\ColumnGroup;
 use Tabula\Columns\ColumnSet;
@@ -26,14 +27,19 @@ use Tabula\Components\RowComponent;
 use Tabula\Contracts\DataSource;
 use Tabula\Exports\ExportConfig;
 use Tabula\Filters\Filter;
+use Tabula\Filters\FilterPreset;
+use Tabula\Grouping\RowGroup;
 use Tabula\Imports\ImportConfig;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableRequestValidator;
+use Tabula\Query\TableResponseCache;
+use Tabula\Routing\TableRouteRegistry;
 use Tabula\Search\SearchConfig;
 use Tabula\Security\PolicyResolver;
 use Tabula\Tabs\TableTab;
+use Tabula\Views\Modes\TableViewMode;
 use Tabula\Views\PresetView;
 
 /**
@@ -190,6 +196,38 @@ abstract class AbstractTable
      * @return list<ColumnSet>
      */
     public function columnSets(): array
+    {
+        return [];
+    }
+
+    /**
+     * @return list<TableViewMode>
+     */
+    public function viewModes(): array
+    {
+        return [];
+    }
+
+    /**
+     * @return list<RowGroup>
+     */
+    public function groupByOptions(): array
+    {
+        return [];
+    }
+
+    /**
+     * @return list<ChartSeries>
+     */
+    public function charts(): array
+    {
+        return [];
+    }
+
+    /**
+     * @return list<FilterPreset>
+     */
+    public function filterPresets(): array
     {
         return [];
     }
@@ -352,12 +390,95 @@ abstract class AbstractTable
 
         /** @var TableQueryEngine $engine */
         $engine = $container->make(TableQueryEngine::class);
-        $execution = $engine->execute($table, $config, $state, $request, ['endpoint' => 'inertia']);
 
         /** @var TablePayloadSerializer $serializer */
         $serializer = $container->make(TablePayloadSerializer::class);
 
+        if ($config->usesResponseCache()) {
+            /** @var TableResponseCache $cache */
+            $cache = $container->make(TableResponseCache::class);
+            $schemaHash = $serializer->computeSchemaHash($table, $config, $state, $request);
+
+            return $cache->rememberPayload(
+                table: $table,
+                config: $config,
+                state: $state,
+                request: $request,
+                schemaHash: $schemaHash,
+                includeSchema: true,
+                producer: static function () use ($engine, $serializer, $table, $config, $state, $request): array {
+                    $execution = $engine->execute($table, $config, $state, $request, ['endpoint' => 'inertia']);
+
+                    return $serializer->serialize($table, $config, $state, $execution, $request, includeSchema: true);
+                },
+            );
+        }
+
+        $execution = $engine->execute($table, $config, $state, $request, ['endpoint' => 'inertia']);
+
         return $serializer->serialize($table, $config, $state, $execution, $request, includeSchema: true);
+    }
+
+    /**
+     * Flush cached query payloads and tags configured via TableConfig::cache().
+     */
+    public static function flushCache(): void
+    {
+        $container = Container::getInstance();
+
+        /** @var static $table */
+        $table = $container->make(static::class);
+        $config = $table->resolveConfig();
+
+        TableResponseCache::flushIfConfigured($table, $config);
+    }
+
+    /**
+     * Generate a temporary signed read-only public embed URL for this table.
+     *
+     * @param  array<string, mixed>  $params
+     * @param  array<string, mixed>  $routeParams
+     */
+    public static function signedEmbedUrl(
+        array $params = [],
+        ?int $ttlMinutes = null,
+        ?string $snapshotId = null,
+        array $routeParams = [],
+        ?string $routePrefix = null,
+    ): string {
+        $container = Container::getInstance();
+
+        /** @var static $table */
+        $table = $container->make(static::class);
+
+        if ($routePrefix !== null) {
+            $table = $table->forRoutePrefix($routePrefix);
+        }
+
+        if ($routeParams !== []) {
+            $table = $table->withRouteParams($routeParams);
+        }
+
+        $config = $table->resolveConfig();
+
+        if (! $config->allowsPublicEmbed()) {
+            throw new AuthorizationException(sprintf('Public embed is not enabled on table [%s].', static::class));
+        }
+
+        $url = $container->make(TableRouteRegistry::class)->embedSignedUrl(
+            table: $table,
+            config: $config,
+            queryParams: $params,
+            ttlMinutes: $ttlMinutes,
+            snapshotId: $snapshotId,
+            routeParams: $routeParams,
+        );
+
+        if ($url === null) {
+            throw new RuntimeException(sprintf('No Route::table() embed route registered for table [%s].', static::class));
+        }
+
+        return $url;
     }
 
     /**

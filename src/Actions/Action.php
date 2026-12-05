@@ -360,6 +360,83 @@ abstract class Action
         return $this;
     }
 
+    public function copy(string|Closure $value, ?string $message = null): static
+    {
+        $msg = $message ?? 'Copied to clipboard.';
+
+        if ($value instanceof Closure) {
+            return $this->frontend('tabula:copy-to-clipboard', static function (mixed $row, Request $request) use ($value, $msg): array {
+                $resolved = $value($row, $request);
+
+                return [
+                    'value' => is_scalar($resolved) ? (string) $resolved : json_encode($resolved, JSON_THROW_ON_ERROR),
+                    'message' => $msg,
+                ];
+            });
+        }
+
+        return $this->frontend('tabula:copy-to-clipboard', [
+            'value' => $value,
+            'message' => $msg,
+        ]);
+    }
+
+    /**
+     * @param  class-string  $jobClass
+     * @param  (Closure(mixed, array<string, mixed>, Request, ActionContext): array<int|string, mixed>)|null  $argumentsResolver
+     */
+    public function job(
+        string $jobClass,
+        ?Closure $argumentsResolver = null,
+        ?string $queue = null,
+        ?string $connection = null,
+        bool $perRow = true,
+    ): static {
+        if ($queue !== null) {
+            $this->queue($queue);
+        }
+
+        if ($connection !== null) {
+            $this->queueConnection($connection);
+        }
+
+        return $this->handle(function (mixed $target, array $input, Request $request, ActionContext $context) use ($jobClass, $argumentsResolver, $perRow): ActionResult {
+            $items = ($target instanceof Collection && $perRow)
+                ? $target->all()
+                : [$target];
+
+            $dispatched = 0;
+
+            foreach ($items as $item) {
+                if ($target instanceof Collection && $perRow && $item === null) {
+                    continue;
+                }
+
+                $args = $argumentsResolver !== null
+                    ? $this->invokeJobArgumentsResolver($argumentsResolver, $item, $input, $request, $context)
+                    : ($item !== null ? [$item] : []);
+
+                $job = new $jobClass(...$args);
+
+                if ($this->queue !== null && method_exists($job, 'onQueue')) {
+                    $job->onQueue($this->queue);
+                }
+
+                if ($this->queueConnection !== null && method_exists($job, 'onConnection')) {
+                    $job->onConnection($this->queueConnection);
+                }
+
+                Container::getInstance()->make('Illuminate\Contracts\Bus\Dispatcher')->dispatch($job);
+                $dispatched++;
+            }
+
+            return ActionResult::success("Dispatched {$dispatched} job(s).")
+                ->clearSelection()
+                ->noRefresh()
+                ->meta(['dispatched' => $dispatched, 'job' => $jobClass]);
+        });
+    }
+
     /**
      * @param  array<string, mixed>|Closure  $props
      */
@@ -801,7 +878,7 @@ abstract class Action
 
         $result = $target !== null
             ? $callable($target, $input, $request, $context)
-            : $callable($input, $request, $context);
+            : $this->invokeNullTargetHandler($callable, $input, $request, $context);
 
         if ($result instanceof ActionResult) {
             return $result;
@@ -1126,5 +1203,56 @@ abstract class Action
         }
 
         return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $input
+     */
+    private function invokeNullTargetHandler(
+        callable $callable,
+        array $input,
+        Request $request,
+        ActionContext $context,
+    ): mixed {
+        $fn = $callable instanceof Closure ? $callable : Closure::fromCallable($callable);
+        $params = (new ReflectionFunction($fn))->getParameters();
+
+        if (count($params) >= 4) {
+            return $fn(null, $input, $request, $context);
+        }
+
+        if (count($params) >= 2) {
+            $secondType = $params[1]->getType();
+
+            if ($secondType instanceof ReflectionNamedType && $secondType->getName() === 'array') {
+                return $fn(null, $input, $request, $context);
+            }
+        }
+
+        return $fn($input, $request, $context);
+    }
+
+    /**
+     * @param  array<string, mixed>  $input
+     * @return array<int|string, mixed>
+     */
+    private function invokeJobArgumentsResolver(
+        Closure $resolver,
+        mixed $item,
+        array $input,
+        Request $request,
+        ActionContext $context,
+    ): array {
+        $params = (new ReflectionFunction($resolver))->getParameters();
+
+        if ($item === null && $params !== []) {
+            $firstType = $params[0]->getType();
+
+            if ($firstType instanceof ReflectionNamedType && $firstType->getName() === 'array') {
+                return (array) $resolver($input, $request, $context);
+            }
+        }
+
+        return (array) $resolver($item, $input, $request, $context);
     }
 }

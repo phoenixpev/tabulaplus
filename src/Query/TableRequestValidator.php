@@ -21,12 +21,15 @@ use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Drivers\State\StateManager;
 use Tabula\Filters\BooleanFilter;
 use Tabula\Filters\Filter;
+use Tabula\Filters\FilterPreset;
 use Tabula\Filters\MultiSelectFilter;
+use Tabula\Grouping\RowGroup;
 use Tabula\Snapshots\SnapshotManager;
 use Tabula\Sorting\SortClause;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\Tabs\TableTab;
+use Tabula\Views\Modes\TableViewMode;
 use Tabula\Views\SavedViewData;
 
 /**
@@ -45,6 +48,7 @@ final class TableRequestValidator
         'filters',
         'tab',
         'filter_presets',
+        'presets',
         'group_by',
         'mode',
         'view',
@@ -72,6 +76,9 @@ final class TableRequestValidator
         $visibleColumns = $this->resolveVisibleColumns($builder, $request);
         $visibleFilters = $this->resolveVisibleFilters($builder, $request);
         $authorizedTabs = $this->resolveAuthorizedTabs($builder, $request);
+        $modeConfig = $this->resolveModeConfig($builder, $request);
+        $groupConfig = $this->resolveGroupConfig($builder, $request);
+        $allowedPresets = $this->resolveAllowedFilterPresetKeys($builder, $request);
         $explicitInput = $this->extractRawInput($config, $request);
         $rawInput = $this->applyReadStatePrecedence(
             table: $table,
@@ -84,7 +91,7 @@ final class TableRequestValidator
         );
         $rawInput = $this->normalizeRawInput($rawInput, $visibleFilters);
 
-        $rules = $this->buildRules($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $rawInput);
+        $rules = $this->buildRules($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $rawInput, $modeConfig['allowed'], $groupConfig['allowed'], $allowedPresets);
         $visibleFilterKeys = array_map(
             static fn (Filter $filter): string => $filter->getKey(),
             $visibleFilters,
@@ -120,7 +127,7 @@ final class TableRequestValidator
             $validated = $validator->validated();
         }
 
-        return $this->buildState($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $validated);
+        return $this->buildState($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $validated, $modeConfig, $groupConfig, $rawInput);
     }
 
     /**
@@ -143,9 +150,12 @@ final class TableRequestValidator
         $visibleColumns = $this->resolveVisibleColumns($builder, $request);
         $visibleFilters = $this->resolveVisibleFilters($builder, $request);
         $authorizedTabs = $this->resolveAuthorizedTabs($builder, $request);
+        $modeConfig = $this->resolveModeConfig($builder, $request);
+        $groupConfig = $this->resolveGroupConfig($builder, $request);
+        $allowedPresets = $this->resolveAllowedFilterPresetKeys($builder, $request);
         $rawInput = $this->normalizeRawInput($queryInput, $visibleFilters);
 
-        $rules = $this->buildRules($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $rawInput);
+        $rules = $this->buildRules($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $rawInput, $modeConfig['allowed'], $groupConfig['allowed'], $allowedPresets);
         $rules['now'] = ['nullable', 'date'];
         $rules['timezone'] = ['nullable', 'string', 'max:64'];
 
@@ -173,7 +183,7 @@ final class TableRequestValidator
         /** @var array<string, mixed> $validated */
         $validated = $validator->validated();
 
-        $state = $this->buildState($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $validated);
+        $state = $this->buildState($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $validated, $modeConfig, $groupConfig, $rawInput);
 
         $now = $state->now;
 
@@ -478,6 +488,25 @@ final class TableRequestValidator
         }
 
         $sanitized = SavedViewData::sanitizeState($state, $config, $visibleColumns, $visibleFilters);
+        $resolvedBuilder = TableBuilder::resolve($table, $config, $request);
+        $modeKeys = $this->resolveModeConfig($resolvedBuilder, $request)['allowed'];
+        $groupKeys = $this->resolveGroupConfig($resolvedBuilder, $request)['allowed'];
+        $presetKeys = $this->resolveAllowedFilterPresetKeys($resolvedBuilder, $request);
+
+        if (isset($sanitized['mode']) && ! in_array($sanitized['mode'], $modeKeys, true)) {
+            unset($sanitized['mode']);
+        }
+
+        if (isset($sanitized['group_by']) && is_string($sanitized['group_by']) && ! in_array($sanitized['group_by'], $groupKeys, true)) {
+            unset($sanitized['group_by']);
+        }
+
+        if (isset($sanitized['filter_presets']) && is_array($sanitized['filter_presets'])) {
+            $sanitized['filter_presets'] = array_values(array_filter(
+                $sanitized['filter_presets'],
+                static fn (mixed $key): bool => is_string($key) && in_array($key, $presetKeys, true),
+            ));
+        }
 
         foreach (['page', 'cursor'] as $paginationKey) {
             if (array_key_exists($paginationKey, $state)) {
@@ -596,6 +625,18 @@ final class TableRequestValidator
             }
         }
 
+        if (array_key_exists('presets', $input) && ! array_key_exists('filter_presets', $input)) {
+            $input['filter_presets'] = $input['presets'];
+        }
+        unset($input['presets']);
+
+        if (array_key_exists('filter_presets', $input) && is_string($input['filter_presets'])) {
+            $input['filter_presets'] = array_values(array_filter(
+                array_map('trim', explode(',', $input['filter_presets'])),
+                static fn (string $v): bool => $v !== '',
+            ));
+        }
+
         if (array_key_exists('search', $input) && is_string($input['search'])) {
             $trimmed = trim($input['search']);
             $input['search'] = $trimmed === '' ? null : $trimmed;
@@ -700,6 +741,9 @@ final class TableRequestValidator
      * @param  list<Filter<Model>>  $visibleFilters
      * @param  list<TableTab>  $authorizedTabs
      * @param  array<string, mixed>  $rawInput
+     * @param  list<string>  $allowedModes
+     * @param  list<string>  $allowedGroups
+     * @param  list<string>  $allowedPresets
      * @return array<string, list<mixed>>
      */
     private function buildRules(
@@ -710,6 +754,9 @@ final class TableRequestValidator
         array $visibleFilters,
         array $authorizedTabs = [],
         array $rawInput = [],
+        array $allowedModes = ['table'],
+        array $allowedGroups = [],
+        array $allowedPresets = [],
     ): array {
         $sortableKeys = [];
 
@@ -739,10 +786,12 @@ final class TableRequestValidator
                 ? ['nullable', 'string', 'max:128', Rule::in($tabKeys)]
                 : ['nullable', 'string', 'max:128'],
             'filter_presets' => ['nullable', 'array'],
-            'filter_presets.*' => ['string', 'max:128'],
-            'group_by' => ['nullable', 'string', 'max:128'],
+            'filter_presets.*' => ['string', 'max:128', Rule::in($allowedPresets)],
+            'group_by' => $allowedGroups !== []
+                ? ['nullable', 'string', 'max:128', Rule::in($allowedGroups)]
+                : ['nullable', 'prohibited'],
             'view' => ['nullable', 'string', 'max:128'],
-            'mode' => ['nullable', 'string', 'max:64'],
+            'mode' => ['nullable', 'string', 'max:64', Rule::in($allowedModes)],
         ];
 
         if ($searchConfig !== null) {
@@ -978,6 +1027,9 @@ final class TableRequestValidator
      * @param  list<Filter<Model>>  $visibleFilters
      * @param  list<TableTab>  $authorizedTabs
      * @param  array<string, mixed>  $validated
+     * @param  array{allowed: list<string>, default: string}|null  $modeConfig
+     * @param  array{allowed: list<string>, default: string|null}|null  $groupConfig
+     * @param  array<string, mixed>  $rawInput
      */
     private function buildState(
         AbstractTable $table,
@@ -987,6 +1039,9 @@ final class TableRequestValidator
         array $visibleFilters,
         array $authorizedTabs,
         array $validated,
+        ?array $modeConfig = null,
+        ?array $groupConfig = null,
+        array $rawInput = [],
     ): TableQueryState {
         $page = isset($validated['page']) ? max(1, (int) $validated['page']) : 1;
         $cursor = isset($validated['cursor']) && is_string($validated['cursor']) && $validated['cursor'] !== ''
@@ -1031,15 +1086,28 @@ final class TableRequestValidator
             ? array_values(array_map('strval', $validated['filter_presets']))
             : [];
 
-        $groupBy = isset($validated['group_by']) && is_string($validated['group_by']) && $validated['group_by'] !== ''
-            ? $validated['group_by']
-            : null;
+        if (array_key_exists('group_by', $rawInput)) {
+            $groupBy = isset($validated['group_by']) && is_string($validated['group_by']) && $validated['group_by'] !== ''
+                ? $validated['group_by']
+                : null;
+        } else {
+            $groupBy = isset($validated['group_by']) && is_string($validated['group_by']) && $validated['group_by'] !== ''
+                ? $validated['group_by']
+                : ($groupConfig['default'] ?? null);
+        }
         $view = isset($validated['view']) && is_string($validated['view']) && $validated['view'] !== ''
             ? $validated['view']
             : null;
+        $allowedModes = $modeConfig['allowed'] ?? ['table'];
+        $defaultMode = $modeConfig['default'] ?? 'table';
+        $tabMode = $activeTab?->getViewMode();
+        $fallbackMode = ($tabMode !== null && in_array($tabMode, $allowedModes, true))
+            ? $tabMode
+            : $defaultMode;
+
         $mode = isset($validated['mode']) && is_string($validated['mode']) && $validated['mode'] !== ''
             ? $validated['mode']
-            : ($activeTab?->getViewMode() ?? 'table');
+            : $fallbackMode;
 
         return new TableQueryState(
             page: $page,
@@ -1212,5 +1280,80 @@ final class TableRequestValidator
         }
 
         return $state;
+    }
+
+    /**
+     * @return array{allowed: list<string>, default: string}
+     */
+    private function resolveModeConfig(TableBuilder $builder, Request $request): array
+    {
+        $declared = $builder->viewModes();
+
+        if ($declared === []) {
+            return ['allowed' => ['table'], 'default' => 'table'];
+        }
+
+        $authorized = array_values(array_filter(
+            $declared,
+            static fn (TableViewMode $mode): bool => $mode->isAuthorized($request),
+        ));
+
+        if ($authorized === []) {
+            return ['allowed' => ['table'], 'default' => 'table'];
+        }
+
+        $allowed = [];
+        $default = $authorized[0]->key();
+
+        foreach ($authorized as $mode) {
+            $key = $mode->key();
+            $allowed[] = $key;
+
+            if ($mode->isDefault()) {
+                $default = $key;
+            }
+        }
+
+        return ['allowed' => array_values(array_unique($allowed)), 'default' => $default];
+    }
+
+    /**
+     * @return array{allowed: list<string>, default: string|null}
+     */
+    private function resolveGroupConfig(TableBuilder $builder, Request $request): array
+    {
+        $allowed = [];
+        $default = null;
+
+        foreach ($builder->groupByOptions() as $group) {
+            if (! $group instanceof RowGroup || ! $group->isAuthorized($request)) {
+                continue;
+            }
+
+            $key = $group->getKey();
+            $allowed[] = $key;
+
+            if ($group->isDefault() && $default === null) {
+                $default = $key;
+            }
+        }
+
+        return ['allowed' => array_values(array_unique($allowed)), 'default' => $default];
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function resolveAllowedFilterPresetKeys(TableBuilder $builder, Request $request): array
+    {
+        $allowed = [];
+
+        foreach ($builder->filterPresets() as $preset) {
+            if ($preset instanceof FilterPreset && $preset->isAuthorized($request)) {
+                $allowed[] = $preset->getKey();
+            }
+        }
+
+        return array_values(array_unique($allowed));
     }
 }

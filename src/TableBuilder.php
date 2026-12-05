@@ -11,12 +11,16 @@ use Illuminate\Http\Request;
 use InvalidArgumentException;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
+use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
 use Tabula\Columns\ColumnGroup;
 use Tabula\Columns\ColumnSet;
 use Tabula\Contracts\TablePlugin;
 use Tabula\Filters\Filter;
+use Tabula\Filters\FilterPreset;
+use Tabula\Grouping\RowGroup;
 use Tabula\Tabs\TableTab;
+use Tabula\Views\Modes\TableViewMode;
 use Tabula\Views\PresetView;
 
 /**
@@ -51,6 +55,18 @@ final class TableBuilder
     /** @var list<ColumnSet> */
     private array $columnSets = [];
 
+    /** @var list<TableViewMode> */
+    private array $viewModes = [];
+
+    /** @var list<RowGroup> */
+    private array $groupByOptions = [];
+
+    /** @var list<ChartSeries> */
+    private array $charts = [];
+
+    /** @var list<FilterPreset> */
+    private array $filterPresets = [];
+
     /**
      * @param  AbstractTable<mixed>  $table
      */
@@ -78,6 +94,10 @@ final class TableBuilder
         }
 
         $this->columnSets = array_values($setsByKey);
+        $this->viewModes = array_values($table->viewModes());
+        $this->groupByOptions = array_values($table->groupByOptions());
+        $this->charts = array_values($table->charts());
+        $this->filterPresets = array_values($table->filterPresets());
     }
 
     /**
@@ -421,6 +441,137 @@ final class TableBuilder
         }
 
         $this->columnSets[] = $set;
+
+        return $this;
+    }
+
+    /**
+     * @return list<TableViewMode>
+     */
+    public function viewModes(): array
+    {
+        return $this->viewModes;
+    }
+
+    public function hasViewMode(string $key): bool
+    {
+        foreach ($this->viewModes as $mode) {
+            if ($mode->key() === $key) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public function addViewMode(TableViewMode $mode): self
+    {
+        if (! $this->hasViewMode($mode->key())) {
+            $this->viewModes[] = $mode;
+        }
+
+        return $this;
+    }
+
+    public function removeViewMode(string $key): self
+    {
+        $this->viewModes = array_values(array_filter(
+            $this->viewModes,
+            static fn (TableViewMode $mode): bool => $mode->key() !== $key,
+        ));
+
+        return $this;
+    }
+
+    /**
+     * @return list<RowGroup>
+     */
+    public function groupByOptions(): array
+    {
+        return $this->groupByOptions;
+    }
+
+    public function addGroupByOption(RowGroup $group): self
+    {
+        foreach ($this->groupByOptions as $existing) {
+            if ($existing->getKey() === $group->getKey()) {
+                return $this;
+            }
+        }
+
+        $this->groupByOptions[] = $group;
+
+        return $this;
+    }
+
+    public function removeGroupByOption(string $key): self
+    {
+        $this->groupByOptions = array_values(array_filter(
+            $this->groupByOptions,
+            static fn (RowGroup $group): bool => $group->getKey() !== $key,
+        ));
+
+        return $this;
+    }
+
+    /**
+     * @return list<ChartSeries>
+     */
+    public function charts(): array
+    {
+        return $this->charts;
+    }
+
+    public function addChart(ChartSeries $chart): self
+    {
+        foreach ($this->charts as $existing) {
+            if ($existing->getKey() === $chart->getKey()) {
+                return $this;
+            }
+        }
+
+        $this->charts[] = $chart;
+
+        return $this;
+    }
+
+    public function removeChart(string $key): self
+    {
+        $this->charts = array_values(array_filter(
+            $this->charts,
+            static fn (ChartSeries $chart): bool => $chart->getKey() !== $key,
+        ));
+
+        return $this;
+    }
+
+    /**
+     * @return list<FilterPreset>
+     */
+    public function filterPresets(): array
+    {
+        return $this->filterPresets;
+    }
+
+    public function addFilterPreset(FilterPreset $preset): self
+    {
+        foreach ($this->filterPresets as $existing) {
+            if ($existing->getKey() === $preset->getKey()) {
+                return $this;
+            }
+        }
+
+        $this->filterPresets[] = $preset;
+
+        return $this;
+    }
+
+    public function removeFilterPreset(string $key): self
+    {
+        $this->filterPresets = array_values(array_filter(
+            $this->filterPresets,
+            static fn (FilterPreset $preset): bool => $preset->getKey() !== $key,
+        ));
 
         return $this;
     }

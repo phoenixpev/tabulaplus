@@ -55,6 +55,17 @@ final class PendingTableTest
     /** @var list<string>|null */
     private ?array $includes = null;
 
+    private ?string $viewMode = null;
+
+    private ?string $groupBy = null;
+
+    /** @var list<string> */
+    private array $presets = [];
+
+    private ?string $highlightKey = null;
+
+    private ?string $openKey = null;
+
     /** @var array<string, mixed> */
     private array $routeParams = [];
 
@@ -139,6 +150,44 @@ final class PendingTableTest
     public function include(string ...$sections): self
     {
         $this->includes = array_values($sections);
+
+        return $this;
+    }
+
+    public function mode(?string $mode): self
+    {
+        $this->viewMode = $mode;
+
+        return $this;
+    }
+
+    public function groupBy(?string $groupKey): self
+    {
+        $this->groupBy = $groupKey;
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>  $presets
+     */
+    public function presets(array $presets): self
+    {
+        $this->presets = array_values(array_map('strval', $presets));
+
+        return $this;
+    }
+
+    public function highlight(?string $rowKey): self
+    {
+        $this->highlightKey = $rowKey;
+
+        return $this;
+    }
+
+    public function open(?string $rowKey): self
+    {
+        $this->openKey = $rowKey;
 
         return $this;
     }
@@ -535,10 +584,30 @@ final class PendingTableTest
             $params['filters'] = $this->queryFilters;
         }
 
+        if ($this->viewMode !== null) {
+            $params['mode'] = $this->viewMode;
+        }
+
+        if ($this->groupBy !== null) {
+            $params['group_by'] = $this->groupBy;
+        }
+
+        if ($this->presets !== []) {
+            $params['presets'] = $this->presets;
+        }
+
         $prefix = $config->getUrlParamPrefix();
 
         if ($prefix !== null && $prefix !== '' && $params !== []) {
             $params = [$prefix => $params];
+        }
+
+        if ($this->highlightKey !== null) {
+            $params['highlight'] = $this->highlightKey;
+        }
+
+        if ($this->openKey !== null) {
+            $params['open'] = $this->openKey;
         }
 
         if ($this->includes !== null) {
