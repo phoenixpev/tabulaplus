@@ -6,7 +6,6 @@ namespace Tests\Feature;
 
 use Database\Seeders\DemoShowcaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Route;
 use Inertia\Testing\AssertableInertia as Assert;
 use Tests\TestCase;
 
@@ -21,7 +20,7 @@ class DemoPersonaTest extends TestCase
         $this->withoutVite();
     }
 
-    public function test_guest_shares_default_guest_persona_and_eight_upcoming_nav_items(): void
+    public function test_guest_shares_default_guest_persona_and_nav_with_live_m1_routes(): void
     {
         $this->seed(DemoShowcaseSeeder::class);
 
@@ -40,16 +39,22 @@ class DemoPersonaTest extends TestCase
                     'href' => '/demo/orders',
                     'milestone' => 'M1',
                     'description' => 'Query Engine, Pagination & Transports',
-                    'status' => 'upcoming',
+                    'status' => 'live',
                     'active' => false,
                 ])
+                ->where('demoNav.1.status', 'upcoming')
+                ->where('demoNav.2.status', 'upcoming')
+                ->where('demoNav.3.status', 'upcoming')
+                ->where('demoNav.4.status', 'upcoming')
+                ->where('demoNav.5.status', 'upcoming')
+                ->where('demoNav.6.status', 'upcoming')
                 ->where('demoNav.7', [
                     'key' => 'headless',
                     'label' => 'Headless Markup',
                     'href' => '/demo/headless',
                     'milestone' => 'M1',
                     'description' => 'Pure @tabula/headless Custom UI',
-                    'status' => 'upcoming',
+                    'status' => 'live',
                     'active' => false,
                 ])
             );
@@ -140,18 +145,28 @@ class DemoPersonaTest extends TestCase
 
     public function test_demo_nav_marks_registered_get_route_as_live_and_active(): void
     {
-        Route::middleware('web')->get('/demo/orders', fn () => inertia('Orders/Index', [
-            'initialData' => ['data' => [], 'meta' => ['current_page' => 1, 'per_page' => 10, 'total' => 0, 'last_page' => 1, 'from' => null, 'to' => null], 'query' => ['page' => 1, 'per_page' => 10, 'sort' => 'ordered_at', 'direction' => 'desc', 'search' => '', 'status' => '', 'category' => '']],
-            'filterOptions' => ['statuses' => [], 'categories' => [], 'per_page_options' => [10, 25, 50]],
-        ]));
+        $this->seed(DemoShowcaseSeeder::class);
 
         $this->get('/demo/orders')
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Orders', shouldExist: is_file(resource_path('js/Pages/Demo/Orders.vue')))
                 ->where('demoNav.0.status', 'live')
                 ->where('demoNav.0.active', true)
                 ->where('demoNav.1.status', 'upcoming')
                 ->where('demoNav.1.active', false)
+                ->where('demoNav.7.status', 'live')
+                ->where('demoNav.7.active', false)
+            );
+
+        $this->get('/demo/headless')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Headless', shouldExist: is_file(resource_path('js/Pages/Demo/Headless.vue')))
+                ->where('demoNav.0.status', 'live')
+                ->where('demoNav.0.active', false)
+                ->where('demoNav.7.status', 'live')
+                ->where('demoNav.7.active', true)
             );
     }
 }
