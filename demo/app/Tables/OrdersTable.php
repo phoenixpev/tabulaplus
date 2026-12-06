@@ -22,6 +22,9 @@ use Tabula\Enums\CountStrategy;
 use Tabula\Enums\DatePreset;
 use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PaginationMode;
+use Tabula\Enums\PinPosition;
+use Tabula\Enums\SearchMode;
+use Tabula\Enums\TableDensity;
 use Tabula\Enums\TransportMode;
 use Tabula\Filters\BooleanFilter;
 use Tabula\Filters\DateRangeFilter;
@@ -32,6 +35,7 @@ use Tabula\Filters\SelectFilter;
 use Tabula\Filters\TrashedFilter;
 use Tabula\Query\TableQueryContext;
 use Tabula\Search\SearchConfig;
+use Tabula\Sorting\SortByRelation;
 use Tabula\TableConfig;
 
 /**
@@ -43,6 +47,8 @@ final class OrdersTable extends AbstractTable
 {
     public const SESSION_KEY = 'demo.orders.showcase';
 
+    public const DISPLAY_SESSION_KEY = 'demo.orders.showcase_display';
+
     public const DEFAULT_PAGINATION_MODE = 'offset';
 
     public const DEFAULT_COUNT_STRATEGY = 'exact';
@@ -51,8 +57,14 @@ final class OrdersTable extends AbstractTable
 
     public const DEFAULT_URL_HISTORY_MODE = 'replace';
 
+    public const DEFAULT_SEARCH_MODE = 'contains';
+
+    public const DEFAULT_DENSITY = 'comfortable';
+
+    public const DEFAULT_THEME = 'default';
+
     /** @var list<string> */
-    public const ALLOWED_PAGINATION_MODES = ['offset', 'simple', 'cursor'];
+    public const ALLOWED_PAGINATION_MODES = ['offset', 'simple', 'cursor', 'load_more'];
 
     /** @var list<string> */
     public const ALLOWED_COUNT_STRATEGIES = ['exact', 'estimated', 'capped', 'cached'];
@@ -62,6 +74,15 @@ final class OrdersTable extends AbstractTable
 
     /** @var list<string> */
     public const ALLOWED_URL_HISTORY_MODES = ['replace', 'push'];
+
+    /** @var list<string> */
+    public const ALLOWED_SEARCH_MODES = ['contains', 'starts_with', 'exact'];
+
+    /** @var list<string> */
+    public const ALLOWED_DENSITIES = ['compact', 'comfortable', 'spacious'];
+
+    /** @var list<string> */
+    public const ALLOWED_THEMES = ['default', 'minimal'];
 
     public function authorize(Request $request): bool
     {
@@ -80,7 +101,7 @@ final class OrdersTable extends AbstractTable
      * Resolve showcase mode overrides with precedence: allowlisted query param -> session -> default.
      *
      * @return array{
-     *     pagination_mode: 'offset'|'simple'|'cursor',
+     *     pagination_mode: 'offset'|'simple'|'cursor'|'load_more',
      *     count_strategy: 'exact'|'estimated'|'capped'|'cached',
      *     transport_mode: 'tanstack-query'|'inertia'|'fetch',
      *     url_history_mode: 'replace'|'push',
@@ -89,10 +110,10 @@ final class OrdersTable extends AbstractTable
     public function showcaseOptions(?Request $request = null, bool $includeQuery = true): array
     {
         $resolvedRequest = $request ?? $this->resolveCurrentRequest();
-        $sessionValues = $this->readShowcaseSession($resolvedRequest);
+        $sessionValues = $this->readShowcaseSession($resolvedRequest, self::SESSION_KEY);
         $querySource = $includeQuery ? $resolvedRequest : null;
 
-        /** @var 'offset'|'simple'|'cursor' $paginationMode */
+        /** @var 'offset'|'simple'|'cursor'|'load_more' $paginationMode */
         $paginationMode = $this->resolveAllowlistedOption(
             $querySource,
             $sessionValues,
@@ -136,15 +157,74 @@ final class OrdersTable extends AbstractTable
         ];
     }
 
+    /**
+     * Resolve extended display options (search mode, density, theme, scroll-load, multi-sort) separately from SESSION_KEY.
+     *
+     * @return array{
+     *     search_mode: 'contains'|'starts_with'|'exact',
+     *     density: 'compact'|'comfortable'|'spacious',
+     *     theme: 'default'|'minimal',
+     *     auto_load_on_scroll: bool,
+     *     multi_default_sort: bool,
+     * }
+     */
+    public function showcaseDisplayOptions(?Request $request = null, bool $includeQuery = true): array
+    {
+        $resolvedRequest = $request ?? $this->resolveCurrentRequest();
+        $sessionValues = $this->readShowcaseSession($resolvedRequest, self::DISPLAY_SESSION_KEY);
+        $querySource = $includeQuery ? $resolvedRequest : null;
+
+        /** @var 'contains'|'starts_with'|'exact' $searchMode */
+        $searchMode = $this->resolveAllowlistedOption(
+            $querySource,
+            $sessionValues,
+            'search_mode',
+            self::ALLOWED_SEARCH_MODES,
+            self::DEFAULT_SEARCH_MODE,
+        );
+
+        /** @var 'compact'|'comfortable'|'spacious' $density */
+        $density = $this->resolveAllowlistedOption(
+            $querySource,
+            $sessionValues,
+            'density',
+            self::ALLOWED_DENSITIES,
+            self::DEFAULT_DENSITY,
+        );
+
+        /** @var 'default'|'minimal' $theme */
+        $theme = $this->resolveAllowlistedOption(
+            $querySource,
+            $sessionValues,
+            'theme',
+            self::ALLOWED_THEMES,
+            self::DEFAULT_THEME,
+        );
+
+        return [
+            'search_mode' => $searchMode,
+            'density' => $density,
+            'theme' => $theme,
+            'auto_load_on_scroll' => $this->resolveAllowlistedBool($querySource, $sessionValues, 'auto_load_on_scroll', false),
+            'multi_default_sort' => $this->resolveAllowlistedBool($querySource, $sessionValues, 'multi_default_sort', false),
+        ];
+    }
+
     public function configure(TableConfig $config): void
     {
         $options = $this->showcaseOptions();
+        $display = $this->showcaseDisplayOptions();
 
         $config
             ->paginationMode(PaginationMode::from($options['pagination_mode']))
+            ->autoLoadOnScroll($display['auto_load_on_scroll'])
+            ->includeCursorTotal(true)
+            ->clampOutOfRangePage(true)
             ->countStrategy(CountStrategy::from($options['count_strategy']), cap: 100, cacheTtl: 60)
             ->transport(TransportMode::from($options['transport_mode']))
             ->paginateAsPages($options['url_history_mode'] === 'push')
+            ->defaultDensity(TableDensity::from($display['density']))
+            ->theme($display['theme'])
             ->allowColumnResizing(true)
             ->allowColumnOrdering(true)
             ->inertiaPropName('ordersTable')
@@ -158,38 +238,55 @@ final class OrdersTable extends AbstractTable
 
     public function search(): ?SearchConfig
     {
+        $display = $this->showcaseDisplayOptions();
+
         return SearchConfig::make()
             ->columns(['order_number', 'customer_name', 'customer_email'])
+            ->mode(SearchMode::from($display['search_mode']))
             ->placeholder('Search order #, customer, or email...');
     }
 
     public function columns(): array
     {
-        $isCursor = $this->resolvePaginationMode() === PaginationMode::Cursor;
+        $mode = $this->resolvePaginationMode();
+        $display = $this->showcaseDisplayOptions();
+        $isCursorLike = in_array($mode, [PaginationMode::Cursor, PaginationMode::LoadMore], true);
+
+        $statusColumn = BadgeColumn::make('status', 'Status')
+            ->sortable()
+            ->component(
+                EnumCell::make()
+                    ->enum(OrderStatus::class)
+                    ->colors([
+                        'pending' => 'warning',
+                        'processing' => 'info',
+                        'completed' => 'success',
+                        'cancelled' => 'danger',
+                    ]),
+            );
+
+        if ($display['multi_default_sort']) {
+            $statusColumn->defaultSort('desc', priority: 1);
+        }
 
         return [
             TextColumn::make('order_number', 'Order #')
                 ->sortable()
                 ->searchable()
-                ->monospace(),
+                ->monospace()
+                ->defaultPin(PinPosition::Left)
+                ->meta([
+                    'theme' => $display['theme'],
+                    'auto_load_on_scroll' => $display['auto_load_on_scroll'],
+                    'multi_default_sort' => $display['multi_default_sort'],
+                ]),
 
             TextColumn::make('customer_name', 'Customer')
-                ->sortable()
+                ->sortable($isCursorLike ? false : SortByRelation::belongsTo('customer', 'name'))
                 ->searchable()
                 ->description('Primary order contact'),
 
-            BadgeColumn::make('status', 'Status')
-                ->sortable()
-                ->component(
-                    EnumCell::make()
-                        ->enum(OrderStatus::class)
-                        ->colors([
-                            'pending' => 'warning',
-                            'processing' => 'info',
-                            'completed' => 'success',
-                            'cancelled' => 'danger',
-                        ]),
-                ),
+            $statusColumn,
 
             TextColumn::make('category', 'Category')
                 ->sortable(),
@@ -198,19 +295,22 @@ final class OrdersTable extends AbstractTable
                 ->sortable()
                 ->alignRight()
                 ->currencyColumn('currency')
-                ->inCents(true),
+                ->inCents(true)
+                ->unit('FX'),
 
             // Use a distinct alias so ORDER BY targets the relation count rather than orders.items_count,
-            // and disable sorting in cursor mode to satisfy cursor sort safety.
+            // and disable sorting in cursor/load_more mode to satisfy cursor sort safety.
             CountColumn::make('items_count', 'Items')
                 ->relation('items')
                 ->attribute('items_line_count')
-                ->sortable(! $isCursor)
+                ->decimals(0)
+                ->suffix(' pcs')
+                ->sortable(! $isCursorLike)
                 ->unindexedOk(),
 
             BooleanColumn::make('is_priority', 'Priority')
                 ->value(static fn (Order $order): bool => ($order->metadata['priority_tier'] ?? null) === 'vip')
-                ->sortable($isCursor ? false : static function (Builder $query, string $direction): void {
+                ->sortable($isCursorLike ? false : static function (Builder $query, string $direction): void {
                     self::applyPrioritySort($query, $direction);
                 }),
 
@@ -218,11 +318,15 @@ final class OrdersTable extends AbstractTable
                 ->sortable()
                 ->nulls(NullsPosition::Last)
                 ->coalesce('9999-12-31 23:59:59')
+                ->highlightWhenPast('warning', 'Shipped date is in the past')
                 ->unindexedOk(),
 
             DateColumn::make('ordered_at', 'Ordered')
                 ->sortable()
-                ->defaultSort('desc'),
+                ->defaultSort(
+                    $display['multi_default_sort'] ? 'asc' : 'desc',
+                    priority: $display['multi_default_sort'] ? 2 : 0,
+                ),
         ];
     }
 
@@ -302,15 +406,43 @@ final class OrdersTable extends AbstractTable
     /**
      * @return array<string, mixed>
      */
-    private function readShowcaseSession(?Request $request): array
+    private function readShowcaseSession(?Request $request, string $sessionKey): array
     {
         if ($request === null || ! $request->hasSession()) {
             return [];
         }
 
-        $stored = $request->session()->get(self::SESSION_KEY, []);
+        $stored = $request->session()->get($sessionKey, []);
 
         return is_array($stored) ? $stored : [];
+    }
+
+    /**
+     * @param  array<string, mixed>  $sessionValues
+     */
+    private function resolveAllowlistedBool(
+        ?Request $request,
+        array $sessionValues,
+        string $key,
+        bool $default,
+    ): bool {
+        if ($request !== null && $request->query->has($key)) {
+            $parsedQuery = filter_var($request->query->get($key), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+
+            if ($parsedQuery !== null) {
+                return $parsedQuery;
+            }
+        }
+
+        if (array_key_exists($key, $sessionValues)) {
+            $parsedSession = filter_var($sessionValues[$key], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+
+            if ($parsedSession !== null) {
+                return $parsedSession;
+            }
+        }
+
+        return $default;
     }
 
     /**

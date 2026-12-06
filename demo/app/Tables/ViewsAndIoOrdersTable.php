@@ -7,6 +7,7 @@ namespace App\Tables;
 use App\Enums\OrderCategory;
 use App\Enums\OrderStatus;
 use App\Enums\UserRole;
+use App\Models\Customer;
 use App\Models\Order;
 use App\Models\Team;
 use Closure;
@@ -31,6 +32,7 @@ use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\TransportMode;
 use Tabula\Exports\ExportConfig;
+use Tabula\Exports\XlsxLookupSheet;
 use Tabula\Filters\BooleanFilter;
 use Tabula\Filters\NumberRangeFilter;
 use Tabula\Filters\SelectFilter;
@@ -41,13 +43,34 @@ use Tabula\TableConfig;
 use Tabula\Views\PresetView;
 
 /**
- * Showcase table for ColumnSets, Preset/Saved/Locked Views, ShareableSnapshots, switchable FilterLayouts, CSV Export, and tenant-scoped Import.
+ * Showcase table for ColumnSets, Preset/Saved/Locked Views, schema migrations, drivers, ShareableSnapshots,
+ * switchable FilterLayouts, CSV/XLSX Export with lookup sheets, and tenant-scoped CSV/XLSX Import.
  *
  * @extends AbstractTable<Order>
  */
 final class ViewsAndIoOrdersTable extends AbstractTable
 {
     public const SESSION_KEY = 'tabula_demo.filter_layout';
+
+    public const SESSION_PREFERENCE_DRIVER_KEY = 'tabula_demo.views_io.preference_driver';
+
+    public const SESSION_STATE_DRIVER_KEY = 'tabula_demo.views_io.state_driver';
+
+    public const SESSION_EXPORT_MODE_KEY = 'tabula_demo.views_io.export_mode';
+
+    public const SESSION_DEFAULT_VIEW_KEY = 'tabula_demo.views_io.default_view';
+
+    /** @var list<string> */
+    public const ALLOWED_PREFERENCE_DRIVERS = ['database', 'session', 'client'];
+
+    /** @var list<string> */
+    public const ALLOWED_STATE_DRIVERS = ['url', 'session', 'database'];
+
+    /** @var list<string> */
+    public const ALLOWED_EXPORT_MODES = ['auto', 'queued'];
+
+    /** @var list<string> */
+    public const ALLOWED_DEFAULT_VIEWS = ['active_pipeline', 'high_value_usd', 'unshipped_backlog', 'none'];
 
     public function authorize(Request $request): bool
     {
@@ -88,6 +111,148 @@ final class ViewsAndIoOrdersTable extends AbstractTable
         return FilterLayout::Toolbar;
     }
 
+    public function resolvePreferenceDriver(?Request $request = null): string
+    {
+        return $this->resolveAllowlistedOption(
+            $request ?? $this->resolveCurrentRequest(),
+            'preference_driver',
+            self::SESSION_PREFERENCE_DRIVER_KEY,
+            self::ALLOWED_PREFERENCE_DRIVERS,
+            'database',
+        );
+    }
+
+    public function resolveStateDriver(?Request $request = null): string
+    {
+        return $this->resolveAllowlistedOption(
+            $request ?? $this->resolveCurrentRequest(),
+            'state_driver',
+            self::SESSION_STATE_DRIVER_KEY,
+            self::ALLOWED_STATE_DRIVERS,
+            'url',
+        );
+    }
+
+    public function resolveExportMode(?Request $request = null): ExecutionMode
+    {
+        $raw = $this->resolveAllowlistedOption(
+            $request ?? $this->resolveCurrentRequest(),
+            'export_mode',
+            self::SESSION_EXPORT_MODE_KEY,
+            self::ALLOWED_EXPORT_MODES,
+            'auto',
+        );
+
+        return $raw === 'queued' ? ExecutionMode::Queued : ExecutionMode::Auto;
+    }
+
+    public function resolveDefaultView(?Request $request = null): string
+    {
+        return $this->resolveAllowlistedOption(
+            $request ?? $this->resolveCurrentRequest(),
+            'default_view',
+            self::SESSION_DEFAULT_VIEW_KEY,
+            self::ALLOWED_DEFAULT_VIEWS,
+            'active_pipeline',
+        );
+    }
+
+    public function defaultView(Request $request): ?string
+    {
+        $selected = $this->resolveDefaultView($request);
+
+        return $selected === 'none' ? null : "preset:{$selected}";
+    }
+
+    public function schemaVersion(): int
+    {
+        return 2;
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     * @return array<string, mixed>
+     */
+    public function migrateSavedState(array $state, int $fromVersion): array
+    {
+        if ($fromVersion >= 2) {
+            return $state;
+        }
+
+        $aliases = [
+            'order_no' => 'order_number',
+            'customer' => 'customer_name',
+            'total_cents' => 'amount_cents',
+        ];
+
+        $remapList = static function (mixed $items) use ($aliases): mixed {
+            if (! is_array($items)) {
+                return $items;
+            }
+
+            return array_values(array_map(
+                static fn (mixed $item): mixed => is_string($item) ? ($aliases[$item] ?? $item) : $item,
+                $items,
+            ));
+        };
+
+        $remapMap = static function (mixed $map) use ($aliases): mixed {
+            if (! is_array($map)) {
+                return $map;
+            }
+
+            $remapped = [];
+
+            foreach ($map as $key => $value) {
+                $targetKey = is_string($key) ? ($aliases[$key] ?? $key) : $key;
+
+                if (! array_key_exists($targetKey, $remapped)) {
+                    $remapped[$targetKey] = $value;
+                }
+            }
+
+            return $remapped;
+        };
+
+        if (isset($state['filters'])) {
+            $state['filters'] = $remapMap($state['filters']);
+        }
+
+        if (isset($state['sort']) && is_array($state['sort'])) {
+            $state['sort'] = array_values(array_map(static function (mixed $clause) use ($aliases): mixed {
+                if (! is_array($clause) || ! is_string($clause['column'] ?? null)) {
+                    return $clause;
+                }
+
+                $clause['column'] = $aliases[$clause['column']] ?? $clause['column'];
+
+                return $clause;
+            }, $state['sort']));
+        }
+
+        if (isset($state['columns']) && is_array($state['columns'])) {
+            foreach (['visible', 'order'] as $listKey) {
+                if (isset($state['columns'][$listKey])) {
+                    $state['columns'][$listKey] = $remapList($state['columns'][$listKey]);
+                }
+            }
+
+            if (isset($state['columns']['widths'])) {
+                $state['columns']['widths'] = $remapMap($state['columns']['widths']);
+            }
+
+            if (isset($state['columns']['pinned']) && is_array($state['columns']['pinned'])) {
+                foreach (['left', 'right'] as $side) {
+                    if (isset($state['columns']['pinned'][$side])) {
+                        $state['columns']['pinned'][$side] = $remapList($state['columns']['pinned'][$side]);
+                    }
+                }
+            }
+        }
+
+        return $state;
+    }
+
     public function configure(TableConfig $config): void
     {
         $request = $this->resolveCurrentRequest();
@@ -101,7 +266,8 @@ final class ViewsAndIoOrdersTable extends AbstractTable
             ->allowGuestMutations()
             ->filterLayout($this->resolveFilterLayout($request))
             ->allowSavedViews(enabled: true, allowShared: true)
-            ->preferenceDriver('database')
+            ->preferenceDriver($this->resolvePreferenceDriver($request))
+            ->stateDriver($this->resolveStateDriver($request))
             ->manageLockedViews(static fn (Request $req): bool => $req->user()?->role === UserRole::Admin)
             ->shareableSnapshots(enabled: true, ttlDays: 30)
             ->allowColumnResizing(true)
@@ -151,13 +317,40 @@ final class ViewsAndIoOrdersTable extends AbstractTable
 
     public function presetViews(): array
     {
+        $selectedDefaultView = $this->resolveDefaultView();
+
         return [
             PresetView::make('active_pipeline', 'Active Pipeline')
                 ->group('Team Workflows')
                 ->filters(['status' => OrderStatus::Processing->value])
                 ->sort([['column' => 'ordered_at', 'direction' => 'desc']])
+                ->visibleColumns([
+                    'order_number',
+                    'customer_name',
+                    'status',
+                    'category',
+                    'items_count',
+                    'amount_cents',
+                    'currency',
+                    'ordered_at',
+                ])
+                ->columnOrder([
+                    'order_number',
+                    'status',
+                    'customer_name',
+                    'category',
+                    'items_count',
+                    'amount_cents',
+                    'currency',
+                    'ordered_at',
+                ])
+                ->widths([
+                    'order_number' => 150,
+                    'customer_name' => 220,
+                    'amount_cents' => 140,
+                ])
                 ->pinned(true)
-                ->default(true),
+                ->default($selectedDefaultView === 'active_pipeline'),
 
             PresetView::make('high_value_usd', 'High-Value USD')
                 ->group('Finance')
@@ -165,12 +358,54 @@ final class ViewsAndIoOrdersTable extends AbstractTable
                     'currency' => 'USD',
                     'amount_cents' => ['min' => 1000],
                 ])
-                ->sort([['column' => 'amount_cents', 'direction' => 'desc']]),
+                ->sort([['column' => 'amount_cents', 'direction' => 'desc']])
+                ->visibleColumns([
+                    'order_number',
+                    'customer_name',
+                    'amount_cents',
+                    'currency',
+                    'status',
+                    'ordered_at',
+                ])
+                ->columnOrder([
+                    'order_number',
+                    'amount_cents',
+                    'currency',
+                    'customer_name',
+                    'status',
+                    'ordered_at',
+                ])
+                ->widths([
+                    'amount_cents' => 160,
+                    'customer_name' => 240,
+                ]),
 
             PresetView::make('unshipped_backlog', 'Unshipped Backlog')
                 ->group('Fulfillment')
                 ->filters(['is_shipped' => 'false'])
-                ->sort([['column' => 'ordered_at', 'direction' => 'asc']]),
+                ->sort([['column' => 'ordered_at', 'direction' => 'asc']])
+                ->visibleColumns([
+                    'order_number',
+                    'customer_name',
+                    'status',
+                    'items_count',
+                    'shipped_at',
+                    'ordered_at',
+                    'notes',
+                ])
+                ->columnOrder([
+                    'order_number',
+                    'ordered_at',
+                    'customer_name',
+                    'items_count',
+                    'status',
+                    'shipped_at',
+                    'notes',
+                ])
+                ->widths([
+                    'order_number' => 150,
+                    'notes' => 260,
+                ]),
         ];
     }
 
@@ -267,11 +502,37 @@ final class ViewsAndIoOrdersTable extends AbstractTable
 
     public function export(): ?ExportConfig
     {
+        $request = $this->resolveCurrentRequest();
+
         return ExportConfig::make()
-            ->formats(['csv'])
-            ->mode(ExecutionMode::Auto)
+            ->formats(['csv', 'xlsx'])
+            ->mode($this->resolveExportMode($request))
             ->queueThreshold(100)
             ->withMetadataHeader(true)
+            ->includeRelationLookups(true)
+            ->lookupSheets([
+                XlsxLookupSheet::fromQuery(
+                    columnKey: 'customer_name',
+                    sheetName: 'Ref_Customers',
+                    query: Customer::query()->orderBy('name'),
+                    valueColumn: 'name',
+                    labelColumn: 'email',
+                    valueHeader: 'Customer',
+                    labelHeader: 'Email',
+                ),
+                XlsxLookupSheet::make(
+                    columnKey: 'currency',
+                    sheetName: 'Ref_Currencies',
+                    options: [
+                        'USD' => 'US Dollar',
+                        'EUR' => 'Euro',
+                        'JPY' => 'Japanese Yen',
+                        'KWD' => 'Kuwaiti Dinar',
+                    ],
+                    valueHeader: 'Code',
+                    labelHeader: 'Currency',
+                ),
+            ])
             ->watermark(static fn (Request $request): string => sprintf(
                 'Exported by %s (%s) at %s',
                 $request->user()?->name ?? 'Guest Visitor',
@@ -287,10 +548,31 @@ final class ViewsAndIoOrdersTable extends AbstractTable
         $canMutate = static fn (Request $request): bool => $request->user()?->role?->canMutate() === true;
 
         return ImportConfig::make()
-            ->formats(['csv'])
+            ->formats(['csv', 'xlsx'])
             ->mode(ExecutionMode::Sync)
             ->detectEncodingAndDelimiter(true)
             ->withTemplateExampleRow(true)
+            ->includeRelationLookups(true)
+            ->lookupSheets([
+                XlsxLookupSheet::fromQuery(
+                    columnKey: 'team_slug',
+                    sheetName: 'Ref_Teams',
+                    query: Team::query()->orderBy('name'),
+                    valueColumn: 'slug',
+                    labelColumn: 'name',
+                    valueHeader: 'Slug',
+                    labelHeader: 'Team',
+                ),
+                XlsxLookupSheet::fromQuery(
+                    columnKey: 'customer_name',
+                    sheetName: 'Ref_Customers',
+                    query: Customer::query()->orderBy('name'),
+                    valueColumn: 'name',
+                    labelColumn: 'email',
+                    valueHeader: 'Customer',
+                    labelHeader: 'Email',
+                ),
+            ])
             ->authorize($canMutate)
             ->fillScope(static fn (Request $request): array => [
                 'team_id' => $request->user()?->team_id ?? Team::query()->orderBy('id')->value('id'),
@@ -326,6 +608,7 @@ final class ViewsAndIoOrdersTable extends AbstractTable
                             }
                         },
                     ])
+                    ->unique('orders', 'order_number')
                     ->example('ORD-2026-9001'),
 
                 ImportColumn::make('customer_name', 'Customer Name')
@@ -378,6 +661,12 @@ final class ViewsAndIoOrdersTable extends AbstractTable
                     ->nullable()
                     ->rules(['nullable', 'string', 'max:500'])
                     ->example('Imported operational batch'),
+
+                ImportColumn::make('team_slug', 'Team Slug')
+                    ->nullable()
+                    ->belongsTo(Team::class, 'slug', 'team_id')
+                    ->rules(['nullable', 'string', 'max:64'])
+                    ->example('north-america'),
             ])
             ->handleRow(static function (array $attributes, Request $request, ?Order $existing): void {
                 $orderNumber = trim((string) $attributes['order_number']);
@@ -434,6 +723,37 @@ final class ViewsAndIoOrdersTable extends AbstractTable
                     'sort_order' => ((int) Order::withTrashed()->max('sort_order')) + 1,
                 ]);
             });
+    }
+
+    /**
+     * @param  list<string>  $allowed
+     */
+    private function resolveAllowlistedOption(
+        ?Request $request,
+        string $queryKey,
+        string $sessionKey,
+        array $allowed,
+        string $default,
+    ): string {
+        $fromQuery = $request?->query($queryKey);
+
+        if (is_string($fromQuery) && in_array($fromQuery, $allowed, true)) {
+            if ($request !== null && $request->hasSession()) {
+                $request->session()->put($sessionKey, $fromQuery);
+            }
+
+            return $fromQuery;
+        }
+
+        if ($request !== null && $request->hasSession()) {
+            $stored = $request->session()->get($sessionKey);
+
+            if (is_string($stored) && in_array($stored, $allowed, true)) {
+                return $stored;
+            }
+        }
+
+        return $default;
     }
 
     private function resolveCurrentRequest(): ?Request

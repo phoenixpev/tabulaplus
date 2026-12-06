@@ -9,6 +9,7 @@ use App\Enums\OrderStatus;
 use App\Enums\UserRole;
 use App\Models\Order;
 use Carbon\CarbonImmutable;
+use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Tabula\AbstractTable;
@@ -40,12 +41,14 @@ use Tabula\Enums\DateBucket;
 use Tabula\Enums\MobileLayout;
 use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PaginationMode;
+use Tabula\Enums\TimelineOrientation;
 use Tabula\Enums\TransportMode;
 use Tabula\Filters\FilterPreset;
 use Tabula\Filters\NumberRangeFilter;
 use Tabula\Filters\SelectFilter;
 use Tabula\Plugins\SoftDeletesPlugin;
 use Tabula\Plugins\TimestampsPlugin;
+use Tabula\Query\TableQueryContext;
 use Tabula\Search\SearchConfig;
 use Tabula\Support\JsonPathSql;
 use Tabula\TableConfig;
@@ -67,6 +70,17 @@ use Tabula\Views\Modes\TimelineView;
  */
 final class ViewModesShowcaseTable extends AbstractTable
 {
+    public const SESSION_GRID_COLS_KEY = 'tabula_demo.view_modes.grid_cols';
+
+    public const SESSION_TIMELINE_ORIENTATION_KEY = 'tabula_demo.view_modes.timeline_orientation';
+
+    public const SESSION_MOBILE_CARDS_KEY = 'tabula_demo.view_modes.mobile_cards';
+
+    public const SESSION_HARD_LOCK_KEY = 'tabula_demo.view_modes.hard_lock';
+
+    /** @var list<int> */
+    public const ALLOWED_GRID_COLS = [2, 3, 4, 5];
+
     public function authorize(Request $request): bool
     {
         return true;
@@ -80,8 +94,86 @@ final class ViewModesShowcaseTable extends AbstractTable
         return Order::query()->with(['team', 'customer']);
     }
 
+    public function resolveGridCols(?Request $request = null): int
+    {
+        $resolvedRequest = $request ?? $this->resolveCurrentRequest();
+        $rawQuery = $resolvedRequest?->query('grid_cols');
+
+        if (is_scalar($rawQuery) && is_numeric($rawQuery)) {
+            $cols = (int) $rawQuery;
+
+            if (in_array($cols, self::ALLOWED_GRID_COLS, true)) {
+                if ($resolvedRequest !== null && $resolvedRequest->hasSession()) {
+                    $resolvedRequest->session()->put(self::SESSION_GRID_COLS_KEY, $cols);
+                }
+
+                return $cols;
+            }
+        }
+
+        if ($resolvedRequest !== null && $resolvedRequest->hasSession()) {
+            $stored = $resolvedRequest->session()->get(self::SESSION_GRID_COLS_KEY);
+
+            if (is_int($stored) && in_array($stored, self::ALLOWED_GRID_COLS, true)) {
+                return $stored;
+            }
+        }
+
+        return 3;
+    }
+
+    public function resolveTimelineOrientation(?Request $request = null): TimelineOrientation
+    {
+        $resolvedRequest = $request ?? $this->resolveCurrentRequest();
+        $rawQuery = $resolvedRequest?->query('timeline_orientation');
+        $fromQuery = is_string($rawQuery) ? TimelineOrientation::tryFrom($rawQuery) : null;
+
+        if ($fromQuery !== null) {
+            if ($resolvedRequest !== null && $resolvedRequest->hasSession()) {
+                $resolvedRequest->session()->put(self::SESSION_TIMELINE_ORIENTATION_KEY, $fromQuery->value);
+            }
+
+            return $fromQuery;
+        }
+
+        if ($resolvedRequest !== null && $resolvedRequest->hasSession()) {
+            $stored = $resolvedRequest->session()->get(self::SESSION_TIMELINE_ORIENTATION_KEY);
+            $fromSession = is_string($stored) ? TimelineOrientation::tryFrom($stored) : null;
+
+            if ($fromSession !== null) {
+                return $fromSession;
+            }
+        }
+
+        return TimelineOrientation::Horizontal;
+    }
+
+    public function resolveMobileCards(?Request $request = null): bool
+    {
+        return $this->resolveBooleanToggle(
+            $request ?? $this->resolveCurrentRequest(),
+            'mobile_cards',
+            self::SESSION_MOBILE_CARDS_KEY,
+            false,
+        );
+    }
+
+    public function resolveHardLock(?Request $request = null): bool
+    {
+        return $this->resolveBooleanToggle(
+            $request ?? $this->resolveCurrentRequest(),
+            'hard_lock',
+            self::SESSION_HARD_LOCK_KEY,
+            false,
+        );
+    }
+
     public function configure(TableConfig $config): void
     {
+        $request = $this->resolveCurrentRequest();
+        $mobileCards = $this->resolveMobileCards($request);
+        $hardLock = $this->resolveHardLock($request);
+
         $config
             ->paginationMode(PaginationMode::Offset)
             ->transport(TransportMode::TanStackQuery)
@@ -94,13 +186,15 @@ final class ViewModesShowcaseTable extends AbstractTable
             )
             ->allowBatchCellEditing(enabled: true, transactional: true, maxChangesPerBatch: 100)
             ->allowRowPinning(true)
-            ->pinRowWhen(
-                static fn (Order $order): ?string => ($order->metadata['priority_tier'] ?? null) === 'vip' ? 'top' : null,
-            )
+            ->pinRowWhen(static fn (Order $order): ?string => match (true) {
+                ($order->metadata['priority_tier'] ?? null) === 'vip' => 'top',
+                $order->status === OrderStatus::Cancelled => 'bottom',
+                default => null,
+            })
             ->contextMenu(true)
             ->commandPalette(true)
-            ->lockOnEdit(ttlSeconds: 60, heartbeatSeconds: 20, blockOtherEditors: false)
-            ->mobileLayout(MobileLayout::Auto, breakpoint: 'md')
+            ->lockOnEdit(ttlSeconds: 60, heartbeatSeconds: 20, blockOtherEditors: $hardLock)
+            ->mobileLayout($mobileCards ? MobileLayout::Cards : MobileLayout::Auto, breakpoint: 'md')
             ->printable(true, 'Tabula Operations Orders Dispatch', landscape: true)
             ->poll(30)
             ->perPageOptions([10, 25, 50])
@@ -256,6 +350,9 @@ final class ViewModesShowcaseTable extends AbstractTable
     public function viewModes(): array
     {
         $canMutate = static fn (Request $request): bool => $request->user()?->role?->canMutate() === true;
+        $request = $this->resolveCurrentRequest();
+        $gridCols = $this->resolveGridCols($request);
+        $timelineOrientation = $this->resolveTimelineOrientation($request);
 
         return [
             TableView::make()->default(),
@@ -276,7 +373,9 @@ final class ViewModesShowcaseTable extends AbstractTable
                 ->timestampColumn('ordered_at'),
 
             GridView::make()
-                ->columns(sm: 1, md: 2, lg: 3)
+                ->itemsPerRow($gridCols)
+                ->rowsPerPageOptions([2, 3, 4, 6])
+                ->defaultRowsPerPage(3)
                 ->titleColumn('order_number')
                 ->subtitleColumn('customer_name')
                 ->badgeColumn('status')
@@ -285,6 +384,8 @@ final class ViewModesShowcaseTable extends AbstractTable
 
             KanbanView::make()
                 ->groupBy('status', OrderStatus::class)
+                ->swimlaneBy('category')
+                ->perColumnLimit(8)
                 ->cardTitle('order_number')
                 ->cardSubtitle('customer_name')
                 ->cardMeta(['amount_cents', 'priority_tier'])
@@ -331,16 +432,68 @@ final class ViewModesShowcaseTable extends AbstractTable
                 ->titleColumn('order_number')
                 ->subtitleColumn('customer_name')
                 ->toneColumn('status')
-                ->groupBucket(DateBucket::Day),
+                ->groupBucket(DateBucket::Day)
+                ->orientation($timelineOrientation),
 
-            MapView::make()
+            (new class extends MapView
+            {
+                public function modifyQuery(TableQueryContext $context): void
+                {
+                    if (! $this->viewportFiltering) {
+                        return;
+                    }
+
+                    $query = $context->query();
+
+                    if (! $query instanceof Builder) {
+                        return;
+                    }
+
+                    $bounds = $context->request->query('bounds');
+
+                    if (is_array($bounds)
+                        && is_numeric($bounds['south'] ?? null)
+                        && is_numeric($bounds['west'] ?? null)
+                        && is_numeric($bounds['north'] ?? null)
+                        && is_numeric($bounds['east'] ?? null)) {
+                        $south = min((float) $bounds['south'], (float) $bounds['north']);
+                        $north = max((float) $bounds['south'], (float) $bounds['north']);
+                        $west = min((float) $bounds['west'], (float) $bounds['east']);
+                        $east = max((float) $bounds['west'], (float) $bounds['east']);
+                    } else {
+                        $bbox = $context->request->query('bbox');
+
+                        if (! is_string($bbox)) {
+                            return;
+                        }
+
+                        $parts = array_map('trim', explode(',', $bbox));
+
+                        if (count($parts) !== 4 || ! is_numeric($parts[0]) || ! is_numeric($parts[1]) || ! is_numeric($parts[2]) || ! is_numeric($parts[3])) {
+                            return;
+                        }
+
+                        $west = min((float) $parts[0], (float) $parts[2]);
+                        $south = min((float) $parts[1], (float) $parts[3]);
+                        $east = max((float) $parts[0], (float) $parts[2]);
+                        $north = max((float) $parts[1], (float) $parts[3]);
+                    }
+
+                    $query->whereHas('customer', static function (Builder $customerQuery) use ($south, $north, $west, $east): void {
+                        $customerQuery
+                            ->whereBetween($customerQuery->getModel()->qualifyColumn('latitude'), [$south, $north])
+                            ->whereBetween($customerQuery->getModel()->qualifyColumn('longitude'), [$west, $east]);
+                    });
+                }
+            })
                 ->latColumn('latitude')
                 ->lngColumn('longitude')
                 ->titleColumn('customer_name')
                 ->subtitleColumn('order_number')
                 ->popupDetail(['status', 'amount_cents', 'ordered_at'])
                 ->defaultCenter(37.7749, -122.4194, zoom: 2)
-                ->filterByViewport(false),
+                ->cluster(true)
+                ->filterByViewport(true),
 
             CustomViewMode::make('invoice-strip', 'Invoice Strip')
                 ->component('demo:view-invoice-strip')
@@ -364,6 +517,17 @@ final class ViewModesShowcaseTable extends AbstractTable
                 ->groupByEnum('category', OrderCategory::class)
                 ->aggregate(Aggregate::Sum, 'amount_cents')
                 ->formatAsMoney('USD'),
+
+            ChartSeries::make('monthly_avg_order_value', 'Monthly Avg Order Value')
+                ->type(ChartType::Line)
+                ->groupByDate('ordered_at', DateBucket::Month)
+                ->aggregate(Aggregate::Avg, 'amount_cents')
+                ->formatAsMoney('USD'),
+
+            ChartSeries::make('weekly_order_volume', 'Weekly Order Volume')
+                ->type(ChartType::Area)
+                ->groupByDate('ordered_at', DateBucket::Week)
+                ->aggregate(Aggregate::Count),
         ];
     }
 
@@ -450,5 +614,47 @@ final class ViewModesShowcaseTable extends AbstractTable
             ForceDeleteAction::make('force_delete', 'Force Delete Selected')
                 ->authorize($isAdmin),
         ];
+    }
+
+    private function resolveBooleanToggle(
+        ?Request $request,
+        string $queryKey,
+        string $sessionKey,
+        bool $default,
+    ): bool {
+        if ($request !== null && $request->query->has($queryKey)) {
+            $parsed = filter_var($request->query->get($queryKey), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+
+            if ($parsed !== null) {
+                if ($request->hasSession()) {
+                    $request->session()->put($sessionKey, $parsed);
+                }
+
+                return $parsed;
+            }
+        }
+
+        if ($request !== null && $request->hasSession()) {
+            $stored = $request->session()->get($sessionKey);
+
+            if (is_bool($stored)) {
+                return $stored;
+            }
+        }
+
+        return $default;
+    }
+
+    private function resolveCurrentRequest(): ?Request
+    {
+        $container = Container::getInstance();
+
+        if (! $container->bound('request')) {
+            return null;
+        }
+
+        $request = $container->make('request');
+
+        return $request instanceof Request ? $request : null;
     }
 }
