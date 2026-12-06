@@ -56,6 +56,7 @@ export const defaultIcons: Record<
     | 'arrowDownTray'
     | 'arrowUturnLeft'
     | 'moreVertical'
+    | 'moreHorizontal'
     | 'columns'
     | 'lock'
     | 'printer'
@@ -164,6 +165,11 @@ export const defaultIcons: Record<
         { tag: 'circle', attrs: { cx: '10', cy: '5', r: '1', fill: 'currentColor' } },
         { tag: 'circle', attrs: { cx: '10', cy: '10', r: '1', fill: 'currentColor' } },
         { tag: 'circle', attrs: { cx: '10', cy: '15', r: '1', fill: 'currentColor' } },
+    ]),
+    moreHorizontal: createSvgIcon('MoreHorizontal', [
+        { tag: 'circle', attrs: { cx: '5', cy: '10', r: '1', fill: 'currentColor' } },
+        { tag: 'circle', attrs: { cx: '10', cy: '10', r: '1', fill: 'currentColor' } },
+        { tag: 'circle', attrs: { cx: '15', cy: '10', r: '1', fill: 'currentColor' } },
     ]),
     columns: createSvgIcon('Columns', [
         { tag: 'rect', attrs: { x: '3', y: '4', width: '14', height: '12', rx: '1.5' } },
