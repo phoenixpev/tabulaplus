@@ -11,6 +11,8 @@ use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Tabula\Contracts\ExportDriver;
 use Tabula\Exceptions\MissingExportDependencyException;
+use Tabula\Exports\XlsxDropdownInjector;
+use Tabula\Exports\XlsxLookupSheet;
 
 /**
  * Optional streaming OpenSpout XLSX export driver throwing MissingExportDependencyException when openspout/openspout is absent.
@@ -23,6 +25,14 @@ final class OpenSpoutXlsxDriver implements ExportDriver
     private ?string $watermark = null;
 
     private ?string $password = null;
+
+    /** @var list<XlsxLookupSheet> */
+    private array $lookupSheets = [];
+
+    /** @var list<string> */
+    private array $columnKeys = [];
+
+    private ?int $headerRowIndex = null;
 
     public function __construct(
         private string $sheetName = 'Export',
@@ -65,6 +75,28 @@ final class OpenSpoutXlsxDriver implements ExportDriver
         if (array_key_exists('password', $options)) {
             $clone->password = is_string($options['password']) && $options['password'] !== ''
                 ? $options['password']
+                : null;
+        }
+
+        if (isset($options['lookup_sheets']) && is_array($options['lookup_sheets'])) {
+            $sheets = [];
+
+            foreach ($options['lookup_sheets'] as $sheet) {
+                if ($sheet instanceof XlsxLookupSheet) {
+                    $sheets[] = $sheet;
+                }
+            }
+
+            $clone->lookupSheets = $sheets;
+        }
+
+        if (isset($options['column_keys']) && is_array($options['column_keys'])) {
+            $clone->columnKeys = array_values(array_map('strval', $options['column_keys']));
+        }
+
+        if (array_key_exists('header_row_index', $options)) {
+            $clone->headerRowIndex = $options['header_row_index'] !== null
+                ? max(1, (int) $options['header_row_index'])
                 : null;
         }
 
@@ -153,36 +185,174 @@ final class OpenSpoutXlsxDriver implements ExportDriver
         $writer = new $writerClass($options);
         $writer->openToFile($localPath);
 
+        $primarySheetName = $this->sanitizePrimarySheetName($this->sheetName);
+        $computedHeaderRowIndex = 1;
+        $dataRowCount = 0;
+        $resolvedLookups = [];
+
         try {
             if (method_exists($writer, 'getCurrentSheet')) {
                 $sheet = $writer->getCurrentSheet();
 
                 if (method_exists($sheet, 'setName')) {
-                    $sheet->setName(mb_substr($this->sheetName, 0, 31));
+                    $sheet->setName($primarySheetName);
                 }
             }
+
+            $rowCursor = 0;
 
             if ($this->metadataHeader !== []) {
                 foreach ($this->metadataHeader as $metaRow) {
                     $writer->addRow($rowClass::fromValues($this->formatRowValues($metaRow)));
+                    $rowCursor++;
                 }
 
                 $writer->addRow($rowClass::fromValues([]));
+                $rowCursor++;
             }
 
+            $computedHeaderRowIndex = $rowCursor + 1;
             $writer->addRow($rowClass::fromValues($this->formatRowValues($headers)));
 
             foreach ($rows as $row) {
                 $writer->addRow($rowClass::fromValues($this->formatRowValues($row)));
+                $dataRowCount++;
             }
 
             if ($this->watermark !== null) {
                 $writer->addRow($rowClass::fromValues([]));
                 $writer->addRow($rowClass::fromValues($this->formatRowValues([$this->watermark])));
             }
+
+            if ($this->lookupSheets !== []) {
+                $usedSheetNames = [mb_strtolower($primarySheetName, 'UTF-8') => true];
+
+                foreach ($this->lookupSheets as $lookup) {
+                    $uniqueName = $this->deduplicateSheetName($lookup->sheetName, $usedSheetNames);
+                    $usedSheetNames[mb_strtolower($uniqueName, 'UTF-8')] = true;
+                    $resolvedLookup = $uniqueName !== $lookup->sheetName ? $lookup->withSheetName($uniqueName) : $lookup;
+                    $resolvedLookups[] = $resolvedLookup;
+
+                    $lookupSheet = $writer->addNewSheetAndMakeItCurrent();
+
+                    if (method_exists($lookupSheet, 'setName')) {
+                        $lookupSheet->setName($resolvedLookup->sheetName);
+                    }
+
+                    $writer->addRow($rowClass::fromValues($this->formatRowValues($resolvedLookup->headers)));
+
+                    foreach ($resolvedLookup->rows as $lookupRow) {
+                        $writer->addRow($rowClass::fromValues($this->formatRowValues($lookupRow)));
+                    }
+                }
+            }
         } finally {
             $writer->close();
         }
+
+        if ($resolvedLookups !== [] && $this->password === null) {
+            $validations = $this->buildDropdownValidations(
+                resolvedLookups: $resolvedLookups,
+                headers: $headers,
+                effectiveHeaderRowIndex: $this->headerRowIndex ?? $computedHeaderRowIndex,
+                dataRowCount: $dataRowCount,
+            );
+
+            if ($validations !== []) {
+                XlsxDropdownInjector::inject($localPath, $validations);
+            }
+        }
+    }
+
+    /**
+     * @param  list<XlsxLookupSheet>  $resolvedLookups
+     * @param  list<string>  $headers
+     * @return list<array{
+     *     column_index: int,
+     *     first_data_row: int,
+     *     last_data_row: int,
+     *     lookup_sheet_name: string,
+     *     lookup_last_row: int,
+     *     allow_multiple: bool,
+     * }>
+     */
+    private function buildDropdownValidations(
+        array $resolvedLookups,
+        array $headers,
+        int $effectiveHeaderRowIndex,
+        int $dataRowCount,
+    ): array {
+        $columnIndexMap = $this->columnKeys !== []
+            ? array_flip($this->columnKeys)
+            : array_flip(array_values($headers));
+
+        $firstDataRow = $effectiveHeaderRowIndex + 1;
+        $validations = [];
+
+        foreach ($resolvedLookups as $lookup) {
+            if (! isset($columnIndexMap[$lookup->columnKey])) {
+                continue;
+            }
+
+            if ($lookup->rows === []) {
+                continue;
+            }
+
+            $lookupLastRow = 1 + count($lookup->rows);
+            $lastDataRow = max(
+                $firstDataRow + $lookup->maxValidationRows - 1,
+                $firstDataRow + max(0, $dataRowCount - 1),
+            );
+
+            $validations[] = [
+                'column_index' => (int) $columnIndexMap[$lookup->columnKey],
+                'first_data_row' => $firstDataRow,
+                'last_data_row' => $lastDataRow,
+                'lookup_sheet_name' => $lookup->sheetName,
+                'lookup_last_row' => $lookupLastRow,
+                'allow_multiple' => $lookup->allowMultiple,
+            ];
+        }
+
+        return $validations;
+    }
+
+    private function sanitizePrimarySheetName(string $sheetName): string
+    {
+        $cleaned = str_replace(['[', ']', ':', '*', '?', '/', '\\'], '', $sheetName);
+        $cleaned = trim($cleaned, " \t\n\r\0\x0B'");
+
+        if ($cleaned === '' || strcasecmp($cleaned, 'History') === 0) {
+            $cleaned = 'Data';
+        }
+
+        $truncated = mb_substr($cleaned, 0, 31, 'UTF-8');
+        $truncated = rtrim($truncated, " \t\n\r\0\x0B'");
+
+        return $truncated !== '' ? $truncated : 'Data';
+    }
+
+    /**
+     * @param  array<string, true>  $usedNames
+     */
+    private function deduplicateSheetName(string $sheetName, array $usedNames): string
+    {
+        $candidate = $sheetName;
+
+        if (! isset($usedNames[mb_strtolower($candidate, 'UTF-8')])) {
+            return $candidate;
+        }
+
+        $counter = 2;
+
+        do {
+            $suffix = '_'.$counter;
+            $base = mb_substr($sheetName, 0, max(1, 31 - strlen($suffix)), 'UTF-8');
+            $candidate = XlsxLookupSheet::sanitizeSheetName($base.$suffix);
+            $counter++;
+        } while (isset($usedNames[mb_strtolower($candidate, 'UTF-8')]));
+
+        return $candidate;
     }
 
     private function assertDependencyInstalled(): void
