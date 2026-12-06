@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
 import { resolveIcon } from '../icons'
 import type { CellComponentProps } from '../types/components'
 import type { SemanticTone } from '../types/schema'
@@ -19,6 +20,8 @@ interface SelectCellProps {
     multiple?: boolean | undefined
     placeholder?: string | null | undefined
     options?: readonly SelectCellOption[] | undefined
+    max_visible_tags?: number | null | undefined
+    modal_title?: string | null | undefined
 }
 
 interface SelectedDisplayItem {
@@ -42,16 +45,85 @@ const TONE_CLASSES: Record<SemanticTone, string> = {
         'bg-slate-100/70 text-slate-700 ring-slate-200 dark:bg-slate-800/70 dark:text-slate-300 dark:ring-slate-700',
 }
 
+const VALID_TONES = new Set<SemanticTone>([
+    'neutral',
+    'info',
+    'success',
+    'warning',
+    'danger',
+    'muted',
+])
+
+function isSemanticTone(value: unknown): value is SemanticTone {
+    return typeof value === 'string' && VALID_TONES.has(value as SemanticTone)
+}
+
+function normalizeOptions(raw: unknown): SelectCellOption[] {
+    if (raw === null || raw === undefined) {
+        return []
+    }
+
+    if (Array.isArray(raw)) {
+        const items: SelectCellOption[] = []
+        for (const entry of raw) {
+            if (typeof entry === 'string' || typeof entry === 'number') {
+                const str = String(entry)
+                items.push({ value: str, label: str })
+                continue
+            }
+            if (entry !== null && typeof entry === 'object' && !Array.isArray(entry)) {
+                const record = entry as Record<string, unknown>
+                const rawValue = record['value']
+                if (typeof rawValue !== 'string' && typeof rawValue !== 'number') {
+                    continue
+                }
+                const value = String(rawValue)
+                const rawLabel = record['label']
+                const label =
+                    typeof rawLabel === 'string' || typeof rawLabel === 'number'
+                        ? String(rawLabel)
+                        : value
+                const rawTone = record['tone']
+                items.push(
+                    isSemanticTone(rawTone)
+                        ? { value, label, tone: rawTone }
+                        : { value, label },
+                )
+            }
+        }
+        return items
+    }
+
+    if (typeof raw === 'object') {
+        const items: SelectCellOption[] = []
+        for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+            if (typeof val === 'string' || typeof val === 'number') {
+                items.push({ value: key, label: String(val) })
+            }
+        }
+        return items
+    }
+
+    return []
+}
+
 const props = defineProps<
     CellComponentProps<string | number | readonly (string | number)[] | null, SelectCellProps>
 >()
 const env = useTabulaCellEnv()
 
 const isOpen = shallowRef(false)
+const isModalOpen = shallowRef(false)
+const modalSearch = shallowRef('')
 const rootRef = useTemplateRef<HTMLElement>('selectRootEl')
 const triggerEl = useTemplateRef<HTMLButtonElement>('triggerEl')
+const overflowTriggerEl = useTemplateRef<HTMLButtonElement>('overflowTriggerEl')
 const listboxEl = useTemplateRef<HTMLElement>('listboxEl')
+const modalDialogRef = useTemplateRef<HTMLElement>('modalDialogEl')
 const listboxId = useId()
+const modalTitleId = useId()
+
+useDialogFocusTrap(isModalOpen, modalDialogRef, closeModal)
 
 const canUpdate = computed(() => props.allowedInteractions.includes('update'))
 const isMultiple = computed(() => props.componentProps.multiple === true)
@@ -74,26 +146,18 @@ const rawKey = computed(() => {
     return String(effectiveValue.value)
 })
 
-const displayLabel = computed(() => {
-    if (rawKey.value === '') {
-        return props.componentProps.placeholder ?? '—'
-    }
-    return props.componentProps.labels?.[rawKey.value] ?? rawKey.value
-})
+const rawRowOptions = computed<unknown>(
+    () =>
+        props.rowProps?.['options'] ??
+        props.row._component_props?.[props.column.key]?.['options'],
+)
 
-const fallbackToneClass = computed(() => {
-    if (rawKey.value === '') {
-        return TONE_CLASSES.muted
-    }
-    const tone =
-        props.componentProps.colors?.[rawKey.value] ??
-        props.componentProps.default_tone ??
-        'neutral'
-    return TONE_CLASSES[tone] ?? TONE_CLASSES.neutral
-})
+const hasRowOptions = computed(() => rawRowOptions.value !== undefined)
 
-const optionsList = computed<readonly SelectCellOption[]>(
-    () => props.componentProps.options ?? [],
+const optionsList = computed<readonly SelectCellOption[]>(() =>
+    hasRowOptions.value
+        ? normalizeOptions(rawRowOptions.value)
+        : normalizeOptions(props.componentProps.options),
 )
 
 const optionMap = computed(() => {
@@ -102,6 +166,38 @@ const optionMap = computed(() => {
         map.set(option.value, option)
     }
     return map
+})
+
+function resolveOptionLabel(value: string): string {
+    const option = optionMap.value.get(value)
+    if (hasRowOptions.value) {
+        return option?.label ?? props.componentProps.labels?.[value] ?? value
+    }
+    return props.componentProps.labels?.[value] ?? option?.label ?? value
+}
+
+function resolveOptionTone(value: string): SemanticTone {
+    const option = optionMap.value.get(value)
+    const defaultTone = props.componentProps.default_tone ?? 'neutral'
+    if (hasRowOptions.value) {
+        return option?.tone ?? props.componentProps.colors?.[value] ?? defaultTone
+    }
+    return props.componentProps.colors?.[value] ?? option?.tone ?? defaultTone
+}
+
+const displayLabel = computed(() => {
+    if (rawKey.value === '') {
+        return props.componentProps.placeholder ?? '—'
+    }
+    return resolveOptionLabel(rawKey.value)
+})
+
+const fallbackToneClass = computed(() => {
+    if (rawKey.value === '') {
+        return TONE_CLASSES.muted
+    }
+    const tone = resolveOptionTone(rawKey.value)
+    return TONE_CLASSES[tone] ?? TONE_CLASSES.neutral
 })
 
 const selectedValues = computed<readonly string[]>(() => {
@@ -131,22 +227,78 @@ const selectedValues = computed<readonly string[]>(() => {
 
 const selectedSet = computed(() => new Set(selectedValues.value))
 
-const selectedItems = computed<readonly SelectedDisplayItem[]>(() => {
-    const labels = props.componentProps.labels
-    const colors = props.componentProps.colors
-    const defaultTone = props.componentProps.default_tone ?? 'neutral'
-
-    return selectedValues.value.map((val) => {
-        const option = optionMap.value.get(val)
-        const label = labels?.[val] ?? option?.label ?? val
-        const tone = colors?.[val] ?? option?.tone ?? defaultTone
+const selectedItems = computed<readonly SelectedDisplayItem[]>(() =>
+    selectedValues.value.map((val) => {
+        const label = resolveOptionLabel(val)
+        const tone = resolveOptionTone(val)
         const toneClass = TONE_CLASSES[tone] ?? TONE_CLASSES.neutral
         return { value: val, label, toneClass }
-    })
+    }),
+)
+
+const maxVisibleTags = computed<number | null>(() => {
+    if (!isMultiple.value) {
+        return null
+    }
+    const raw = props.componentProps.max_visible_tags
+    if (raw === null) {
+        return null
+    }
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+        return Math.max(1, Math.floor(raw))
+    }
+    return 3
+})
+
+const visibleSelectedItems = computed<readonly SelectedDisplayItem[]>(() => {
+    if (maxVisibleTags.value === null) {
+        return selectedItems.value
+    }
+    return selectedItems.value.slice(0, maxVisibleTags.value)
+})
+
+const overflowCount = computed<number>(() => {
+    if (maxVisibleTags.value === null) {
+        return 0
+    }
+    return Math.max(0, selectedItems.value.length - maxVisibleTags.value)
+})
+
+const modalTitle = computed(() => props.componentProps.modal_title?.trim() || props.column.label)
+
+const showModalSearch = computed(
+    () => optionsList.value.length > 6 || selectedItems.value.length > 6,
+)
+
+const normalizedModalSearch = computed(() => modalSearch.value.trim().toLowerCase())
+
+const filteredSelectedItems = computed<readonly SelectedDisplayItem[]>(() => {
+    const query = normalizedModalSearch.value
+    if (query === '') {
+        return selectedItems.value
+    }
+    return selectedItems.value.filter(
+        (item) =>
+            item.label.toLowerCase().includes(query) ||
+            item.value.toLowerCase().includes(query),
+    )
+})
+
+const filteredModalOptions = computed<readonly SelectCellOption[]>(() => {
+    const query = normalizedModalSearch.value
+    if (query === '') {
+        return optionsList.value
+    }
+    return optionsList.value.filter(
+        (option) =>
+            option.label.toLowerCase().includes(query) ||
+            option.value.toLowerCase().includes(query),
+    )
 })
 
 const chevronDownIcon = computed(() => resolveIcon('chevronDown', env.icons))
 const checkIcon = computed(() => resolveIcon('check', env.icons))
+const closeIcon = computed(() => resolveIcon('x', env.icons))
 
 function isSelected(value: string): boolean {
     return selectedSet.value.has(value)
@@ -210,10 +362,36 @@ watch(isOpen, (open) => {
     }
 })
 
+watch(showModalSearch, (visible) => {
+    if (!visible) {
+        modalSearch.value = ''
+    }
+})
+
+function ensureFocusInsideOpenModal(): void {
+    if (
+        !isModalOpen.value ||
+        !modalDialogRef.value ||
+        typeof document === 'undefined' ||
+        modalDialogRef.value.contains(document.activeElement)
+    ) {
+        return
+    }
+    const fallbackFocus =
+        modalDialogRef.value.querySelector<HTMLElement>(
+            'button:not([disabled]), input:not([disabled])',
+        ) ?? modalDialogRef.value
+    fallbackFocus.focus()
+}
+
+watch(selectedValues, ensureFocusInsideOpenModal, { flush: 'post' })
+
 watch(
     () => [props.row._key, canUpdate.value, isMultiple.value] as const,
     () => {
         isOpen.value = false
+        isModalOpen.value = false
+        modalSearch.value = ''
     },
 )
 
@@ -349,13 +527,37 @@ async function onToggleOption(optionValue: string): Promise<void> {
     await commitUpdate(nextValues)
 }
 
-async function removeSelectedValue(value: string): Promise<void> {
+function openModal(): void {
+    isOpen.value = false
+    modalSearch.value = ''
+    isModalOpen.value = true
+}
+
+async function closeModal(): Promise<void> {
+    if (!isModalOpen.value) {
+        return
+    }
+    isModalOpen.value = false
+    modalSearch.value = ''
+    await nextTick()
+    if (overflowTriggerEl.value?.isConnected) {
+        overflowTriggerEl.value.focus()
+    } else if (triggerEl.value?.isConnected) {
+        triggerEl.value.focus()
+    }
+}
+
+async function removeSelectedValue(value: string, restoreInlineTriggerFocus = true): Promise<void> {
     if (!canUpdate.value || props.isBusy) {
         return
     }
     await commitUpdate(selectedValues.value.filter((item) => item !== value))
     await nextTick()
-    triggerEl.value?.focus()
+    if (restoreInlineTriggerFocus) {
+        triggerEl.value?.focus()
+        return
+    }
+    ensureFocusInsideOpenModal()
 }
 
 async function onChange(event: Event): Promise<void> {
@@ -393,7 +595,7 @@ async function onChange(event: Event): Promise<void> {
                     ]"
                 >
                     <span
-                        v-for="item in selectedItems"
+                        v-for="item in visibleSelectedItems"
                         :key="item.value"
                         class="inline-flex items-center gap-1 rounded-full py-0.5 ps-2 pe-1 text-xs font-medium ring-1 ring-inset"
                         :class="item.toneClass"
@@ -410,6 +612,21 @@ async function onChange(event: Event): Promise<void> {
                             ×
                         </button>
                     </span>
+
+                    <button
+                        v-if="overflowCount > 0"
+                        ref="overflowTriggerEl"
+                        type="button"
+                        data-tabula-multiselect-overflow-trigger
+                        data-tabula-stop-row-click
+                        :aria-label="`View all ${selectedItems.length} selected items`"
+                        aria-haspopup="dialog"
+                        :aria-expanded="isModalOpen ? 'true' : 'false'"
+                        class="inline-flex min-h-6 min-w-6 items-center justify-center rounded-full border border-tabula-border bg-tabula-surface-subtle px-2 py-0.5 text-xs font-medium text-tabula-text transition-colors hover:border-tabula-accent hover:text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click.stop="openModal"
+                    >
+                        +{{ overflowCount }} more
+                    </button>
 
                     <button
                         ref="triggerEl"
@@ -502,13 +719,27 @@ async function onChange(event: Event): Promise<void> {
             </span>
             <div v-else class="flex flex-wrap items-center gap-1">
                 <span
-                    v-for="item in selectedItems"
+                    v-for="item in visibleSelectedItems"
                     :key="item.value"
                     class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset"
                     :class="item.toneClass"
                 >
                     {{ item.label }}
                 </span>
+                <button
+                    v-if="overflowCount > 0"
+                    ref="overflowTriggerEl"
+                    type="button"
+                    data-tabula-multiselect-overflow-trigger
+                    data-tabula-stop-row-click
+                    :aria-label="`View all ${selectedItems.length} selected items`"
+                    aria-haspopup="dialog"
+                    :aria-expanded="isModalOpen ? 'true' : 'false'"
+                    class="inline-flex min-h-6 min-w-6 items-center justify-center rounded-full border border-tabula-border bg-tabula-surface-subtle px-2 py-0.5 text-xs font-medium text-tabula-text transition-colors hover:border-tabula-accent hover:text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click.stop="openModal"
+                >
+                    +{{ overflowCount }} more
+                </button>
             </div>
         </template>
 
@@ -534,7 +765,7 @@ async function onChange(event: Event): Promise<void> {
                     {{ componentProps.placeholder ?? '—' }}
                 </option>
                 <option
-                    v-for="option in componentProps.options ?? []"
+                    v-for="option in optionsList"
                     :key="option.value"
                     :value="option.value"
                 >
@@ -560,5 +791,152 @@ async function onChange(event: Event): Promise<void> {
         <p v-if="error !== null" role="alert" class="text-xs text-tabula-danger">
             {{ error }}
         </p>
+
+        <Teleport to="body">
+            <div
+                v-if="isModalOpen"
+                data-tabula-stop-row-click
+                class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+                @click.self.stop="closeModal"
+                @keydown.escape.prevent.stop="closeModal"
+            >
+                <div
+                    ref="modalDialogEl"
+                    role="dialog"
+                    aria-modal="true"
+                    :aria-labelledby="modalTitleId"
+                    data-tabula-multiselect-modal
+                    data-tabula-stop-row-click
+                    class="flex max-h-[85vh] w-full max-w-lg flex-col rounded-tabula border border-tabula-border bg-tabula-surface p-5 text-start text-tabula-text shadow-xl"
+                    @click.stop
+                >
+                    <div class="flex items-start justify-between gap-3 border-b border-tabula-border pb-3">
+                        <div class="flex min-w-0 items-center gap-2">
+                            <h3 :id="modalTitleId" class="truncate text-sm font-semibold text-tabula-text">
+                                {{ modalTitle }}
+                            </h3>
+                            <span
+                                class="inline-flex shrink-0 items-center rounded-full bg-tabula-surface-subtle px-2 py-0.5 text-xs font-medium tabular-nums text-tabula-muted ring-1 ring-inset ring-tabula-border"
+                            >
+                                {{ selectedItems.length }} selected
+                            </span>
+                        </div>
+                        <button
+                            type="button"
+                            data-tabula-stop-row-click
+                            data-tabula-multiselect-modal-close
+                            aria-label="Close"
+                            class="inline-flex min-h-7 min-w-7 shrink-0 items-center justify-center rounded border border-tabula-border text-tabula-muted transition-colors hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                            @click.stop="closeModal"
+                        >
+                            <component :is="closeIcon" class="h-4 w-4" />
+                        </button>
+                    </div>
+
+                    <div v-if="showModalSearch" class="mt-3">
+                        <input
+                            v-model="modalSearch"
+                            type="search"
+                            data-tabula-multiselect-modal-search
+                            data-tabula-stop-row-click
+                            :aria-label="`Filter ${modalTitle}`"
+                            placeholder="Filter items…"
+                            class="min-h-8 w-full rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs text-tabula-text placeholder:text-tabula-muted focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                            @click.stop
+                        />
+                    </div>
+
+                    <div class="mt-3 flex-1 space-y-4 overflow-y-auto pe-0.5">
+                        <div class="space-y-1.5">
+                            <p class="text-xs font-medium text-tabula-muted">
+                                Selected ({{ selectedItems.length }})
+                            </p>
+                            <div
+                                v-if="filteredSelectedItems.length > 0"
+                                class="flex flex-wrap items-center gap-1.5"
+                            >
+                                <span
+                                    v-for="item in filteredSelectedItems"
+                                    :key="item.value"
+                                    class="inline-flex items-center gap-1 rounded-full py-0.5 text-xs font-medium ring-1 ring-inset"
+                                    :class="[item.toneClass, canUpdate ? 'ps-2.5 pe-1' : 'px-2.5']"
+                                >
+                                    <span>{{ item.label }}</span>
+                                    <button
+                                        v-if="canUpdate"
+                                        type="button"
+                                        data-tabula-stop-row-click
+                                        :disabled="isBusy"
+                                        :aria-label="`Remove ${item.label}`"
+                                        class="inline-flex min-h-6 min-w-6 items-center justify-center rounded-full opacity-75 transition-opacity hover:bg-black/10 hover:opacity-100 focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-white/15"
+                                        @click.stop="removeSelectedValue(item.value, false)"
+                                    >
+                                        ×
+                                    </button>
+                                </span>
+                            </div>
+                            <p v-else class="text-xs text-tabula-muted">
+                                {{
+                                    selectedItems.length === 0
+                                        ? (componentProps.placeholder ?? 'No items selected.')
+                                        : 'No matching selected items.'
+                                }}
+                            </p>
+                        </div>
+
+                        <div
+                            v-if="canUpdate && optionsList.length > 0"
+                            class="space-y-1.5 border-t border-tabula-border pt-3"
+                        >
+                            <p class="text-xs font-medium text-tabula-muted">
+                                Available options
+                            </p>
+                            <div
+                                v-if="filteredModalOptions.length > 0"
+                                class="flex max-h-56 flex-col gap-0.5 overflow-y-auto"
+                            >
+                                <button
+                                    v-for="option in filteredModalOptions"
+                                    :key="option.value"
+                                    type="button"
+                                    data-tabula-multiselect-modal-option
+                                    :data-option-value="option.value"
+                                    :aria-pressed="isSelected(option.value) ? 'true' : 'false'"
+                                    :disabled="isBusy"
+                                    data-tabula-stop-row-click
+                                    class="flex min-h-8 w-full cursor-pointer items-center gap-2 rounded px-2 py-1 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-60"
+                                    :class="isSelected(option.value) ? 'bg-tabula-accent/10 font-medium' : ''"
+                                    @click.stop="onToggleOption(option.value)"
+                                >
+                                    <span
+                                        aria-hidden="true"
+                                        class="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border transition-colors"
+                                        :class="
+                                            isSelected(option.value)
+                                                ? 'border-tabula-accent bg-tabula-accent text-white'
+                                                : 'border-tabula-border bg-tabula-surface'
+                                        "
+                                    >
+                                        <component
+                                            :is="checkIcon"
+                                            v-if="isSelected(option.value)"
+                                            class="h-3 w-3"
+                                        />
+                                    </span>
+                                    <span class="truncate">{{ option.label }}</span>
+                                </button>
+                            </div>
+                            <p v-else class="text-xs text-tabula-muted">
+                                No matching options.
+                            </p>
+                        </div>
+                    </div>
+
+                    <p v-if="error !== null" role="alert" class="mt-3 text-xs text-tabula-danger">
+                        {{ error }}
+                    </p>
+                </div>
+            </div>
+        </Teleport>
     </div>
 </template>

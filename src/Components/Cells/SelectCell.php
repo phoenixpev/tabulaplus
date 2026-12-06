@@ -13,6 +13,8 @@ use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use ReflectionFunction;
+use ReflectionNamedType;
 use Tabula\Columns\Column;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\Concerns\InteractsWithModelAttribute;
@@ -33,11 +35,19 @@ class SelectCell extends BadgeCell
     /** @var array<int|string, mixed>|Closure|string */
     protected array|Closure|string $options = [];
 
+    protected ?Closure $rowOptionsResolver = null;
+
     protected bool $nullable = false;
 
     protected bool $multiple = false;
 
     protected ?string $placeholder = null;
+
+    protected ?int $maxVisibleTags = null;
+
+    protected bool $maxVisibleTagsExplicit = false;
+
+    protected ?string $modalTitle = null;
 
     public function component(): string
     {
@@ -50,6 +60,32 @@ class SelectCell extends BadgeCell
     public function options(array|Closure|string $options): static
     {
         $this->options = $options;
+
+        return $this;
+    }
+
+    /**
+     * @param  Closure(TRow, Request): (array<int|string, mixed>|class-string<BackedEnum>)  $resolver
+     */
+    public function optionsForRow(Closure $resolver): static
+    {
+        $this->rowOptionsResolver = $resolver;
+
+        return $this;
+    }
+
+    public function maxVisibleTags(?int $max): static
+    {
+        $this->maxVisibleTags = $max !== null ? max(1, $max) : null;
+        $this->maxVisibleTagsExplicit = true;
+
+        return $this;
+    }
+
+    public function modalTitle(?string $title): static
+    {
+        $trimmed = $title !== null ? trim($title) : null;
+        $this->modalTitle = $trimmed !== '' ? $trimmed : null;
 
         return $this;
     }
@@ -89,6 +125,8 @@ class SelectCell extends BadgeCell
      *     multiple: bool,
      *     placeholder: string|null,
      *     options: list<array{value: string, label: string, tone?: string}>,
+     *     max_visible_tags: int|null,
+     *     modal_title: string|null,
      * }
      */
     public function schemaProps(Request $request): array
@@ -114,7 +152,26 @@ class SelectCell extends BadgeCell
             'multiple' => $this->multiple,
             'placeholder' => $this->placeholder,
             'options' => $resolvedOptions,
+            'max_visible_tags' => $this->maxVisibleTagsExplicit ? $this->maxVisibleTags : ($this->multiple ? 3 : null),
+            'modal_title' => $this->modalTitle,
         ];
+    }
+
+    /**
+     * @param  TRow  $row
+     * @return array<string, mixed>
+     */
+    public function rowProps(mixed $row, mixed $value, Request $request): array
+    {
+        $parentProps = parent::rowProps($row, $value, $request);
+
+        if ($this->rowOptionsResolver === null) {
+            return $parentProps;
+        }
+
+        return array_merge($parentProps, [
+            'options' => $this->resolveNormalizedOptionsForRow($row, $request),
+        ]);
     }
 
     /**
@@ -148,11 +205,11 @@ class SelectCell extends BadgeCell
                 defaultRules: function (mixed $row, Request $request): array {
                     $values = array_map(
                         static fn (array $opt): string => $opt['value'],
-                        $this->resolveNormalizedOptions($request),
+                        $this->resolveNormalizedOptionsForRow($row, $request),
                     );
 
                     if ($this->multiple) {
-                        $itemRules = ($this->syncNestedRelationPath !== null && $this->options === [])
+                        $itemRules = ($this->syncNestedRelationPath !== null && $this->options === [] && $this->rowOptionsResolver === null)
                             ? ['string']
                             : ['string', Rule::in($values)];
 
@@ -430,6 +487,53 @@ class SelectCell extends BadgeCell
         $source = $this->options instanceof Closure
             ? ($this->options)($request)
             : $this->options;
+
+        return $this->normalizeOptionsSource($source);
+    }
+
+    /**
+     * @param  TRow  $row
+     * @return list<array{value: string, label: string, tone?: string}>
+     */
+    protected function resolveNormalizedOptionsForRow(mixed $row, Request $request): array
+    {
+        if ($this->rowOptionsResolver === null) {
+            return $this->resolveNormalizedOptions($request);
+        }
+
+        return $this->normalizeOptionsSource(
+            $this->invokeRowOptionsResolver($this->rowOptionsResolver, $row, $request),
+        );
+    }
+
+    /**
+     * @param  TRow  $row
+     */
+    private function invokeRowOptionsResolver(Closure $resolver, mixed $row, Request $request): mixed
+    {
+        $params = (new ReflectionFunction($resolver))->getParameters();
+
+        if ($params === []) {
+            return $resolver();
+        }
+
+        $first = $params[0];
+        $firstType = $first->getType();
+        $firstIsRequest = ($firstType instanceof ReflectionNamedType && is_a($firstType->getName(), Request::class, true))
+            || ($firstType === null && in_array($first->getName(), ['request', 'req'], true));
+
+        if (count($params) === 1) {
+            return $firstIsRequest ? $resolver($request) : $resolver($row);
+        }
+
+        return $firstIsRequest ? $resolver($request, $row) : $resolver($row, $request);
+    }
+
+    /**
+     * @return list<array{value: string, label: string, tone?: string}>
+     */
+    private function normalizeOptionsSource(mixed $source): array
+    {
 
         if (is_string($source) && enum_exists($source) && is_subclass_of($source, BackedEnum::class)) {
             $items = [];
