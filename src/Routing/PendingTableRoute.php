@@ -23,6 +23,7 @@ use Tabula\Http\Controllers\TablePageController;
 use Tabula\Http\Controllers\TableRowDetailController;
 use Tabula\Http\Controllers\TableSetController;
 use Tabula\Http\Controllers\TableSubTableController;
+use Tabula\Query\TablePrefill;
 
 /**
  * Fluent route builder returned by Route::table() supporting Mode A (API-only) and Mode B (Inertia page + data).
@@ -57,6 +58,8 @@ final class PendingTableRoute
     private ?Closure $pageProps = null;
 
     private ?string $inertiaPropKey = null;
+
+    private TablePrefill|Closure|null $prefill = null;
 
     private bool $registered = false;
 
@@ -176,6 +179,13 @@ final class PendingTableRoute
         $this->inertiaComponent = $component;
         $this->pageProps = $props;
         $this->inertiaPropKey = $propKey;
+
+        return $this;
+    }
+
+    public function prefill(TablePrefill|Closure $prefill): self
+    {
+        $this->prefill = $prefill;
 
         return $this;
     }
@@ -399,6 +409,7 @@ final class PendingTableRoute
             pageProps: $this->pageProps,
             inertiaPropKey: $this->inertiaPropKey,
             endpoints: $endpoints,
+            prefill: $this->prefill,
         ));
     }
 

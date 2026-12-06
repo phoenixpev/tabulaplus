@@ -5,8 +5,12 @@ declare(strict_types=1);
 namespace Tabula;
 
 use BadMethodCallException;
+use Closure;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
+use Illuminate\Contracts\Pagination\CursorPaginator;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Contracts\Pagination\Paginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -31,6 +35,7 @@ use Tabula\Filters\FilterPreset;
 use Tabula\Grouping\RowGroup;
 use Tabula\Imports\ImportConfig;
 use Tabula\Query\TablePayloadSerializer;
+use Tabula\Query\TablePrefill;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableRequestValidator;
@@ -192,6 +197,36 @@ abstract class AbstractTable
         return null;
     }
 
+    public function prefill(Request $request): ?TablePrefill
+    {
+        return null;
+    }
+
+    public function resolvePrefill(Request $request): ?TablePrefill
+    {
+        $context = $this->context();
+
+        if ($context->hasMaterializedPrefill()) {
+            return $context->prefill();
+        }
+
+        $merged = null;
+
+        foreach ([
+            $this->prefill($request),
+            $context->resolvePrefillCallback($request),
+            $context->prefill(),
+        ] as $candidate) {
+            if (! $candidate instanceof TablePrefill || $candidate->isEmpty()) {
+                continue;
+            }
+
+            $merged = $merged === null ? $candidate : $merged->merge($candidate);
+        }
+
+        return $merged;
+    }
+
     /**
      * @return list<ColumnSet>
      */
@@ -337,6 +372,153 @@ abstract class AbstractTable
         return $this->withContext($this->context()->withRouteParams($params));
     }
 
+    /**
+     * @param  TablePrefill|Closure(Request): (?TablePrefill)  $prefill
+     */
+    public function withPrefill(TablePrefill|Closure $prefill): static
+    {
+        if ($prefill instanceof Closure) {
+            return $this->withContext($this->context()->withPrefillCallback($prefill));
+        }
+
+        return $this->withContext($this->context()->withPrefill($prefill));
+    }
+
+    /**
+     * @param  array<string, mixed>  $filters
+     */
+    public function withFilters(array $filters): static
+    {
+        return $this->withContext($this->context()->updatePrefill(
+            static fn (TablePrefill $prefill): TablePrefill => $prefill->withFilters(
+                array_replace($prefill->filters, $filters),
+            ),
+        ));
+    }
+
+    public function withSearch(string $search): static
+    {
+        return $this->withContext($this->context()->updatePrefill(
+            static fn (TablePrefill $prefill): TablePrefill => $prefill->withSearch($search),
+        ));
+    }
+
+    /**
+     * @param  string|array<int|string, mixed>  $sort
+     */
+    public function withSort(string|array $sort, string $direction = 'asc'): static
+    {
+        return $this->withContext($this->context()->updatePrefill(
+            static fn (TablePrefill $prefill): TablePrefill => $prefill->withSort($sort, $direction),
+        ));
+    }
+
+    public function withTab(string $tab): static
+    {
+        return $this->withContext($this->context()->updatePrefill(
+            static fn (TablePrefill $prefill): TablePrefill => $prefill->withTab($tab),
+        ));
+    }
+
+    public function withPage(int $page): static
+    {
+        return $this->withContext($this->context()->updatePrefill(
+            static fn (TablePrefill $prefill): TablePrefill => $prefill->withPage($page),
+        ));
+    }
+
+    public function withPerPage(int $perPage): static
+    {
+        return $this->withContext($this->context()->updatePrefill(
+            static fn (TablePrefill $prefill): TablePrefill => $prefill->withPerPage($perPage),
+        ));
+    }
+
+    public function withView(string $view): static
+    {
+        return $this->withContext($this->context()->updatePrefill(
+            static fn (TablePrefill $prefill): TablePrefill => $prefill->withView($view),
+        ));
+    }
+
+    public function withMode(string $mode): static
+    {
+        return $this->withContext($this->context()->updatePrefill(
+            static fn (TablePrefill $prefill): TablePrefill => $prefill->withMode($mode),
+        ));
+    }
+
+    public function withGroupBy(string $groupBy): static
+    {
+        return $this->withContext($this->context()->updatePrefill(
+            static fn (TablePrefill $prefill): TablePrefill => $prefill->withGroupBy($groupBy),
+        ));
+    }
+
+    /**
+     * @param  list<string>  $presets
+     */
+    public function withFilterPresets(array $presets): static
+    {
+        return $this->withContext($this->context()->updatePrefill(
+            static fn (TablePrefill $prefill): TablePrefill => $prefill->withFilterPresets($presets),
+        ));
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     */
+    public function withQueryState(array $state): static
+    {
+        return $this->withContext($this->context()->updatePrefill(
+            static fn (TablePrefill $prefill): TablePrefill => $prefill->withQueryState($state),
+        ));
+    }
+
+    /**
+     * @param  iterable<mixed>|LengthAwarePaginator<int, mixed>|Paginator<int, mixed>|CursorPaginator<int, mixed>  $rows
+     */
+    public function withRows(
+        iterable|LengthAwarePaginator|Paginator|CursorPaginator $rows,
+        ?int $total = null,
+    ): static {
+        return $this->withContext($this->context()->updatePrefill(
+            static fn (TablePrefill $prefill): TablePrefill => $prefill->withRows($rows, $total),
+        ));
+    }
+
+    /**
+     * @param  iterable<mixed>  $rowsOrIds
+     */
+    public function withSelectedRows(iterable $rowsOrIds): static
+    {
+        return $this->withContext($this->context()->updatePrefill(
+            static fn (TablePrefill $prefill): TablePrefill => $prefill->withSelectedRows($rowsOrIds),
+        ));
+    }
+
+    /**
+     * @param  array<string, mixed>  $values
+     */
+    public function withQuickCreateValues(array $values): static
+    {
+        return $this->withContext($this->context()->updatePrefill(
+            static fn (TablePrefill $prefill): TablePrefill => $prefill->withQuickCreateValues(
+                array_replace($prefill->quickCreateValues, $values),
+            ),
+        ));
+    }
+
+    /**
+     * @param  array<mixed>  $drafts
+     */
+    public function withDraftEdits(array $drafts): static
+    {
+        return $this->withContext($this->context()->updatePrefill(
+            static fn (TablePrefill $prefill): TablePrefill => $prefill->withDraftEdits($drafts),
+        ));
+    }
+
     public function resolveConfig(): TableConfig
     {
         $config = TableConfig::make();
@@ -358,9 +540,7 @@ abstract class AbstractTable
      */
     public function toInertiaProp(Request $request): array
     {
-        $table = $this->context === null
-            ? $this->withContext(TableContext::fromRequest($request))
-            : $this;
+        $table = $this->resolveTableWithRouteContext($request);
 
         $config = $table->resolveConfig();
 
@@ -373,6 +553,9 @@ abstract class AbstractTable
         foreach ($builder->columns() as $column) {
             $column->assertValidEditableConfiguration();
         }
+
+        $prefill = $table->resolvePrefill($request);
+        $table = $table->withContext($table->context()->withMaterializedPrefill($prefill));
 
         $encryptHistory = $config->getEncryptInertiaHistory();
         $shouldEncryptHistory = $encryptHistory === true
@@ -394,7 +577,7 @@ abstract class AbstractTable
         /** @var TablePayloadSerializer $serializer */
         $serializer = $container->make(TablePayloadSerializer::class);
 
-        if ($config->usesResponseCache()) {
+        if ($config->usesResponseCache() && $prefill?->rows === null) {
             /** @var TableResponseCache $cache */
             $cache = $container->make(TableResponseCache::class);
             $schemaHash = $serializer->computeSchemaHash($table, $config, $state, $request);
@@ -490,9 +673,7 @@ abstract class AbstractTable
             throw new RuntimeException('Inertia is required to create a deferred table prop.');
         }
 
-        $table = $this->context === null
-            ? $this->withContext(TableContext::fromRequest($request))
-            : $this;
+        $table = $this->resolveTableWithRouteContext($request);
 
         $config = $table->resolveConfig();
 
@@ -504,6 +685,21 @@ abstract class AbstractTable
             static fn (): array => $table->toInertiaProp($request),
             $group ?? 'default',
         );
+    }
+
+    private function resolveTableWithRouteContext(Request $request): static
+    {
+        if ($this->context === null) {
+            return $this->withContext(TableContext::fromRequest($request));
+        }
+
+        if (! $this->context->hasBoundRouteContext()) {
+            return $this->withContext(
+                $this->context->withRouteParams(TableContext::fromRequest($request)->routeParameters()),
+            );
+        }
+
+        return $this;
     }
 
     private function hasVisibleMaskedTextCell(TableBuilder $builder, Request $request): bool

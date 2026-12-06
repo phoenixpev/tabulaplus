@@ -58,6 +58,10 @@ final class TableResponseCache
             return $producer();
         }
 
+        if ($table->resolvePrefill($request)?->rows !== null) {
+            return $producer();
+        }
+
         $repo = $this->resolveCacheRepository($config->getCacheStore());
         $cacheKey = $this->buildKey($table, $config, $state, $request, $schemaHash, $includeSchema, $repo);
         $bypass = TableQueryEngine::shouldBypassReadConnection($request, $table, $config);
@@ -142,6 +146,7 @@ final class TableResponseCache
             'tenant' => $this->resolveTenantScope(),
             'scope' => $table->context()->scopeToken(),
             'route_params' => $table->context()->routeParameters(),
+            'prefill' => $table->resolvePrefill($request)?->cacheFingerprint(),
             'locale' => app()->getLocale(),
         ];
 

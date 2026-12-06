@@ -36,7 +36,11 @@ final class TableGetController
             return $mismatch;
         }
 
-        [, $table] = $this->registry->resolveAuthorizedTable($request);
+        [$definition, $table] = $this->registry->resolveAuthorizedTable($request);
+
+        if (! $definition->hasPage && $definition->prefill !== null) {
+            $table = $this->registry->applyRoutePrefill($definition, $table, $request);
+        }
 
         return $this->handleForTable($table, $request);
     }
@@ -55,11 +59,14 @@ final class TableGetController
             $column->assertValidEditableConfiguration();
         }
 
+        $prefill = $table->resolvePrefill($request);
+        $table = $table->withContext($table->context()->withMaterializedPrefill($prefill));
+
         $state = $this->validator->validate($table, $config, $request, isWebPageVisit: false);
         $includeSchema = $this->shouldIncludeSchema($request);
 
         try {
-            if ($config->usesResponseCache() && $this->responseCache !== null) {
+            if ($config->usesResponseCache() && $this->responseCache !== null && $prefill?->rows === null) {
                 $schemaHash = $this->serializer->computeSchemaHash($table, $config, $state, $request);
                 $payload = $this->responseCache->rememberPayload(
                     table: $table,
