@@ -85,7 +85,7 @@ final class TableRequestValidator
         $modeConfig = TableViewMode::resolveModeConfig($builder, $request);
         $groupConfig = $this->resolveGroupConfig($builder, $request);
         $allowedPresets = $this->resolveAllowedFilterPresetKeys($builder, $request);
-        $explicitInput = $this->extractRawInput($config, $request);
+        $explicitInput = $this->extractRawInput($config, $request, $isWebPageVisit);
         $rawInput = $this->applyReadStatePrecedence(
             table: $table,
             config: $config,
@@ -955,7 +955,7 @@ final class TableRequestValidator
     /**
      * @return array<string, mixed>
      */
-    private function extractRawInput(TableConfig $config, Request $request): array
+    private function extractRawInput(TableConfig $config, Request $request, bool $isWebPageVisit = false): array
     {
         $prefix = $config->getUrlParamPrefix();
 
@@ -968,7 +968,18 @@ final class TableRequestValidator
 
         $scoped = $request->query($prefix);
 
-        return is_array($scoped) ? $scoped : [];
+        if (is_array($scoped)) {
+            return $scoped;
+        }
+
+        if (! $isWebPageVisit) {
+            /** @var array<string, mixed> $query */
+            $query = $request->query();
+
+            return $query;
+        }
+
+        return [];
     }
 
     /**
