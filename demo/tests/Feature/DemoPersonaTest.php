@@ -32,7 +32,7 @@ class DemoPersonaTest extends TestCase
                     'name' => 'Guest Visitor',
                     'email' => null,
                 ])
-                ->has('demoNav', 12)
+                ->has('demoNav', 13)
                 ->where('demoNav.0', [
                     'key' => 'orders',
                     'label' => 'Core Orders',
@@ -90,6 +90,15 @@ class DemoPersonaTest extends TestCase
                     'href' => '/demo/relationships',
                     'milestone' => 'M8',
                     'description' => 'All 12 Eloquent Relationships, XLSX Lookups & Import',
+                    'status' => 'live',
+                    'active' => false,
+                ])
+                ->where('demoNav.12', [
+                    'key' => 'enterprise',
+                    'label' => 'Enterprise & Policy',
+                    'href' => '/demo/enterprise',
+                    'milestone' => 'M9',
+                    'description' => 'Policies, Guardrails, AutoColumns, Observability & CLI',
                     'status' => 'live',
                     'active' => false,
                 ])
@@ -255,6 +264,18 @@ class DemoPersonaTest extends TestCase
                 ->where('demoNav.10.active', false)
                 ->where('demoNav.11.status', 'live')
                 ->where('demoNav.11.active', true)
+                ->where('demoNav.12.status', 'live')
+                ->where('demoNav.12.active', false)
+            );
+
+        $this->get('/demo/enterprise')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Enterprise', shouldExist: is_file(resource_path('js/Pages/Demo/Enterprise.vue')))
+                ->where('demoNav.11.status', 'live')
+                ->where('demoNav.11.active', false)
+                ->where('demoNav.12.status', 'live')
+                ->where('demoNav.12.active', true)
             );
     }
 }
