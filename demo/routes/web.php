@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Http\Controllers\DemoExtensionsController;
 use App\Http\Controllers\DemoOrdersShowcaseController;
+use App\Http\Controllers\DemoPaginatedPagesController;
 use App\Http\Controllers\DemoPersonaController;
 use App\Http\Controllers\OrderController;
 use App\Models\AuditLog;
@@ -17,6 +18,7 @@ use App\Tables\ExtensionsShowcaseTable;
 use App\Tables\HeadlessOrdersTable;
 use App\Tables\InvoicesDashboardTable;
 use App\Tables\OrdersTable;
+use App\Tables\PaginatedPagesOrdersTable;
 use App\Tables\PrefillShowcaseTable;
 use App\Tables\ProductsCollectionTable;
 use App\Tables\ProductsQueryBuilderTable;
@@ -160,6 +162,16 @@ Route::table('/demo/prefill', PrefillShowcaseTable::class)
     ->prefill(static fn (Request $request): TablePrefill => PrefillShowcaseTable::buildPresetPrefill(
         PrefillShowcaseTable::resolvePreset($request),
     ));
+
+Route::table('/demo/paginated-pages', PaginatedPagesOrdersTable::class)
+    ->name('demo.paginated-pages')
+    ->withPage('Demo/PaginatedPages', static fn (Request $request): array => [
+        'showcaseMode' => app(PaginatedPagesOrdersTable::class)->showcaseMode($request),
+        'pageNumber' => max(1, (int) $request->query('page', 1)),
+    ]);
+
+Route::post('/demo/paginated-pages/mode', [DemoPaginatedPagesController::class, 'store'])
+    ->name('demo.paginated-pages.mode');
 
 Route::table('/demo/extending', ExtendingShowcaseTable::class)
     ->name('demo.extending')

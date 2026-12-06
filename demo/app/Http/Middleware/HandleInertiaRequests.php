@@ -153,6 +153,13 @@ class HandleInertiaRequests extends Middleware
                 'description' => 'Query State, Rows, Cohorts & Draft Edits',
             ],
             [
+                'key' => 'paginated-pages',
+                'label' => 'Paginated Pages',
+                'href' => '/demo/paginated-pages',
+                'milestone' => 'M1',
+                'description' => 'Separate Pages per Pagination & History',
+            ],
+            [
                 'key' => 'extending',
                 'label' => 'Extending Classes',
                 'href' => '/demo/extending',

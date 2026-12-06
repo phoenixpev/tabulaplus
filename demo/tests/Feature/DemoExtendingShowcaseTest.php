@@ -42,8 +42,10 @@ class DemoExtendingShowcaseTest extends TestCase
             ->assertOk()
             ->assertInertia(function (Assert $page) use ($shouldExist, &$schema): void {
                 $page->component('Demo/Extending', shouldExist: $shouldExist)
-                    ->has('demoNav', 10)
-                    ->where('demoNav.9', [
+                    ->has('demoNav', 11)
+                    ->where('demoNav.9.href', '/demo/paginated-pages')
+                    ->where('demoNav.9.active', false)
+                    ->where('demoNav.10', [
                         'key' => 'extending',
                         'label' => 'Extending Classes',
                         'href' => '/demo/extending',
