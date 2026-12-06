@@ -32,6 +32,7 @@ use Tabula\Components\ExpandableRow;
 use Tabula\Contracts\RowKeyEncoder;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Enums\ActionType;
+use Tabula\Enums\ActionVariant;
 use Tabula\Enums\ExpandMode;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Filters\Filter;
@@ -110,6 +111,15 @@ final class TablePayloadSerializer
         $data = $this->serializeRows($table, $config, $builder, $context, $execution, $request);
         $dynamic = $this->buildDynamic($table, $config, $builder, $state, $execution, $context->visibleColumns, $context->visibleFilters, $request, $data);
         $endpoints = $this->routeRegistry->endpointsFor($table, $config, $request);
+        $meta = $execution->result->toMetaArray();
+
+        if (! array_key_exists('date_window', $meta)) {
+            $activeMode = TableQueryEngine::resolveActiveViewMode($context);
+
+            if ($activeMode !== null && $activeMode->isDatePaginated()) {
+                $meta['date_window'] = DateWindowResolver::resolveMeta($context, $activeMode);
+            }
+        }
 
         return [
             'contract_version' => TabulaManager::CONTRACT_VERSION,
@@ -120,7 +130,7 @@ final class TablePayloadSerializer
             'summaries' => $execution->summaries,
             'groups' => $execution->groups,
             'charts' => $execution->charts,
-            'meta' => $execution->result->toMetaArray(),
+            'meta' => $meta,
             'state' => $state->toArray(),
             'endpoints' => $endpoints,
             'debug' => $execution->debug,
@@ -331,6 +341,11 @@ final class TablePayloadSerializer
             }
 
             $schema['row_actions'] = [];
+            $schema['row_actions_menu'] = [
+                'enabled' => false,
+                'label' => null,
+                'trigger_style' => 'ellipsis',
+            ];
             $schema['bulk_actions'] = [];
             $schema['header_actions'] = [];
             $schema['quick_create'] = null;
@@ -366,6 +381,7 @@ final class TablePayloadSerializer
             $schema['selection'] = [
                 'enabled' => false,
                 'select_all_matching' => false,
+                'pin_selected_rows' => false,
                 'summaries' => [],
                 'match_columns' => [],
                 'match_reason' => null,
@@ -691,6 +707,7 @@ final class TablePayloadSerializer
             : [
                 'enabled' => $rowSelectionEnabled,
                 'select_all_matching' => $selectAllMatchingEnabled,
+                'pin_selected_rows' => $this->resolveDefaultPinSelectedRows(),
                 'summaries' => $selectionSummaryKeys,
                 'match_columns' => [],
                 'match_reason' => null,
@@ -761,11 +778,44 @@ final class TablePayloadSerializer
             }
         }
 
+        $rowActionsSchema = $this->serializeActionsSchema($builder->rowActions(), $table, $config, $request, forBulk: false);
+
+        if ($config->usesRowActionsMenu() && $rowActionsSchema !== []) {
+            $flattenedRowActions = [];
+
+            foreach ($rowActionsSchema as $entry) {
+                if (($entry['type'] ?? null) === 'group' && is_array($entry['actions'] ?? null)) {
+                    foreach ($entry['actions'] as $child) {
+                        $flattenedRowActions[] = $child;
+                    }
+                } else {
+                    $flattenedRowActions[] = $entry;
+                }
+            }
+
+            if ($flattenedRowActions !== []) {
+                $triggerStyle = $config->getRowActionsMenuTriggerStyle();
+                $rowActionsSchema = [[
+                    'key' => 'row_actions_menu',
+                    'label' => $config->getRowActionsMenuLabel() ?? 'Actions',
+                    'type' => 'group',
+                    'icon' => null,
+                    'variant' => ActionVariant::Default->value,
+                    'trigger_style' => $triggerStyle,
+                    'icon_only' => $triggerStyle === 'ellipsis',
+                    'confirm' => null,
+                    'fields' => [],
+                    'actions' => $flattenedRowActions,
+                ]];
+            }
+        }
+
         return [
             'name' => $table->name(),
             'schema_version' => $table->schemaVersion(),
             'inertia_prop' => $config->getInertiaPropName() ?? "{$table->name()}Table",
             'url_param_prefix' => $config->getUrlParamPrefix(),
+            'url_history_mode' => $config->getUrlHistoryMode(),
             'transport' => $config->getTransport()->value,
             'row_key' => $config->getRowKey(),
             'pagination_mode' => $config->getPaginationMode()->value,
@@ -844,7 +894,12 @@ final class TablePayloadSerializer
                 : null,
             'columns' => $columnSchemas,
             'filters' => $filterSchemas,
-            'row_actions' => $this->serializeActionsSchema($builder->rowActions(), $table, $config, $request, forBulk: false),
+            'row_actions' => $rowActionsSchema,
+            'row_actions_menu' => [
+                'enabled' => $config->usesRowActionsMenu(),
+                'label' => $config->getRowActionsMenuLabel(),
+                'trigger_style' => $config->getRowActionsMenuTriggerStyle(),
+            ],
             'bulk_actions' => $this->serializeActionsSchema($bulkActionItems, $table, $config, $request, forBulk: true),
             'exports' => $exportsEnabled ? $exportConfig->toSchema() : null,
             'imports' => $importsEnabled ? $importConfig->toSchema() : null,
@@ -1233,7 +1288,7 @@ final class TablePayloadSerializer
                         continue;
                     }
                 } elseif ($target['model'] instanceof Model) {
-                    if (! PolicyResolver::authorizeInteraction($targetInteraction, $table, $config, $request, $target['model'])) {
+                    if (! PolicyResolver::authorizeInteraction($targetInteraction, $table, $config, $request, $target['model'], $column)) {
                         continue;
                     }
                 } else {
@@ -1542,7 +1597,7 @@ final class TablePayloadSerializer
                 $intName = $interaction->getName();
                 $batchMap = $interactionAuthManyMaps[$colKey][$intName] ?? null;
 
-                if ($this->resolveAuthorizedFromBatchOrCallback($batchMap, $rawKey, $encodedKey, fn (): bool => PolicyResolver::authorizeInteraction($interaction, $table, $config, $request, $row))) {
+                if ($this->resolveAuthorizedFromBatchOrCallback($batchMap, $rawKey, $encodedKey, fn (): bool => PolicyResolver::authorizeInteraction($interaction, $table, $config, $request, $row, $column))) {
                     $allowedColInteractions[] = $intName;
                 }
             }
@@ -2051,6 +2106,21 @@ final class TablePayloadSerializer
         }
 
         return array_values(array_map('strval', $locales));
+    }
+
+    private function resolveDefaultPinSelectedRows(): bool
+    {
+        $container = Container::getInstance();
+
+        if (! $container->bound('config')) {
+            return true;
+        }
+
+        /** @var ConfigRepository $repo */
+        $repo = $container->make('config');
+        $value = $repo->get('tabula.defaults.pin_selected_rows', true);
+
+        return is_bool($value) ? $value : true;
     }
 
     private function resolvePreferenceManager(): PreferenceManager

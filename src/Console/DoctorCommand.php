@@ -349,15 +349,19 @@ final class DoctorCommand extends Command
             return;
         }
 
-        if ($column->usesDotRelation()) {
+        if ($column->usesDotRelation() && ! $component->allowsRelationSave()) {
             $errors[] = "{$short}: editable column [{$column->getKey()}] targets a dot-relation without explicit ->saveUsing().";
 
             return;
         }
 
-        if ($column instanceof ComputedColumn || $column->getValueResolver() !== null) {
+        if ($column instanceof ComputedColumn || ($column->getValueResolver() !== null && ! ($component->allowsRelationSave() && $component->hasExplicitSaveRelation()))) {
             $errors[] = "{$short}: editable column [{$column->getKey()}] is computed/uses value() without explicit ->saveUsing().";
 
+            return;
+        }
+
+        if ($component->allowsRelationSave() && $component->resolveSaveRelationTarget($column) !== null) {
             return;
         }
 

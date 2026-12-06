@@ -8,11 +8,15 @@ use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use ReflectionClass;
 use ReflectionMethod;
 use ReflectionNamedType;
+use ReflectionType;
+use ReflectionUnionType;
 use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\QuickCreateConfig;
+use Tabula\Columns\Column;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
 use Tabula\Exports\ExportConfig;
@@ -106,12 +110,16 @@ final class PolicyResolver
         return self::allows($request, $config, $table, $ability, $row);
     }
 
+    /**
+     * @param  Column<mixed>|null  $column
+     */
     public static function authorizeInteraction(
         ComponentInteraction $interaction,
         AbstractTable $table,
         TableConfig $config,
         Request $request,
         mixed $row,
+        ?Column $column = null,
     ): bool {
         if (! $interaction->isAuthorized($request, $row)) {
             return false;
@@ -127,7 +135,81 @@ final class PolicyResolver
             return true;
         }
 
+        if ($column !== null && $column->getComponent()->allowsRelationSave()) {
+            $target = $column->getComponent()->resolveSaveRelationTarget($column);
+
+            if ($target !== null) {
+                $rootModelClass = $row instanceof Model
+                    ? $row::class
+                    : self::resolveModelClass($table)[0];
+                $rootPolicy = self::resolvePolicyInstance($config, $rootModelClass);
+
+                if ($rootPolicy !== null) {
+                    if (method_exists($rootPolicy, 'before')) {
+                        $before = self::invokePolicyBefore($rootPolicy, $request->user(), $ability);
+
+                        if ($before === false) {
+                            return false;
+                        }
+                    }
+
+                    if (method_exists($rootPolicy, $ability) && ! self::allows($request, $config, $table, $ability, $row)) {
+                        return false;
+                    }
+
+                    if (! method_exists($rootPolicy, $ability) && Gate::has($ability) && ! Gate::forUser($request->user())->allows($ability, $row)) {
+                        return false;
+                    }
+                } elseif (Gate::has($ability) && ! Gate::forUser($request->user())->allows($ability, $row)) {
+                    return false;
+                }
+
+                $related = Column::resolveRelatedModel($row, $target['relation'], throwOnInvalid: false);
+
+                if ($related instanceof Model) {
+                    return self::allowsRelatedModel($request, $config, $ability, $related, $rootModelClass);
+                }
+
+                return self::allows($request, $config, $table, $ability, $row);
+            }
+        }
+
         return self::allows($request, $config, $table, $ability, $row);
+    }
+
+    public static function allowsRelatedModel(
+        Request $request,
+        TableConfig $config,
+        string $ability,
+        Model $related,
+        ?string $rootModelClass = null,
+    ): bool {
+        if (! $config->usesPolicy()) {
+            return true;
+        }
+
+        $explicitPolicyClass = $config->getPolicyClass();
+        $policyClass = is_string($explicitPolicyClass) && $explicitPolicyClass !== '' ? $explicitPolicyClass : '';
+        $rootClassKey = $rootModelClass ?? '';
+        $user = $request->user();
+        $userId = $user !== null && method_exists($user, 'getAuthIdentifier')
+            ? (string) $user->getAuthIdentifier()
+            : 'guest';
+        $relatedId = $related::class.':'.(string) ($related->getKey() ?? spl_object_id($related));
+        $cacheKey = "related|{$policyClass}|{$rootClassKey}|{$userId}|{$ability}|{$relatedId}";
+
+        self::$memo ??= new WeakMap;
+        $bucket = self::$memo[$request] ?? [];
+
+        if (array_key_exists($cacheKey, $bucket)) {
+            return $bucket[$cacheKey];
+        }
+
+        $allowed = self::evaluateRelatedModelAbility($request, $config, $ability, $related, $rootModelClass);
+        $bucket[$cacheKey] = $allowed;
+        self::$memo[$request] = $bucket;
+
+        return $allowed;
     }
 
     public static function authorizeExpandableRow(
@@ -393,28 +475,126 @@ final class PolicyResolver
         $target = $model ?? $modelClass;
 
         if ($policy !== null) {
-            if (method_exists($policy, 'before')) {
-                $before = self::invokePolicyBefore($policy, $user, $ability);
-
-                if (is_bool($before)) {
-                    return $before;
-                }
-            }
-
-            if (! method_exists($policy, $ability)) {
-                if (in_array($ability, ['export', 'import'], true)) {
-                    return Gate::has($ability)
-                        ? Gate::forUser($user)->allows($ability, $target)
-                        : true;
-                }
-
-                return Gate::has($ability) && Gate::forUser($user)->allows($ability, $target);
-            }
-
-            return self::invokePolicyMethod($policy, $ability, $user, $model, $modelClass);
+            return self::evaluatePolicyObject($request, $policy, $model, $modelClass, $ability);
         }
 
         return Gate::forUser($user)->allows($ability, $target);
+    }
+
+    private static function evaluateRelatedModelAbility(
+        Request $request,
+        TableConfig $config,
+        string $ability,
+        Model $related,
+        ?string $rootModelClass = null,
+    ): bool {
+        if ($rootModelClass !== null && $rootModelClass !== '' && $related::class === $rootModelClass) {
+            $policy = self::resolvePolicyInstance($config, $related::class);
+
+            if ($policy !== null) {
+                return self::evaluatePolicyObject($request, $policy, $related, $related::class, $ability);
+            }
+
+            return Gate::forUser($request->user())->allows($ability, $related);
+        }
+
+        $relatedPolicy = Gate::getPolicyFor($related::class);
+
+        if (is_object($relatedPolicy)) {
+            return self::evaluatePolicyObject($request, $relatedPolicy, $related, $related::class, $ability);
+        }
+
+        $explicitClass = $config->getPolicyClass();
+
+        if (is_string($explicitClass) && $explicitClass !== '') {
+            $explicitPolicy = Container::getInstance()->make($explicitClass);
+
+            if (is_object($explicitPolicy) && method_exists($explicitPolicy, $ability) && self::policyMethodAcceptsModel($explicitPolicy, $ability, $related)) {
+                return self::evaluatePolicyObject($request, $explicitPolicy, $related, $related::class, $ability);
+            }
+        }
+
+        return Gate::forUser($request->user())->allows($ability, $related);
+    }
+
+    private static function evaluatePolicyObject(
+        Request $request,
+        object $policy,
+        mixed $model,
+        ?string $modelClass,
+        string $ability,
+    ): bool {
+        $user = $request->user();
+        $target = $model ?? $modelClass;
+
+        if (method_exists($policy, 'before')) {
+            $before = self::invokePolicyBefore($policy, $user, $ability);
+
+            if (is_bool($before)) {
+                return $before;
+            }
+        }
+
+        if (! method_exists($policy, $ability)) {
+            if (in_array($ability, ['export', 'import'], true)) {
+                return Gate::has($ability)
+                    ? Gate::forUser($user)->allows($ability, $target)
+                    : true;
+            }
+
+            return Gate::has($ability) && Gate::forUser($user)->allows($ability, $target);
+        }
+
+        return self::invokePolicyMethod($policy, $ability, $user, $model, $modelClass);
+    }
+
+    private static function policyMethodAcceptsModel(object $policy, string $ability, Model $model): bool
+    {
+        $ref = new ReflectionMethod($policy, $ability);
+        $params = $ref->getParameters();
+
+        if (count($params) < 2) {
+            return false;
+        }
+
+        return self::reflectionTypeAcceptsModel($params[1]->getType(), $model);
+    }
+
+    private static function reflectionTypeAcceptsModel(?ReflectionType $type, Model $model): bool
+    {
+        if ($type === null) {
+            return false;
+        }
+
+        if ($type instanceof ReflectionNamedType) {
+            if ($type->isBuiltin()) {
+                return false;
+            }
+
+            $typeName = $type->getName();
+
+            if ($typeName === Model::class || ! class_exists($typeName) || ! is_subclass_of($typeName, Model::class)) {
+                return false;
+            }
+
+            if ((new ReflectionClass($typeName))->isAbstract()) {
+                return false;
+            }
+
+            return is_a($model, $typeName);
+        }
+
+        if ($type instanceof ReflectionUnionType) {
+            foreach ($type->getTypes() as $member) {
+                if (self::reflectionTypeAcceptsModel($member, $model)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        return false;
     }
 
     private static function resolvePolicyInstance(TableConfig $config, ?string $modelClass): ?object

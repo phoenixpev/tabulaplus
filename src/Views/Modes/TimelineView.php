@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace Tabula\Views\Modes;
 
 use Illuminate\Http\Request;
+use InvalidArgumentException;
 use Tabula\Enums\DateBucket;
 use Tabula\Enums\TimelineOrientation;
+use Tabula\Query\DateWindowResolver;
+use Tabula\Query\TableQueryContext;
 
 /**
  * Chronological vertical activity stream or horizontal Gantt schedule layout mode ("tabula:view-timeline").
@@ -26,6 +29,8 @@ class TimelineView extends TableViewMode
     protected DateBucket $groupBucket = DateBucket::Day;
 
     protected TimelineOrientation $orientation = TimelineOrientation::Vertical;
+
+    protected ?string $defaultPeriod = null;
 
     public static function make(): static
     {
@@ -108,9 +113,52 @@ class TimelineView extends TableViewMode
         return $this;
     }
 
+    public function defaultPeriod(string $period): static
+    {
+        $normalized = strtolower(trim($period));
+
+        if (! in_array($normalized, ['day', 'week', 'month', 'quarter'], true)) {
+            throw new InvalidArgumentException("Invalid TimelineView period [{$period}]. Expected day, week, month, or quarter.");
+        }
+
+        $this->defaultPeriod = $normalized;
+
+        return $this;
+    }
+
+    public function isDatePaginated(): bool
+    {
+        return true;
+    }
+
+    public function defaultSortColumn(): ?string
+    {
+        return $this->startDateColumn;
+    }
+
+    public function defaultSortDirection(): string
+    {
+        return 'asc';
+    }
+
+    public function getDefaultDatePeriod(): string
+    {
+        if ($this->defaultPeriod !== null) {
+            return $this->defaultPeriod;
+        }
+
+        return $this->groupBucket === DateBucket::Quarter ? 'quarter' : 'month';
+    }
+
+    public function modifyQuery(TableQueryContext $context): void
+    {
+        DateWindowResolver::applyRangeToQuery($context->query(), $context, $this);
+    }
+
     public function schemaProps(Request $request): array
     {
         return [
+            'date_paginated' => true,
             'date_column' => $this->startDateColumn,
             'start_date_column' => $this->startDateColumn,
             'end_date_column' => $this->endDateColumn,
@@ -119,6 +167,7 @@ class TimelineView extends TableViewMode
             'tone_column' => $this->toneColumn,
             'group_bucket' => $this->groupBucket->value,
             'orientation' => $this->orientation->value,
+            'default_period' => $this->getDefaultDatePeriod(),
         ];
     }
 }

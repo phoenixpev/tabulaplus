@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tabula\Components\Concerns;
 
 use Closure;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use ReflectionFunction;
@@ -12,6 +13,8 @@ use ReflectionNamedType;
 use Tabula\Columns\Column;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ComponentInteractionResult;
+use Tabula\Security\PolicyResolver;
+use Tabula\TableConfig;
 
 /**
  * Shared interaction configuration and default model-attribute persistence for built-in editable cells.
@@ -33,6 +36,12 @@ trait InteractsWithModelAttribute
     protected ?Closure $saveUsing = null;
 
     protected bool $transactional = true;
+
+    protected bool $allowRelationSave = false;
+
+    protected ?string $saveRelationPath = null;
+
+    protected ?string $saveRelationAttribute = null;
 
     /** @var array<string, Closure> */
     protected array $undoHandlers = [];
@@ -85,6 +94,22 @@ trait InteractsWithModelAttribute
         return $this;
     }
 
+    public function allowRelationSave(bool $enabled = true): static
+    {
+        $this->allowRelationSave = $enabled;
+
+        return $this;
+    }
+
+    public function saveRelation(?string $relation = null, ?string $attribute = null): static
+    {
+        $this->allowRelationSave = true;
+        $this->saveRelationPath = $relation !== null && trim($relation) !== '' ? trim($relation) : null;
+        $this->saveRelationAttribute = $attribute !== null && trim($attribute) !== '' ? trim($attribute) : null;
+
+        return $this;
+    }
+
     public function transactional(bool $enabled = true): static
     {
         $this->transactional = $enabled;
@@ -102,6 +127,77 @@ trait InteractsWithModelAttribute
     public function usesDefaultSave(): bool
     {
         return $this->saveUsing === null;
+    }
+
+    public function allowsRelationSave(): bool
+    {
+        return $this->allowRelationSave;
+    }
+
+    public function hasExplicitSaveRelation(): bool
+    {
+        return $this->allowRelationSave && $this->saveRelationPath !== null;
+    }
+
+    /**
+     * @param  Column<mixed>  $column
+     * @return array{relation: string, attribute: string}|null
+     */
+    public function resolveSaveRelationTarget(Column $column): ?array
+    {
+        if (! $this->allowRelationSave) {
+            return null;
+        }
+
+        if ($this->saveRelationPath !== null) {
+            $attribute = $this->saveRelationAttribute;
+
+            if ($attribute === null) {
+                $colAttr = $column->getAttribute();
+                $prefix = $this->saveRelationPath.'.';
+
+                if (str_starts_with($colAttr, $prefix)) {
+                    $attribute = substr($colAttr, strlen($prefix));
+                } elseif ($column->usesDotRelation()) {
+                    $lastDot = strrpos($colAttr, '.');
+                    $attribute = $lastDot !== false ? substr($colAttr, $lastDot + 1) : $colAttr;
+                } else {
+                    $attribute = $colAttr;
+                }
+            }
+
+            if ($attribute === '') {
+                return null;
+            }
+
+            return [
+                'relation' => $this->saveRelationPath,
+                'attribute' => $attribute,
+            ];
+        }
+
+        if (! $column->usesDotRelation()) {
+            return null;
+        }
+
+        $colAttr = $column->getAttribute();
+        $lastDot = strrpos($colAttr, '.');
+
+        if ($lastDot === false) {
+            return null;
+        }
+
+        $relation = substr($colAttr, 0, $lastDot);
+        $attribute = $this->saveRelationAttribute ?? substr($colAttr, $lastDot + 1);
+
+        if ($relation === '' || $attribute === '') {
+            return null;
+        }
+
+        return [
+            'relation' => $relation,
+            'attribute' => $attribute,
+        ];
     }
 
     /**
@@ -175,22 +271,49 @@ trait InteractsWithModelAttribute
 
             if ($this->saveUsing !== null) {
                 $result = ($this->saveUsing)($row, $value, $request, $column);
+                $relationsToReload = $this->collectReloadRelations($row, $column);
 
                 if ($result instanceof ComponentInteractionResult) {
+                    $resultRow = $result->getRow();
+
+                    if ($resultRow instanceof Model && $relationsToReload !== []) {
+                        $resultRow->load($relationsToReload);
+                    }
+
                     return $result;
                 }
 
-                $fresh = $row instanceof Model ? ($row->fresh() ?? $row) : $row;
+                $fresh = $row instanceof Model ? ($row->fresh($relationsToReload) ?? $row) : $row;
 
                 return ComponentInteractionResult::updated($fresh);
             }
 
             if ($row instanceof Model && $column !== null) {
+                $relationTarget = $this->resolveSaveRelationTarget($column);
+
+                if ($relationTarget !== null) {
+                    $related = Column::resolveRelatedModel($row, $relationTarget['relation'], throwOnInvalid: true);
+                    $config = $request->attributes->get('tabula.config');
+
+                    if ($config instanceof TableConfig && $config->usesPolicy() && ! $this->explicitAuthorize) {
+                        if (! PolicyResolver::allowsRelatedModel($request, $config, 'update', $related, $row::class)) {
+                            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                        }
+                    }
+
+                    $related->forceFill([$relationTarget['attribute'] => $value])->save();
+                    $relationsToReload = $this->collectReloadRelations($row, $column, [$relationTarget['relation']]);
+                    $fresh = $row->fresh($relationsToReload) ?? $row->load($relationsToReload);
+
+                    return ComponentInteractionResult::updated($fresh);
+                }
+
                 $targetAttribute = $column->hasJsonPath()
                     ? str_replace('.', '->', (string) $column->getJsonPath())
                     : $column->getAttribute();
                 $row->forceFill([$targetAttribute => $value])->save();
-                $fresh = $row->fresh() ?? $row;
+                $relationsToReload = $this->collectReloadRelations($row, $column);
+                $fresh = $row->fresh($relationsToReload) ?? $row;
 
                 return ComponentInteractionResult::updated($fresh);
             }
@@ -199,6 +322,49 @@ trait InteractsWithModelAttribute
         });
 
         return $interaction;
+    }
+
+    /**
+     * @param  list<string>  $extraRelations
+     * @return list<string>
+     */
+    private function collectReloadRelations(mixed $row, ?Column $column, array $extraRelations = []): array
+    {
+        if (! $row instanceof Model || $column === null) {
+            return [];
+        }
+
+        $relations = [];
+        $coveredBases = [];
+
+        foreach ($column->getEagerLoads() as $rel) {
+            $relations[] = $rel;
+            $coveredBases[explode(':', $rel, 2)[0]] = true;
+        }
+
+        $candidates = $extraRelations;
+
+        if ($column->usesDotRelation()) {
+            $attr = $column->getAttribute();
+            $lastDot = strrpos($attr, '.');
+
+            if ($lastDot !== false) {
+                $candidates[] = substr($attr, 0, $lastDot);
+            }
+        }
+
+        foreach ($candidates as $candidate) {
+            if ($candidate === '' || isset($coveredBases[$candidate])) {
+                continue;
+            }
+
+            if (Column::isValidRelationPath($row, $candidate)) {
+                $relations[] = $candidate;
+                $coveredBases[$candidate] = true;
+            }
+        }
+
+        return array_values(array_unique($relations));
     }
 
     /**

@@ -7,6 +7,7 @@ namespace Tabula\Components;
 use BackedEnum;
 use Illuminate\Http\Request;
 use Illuminate\Support\Traits\Macroable;
+use Tabula\Columns\Column;
 use UnitEnum;
 
 /**
@@ -73,6 +74,25 @@ abstract class CellComponent
     public function usesDefaultSave(): bool
     {
         return false;
+    }
+
+    public function allowsRelationSave(): bool
+    {
+        return false;
+    }
+
+    public function hasExplicitSaveRelation(): bool
+    {
+        return false;
+    }
+
+    /**
+     * @param  Column<TRow>  $column
+     * @return array{relation: string, attribute: string}|null
+     */
+    public function resolveSaveRelationTarget(Column $column): ?array
+    {
+        return null;
     }
 
     /**

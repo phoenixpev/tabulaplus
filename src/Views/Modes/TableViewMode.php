@@ -98,6 +98,26 @@ abstract class TableViewMode
 
     public function modifyQuery(TableQueryContext $context): void {}
 
+    public function isDatePaginated(): bool
+    {
+        return false;
+    }
+
+    public function defaultSortColumn(): ?string
+    {
+        return null;
+    }
+
+    public function defaultSortDirection(): string
+    {
+        return 'asc';
+    }
+
+    public function getDefaultDatePeriod(): string
+    {
+        return 'month';
+    }
+
     /**
      * @param  AbstractTable<mixed>|null  $table
      * @return array{
