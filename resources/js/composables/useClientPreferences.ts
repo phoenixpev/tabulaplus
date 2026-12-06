@@ -503,7 +503,8 @@ export function useClientPreferences(
                             options.wrapMode.value = reconciled.wrapMode
                             if (
                                 reconciled.perPage !== null &&
-                                reconciled.perPage !== options.perPage.value
+                                reconciled.perPage !== options.perPage.value &&
+                                options.dynamic.value.prefill?.rows_prefilled !== true
                             ) {
                                 options.onPerPageChange(reconciled.perPage)
                             }

@@ -88,6 +88,31 @@ export function generateIdempotencyKey(): string {
     return `tabula_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`
 }
 
+function canonicalizeJsonValue(value: unknown): unknown {
+    if (Array.isArray(value)) {
+        return value.map(canonicalizeJsonValue)
+    }
+
+    if (value !== null && typeof value === 'object') {
+        const sortedEntries = Object.entries(value).sort(([a], [b]) =>
+            a < b ? -1 : a > b ? 1 : 0,
+        )
+        const canonical: Record<string, unknown> = Object.create(null)
+        for (const [key, entryValue] of sortedEntries) {
+            if (entryValue !== undefined) {
+                canonical[key] = canonicalizeJsonValue(entryValue)
+            }
+        }
+        return canonical
+    }
+
+    return value
+}
+
+export function serializeQueryStateKey(state: TableQueryState): string {
+    return JSON.stringify(canonicalizeJsonValue(state))
+}
+
 function isEmptyQueryValue(value: unknown): boolean {
     if (value === null || value === undefined || value === '') {
         return true
