@@ -13,6 +13,7 @@ use App\Tables\ActionsShowcaseTable;
 use App\Tables\ComponentsCatalogTable;
 use App\Tables\CustomersDashboardTable;
 use App\Tables\DetailsAndQueryingTable;
+use App\Tables\ExtendingShowcaseTable;
 use App\Tables\ExtensionsShowcaseTable;
 use App\Tables\HeadlessOrdersTable;
 use App\Tables\InvoicesDashboardTable;
@@ -171,3 +172,7 @@ Route::table('/demo/paginated-pages', PaginatedPagesOrdersTable::class)
 
 Route::post('/demo/paginated-pages/mode', [DemoPaginatedPagesController::class, 'store'])
     ->name('demo.paginated-pages.mode');
+
+Route::table('/demo/extending', ExtendingShowcaseTable::class)
+    ->name('demo.extending')
+    ->withPage('Demo/Extending');

@@ -112,6 +112,27 @@ export interface DetailsAndQueryingTableFilters {
 export type DetailsAndQueryingTableRow = TableRow<DetailsAndQueryingTableCells>;
 export type DetailsAndQueryingTablePayload = TableInitialPayload<DetailsAndQueryingTableCells, DetailsAndQueryingTableRow>;
 
+export interface ExtendingShowcaseTableCells {
+    order_number: string | null;
+    customer_name: string | null;
+    team_name: string | null;
+    status: string | null;
+    sla_deadline: string | null;
+    amount_cents: number | null;
+    items_count: number | null;
+    priority_rating: number | null;
+    ordered_at: string | null;
+}
+
+export interface ExtendingShowcaseTableFilters {
+    sla_health?: string | null | undefined;
+    status?: string | null | undefined;
+    team_id?: string | null | undefined;
+}
+
+export type ExtendingShowcaseTableRow = TableRow<ExtendingShowcaseTableCells>;
+export type ExtendingShowcaseTablePayload = TableInitialPayload<ExtendingShowcaseTableCells, ExtendingShowcaseTableRow>;
+
 export interface ExtensionsShowcaseTableCells {
     order_number: string | null;
     customer_name: string | null;
