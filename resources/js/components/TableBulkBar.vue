@@ -1,10 +1,10 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, onScopeDispose, shallowRef, watch } from 'vue'
-import { formatMoney, formatNumber, translate } from '../formatters'
+import { computed, nextTick, onScopeDispose, shallowRef, watch } from 'vue'
+import { formatMoney, formatNumber, isMinimalTheme, translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { ClipboardFormat, DataTableUiClasses, UseServerTableReturn } from '../types/components'
-import type { ActionSchema, ActionVariant } from '../types/schema'
+import type { ActionSchema, ActionVariant, GroupActionSchema } from '../types/schema'
 import type { TableSummaryItem } from '../types/wire'
 
 const {
@@ -20,8 +20,11 @@ const openGroupKey = shallowRef<string | null>(null)
 const isCopyMenuOpen = shallowRef(false)
 
 const chevronDownIcon = computed(() => resolveIcon('chevronDown', plugin.icons))
+const moreHorizontalIcon = computed(() => resolveIcon('moreHorizontal', plugin.icons))
 const clearIcon = computed(() => resolveIcon('x', plugin.icons))
 const copyIcon = computed(() => resolveIcon('copy', plugin.icons))
+
+const isMinimal = computed(() => isMinimalTheme(tableState.schema.value))
 
 const VARIANT_CLASSES: Record<ActionVariant, string> = {
     default:
@@ -131,6 +134,88 @@ const batchProgressPercent = computed(() => {
     return Math.min(100, Math.max(0, Math.round((batch.processed_rows / batch.total_rows) * 100)))
 })
 
+function isEllipsisGroup(action: GroupActionSchema): boolean {
+    return action.trigger_style === 'ellipsis' || action.icon_only === true
+}
+
+function getMenuItems(menuEl: HTMLElement): HTMLButtonElement[] {
+    return Array.from(
+        menuEl.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not([disabled])'),
+    )
+}
+
+function handleMenuKeydown(event: KeyboardEvent, closeMenu: () => void): void {
+    const menuEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+    if (!menuEl) {
+        return
+    }
+    if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        closeMenu()
+        menuEl.parentElement
+            ?.querySelector<HTMLElement>('[data-tabula-action-menu], [aria-haspopup="menu"]')
+            ?.focus()
+        return
+    }
+    if (event.key === 'Tab') {
+        closeMenu()
+        return
+    }
+    const items = getMenuItems(menuEl)
+    if (items.length === 0) {
+        return
+    }
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null
+    const currentIdx = items.findIndex((el) => el === activeEl)
+    if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        items[(currentIdx + 1) % items.length]?.focus()
+    } else if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        items[(currentIdx - 1 + items.length) % items.length]?.focus()
+    } else if (event.key === 'Home') {
+        event.preventDefault()
+        items[0]?.focus()
+    } else if (event.key === 'End') {
+        event.preventDefault()
+        items[items.length - 1]?.focus()
+    }
+}
+
+async function handleMenuTriggerKeydown(
+    event: KeyboardEvent,
+    isOpen: boolean,
+    openFn: () => void,
+    closeFn: () => void,
+): Promise<void> {
+    if (event.key === 'Escape' && isOpen) {
+        event.preventDefault()
+        event.stopPropagation()
+        closeFn()
+        return
+    }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') {
+        return
+    }
+    event.preventDefault()
+    const triggerEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+    if (!isOpen) {
+        openFn()
+        await nextTick()
+    }
+    const menuEl = triggerEl?.parentElement?.querySelector<HTMLElement>('[role="menu"]')
+    if (!menuEl) {
+        return
+    }
+    const items = getMenuItems(menuEl)
+    if (items.length === 0) {
+        return
+    }
+    const target = event.key === 'ArrowUp' ? items[items.length - 1] : items[0]
+    target?.focus()
+}
+
 function toggleGroupMenu(key: string): void {
     openGroupKey.value = openGroupKey.value === key ? null : key
 }
@@ -161,6 +246,13 @@ function handleDocumentClick(event: MouseEvent): void {
     }
 }
 
+function handleDocumentKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+        openGroupKey.value = null
+        isCopyMenuOpen.value = false
+    }
+}
+
 watch(
     () => openGroupKey.value !== null || isCopyMenuOpen.value,
     (active) => {
@@ -169,8 +261,10 @@ watch(
         }
         if (active) {
             document.addEventListener('click', handleDocumentClick)
+            document.addEventListener('keydown', handleDocumentKeydown)
         } else {
             document.removeEventListener('click', handleDocumentClick)
+            document.removeEventListener('keydown', handleDocumentKeydown)
         }
     },
 )
@@ -178,6 +272,7 @@ watch(
 onScopeDispose(() => {
     if (typeof document !== 'undefined') {
         document.removeEventListener('click', handleDocumentClick)
+        document.removeEventListener('keydown', handleDocumentKeydown)
     }
 })
 </script>
@@ -188,10 +283,18 @@ onScopeDispose(() => {
         data-tabula-bulk-bar
         role="region"
         aria-label="Bulk actions"
-        class="flex flex-col gap-2.5 border-b border-tabula-border bg-tabula-accent/5 px-4 py-3 text-sm sm:px-5"
-        :class="ui?.bulkBar"
+        :class="[
+            isMinimal
+                ? 'flex flex-col gap-1 border-b border-tabula-border/50 bg-tabula-accent/5 px-1 py-1 text-xs'
+                : 'flex flex-col gap-2.5 border-b border-tabula-border bg-tabula-accent/5 px-4 py-3 text-sm sm:px-5',
+            ui?.bulkBar,
+        ]"
     >
-        <div v-if="tableState.selectedCount.value > 0" class="flex flex-wrap items-center justify-between gap-3">
+        <div
+            v-if="tableState.selectedCount.value > 0"
+            class="flex flex-wrap items-center justify-between"
+            :class="isMinimal ? 'gap-1' : 'gap-3'"
+        >
             <div class="flex flex-wrap items-center gap-2.5">
                 <span class="font-semibold text-tabula-text">
                     {{
@@ -237,7 +340,7 @@ onScopeDispose(() => {
                 </div>
             </div>
 
-            <div class="flex flex-wrap items-center gap-2">
+            <div class="flex flex-wrap items-center" :class="isMinimal ? 'gap-1' : 'gap-2'">
                 <template v-for="action in tableState.schema.value.bulk_actions" :key="action.key">
                     <div
                         v-if="action.type === 'group'"
@@ -245,7 +348,35 @@ onScopeDispose(() => {
                         class="relative inline-block"
                     >
                         <button
+                            v-if="isEllipsisGroup(action)"
                             type="button"
+                            data-tabula-action-menu
+                            :disabled="!tableState.canRunBulkAction(action)"
+                            :title="tableState.getBulkActionDisabledReason(action) ?? undefined"
+                            aria-haspopup="menu"
+                            :aria-expanded="openGroupKey === action.key"
+                            :aria-label="action.label"
+                            :data-tabula-action="action.key"
+                            class="inline-flex min-h-8 min-w-8 items-center justify-center rounded-md border px-2 py-1 text-xs font-medium shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                            :class="VARIANT_CLASSES[action.variant]"
+                            @click.stop="toggleGroupMenu(action.key)"
+                            @keydown="
+                                handleMenuTriggerKeydown(
+                                    $event,
+                                    openGroupKey === action.key,
+                                    () => (openGroupKey = action.key),
+                                    () => (openGroupKey = null),
+                                )
+                            "
+                        >
+                            <component :is="moreHorizontalIcon" class="h-4 w-4 shrink-0" />
+                            <span class="sr-only">{{ action.label }}</span>
+                        </button>
+
+                        <button
+                            v-else
+                            type="button"
+                            data-tabula-action-menu
                             :disabled="!tableState.canRunBulkAction(action)"
                             :title="tableState.getBulkActionDisabledReason(action) ?? undefined"
                             aria-haspopup="menu"
@@ -254,7 +385,14 @@ onScopeDispose(() => {
                             class="inline-flex min-h-8 items-center gap-1.5 rounded-md border px-3 py-1 text-xs font-medium shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                             :class="VARIANT_CLASSES[action.variant]"
                             @click.stop="toggleGroupMenu(action.key)"
-                            @keydown.escape="openGroupKey = null"
+                            @keydown="
+                                handleMenuTriggerKeydown(
+                                    $event,
+                                    openGroupKey === action.key,
+                                    () => (openGroupKey = action.key),
+                                    () => (openGroupKey = null),
+                                )
+                            "
                         >
                             <span>{{ action.label }}</span>
                             <component :is="chevronDownIcon" class="h-3.5 w-3.5" />
@@ -264,6 +402,7 @@ onScopeDispose(() => {
                             v-if="openGroupKey === action.key"
                             role="menu"
                             class="absolute end-0 z-30 mt-1 min-w-44 rounded-md border border-tabula-border bg-tabula-surface py-1 shadow-lg"
+                            @keydown="handleMenuKeydown($event, () => (openGroupKey = null))"
                         >
                             <button
                                 v-for="child in action.actions"
@@ -285,13 +424,19 @@ onScopeDispose(() => {
                         v-else
                         type="button"
                         :disabled="!tableState.canRunBulkAction(action)"
-                        :title="tableState.getBulkActionDisabledReason(action) ?? undefined"
+                        :title="(tableState.getBulkActionDisabledReason(action) ?? (action.icon_only ? action.label : undefined))"
+                        :aria-label="action.icon_only ? action.label : undefined"
                         :data-tabula-action="action.key"
                         class="inline-flex min-h-8 items-center gap-1.5 rounded-md border px-3 py-1 text-xs font-medium shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                         :class="VARIANT_CLASSES[action.variant]"
                         @click="onActionClick(action)"
                     >
-                        <span>{{ action.label }}</span>
+                        <component
+                            :is="resolveIcon(action.icon ?? 'moreHorizontal', plugin.icons)"
+                            v-if="action.icon || action.icon_only"
+                            class="h-3.5 w-3.5 shrink-0"
+                        />
+                        <span :class="action.icon_only ? 'sr-only' : ''">{{ action.label }}</span>
                     </button>
                 </template>
 
@@ -307,7 +452,14 @@ onScopeDispose(() => {
                         :aria-expanded="isCopyMenuOpen"
                         class="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
                         @click.stop="isCopyMenuOpen = !isCopyMenuOpen"
-                        @keydown.escape="isCopyMenuOpen = false"
+                        @keydown="
+                            handleMenuTriggerKeydown(
+                                $event,
+                                isCopyMenuOpen,
+                                () => (isCopyMenuOpen = true),
+                                () => (isCopyMenuOpen = false),
+                            )
+                        "
                     >
                         <component :is="copyIcon" class="h-3.5 w-3.5 text-tabula-muted" />
                         <span>{{ translate(tableState.schema.value, plugin.t, 'clipboard.copy') }}</span>
@@ -317,6 +469,7 @@ onScopeDispose(() => {
                         v-if="isCopyMenuOpen"
                         role="menu"
                         class="absolute end-0 z-30 mt-1 min-w-40 rounded-md border border-tabula-border bg-tabula-surface py-1 shadow-lg"
+                        @keydown="handleMenuKeydown($event, () => (isCopyMenuOpen = false))"
                     >
                         <button
                             v-for="fmt in (['tsv', 'markdown', 'json'] as const)"

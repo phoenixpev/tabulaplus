@@ -1,6 +1,13 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
 import { computed, shallowRef, watch } from 'vue'
 import { navigateToRowUrl } from '../components/rowHelpers'
+import {
+    compareRowsChronologically,
+    computeDateWindowRange,
+    isMinimalTheme,
+    toIsoDateString,
+    translate,
+} from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { ViewModeComponentProps } from '../types/components'
@@ -41,6 +48,8 @@ const calendarMode = shallowRef<CalendarMode>(props.viewProps?.default_mode ?? '
 const rescheduleError = shallowRef<string | null>(null)
 const draggedRowKey = shallowRef<string | null>(null)
 
+const isMinimal = computed(() => isMinimalTheme(props.schema))
+
 function findCol(key: string | undefined): ColumnSchema | null {
     if (!key) {
         return null
@@ -79,23 +88,16 @@ const rescheduleInteraction = computed<string>(
     () => props.viewProps?.reschedule_interaction ?? 'update',
 )
 
+const sortedRows = computed<readonly TableRow<TCells>[]>(() =>
+    compareRowsChronologically(
+        props.rows,
+        dateColumn.value?.key,
+        props.viewProps?.end_date_column,
+    ),
+)
+
 function toIsoDayKey(raw: unknown): string | null {
-    if (raw === null || raw === undefined || raw === '') {
-        return null
-    }
-    const str = String(raw).trim()
-    const prefix = /^(\d{4}-\d{2}-\d{2})/.exec(str)
-    if (prefix?.[1]) {
-        return prefix[1]
-    }
-    const parsed = new Date(str)
-    if (Number.isNaN(parsed.getTime())) {
-        return null
-    }
-    const y = parsed.getUTCFullYear()
-    const m = String(parsed.getUTCMonth() + 1).padStart(2, '0')
-    const d = String(parsed.getUTCDate()).padStart(2, '0')
-    return `${y}-${m}-${d}`
+    return toIsoDateString(raw)
 }
 
 function parseUtcDate(isoDay: string): Date {
@@ -110,9 +112,25 @@ function formatUtcDay(date: Date): string {
     return `${y}-${m}-${d}`
 }
 
+function resolveInitialMode(): CalendarMode {
+    const serverPeriod = props.table.queryState.value.date_period ?? props.meta.date_window?.period
+    if (serverPeriod === 'month' || serverPeriod === 'week' || serverPeriod === 'day') {
+        return serverPeriod
+    }
+    return props.viewProps?.default_mode ?? 'month'
+}
+
+calendarMode.value = resolveInitialMode()
+
 function resolveInitialAnchor(): string {
+    const windowStart =
+        toIsoDayKey(props.table.queryState.value.date_start) ??
+        toIsoDayKey(props.meta.date_window?.start)
+    if (windowStart) {
+        return windowStart
+    }
     if (dateColumn.value) {
-        for (const row of props.rows) {
+        for (const row of sortedRows.value) {
             const iso = toIsoDayKey(row.cells[dateColumn.value.key])
             if (iso) {
                 return iso
@@ -127,13 +145,42 @@ const anchorDay = shallowRef<string>(resolveInitialAnchor())
 watch(
     () => props.viewProps?.default_mode,
     (mode) => {
-        if (mode) {
+        if (mode && !props.table.queryState.value.date_period && !props.meta.date_window?.period) {
             calendarMode.value = mode
         }
     },
 )
 
+watch(
+    () => [
+        props.meta.date_window?.start,
+        props.meta.date_window?.period,
+        props.table.queryState.value.date_start,
+        props.table.queryState.value.date_period,
+    ] as const,
+    ([metaStart, metaPeriod, queryStart, queryPeriod]) => {
+        const nextStart = toIsoDayKey(queryStart ?? metaStart)
+        if (nextStart) {
+            anchorDay.value = nextStart
+        }
+        const nextPeriod = queryPeriod ?? metaPeriod
+        if (nextPeriod === 'month' || nextPeriod === 'week' || nextPeriod === 'day') {
+            calendarMode.value = nextPeriod
+        }
+    },
+)
+
 const periodTitle = computed(() => {
+    const win = props.meta.date_window
+    if (
+        win &&
+        win.label &&
+        (!props.table.queryState.value.date_start ||
+            props.table.queryState.value.date_start === win.start) &&
+        win.period === calendarMode.value
+    ) {
+        return win.label
+    }
     const date = parseUtcDate(anchorDay.value)
     if (calendarMode.value === 'day') {
         return new Intl.DateTimeFormat(props.schema.locale || 'en', {
@@ -218,7 +265,7 @@ const eventsByDay = computed<Map<string, TableRow<TCells>[]>>(() => {
     if (!colKey) {
         return map
     }
-    for (const row of props.rows) {
+    for (const row of sortedRows.value) {
         const iso = toIsoDayKey(row.cells[colKey])
         if (!iso) {
             continue
@@ -242,11 +289,39 @@ function stepPeriod(delta: -1 | 1): void {
     } else {
         current.setUTCMonth(current.getUTCMonth() + delta, 1)
     }
-    anchorDay.value = formatUtcDay(current)
+    const nextAnchor = formatUtcDay(current)
+    anchorDay.value = nextAnchor
+
+    if (!props.table.isDatePaginated.value) {
+        return
+    }
+    const hasWindowContext =
+        Boolean(props.meta.date_window) || Boolean(props.table.queryState.value.date_start)
+    if (hasWindowContext) {
+        if (delta < 0) {
+            props.table.previousDateWindow()
+        } else {
+            props.table.nextDateWindow()
+        }
+        return
+    }
+    const range = computeDateWindowRange(calendarMode.value, nextAnchor)
+    props.table.setDateWindow(range.start, range.end, calendarMode.value)
 }
 
 function goToday(): void {
-    anchorDay.value = toIsoDayKey(props.table.queryState.value.now) ?? formatUtcDay(new Date())
+    const todayIso = toIsoDayKey(props.table.queryState.value.now) ?? formatUtcDay(new Date())
+    anchorDay.value = todayIso
+    if (props.table.isDatePaginated.value) {
+        props.table.goToTodayDateWindow(calendarMode.value)
+    }
+}
+
+function switchCalendarMode(mode: CalendarMode): void {
+    calendarMode.value = mode
+    if (props.table.isDatePaginated.value) {
+        props.table.setDatePeriod(mode, anchorDay.value)
+    }
 }
 
 function resolveEventTitle(row: TableRow<TCells>): string {
@@ -345,13 +420,16 @@ function onRescheduleInput(row: TableRow<TCells>, event: Event): void {
 </script>
 
 <template>
-    <div data-tabula-view="calendar" class="space-y-3 bg-tabula-surface p-4 sm:p-5">
+    <div
+        data-tabula-view="calendar"
+        :class="isMinimal ? 'space-y-2 bg-transparent p-1' : 'space-y-3 bg-tabula-surface p-4 sm:p-5'"
+    >
         <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center gap-1.5">
                 <button
                     type="button"
                     data-tabula-calendar-prev
-                    aria-label="Previous period"
+                    :aria-label="translate(props.schema, plugin.t, 'pagination.previous')"
                     class="inline-flex min-h-8 min-w-8 items-center justify-center rounded-md border border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     @click="stepPeriod(-1)"
                 >
@@ -363,18 +441,18 @@ function onRescheduleInput(row: TableRow<TCells>, event: Event): void {
                     class="inline-flex min-h-8 items-center rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     @click="goToday"
                 >
-                    Today
+                    {{ translate(props.schema, plugin.t, 'pagination.today') }}
                 </button>
                 <button
                     type="button"
                     data-tabula-calendar-next
-                    aria-label="Next period"
+                    :aria-label="translate(props.schema, plugin.t, 'pagination.next')"
                     class="inline-flex min-h-8 min-w-8 items-center justify-center rounded-md border border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     @click="stepPeriod(1)"
                 >
                     <component :is="nextIcon" class="h-4 w-4 rtl:rotate-180" />
                 </button>
-                <h3 class="ms-2 text-sm font-semibold text-tabula-text">
+                <h3 data-tabula-calendar-title class="ms-2 text-sm font-semibold text-tabula-text">
                     {{ periodTitle }}
                 </h3>
             </div>
@@ -396,7 +474,7 @@ function onRescheduleInput(row: TableRow<TCells>, event: Event): void {
                             ? 'bg-tabula-surface text-tabula-text shadow-2xs'
                             : 'text-tabula-muted hover:text-tabula-text'
                     "
-                    @click="calendarMode = mode"
+                    @click="switchCalendarMode(mode)"
                 >
                     {{ mode }}
                 </button>

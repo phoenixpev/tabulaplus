@@ -74,6 +74,7 @@ export interface FetchTransportOptions {
 
 export interface InertiaTransportOptions {
     httpClient?: TableHttpClient | undefined
+    urlHistoryMode?: 'push' | 'replace' | undefined
 }
 
 export interface TransportContext<TRow extends TableRow = TableRow> {
@@ -84,6 +85,7 @@ export interface TransportContext<TRow extends TableRow = TableRow> {
     schemaHash: Ref<string>
     httpClient: TableHttpClient
     staleTime?: number | undefined
+    urlHistoryMode?: ComputedRef<'push' | 'replace'> | 'push' | 'replace' | undefined
     include?: MaybeRefOrGetter<readonly IncludeSection[] | undefined> | undefined
     onPayload?: ((payload: TableRefreshPayload<TRow['cells'], TRow>) => void) | undefined
 }

@@ -29,6 +29,7 @@ import type {
     ColumnAlignment,
     ColumnGroupSchema,
     ColumnSchema,
+    DatePeriod,
     EmptyStateSchema,
     FilterOption,
     FilterSchema,
@@ -118,6 +119,7 @@ export type TableIconName =
     | 'arrowDownTray'
     | 'arrowUturnLeft'
     | 'moreVertical'
+    | 'moreHorizontal'
     | 'columns'
     | 'lock'
     | 'printer'
@@ -516,6 +518,7 @@ export interface UseServerTableReturn<
     prefetchNextPage: () => void
     setColumnVisible: (key: string, visible: boolean) => void
     reorderColumns: (keys: string[]) => void
+    moveColumn: (sourceKey: string, targetKey: string) => void
     pinColumn: (key: string, position: PinPosition | false) => void
     setDensity: (nextDensity: TableDensity) => void
     setWrapMode: (nextMode: WrapMode) => void
@@ -688,6 +691,14 @@ export interface UseServerTableReturn<
     commitBatchChanges: () => Promise<BatchComponentInteractionResponse<TCells>>
     discardBatchChanges: () => void
     pinRow: (rowKey: string, position: 'top' | 'bottom' | false) => void
+    pinnedRowCache: Readonly<Ref<Record<string, TableRow<TCells>>>>
+    selectedRowCache: Readonly<Ref<Record<string, TableRow<TCells>>>>
+    isDatePaginated: ComputedRef<boolean>
+    setDateWindow: (start: string, end: string, period?: DatePeriod) => void
+    setDatePeriod: (period: DatePeriod, anchorIso?: string) => void
+    previousDateWindow: () => void
+    nextDateWindow: () => void
+    goToTodayDateWindow: (period?: DatePeriod) => void
     isCommandPaletteOpen: Readonly<Ref<boolean>>
     openCommandPalette: () => void
     closeCommandPalette: () => void

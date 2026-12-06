@@ -6,8 +6,21 @@ import {
     isInteractiveRowClickTarget,
     navigateToRowUrl,
 } from '../components/rowHelpers'
+import {
+    compareRowsChronologically,
+    computeDateWindowRange,
+    formatDateWindowLabel,
+    formatUtcIsoDate,
+    isMinimalTheme,
+    parseRowTimestamp,
+    shiftDateWindowRange,
+    toIsoDateString,
+    translate,
+} from '../formatters'
+import { resolveIcon } from '../icons'
+import { useTabulaContext } from '../plugin'
 import type { ViewModeComponentProps } from '../types/components'
-import type { ActionSchema, ColumnSchema, SemanticTone } from '../types/schema'
+import type { ActionSchema, ColumnSchema, DatePeriod, SemanticTone } from '../types/schema'
 import type { TableRow } from '../types/wire'
 
 interface TimelineViewProps {
@@ -19,6 +32,7 @@ interface TimelineViewProps {
     tone_column?: string | undefined
     group_bucket?: 'day' | 'month' | undefined
     orientation?: 'vertical' | 'horizontal' | undefined
+    default_mode?: DatePeriod | undefined
 }
 
 const DOT_TONE_CLASSES: Record<SemanticTone, string> = {
@@ -44,6 +58,11 @@ const props = defineProps<ViewModeComponentProps<TCells, TimelineViewProps>>()
 const emit = defineEmits<{
     'row-click': [row: TableRow<TCells>, event: MouseEvent]
 }>()
+
+const plugin = useTabulaContext()
+const prevIcon = computed(() => resolveIcon('chevronLeft', plugin.icons))
+const nextIcon = computed(() => resolveIcon('chevronRight', plugin.icons))
+const isMinimal = computed(() => isMinimalTheme(props.schema))
 
 function findCol(key: string | undefined): ColumnSchema | null {
     if (!key) {
@@ -109,12 +128,126 @@ const subtitleColumn = computed<ColumnSchema | null>(() => {
     )
 })
 
+const sortedRows = computed<readonly TableRow<TCells>[]>(() =>
+    compareRowsChronologically(
+        props.rows,
+        startDateColumn.value?.key ?? dateColumn.value?.key,
+        endDateColumn.value?.key,
+    ),
+)
+
 function parseTimestamp(raw: unknown): number | null {
-    if (raw === null || raw === undefined || raw === '') {
-        return null
+    return parseRowTimestamp(raw)
+}
+
+function resolveAnchorIsoFromData(): string {
+    const colKey = startDateColumn.value?.key ?? dateColumn.value?.key
+    if (colKey) {
+        for (const row of sortedRows.value) {
+            const iso = toIsoDateString(row.cells[colKey])
+            if (iso) {
+                return iso
+            }
+        }
     }
-    const ms = Date.parse(String(raw))
-    return Number.isFinite(ms) ? ms : null
+    return toIsoDateString(props.table.queryState.value.now) ?? formatUtcIsoDate(new Date())
+}
+
+const activeDatePeriod = computed<DatePeriod>(() => {
+    const statePeriod = props.table.queryState.value.date_period
+    if (statePeriod) {
+        return statePeriod
+    }
+    const metaPeriod = props.meta.date_window?.period
+    if (metaPeriod) {
+        return metaPeriod
+    }
+    const viewDefault = props.viewProps?.default_mode
+    if (
+        viewDefault === 'day' ||
+        viewDefault === 'week' ||
+        viewDefault === 'month' ||
+        viewDefault === 'quarter'
+    ) {
+        return viewDefault
+    }
+    return 'month'
+})
+
+const timelinePeriodLabel = computed<string>(() => {
+    const period = activeDatePeriod.value
+    const win = props.meta.date_window
+    const qStart = toIsoDateString(props.table.queryState.value.date_start)
+    const qEnd = toIsoDateString(props.table.queryState.value.date_end)
+
+    if (
+        win &&
+        win.label &&
+        (!qStart || qStart === win.start) &&
+        (!props.table.queryState.value.date_period ||
+            props.table.queryState.value.date_period === win.period)
+    ) {
+        return win.label
+    }
+
+    if (qStart) {
+        const range = qEnd ? { start: qStart, end: qEnd } : computeDateWindowRange(period, qStart)
+        return formatDateWindowLabel(
+            range.start,
+            range.end,
+            period,
+            props.schema.locale || 'en',
+        )
+    }
+
+    if (win?.start) {
+        return formatDateWindowLabel(win.start, win.end, period, props.schema.locale || 'en')
+    }
+
+    const fallbackRange = computeDateWindowRange(period, resolveAnchorIsoFromData())
+    return formatDateWindowLabel(
+        fallbackRange.start,
+        fallbackRange.end,
+        period,
+        props.schema.locale || 'en',
+    )
+})
+
+const DATE_PERIOD_OPTIONS: ReadonlyArray<{ value: DatePeriod; i18nKey: string }> = [
+    { value: 'month', i18nKey: 'pagination.period_month' },
+    { value: 'week', i18nKey: 'pagination.period_week' },
+    { value: 'day', i18nKey: 'pagination.period_day' },
+    { value: 'quarter', i18nKey: 'pagination.period_quarter' },
+]
+
+function stepTimelineWindow(delta: -1 | 1): void {
+    const hasWindowContext =
+        Boolean(props.meta.date_window) || Boolean(props.table.queryState.value.date_start)
+    if (hasWindowContext) {
+        if (delta < 0) {
+            props.table.previousDateWindow()
+        } else {
+            props.table.nextDateWindow()
+        }
+        return
+    }
+    const period = activeDatePeriod.value
+    const baseRange = computeDateWindowRange(period, resolveAnchorIsoFromData())
+    const shifted = shiftDateWindowRange(period, baseRange.start, delta)
+    props.table.setDateWindow(shifted.start, shifted.end, period)
+}
+
+function goTimelineToday(): void {
+    props.table.goToTodayDateWindow(activeDatePeriod.value)
+}
+
+function selectTimelinePeriod(period: DatePeriod): void {
+    const hasWindowContext =
+        Boolean(props.meta.date_window) || Boolean(props.table.queryState.value.date_start)
+    props.table.setDatePeriod(
+        period,
+        hasWindowContext ? undefined : resolveAnchorIsoFromData(),
+    )
 }
 
 function formatBucket(raw: unknown): { key: string; label: string } {
@@ -159,7 +292,7 @@ interface VerticalBucket {
 const verticalBuckets = computed<readonly VerticalBucket[]>(() => {
     const map = new Map<string, VerticalBucket>()
     const colKey = dateColumn.value?.key
-    for (const row of props.rows) {
+    for (const row of sortedRows.value) {
         const bucket = colKey ? formatBucket(row.cells[colKey]) : { key: 'all', label: 'Activity' }
         const existing = map.get(bucket.key)
         if (existing) {
@@ -189,7 +322,7 @@ const horizontalBars = computed<readonly GanttBarItem[]>(() => {
     let minMs = Number.POSITIVE_INFINITY
     let maxMs = Number.NEGATIVE_INFINITY
 
-    for (const row of props.rows) {
+    for (const row of sortedRows.value) {
         const s = parseTimestamp(row.cells[startKey])
         const e = parseTimestamp(row.cells[endKey]) ?? s
         if (s === null || e === null) {
@@ -271,8 +404,69 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
     <div
         data-tabula-view="timeline"
         :data-tabula-timeline-mode="isHorizontal ? 'horizontal' : 'vertical'"
-        class="bg-tabula-surface p-4 sm:p-5"
+        :class="isMinimal ? 'space-y-2 bg-transparent p-1' : 'space-y-3 bg-tabula-surface p-4 sm:p-5'"
     >
+        <div
+            v-if="table.isDatePaginated.value"
+            data-tabula-timeline-header
+            class="flex flex-wrap items-center justify-between gap-2"
+        >
+            <div class="flex items-center gap-1.5">
+                <button
+                    type="button"
+                    data-tabula-timeline-prev
+                    :aria-label="translate(props.schema, plugin.t, 'pagination.previous')"
+                    class="inline-flex min-h-8 min-w-8 items-center justify-center rounded-md border border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="stepTimelineWindow(-1)"
+                >
+                    <component :is="prevIcon" class="h-4 w-4 rtl:rotate-180" />
+                </button>
+                <button
+                    type="button"
+                    data-tabula-timeline-today
+                    class="inline-flex min-h-8 items-center rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="goTimelineToday"
+                >
+                    {{ translate(props.schema, plugin.t, 'pagination.today') }}
+                </button>
+                <button
+                    type="button"
+                    data-tabula-timeline-next
+                    :aria-label="translate(props.schema, plugin.t, 'pagination.next')"
+                    class="inline-flex min-h-8 min-w-8 items-center justify-center rounded-md border border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="stepTimelineWindow(1)"
+                >
+                    <component :is="nextIcon" class="h-4 w-4 rtl:rotate-180" />
+                </button>
+                <h3 data-tabula-timeline-title class="ms-2 text-sm font-semibold text-tabula-text">
+                    {{ timelinePeriodLabel }}
+                </h3>
+            </div>
+
+            <div
+                role="group"
+                aria-label="Timeline date period"
+                class="inline-flex rounded-md border border-tabula-border bg-tabula-surface-subtle p-0.5"
+            >
+                <button
+                    v-for="item in DATE_PERIOD_OPTIONS"
+                    :key="item.value"
+                    type="button"
+                    :data-tabula-timeline-period="item.value"
+                    :aria-pressed="activeDatePeriod === item.value"
+                    class="min-h-7 rounded px-2.5 text-xs font-medium transition-colors"
+                    :class="
+                        activeDatePeriod === item.value
+                            ? 'bg-tabula-surface text-tabula-text shadow-2xs'
+                            : 'text-tabula-muted hover:text-tabula-text'
+                    "
+                    @click="selectTimelinePeriod(item.value)"
+                >
+                    {{ translate(props.schema, plugin.t, item.i18nKey) }}
+                </button>
+            </div>
+        </div>
+
         <div v-if="rows.length === 0" class="py-10 text-center text-xs text-tabula-muted">
             {{
                 table.hasActiveFilters.value
