@@ -3,11 +3,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { computed, defineComponent, h, nextTick, ref, shallowRef } from 'vue'
 import { provideTabulaCellEnv } from '../../resources/js/cells/cellEnv'
 import SelectCell from '../../resources/js/cells/SelectCell.vue'
+import { buildRowCellProps } from '../../resources/js/components/rowHelpers'
 import { createColumnSchema, createTableRow } from '../../resources/js/testing'
 import type {
     CellComponentProps,
     DirtyCellChange,
     InvokeInteractionOptions,
+    UseServerTableReturn,
 } from '../../resources/js/types/components'
 import type { ComponentInteractionResponse } from '../../resources/js/types/wire'
 
@@ -26,6 +28,8 @@ function okInteractionResponse(
 interface MountSelectCellOptions {
     value: unknown
     componentProps?: Record<string, unknown> | undefined
+    rowProps?: Record<string, unknown> | undefined
+    rowComponentProps?: Record<string, unknown> | undefined
     allowedInteractions?: readonly string[] | undefined
     isBusy?: boolean | undefined
     error?: string | null | undefined
@@ -58,12 +62,16 @@ function mountSelectCell(opts: MountSelectCellOptions): {
     })
     const row = createTableRow({
         _key: opts.rowKey ?? 'row_1',
+        ...(opts.rowComponentProps !== undefined
+            ? { _component_props: { [colSchema.key]: opts.rowComponentProps } }
+            : {}),
         cells: { [colSchema.key]: opts.value },
     })
 
     const valueRef = ref(opts.value)
     const rowRef = ref(row)
     const componentPropsRef = ref(opts.componentProps ?? {})
+    const rowPropsRef = ref(opts.rowProps)
     const allowedRef = ref([...(opts.allowedInteractions ?? [])])
     const busyRef = ref(opts.isBusy ?? false)
     const errorRef = ref<string | null>(opts.error ?? null)
@@ -100,6 +108,7 @@ function mountSelectCell(opts: MountSelectCellOptions): {
             hostValue: { type: null, default: undefined },
             hostRowKey: { type: String, default: undefined },
             hostComponentProps: { type: Object, default: undefined },
+            hostRowProps: { type: Object, default: undefined },
             hostAllowed: { type: Array, default: undefined },
             hostBusy: { type: Boolean, default: undefined },
             hostError: { type: null, default: undefined },
@@ -128,6 +137,9 @@ function mountSelectCell(opts: MountSelectCellOptions): {
                 const resolvedProps =
                     (hostProps.hostComponentProps as Record<string, unknown> | undefined) ??
                     componentPropsRef.value
+                const resolvedRowProps =
+                    (hostProps.hostRowProps as Record<string, unknown> | undefined) ??
+                    rowPropsRef.value
                 const resolvedAllowed =
                     (hostProps.hostAllowed as string[] | undefined) ?? allowedRef.value
                 const resolvedBusy = hostProps.hostBusy ?? busyRef.value
@@ -141,6 +153,7 @@ function mountSelectCell(opts: MountSelectCellOptions): {
                     row: resolvedRow,
                     column: colSchema,
                     componentProps: resolvedProps,
+                    ...(resolvedRowProps !== undefined ? { rowProps: resolvedRowProps } : {}),
                     allowedInteractions: resolvedAllowed,
                     isBusy: resolvedBusy,
                     error: resolvedError,
@@ -728,5 +741,430 @@ describe('SelectCell multiple mode', () => {
         })
         expect(falseWrap.find('select').exists()).toBe(true)
         falseWrap.unmount()
+    })
+
+    it('resolves per-row options from rowProps and row._component_props without leaking schema options', async () => {
+        const schemaProps = {
+            multiple: false,
+            placeholder: 'Pick one…',
+            options: [{ value: 'legacy', label: 'Legacy', tone: 'danger' }],
+            labels: { legacy: 'Schema Legacy', shared: 'Schema Shared' },
+            colors: { shared: 'danger' },
+        }
+
+        // 1. rowProps.options overrides schema options in single-select picker & read-only pill
+        const { wrapper: singleEditable } = mountSelectCell({
+            value: 'shared',
+            allowedInteractions: ['update'],
+            componentProps: schemaProps,
+            rowProps: {
+                options: [
+                    { value: 'shared', label: 'Row Shared', tone: 'success' },
+                    { value: 'row_only', label: 'Row Only', tone: 'info' },
+                ],
+            },
+        })
+        const selectOptions = singleEditable.findAll('select option')
+        expect(selectOptions.map((opt) => opt.text())).toEqual(['Pick one…', 'Row Shared', 'Row Only'])
+        singleEditable.unmount()
+
+        const { wrapper: singleReadonly } = mountSelectCell({
+            value: 'shared',
+            allowedInteractions: [],
+            componentProps: schemaProps,
+            rowProps: {
+                options: [{ value: 'shared', label: 'Row Shared', tone: 'success' }],
+            },
+        })
+        const singleBadge = singleReadonly.find('span.rounded-full')
+        expect(singleBadge.text()).toBe('Row Shared')
+        expect(singleBadge.classes()).toContain('bg-emerald-50')
+        singleReadonly.unmount()
+
+        // 2. Empty row options ([]) suppresses schema options rather than falling back
+        const { wrapper: emptyRowSelect } = mountSelectCell({
+            value: '',
+            allowedInteractions: ['update'],
+            componentProps: schemaProps,
+            rowComponentProps: { options: [] },
+        })
+        expect(emptyRowSelect.findAll('select option').map((opt) => opt.text())).toEqual(['Pick one…'])
+        emptyRowSelect.unmount()
+
+        // 3. Multi-select supports Record<string, string> & string[] row._component_props options
+        const { wrapper: multiRecord } = mountSelectCell({
+            value: ['Electronics > Phones'],
+            colKey: 'category_subcategories',
+            colLabel: 'Subcategories',
+            allowedInteractions: ['update'],
+            componentProps: {
+                multiple: true,
+                options: [{ value: 'Home > Lighting', label: 'Home > Lighting', tone: 'warning' }],
+            },
+            rowComponentProps: {
+                options: {
+                    'Electronics > Phones': 'Electronics > Phones',
+                    'Electronics > Laptops': 'Electronics > Laptops',
+                },
+            },
+        })
+        await multiRecord.find('[data-tabula-editable-trigger]').trigger('click')
+        const optionTexts = multiRecord
+            .findAll('[role="listbox"] [role="option"]')
+            .map((btn) => btn.text().trim())
+        expect(optionTexts).toEqual(['Electronics > Phones', 'Electronics > Laptops'])
+        multiRecord.unmount()
+
+        const { wrapper: multiStringArray } = mountSelectCell({
+            value: ['alpha'],
+            allowedInteractions: ['update'],
+            componentProps: {
+                multiple: true,
+                options: DEFAULT_OPTIONS,
+            },
+            rowProps: {
+                options: ['alpha', 'beta'],
+            },
+        })
+        await multiStringArray.find('[data-tabula-editable-trigger]').trigger('click')
+        expect(
+            multiStringArray.findAll('[role="listbox"] [role="option"]').map((btn) => btn.text().trim()),
+        ).toEqual(['alpha', 'beta'])
+        multiStringArray.unmount()
+
+        // 4. Multi-select empty rowProps.options ([]) shows empty placeholder instead of schema options
+        const { wrapper: emptyMulti } = mountSelectCell({
+            value: [],
+            allowedInteractions: ['update'],
+            componentProps: {
+                multiple: true,
+                placeholder: 'No row options',
+                options: DEFAULT_OPTIONS,
+            },
+            rowProps: { options: [] },
+        })
+        await emptyMulti.find('[data-tabula-editable-trigger]').trigger('click')
+        expect(emptyMulti.find('[role="listbox"]').exists()).toBe(false)
+        expect(emptyMulti.find('p').text()).toBe('No row options')
+        emptyMulti.unmount()
+
+        // 5. buildRowCellProps forwards rowProps alongside merged componentProps
+        const col = createColumnSchema({
+            key: 'category_subcategories',
+            component: {
+                name: 'tabula:select',
+                props: { multiple: true, options: DEFAULT_OPTIONS },
+                interactions: [],
+            },
+        })
+        const row = createTableRow({
+            _key: 'r1',
+            _component_props: {
+                category_subcategories: {
+                    options: [{ value: 'a', label: 'A' }],
+                },
+            },
+            cells: { category_subcategories: ['a'] },
+        })
+        const mockTable = {
+            busyCells: ref(new Set<string>()),
+            cellErrors: ref<Record<string, string>>({}),
+            invokeCellInteraction: vi.fn(),
+            validateCellInteraction: vi.fn(),
+        } as unknown as UseServerTableReturn
+        const built = buildRowCellProps(mockTable, row, col)
+        expect(built.rowProps).toEqual({ options: [{ value: 'a', label: 'A' }] })
+        expect(built.componentProps['options']).toEqual([{ value: 'a', label: 'A' }])
+    })
+
+    it('truncates multi-select pills beyond maxVisibleTags in read-only and editable modes and disables truncation when null', () => {
+        const fourOptions = [...DEFAULT_OPTIONS]
+        const fourValues = ['vip', 'fast', 'eu', '0']
+
+        // Default cap of 3 when max_visible_tags is omitted (read-only)
+        const { wrapper: defaultReadonly } = mountSelectCell({
+            value: fourValues,
+            allowedInteractions: [],
+            componentProps: {
+                multiple: true,
+                options: fourOptions,
+            },
+        })
+        expect(defaultReadonly.findAll('span.rounded-full')).toHaveLength(3)
+        const readonlyTrigger = defaultReadonly.find('[data-tabula-multiselect-overflow-trigger]')
+        expect(readonlyTrigger.exists()).toBe(true)
+        expect(readonlyTrigger.text()).toBe('+1 more')
+        expect(readonlyTrigger.attributes('aria-label')).toBe('View all 4 selected items')
+        expect(readonlyTrigger.attributes('aria-haspopup')).toBe('dialog')
+        expect(readonlyTrigger.attributes('aria-expanded')).toBe('false')
+        expect(readonlyTrigger.attributes('data-tabula-stop-row-click')).toBeDefined()
+        defaultReadonly.unmount()
+
+        // Explicit max_visible_tags: 2 in editable mode
+        const { wrapper: customEditable } = mountSelectCell({
+            value: fourValues,
+            allowedInteractions: ['update'],
+            componentProps: {
+                multiple: true,
+                max_visible_tags: 2,
+                options: fourOptions,
+            },
+        })
+        expect(
+            customEditable.findAll('span.rounded-full > span').map((el) => el.text()),
+        ).toEqual(['VIP', 'Express'])
+        const editableOverflow = customEditable.find('[data-tabula-multiselect-overflow-trigger]')
+        expect(editableOverflow.exists()).toBe(true)
+        expect(editableOverflow.text()).toBe('+2 more')
+        expect(editableOverflow.attributes('aria-label')).toBe('View all 4 selected items')
+        customEditable.unmount()
+
+        // Non-positive max_visible_tags clamps to >= 1
+        const { wrapper: clamped } = mountSelectCell({
+            value: fourValues,
+            allowedInteractions: [],
+            componentProps: {
+                multiple: true,
+                max_visible_tags: 0,
+                options: fourOptions,
+            },
+        })
+        expect(clamped.findAll('span.rounded-full')).toHaveLength(1)
+        expect(clamped.find('[data-tabula-multiselect-overflow-trigger]').text()).toBe('+3 more')
+        clamped.unmount()
+
+        // max_visible_tags: null disables truncation completely
+        const { wrapper: unlimited } = mountSelectCell({
+            value: fourValues,
+            allowedInteractions: [],
+            componentProps: {
+                multiple: true,
+                max_visible_tags: null,
+                options: fourOptions,
+            },
+        })
+        expect(unlimited.findAll('span.rounded-full')).toHaveLength(4)
+        expect(unlimited.find('[data-tabula-multiselect-overflow-trigger]').exists()).toBe(false)
+        unlimited.unmount()
+    })
+
+    it('opens accessible read-only View All modal via Teleport and restores focus on Close, backdrop click, and Escape', async () => {
+        const { wrapper } = mountSelectCell({
+            value: ['vip', 'fast', 'eu', '0'],
+            colLabel: 'Order Tags',
+            allowedInteractions: [],
+            attachToBody: true,
+            componentProps: {
+                multiple: true,
+                max_visible_tags: 2,
+                options: DEFAULT_OPTIONS,
+            },
+        })
+
+        const overflowBtn = wrapper.find('[data-tabula-multiselect-overflow-trigger]')
+        ;(overflowBtn.element as HTMLElement).focus()
+        await overflowBtn.trigger('click')
+        await nextTick()
+
+        expect(overflowBtn.attributes('aria-expanded')).toBe('true')
+        const modal = document.querySelector('[data-tabula-multiselect-modal]') as HTMLElement | null
+        expect(modal).not.toBeNull()
+        expect(wrapper.find('[data-tabula-multiselect-modal]').exists()).toBe(false)
+        expect(modal?.getAttribute('role')).toBe('dialog')
+        expect(modal?.getAttribute('aria-modal')).toBe('true')
+        const labelledBy = modal?.getAttribute('aria-labelledby')
+        expect(labelledBy).toBeTruthy()
+        expect(document.getElementById(labelledBy!)?.textContent?.trim()).toBe('Order Tags')
+
+        // Read-only modal lists all 4 selected pills, hides search (<=6), and has no edit/remove controls
+        expect(modal?.textContent).toContain('VIP')
+        expect(modal?.textContent).toContain('Express')
+        expect(modal?.textContent).toContain('EU VAT')
+        expect(modal?.textContent).toContain('Tier Zero')
+        expect(modal?.querySelector('[data-tabula-multiselect-modal-search]')).toBeNull()
+        expect(modal?.querySelector('button[aria-label^="Remove "]')).toBeNull()
+        expect(modal?.querySelector('[data-tabula-multiselect-modal-option]')).toBeNull()
+
+        // Close button dismisses and restores focus to overflow trigger
+        const closeBtn = modal?.querySelector<HTMLButtonElement>('button[aria-label="Close"]')
+        expect(closeBtn).not.toBeNull()
+        closeBtn?.click()
+        await nextTick()
+        await nextTick()
+        expect(document.querySelector('[data-tabula-multiselect-modal]')).toBeNull()
+        expect(overflowBtn.attributes('aria-expanded')).toBe('false')
+        expect(document.activeElement).toBe(overflowBtn.element)
+
+        // Backdrop click dismisses and restores focus
+        await overflowBtn.trigger('click')
+        await nextTick()
+        const modal2 = document.querySelector('[data-tabula-multiselect-modal]')
+        expect(modal2).not.toBeNull()
+        modal2?.parentElement?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        await nextTick()
+        await nextTick()
+        expect(document.querySelector('[data-tabula-multiselect-modal]')).toBeNull()
+        expect(document.activeElement).toBe(overflowBtn.element)
+
+        // Escape dismisses and restores focus
+        await overflowBtn.trigger('click')
+        await nextTick()
+        expect(document.querySelector('[data-tabula-multiselect-modal]')).not.toBeNull()
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        await nextTick()
+        await nextTick()
+        expect(document.querySelector('[data-tabula-multiselect-modal]')).toBeNull()
+        expect(document.activeElement).toBe(overflowBtn.element)
+
+        wrapper.unmount()
+    })
+
+    it('supports modal_title, search filtering (>6), remove × and option toggle inside editable modal, and falls back focus to triggerEl when overflow unmounts', async () => {
+        const eightOptions = [
+            { value: 'p1', label: 'Electronics > Phones', tone: 'info' },
+            { value: 'p2', label: 'Electronics > Laptops', tone: 'info' },
+            { value: 'p3', label: 'Electronics > Audio', tone: 'info' },
+            { value: 'p4', label: 'Electronics > Monitors', tone: 'info' },
+            { value: 'p5', label: 'Electronics > Docks', tone: 'info' },
+            { value: 'p6', label: 'Electronics > Routers', tone: 'info' },
+            { value: 'p7', label: 'Electronics > Cables', tone: 'info' },
+            { value: 'p8', label: 'Electronics > Chargers', tone: 'info' },
+        ] as const
+
+        const { wrapper, invokeMock } = mountSelectCell({
+            value: ['p1', 'p2', 'p3'],
+            colKey: 'category_subcategories',
+            colLabel: 'Category > Subcategory',
+            allowedInteractions: ['update'],
+            attachToBody: true,
+            componentProps: {
+                multiple: true,
+                max_visible_tags: 2,
+                modal_title: 'Assigned Subcategories',
+                options: eightOptions,
+            },
+        })
+
+        await wrapper.find('[data-tabula-multiselect-overflow-trigger]').trigger('click')
+        await nextTick()
+
+        const modal = document.querySelector('[data-tabula-multiselect-modal]') as HTMLElement | null
+        expect(modal).not.toBeNull()
+        const headingId = modal?.getAttribute('aria-labelledby')
+        expect(document.getElementById(headingId!)?.textContent?.trim()).toBe('Assigned Subcategories')
+
+        // Filter input appears because optionsList.length (8) > 6
+        const searchInput = modal?.querySelector<HTMLInputElement>(
+            '[data-tabula-multiselect-modal-search]',
+        )
+        expect(searchInput).not.toBeNull()
+        expect(searchInput?.type).toBe('search')
+
+        // Filter case-insensitively by label/value
+        if (searchInput) {
+            searchInput.value = 'routers'
+            searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+            await nextTick()
+        }
+        const filteredOptionBtns = modal?.querySelectorAll<HTMLButtonElement>(
+            '[data-tabula-multiselect-modal-option]',
+        )
+        expect(filteredOptionBtns).toHaveLength(1)
+        expect(filteredOptionBtns?.[0]?.textContent?.trim()).toBe('Electronics > Routers')
+
+        // Toggle option directly inside modal without closing it
+        filteredOptionBtns?.[0]?.click()
+        await flushPromises()
+        expect(invokeMock).toHaveBeenCalledWith(
+            'update',
+            { value: ['p1', 'p2', 'p3', 'p6'] },
+            { optimisticValue: ['p1', 'p2', 'p3', 'p6'] },
+        )
+        expect(document.querySelector('[data-tabula-multiselect-modal]')).not.toBeNull()
+
+        // Clear filter and remove items so count drops to <= max_visible_tags (2), unmounting overflow trigger
+        if (searchInput) {
+            searchInput.value = ''
+            searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+            await nextTick()
+        }
+        const removeP3 = modal?.querySelector<HTMLButtonElement>(
+            'button[aria-label="Remove Electronics > Audio"]',
+        )
+        expect(removeP3).not.toBeNull()
+        removeP3?.focus()
+        removeP3?.click()
+        await flushPromises()
+
+        await wrapper.setProps({ hostValue: ['p1', 'p2'] })
+        await nextTick()
+
+        // Modal stays open and focus stays inside modal even after remove button unmounted
+        expect(document.querySelector('[data-tabula-multiselect-modal]')).not.toBeNull()
+        expect(modal?.contains(document.activeElement)).toBe(true)
+        expect(wrapper.find('[data-tabula-multiselect-overflow-trigger]').exists()).toBe(false)
+
+        // Closing modal now restores focus to triggerEl because overflowTriggerEl unmounted
+        const closeBtn = modal?.querySelector<HTMLButtonElement>('button[aria-label="Close"]')
+        closeBtn?.click()
+        await nextTick()
+        await nextTick()
+        expect(document.querySelector('[data-tabula-multiselect-modal]')).toBeNull()
+        expect(document.activeElement).toBe(
+            wrapper.find('[data-tabula-editable-trigger]').element,
+        )
+
+        // Row change closes modal
+        await wrapper.setProps({ hostValue: ['p1', 'p2', 'p3'] })
+        await wrapper.find('[data-tabula-multiselect-overflow-trigger]').trigger('click')
+        await nextTick()
+        expect(document.querySelector('[data-tabula-multiselect-modal]')).not.toBeNull()
+        await wrapper.setProps({ hostRowKey: 'row_2' })
+        await nextTick()
+        expect(document.querySelector('[data-tabula-multiselect-modal]')).toBeNull()
+
+        // Losing update permission closes modal
+        await wrapper.find('[data-tabula-multiselect-overflow-trigger]').trigger('click')
+        await nextTick()
+        expect(document.querySelector('[data-tabula-multiselect-modal]')).not.toBeNull()
+        await wrapper.setProps({ hostAllowed: [] })
+        await nextTick()
+        expect(document.querySelector('[data-tabula-multiselect-modal]')).toBeNull()
+
+        wrapper.unmount()
+
+        // Search input also appears when selectedItems.length > 6 even if optionsList <= 6,
+        // and whitespace-only modal_title falls back to column.label
+        const { wrapper: manySelected } = mountSelectCell({
+            value: ['s1', 's2', 's3', 's4', 's5', 's6', 's7'],
+            colLabel: 'All Selected Tags',
+            allowedInteractions: [],
+            attachToBody: true,
+            componentProps: {
+                multiple: true,
+                max_visible_tags: 2,
+                modal_title: '   ',
+                options: [],
+            },
+        })
+        await manySelected.find('[data-tabula-multiselect-overflow-trigger]').trigger('click')
+        await nextTick()
+        const manyModal = document.querySelector('[data-tabula-multiselect-modal]')
+        const manyHeadingId = manyModal?.getAttribute('aria-labelledby')
+        expect(document.getElementById(manyHeadingId!)?.textContent?.trim()).toBe(
+            'All Selected Tags',
+        )
+        const manySearch = manyModal?.querySelector<HTMLInputElement>(
+            '[data-tabula-multiselect-modal-search]',
+        )
+        expect(manySearch).not.toBeNull()
+        if (manySearch) {
+            manySearch.value = 's7'
+            manySearch.dispatchEvent(new Event('input', { bubbles: true }))
+            await nextTick()
+        }
+        expect(manyModal?.textContent).toContain('s7')
+        expect(manyModal?.textContent).not.toContain('s1')
+        manySelected.unmount()
     })
 })

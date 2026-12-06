@@ -9,6 +9,7 @@ use App\Models\CatalogSubcategory;
 use App\Models\Product;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Tabula\AbstractTable;
 use Tabula\Columns\TextColumn;
 use Tabula\Components\Cells\CodeCell;
@@ -18,7 +19,6 @@ use Tabula\Enums\ExecutionMode;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\TransportMode;
 use Tabula\Exports\ExportConfig;
-use Tabula\Exports\ExportValueExtractor;
 use Tabula\Exports\XlsxLookupSheet;
 use Tabula\Imports\ImportColumn;
 use Tabula\Imports\ImportConfig;
@@ -42,7 +42,7 @@ final class RelationshipsNestedProductsTable extends AbstractTable
      */
     public function query(): Builder
     {
-        return Product::query()->with(['categories.subcategories']);
+        return Product::query()->with(['categories.subcategories', 'subcategories']);
     }
 
     public function configure(TableConfig $config): void
@@ -80,49 +80,97 @@ final class RelationshipsNestedProductsTable extends AbstractTable
                 ->sortable()
                 ->searchable(),
 
-            // 34. Nested Parent (#1): Multi-select sync of parent categories
+            // 34. Nested Parent (#1): Multi-select sync of parent categories + orphan subcategory cleanup
             TextColumn::make('categories', 'Categories')
                 ->attribute('categories')
-                ->with(['categories'])
+                ->with(['categories.subcategories', 'subcategories'])
                 ->exportFormat(static fn (mixed $value, Product $product): string => $product->categories->pluck('name')->implode(', '))
                 ->component(
                     SelectCell::make()
                         ->multiple()
+                        ->maxVisibleTags(2)
+                        ->modalTitle('Assigned Categories')
                         ->syncRelation('categories', lookupColumn: 'name')
                         ->options(static fn (): array => CatalogCategory::query()
                             ->orderBy('name')
                             ->pluck('name', 'name')
                             ->all())
-                        ->authorize($canMutate),
+                        ->authorize($canMutate)
+                        ->saveUsing(static function (Product $product, mixed $value): void {
+                            DB::transaction(static function () use ($product, $value): void {
+                                $categoryNames = is_array($value)
+                                    ? array_values(array_unique(array_map('strval', $value)))
+                                    : [];
+
+                                $categoryIds = $categoryNames === []
+                                    ? []
+                                    : CatalogCategory::query()
+                                        ->whereIn('name', $categoryNames)
+                                        ->pluck('id')
+                                        ->map(static fn (mixed $id): int => (int) $id)
+                                        ->all();
+
+                                $product->categories()->sync($categoryIds);
+
+                                if ($categoryIds === []) {
+                                    $product->subcategories()->sync([]);
+                                } else {
+                                    $allowedSubcategoryIds = DB::table('catalog_category_subcategory')
+                                        ->whereIn('catalog_category_id', $categoryIds)
+                                        ->pluck('catalog_subcategory_id')
+                                        ->map(static fn (mixed $id): int => (int) $id)
+                                        ->unique()
+                                        ->values()
+                                        ->all();
+
+                                    $currentSubcategoryIds = $product->subcategories()
+                                        ->pluck('catalog_subcategories.id')
+                                        ->map(static fn (mixed $id): int => (int) $id)
+                                        ->all();
+
+                                    $orphanIds = array_values(array_diff($currentSubcategoryIds, $allowedSubcategoryIds));
+
+                                    if ($orphanIds !== []) {
+                                        $product->subcategories()->detach($orphanIds);
+                                    }
+                                }
+
+                                $product->unsetRelation('categories');
+                                $product->unsetRelation('subcategories');
+                            });
+                        }),
                 ),
 
-            // 35. Nested Parent > Child (#2): Multi-select sync of 2-level hierarchy
+            // 35. Nested Parent > Child (#2): Per-row category-scoped unsettable subcategories
             TextColumn::make('category_subcategories', 'Category > Subcategory')
-                ->attribute('categories')
-                ->with(['categories.subcategories'])
-                ->exportHierarchy('categories.subcategories', 'name', 'name')
-                ->exportSeparator(', ')
+                ->value(static fn (Product $product): array => self::formatProductSubcategoryTokens($product))
+                ->with(['categories.subcategories', 'subcategories'])
+                ->exportFormat(static fn (mixed $value, Product $product): string => implode(', ', self::formatProductSubcategoryTokens($product)))
                 ->component(
                     SelectCell::make()
                         ->multiple()
-                        ->syncNestedRelation('categories.subcategories', 'name', 'name', detachChildren: false)
-                        ->options(static fn (): array => self::nestedCategoryOptions())
-                        ->authorize($canMutate),
+                        ->maxVisibleTags(2)
+                        ->modalTitle('Assigned Subcategories')
+                        ->optionsForRow(static fn (Product $product): array => self::rowSubcategoryOptions($product))
+                        ->authorize($canMutate)
+                        ->saveUsing(static function (Product $product, mixed $value): void {
+                            DB::transaction(static function () use ($product, $value): void {
+                                $product->load(['categories.subcategories', 'subcategories']);
+
+                                $selectedTokens = is_array($value)
+                                    ? array_values(array_unique(array_map('strval', $value)))
+                                    : [];
+
+                                self::syncProductSubcategoriesFromTokens($product, $selectedTokens);
+                            });
+                        }),
                 ),
 
-            // 36. Nested Export / Pill Display (#3): Hierarchical pill list + exportHierarchy
+            // 36. Nested Export / Pill Display (#3): Hierarchical pill list from assigned product subcategories
             TextColumn::make('hierarchy_path', 'Hierarchy Path')
-                ->value(static fn (Product $product): string => ExportValueExtractor::extractHierarchy(
-                    $product,
-                    'categories.subcategories',
-                    'name',
-                    'name',
-                    ' > ',
-                    ' | ',
-                ))
-                ->with(['categories.subcategories'])
-                ->exportHierarchy('categories.subcategories', 'name', 'name')
-                ->exportSeparator(', ')
+                ->value(static fn (Product $product): string => implode(' | ', self::formatProductSubcategoryTokens($product)))
+                ->with(['categories.subcategories', 'subcategories'])
+                ->exportFormat(static fn (mixed $value, Product $product): string => implode(', ', self::formatProductSubcategoryTokens($product)))
                 ->component(TagListCell::make()->separator(' | ')->maxVisible(4)),
         ];
     }
@@ -199,6 +247,24 @@ final class RelationshipsNestedProductsTable extends AbstractTable
                     'is_active' => true,
                     'sort_order' => ((int) Product::query()->max('sort_order')) + 1,
                 ]);
+            })
+            ->afterRow(static function (Product $product, array $validatedRow): void {
+                $product->load('categories.subcategories');
+                $raw = $validatedRow['category_subcategories'] ?? null;
+
+                if ($raw === null || $raw === '') {
+                    $product->subcategories()->sync([]);
+                    $product->unsetRelation('subcategories');
+
+                    return;
+                }
+
+                $tokens = array_values(array_unique(array_filter(
+                    array_map('trim', explode(',', (string) $raw)),
+                    static fn (string $token): bool => $token !== '',
+                )));
+
+                self::syncProductSubcategoriesFromTokens($product, $tokens);
             });
     }
 
@@ -231,21 +297,75 @@ final class RelationshipsNestedProductsTable extends AbstractTable
     /**
      * @return array<string, string>
      */
-    private static function nestedCategoryOptions(): array
+    private static function rowSubcategoryOptions(Product $product): array
     {
         $options = [];
-        $categories = CatalogCategory::query()
-            ->with(['subcategories' => static fn ($q) => $q->orderBy('name')])
-            ->orderBy('name')
-            ->get();
 
-        foreach ($categories as $category) {
-            foreach ($category->subcategories as $subcategory) {
+        foreach ($product->categories->sortBy('name') as $category) {
+            foreach ($category->subcategories->sortBy('name') as $subcategory) {
                 $token = "{$category->name} > {$subcategory->name}";
                 $options[$token] = $token;
             }
         }
 
         return $options;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function formatProductSubcategoryTokens(Product $product): array
+    {
+        $assignedIds = array_flip(
+            $product->subcategories
+                ->pluck('id')
+                ->map(static fn (mixed $id): int => (int) $id)
+                ->all(),
+        );
+
+        if ($assignedIds === []) {
+            return [];
+        }
+
+        $tokens = [];
+
+        foreach ($product->categories->sortBy('name') as $category) {
+            foreach ($category->subcategories->sortBy('name') as $subcategory) {
+                if (isset($assignedIds[(int) $subcategory->id])) {
+                    $token = "{$category->name} > {$subcategory->name}";
+
+                    if (! in_array($token, $tokens, true)) {
+                        $tokens[] = $token;
+                    }
+                }
+            }
+        }
+
+        return $tokens;
+    }
+
+    /**
+     * @param  list<string>  $tokens
+     */
+    private static function syncProductSubcategoriesFromTokens(Product $product, array $tokens): void
+    {
+        $allowedByToken = [];
+
+        foreach ($product->categories as $category) {
+            foreach ($category->subcategories as $subcategory) {
+                $allowedByToken["{$category->name} > {$subcategory->name}"] = (int) $subcategory->id;
+            }
+        }
+
+        $subIds = [];
+
+        foreach ($tokens as $token) {
+            if (isset($allowedByToken[$token])) {
+                $subIds[] = $allowedByToken[$token];
+            }
+        }
+
+        $product->subcategories()->sync(array_values(array_unique($subIds)));
+        $product->unsetRelation('subcategories');
     }
 }

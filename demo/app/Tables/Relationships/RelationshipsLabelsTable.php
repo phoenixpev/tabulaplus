@@ -96,6 +96,7 @@ final class RelationshipsLabelsTable extends AbstractTable
                 ->component(
                     SelectCell::make()
                         ->multiple()
+                        ->maxVisibleTags(2)
                         ->syncRelation('labeledOrders', lookupColumn: 'order_number')
                         ->options(static fn (): array => Order::query()
                             ->orderBy('order_number')

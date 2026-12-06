@@ -278,6 +278,7 @@ final class RelationshipsOrdersTable extends AbstractTable
                 ->component(
                     SelectCell::make()
                         ->multiple()
+                        ->maxVisibleTags(2)
                         ->syncRelation('tags', lookupColumn: 'slug')
                         ->options(static fn (): array => Tag::query()
                             ->orderBy('name')
@@ -492,6 +493,7 @@ final class RelationshipsOrdersTable extends AbstractTable
                 ->component(
                     SelectCell::make()
                         ->multiple()
+                        ->maxVisibleTags(2)
                         ->syncRelation('morphLabels', lookupColumn: 'slug')
                         ->options(static fn (): array => CatalogLabel::query()
                             ->orderBy('name')

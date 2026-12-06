@@ -294,6 +294,7 @@ export interface CellComponentProps<
     row: TableRow<TCells>
     column: ColumnSchema
     componentProps: TComponentProps
+    rowProps?: Record<string, unknown> | undefined
     allowedInteractions: readonly string[]
     isBusy: boolean
     error: string | null

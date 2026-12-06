@@ -1478,6 +1478,136 @@ final class EditableCellRelationsHttpTest extends TestCase
         $this->assertSame([], $loadedOrder->tags->pluck('id')->all());
     }
 
+    public function test_select_cell_options_for_row_and_multiselect_overflow_schema_props(): void
+    {
+        $orderA = RelOrder::create(['order_number' => 'REL-OPT-A', 'status' => 'pending', 'flags' => ['php']]);
+        $orderB = RelOrder::create(['order_number' => 'REL-OPT-B', 'status' => 'shipped', 'flags' => ['rust']]);
+
+        Route::table('/rel-editable/row-options', RelRowOptionsTable::class)->name('rel.row_options');
+
+        $res = $this->getJson('/rel-editable/row-options?q_flag=1')->assertOk();
+        $columns = collect($res->json('schema.columns'))->keyBy('key');
+
+        $this->assertNull($columns['row_scoped_single']['component']['props']['max_visible_tags']);
+        $this->assertNull($columns['row_scoped_single']['component']['props']['modal_title']);
+
+        $this->assertSame(3, $columns['multi_default_overflow']['component']['props']['max_visible_tags']);
+        $this->assertNull($columns['multi_default_overflow']['component']['props']['modal_title']);
+
+        $this->assertSame(2, $columns['row_scoped_multi']['component']['props']['max_visible_tags']);
+        $this->assertSame('Scoped Flags', $columns['row_scoped_multi']['component']['props']['modal_title']);
+
+        $this->assertSame(1, $columns['multi_clamped']['component']['props']['max_visible_tags']);
+        $this->assertNull($columns['multi_clamped']['component']['props']['modal_title']);
+
+        $this->assertNull($columns['multi_disabled_overflow']['component']['props']['max_visible_tags']);
+
+        $rows = collect($res->json('data'));
+        $rowA = $rows->firstWhere('cells.order_number', 'REL-OPT-A');
+        $rowB = $rows->firstWhere('cells.order_number', 'REL-OPT-B');
+
+        $this->assertSame([
+            ['value' => 'a_opt', 'label' => 'A Option'],
+            ['value' => 'shared', 'label' => 'Shared'],
+        ], $rowA['_component_props']['row_scoped_single']['options']);
+        $this->assertSame([
+            ['value' => 'b_opt', 'label' => 'B Option'],
+        ], $rowB['_component_props']['row_scoped_single']['options']);
+
+        $this->assertSame([
+            ['value' => 'php', 'label' => 'PHP (1)'],
+            ['value' => 'vue', 'label' => 'Vue (1)'],
+        ], $rowA['_component_props']['row_scoped_multi']['options']);
+        $this->assertSame([
+            ['value' => 'rust', 'label' => 'Rust (1)'],
+        ], $rowB['_component_props']['row_scoped_multi']['options']);
+
+        $this->assertSame(['options' => []], $rowA['_component_props']['row_scoped_empty']);
+        $this->assertSame([
+            ['value' => 'req_a', 'label' => 'Req A'],
+        ], $rowA['_component_props']['row_scoped_req_first']['options']);
+        $this->assertSame([
+            ['value' => 'only_req', 'label' => 'Only Req (1)'],
+        ], $rowA['_component_props']['row_scoped_req_only']['options']);
+
+        // Cross-row option rejected with 422 on single select
+        $this->postJson('/rel-editable/row-options/set', [
+            'operation' => 'component_interaction',
+            'row_key' => $rowA['_key'],
+            'column' => 'row_scoped_single',
+            'interaction' => 'update',
+            'payload' => ['value' => 'b_opt'],
+        ])->assertStatus(422)->assertJsonValidationErrors(['value']);
+
+        // Valid row-specific option succeeds on Row A
+        $this->postJson('/rel-editable/row-options/set', [
+            'operation' => 'component_interaction',
+            'row_key' => $rowA['_key'],
+            'column' => 'row_scoped_single',
+            'interaction' => 'update',
+            'payload' => ['value' => 'a_opt'],
+        ])->assertOk()->assertJsonPath('row.cells.row_scoped_single', 'a_opt');
+        $this->assertSame('a_opt', $orderA->fresh()->status);
+
+        // Row A's option rejected on Row B
+        $this->postJson('/rel-editable/row-options/set', [
+            'operation' => 'component_interaction',
+            'row_key' => $rowB['_key'],
+            'column' => 'row_scoped_single',
+            'interaction' => 'update',
+            'payload' => ['value' => 'a_opt'],
+        ])->assertStatus(422)->assertJsonValidationErrors(['value']);
+
+        // Cross-row multi-select option rejected with 422
+        $this->postJson('/rel-editable/row-options/set', [
+            'operation' => 'component_interaction',
+            'row_key' => $rowA['_key'],
+            'column' => 'row_scoped_multi',
+            'interaction' => 'update',
+            'payload' => ['value' => ['rust']],
+        ])->assertStatus(422)->assertJsonValidationErrors(['value.0']);
+
+        // Valid row-specific multi-select options succeed
+        $this->postJson('/rel-editable/row-options/set', [
+            'operation' => 'component_interaction',
+            'row_key' => $rowA['_key'],
+            'column' => 'row_scoped_multi',
+            'interaction' => 'update',
+            'payload' => ['value' => ['php', 'vue']],
+        ])->assertOk()->assertJsonPath('row.cells.row_scoped_multi', ['php', 'vue']);
+        $this->assertSame(['php', 'vue'], $orderA->fresh()->flags);
+
+        // Empty row-specific options reject any value
+        $this->postJson('/rel-editable/row-options/set', [
+            'operation' => 'component_interaction',
+            'row_key' => $rowA['_key'],
+            'column' => 'row_scoped_empty',
+            'interaction' => 'update',
+            'payload' => ['value' => ['anything']],
+        ])->assertStatus(422)->assertJsonValidationErrors(['value.0']);
+
+        // Batch interaction enforces per-row Rule::in validation for each row independently
+        $this->postJson('/rel-editable/row-options/set', [
+            'operation' => 'batch_component_interaction',
+            'changes' => [
+                [
+                    'row_key' => $rowA['_key'],
+                    'column' => 'row_scoped_single',
+                    'interaction' => 'update',
+                    'payload' => ['value' => 'shared'],
+                ],
+                [
+                    'row_key' => $rowB['_key'],
+                    'column' => 'row_scoped_single',
+                    'interaction' => 'update',
+                    'payload' => ['value' => 'a_opt'],
+                ],
+            ],
+        ])->assertStatus(422);
+        $this->assertSame('a_opt', $orderA->fresh()->status);
+        $this->assertSame('shipped', $orderB->fresh()->status);
+    }
+
     private function expectInvalidMorphConfig(callable $callback): void
     {
         try {
@@ -2475,5 +2605,87 @@ final class RelNestedChainPartialItemsTable extends AbstractTable
     public function configure(TableConfig $config): void
     {
         $config->allowBatchCellEditing(enabled: true, transactional: false);
+    }
+}
+
+final class RelRowOptionsTable extends AbstractTable
+{
+    public function authorize(Request $request): bool
+    {
+        return true;
+    }
+
+    public function query(): Builder
+    {
+        return RelOrder::query()->orderBy('id');
+    }
+
+    public function columns(): array
+    {
+        return [
+            TextColumn::make('order_number'),
+            Column::make('row_scoped_single')
+                ->attribute('status')
+                ->component(
+                    SelectCell::make()
+                        ->optionsForRow(static fn (RelOrder $row): array => $row->order_number === 'REL-OPT-A'
+                            ? ['a_opt' => 'A Option', 'shared' => 'Shared']
+                            : ['b_opt' => 'B Option'])
+                        ->saveUsing(static function (RelOrder $row, mixed $value): void {
+                            $row->forceFill(['status' => (string) $value])->save();
+                        }),
+                ),
+            Column::make('row_scoped_multi')
+                ->attribute('flags')
+                ->component(
+                    SelectCell::make()
+                        ->multiple()
+                        ->maxVisibleTags(2)
+                        ->modalTitle('  Scoped Flags  ')
+                        ->optionsForRow(static fn (RelOrder $row, Request $request): array => $row->order_number === 'REL-OPT-A'
+                            ? [
+                                'php' => 'PHP ('.$request->query('q_flag', '0').')',
+                                'vue' => 'Vue ('.$request->query('q_flag', '0').')',
+                            ]
+                            : [
+                                'rust' => 'Rust ('.$request->query('q_flag', '0').')',
+                            ])
+                        ->saveUsing(static function (RelOrder $row, mixed $value): void {
+                            $row->forceFill(['flags' => is_array($value) ? $value : []])->save();
+                        }),
+                ),
+            Column::make('multi_default_overflow')
+                ->attribute('flags')
+                ->component(SelectCell::make()->multiple()->options(['php' => 'PHP'])),
+            Column::make('multi_clamped')
+                ->attribute('flags')
+                ->component(SelectCell::make()->multiple()->maxVisibleTags(0)->modalTitle('   ')->options(['php' => 'PHP'])),
+            Column::make('multi_disabled_overflow')
+                ->attribute('flags')
+                ->component(SelectCell::make()->multiple()->maxVisibleTags(null)->options(['php' => 'PHP'])),
+            Column::make('row_scoped_empty')
+                ->attribute('flags')
+                ->component(
+                    SelectCell::make()
+                        ->multiple()
+                        ->optionsForRow(static fn (): array => []),
+                ),
+            Column::make('row_scoped_req_first')
+                ->attribute('status')
+                ->component(
+                    SelectCell::make()
+                        ->optionsForRow(static fn (Request $request, RelOrder $row): array => $row->order_number === 'REL-OPT-A'
+                            ? ['req_a' => 'Req A']
+                            : ['req_b' => 'Req B']),
+                ),
+            Column::make('row_scoped_req_only')
+                ->attribute('status')
+                ->component(
+                    SelectCell::make()
+                        ->optionsForRow(static fn (Request $request): array => [
+                            'only_req' => 'Only Req ('.$request->query('q_flag', '0').')',
+                        ]),
+                ),
+        ];
     }
 }

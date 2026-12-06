@@ -7,6 +7,7 @@ namespace Tabula\Imports;
 use Closure;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use ReflectionFunction;
 use ReflectionNamedType;
@@ -47,6 +48,8 @@ class ImportConfig
     protected array $upsertBy = [];
 
     protected ?Closure $handleRow = null;
+
+    protected ?Closure $afterRow = null;
 
     protected ?string $queue = null;
 
@@ -202,6 +205,16 @@ class ImportConfig
         return $this;
     }
 
+    /**
+     * @param  Closure(Model, array<string, mixed>, Request, bool): mixed  $callback
+     */
+    public function afterRow(Closure $callback): static
+    {
+        $this->afterRow = $callback;
+
+        return $this;
+    }
+
     public function queue(?string $queue): static
     {
         $this->queue = $queue;
@@ -311,6 +324,11 @@ class ImportConfig
     public function getHandleRow(): ?Closure
     {
         return $this->handleRow;
+    }
+
+    public function getAfterRow(): ?Closure
+    {
+        return $this->afterRow;
     }
 
     public function getQueue(): ?string
