@@ -1,31 +1,43 @@
 # Tabula (`resurgencebird/tabulaplus`)
 
-Backend-driven server tables for Laravel, Inertia, Vue 3, TanStack Table v9, and Tailwind CSS v4.
+Backend-driven server tables for **Laravel**, **Inertia**, **Vue 3**, **TanStack Table v9**, and **Tailwind CSS v4**.
 
-Define query, column, filter, search, action, export/import, and pre-fill rules once in PHP (`Tabula\AbstractTable`), register full route sets with `Route::table()`, and render rich or headless tables in Vue 3 via `@tabula` or `@tabula/headless`.
-
-## Stack Compatibility
-
-- **PHP:** `^8.3`
-- **Laravel:** `^12.0|^13.0`
-- **Inertia:** `^2.0|^3.0` (`inertiajs/inertia-laravel` & `@inertiajs/vue3`)
-- **Vue:** `^3.5`
-- **TanStack Table:** `@tanstack/vue-table` `^9.3` (modular v9 `tableFeatures` & `useTable`)
-- **TanStack Query (optional):** `@tanstack/vue-query` `^5.108` (required for the default `tanstack-query` transport)
-- **Tailwind CSS:** `v4` (`@tailwindcss/vite`)
-- **XLSX Exports (optional):** `openspout/openspout` `^4.0|^5.0`
+Define queries, authorization, columns, filters, search, row/bulk actions, inline cell editing, exports/imports, view modes, and initial pre-fill state once in PHP (`Tabula\AbstractTable`). Mount a complete endpoint surface with one `Route::table()` call, and render either the batteries-included `<DataTable>` component or your own custom markup via `@tabula/headless`.
 
 ---
 
-## Installing Directly from Codeberg
+## Philosophy & Architecture
 
-`resurgencebird/tabulaplus` is hosted at Codeberg (`https://codeberg.org/Resurgencebird/tabulaplus.git`, branch `master`).
+- **PHP is the complete source of truth.** Schema, authorization, validation rules, SQL execution, optimistic locking (`_version`), HMAC-SIV row keys (`tb1_...`), and scope chains (`tb_sc_...`) live in PHP. The frontend renders strictly from the serialized `TableInitialPayload`.
+- **Composer-only distribution.** Both PHP (`src/`) and Vue/TypeScript sources (`resources/js/`, `resources/css/`) ship inside the Composer package with **zero committed `dist/` bundles**. Your application's Vite build compiles and tree-shakes Tabula directly via `vite-plugin.mjs`, with **zero external npm icon or date-library dependencies**.
+- **Octane-safe & stateless.** `AbstractTable` instances are immutable-cloned per request via `TableContext`; built-in drivers span URL, session, client storage, and tenant-scoped database persistence.
 
-### 1. Add the VCS repository & require `dev-master`
+> **Full Documentation:** Browse the complete guide suite starting at [`docs/README.md`](docs/README.md).
 
-Using an explicit `"dev-master"` branch constraint works cleanly alongside `"minimum-stability": "stable"` and `"prefer-stable": true`:
+---
 
-**HTTPS (`composer.json`):**
+## Stack Compatibility
+
+| Layer | Requirement | Notes |
+| --- | --- | --- |
+| PHP | `^8.3` | Strict types, readonly DTOs, backed enums |
+| Laravel | `^12.0 \| ^13.0` | `illuminate/*` ^12.0 or ^13.0 |
+| Inertia | `^2.0 \| ^3.0` | `inertiajs/inertia-laravel` & `@inertiajs/vue3` (required for `withPage()` / Inertia transport) |
+| Vue | `^3.5` | `<script setup lang="ts">`, Vue 3.5+ |
+| TanStack Table | `@tanstack/vue-table` `^9.3` | Modular v9 `tableFeatures()` & `useTable()` |
+| TanStack Query *(optional)* | `@tanstack/vue-query` `^5.108` | Required only when using the default `tanstack-query` transport |
+| Tailwind CSS | `v4` (`@tailwindcss/vite`) | CSS-first `@import`, `@source`, `@theme`, `@variant dark` |
+| XLSX Exports *(optional)* | `openspout/openspout` `^4.0 \| ^5.0` | Required only when exporting `.xlsx` spreadsheets |
+
+---
+
+## Installing from Codeberg
+
+`resurgencebird/tabulaplus` is hosted on Codeberg (`https://codeberg.org/Resurgencebird/tabulaplus.git`, default branch `master`).
+
+### 1. Add the VCS repository and require `dev-master`
+
+Using `"resurgencebird/tabulaplus": "dev-master"` lets Composer track `master` while keeping `"minimum-stability": "stable"` and `"prefer-stable": true` in `composer.json`:
 
 ```json
 {
@@ -43,56 +55,30 @@ Using an explicit `"dev-master"` branch constraint works cleanly alongside `"min
 }
 ```
 
-**SSH alternative (`composer.json`):**
-
-```json
-{
-    "repositories": [
-        {
-            "type": "vcs",
-            "url": "ssh://git@codeberg.org/Resurgencebird/tabulaplus.git"
-        }
-    ]
-}
-```
-
-Then install the package:
-
 ```bash
 composer require resurgencebird/tabulaplus:dev-master
 ```
 
-### 2. Install frontend peer dependencies
+### 2. Run the installer & install frontend peers
+
+Install `vue` before `@tanstack/vue-query` in two commands so npm avoids an `ERESOLVE` conflict from `@tanstack/vue-query`'s optional Vue 2 peer (`@vue/composition-api`) without needing `--legacy-peer-deps`:
 
 ```bash
-# Default (tanstack-query transport)
-npm install vue @tanstack/vue-table @tanstack/vue-query
-
-# Or if using Inertia transport
-npm install vue @tanstack/vue-table @inertiajs/vue3
+npm install vue @inertiajs/vue3 @tanstack/vue-table
+npm install @tanstack/vue-query
+php artisan tabula:install --patch
 ```
 
-### 3. Run the installer
+> On a fresh Laravel app without Inertia, Vue, or TypeScript configured yet, also run `composer require inertiajs/inertia-laravel` and `npm install -D @vitejs/plugin-vue @inertiajs/vite typescript vue-tsc`.
 
-```bash
-php artisan tabula:install
-```
-
-Supported flags:
-
-- `--transport=tanstack-query|inertia|fetch` — set default `TABULA_TRANSPORT`
-- `--preferences=client|session|database|null` — set default `TABULA_PREFERENCE_DRIVER`
-- `--patch` — automatically patch `vite.config.ts`, `tsconfig.json`, and `resources/css/app.css`
-- `--migrate` — run published Tabula migrations when using `--preferences=database`
-- `--force` — overwrite existing published config/migration files
-
-### 4. Verify or wire frontend configuration manually
+### 3. Wire Vite & Tailwind CSS v4 (if skipping `--patch`)
 
 **`vite.config.ts`:**
 
 ```ts
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import inertia from '@inertiajs/vite'
 import tailwindcss from '@tailwindcss/vite'
 import laravel from 'laravel-vite-plugin'
 import tabula from './vendor/resurgencebird/tabulaplus/resources/js/vite-plugin.mjs'
@@ -101,29 +87,14 @@ export default defineConfig({
     plugins: [
         laravel({ input: ['resources/css/app.css', 'resources/js/app.ts'], refresh: true }),
         vue(),
+        inertia(),
         tailwindcss(),
         tabula(),
     ],
 })
 ```
 
-**`tsconfig.json`:**
-
-```json
-{
-    "compilerOptions": {
-        "paths": {
-            "@tabula": ["./vendor/resurgencebird/tabulaplus/resources/js/index.ts"],
-            "@tabula/*": ["./vendor/resurgencebird/tabulaplus/resources/js/*"]
-        }
-    },
-    "include": [
-        "resources/js/**/*.ts",
-        "resources/js/**/*.vue",
-        "./vendor/resurgencebird/tabulaplus/resources/js/env.d.ts"
-    ]
-}
-```
+> `inertia()` from `@inertiajs/vite` is required when `resources/js/app.ts` uses Inertia v3 (`createInertiaApp({ pages: './Pages', ... })`) so `vite build` bundles `resources/js/Pages/**/*.vue` into `public/build/manifest.json`. Inertia v2 apps use `resolvePageComponent` instead of `@inertiajs/vite`.
 
 **`resources/css/app.css`:**
 
@@ -132,33 +103,17 @@ export default defineConfig({
 @import "../../vendor/resurgencebird/tabulaplus/resources/css/tabula.css";
 ```
 
-**`resources/js/app.ts`:**
-
-```ts
-import { createInertiaApp } from '@inertiajs/vue3'
-import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
-import { TabulaPlugin } from '@tabula'
-import { createApp, h } from 'vue'
-
-const queryClient = new QueryClient()
-
-createInertiaApp({
-    pages: './Pages',
-    setup({ el, App, props, plugin }) {
-        createApp({ render: () => h(App, props) })
-            .use(plugin)
-            .use(VueQueryPlugin, { queryClient })
-            .use(TabulaPlugin)
-            .mount(el)
-    },
-})
-```
+See [Installation & Setup](docs/guide/01-installation-and-setup.md) for SSH repository configuration, full peer-dependency combinations (`@inertiajs/vue3`, `openspout/openspout`), `tsconfig.json`, `TabulaPlugin` options (`resources/js/app.ts`), custom `vendor-dir`, and multi-stage Docker builds.
 
 ---
 
-## Quick Start
+## Visual Examples & Minimal Snippets
 
-### 1. Define a Table Class (`app/Tables/OrdersTable.php`)
+### 1. Minimal Server Table (5-Minute Quick Start)
+
+Define your query, pagination, search, columns, and filters in one `AbstractTable`, register its endpoints with `Route::table()`, and drop `<DataTable>` into your Inertia page.
+
+**`app/Tables/OrdersTable.php`:**
 
 ```php
 <?php
@@ -167,6 +122,7 @@ declare(strict_types=1);
 
 namespace App\Tables;
 
+use App\Enums\OrderStatus;
 use App\Models\Order;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
@@ -175,8 +131,12 @@ use Tabula\Columns\BadgeColumn;
 use Tabula\Columns\DateColumn;
 use Tabula\Columns\MoneyColumn;
 use Tabula\Columns\TextColumn;
+use Tabula\Components\Cells\EnumCell;
+use Tabula\Enums\DatePreset;
+use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\TransportMode;
+use Tabula\Filters\DateRangeFilter;
 use Tabula\Filters\SelectFilter;
 use Tabula\Search\SearchConfig;
 use Tabula\TableConfig;
@@ -185,12 +145,12 @@ final class OrdersTable extends AbstractTable
 {
     public function authorize(Request $request): bool
     {
-        return true;
+        return $request->user() !== null;
     }
 
     public function query(): Builder
     {
-        return Order::query();
+        return Order::query()->with(['customer']);
     }
 
     public function configure(TableConfig $config): void
@@ -199,6 +159,7 @@ final class OrdersTable extends AbstractTable
             ->paginationMode(PaginationMode::Offset)
             ->transport(TransportMode::TanStackQuery)
             ->inertiaPropName('ordersTable')
+            ->allowMultiSort(true, maxColumns: 3)
             ->perPageOptions([10, 25, 50])
             ->defaultPerPage(10);
     }
@@ -207,7 +168,7 @@ final class OrdersTable extends AbstractTable
     {
         return SearchConfig::make()
             ->columns(['order_number', 'customer_name', 'customer_email'])
-            ->placeholder('Search orders...');
+            ->placeholder('Search order #, customer, or email...');
     }
 
     public function columns(): array
@@ -215,13 +176,16 @@ final class OrdersTable extends AbstractTable
         return [
             TextColumn::make('order_number', 'Order #')->sortable()->searchable()->monospace(),
             TextColumn::make('customer_name', 'Customer')->sortable()->searchable(),
-            BadgeColumn::make('status', 'Status')->sortable()->colors([
-                'pending' => 'warning',
-                'processing' => 'info',
-                'completed' => 'success',
-                'cancelled' => 'danger',
-            ]),
-            MoneyColumn::make('amount_cents', 'Amount')->sortable()->currency('USD')->inCents(),
+            BadgeColumn::make('status', 'Status')
+                ->sortable()
+                ->component(EnumCell::make()->enum(OrderStatus::class)->colors([
+                    'pending' => 'warning',
+                    'processing' => 'info',
+                    'completed' => 'success',
+                    'cancelled' => 'danger',
+                ])),
+            MoneyColumn::make('amount_cents', 'Amount')->sortable()->alignRight()->currencyColumn('currency')->inCents(),
+            DateColumn::make('shipped_at', 'Shipped')->sortable()->nulls(NullsPosition::Last)->unindexedOk(),
             DateColumn::make('ordered_at', 'Ordered')->sortable()->defaultSort('desc'),
         ];
     }
@@ -229,34 +193,275 @@ final class OrdersTable extends AbstractTable
     public function filters(): array
     {
         return [
-            SelectFilter::make('status', 'Status')->options([
-                'pending' => 'Pending',
-                'processing' => 'Processing',
-                'completed' => 'Completed',
-                'cancelled' => 'Cancelled',
+            SelectFilter::make('status', 'Status')->options(OrderStatus::options()),
+            DateRangeFilter::make('ordered_at', 'Order Date')->withPresets([
+                DatePreset::Last7Days,
+                DatePreset::Last30Days,
+                DatePreset::ThisMonth,
+                DatePreset::YearToDate,
             ]),
         ];
     }
 }
 ```
 
-### 2. Register the Route (`routes/web.php`)
-
-`Route::table()` registers the Inertia page endpoint plus data, export, import, filter-options, row-details, and action endpoints. You can also attach server-side pre-fill state with `TablePrefill`:
+**`routes/web.php`:**
 
 ```php
-use App\Models\Order;
 use App\Tables\OrdersTable;
+use Illuminate\Support\Facades\Route;
+
+Route::table('/orders', OrdersTable::class)
+    ->name('orders')
+    ->withPage('Orders/Index');
+```
+
+**`resources/js/Pages/Orders/Index.vue`:**
+
+```vue
+<script setup lang="ts">
+import { DataTable, type TableInitialPayload } from '@tabula'
+
+const props = defineProps<{ ordersTable: TableInitialPayload }>()
+</script>
+
+<template>
+    <DataTable :initial="props.ordersTable" />
+</template>
+```
+
+![Core Orders Table](docs/images/orders-table.png)
+
+> Dive deeper: [Defining Tables & Routing](docs/guide/02-defining-tables-and-routing.md) · [Filtering, Searching, Sorting & Pagination](docs/guide/04-filtering-searching-sorting-pagination.md).
+
+---
+
+### 2. Editable Cells, Related-Model Editing & `TruncatedTextCell` `'i'` Info Button
+
+Tabula includes **24 built-in `CellComponent` classes** covering display cells, server-masked secrets (`MaskedTextCell`), inline editors with optimistic `_version` concurrency, direct related-model saving (`allowRelationSave()`), truncated text with circular `'i'` overlay controls (`FullTextDisplay::Hover`, `Popover`, or `Modal`), and consumer-defined cells (`make:table-component`).
+
+```php
+use App\Tables\Components\QuantityStepperCell;
+use Illuminate\Http\Request;
+use Tabula\Columns\NumberColumn;
+use Tabula\Columns\TextColumn;
+use Tabula\Components\Cells\AvatarCell;
+use Tabula\Components\Cells\EditableTextCell;
+use Tabula\Components\Cells\MaskedTextCell;
+use Tabula\Components\Cells\TruncatedTextCell;
+use Tabula\Enums\FullTextDisplay;
+
+public function columns(): array
+{
+    $canMutate = static fn (Request $request): bool => $request->user()?->can('update', Order::class) === true;
+
+    return [
+        // Custom interactive cell component (`demo:quantity-stepper` / `app:quantity-stepper`)
+        NumberColumn::make('items_count', 'Qty Stepper')
+            ->component(
+                QuantityStepperCell::make()
+                    ->min(1)
+                    ->max(999)
+                    ->authorize($canMutate)
+                    ->saveUsing(fn (Order $order, int $next) => $order->forceFill(['items_count' => $next])->save()),
+            ),
+
+        // Server-masked secret: raw text is never serialized until authorized reveal
+        TextColumn::make('tax_id', 'Customer Tax ID')
+            ->attribute('customer.tax_id')
+            ->with(['customer'])
+            ->component(
+                MaskedTextCell::make()
+                    ->monospace()
+                    ->revealable(authorize: $canMutate, autoHideSeconds: 15, auditEvent: true),
+            ),
+
+        TextColumn::make('customer_avatar', 'Customer')
+            ->attribute('customer.name')
+            ->with(['customer'])
+            ->component(AvatarCell::make()->image('customer.avatar_url')->subtitle('customer.company')->size('sm')),
+
+        // Truncated text with circular 'i' info button (Hover, Popover, or Modal)
+        TextColumn::make('contract_terms', 'Terms')
+            ->component(
+                TruncatedTextCell::make()
+                    ->maxLength(28)
+                    ->infoButton(true)
+                    ->showFullTextIn(FullTextDisplay::Modal)
+                    ->modalTitle('Full Order Details'),
+            ),
+
+        // Direct related-model inline editing on customer.company
+        TextColumn::make('customer_company', 'Customer Company')
+            ->attribute('customer.company')
+            ->with(['customer'])
+            ->component(
+                EditableTextCell::make()
+                    ->allowRelationSave()
+                    ->authorize($canMutate)
+                    ->rules(['required', 'string', 'max:120']),
+            ),
+    ];
+}
+```
+
+![Cell Components Catalog](docs/images/cell-components.png)
+
+> Dive deeper: [Columns & Cell Components](docs/guide/03-columns-and-cell-components.md).
+
+---
+
+### 3. Ellipsis (`⋯`) Row Actions, Cohort Selection & Auto-Pinned Selected Rows
+
+Group secondary row actions under `ActionGroup::ellipsis()`, enforce homogeneous bulk selection cohorts (`matchSelectedBy()`), keep selected rows pinned across pagination (`pinSelectedRows()`), return undoable `ActionResult::undoable()` responses, and add inline creation with `quickCreate()`.
+
+```php
+use Tabula\Actions\ActionContext;
+use Tabula\Actions\ActionField;
+use Tabula\Actions\ActionGroup;
+use Tabula\Actions\ActionResult;
+use Tabula\Actions\BulkAction;
+use Tabula\Actions\DeleteAction;
+use Tabula\Actions\EditAction;
+use Tabula\Actions\FrontendAction;
+use Tabula\Actions\QuickCreateConfig;
+use Tabula\Actions\QuickCreateField;
+use Tabula\Actions\SelectionConfig;
+use Tabula\Enums\ExecutionMode;
+use Tabula\Enums\QuickCreatePosition;
+use Tabula\Summaries\Sum;
+use Tabula\TableConfig;
+
+public function configure(TableConfig $config): void
+{
+    $config->selection(static function (SelectionConfig $selection): void {
+        $selection
+            ->selectableWhen(fn (Order $order): bool => $order->status !== OrderStatus::Cancelled, 'Cancelled orders cannot be selected.')
+            ->matchSelectedBy(['status', 'currency'], 'Selected orders must share the same status and currency.')
+            ->allowSelectAllMatching(true)
+            ->pinSelectedRows(true);
+    })->selectionSummaries([
+        'amount_cents' => Sum::make()->groupByCurrency(),
+    ]);
+}
+
+public function rowActions(): array
+{
+    return [
+        EditAction::make()->fields([ActionField::text('customer_name', 'Customer Name')->required()]),
+        ActionGroup::ellipsis('more', [
+            FrontendAction::make('copy_order', 'Copy Order #')->copy(fn (Order $order) => $order->order_number),
+            DeleteAction::make()->undoable(true, ttlSeconds: 30),
+        ]),
+    ];
+}
+
+public function bulkActions(): array
+{
+    return [
+        BulkAction::make('expedite', 'Expedite Cohort')
+            ->mode(ExecutionMode::Auto)
+            ->queueThreshold(25)
+            ->handle(function ($rows, array $input, $request, ActionContext $context): ActionResult {
+                // ...update selected cohort...
+                return ActionResult::success("Expedited {$rows->count()} order(s).")
+                    ->clearSelection()
+                    ->refreshTable()
+                    ->undoable('Revert Expedite', 60, 'revert_expedite', [
+                        'keys' => $rows->map(fn (Order $row) => $context->encodeRowKey($row))->all(),
+                    ]);
+            })
+            ->undo('revert_expedite', fn (array $payload, $req, ActionContext $ctx) => ActionResult::success('Reverted.')),
+    ];
+}
+
+public function quickCreate(): ?QuickCreateConfig
+{
+    return QuickCreateConfig::make()
+        ->position(QuickCreatePosition::Bottom)
+        ->triggerLabel('Quick add order')
+        ->fields([
+            QuickCreateField::text('customer_name', 'Customer')->required(),
+            QuickCreateField::money('amount_cents', 'Amount (cents)')->default(15000)->required(),
+        ])
+        ->createUsing(fn (array $input): Order => Order::query()->create($input));
+}
+```
+
+![Actions & Cohort Bulk Selection](docs/images/actions-bulk.png)
+
+> Dive deeper: [Actions, Bulk Selection, Quick Create & TablePrefill](docs/guide/05-actions-selection-and-prefill.md).
+
+---
+
+### 4. Pre-Filled Tables on Load (`TablePrefill`)
+
+Pre-populate tabs, filters, sort order, pre-selected cohort rows, quick-create form defaults, staged batch cell edits, or zero-SQL pre-loaded rows (`withRows()`) directly from a route or table method. Make sure your `AbstractTable` declares every tab, filter, selection, quick-create field, and editable cell referenced by your `TablePrefill`:
+
+```php
+// app/Tables/PrefillOrdersTable.php
+public function configure(TableConfig $config): void
+{
+    $config
+        ->allowBatchCellEditing(true)
+        ->selection(fn (SelectionConfig $s) => $s->matchSelectedBy(['status']))
+        ->selectionSummaries(['amount_cents' => Sum::make()->groupByCurrency()]);
+}
+
+public function tabs(): array
+{
+    return [
+        TableTab::make('all', 'All Orders')->default()->withCounts(),
+        TableTab::make('pending', 'Pending')->matchesValue('status', OrderStatus::Pending)->withCounts(),
+    ];
+}
+
+public function columns(): array
+{
+    return [
+        TextColumn::make('order_number', 'Order #')->sortable(),
+        MoneyColumn::make('amount_cents', 'Amount')->sortable()->currencyColumn('currency')->inCents(),
+        TextColumn::make('notes', 'Notes')->component(EditableTextCell::make()->nullable()),
+        BooleanColumn::make('is_priority', 'Priority')->component(ToggleCell::make()->saveUsing(function (Order $order, bool $enabled): void {
+            $order->forceFill(['metadata->priority_tier' => $enabled ? 'vip' : 'standard'])->save();
+        })),
+    ];
+}
+
+public function filters(): array
+{
+    return [
+        SelectFilter::make('status', 'Status')->options(OrderStatus::options()),
+    ];
+}
+
+public function quickCreate(): ?QuickCreateConfig
+{
+    return QuickCreateConfig::make()
+        ->fields([
+            QuickCreateField::text('customer_name', 'Customer Name')->required(),
+            QuickCreateField::text('customer_email', 'Customer Email')->required(),
+            QuickCreateField::money('amount_cents', 'Amount (cents)')->default(15000)->required(),
+        ])
+        ->createUsing(fn (array $input): Order => Order::query()->create($input));
+}
+```
+
+```php
+// routes/web.php
+use App\Models\Order;
+use App\Tables\PrefillOrdersTable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Tabula\Query\TablePrefill;
 
-Route::table('/orders', OrdersTable::class)
-    ->name('orders')
-    ->withPage('Orders/Index')
+Route::table('/orders/triage', PrefillOrdersTable::class)
+    ->name('orders.triage')
+    ->withPage('Orders/Triage')
     ->prefill(static function (Request $request): TablePrefill {
         $pending = Order::query()
             ->where('status', 'pending')
+            ->orderByDesc('amount_cents')
             ->limit(2)
             ->get();
 
@@ -264,33 +469,193 @@ Route::table('/orders', OrdersTable::class)
             ->withTab('pending')
             ->withFilters(['status' => 'pending'])
             ->withSort([['column' => 'amount_cents', 'direction' => 'desc']])
-            ->withSelectedRows($pending);
+            ->withSelectedRows($pending)
+            ->withQuickCreateValues([
+                'customer_name' => 'Prefilled Acme Corp',
+                'customer_email' => 'ops@acme.test',
+                'amount_cents' => 25000,
+            ])
+            ->withDraftEdits([
+                [
+                    'row' => $pending->first(),
+                    'column' => 'notes',
+                    'interaction' => 'update',
+                    'value' => 'Prefilled review: priority dispatch requested.',
+                ],
+            ]);
     });
 ```
 
-### 3. Render in Vue (`resources/js/Pages/Orders/Index.vue`)
+![Pre-Filled Tables](docs/images/prefill-table.png)
+
+> Dive deeper: [TablePrefill Reference & Zero-SQL `withRows()`](docs/guide/05-actions-selection-and-prefill.md#pre-filled-tables-tableprefill).
+
+---
+
+### 5. Lazy View Modes (Kanban, Grid & Date-Paginated Calendar)
+
+Add alternative view modes via `viewModes()`. Tabula lazy-loads every view mode chunk via `defineAsyncComponent`, sorts `CalendarView` and `TimelineView` records chronologically (`compareRowsChronologically`), and drives calendar/timeline windows through timezone-aware server `meta.date_window` pagination:
+
+```php
+use App\Enums\OrderStatus;
+use App\Models\Order;
+use Carbon\CarbonImmutable;
+use Illuminate\Http\Request;
+use Tabula\Components\ComponentInteractionResult;
+use Tabula\Enums\Aggregate;
+use Tabula\Enums\DateBucket;
+use Tabula\Views\Modes\CalendarView;
+use Tabula\Views\Modes\GridView;
+use Tabula\Views\Modes\KanbanView;
+use Tabula\Views\Modes\TableView;
+use Tabula\Views\Modes\TimelineView;
+
+public function viewModes(): array
+{
+    return [
+        TableView::make()->default(),
+
+        GridView::make()
+            ->columns(sm: 1, md: 2, lg: 3)
+            ->titleColumn('order_number')
+            ->subtitleColumn('customer_name')
+            ->badgeColumn('status')
+            ->coverColumn('cover_url')
+            ->metaColumns(['amount_cents', 'category', 'ordered_at']),
+
+        KanbanView::make()
+            ->groupBy('status', OrderStatus::class)
+            ->cardTitle('order_number')
+            ->cardSubtitle('customer_name')
+            ->cardMeta(['amount_cents', 'priority_tier'])
+            ->subtotal('amount_cents', Aggregate::Sum)
+            // Omit authorizeMove() when $config->usePolicy(...) is enabled to defer automatically to 'update'.
+            ->authorizeMove(fn (Order $order, Request $request): bool => $request->user()?->can('update', $order) ?? false)
+            ->onMove(function (Order $order, string $targetStatus): ComponentInteractionResult {
+                $status = OrderStatus::tryFrom($targetStatus);
+                if ($status === null) {
+                    return ComponentInteractionResult::none()->status('warning')->message('Invalid status.');
+                }
+                $order->forceFill(['status' => $status])->save();
+
+                return ComponentInteractionResult::updated($order->fresh())->message("Moved to {$status->label()}.");
+            }),
+
+        CalendarView::make()
+            ->dateColumn('ordered_at')
+            ->endDateColumn('shipped_at')
+            ->titleColumn('order_number')
+            ->toneColumn('status')
+            ->defaultGranularity('month')
+            // Omit authorizeReschedule() when $config->usePolicy(...) is enabled to defer automatically to 'update'.
+            ->authorizeReschedule(fn (Order $order, Request $request): bool => $request->user()?->can('update', $order) ?? false)
+            ->onReschedule(function (Order $order, CarbonImmutable $start): ComponentInteractionResult {
+                $order->forceFill(['ordered_at' => $start])->save();
+
+                return ComponentInteractionResult::updated($order->fresh());
+            }),
+
+        TimelineView::make()
+            ->startDateColumn('ordered_at')
+            ->endDateColumn('shipped_at')
+            ->titleColumn('order_number')
+            ->groupBucket(DateBucket::Day),
+    ];
+}
+```
+
+| Calendar View (Date-Paginated) | Kanban View (Subtotals & Drag-Move) |
+| --- | --- |
+| ![Calendar View](docs/images/view-modes-calendar.png) | ![Kanban View](docs/images/view-modes-kanban.png) |
+
+![Grid View](docs/images/view-modes-grid.png)
+
+> Dive deeper: [Row Details, View Modes & Power UX](docs/guide/07-details-view-modes-and-power-ux.md).
+
+---
+
+### 6. Pure Headless Mode (`@tabula/headless`)
+
+Need full control over every DOM node and CSS utility? Import `useServerTable()` and headless formatting utilities from `@tabula/headless` without loading `<DataTable>` or any built-in styled component:
 
 ```vue
 <script setup lang="ts">
-import { DataTable, type TableInitialPayload } from '@tabula'
+import {
+    formatDate,
+    formatMoney,
+    useServerTable,
+    type TableInitialPayload,
+} from '@tabula/headless'
 
-interface OrderCells extends Record<string, unknown> {
-    order_number: string
-    customer_name: string
-    status: string
-    amount_cents: number
-    ordered_at: string
-}
+const props = defineProps<{ headlessOrdersTable: TableInitialPayload }>()
 
-const props = defineProps<{
-    ordersTable: TableInitialPayload<OrderCells>
-}>()
+const {
+    rows,
+    meta,
+    schema,
+    queryState,
+    searchInput,
+    isFetching,
+    setSearch,
+    setFilter,
+    toggleSort,
+    nextPage,
+    previousPage,
+} = useServerTable(() => props.headlessOrdersTable)
 </script>
 
 <template>
-    <DataTable :initial="props.ordersTable" />
+    <input
+        type="search"
+        :value="searchInput"
+        placeholder="Search orders..."
+        @input="setSearch(($event.target as HTMLInputElement).value)"
+    />
+
+    <table>
+        <thead>
+            <tr>
+                <th v-for="col in schema.columns" :key="col.key" @click="col.sortable && toggleSort(col.key)">
+                    {{ col.label }}
+                </th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr v-for="row in rows" :key="row._key">
+                <td>{{ row.cells.order_number }}</td>
+                <td>{{ row.cells.customer_name }}</td>
+                <td>{{ formatMoney(row.cells.amount_cents, String(row.meta.currency ?? 'USD'), { locale: schema.locale }) }}</td>
+                <td>{{ formatDate(row.cells.ordered_at, { locale: schema.locale, timezone: schema.timezone }) }}</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <button :disabled="!meta.has_previous" @click="previousPage()">Previous</button>
+    <button :disabled="!meta.has_more" @click="nextPage()">Next</button>
 </template>
 ```
+
+![Headless Table](docs/images/headless-table.png)
+
+> Dive deeper: [Frontend Architecture, Transports, Headless & Theming](docs/guide/08-frontend-transports-and-theming.md).
+
+---
+
+## Documentation Index
+
+| Guide | Covers |
+| --- | --- |
+| [Docs Home](docs/README.md) | Learning graph and one-home-per-fact topic map |
+| [01 · Installation & Setup](docs/guide/01-installation-and-setup.md) | Codeberg VCS install, Vite plugin, `tsconfig.json`, Tailwind v4, `TabulaPlugin`, `tabula:install`, Docker multi-stage builds |
+| [02 · Defining Tables & Routing](docs/guide/02-defining-tables-and-routing.md) | `AbstractTable` lifecycle & Octane safety, `TableConfig`, `Route::table()` Mode A/B, Inertia embedding, plugins |
+| [03 · Columns & Cell Components](docs/guide/03-columns-and-cell-components.md) | 11 Column types, `ColumnGroup`/`ColumnSet`/`AutoColumns`, 24 `CellComponent`s, `TruncatedTextCell`, `MaskedTextCell`, relation editing, `ComponentInteraction`, custom cells |
+| [04 · Filtering, Searching, Sorting & Pagination](docs/guide/04-filtering-searching-sorting-pagination.md) | 9 Filters, async & cascading filters, `FilterLayout`, `FilterPreset`, structured search, multi-sort, 4 `PaginationMode`s, 4 `CountStrategy` modes, tabs, `summarize()` |
+| [05 · Actions, Selection & Prefill](docs/guide/05-actions-selection-and-prefill.md) | 5 action primitives, `ActionGroup::ellipsis()`, 20+ presets, `SelectionConfig`, queued bulk + drift guards, Precognition, undo, `quickCreate()`, `TablePrefill` |
+| [06 · Views, Drivers, Exports & Imports](docs/guide/06-views-drivers-exports-and-imports.md) | `config/tabula.php`, `PreferenceStore` & `StateStore`, guest safeguards, Preset/Saved/Locked views, `ShareableSnapshot`, multi-table linking, CSV/XLSX export & import |
+| [07 · Details, View Modes & Power UX](docs/guide/07-details-view-modes-and-power-ux.md) | `ExpandableRow` & `tb_sc_` sub-tables, all 9 view modes + chronological/date-window pagination, grouping, charts, batch editing, pinning, locks, Echo, v2 extensions |
+| [08 · Frontend, Transports & Theming](docs/guide/08-frontend-transports-and-theming.md) | `TableHttpClient`, transports, `@tabula/headless`, `<DataTable>` props/slots/events, `data-tabula-*` hooks, `@theme` tokens, themes, dark/RTL/mobile/print, ejection |
+| [09 · Security, DataSources, CLI & Testing](docs/guide/09-security-datasources-cli-and-testing.md) | Policies, `tb1_` HMAC-SIV keys, idempotency, guardrails, observability/Pulse, `DataSource` adapters, all 12 Artisan commands, PHP & Vitest helpers |
+| [Demo Application Guide](demo/README.md) | Standalone Laravel 13 + Inertia v3 + Vue 3 showcase (`composer setup && composer dev`) |
 
 ---
 
@@ -304,7 +669,7 @@ composer setup
 composer dev
 ```
 
-See [`demo/README.md`](demo/README.md) for all 9 live `/demo/*` showcase routes and demo scripts.
+Visit `http://localhost:8000` to explore all 9 showcase pages, persona switching (`admin`, `manager`, `viewer`, `guest`), and route-scoped tables. See [`demo/README.md`](demo/README.md) for the complete route inventory.
 
 ---
 
