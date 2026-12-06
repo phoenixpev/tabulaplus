@@ -19,7 +19,15 @@ final class FriendlyValidationMessages
     private const array SIZE_TYPES = ['numeric', 'string', 'array', 'file'];
 
     /** @var list<string> */
-    private const array NON_RULE_KEYS = ['required_value', 'bulk_fields_required'];
+    private const array NON_RULE_KEYS = [
+        'required_value',
+        'bulk_fields_required',
+        'relation_not_editable',
+        'relation_collection_not_editable',
+        'related_record_missing',
+        'related_record_not_found',
+        'invalid_morph_target',
+    ];
 
     /**
      * Load default plain-English validation messages from translations with file fallback.
