@@ -32,7 +32,7 @@ class DemoPersonaTest extends TestCase
                     'name' => 'Guest Visitor',
                     'email' => null,
                 ])
-                ->has('demoNav', 8)
+                ->has('demoNav', 9)
                 ->where('demoNav.0', [
                     'key' => 'orders',
                     'label' => 'Core Orders',
@@ -54,6 +54,15 @@ class DemoPersonaTest extends TestCase
                     'href' => '/demo/headless',
                     'milestone' => 'M1',
                     'description' => 'Pure @tabula/headless Custom UI',
+                    'status' => 'live',
+                    'active' => false,
+                ])
+                ->where('demoNav.8', [
+                    'key' => 'prefill',
+                    'label' => 'Pre-Filled Tables',
+                    'href' => '/demo/prefill',
+                    'milestone' => 'M7',
+                    'description' => 'Query State, Rows, Cohorts & Draft Edits',
                     'status' => 'live',
                     'active' => false,
                 ])
@@ -157,6 +166,8 @@ class DemoPersonaTest extends TestCase
                 ->where('demoNav.1.active', false)
                 ->where('demoNav.7.status', 'live')
                 ->where('demoNav.7.active', false)
+                ->where('demoNav.8.status', 'live')
+                ->where('demoNav.8.active', false)
             );
 
         $this->get('/demo/headless')
@@ -167,6 +178,8 @@ class DemoPersonaTest extends TestCase
                 ->where('demoNav.0.active', false)
                 ->where('demoNav.7.status', 'live')
                 ->where('demoNav.7.active', true)
+                ->where('demoNav.8.status', 'live')
+                ->where('demoNav.8.active', false)
             );
     }
 }
