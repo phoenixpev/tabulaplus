@@ -152,6 +152,13 @@ class HandleInertiaRequests extends Middleware
                 'milestone' => 'M7',
                 'description' => 'Query State, Rows, Cohorts & Draft Edits',
             ],
+            [
+                'key' => 'extending',
+                'label' => 'Extending Classes',
+                'href' => '/demo/extending',
+                'milestone' => 'M8',
+                'description' => 'Custom Tables, Columns, Cells, Filters, Actions & Views',
+            ],
         ];
 
         return array_map(
