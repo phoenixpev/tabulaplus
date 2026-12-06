@@ -56,7 +56,7 @@ class DemoFullShowcaseTest extends TestCase
         $this->withoutVite();
     }
 
-    public function test_root_redirects_to_demo_orders_while_orders_index_and_all_ten_nav_routes_are_live(): void
+    public function test_root_redirects_to_demo_orders_while_orders_index_and_all_eleven_nav_routes_are_live(): void
     {
         $this->seed(DemoShowcaseSeeder::class);
 
@@ -67,7 +67,7 @@ class DemoFullShowcaseTest extends TestCase
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Orders/Index', shouldExist: is_file(resource_path('js/Pages/Orders/Index.vue')))
                 ->where('initialData.meta.total', 238)
-                ->has('demoNav', 10)
+                ->has('demoNav', 11)
                 ->where('demoNav.0.status', 'live')
                 ->where('demoNav.1.status', 'live')
                 ->where('demoNav.2.status', 'live')
@@ -78,6 +78,9 @@ class DemoFullShowcaseTest extends TestCase
                 ->where('demoNav.7.status', 'live')
                 ->where('demoNav.8.status', 'live')
                 ->where('demoNav.9.status', 'live')
+                ->where('demoNav.9.href', '/demo/paginated-pages')
+                ->where('demoNav.10.status', 'live')
+                ->where('demoNav.10.href', '/demo/extending')
             );
     }
 

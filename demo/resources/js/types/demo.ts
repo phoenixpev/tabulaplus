@@ -230,4 +230,13 @@ export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
         status: 'live',
         active: false,
     },
+    {
+        key: 'extending',
+        label: 'Extending Classes',
+        href: '/demo/extending',
+        milestone: 'M8',
+        description: 'Custom Tables, Columns, Cells, Filters, Actions & Views',
+        status: 'live',
+        active: false,
+    },
 ]

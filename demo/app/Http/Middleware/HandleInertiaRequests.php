@@ -159,6 +159,13 @@ class HandleInertiaRequests extends Middleware
                 'milestone' => 'M1',
                 'description' => 'Separate Pages per Pagination & History',
             ],
+            [
+                'key' => 'extending',
+                'label' => 'Extending Classes',
+                'href' => '/demo/extending',
+                'milestone' => 'M8',
+                'description' => 'Custom Tables, Columns, Cells, Filters, Actions & Views',
+            ],
         ];
 
         return array_map(

@@ -32,7 +32,7 @@ class DemoPersonaTest extends TestCase
                     'name' => 'Guest Visitor',
                     'email' => null,
                 ])
-                ->has('demoNav', 10)
+                ->has('demoNav', 11)
                 ->where('demoNav.0', [
                     'key' => 'orders',
                     'label' => 'Core Orders',
@@ -72,6 +72,15 @@ class DemoPersonaTest extends TestCase
                     'href' => '/demo/paginated-pages',
                     'milestone' => 'M1',
                     'description' => 'Separate Pages per Pagination & History',
+                    'status' => 'live',
+                    'active' => false,
+                ])
+                ->where('demoNav.10', [
+                    'key' => 'extending',
+                    'label' => 'Extending Classes',
+                    'href' => '/demo/extending',
+                    'milestone' => 'M8',
+                    'description' => 'Custom Tables, Columns, Cells, Filters, Actions & Views',
                     'status' => 'live',
                     'active' => false,
                 ])
@@ -179,6 +188,8 @@ class DemoPersonaTest extends TestCase
                 ->where('demoNav.8.active', false)
                 ->where('demoNav.9.status', 'live')
                 ->where('demoNav.9.active', false)
+                ->where('demoNav.10.status', 'live')
+                ->where('demoNav.10.active', false)
             );
 
         $this->get('/demo/headless')
@@ -193,6 +204,8 @@ class DemoPersonaTest extends TestCase
                 ->where('demoNav.8.active', false)
                 ->where('demoNav.9.status', 'live')
                 ->where('demoNav.9.active', false)
+                ->where('demoNav.10.status', 'live')
+                ->where('demoNav.10.active', false)
             );
 
         $this->get('/demo/paginated-pages')
@@ -205,6 +218,22 @@ class DemoPersonaTest extends TestCase
                 ->where('demoNav.8.active', false)
                 ->where('demoNav.9.status', 'live')
                 ->where('demoNav.9.active', true)
+                ->where('demoNav.10.status', 'live')
+                ->where('demoNav.10.active', false)
+            );
+
+        $this->get('/demo/extending')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Extending', shouldExist: is_file(resource_path('js/Pages/Demo/Extending.vue')))
+                ->where('demoNav.0.status', 'live')
+                ->where('demoNav.0.active', false)
+                ->where('demoNav.8.status', 'live')
+                ->where('demoNav.8.active', false)
+                ->where('demoNav.9.status', 'live')
+                ->where('demoNav.9.active', false)
+                ->where('demoNav.10.status', 'live')
+                ->where('demoNav.10.active', true)
             );
     }
 }
