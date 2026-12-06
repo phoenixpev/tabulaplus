@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace Tabula\Views;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Http\Request;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
 use Tabula\Filters\Filter;
+use Tabula\TableBuilder;
 use Tabula\TableConfig;
+use Tabula\Views\Modes\TableViewMode;
 
 /**
  * Immutable saved/preset/shared view representation with schema migration and pruning helpers.
@@ -75,6 +78,8 @@ final readonly class SavedViewData
         TableConfig $config,
         array $visibleColumns,
         array $visibleFilters,
+        ?Request $request = null,
+        ?TableBuilder $builder = null,
     ): self {
         $targetVersion = $table->schemaVersion();
         $state = $this->state;
@@ -83,7 +88,7 @@ final readonly class SavedViewData
             $state = $table->migrateSavedState($state, $this->schemaVersion);
         }
 
-        $sanitized = self::sanitizeState($state, $config, $visibleColumns, $visibleFilters);
+        $sanitized = self::sanitizeState($state, $config, $visibleColumns, $visibleFilters, $table, $request, $builder);
 
         return new self(
             id: $this->id,
@@ -112,6 +117,7 @@ final readonly class SavedViewData
      * @param  array<string, mixed>  $state
      * @param  list<Column<mixed>>  $visibleColumns
      * @param  list<Filter<Model>>  $visibleFilters
+     * @param  AbstractTable<mixed>|null  $table
      * @return array<string, mixed>
      */
     public static function sanitizeState(
@@ -119,6 +125,9 @@ final readonly class SavedViewData
         TableConfig $config,
         array $visibleColumns,
         array $visibleFilters,
+        ?AbstractTable $table = null,
+        ?Request $request = null,
+        ?TableBuilder $builder = null,
     ): array {
         $allowedColumnKeys = [];
         $sortableKeys = [];
@@ -195,8 +204,9 @@ final readonly class SavedViewData
 
         if (isset($state['per_page']) && (is_int($state['per_page']) || is_numeric($state['per_page']))) {
             $perPage = (int) $state['per_page'];
+            $allowedPerPage = self::resolveAllowedPerPageOptions($state, $config, $table, $request, $builder);
 
-            if (in_array($perPage, $config->getPerPageOptions(), true)) {
+            if (in_array($perPage, $allowedPerPage, true)) {
                 $sanitized['per_page'] = $perPage;
             }
         }
@@ -272,6 +282,34 @@ final readonly class SavedViewData
         }
 
         return $sanitized;
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     * @param  AbstractTable<mixed>|null  $table
+     * @return list<int>
+     */
+    private static function resolveAllowedPerPageOptions(
+        array $state,
+        TableConfig $config,
+        ?AbstractTable $table,
+        ?Request $request,
+        ?TableBuilder $builder = null,
+    ): array {
+        if ($builder === null && $table === null) {
+            return $config->getPerPageOptions();
+        }
+
+        $resolvedRequest = $request ?? $builder?->request() ?? Request::create('/');
+        $resolvedBuilder = $builder ?? TableBuilder::resolve($table, $config, $resolvedRequest);
+
+        return TableViewMode::resolveAllowedPerPageOptions(
+            $resolvedBuilder,
+            $config,
+            $resolvedRequest,
+            $state['mode'] ?? null,
+            $state['tab'] ?? null,
+        );
     }
 
     /**

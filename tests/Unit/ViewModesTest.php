@@ -16,6 +16,7 @@ use Tabula\Enums\DateBucket;
 use Tabula\Enums\TimelineOrientation;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableRequestValidator;
+use Tabula\TableConfig;
 use Tabula\Tabs\TableTab;
 use Tabula\Tests\Fixtures\Models\Order;
 use Tabula\Tests\Fixtures\TestSchema;
@@ -304,5 +305,78 @@ final class ViewModesTest extends TestCase
             });
         $calFourParams->executeReschedule($order, '2026-12-02', null, $request);
         $this->assertSame(['2026-12-02', null, $request], $capturedFour);
+    }
+
+    public function test_grid_view_items_per_row_and_rows_per_page_configuration_and_schema_serialization(): void
+    {
+        $request = Request::create('/orders', 'GET');
+        $defaultConfig = TableConfig::make();
+
+        $this->assertSame(50, $defaultConfig->getMaxPerPage());
+        $this->assertSame(100, TableConfig::make()->maxPerPage(100)->getMaxPerPage());
+        $this->assertSame(20, TableConfig::make()->perPageOptions([10, 20])->defaultPerPage(10)->getMaxPerPage());
+        $this->assertSame(30, TableConfig::make()->perPageOptions([10, 20])->defaultPerPage(30)->getMaxPerPage());
+
+        $configured = GridView::make()
+            ->itemsPerRow(4)
+            ->rowsPerPageOptions([5, 2, 3, 2])
+            ->defaultRowsPerPage(3);
+
+        $configuredSchema = $configured->toSchema($request, false, config: $defaultConfig);
+        $this->assertSame(4, $configuredSchema['props']['items_per_row']);
+        $this->assertSame(['sm' => 1, 'md' => 2, 'lg' => 4], $configuredSchema['props']['columns']);
+        $this->assertSame([2, 3, 5], $configuredSchema['props']['rows_per_page_options']);
+        $this->assertSame(3, $configuredSchema['props']['default_rows_per_page']);
+
+        // Clamping itemsPerRow to 1..6 and responsive overrides.
+        $clampedLow = GridView::make()->itemsPerRow(0);
+        $this->assertSame(1, $clampedLow->getItemsPerRow());
+        $this->assertSame(['sm' => 1, 'md' => 1, 'lg' => 1], $clampedLow->schemaProps($request)['columns']);
+
+        $clampedHigh = GridView::make()->itemsPerRow(9);
+        $this->assertSame(6, $clampedHigh->getItemsPerRow());
+        $this->assertSame(['sm' => 1, 'md' => 2, 'lg' => 6], $clampedHigh->schemaProps($request)['columns']);
+
+        $customBreakpoints = GridView::make()->itemsPerRow(5, sm: 2, md: 3, lg: 5);
+        $this->assertSame(5, $customBreakpoints->getItemsPerRow());
+        $this->assertSame(['sm' => 2, 'md' => 3, 'lg' => 5], $customBreakpoints->schemaProps($request)['columns']);
+
+        // columns() clamps 1..6 and synchronizes itemsPerRow from lg.
+        $viaColumns = GridView::make()->columns(sm: 0, md: 8, lg: 5);
+        $this->assertSame(5, $viaColumns->getItemsPerRow());
+        $this->assertSame(['sm' => 1, 'md' => 6, 'lg' => 5], $viaColumns->schemaProps($request)['columns']);
+
+        // Filtering by maxPerPage, merging defaultRowsPerPage, tie-breaking smaller, and [1] fallback.
+        $gridThree = GridView::make()->itemsPerRow(3);
+        $this->assertSame([2, 3, 4, 6], $gridThree->getRowsPerPageOptions($defaultConfig));
+        $this->assertSame(3, $gridThree->getDefaultRowsPerPage($defaultConfig));
+
+        $tightConfig = TableConfig::make()->perPageOptions([5, 10])->defaultPerPage(10);
+        $this->assertSame([2, 3], $gridThree->getRowsPerPageOptions($tightConfig));
+        $this->assertSame(3, $gridThree->getDefaultRowsPerPage($tightConfig));
+
+        $tinyConfig = TableConfig::make()->perPageOptions([4])->defaultPerPage(4);
+        $this->assertSame([1], GridView::make()->itemsPerRow(6)->getRowsPerPageOptions($tinyConfig));
+
+        // Tie on distance to target (10 / 2 = 5 -> tie between 4 and 6) prefers smaller (4).
+        $gridTwo = GridView::make()->itemsPerRow(2);
+        $this->assertSame(4, $gridTwo->getDefaultRowsPerPage($defaultConfig));
+
+        // Explicit defaultRowsPerPage without explicit rowsPerPageOptions merges into defaults.
+        $mergedDefault = GridView::make()->itemsPerRow(3)->defaultRowsPerPage(5);
+        $this->assertSame([2, 3, 4, 5, 6], $mergedDefault->getRowsPerPageOptions($defaultConfig));
+        $this->assertSame(5, $mergedDefault->getDefaultRowsPerPage($defaultConfig));
+
+        // Empty array resets explicit rowsPerPageOptions back to defaults.
+        $resetOptions = GridView::make()->itemsPerRow(3)->rowsPerPageOptions([2, 5])->rowsPerPageOptions([]);
+        $this->assertSame([2, 3, 4, 6], $resetOptions->getRowsPerPageOptions($defaultConfig));
+
+        // Explicit maxPerPage caps explicit rowsPerPageOptions and clamps defaultRowsPerPage to valid options.
+        $cappedConfig = TableConfig::make()->maxPerPage(12);
+        $cappedGrid = GridView::make()->itemsPerRow(4)->rowsPerPageOptions([2, 3, 5])->defaultRowsPerPage(5);
+        $this->assertSame([2, 3], $cappedGrid->getRowsPerPageOptions($cappedConfig));
+        $this->assertSame(3, $cappedGrid->getDefaultRowsPerPage($cappedConfig));
+        $this->assertSame([8, 12], $cappedGrid->getAllowedPerPageOptions($cappedConfig));
+        $this->assertSame(12, $cappedGrid->getDefaultPerPage($cappedConfig));
     }
 }

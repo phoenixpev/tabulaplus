@@ -29,6 +29,7 @@ use Tabula\Sorting\SortClause;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\Tabs\TableTab;
+use Tabula\Views\Modes\GridView;
 use Tabula\Views\Modes\TableViewMode;
 use Tabula\Views\SavedViewData;
 
@@ -81,7 +82,7 @@ final class TableRequestValidator
         $visibleColumns = $this->resolveVisibleColumns($builder, $request);
         $visibleFilters = $this->resolveVisibleFilters($builder, $request);
         $authorizedTabs = $this->resolveAuthorizedTabs($builder, $request);
-        $modeConfig = $this->resolveModeConfig($builder, $request);
+        $modeConfig = TableViewMode::resolveModeConfig($builder, $request);
         $groupConfig = $this->resolveGroupConfig($builder, $request);
         $allowedPresets = $this->resolveAllowedFilterPresetKeys($builder, $request);
         $explicitInput = $this->extractRawInput($config, $request);
@@ -94,13 +95,30 @@ final class TableRequestValidator
             visibleColumns: $visibleColumns,
             visibleFilters: $visibleFilters,
             authorizedTabs: $authorizedTabs,
-            allowedModes: $modeConfig['allowed'],
+            modeConfig: $modeConfig,
             allowedGroups: $groupConfig['allowed'],
             allowedPresets: $allowedPresets,
         );
         $rawInput = $this->normalizeRawInput($rawInput, $visibleFilters);
 
-        $rules = $this->buildRules($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $rawInput, $modeConfig['allowed'], $groupConfig['allowed'], $allowedPresets);
+        $targetMode = $this->resolveTargetViewMode($rawInput, $authorizedTabs, $modeConfig);
+        $perPageConfig = TableViewMode::resolvePerPageConfig($config, $targetMode);
+
+        if (
+            ! array_key_exists('per_page', $explicitInput)
+            && array_key_exists('per_page', $rawInput)
+            && $rawInput['per_page'] !== null
+        ) {
+            $inheritedPerPage = is_int($rawInput['per_page']) || is_numeric($rawInput['per_page'])
+                ? (int) $rawInput['per_page']
+                : null;
+
+            if ($inheritedPerPage === null || ! in_array($inheritedPerPage, $perPageConfig['options'], true)) {
+                unset($rawInput['per_page']);
+            }
+        }
+
+        $rules = $this->buildRules($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $rawInput, $modeConfig['allowed'], $groupConfig['allowed'], $allowedPresets, $perPageConfig['options']);
         $visibleFilterKeys = array_map(
             static fn (Filter $filter): string => $filter->getKey(),
             $visibleFilters,
@@ -130,6 +148,8 @@ final class TableRequestValidator
                 $unknownFilterKeys,
                 $config,
                 $request,
+                $targetMode,
+                $perPageConfig['options'],
             );
         } else {
             /** @var array<string, mixed> $validated */
@@ -159,12 +179,15 @@ final class TableRequestValidator
         $visibleColumns = $this->resolveVisibleColumns($builder, $request);
         $visibleFilters = $this->resolveVisibleFilters($builder, $request);
         $authorizedTabs = $this->resolveAuthorizedTabs($builder, $request);
-        $modeConfig = $this->resolveModeConfig($builder, $request);
+        $modeConfig = TableViewMode::resolveModeConfig($builder, $request);
         $groupConfig = $this->resolveGroupConfig($builder, $request);
         $allowedPresets = $this->resolveAllowedFilterPresetKeys($builder, $request);
         $rawInput = $this->normalizeRawInput($queryInput, $visibleFilters);
 
-        $rules = $this->buildRules($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $rawInput, $modeConfig['allowed'], $groupConfig['allowed'], $allowedPresets);
+        $targetMode = $this->resolveTargetViewMode($rawInput, $authorizedTabs, $modeConfig);
+        $perPageConfig = TableViewMode::resolvePerPageConfig($config, $targetMode);
+
+        $rules = $this->buildRules($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $rawInput, $modeConfig['allowed'], $groupConfig['allowed'], $allowedPresets, $perPageConfig['options']);
         $rules['now'] = ['nullable', 'date'];
         $rules['timezone'] = ['nullable', 'string', 'max:64'];
 
@@ -277,7 +300,7 @@ final class TableRequestValidator
      * @param  list<Column<mixed>>  $visibleColumns
      * @param  list<Filter<Model>>  $visibleFilters
      * @param  list<TableTab>  $authorizedTabs
-     * @param  list<string>  $allowedModes
+     * @param  array{allowed: list<string>, default: string, date_paginated: array<string, bool>, modes: array<string, TableViewMode>}  $modeConfig
      * @param  list<string>  $allowedGroups
      * @param  list<string>  $allowedPresets
      * @return array<string, mixed>
@@ -291,7 +314,7 @@ final class TableRequestValidator
         array $visibleColumns,
         array $visibleFilters,
         array $authorizedTabs = [],
-        array $allowedModes = ['table'],
+        array $modeConfig = ['allowed' => ['table'], 'default' => 'table', 'date_paginated' => [], 'modes' => []],
         array $allowedGroups = [],
         array $allowedPresets = [],
     ): array {
@@ -328,14 +351,14 @@ final class TableRequestValidator
                 $snapshotState = $this->resolveSnapshotManager()->resolve($snapshotParam, $table, $request);
 
                 if (is_array($snapshotState)) {
-                    $baseState = $this->sanitizeInheritedState($snapshotState, $table, $config, $request, $visibleColumns, $visibleFilters);
+                    $baseState = $this->sanitizeInheritedState($snapshotState, $table, $config, $request, $visibleColumns, $visibleFilters, $builder);
                 }
             }
         } elseif ($viewParam !== '') {
             $resolvedView = $this->resolveViewById($viewParam, $table, $config, $builder, $request, $visibleColumns, $visibleFilters);
 
             if ($resolvedView !== null) {
-                $baseState = $this->sanitizeInheritedState($resolvedView->state, $table, $config, $request, $visibleColumns, $visibleFilters);
+                $baseState = $this->sanitizeInheritedState($resolvedView->state, $table, $config, $request, $visibleColumns, $visibleFilters, $builder);
                 $baseState['view'] = $resolvedView->id;
                 $explicitInput['view'] = $resolvedView->id;
             } else {
@@ -351,7 +374,7 @@ final class TableRequestValidator
                 $resolvedPrefillView = $this->resolveViewById(trim($prefillQueryInput['view']), $table, $config, $builder, $request, $visibleColumns, $visibleFilters);
 
                 if ($resolvedPrefillView !== null) {
-                    $baseState = $this->sanitizeInheritedState($resolvedPrefillView->state, $table, $config, $request, $visibleColumns, $visibleFilters);
+                    $baseState = $this->sanitizeInheritedState($resolvedPrefillView->state, $table, $config, $request, $visibleColumns, $visibleFilters, $builder);
                     $baseState['view'] = $resolvedPrefillView->id;
                 }
             }
@@ -366,9 +389,10 @@ final class TableRequestValidator
                 visibleColumns: $visibleColumns,
                 visibleFilters: $visibleFilters,
                 authorizedTabs: $authorizedTabs,
-                allowedModes: $allowedModes,
+                modeConfig: $modeConfig,
                 allowedGroups: $allowedGroups,
                 allowedPresets: $allowedPresets,
+                baseState: $baseState,
             );
 
             foreach ($sanitizedPrefill as $key => $value) {
@@ -388,17 +412,17 @@ final class TableRequestValidator
             $persisted = $this->resolveStateManager()->resolveForTable($config)->get($request, $table->name());
 
             if (is_array($persisted) && $persisted !== []) {
-                $baseState = $this->sanitizeInheritedState($persisted, $table, $config, $request, $visibleColumns, $visibleFilters);
+                $baseState = $this->sanitizeInheritedState($persisted, $table, $config, $request, $visibleColumns, $visibleFilters, $builder);
 
                 if (isset($persisted['view']) && is_string($persisted['view']) && $persisted['view'] !== '') {
                     $resolvedView = $this->resolveViewById($persisted['view'], $table, $config, $builder, $request, $visibleColumns, $visibleFilters);
                     $baseState['view'] = $resolvedView?->id;
                 }
             } else {
-                $personalDefault = $this->findPersonalDefaultView($table, $config, $request, $visibleColumns, $visibleFilters);
+                $personalDefault = $this->findPersonalDefaultView($table, $config, $request, $visibleColumns, $visibleFilters, $builder);
 
                 if ($personalDefault !== null) {
-                    $baseState = $this->sanitizeInheritedState($personalDefault->state, $table, $config, $request, $visibleColumns, $visibleFilters);
+                    $baseState = $this->sanitizeInheritedState($personalDefault->state, $table, $config, $request, $visibleColumns, $visibleFilters, $builder);
                     $baseState['view'] = $personalDefault->id;
                 } else {
                     $phpDefaultId = $table->defaultView($request);
@@ -417,7 +441,7 @@ final class TableRequestValidator
                         $resolvedDefault = $this->resolveViewById($phpDefaultId, $table, $config, $builder, $request, $visibleColumns, $visibleFilters);
 
                         if ($resolvedDefault !== null) {
-                            $baseState = $this->sanitizeInheritedState($resolvedDefault->state, $table, $config, $request, $visibleColumns, $visibleFilters);
+                            $baseState = $this->sanitizeInheritedState($resolvedDefault->state, $table, $config, $request, $visibleColumns, $visibleFilters, $builder);
                             $baseState['view'] = $resolvedDefault->id;
                         }
                     }
@@ -470,9 +494,10 @@ final class TableRequestValidator
      * @param  list<Column<mixed>>  $visibleColumns
      * @param  list<Filter<Model>>  $visibleFilters
      * @param  list<TableTab>  $authorizedTabs
-     * @param  list<string>  $allowedModes
+     * @param  array{allowed: list<string>, default: string, date_paginated: array<string, bool>, modes: array<string, TableViewMode>}  $modeConfig
      * @param  list<string>  $allowedGroups
      * @param  list<string>  $allowedPresets
+     * @param  array<string, mixed>  $baseState
      * @return array<string, mixed>
      */
     private function sanitizePrefillState(
@@ -483,10 +508,12 @@ final class TableRequestValidator
         array $visibleColumns,
         array $visibleFilters,
         array $authorizedTabs,
-        array $allowedModes,
+        array $modeConfig,
         array $allowedGroups,
         array $allowedPresets,
+        array $baseState = [],
     ): array {
+        $allowedModes = $modeConfig['allowed'];
         $normalized = $this->normalizeRawInput($input, $visibleFilters);
         $sanitized = [];
 
@@ -507,8 +534,14 @@ final class TableRequestValidator
 
             if (is_int($rawPerPage) || (is_string($rawPerPage) && ctype_digit($rawPerPage))) {
                 $perPage = (int) $rawPerPage;
+                $prefillTargetMode = $this->resolveTargetViewMode(
+                    array_merge($baseState, $normalized),
+                    $authorizedTabs,
+                    $modeConfig,
+                );
+                $perPageConfig = TableViewMode::resolvePerPageConfig($config, $prefillTargetMode);
 
-                if (in_array($perPage, $config->getPerPageOptions(), true)) {
+                if (in_array($perPage, $perPageConfig['options'], true)) {
                     $sanitized['per_page'] = $perPage;
                 }
             }
@@ -729,7 +762,7 @@ final class TableRequestValidator
             if ($preset->getId() === $viewId || $preset->getKey() === $viewId) {
                 return $preset
                     ->toSavedViewData($table->schemaVersion())
-                    ->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters);
+                    ->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters, $request, $builder);
             }
         }
 
@@ -741,7 +774,7 @@ final class TableRequestValidator
 
         foreach ($store->listViews($request, $table->name()) as $savedView) {
             if ($savedView->id === $viewId) {
-                return $savedView->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters);
+                return $savedView->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters, $request, $builder);
             }
         }
 
@@ -770,6 +803,7 @@ final class TableRequestValidator
         Request $request,
         array $visibleColumns,
         array $visibleFilters,
+        ?TableBuilder $builder = null,
     ): ?SavedViewData {
         if (! $config->allowsSavedViews()) {
             return null;
@@ -779,7 +813,7 @@ final class TableRequestValidator
 
         foreach ($store->listViews($request, $table->name()) as $view) {
             if ($view->isDefault) {
-                return $view->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters);
+                return $view->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters, $request, $builder);
             }
         }
 
@@ -802,6 +836,7 @@ final class TableRequestValidator
         Request $request,
         array $visibleColumns,
         array $visibleFilters,
+        ?TableBuilder $builder = null,
     ): array {
         $storedVersion = isset($state['schema_version']) && is_numeric($state['schema_version'])
             ? (int) $state['schema_version']
@@ -811,9 +846,9 @@ final class TableRequestValidator
             $state = $table->migrateSavedState($state, $storedVersion);
         }
 
-        $sanitized = SavedViewData::sanitizeState($state, $config, $visibleColumns, $visibleFilters);
-        $resolvedBuilder = TableBuilder::resolve($table, $config, $request);
-        $modeKeys = $this->resolveModeConfig($resolvedBuilder, $request)['allowed'];
+        $resolvedBuilder = $builder ?? TableBuilder::resolve($table, $config, $request);
+        $sanitized = SavedViewData::sanitizeState($state, $config, $visibleColumns, $visibleFilters, $table, $request, $resolvedBuilder);
+        $modeKeys = TableViewMode::resolveModeConfig($resolvedBuilder, $request)['allowed'];
         $groupKeys = $this->resolveGroupConfig($resolvedBuilder, $request)['allowed'];
         $presetKeys = $this->resolveAllowedFilterPresetKeys($resolvedBuilder, $request);
 
@@ -1083,6 +1118,7 @@ final class TableRequestValidator
      * @param  list<string>  $allowedModes
      * @param  list<string>  $allowedGroups
      * @param  list<string>  $allowedPresets
+     * @param  list<int>|null  $perPageOptions
      * @return array<string, list<mixed>>
      */
     private function buildRules(
@@ -1096,6 +1132,7 @@ final class TableRequestValidator
         array $allowedModes = ['table'],
         array $allowedGroups = [],
         array $allowedPresets = [],
+        ?array $perPageOptions = null,
     ): array {
         $sortableKeys = [];
 
@@ -1116,7 +1153,7 @@ final class TableRequestValidator
         $rules = [
             'page' => ['nullable', 'integer', 'min:1', 'max:'.$config->getMaxPage()],
             'cursor' => ['nullable', 'string', 'max:512'],
-            'per_page' => ['nullable', 'integer', Rule::in($config->getPerPageOptions())],
+            'per_page' => ['nullable', 'integer', Rule::in($perPageOptions ?? $config->getPerPageOptions())],
             'sort' => ['nullable', 'array', 'max:'.$maxSort],
             'sort.*.column' => ['required', 'string', Rule::in($sortableKeys)],
             'sort.*.direction' => ['required', 'string', Rule::in(['asc', 'desc'])],
@@ -1247,6 +1284,7 @@ final class TableRequestValidator
      * @param  array<string, mixed>  $rawInput
      * @param  array<string, list<mixed>>  $rules
      * @param  list<string>  $unknownFilterKeys
+     * @param  list<int>  $allowedPerPageOptions
      * @return array<string, mixed>
      */
     private function handleInvalidWebQuery(
@@ -1256,6 +1294,8 @@ final class TableRequestValidator
         array $unknownFilterKeys,
         TableConfig $config,
         Request $request,
+        ?TableViewMode $targetMode = null,
+        array $allowedPerPageOptions = [],
     ): array {
         $behavior = $this->resolveInvalidWebQueryBehavior();
 
@@ -1270,6 +1310,19 @@ final class TableRequestValidator
         }
 
         $cleaned = $this->stripFailedKeys($rawInput, $failedKeys);
+
+        if (
+            $targetMode instanceof GridView
+            && in_array('per_page', $failedKeys, true)
+            && array_key_exists('per_page', $rawInput)
+            && (is_int($rawInput['per_page']) || is_numeric($rawInput['per_page']))
+            && $allowedPerPageOptions !== []
+        ) {
+            $cleaned['per_page'] = GridView::nearestSortedOption(
+                (float) $rawInput['per_page'],
+                $allowedPerPageOptions,
+            );
+        }
 
         foreach ($unknownFilterKeys as $unknownKey) {
             unset($cleaned['filters'][$unknownKey]);
@@ -1383,7 +1436,7 @@ final class TableRequestValidator
      * @param  list<Filter<Model>>  $visibleFilters
      * @param  list<TableTab>  $authorizedTabs
      * @param  array<string, mixed>  $validated
-     * @param  array{allowed: list<string>, default: string, date_paginated?: array<string, bool>}|null  $modeConfig
+     * @param  array{allowed: list<string>, default: string, date_paginated?: array<string, bool>, modes?: array<string, TableViewMode>}|null  $modeConfig
      * @param  array{allowed: list<string>, default: string|null}|null  $groupConfig
      * @param  array<string, mixed>  $rawInput
      */
@@ -1403,7 +1456,6 @@ final class TableRequestValidator
         $cursor = isset($validated['cursor']) && is_string($validated['cursor']) && $validated['cursor'] !== ''
             ? $validated['cursor']
             : null;
-        $perPage = isset($validated['per_page']) ? (int) $validated['per_page'] : $config->getDefaultPerPage();
 
         $tab = isset($validated['tab']) && is_string($validated['tab']) && $validated['tab'] !== ''
             ? $validated['tab']
@@ -1440,6 +1492,10 @@ final class TableRequestValidator
         $mode = isset($validated['mode']) && is_string($validated['mode']) && $validated['mode'] !== ''
             ? $validated['mode']
             : $fallbackMode;
+
+        $activeViewMode = $modeConfig['modes'][$mode] ?? null;
+        $defaultPerPage = TableViewMode::resolvePerPageConfig($config, $activeViewMode)['default'];
+        $perPage = isset($validated['per_page']) ? (int) $validated['per_page'] : $defaultPerPage;
 
         $isDatePaginated = (bool) ($modeConfig['date_paginated'][$mode] ?? false);
         $sorts = $this->resolveSortClauses($config, $visibleColumns, $validated, $activeTab, skipDefaultSort: $isDatePaginated);
@@ -1660,44 +1716,22 @@ final class TableRequestValidator
     }
 
     /**
-     * @return array{allowed: list<string>, default: string, date_paginated: array<string, bool>}
+     * @param  array<string, mixed>  $input
+     * @param  list<TableTab>  $authorizedTabs
+     * @param  array{allowed: list<string>, default: string, date_paginated: array<string, bool>, modes: array<string, TableViewMode>}  $modeConfig
      */
-    private function resolveModeConfig(TableBuilder $builder, Request $request): array
-    {
-        $declared = $builder->viewModes();
-
-        if ($declared === []) {
-            return ['allowed' => ['table'], 'default' => 'table', 'date_paginated' => []];
-        }
-
-        $authorized = array_values(array_filter(
-            $declared,
-            static fn (TableViewMode $mode): bool => $mode->isAuthorized($request),
-        ));
-
-        if ($authorized === []) {
-            return ['allowed' => ['table'], 'default' => 'table', 'date_paginated' => []];
-        }
-
-        $allowed = [];
-        $default = $authorized[0]->key();
-        $datePaginated = [];
-
-        foreach ($authorized as $mode) {
-            $key = $mode->key();
-            $allowed[] = $key;
-            $datePaginated[$key] = $mode->isDatePaginated();
-
-            if ($mode->isDefault()) {
-                $default = $key;
-            }
-        }
-
-        return [
-            'allowed' => array_values(array_unique($allowed)),
-            'default' => $default,
-            'date_paginated' => $datePaginated,
-        ];
+    private function resolveTargetViewMode(
+        array $input,
+        array $authorizedTabs,
+        array $modeConfig,
+    ): ?TableViewMode {
+        return TableViewMode::resolveActiveFromInput(
+            $modeConfig['modes'],
+            $authorizedTabs,
+            $input['mode'] ?? null,
+            $input['tab'] ?? null,
+            $modeConfig['default'],
+        );
     }
 
     /**

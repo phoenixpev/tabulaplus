@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Tabula\Views\Modes;
 
 use Illuminate\Http\Request;
+use Tabula\AbstractTable;
+use Tabula\TableConfig;
 
 /**
  * Responsive card/gallery grid layout mode ("tabula:view-grid").
@@ -13,6 +15,13 @@ class GridView extends TableViewMode
 {
     /** @var array{sm: int, md: int, lg: int} */
     protected array $columns = ['sm' => 1, 'md' => 2, 'lg' => 3];
+
+    protected int $itemsPerRow = 3;
+
+    /** @var list<int>|null */
+    protected ?array $rowsPerPageOptions = null;
+
+    protected ?int $defaultRowsPerPage = null;
 
     protected ?string $titleColumn = null;
 
@@ -52,13 +61,133 @@ class GridView extends TableViewMode
 
     public function columns(int $sm = 1, int $md = 2, int $lg = 3): static
     {
+        $clampedLg = max(1, min(6, $lg));
+        $this->itemsPerRow = $clampedLg;
         $this->columns = [
-            'sm' => max(1, $sm),
-            'md' => max(1, $md),
-            'lg' => max(1, $lg),
+            'sm' => max(1, min(6, $sm)),
+            'md' => max(1, min(6, $md)),
+            'lg' => $clampedLg,
         ];
 
         return $this;
+    }
+
+    public function itemsPerRow(int $count, ?int $sm = null, ?int $md = null, ?int $lg = null): static
+    {
+        $clamped = max(1, min(6, $count));
+        $this->itemsPerRow = $clamped;
+        $this->columns = [
+            'sm' => max(1, min(6, $sm ?? 1)),
+            'md' => max(1, min(6, $md ?? min(2, $clamped))),
+            'lg' => max(1, min(6, $lg ?? $clamped)),
+        ];
+
+        return $this;
+    }
+
+    /**
+     * @param  array<array-key, int|numeric-string>  $options
+     */
+    public function rowsPerPageOptions(array $options): static
+    {
+        if ($options === []) {
+            $this->rowsPerPageOptions = null;
+
+            return $this;
+        }
+
+        $normalized = array_values(array_unique(array_map(
+            static fn (mixed $v): int => max(1, (int) $v),
+            $options,
+        )));
+        sort($normalized);
+
+        $this->rowsPerPageOptions = $normalized;
+
+        return $this;
+    }
+
+    public function defaultRowsPerPage(int $rows): static
+    {
+        $this->defaultRowsPerPage = max(1, $rows);
+
+        return $this;
+    }
+
+    public function getItemsPerRow(): int
+    {
+        return $this->itemsPerRow;
+    }
+
+    /**
+     * @return non-empty-list<int>
+     */
+    public function getRowsPerPageOptions(TableConfig $config): array
+    {
+        if ($this->rowsPerPageOptions !== null) {
+            $candidates = $this->rowsPerPageOptions;
+        } else {
+            $candidates = [2, 3, 4, 6];
+
+            if ($this->defaultRowsPerPage !== null && ! in_array($this->defaultRowsPerPage, $candidates, true)) {
+                $candidates[] = $this->defaultRowsPerPage;
+                sort($candidates);
+            }
+        }
+
+        $maxPerPage = $config->getMaxPerPage();
+        $filtered = array_values(array_filter(
+            $candidates,
+            fn (int $rows): bool => ($rows * $this->itemsPerRow) <= $maxPerPage,
+        ));
+
+        return $filtered !== [] ? $filtered : [1];
+    }
+
+    public function getDefaultRowsPerPage(TableConfig $config): int
+    {
+        $options = $this->getRowsPerPageOptions($config);
+        $target = $this->defaultRowsPerPage ?? max(1, (int) round($config->getDefaultPerPage() / $this->itemsPerRow));
+
+        return self::nearestSortedOption($target, $options);
+    }
+
+    /**
+     * @return non-empty-list<int>
+     */
+    public function getAllowedPerPageOptions(TableConfig $config): array
+    {
+        return array_map(
+            fn (int $rows): int => $rows * $this->itemsPerRow,
+            $this->getRowsPerPageOptions($config),
+        );
+    }
+
+    public function getDefaultPerPage(TableConfig $config): int
+    {
+        return $this->getDefaultRowsPerPage($config) * $this->itemsPerRow;
+    }
+
+    /**
+     * Pick the closest option from a non-empty ascending list, preferring smaller values on ties.
+     *
+     * @param  non-empty-list<int>  $sortedOptions
+     */
+    public static function nearestSortedOption(float|int $target, array $sortedOptions): int
+    {
+        $best = $sortedOptions[0];
+        $bestDiff = abs($best - $target);
+
+        foreach ($sortedOptions as $option) {
+            $diff = abs($option - $target);
+
+            if ($diff < $bestDiff) {
+                $best = $option;
+                $bestDiff = $diff;
+            }
+        }
+
+        return $best;
     }
 
     public function titleColumn(?string $column): static
@@ -99,10 +228,21 @@ class GridView extends TableViewMode
         return $this;
     }
 
-    public function schemaProps(Request $request): array
-    {
+    /**
+     * @param  AbstractTable<mixed>|null  $table
+     */
+    public function schemaProps(
+        Request $request,
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
+    ): array {
+        $resolvedConfig = $config ?? ($table !== null ? $table->resolveConfig() : TableConfig::make());
+
         return [
             'columns' => $this->columns,
+            'items_per_row' => $this->itemsPerRow,
+            'rows_per_page_options' => $this->getRowsPerPageOptions($resolvedConfig),
+            'default_rows_per_page' => $this->getDefaultRowsPerPage($resolvedConfig),
             'title_column' => $this->titleColumn,
             'subtitle_column' => $this->subtitleColumn,
             'badge_column' => $this->badgeColumn,
