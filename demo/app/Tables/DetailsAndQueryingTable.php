@@ -12,10 +12,12 @@ use App\Models\Team;
 use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Tabula\AbstractTable;
 use Tabula\Actions\ActionResult;
 use Tabula\Actions\EmptyState;
 use Tabula\Actions\FunctionAction;
+use Tabula\Actions\ModalAction;
 use Tabula\Actions\OpenDetailAction;
 use Tabula\Actions\TableModalAction;
 use Tabula\Actions\ToggleAction;
@@ -38,18 +40,29 @@ use Tabula\Components\RowComponent;
 use Tabula\Details\DetailStat;
 use Tabula\Details\RowDetail;
 use Tabula\Enums\DateBucket;
+use Tabula\Enums\DatePreset;
 use Tabula\Enums\DetailPresentation;
 use Tabula\Enums\ExpandMode;
 use Tabula\Enums\PaginationMode;
+use Tabula\Enums\SummaryScope;
 use Tabula\Enums\TransportMode;
+use Tabula\Filters\CallbackFilter;
+use Tabula\Filters\DateRangeFilter;
 use Tabula\Filters\HasRelationFilter;
+use Tabula\Filters\MultiSelectFilter;
+use Tabula\Filters\NumberRangeFilter;
 use Tabula\Filters\QueryBuilderFilter;
 use Tabula\Filters\RuleField;
 use Tabula\Filters\SelectFilter;
 use Tabula\Grouping\RowGroup;
 use Tabula\Search\SearchConfig;
+use Tabula\Summaries\Average;
 use Tabula\Summaries\Count;
+use Tabula\Summaries\CustomSummary;
+use Tabula\Summaries\Max;
+use Tabula\Summaries\Min;
 use Tabula\Summaries\Sum;
+use Tabula\Support\JsonPathSql;
 use Tabula\TableConfig;
 use Tabula\Tabs\TableTab;
 
@@ -63,6 +76,10 @@ final class DetailsAndQueryingTable extends AbstractTable
 {
     public const SESSION_KEY = 'tabula_demo.detail_presentation';
 
+    public const SESSION_EXPAND_MODE_KEY = 'tabula_demo.details.expand_mode';
+
+    public const SESSION_GROUPED_KEY = 'tabula_demo.details.grouped_default';
+
     public function authorize(Request $request): bool
     {
         return true;
@@ -74,6 +91,59 @@ final class DetailsAndQueryingTable extends AbstractTable
     public function query(): Builder
     {
         return Order::query()->with(['team', 'customer', 'tags']);
+    }
+
+    public function resolveExpandMode(?Request $request = null): ExpandMode
+    {
+        $resolvedRequest = $request ?? $this->resolveCurrentRequest();
+        $raw = $resolvedRequest?->query('expand_mode');
+        $fromQuery = is_string($raw) ? ExpandMode::tryFrom($raw) : null;
+
+        if ($fromQuery !== null) {
+            if ($resolvedRequest !== null && $resolvedRequest->hasSession()) {
+                $resolvedRequest->session()->put(self::SESSION_EXPAND_MODE_KEY, $fromQuery->value);
+            }
+
+            return $fromQuery;
+        }
+
+        if ($resolvedRequest !== null && $resolvedRequest->hasSession()) {
+            $stored = $resolvedRequest->session()->get(self::SESSION_EXPAND_MODE_KEY);
+            $fromSession = is_string($stored) ? ExpandMode::tryFrom($stored) : null;
+
+            if ($fromSession !== null) {
+                return $fromSession;
+            }
+        }
+
+        return ExpandMode::Lazy;
+    }
+
+    public function resolveGroupedDefault(?Request $request = null): bool
+    {
+        $resolvedRequest = $request ?? $this->resolveCurrentRequest();
+
+        if ($resolvedRequest !== null && $resolvedRequest->query->has('grouped')) {
+            $parsed = filter_var($resolvedRequest->query->get('grouped'), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+
+            if ($parsed !== null) {
+                if ($resolvedRequest->hasSession()) {
+                    $resolvedRequest->session()->put(self::SESSION_GROUPED_KEY, $parsed);
+                }
+
+                return $parsed;
+            }
+        }
+
+        if ($resolvedRequest !== null && $resolvedRequest->hasSession()) {
+            $stored = $resolvedRequest->session()->get(self::SESSION_GROUPED_KEY);
+
+            if (is_bool($stored)) {
+                return $stored;
+            }
+        }
+
+        return false;
     }
 
     public function resolvePresentation(?Request $request = null): DetailPresentation
@@ -158,6 +228,13 @@ final class DetailsAndQueryingTable extends AbstractTable
                 ->matchesValue('status', OrderStatus::Cancelled)
                 ->badgeTone('danger')
                 ->withCounts(true),
+
+            TableTab::make('high_value', 'High Value')
+                ->query(static fn (Builder $query): Builder => $query->where('amount_cents', '>=', 250000))
+                ->columns(['order_number', 'customer_name', 'status', 'amount_cents', 'ordered_at'])
+                ->sort('amount_cents', 'desc')
+                ->badgeTone('warning')
+                ->withCounts(true),
         ];
     }
 
@@ -191,11 +268,49 @@ final class DetailsAndQueryingTable extends AbstractTable
             ColumnGroup::make('financials', 'Revenue & Quantities', [
                 MoneyColumn::make('amount_cents', 'Amount')
                     ->sortable()
+                    ->searchable()
                     ->alignRight()
                     ->currencyColumn('currency')
                     ->inCents(true)
                     ->highlightWhen('>=', 250000, 'warning', 'High-value order review')
-                    ->summarize(Sum::make('Filtered Total')->groupByCurrency()),
+                    ->summarize([
+                        Sum::make('Filtered Total')->groupByCurrency(),
+                        Average::make('Average')->scope(SummaryScope::Both),
+                        Min::make('Minimum')->scope(SummaryScope::Both),
+                        Max::make('Maximum')->scope(SummaryScope::Both),
+                        CustomSummary::make(
+                            'vip_share',
+                            'VIP Share %',
+                            static function (Builder|Collection $source): string {
+                                if ($source instanceof Builder) {
+                                    $total = (clone $source)->count();
+
+                                    if ($total === 0) {
+                                        return '0.0%';
+                                    }
+
+                                    $vipCount = (clone $source)
+                                        ->where(JsonPathSql::expression($source, 'metadata->priority_tier'), '=', 'vip')
+                                        ->count();
+
+                                    return sprintf('%.1f%%', ($vipCount / $total) * 100);
+                                }
+
+                                $total = $source->count();
+
+                                if ($total === 0) {
+                                    return '0.0%';
+                                }
+
+                                $vipCount = $source->filter(
+                                    static fn (mixed $row): bool => $row instanceof Order
+                                        && ($row->metadata['priority_tier'] ?? null) === 'vip',
+                                )->count();
+
+                                return sprintf('%.1f%%', ($vipCount / $total) * 100);
+                            },
+                        )->scope(SummaryScope::Both),
+                    ]),
 
                 NumberColumn::make('items_count', 'Items')
                     ->sortable()
@@ -217,6 +332,7 @@ final class DetailsAndQueryingTable extends AbstractTable
             ColumnGroup::make('lifecycle_relations', 'Status & Relations', [
                 BadgeColumn::make('status', 'Status')
                     ->sortable()
+                    ->searchable()
                     ->component(
                         EnumCell::make()
                             ->enum(OrderStatus::class)
@@ -300,11 +416,50 @@ final class DetailsAndQueryingTable extends AbstractTable
 
             HasRelationFilter::make('tags', 'Tags')
                 ->relation('tags')
+                ->constraint(static function (Builder $tagQuery): void {
+                    $tagQuery->whereNotNull($tagQuery->getModel()->qualifyColumn('slug'));
+                })
                 ->allowCount(true),
 
             HasRelationFilter::make('invoices', 'Invoices')
                 ->relation('invoices')
                 ->allowCount(true),
+
+            SelectFilter::make('channel', 'Channel')
+                ->jsonPath('metadata->channel')
+                ->options([
+                    'web' => 'Web',
+                    'api' => 'API',
+                    'sales' => 'Sales',
+                    'partner' => 'Partner',
+                ]),
+
+            SelectFilter::make('currency', 'Currency')
+                ->optionsFromQuery('currency', 'currency')
+                ->searchable(),
+
+            MultiSelectFilter::make('category', 'Category')
+                ->searchable()
+                ->options(OrderCategory::options()),
+
+            DateRangeFilter::make('shipped_at', 'Shipped Date')
+                ->whereDate(true)
+                ->withPresets(DatePreset::cases()),
+
+            NumberRangeFilter::make('amount_cents', 'Amount (0–50k cents)')
+                ->min(0)
+                ->max(50000)
+                ->step(5),
+
+            CallbackFilter::make('min_line_items', 'Min Line Items')
+                ->inputType('number')
+                ->placeholder('e.g. 3')
+                ->rules(['nullable', 'integer', 'min:0', 'max:50'])
+                ->query(static function (Builder $query, mixed $value): void {
+                    if (is_numeric($value)) {
+                        $query->has('items', '>=', max(0, (int) $value));
+                    }
+                }),
 
             QueryBuilderFilter::make('advanced_rules', 'Rule Builder')
                 ->maxDepth(2)
@@ -328,9 +483,12 @@ final class DetailsAndQueryingTable extends AbstractTable
 
     public function groupByOptions(): array
     {
+        $defaultGrouped = $this->resolveGroupedDefault();
+
         return [
             RowGroup::make('status', 'Status')
-                ->enum(OrderStatus::class),
+                ->enum(OrderStatus::class)
+                ->default($defaultGrouped),
 
             RowGroup::make('category', 'Category')
                 ->enum(OrderCategory::class),
@@ -346,10 +504,11 @@ final class DetailsAndQueryingTable extends AbstractTable
     public function rowComponent(): ?RowComponent
     {
         $canMutate = static fn (Request $request): bool => $request->user()?->role?->canMutate() === true;
+        $request = $this->resolveCurrentRequest();
 
         return ExpandableRow::make()
-            ->mode(ExpandMode::Lazy)
-            ->presentation($this->resolvePresentation($this->resolveCurrentRequest()))
+            ->mode($this->resolveExpandMode($request))
+            ->presentation($this->resolvePresentation($request))
             ->drawerWidth('xl')
             ->allowMultiple(true)
             ->detail(static function (RowDetail $detail, Order $order) use ($canMutate): void {
@@ -363,15 +522,30 @@ final class DetailsAndQueryingTable extends AbstractTable
                         DetailStat::make('Items', $order->items_count),
                         DetailStat::make('Tag Count', $order->tags->count()),
                     ])
-                    ->keyValue([
-                        'Customer' => $order->customer_name,
-                        'Email' => $order->customer_email,
-                        'Team' => $order->team?->name ?? 'Unassigned',
-                        'Priority Tier' => (string) ($metadata['priority_tier'] ?? 'standard'),
-                        'Channel' => (string) ($metadata['channel'] ?? 'web'),
-                        'Warehouse' => (string) ($metadata['warehouse'] ?? 'us-east-1'),
-                        'Notes' => $order->notes ?? '—',
-                    ], heading: 'Fulfillment Metadata')
+                    ->tabs([
+                        'overview' => static function (RowDetail $tab) use ($order, $metadata): void {
+                            $tab->keyValue([
+                                'Customer' => $order->customer_name,
+                                'Email' => $order->customer_email,
+                                'Team' => $order->team?->name ?? 'Unassigned',
+                                'Priority Tier' => (string) ($metadata['priority_tier'] ?? 'standard'),
+                                'Channel' => (string) ($metadata['channel'] ?? 'web'),
+                                'Warehouse' => (string) ($metadata['warehouse'] ?? 'us-east-1'),
+                                'Notes' => $order->notes ?? '—',
+                            ], heading: 'Fulfillment Metadata');
+                        },
+                        'line_items' => static function (RowDetail $tab): void {
+                            $tab->subTable('items', OrderLineItemsTable::class, heading: 'Order Line Items');
+                        },
+                        'audit_notes' => static function (RowDetail $tab) use ($order): void {
+                            $tab->keyValue([
+                                'Status' => $order->status->label(),
+                                'Ordered At' => $order->ordered_at?->toIso8601String() ?? '—',
+                                'Shipped At' => $order->shipped_at?->toIso8601String() ?? 'Unshipped',
+                                'Service Tier' => (string) ($order->metadata['service_tier'] ?? 'standard'),
+                            ], heading: 'Timeline & Fulfillment');
+                        },
+                    ])
                     ->actions([
                         FunctionAction::make('mark_vip_tier', 'Promote to VIP')
                             ->icon('sparkles')
@@ -391,8 +565,27 @@ final class DetailsAndQueryingTable extends AbstractTable
                             ->trueLabel('Mark Unshipped')
                             ->falseLabel('Mark Shipped')
                             ->authorize($canMutate),
-                    ])
-                    ->subTable('items', OrderLineItemsTable::class, heading: 'Order Line Items');
+
+                        ModalAction::make('inspect_detail_json', 'JSON Snapshot')
+                            ->icon('code-bracket')
+                            ->modal(
+                                component: 'demo:order-payload-modal',
+                                presentation: DetailPresentation::Modal,
+                                props: static fn (Order $target): array => [
+                                    'order_number' => $target->order_number,
+                                    'status' => $target->status->value,
+                                ],
+                                lazyProps: static fn (Order $target): array => [
+                                    'payload' => [
+                                        'order_number' => $target->order_number,
+                                        'amount_cents' => $target->amount_cents,
+                                        'currency' => $target->currency,
+                                        'metadata' => $target->metadata ?? [],
+                                    ],
+                                ],
+                            )
+                            ->authorize(true),
+                    ]);
             });
     }
 
@@ -405,7 +598,7 @@ final class DetailsAndQueryingTable extends AbstractTable
 
             TableModalAction::make('order_audit_logs', 'Audit Trail')
                 ->icon('clock')
-                ->table(OrderAuditLogsTable::class)
+                ->table(OrderAuditLogsTable::class, presentation: DetailPresentation::Modal)
                 ->authorize(true),
         ];
     }

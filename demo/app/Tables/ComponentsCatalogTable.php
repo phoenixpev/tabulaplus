@@ -10,6 +10,7 @@ use App\Models\Order;
 use App\Tables\Components\QuantityStepperCell;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 use Tabula\AbstractTable;
 use Tabula\Columns\BadgeColumn;
 use Tabula\Columns\BooleanColumn;
@@ -42,6 +43,7 @@ use Tabula\Components\Cells\TagListCell;
 use Tabula\Components\Cells\TextCell;
 use Tabula\Components\Cells\ToggleCell;
 use Tabula\Components\Cells\TruncatedTextCell;
+use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ComponentInteractionResult;
 use Tabula\Components\CustomCell;
 use Tabula\Enums\ActionVariant;
@@ -102,7 +104,12 @@ final class ComponentsCatalogTable extends AbstractTable
             TextColumn::make('order_number', 'Order #')
                 ->sortable()
                 ->searchable()
-                ->component(CodeCell::make()->copyable(true)),
+                ->component(
+                    CodeCell::make()
+                        ->copyable(true)
+                        ->prefix('ID-')
+                        ->mask(4),
+                ),
 
             // 2. QuantityStepperCell (custom demo:quantity-stepper)
             NumberColumn::make('items_count', 'Qty Stepper')
@@ -140,7 +147,8 @@ final class ComponentsCatalogTable extends AbstractTable
                     AvatarCell::make()
                         ->image('customer.avatar_url')
                         ->subtitle('customer.company')
-                        ->size('sm'),
+                        ->size('sm')
+                        ->shape('rounded'),
                 ),
 
             // 5. StackCell (tabula:stack)
@@ -218,10 +226,10 @@ final class ComponentsCatalogTable extends AbstractTable
                 ->with(['team'])
                 ->component(
                     LinkCell::make()
-                        ->url(static fn (Order $order): ?string => $order->team !== null
-                            ? "/demo/teams/{$order->team->slug}/orders"
-                            : null)
-                        ->inertia(true),
+                        ->url(static fn (Order $order): string => $order->team !== null
+                            ? "https://example.test/teams/{$order->team->slug}"
+                            : 'https://example.test/teams')
+                        ->external(true),
                 ),
 
             // 9. NumberCell (tabula:number)
@@ -318,10 +326,14 @@ final class ComponentsCatalogTable extends AbstractTable
             // 17. TagListCell (tabula:tag-list)
             TextColumn::make('tags', 'Tags')
                 ->with(['tags'])
+                ->value(static fn (Order $order): mixed => $order->tags->isNotEmpty()
+                    ? $order->tags
+                    : 'standard, web')
                 ->component(
                     TagListCell::make()
                         ->labelAttribute('name')
                         ->valueAttribute('slug')
+                        ->separator(',')
                         ->maxVisible(2)
                         ->colors(static function (string $slug, mixed $item): string {
                             $color = is_object($item) && isset($item->color) ? (string) $item->color : '';
@@ -348,7 +360,34 @@ final class ComponentsCatalogTable extends AbstractTable
                                 'sales' => 'warning',
                                 'partner' => 'neutral',
                             ],
-                        ]),
+                        ])
+                        ->interaction('cycle_channel', static function (ComponentInteraction $interaction) use ($canMutate): void {
+                            $channels = ['web', 'api', 'sales', 'partner'];
+
+                            $interaction
+                                ->authorize($canMutate)
+                                ->rules(['value' => ['nullable', 'string', Rule::in($channels)]])
+                                ->handle(static function (Order $order, array $payload) use ($channels): ComponentInteractionResult {
+                                    $meta = is_array($order->metadata) ? $order->metadata : [];
+                                    $requested = $payload['value'] ?? null;
+
+                                    if (is_string($requested) && in_array($requested, $channels, true)) {
+                                        $next = $requested;
+                                    } else {
+                                        $current = is_string($meta['channel'] ?? null) ? $meta['channel'] : 'web';
+                                        $currentIndex = array_search($current, $channels, true);
+                                        $next = $channels[$currentIndex === false ? 0 : ($currentIndex + 1) % count($channels)];
+                                    }
+
+                                    $meta['channel'] = $next;
+                                    $order->forceFill(['metadata' => $meta])->save();
+                                    $fresh = $order->fresh(['customer', 'team', 'tags']) ?? $order;
+
+                                    return ComponentInteractionResult::updated($fresh)
+                                        ->message("Channel switched to {$next}.")
+                                        ->meta(['channel' => $next]);
+                                });
+                        }),
                 ),
 
             // 19. EditableTextCell (tabula:editable-text)
@@ -356,6 +395,7 @@ final class ComponentsCatalogTable extends AbstractTable
                 ->sortable()
                 ->component(
                     EditableTextCell::make()
+                        ->multiline(true)
                         ->authorize($canMutate)
                         ->rules(['required', 'string', 'max:120'])
                         ->placeholder('Customer name'),
@@ -370,6 +410,10 @@ final class ComponentsCatalogTable extends AbstractTable
                         ->allowRelationSave()
                         ->authorize($canMutate)
                         ->rules(['required', 'string', 'max:120'])
+                        ->messages([
+                            'required' => 'Company name is required for billing.',
+                            'max' => 'Company name may not exceed 120 characters.',
+                        ])
                         ->placeholder('Company name'),
                 ),
 
@@ -380,6 +424,11 @@ final class ComponentsCatalogTable extends AbstractTable
                     EditableNumberCell::make()
                         ->min(1)
                         ->max(999)
+                        ->step(5)
+                        ->messages([
+                            'min' => 'Order quantity must be at least 1 unit.',
+                            'max' => 'Order quantity cannot exceed 999 units.',
+                        ])
                         ->authorize($canMutate),
                 ),
 
@@ -392,6 +441,38 @@ final class ComponentsCatalogTable extends AbstractTable
                         ->currencyColumn('currency')
                         ->inCents(true)
                         ->min(0)
+                        ->confirm('Update Amount?', 'Confirm updating the order total.')
+                        ->saveUsing(static function (Order $order, int|float|null $next): ComponentInteractionResult {
+                            $previous = $order->amount_cents;
+                            $order->forceFill(['amount_cents' => (int) ($next ?? 0)])->save();
+                            $fresh = $order->fresh(['customer', 'team', 'tags']) ?? $order;
+
+                            return ComponentInteractionResult::updated($fresh)
+                                ->message("Updated {$fresh->order_number} amount.")
+                                ->undoable(
+                                    label: 'Revert amount update',
+                                    ttlSeconds: 30,
+                                    handler: 'revert_amount',
+                                    payload: [
+                                        'order_id' => $fresh->id,
+                                        'previous_amount_cents' => $previous,
+                                    ],
+                                );
+                        })
+                        ->undo('revert_amount', static function (array $payload): ComponentInteractionResult {
+                            $orderId = isset($payload['order_id']) && is_numeric($payload['order_id'])
+                                ? (int) $payload['order_id']
+                                : 0;
+                            $order = Order::query()->with(['customer', 'team', 'tags'])->findOrFail($orderId);
+                            $previous = isset($payload['previous_amount_cents']) && is_numeric($payload['previous_amount_cents'])
+                                ? (int) $payload['previous_amount_cents']
+                                : 0;
+                            $order->forceFill(['amount_cents' => $previous])->save();
+                            $fresh = $order->fresh(['customer', 'team', 'tags']) ?? $order;
+
+                            return ComponentInteractionResult::updated($fresh)
+                                ->message("Reverted {$fresh->order_number} amount.");
+                        })
                         ->authorize($canMutate),
                 ),
 
@@ -402,6 +483,8 @@ final class ComponentsCatalogTable extends AbstractTable
                 ->component(
                     EditableDateCell::make()
                         ->withTime(true)
+                        ->minDate('2020-01-01')
+                        ->maxDate('2035-12-31')
                         ->nullable(true)
                         ->authorize($canMutate),
                 ),
