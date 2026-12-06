@@ -23,6 +23,11 @@ class Team extends Model
         'region',
     ];
 
+    public function getRouteKeyName(): string
+    {
+        return 'slug';
+    }
+
     /**
      * @return HasMany<Customer, $this>
      */

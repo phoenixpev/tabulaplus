@@ -139,13 +139,17 @@ function normalizeNavItem(raw: unknown): DemoNavItem | null {
         href: candidate.href,
         milestone: typeof candidate.milestone === 'string' ? candidate.milestone : 'M1',
         description: typeof candidate.description === 'string' ? candidate.description : '',
-        status: candidate.status === 'live' ? 'live' : 'upcoming',
+        status: 'live',
         active: candidate.active === true,
     }
 }
 
 function isNavItemActive(item: DemoNavItem): boolean {
     if (item.active) {
+        return true
+    }
+
+    if (item.key === 'details-and-querying' && currentPath.value.startsWith('/demo/teams/')) {
         return true
     }
 
@@ -156,18 +160,14 @@ function isNavItemActive(item: DemoNavItem): boolean {
     )
 }
 
-function getNavItemClasses(item: DemoNavItem, active: boolean): string {
+function getNavItemClasses(active: boolean): string {
     const base = 'group block rounded-lg border px-3 py-2.5 transition-colors'
 
     if (active) {
         return `${base} border-indigo-200 bg-indigo-50/90 text-indigo-950 shadow-2xs ring-1 ring-indigo-200/70`
     }
 
-    if (item.status === 'live') {
-        return `${base} border-transparent bg-transparent text-slate-800 hover:border-slate-200 hover:bg-slate-50 hover:text-slate-950`
-    }
-
-    return `${base} cursor-not-allowed border-transparent bg-slate-50/70 text-slate-700`
+    return `${base} border-transparent bg-transparent text-slate-800 hover:border-slate-200 hover:bg-slate-50 hover:text-slate-950`
 }
 
 function getPersonaButtonClasses(role: DemoPersonaRole): string {
@@ -310,10 +310,9 @@ onBeforeUnmount(() => {
                 <ul class="space-y-1.5">
                     <li v-for="item in navItems" :key="item.key">
                         <Link
-                            v-if="item.status === 'live'"
                             :href="item.href"
                             :aria-current="isNavItemActive(item) ? 'page' : undefined"
-                            :class="getNavItemClasses(item, isNavItemActive(item))"
+                            :class="getNavItemClasses(isNavItemActive(item))"
                             @click="closeMobileMenu()"
                         >
                             <div class="flex items-center justify-between gap-2">
@@ -347,45 +346,6 @@ onBeforeUnmount(() => {
                                 {{ item.description }}
                             </p>
                         </Link>
-
-                        <div
-                            v-else
-                            role="link"
-                            aria-disabled="true"
-                            :aria-current="isNavItemActive(item) ? 'page' : undefined"
-                            :class="getNavItemClasses(item, isNavItemActive(item))"
-                        >
-                            <div class="flex items-center justify-between gap-2">
-                                <span class="flex min-w-0 items-center gap-2 text-sm font-medium">
-                                    <span
-                                        v-if="isNavItemActive(item)"
-                                        class="size-1.5 shrink-0 rounded-full bg-indigo-600"
-                                        aria-hidden="true"
-                                    />
-                                    <span class="truncate">{{ item.label }}</span>
-                                </span>
-                                <div class="flex shrink-0 items-center gap-1">
-                                    <span
-                                        class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-700"
-                                    >
-                                        {{ item.milestone }}
-                                    </span>
-                                    <span
-                                        class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 ring-1 ring-inset ring-slate-200"
-                                    >
-                                        Upcoming
-                                    </span>
-                                </div>
-                            </div>
-                            <p
-                                class="mt-0.5 text-xs leading-snug"
-                                :class="
-                                    isNavItemActive(item) ? 'text-indigo-800' : 'text-slate-600'
-                                "
-                            >
-                                {{ item.description }}
-                            </p>
-                        </div>
                     </li>
                 </ul>
             </nav>

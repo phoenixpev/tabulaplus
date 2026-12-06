@@ -49,9 +49,18 @@ class DemoShowcaseSeederTest extends TestCase
             'deleted_at',
         ]));
 
-        // SQLite DDL inside RefreshDatabase transaction rollback test: ensure 9 showcase migrations roll back and re-run.
-        $this->artisan('migrate:rollback', ['--step' => 9])->assertExitCode(0);
+        $this->assertTrue(Schema::hasTable('tabula_user_preferences'));
+        $this->assertTrue(Schema::hasTable('tabula_saved_views'));
+        $this->assertTrue(Schema::hasTable('tabula_user_states'));
+        $this->assertTrue(Schema::hasTable('tabula_shareable_snapshots'));
 
+        // SQLite DDL inside RefreshDatabase transaction rollback test: ensure all 4 tabula_* + 9 showcase migrations roll back and re-run.
+        $this->artisan('migrate:rollback', ['--step' => 13])->assertExitCode(0);
+
+        $this->assertFalse(Schema::hasTable('tabula_shareable_snapshots'));
+        $this->assertFalse(Schema::hasTable('tabula_user_states'));
+        $this->assertFalse(Schema::hasTable('tabula_saved_views'));
+        $this->assertFalse(Schema::hasTable('tabula_user_preferences'));
         $this->assertFalse(Schema::hasTable('audit_logs'));
         $this->assertFalse(Schema::hasTable('order_tag'));
         $this->assertFalse(Schema::hasTable('tags'));
@@ -80,6 +89,10 @@ class DemoShowcaseSeederTest extends TestCase
         $this->artisan('migrate')->assertExitCode(0);
 
         $this->assertTrue(Schema::hasTable('audit_logs'));
+        $this->assertTrue(Schema::hasTable('tabula_user_preferences'));
+        $this->assertTrue(Schema::hasTable('tabula_saved_views'));
+        $this->assertTrue(Schema::hasTable('tabula_user_states'));
+        $this->assertTrue(Schema::hasTable('tabula_shareable_snapshots'));
         $this->assertTrue(Schema::hasColumn('orders', 'currency'));
     }
 
