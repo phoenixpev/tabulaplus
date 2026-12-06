@@ -21,6 +21,7 @@ import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import ActionsPage from '@/Pages/Demo/Actions.vue'
 import ComponentsPage from '@/Pages/Demo/Components.vue'
 import DetailsAndQueryingPage from '@/Pages/Demo/DetailsAndQuerying.vue'
+import EnterprisePage from '@/Pages/Demo/Enterprise.vue'
 import ExtendingPage from '@/Pages/Demo/Extending.vue'
 import ExtensionsPage from '@/Pages/Demo/Extensions.vue'
 import HeadlessPage from '@/Pages/Demo/Headless.vue'
@@ -43,6 +44,7 @@ import {
 } from '@/types/demo'
 import type {
     ActionsShowcaseTableCells,
+    AutoColumnsOrdersTableCells,
     ComponentsCatalogTableCells,
     CustomersDashboardTableCells,
     DetailsAndQueryingTableCells,
@@ -50,6 +52,7 @@ import type {
     ExtensionsShowcaseTableCells,
     InvoicesDashboardTableCells,
     PaginatedPagesOrdersTableCells,
+    PolicyOrdersTableCells,
     PrefillShowcaseTableCells,
     ProductsCollectionTableCells,
     ProductsQueryBuilderTableCells,
@@ -87,6 +90,7 @@ vi.mock('@inertiajs/vue3', () => ({
             return () => h('a', { href: props.href }, slots.default?.())
         },
     }),
+    usePage: () => ({ url: '/', props: {} }),
     router: {
         post: vi.fn(),
         get: vi.fn(),
@@ -138,6 +142,7 @@ const ALL_DEMO_PAGE_KEYS: readonly DemoPageKey[] = [
     'paginatedPages',
     'teamOrders',
     'relationships',
+    'enterprise',
 ]
 
 function createTestQueryClient(): QueryClient {
@@ -322,7 +327,7 @@ describe('DemoFeatureChecklist.vue', () => {
 })
 
 describe('DEMO_PAGE_FEATURES catalog and Headless isolation', () => {
-    it('defines non-empty verified feature groups for all 13 demo pages', () => {
+    it('defines non-empty verified feature groups for all 14 demo pages', () => {
         expect(Object.keys(DEMO_PAGE_FEATURES).sort()).toEqual([...ALL_DEMO_PAGE_KEYS].sort())
 
         for (const key of ALL_DEMO_PAGE_KEYS) {
@@ -365,7 +370,7 @@ describe('DEMO_PAGE_FEATURES catalog and Headless isolation', () => {
     })
 })
 
-describe('All 13 Demo pages render DemoFeatureChecklist', () => {
+describe('All 14 Demo pages render DemoFeatureChecklist', () => {
     beforeEach(() => {
         window.history.replaceState({}, '', '/demo/orders')
         resetPaginatedPagesShowcaseState()
@@ -698,6 +703,30 @@ describe('All 13 Demo pages render DemoFeatureChecklist', () => {
             wrapper,
             'relationships',
             '[data-tabula-table="relationships_orders"]',
+        )
+    })
+
+    it('renders retracted checklist on Enterprise.vue', async () => {
+        type PolicyCells = TabulaCellRecord<PolicyOrdersTableCells>
+        type AutoCells = TabulaCellRecord<AutoColumnsOrdersTableCells>
+        const wrapper = mountWithPlugins(EnterprisePage, {
+            policyTable: makeSmokePayload<PolicyCells>(
+                'policy_orders',
+                'policyTable',
+                '/demo/enterprise',
+            ),
+            autoColumnsTable: makeSmokePayload<AutoCells>(
+                'auto_columns_orders',
+                'autoColumnsTable',
+                '/demo/enterprise/auto-columns',
+            ),
+            transport: createMockTransport<TableRow<PolicyCells>>(),
+            autoColumnsTransport: createMockTransport<TableRow<AutoCells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            wrapper,
+            'enterprise',
+            '[data-tabula-table="policy_orders"]',
         )
     })
 })
