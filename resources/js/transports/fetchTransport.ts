@@ -17,6 +17,7 @@ import {
     buildTableGetUrl,
     createBaseTransportWriteMethods,
     insertRowIntoPayload,
+    serializeQueryStateKey,
 } from './types'
 
 function isAbortError(error: unknown): boolean {
@@ -48,7 +49,7 @@ export function createFetchTransport(options: FetchTransportOptions = {}): Table
             )
             const isFetching = shallowRef(false)
             const error = shallowRef<Error | null>(null)
-            const lastLoadedStateKey = shallowRef(JSON.stringify(context.queryState.value))
+            const lastLoadedStateKey = shallowRef(serializeQueryStateKey(initialPayload.state))
 
             let activeController: AbortController | null = null
             let requestCounter = 0
@@ -68,7 +69,7 @@ export function createFetchTransport(options: FetchTransportOptions = {}): Table
                     cancelInFlight()
                     currentPayload.value = nextInitial
                     context.schemaHash.value = nextInitial.schema_hash
-                    lastLoadedStateKey.value = JSON.stringify(nextInitial.state)
+                    lastLoadedStateKey.value = serializeQueryStateKey(nextInitial.state)
                     error.value = null
                     isFetching.value = false
                 },
@@ -119,7 +120,7 @@ export function createFetchTransport(options: FetchTransportOptions = {}): Table
 
                     currentPayload.value = mergedPayload
                     context.schemaHash.value = mergedPayload.schema_hash
-                    lastLoadedStateKey.value = JSON.stringify(state)
+                    lastLoadedStateKey.value = serializeQueryStateKey(state)
                     context.onPayload?.(payload)
                 } catch (err) {
                     if (seq !== requestCounter || isAbortError(err)) {
@@ -135,7 +136,7 @@ export function createFetchTransport(options: FetchTransportOptions = {}): Table
             }
 
             watch(
-                () => JSON.stringify(context.queryState.value),
+                () => serializeQueryStateKey(context.queryState.value),
                 (nextKey) => {
                     if (nextKey === lastLoadedStateKey.value) {
                         return

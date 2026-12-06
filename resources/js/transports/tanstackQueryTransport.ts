@@ -171,6 +171,9 @@ export function createTanStackQueryTransport(
                 queryFn: ({ signal }) => fetchStatePayload(context.queryState.value, signal),
                 placeholderData: keepPreviousData,
                 staleTime,
+                ...(initialSnapshot.dynamic.prefill?.rows_prefilled === true
+                    ? { refetchOnMount: false }
+                    : {}),
             })
 
             const activePayload = computed<TableInitialPayload<TBoundRow['cells'], TBoundRow>>(

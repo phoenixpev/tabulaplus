@@ -65,6 +65,7 @@ import type {
     TableDynamicPayload,
     TableGroupItem,
     TableInitialPayload,
+    TablePrefillDraftEdit,
     TableRow,
     TableSummaries,
     TableSummaryItem,
@@ -347,6 +348,9 @@ export interface UseServerTableOptions<
     onInteractionResult?: ((result: ComponentInteractionResponse<TCells>) => void) | undefined
     onInteractionError?: ((error: ComponentInteractionError) => void) | undefined
     onError?: ((error: Error) => void) | undefined
+    initialSelectedKeys?: readonly string[] | undefined
+    initialQuickCreateValues?: Record<string, unknown> | undefined
+    initialDraftEdits?: readonly TablePrefillDraftEdit[] | undefined
 }
 
 export interface ServerTableColumnMeta {
@@ -472,6 +476,7 @@ export interface UseServerTableReturn<
     schema: ComputedRef<TableSchema>
     dynamic: ComputedRef<TableDynamicPayload>
     rows: ComputedRef<readonly TableRow<TCells>[]>
+    isPrefilledRows: ComputedRef<boolean>
     meta: ComputedRef<PaginationMeta>
     queryState: Readonly<Ref<TableQueryState>>
     searchInput: Readonly<Ref<string>>
@@ -650,7 +655,7 @@ export interface UseServerTableReturn<
     isCreatingRow: ComputedRef<boolean>
     validateQuickCreateField: (fieldName: string) => Promise<boolean>
     submitQuickCreate: () => Promise<boolean>
-    resetQuickCreate: () => void
+    resetQuickCreate: (options?: { restorePrefill?: boolean | undefined }) => void
     activeViewMode: ComputedRef<TableViewModeSchema | null>
     viewMode: ComputedRef<string>
     setViewMode: (key: string) => void
@@ -674,7 +679,11 @@ export interface UseServerTableReturn<
         rowKey: string,
         columnKey: string,
         value: unknown,
-        options?: { interaction?: string | undefined; payload?: Record<string, unknown> | undefined },
+        options?: {
+            interaction?: string | undefined
+            payload?: Record<string, unknown> | undefined
+            version?: string | null | undefined
+        },
     ) => void
     commitBatchChanges: () => Promise<BatchComponentInteractionResponse<TCells>>
     discardBatchChanges: () => void
