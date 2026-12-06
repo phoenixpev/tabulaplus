@@ -66,7 +66,7 @@ Assign any `CellComponent` via `$column->component(...)`. Tabula ships **24 PHP 
 - **`SelectCell`** (`options(array|Closure|BackedEnum::class)`, `nullable`, `placeholder`)
 - **`ActionButtonCell`** (`label`, `icon`, `variant`, `fallbackText`, `hiddenWhen`, `confirm`, `authorize`, `authorizeMany`, `transactional`, `handle`, `undo`)
 
-All `InteractsWithModelAttribute` cells support `rules()`, `authorize()`, `authorizeMany()`, `confirm()`, `saveUsing()`, `transactional()`, and `undo(string $name, Closure $handler)`.
+All `InteractsWithModelAttribute` cells support `rules()`, `messages()` (alias `validationMessages()`), `validationAttributes()`, `authorize()`, `authorizeMany()`, `confirm()`, `saveUsing()`, `transactional()`, and `undo(string $name, Closure $handler)`. Tabula uses plain-English default validation messages and automatically passes the column label as `:attribute` unless overridden.
 
 ---
 
@@ -99,6 +99,11 @@ TextColumn::make('customer_company', 'Customer Company')
             ->allowRelationSave() // or ->saveRelation('customer', 'company')
             ->authorize(fn (Request $req, Order $order): bool => $req->user()?->can('update', $order) === true)
             ->rules(['required', 'string', 'max:120'])
+            ->messages([
+                'required' => 'Please enter a customer company.',
+                'max' => 'Keep it under :max characters.',
+            ])
+            ->validationAttributes(['value' => 'Company'])
             ->undo('restore_company', function (array $payload): void {
                 // optional undo logic
             }),

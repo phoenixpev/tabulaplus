@@ -63,7 +63,7 @@ final class ActionExecutor
             'bulk' => $this->executeBulkAction($table, $config, $request),
             'undo' => $this->executeUndo($table, $config, $request),
             default => throw ValidationException::withMessages([
-                'scope' => ['The selected scope is invalid.'],
+                'scope' => ['Please choose a valid action scope.'],
             ]),
         };
     }
@@ -157,7 +157,7 @@ final class ActionExecutor
 
         if (! is_string($rowKey) || $rowKey === '') {
             throw ValidationException::withMessages([
-                'row_key' => ['The row_key field is required.'],
+                'row_key' => ['Row key is required.'],
             ]);
         }
 

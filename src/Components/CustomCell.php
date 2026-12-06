@@ -137,12 +137,24 @@ final class CustomCell extends CellComponent
      */
     public function interactions(): array
     {
-        if ($this->interactionsResolver !== null) {
-            $resolved = ($this->interactionsResolver)();
+        $interactions = $this->interactionsResolver !== null
+            ? ($this->interactionsResolver)()
+            : $this->declaredInteractions;
 
-            return is_array($resolved) ? array_values($resolved) : $this->declaredInteractions;
+        if (! is_array($interactions)) {
+            $interactions = $this->declaredInteractions;
         }
 
-        return $this->declaredInteractions;
+        $interactions = array_values($interactions);
+
+        if ($this->columnLabel !== null) {
+            foreach ($interactions as $interaction) {
+                if ($interaction instanceof ComponentInteraction && $interaction->getAttributeLabel() === null) {
+                    $interaction->attributeLabel($this->columnLabel);
+                }
+            }
+        }
+
+        return $interactions;
     }
 }
