@@ -219,6 +219,26 @@ export interface OrdersTableFilters {
 export type OrdersTableRow = TableRow<OrdersTableCells>;
 export type OrdersTablePayload = TableInitialPayload<OrdersTableCells, OrdersTableRow>;
 
+export interface PrefillShowcaseTableCells {
+    order_number: string | null;
+    customer_name: string | null;
+    status: string | null;
+    category: string | null;
+    amount_cents: number | null;
+    is_priority: boolean;
+    notes: string | null;
+    ordered_at: string | null;
+}
+
+export interface PrefillShowcaseTableFilters {
+    status?: string | null | undefined;
+    category?: string | null | undefined;
+    is_priority?: boolean | null | undefined;
+}
+
+export type PrefillShowcaseTableRow = TableRow<PrefillShowcaseTableCells>;
+export type PrefillShowcaseTablePayload = TableInitialPayload<PrefillShowcaseTableCells, PrefillShowcaseTableRow>;
+
 export interface ProductsCollectionTableCells {
     sku: string | null;
     name: string | null;
