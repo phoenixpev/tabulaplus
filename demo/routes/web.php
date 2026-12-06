@@ -2,15 +2,31 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\DemoExtensionsController;
 use App\Http\Controllers\DemoOrdersShowcaseController;
 use App\Http\Controllers\DemoPersonaController;
 use App\Http\Controllers\OrderController;
+use App\Models\AuditLog;
+use App\Models\Team;
+use App\Tables\ActionsShowcaseTable;
+use App\Tables\ComponentsCatalogTable;
+use App\Tables\CustomersDashboardTable;
+use App\Tables\DetailsAndQueryingTable;
+use App\Tables\ExtensionsShowcaseTable;
 use App\Tables\HeadlessOrdersTable;
+use App\Tables\InvoicesDashboardTable;
 use App\Tables\OrdersTable;
+use App\Tables\ProductsCollectionTable;
+use App\Tables\ProductsQueryBuilderTable;
+use App\Tables\TeamScopedOrdersTable;
+use App\Tables\ViewModesShowcaseTable;
+use App\Tables\ViewsAndIoOrdersTable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
+use Tabula\TabulaManager;
 
-Route::get('/', [OrderController::class, 'index'])->name('orders.index');
+Route::redirect('/', '/demo/orders');
+Route::get('/orders', [OrderController::class, 'index'])->name('orders.index');
 Route::post('/demo/persona', [DemoPersonaController::class, 'store'])->name('demo.persona.store');
 
 Route::table('/demo/orders', OrdersTable::class)
@@ -21,6 +37,113 @@ Route::table('/demo/orders', OrdersTable::class)
 
 Route::post('/demo/orders/showcase', [DemoOrdersShowcaseController::class, 'store'])
     ->name('demo.orders.showcase');
+
+Route::table('/demo/components', ComponentsCatalogTable::class)
+    ->name('demo.components')
+    ->withPage('Demo/Components', static fn (): array => [
+        'recentRevealLogs' => AuditLog::query()
+            ->where('event', 'customer.tax_id_revealed')
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->limit(10)
+            ->get(['id', 'order_id', 'event', 'actor_name', 'description', 'context', 'created_at'])
+            ->map(static fn (AuditLog $log): array => [
+                'id' => $log->id,
+                'order_id' => $log->order_id,
+                'event' => $log->event,
+                'actor_name' => $log->actor_name,
+                'description' => $log->description,
+                'column' => is_array($log->context) && is_string($log->context['column'] ?? null) ? $log->context['column'] : null,
+                'created_at' => $log->created_at?->toIso8601String() ?? '',
+            ])
+            ->values()
+            ->all(),
+    ]);
+
+Route::table('/demo/actions', ActionsShowcaseTable::class)
+    ->name('demo.actions')
+    ->withPage('Demo/Actions');
+
+Route::table('/demo/views-and-io', ViewsAndIoOrdersTable::class)
+    ->name('demo.views-and-io')
+    ->withPage('Demo/ViewsAndIo', static fn (Request $request): array => [
+        'customersTable' => app(CustomersDashboardTable::class)->toInertiaProp($request),
+        'invoicesTable' => app(InvoicesDashboardTable::class)->toInertiaProp($request),
+        'filterLayout' => app(ViewsAndIoOrdersTable::class)->resolveFilterLayout($request)->value,
+    ]);
+
+Route::table('/demo/views-and-io/customers', CustomersDashboardTable::class)
+    ->name('demo.views-and-io.customers');
+
+Route::table('/demo/views-and-io/invoices', InvoicesDashboardTable::class)
+    ->name('demo.views-and-io.invoices');
+
+Route::table('/demo/details-and-querying', DetailsAndQueryingTable::class)
+    ->name('demo.details-and-querying')
+    ->withPage('Demo/DetailsAndQuerying', static fn (Request $request): array => [
+        'presentation' => app(DetailsAndQueryingTable::class)->resolvePresentation($request)->value,
+        'teams' => Team::query()
+            ->orderBy('name')
+            ->get(['id', 'name', 'slug', 'region'])
+            ->map(static fn (Team $team): array => [
+                'id' => $team->id,
+                'name' => $team->name,
+                'slug' => $team->slug,
+                'region' => $team->region,
+            ])
+            ->values()
+            ->all(),
+    ]);
+
+Route::table('/demo/teams/{team:slug}/orders', TeamScopedOrdersTable::class)
+    ->name('demo.teams.orders')
+    ->withPage('Demo/TeamOrders', static function (Request $request): array {
+        $team = $request->route('team');
+        abort_unless($team instanceof Team, 404);
+
+        return [
+            'team' => [
+                'id' => $team->id,
+                'name' => $team->name,
+                'slug' => $team->slug,
+                'region' => $team->region,
+            ],
+            'allTeams' => Team::query()
+                ->orderBy('name')
+                ->get(['id', 'name', 'slug', 'region'])
+                ->map(static fn (Team $item): array => [
+                    'id' => $item->id,
+                    'name' => $item->name,
+                    'slug' => $item->slug,
+                    'region' => $item->region,
+                ])
+                ->values()
+                ->all(),
+        ];
+    });
+
+Route::table('/demo/view-modes', ViewModesShowcaseTable::class)
+    ->name('demo.view-modes')
+    ->withPage('Demo/ViewModes', static fn (Request $request): array => [
+        'collectionProductsTable' => app(ProductsCollectionTable::class)->toInertiaProp($request),
+        'queryBuilderProductsTable' => app(ProductsQueryBuilderTable::class)->toDeferredInertiaProp($request),
+    ]);
+
+Route::table('/demo/view-modes/products-collection', ProductsCollectionTable::class)
+    ->name('demo.view-modes.products-collection');
+
+Route::table('/demo/view-modes/products-query-builder', ProductsQueryBuilderTable::class)
+    ->name('demo.view-modes.products-query-builder');
+
+Route::table('/demo/extensions', ExtensionsShowcaseTable::class)
+    ->name('demo.extensions')
+    ->withPage('Demo/Extensions', static fn (): array => [
+        'embedUrl' => ExtensionsShowcaseTable::signedEmbedUrl(),
+        'scheduledExportsPreview' => app(DemoExtensionsController::class)->scheduledExportsPreview(app(TabulaManager::class)),
+    ]);
+
+Route::post('/demo/extensions/flush-cache', [DemoExtensionsController::class, 'flushCache'])
+    ->name('demo.extensions.flush-cache');
 
 Route::table('/demo/headless', HeadlessOrdersTable::class)
     ->name('demo.headless')

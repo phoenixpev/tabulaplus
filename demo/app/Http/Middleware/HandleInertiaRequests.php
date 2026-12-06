@@ -7,7 +7,6 @@ namespace App\Http\Middleware;
 use App\Enums\UserRole;
 use App\Models\User;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Route;
 use Inertia\Middleware;
 
 class HandleInertiaRequests extends Middleware
@@ -87,13 +86,6 @@ class HandleInertiaRequests extends Middleware
      */
     private function resolveDemoNav(Request $request): array
     {
-        $livePaths = [];
-        foreach (Route::getRoutes()->get('GET') as $route) {
-            if (! $route->isFallback) {
-                $livePaths['/'.ltrim($route->uri(), '/')] = true;
-            }
-        }
-
         $currentPath = '/'.ltrim($request->path(), '/');
 
         $items = [
@@ -158,8 +150,10 @@ class HandleInertiaRequests extends Middleware
         return array_map(
             static fn (array $item): array => [
                 ...$item,
-                'status' => isset($livePaths[$item['href']]) ? 'live' : 'upcoming',
-                'active' => $currentPath === $item['href'] || str_starts_with($currentPath, $item['href'].'/'),
+                'status' => 'live',
+                'active' => $currentPath === $item['href']
+                    || str_starts_with($currentPath, $item['href'].'/')
+                    || ($item['key'] === 'details-and-querying' && str_starts_with($currentPath, '/demo/teams/')),
             ],
             $items,
         );

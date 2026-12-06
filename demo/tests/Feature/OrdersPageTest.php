@@ -104,7 +104,7 @@ class OrdersPageTest extends TestCase
 
         $shouldCheckPageFile = is_file(resource_path('js/Pages/Orders/Index.vue'));
 
-        $response = $this->get('/?'.http_build_query([
+        $response = $this->get('/orders?'.http_build_query([
             'page' => 1,
             'per_page' => 25,
             'sort' => 'amount_cents',
@@ -143,11 +143,11 @@ class OrdersPageTest extends TestCase
 
     public function test_invalid_query_parameters_with_matching_referer_redirect_cleanly_to_orders_index(): void
     {
-        $invalidUrl = url('/?status=shipped');
+        $invalidUrl = url('/orders?status=shipped');
 
         $response = $this
             ->withServerVariables(['HTTP_REFERER' => $invalidUrl])
-            ->get('/?status=shipped');
+            ->get('/orders?status=shipped');
 
         $response->assertRedirect(route('orders.index'));
         $this->assertNotSame($invalidUrl, $response->headers->get('Location'));
