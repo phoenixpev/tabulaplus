@@ -155,9 +155,10 @@ final class ExportValueExtractor
 
                 if ($target !== null) {
                     $relPath = $target['relation'];
+                    $validPrefix = $relPath !== '' ? self::resolveValidRelationPrefix($rootModel, $relPath) : null;
 
-                    if ($relPath !== '' && Column::isValidRelationPath($rootModel, $relPath)) {
-                        $addPlain($relPath);
+                    if ($validPrefix !== null) {
+                        $addPlain($validPrefix);
                     }
                 }
             }

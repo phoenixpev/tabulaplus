@@ -318,6 +318,86 @@ export interface ProductsQueryBuilderTableFilters {
 export type ProductsQueryBuilderTableRow = TableRow<ProductsQueryBuilderTableCells>;
 export type ProductsQueryBuilderTablePayload = TableInitialPayload<ProductsQueryBuilderTableCells, ProductsQueryBuilderTableRow>;
 
+export interface RelationshipsLabelsTableCells {
+    slug: string | null;
+    name: string | null;
+    labeled_orders_count: number | null;
+    labeled_orders: string[];
+    first_labeled_priority: number | null;
+    order_numbers: string[];
+}
+
+export interface RelationshipsLabelsTableFilters {
+}
+
+export type RelationshipsLabelsTableRow = TableRow<RelationshipsLabelsTableCells>;
+export type RelationshipsLabelsTablePayload = TableInitialPayload<RelationshipsLabelsTableCells, RelationshipsLabelsTableRow>;
+
+export interface RelationshipsNestedProductsTableCells {
+    sku: string | null;
+    name: string | null;
+    categories: string[];
+    category_subcategories: string[];
+    hierarchy_path: string[];
+}
+
+export interface RelationshipsNestedProductsTableFilters {
+}
+
+export type RelationshipsNestedProductsTableRow = TableRow<RelationshipsNestedProductsTableCells>;
+export type RelationshipsNestedProductsTablePayload = TableInitialPayload<RelationshipsNestedProductsTableCells, RelationshipsNestedProductsTableRow>;
+
+export interface RelationshipsNotesTableCells {
+    title: string | null;
+    body: string | null;
+    notable: string | null;
+    notable_summary: string | null;
+    notable_customer_company: string | null;
+}
+
+export interface RelationshipsNotesTableFilters {
+}
+
+export type RelationshipsNotesTableRow = TableRow<RelationshipsNotesTableCells>;
+export type RelationshipsNotesTablePayload = TableInitialPayload<RelationshipsNotesTableCells, RelationshipsNotesTableRow>;
+
+export interface RelationshipsOrdersTableCells {
+    order_number: string | null;
+    shipment_tracking: string | null;
+    shipment_eta: string | null;
+    shipment_signature: boolean;
+    customer_company: string | null;
+    team_name: string | null;
+    customer_email_rel: string | null;
+    primary_item_qty: number | null;
+    quick_add_item_sku: string | null;
+    item_skus: string[];
+    tags: string[];
+    primary_tag_role: string | null;
+    tag_pivot_roles: string[];
+    manager_name: string | null;
+    manager_region: string | null;
+    manager_vip: boolean;
+    primary_product_name: string | null;
+    primary_product_price: number | null;
+    product_skus: string[];
+    attachment_label: string | null;
+    attachment_url: string | null;
+    attachment_public: boolean;
+    latest_comment: string | null;
+    quick_add_comment: string | null;
+    all_comments: string[];
+    morph_labels: string[];
+    primary_label_priority: number | null;
+    morph_label_priorities: string[];
+}
+
+export interface RelationshipsOrdersTableFilters {
+}
+
+export type RelationshipsOrdersTableRow = TableRow<RelationshipsOrdersTableCells>;
+export type RelationshipsOrdersTablePayload = TableInitialPayload<RelationshipsOrdersTableCells, RelationshipsOrdersTableRow>;
+
 export interface TeamScopedOrdersTableCells {
     order_number: string | null;
     customer_name: string | null;

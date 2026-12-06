@@ -85,6 +85,8 @@ trait InteractsWithModelAttribute
 
     protected bool $syncNestedDetach = true;
 
+    protected bool $syncNestedDetachChildren = true;
+
     protected ?Closure $syncNestedScope = null;
 
     protected ?string $foreignKeyTarget = null;
@@ -296,6 +298,7 @@ trait InteractsWithModelAttribute
         string $pathDelimiter = ' > ',
         bool $detach = true,
         ?Closure $scope = null,
+        bool $detachChildren = true,
     ): static {
         $trimmedPath = trim($relationPath);
         $segments = $trimmedPath === '' ? [] : explode('.', $trimmedPath);
@@ -314,6 +317,7 @@ trait InteractsWithModelAttribute
         $this->syncNestedChildLookup = $childLookup !== null && trim($childLookup) !== '' ? trim($childLookup) : null;
         $this->syncNestedPathDelimiter = $pathDelimiter;
         $this->syncNestedDetach = $detach;
+        $this->syncNestedDetachChildren = $detachChildren;
         $this->syncNestedScope = $scope;
 
         return $this;
@@ -597,6 +601,7 @@ trait InteractsWithModelAttribute
                         request: $request,
                         config: $resolvedConfig,
                         explicitAuthorize: $this->explicitAuthorize,
+                        detachChildren: $this->syncNestedDetachChildren,
                     );
 
                     return $this->reloadUpdatedRow($row, $column, [$this->syncNestedRelationPath]);

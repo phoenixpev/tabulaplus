@@ -19,6 +19,7 @@ use Tabula\Columns\NumberColumn;
 use Tabula\Columns\SumColumn;
 use Tabula\Components\Cells\CheckboxCell;
 use Tabula\Components\Cells\ProgressCell;
+use Tabula\Components\Cells\SelectCell;
 use Tabula\Components\Cells\TagListCell;
 use Tabula\Components\Cells\ToggleCell;
 use Tabula\Filters\BooleanFilter;
@@ -217,7 +218,7 @@ final class GenerateTypesCommand extends Command
     {
         $component = $column->getComponent();
 
-        if ($component instanceof TagListCell) {
+        if ($component instanceof TagListCell || ($component instanceof SelectCell && $component->isMultiple())) {
             return 'string[]';
         }
 

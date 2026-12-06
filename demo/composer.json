@@ -16,6 +16,7 @@
         "inertiajs/inertia-laravel": "^3.0",
         "laravel/framework": "^13.17",
         "laravel/tinker": "^3.0",
+        "openspout/openspout": "^5.15",
         "resurgencebird/tabulaplus": "dev-master"
     },
     "require-dev": {

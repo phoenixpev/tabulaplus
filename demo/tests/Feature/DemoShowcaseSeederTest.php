@@ -8,12 +8,20 @@ use App\Enums\InvoiceStatus;
 use App\Enums\OrderCategory;
 use App\Enums\OrderStatus;
 use App\Enums\UserRole;
+use App\Models\AccountManager;
 use App\Models\AuditLog;
+use App\Models\CatalogCategory;
+use App\Models\CatalogLabel;
+use App\Models\CatalogSubcategory;
 use App\Models\Customer;
 use App\Models\Invoice;
 use App\Models\Order;
+use App\Models\OrderAttachment;
+use App\Models\OrderComment;
 use App\Models\OrderItem;
+use App\Models\OrderNote;
 use App\Models\Product;
+use App\Models\ShipmentProfile;
 use App\Models\Tag;
 use App\Models\Team;
 use App\Models\User;
@@ -53,10 +61,33 @@ class DemoShowcaseSeederTest extends TestCase
         $this->assertTrue(Schema::hasTable('tabula_saved_views'));
         $this->assertTrue(Schema::hasTable('tabula_user_states'));
         $this->assertTrue(Schema::hasTable('tabula_shareable_snapshots'));
+        $this->assertTrue(Schema::hasColumn('order_tag', 'role'));
+        $this->assertTrue(Schema::hasTable('shipment_profiles'));
+        $this->assertTrue(Schema::hasTable('account_managers'));
+        $this->assertTrue(Schema::hasTable('order_attachments'));
+        $this->assertTrue(Schema::hasTable('order_notes'));
+        $this->assertTrue(Schema::hasTable('order_comments'));
+        $this->assertTrue(Schema::hasTable('catalog_labels'));
+        $this->assertTrue(Schema::hasTable('catalog_labelables'));
+        $this->assertTrue(Schema::hasTable('catalog_categories'));
+        $this->assertTrue(Schema::hasTable('catalog_subcategories'));
+        $this->assertTrue(Schema::hasTable('catalog_category_product'));
+        $this->assertTrue(Schema::hasTable('catalog_category_subcategory'));
 
-        // SQLite DDL inside RefreshDatabase transaction rollback test: ensure all 4 tabula_* + 9 showcase migrations roll back and re-run.
-        $this->artisan('migrate:rollback', ['--step' => 13])->assertExitCode(0);
+        // SQLite DDL inside RefreshDatabase transaction rollback test: ensure 1 relationships + 4 tabula_* + 9 showcase migrations roll back and re-run.
+        $this->artisan('migrate:rollback', ['--step' => 14])->assertExitCode(0);
 
+        $this->assertFalse(Schema::hasTable('catalog_category_subcategory'));
+        $this->assertFalse(Schema::hasTable('catalog_category_product'));
+        $this->assertFalse(Schema::hasTable('catalog_subcategories'));
+        $this->assertFalse(Schema::hasTable('catalog_categories'));
+        $this->assertFalse(Schema::hasTable('catalog_labelables'));
+        $this->assertFalse(Schema::hasTable('catalog_labels'));
+        $this->assertFalse(Schema::hasTable('order_comments'));
+        $this->assertFalse(Schema::hasTable('order_notes'));
+        $this->assertFalse(Schema::hasTable('order_attachments'));
+        $this->assertFalse(Schema::hasTable('account_managers'));
+        $this->assertFalse(Schema::hasTable('shipment_profiles'));
         $this->assertFalse(Schema::hasTable('tabula_shareable_snapshots'));
         $this->assertFalse(Schema::hasTable('tabula_user_states'));
         $this->assertFalse(Schema::hasTable('tabula_saved_views'));
@@ -94,6 +125,18 @@ class DemoShowcaseSeederTest extends TestCase
         $this->assertTrue(Schema::hasTable('tabula_user_states'));
         $this->assertTrue(Schema::hasTable('tabula_shareable_snapshots'));
         $this->assertTrue(Schema::hasColumn('orders', 'currency'));
+        $this->assertTrue(Schema::hasColumn('order_tag', 'role'));
+        $this->assertTrue(Schema::hasTable('shipment_profiles'));
+        $this->assertTrue(Schema::hasTable('account_managers'));
+        $this->assertTrue(Schema::hasTable('order_attachments'));
+        $this->assertTrue(Schema::hasTable('order_notes'));
+        $this->assertTrue(Schema::hasTable('order_comments'));
+        $this->assertTrue(Schema::hasTable('catalog_labels'));
+        $this->assertTrue(Schema::hasTable('catalog_labelables'));
+        $this->assertTrue(Schema::hasTable('catalog_categories'));
+        $this->assertTrue(Schema::hasTable('catalog_subcategories'));
+        $this->assertTrue(Schema::hasTable('catalog_category_product'));
+        $this->assertTrue(Schema::hasTable('catalog_category_subcategory'));
     }
 
     public function test_factories_work_with_zero_arguments_and_models_wire_relationships(): void
@@ -240,6 +283,20 @@ class DemoShowcaseSeederTest extends TestCase
         $this->assertGreaterThan(0, AuditLog::query()->whereNull('order_id')->count());
         $this->assertGreaterThan(0, AuditLog::query()->whereNull('user_id')->count());
         $this->assertGreaterThan(0, AuditLog::query()->whereNotNull('order_id')->whereNotNull('user_id')->count());
+
+        // Relationships showcase invariants
+        $this->assertSame(60, AccountManager::query()->count());
+        $this->assertSame(175, ShipmentProfile::query()->count());
+        $this->assertSame(175, OrderAttachment::query()->count());
+        $this->assertSame(60, OrderNote::query()->count());
+        $this->assertSame(30, OrderNote::query()->where('notable_type', Order::class)->count());
+        $this->assertSame(30, OrderNote::query()->where('notable_type', Customer::class)->count());
+        $this->assertSame(499, OrderComment::query()->count());
+        $this->assertSame(6, CatalogLabel::query()->count());
+        $this->assertSame(4, CatalogCategory::query()->count());
+        $this->assertSame(12, CatalogSubcategory::query()->count());
+        $this->assertSame(0, DB::table('order_tag')->whereNull('role')->count());
+        $this->assertSame(0, Product::query()->doesntHave('categories')->count());
     }
 
     public function test_demo_showcase_seeder_is_deterministic_across_fresh_database_runs(): void
@@ -251,8 +308,24 @@ class DemoShowcaseSeederTest extends TestCase
             'orders' => Order::withTrashed()->orderBy('order_number')->get(['order_number', 'currency', 'amount_cents', 'items_count', 'shipped_at', 'notes', 'metadata'])->toArray(),
             'items' => OrderItem::query()->orderBy('sku')->orderBy('quantity')->orderBy('currency')->orderBy('unit_price_cents')->get(['sku', 'name', 'quantity', 'unit_price_cents', 'currency'])->toArray(),
             'audit_events' => AuditLog::query()->orderBy('created_at')->orderBy('event')->get(['event', 'actor_name', 'description'])->toArray(),
+            'shipments' => ShipmentProfile::query()->orderBy('tracking_code')->get(['tracking_code', 'carrier', 'signature_required'])->toArray(),
+            'attachments' => OrderAttachment::query()->orderBy('label')->get(['label', 'url', 'is_public'])->toArray(),
+            'notes' => OrderNote::query()->orderBy('title')->get(['title', 'notable_type', 'body'])->toArray(),
+            'labels' => CatalogLabel::query()->orderBy('slug')->pluck('name', 'slug')->all(),
+            'categories' => CatalogCategory::query()->orderBy('slug')->pluck('name', 'slug')->all(),
         ];
 
+        DB::table('catalog_category_product')->delete();
+        DB::table('catalog_category_subcategory')->delete();
+        CatalogSubcategory::query()->delete();
+        CatalogCategory::query()->delete();
+        DB::table('catalog_labelables')->delete();
+        CatalogLabel::query()->delete();
+        OrderComment::query()->delete();
+        OrderNote::query()->delete();
+        OrderAttachment::query()->delete();
+        AccountManager::query()->delete();
+        ShipmentProfile::query()->delete();
         AuditLog::query()->delete();
         DB::table('order_tag')->delete();
         Tag::query()->delete();
@@ -271,6 +344,11 @@ class DemoShowcaseSeederTest extends TestCase
             'orders' => Order::withTrashed()->orderBy('order_number')->get(['order_number', 'currency', 'amount_cents', 'items_count', 'shipped_at', 'notes', 'metadata'])->toArray(),
             'items' => OrderItem::query()->orderBy('sku')->orderBy('quantity')->orderBy('currency')->orderBy('unit_price_cents')->get(['sku', 'name', 'quantity', 'unit_price_cents', 'currency'])->toArray(),
             'audit_events' => AuditLog::query()->orderBy('created_at')->orderBy('event')->get(['event', 'actor_name', 'description'])->toArray(),
+            'shipments' => ShipmentProfile::query()->orderBy('tracking_code')->get(['tracking_code', 'carrier', 'signature_required'])->toArray(),
+            'attachments' => OrderAttachment::query()->orderBy('label')->get(['label', 'url', 'is_public'])->toArray(),
+            'notes' => OrderNote::query()->orderBy('title')->get(['title', 'notable_type', 'body'])->toArray(),
+            'labels' => CatalogLabel::query()->orderBy('slug')->pluck('name', 'slug')->all(),
+            'categories' => CatalogCategory::query()->orderBy('slug')->pluck('name', 'slug')->all(),
         ];
 
         $this->assertSame($firstSnapshot, $secondSnapshot);
