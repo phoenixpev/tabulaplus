@@ -118,6 +118,49 @@ export interface DetailsAndQueryingTableFilters {
 export type DetailsAndQueryingTableRow = TableRow<DetailsAndQueryingTableCells>;
 export type DetailsAndQueryingTablePayload = TableInitialPayload<DetailsAndQueryingTableCells, DetailsAndQueryingTableRow>;
 
+export interface AutoColumnsOrdersTableCells {
+    order_number: string | null;
+    customer_name: string | null;
+    customer_email: string | null;
+    category: string | null;
+    status: string | null;
+    items_count: number | null;
+    amount_cents: number | null;
+    ordered_at: string | null;
+    created_at: string | null;
+    currency: string | null;
+    shipped_at: string | null;
+    sort_order: number | null;
+}
+
+export interface AutoColumnsOrdersTableFilters {
+    status?: string | null | undefined;
+}
+
+export type AutoColumnsOrdersTableRow = TableRow<AutoColumnsOrdersTableCells>;
+export type AutoColumnsOrdersTablePayload = TableInitialPayload<AutoColumnsOrdersTableCells, AutoColumnsOrdersTableRow>;
+
+export interface PolicyOrdersTableCells {
+    order_number: string | null;
+    customer_name: string | null;
+    status: string | null;
+    category: string | null;
+    amount_cents: number | null;
+    items_count: number | null;
+    is_priority: boolean;
+    ordered_at: string | null;
+}
+
+export interface PolicyOrdersTableFilters {
+    status?: string | null | undefined;
+    category?: string | null | undefined;
+    is_priority?: boolean | null | undefined;
+    trashed?: string | null | undefined;
+}
+
+export type PolicyOrdersTableRow = TableRow<PolicyOrdersTableCells>;
+export type PolicyOrdersTablePayload = TableInitialPayload<PolicyOrdersTableCells, PolicyOrdersTableRow>;
+
 export interface ExtendingShowcaseTableCells {
     order_number: string | null;
     customer_name: string | null;
