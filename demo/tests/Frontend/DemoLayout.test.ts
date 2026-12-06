@@ -1,6 +1,6 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
 import type { PropType } from 'vue'
 import DemoLayout from '@/Layouts/DemoLayout.vue'
 import { DEFAULT_DEMO_NAV } from '@/types/demo'
@@ -321,6 +321,191 @@ describe('DemoLayout.vue', () => {
             expect(wrapper.find('[data-testid="demo-sidebar-backdrop"]').exists()).toBe(false)
             expect(document.activeElement).toBe(toggleButton.element)
         } finally {
+            wrapper.unmount()
+        }
+    })
+
+    it('opens Install Package modal with Codeberg snippets, transport toggle, copy feedback, focus trap, and Escape close', async () => {
+        const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+        const writeText = vi.fn().mockResolvedValue(undefined)
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText },
+        })
+        vi.useFakeTimers()
+
+        const wrapper = mountDemoLayout({ attachTo: document.body })
+
+        try {
+            const trigger = wrapper.get('[data-testid="install-package-button"]')
+            expect(trigger.text()).toContain('Install Package')
+            expect(trigger.attributes('aria-haspopup')).toBe('dialog')
+            expect(trigger.attributes('aria-expanded')).toBe('false')
+            expect(trigger.attributes('aria-controls')).toBeUndefined()
+            expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+
+            await trigger.trigger('click')
+            await flushPromises()
+            await nextTick()
+
+            expect(trigger.attributes('aria-expanded')).toBe('true')
+            expect(trigger.attributes('aria-controls')).toBe('install-package-dialog')
+
+            const dialog = wrapper.get('#install-package-dialog[role="dialog"][aria-modal="true"]')
+            expect(dialog.attributes('aria-labelledby')).toBe('install-package-title')
+
+            const dialogText = dialog.text()
+            expect(dialogText).toContain('https://codeberg.org/Resurgencebird/tabulaplus.git')
+            expect(dialogText).toContain('ssh://git@codeberg.org/Resurgencebird/tabulaplus.git')
+            expect(dialogText).toContain('resurgencebird/tabulaplus')
+            expect(dialogText).toContain('dev-master')
+            expect(dialogText).toContain('composer require resurgencebird/tabulaplus:dev-master')
+            expect(dialogText).toContain('vite-plugin.mjs')
+            expect(dialogText).toContain('@tabula')
+            expect(dialogText).toContain('@tabula/*')
+            expect(dialogText).toContain('env.d.ts')
+            expect(dialogText).toContain('tabula.css')
+            expect(dialogText).toContain('php artisan tabula:install')
+
+            for (const id of ['composer', 'vite', 'tsconfig', 'css', 'artisan']) {
+                expect(dialog.find(`[data-testid="install-snippet-${id}"]`).exists()).toBe(true)
+            }
+
+            // Focus trap moves focus inside dialog and cycles Tab / Shift+Tab
+            expect(dialog.element.contains(document.activeElement)).toBe(true)
+            const focusableButtons = dialog.findAll('button:not([disabled])')
+            const firstButton = focusableButtons[0]!.element as HTMLElement
+            const lastButton = focusableButtons[focusableButtons.length - 1]!.element as HTMLElement
+            expect(document.activeElement).toBe(firstButton)
+
+            document.dispatchEvent(
+                new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }),
+            )
+            expect(document.activeElement).toBe(lastButton)
+
+            document.dispatchEvent(
+                new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }),
+            )
+            expect(document.activeElement).toBe(firstButton)
+
+            // Toggle composer transport between HTTPS and SSH
+            const sshBtn = dialog.get('[data-testid="composer-transport-ssh"]')
+            const httpsBtn = dialog.get('[data-testid="composer-transport-https"]')
+            const composerCard = dialog.get('[data-testid="install-snippet-composer"]')
+
+            expect(httpsBtn.attributes('aria-pressed')).toBe('true')
+            expect(sshBtn.attributes('aria-pressed')).toBe('false')
+            expect(composerCard.get('pre').text()).toContain(
+                'https://codeberg.org/Resurgencebird/tabulaplus.git',
+            )
+
+            await sshBtn.trigger('click')
+            expect(sshBtn.attributes('aria-pressed')).toBe('true')
+            expect(httpsBtn.attributes('aria-pressed')).toBe('false')
+            expect(composerCard.get('pre').text()).toContain(
+                'ssh://git@codeberg.org/Resurgencebird/tabulaplus.git',
+            )
+            expect(composerCard.text()).toContain(
+                'https://codeberg.org/Resurgencebird/tabulaplus.git',
+            )
+
+            await httpsBtn.trigger('click')
+            expect(composerCard.get('pre').text()).toContain(
+                'https://codeberg.org/Resurgencebird/tabulaplus.git',
+            )
+
+            // One-click Copy copies snippet and resets after timer
+            const copyComposerBtn = dialog.get('[data-testid="copy-snippet-composer"]')
+            expect(copyComposerBtn.text()).toBe('Copy')
+
+            await copyComposerBtn.trigger('click')
+            await flushPromises()
+
+            expect(writeText).toHaveBeenCalledTimes(1)
+            expect(writeText).toHaveBeenCalledWith(
+                expect.stringContaining('https://codeberg.org/Resurgencebird/tabulaplus.git'),
+            )
+            expect(writeText).toHaveBeenCalledWith(
+                expect.stringContaining('composer require resurgencebird/tabulaplus:dev-master'),
+            )
+            expect(copyComposerBtn.text()).toBe('Copied')
+
+            vi.advanceTimersByTime(1800)
+            await nextTick()
+            expect(copyComposerBtn.text()).toBe('Copy')
+
+            // Window Escape closes dialog and restores focus to trigger button
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+            await wrapper.vm.$nextTick()
+
+            expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+            expect(trigger.attributes('aria-expanded')).toBe('false')
+            expect(trigger.attributes('aria-controls')).toBeUndefined()
+            expect(document.activeElement).toBe(trigger.element)
+        } finally {
+            vi.useRealTimers()
+            if (originalClipboard) {
+                Object.defineProperty(navigator, 'clipboard', originalClipboard)
+            } else {
+                Reflect.deleteProperty(navigator, 'clipboard')
+            }
+            wrapper.unmount()
+        }
+    })
+
+    it('closes Install Package modal on backdrop click or document Escape without closing mobile drawer behind it', async () => {
+        const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: undefined,
+        })
+
+        const wrapper = mountDemoLayout({ attachTo: document.body })
+
+        try {
+            const mobileToggle = wrapper.get('button[aria-controls="demo-sidebar"]')
+            const installTrigger = wrapper.get('[data-testid="install-package-button"]')
+
+            await mobileToggle.trigger('click')
+            expect(wrapper.find('[data-testid="demo-sidebar-backdrop"]').exists()).toBe(true)
+
+            await installTrigger.trigger('click')
+            await flushPromises()
+            await nextTick()
+            expect(wrapper.find('#install-package-dialog').exists()).toBe(true)
+
+            // Document-level Escape handled by useDialogFocusTrap closes modal without dismissing sidebar
+            document.dispatchEvent(
+                new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+            )
+            await wrapper.vm.$nextTick()
+
+            expect(wrapper.find('#install-package-dialog').exists()).toBe(false)
+            expect(wrapper.find('[data-testid="demo-sidebar-backdrop"]').exists()).toBe(true)
+            expect(document.activeElement).toBe(installTrigger.element)
+
+            // Re-open, verify missing navigator.clipboard no-ops cleanly, and close via backdrop click
+            await installTrigger.trigger('click')
+            await flushPromises()
+            await nextTick()
+
+            const copyArtisanBtn = wrapper.get('[data-testid="copy-snippet-artisan"]')
+            await copyArtisanBtn.trigger('click')
+            await flushPromises()
+            expect(copyArtisanBtn.text()).toBe('Copy')
+
+            await wrapper.get('[data-testid="install-package-backdrop"]').trigger('click')
+            await wrapper.vm.$nextTick()
+
+            expect(wrapper.find('#install-package-dialog').exists()).toBe(false)
+            expect(installTrigger.attributes('aria-expanded')).toBe('false')
+            expect(document.activeElement).toBe(installTrigger.element)
+        } finally {
+            if (originalClipboard) {
+                Object.defineProperty(navigator, 'clipboard', originalClipboard)
+            } else {
+                Reflect.deleteProperty(navigator, 'clipboard')
+            }
             wrapper.unmount()
         }
     })
