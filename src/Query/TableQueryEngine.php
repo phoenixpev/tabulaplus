@@ -7,6 +7,9 @@ namespace Tabula\Query;
 use BackedEnum;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Contracts\Pagination\CursorPaginator;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Contracts\Pagination\Paginator;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -142,10 +145,13 @@ final class TableQueryEngine
             endpoint: $endpoint,
         );
 
+        $prefill = $table->resolvePrefill($request);
+        $usingPrefilledRows = $prefill !== null && $prefill->rows !== null;
+
         $customDataSource = $table->dataSource();
         $dataSource = $customDataSource ?? new EloquentDataSource($table, $this);
 
-        if ($customDataSource !== null) {
+        if (! $usingPrefilledRows && $customDataSource !== null) {
             $capabilities = $customDataSource->capabilities();
             $mode = $config->getPaginationMode();
 
@@ -190,21 +196,26 @@ final class TableQueryEngine
         $tabCountResolver = new TabCountResolver;
 
         if (
-            $customDataSource === null
+            ! $usingPrefilledRows
+            && $customDataSource === null
             && $config->getPaginationMode() === PaginationMode::Offset
             && $config->getCountStrategy() === CountStrategy::Cached
         ) {
             $cacheBuffer->preload(QueryCacheBuffer::buildScopedKey($context, 'tabula:count:', 'rows', includeTab: true));
         }
 
-        if ($includeCounts && $tabs !== []) {
+        if (! $usingPrefilledRows && $includeCounts && $tabs !== []) {
             $tabCountResolver->preloadCache($context, $tabs, $cacheBuffer);
         }
 
         try {
             $run = function () use (
                 $table,
+                $config,
+                $state,
                 $request,
+                $prefill,
+                $usingPrefilledRows,
                 $dataSource,
                 $customDataSource,
                 &$context,
@@ -226,7 +237,11 @@ final class TableQueryEngine
                 &$tabCounts,
             ): DataSourceResult {
                 /** @var DataSourceResult<mixed> $result */
-                $result = $collector->measureStage('rows_ms', static function () use ($dataSource, $context, $hiddenColumnKeys, $customDataSource, $collector, $cacheBuffer): DataSourceResult {
+                $result = $collector->measureStage('rows_ms', function () use ($prefill, $usingPrefilledRows, $config, $state, $dataSource, $context, $hiddenColumnKeys, $customDataSource, $collector, $cacheBuffer): DataSourceResult {
+                    if ($usingPrefilledRows) {
+                        return $this->buildPrefilledDataSourceResult($prefill, $config, $state);
+                    }
+
                     if ($customDataSource === null && $dataSource instanceof EloquentDataSource) {
                         return $dataSource->executeWithCollector($context, $hiddenColumnKeys, $collector, $cacheBuffer);
                     }
@@ -241,7 +256,7 @@ final class TableQueryEngine
                 $context = $context->withPageData($pageData);
                 $table->authorizeMany($result->rows, $request);
 
-                if ($includeCounts && $tabs !== []) {
+                if (! $usingPrefilledRows && $includeCounts && $tabs !== []) {
                     $tabCounts = $collector->measureStage(
                         'tabs_ms',
                         fn (): array => $tabCountResolver->resolve($this, $context, $tabs, $cacheBuffer),
@@ -251,18 +266,18 @@ final class TableQueryEngine
                 if ($includeSummaries && $summaryColumns !== []) {
                     $summaries = $collector->measureStage(
                         'summaries_ms',
-                        fn (): array => $this->computeColumnSummaries($context, $summaryColumns, $result->rows, $customDataSource),
+                        fn (): array => $this->computeColumnSummaries($context, $summaryColumns, $result->rows, $customDataSource, skipFiltered: $usingPrefilledRows),
                     );
                 }
 
-                if ($includeGroups && $activeGroup !== null) {
+                if (! $usingPrefilledRows && $includeGroups && $activeGroup !== null) {
                     $groups = $collector->measureStage(
                         'groups_ms',
                         fn (): array => $this->computeGroups($context, $activeGroup, $summaryColumns, $customDataSource),
                     );
                 }
 
-                if ($includeCharts && $authorizedCharts !== []) {
+                if (! $usingPrefilledRows && $includeCharts && $authorizedCharts !== []) {
                     $charts = $collector->measureStage(
                         'charts_ms',
                         fn (): array => $this->computeCharts($context, $authorizedCharts, $customDataSource),
@@ -274,7 +289,7 @@ final class TableQueryEngine
 
             $guardrails = $config->resolveGuardrails();
 
-            if ($customDataSource === null && $guardrails->getMaxExecutionMs() !== null) {
+            if (! $usingPrefilledRows && $customDataSource === null && $guardrails->getMaxExecutionMs() !== null) {
                 $probeQuery = $table->query();
                 self::applyReadConnectionToBuilder($probeQuery, $config, $request, $table);
                 $result = $guardrails->runWithTimeout(
@@ -1285,6 +1300,178 @@ final class TableQueryEngine
     }
 
     /**
+     * Build a DataSourceResult directly from pre-filled rows without executing SQL queries.
+     *
+     * @return DataSourceResult<mixed>
+     */
+    private function buildPrefilledDataSourceResult(
+        TablePrefill $prefill,
+        TableConfig $config,
+        TableQueryState $state,
+    ): DataSourceResult {
+        $prefilledRows = $prefill->rows;
+        $rowsTotal = $prefill->rowsTotal;
+
+        if ($prefilledRows instanceof LengthAwarePaginator) {
+            /** @var Collection<int, mixed> $rows */
+            $rows = new Collection(array_values($prefilledRows->items()));
+            $perPage = max(1, (int) $prefilledRows->perPage());
+            $currentPage = max(1, (int) $prefilledRows->currentPage());
+            $total = $rowsTotal !== null ? max(0, $rowsTotal) : max(0, (int) $prefilledRows->total());
+            $lastPage = $rowsTotal !== null
+                ? max(1, (int) ceil($total / $perPage))
+                : max(1, (int) $prefilledRows->lastPage());
+            $count = $rows->count();
+            $from = $count > 0 ? ($prefilledRows->firstItem() ?? ((($currentPage - 1) * $perPage) + 1)) : null;
+            $to = $count > 0 && $from !== null ? ($prefilledRows->lastItem() ?? ($from + $count - 1)) : null;
+            $hasMore = $rowsTotal !== null ? $currentPage < $lastPage : $prefilledRows->hasMorePages();
+
+            return new DataSourceResult(
+                rows: $rows,
+                mode: PaginationMode::Offset,
+                currentPage: $currentPage,
+                perPage: $perPage,
+                total: $total,
+                totalIsEstimate: false,
+                totalCapped: false,
+                lastPage: $lastPage,
+                from: $from,
+                to: $to,
+                nextCursor: null,
+                prevCursor: null,
+                hasMore: $hasMore,
+                hasPrevious: $currentPage > 1 && $total > 0,
+            );
+        }
+
+        if ($prefilledRows instanceof Paginator) {
+            /** @var Collection<int, mixed> $rows */
+            $rows = new Collection(array_values($prefilledRows->items()));
+            $perPage = max(1, (int) $prefilledRows->perPage());
+            $currentPage = max(1, (int) $prefilledRows->currentPage());
+            $count = $rows->count();
+            $from = $count > 0 ? ($prefilledRows->firstItem() ?? ((($currentPage - 1) * $perPage) + 1)) : null;
+            $to = $count > 0 && $from !== null ? ($prefilledRows->lastItem() ?? ($from + $count - 1)) : null;
+
+            if ($rowsTotal !== null) {
+                $total = max(0, $rowsTotal);
+                $lastPage = max(1, (int) ceil($total / $perPage));
+
+                return new DataSourceResult(
+                    rows: $rows,
+                    mode: PaginationMode::Offset,
+                    currentPage: $currentPage,
+                    perPage: $perPage,
+                    total: $total,
+                    totalIsEstimate: false,
+                    totalCapped: false,
+                    lastPage: $lastPage,
+                    from: $from,
+                    to: $to,
+                    nextCursor: null,
+                    prevCursor: null,
+                    hasMore: $currentPage < $lastPage,
+                    hasPrevious: $currentPage > 1 && $total > 0,
+                );
+            }
+
+            return new DataSourceResult(
+                rows: $rows,
+                mode: PaginationMode::Simple,
+                currentPage: $currentPage,
+                perPage: $perPage,
+                total: null,
+                totalIsEstimate: false,
+                totalCapped: false,
+                lastPage: null,
+                from: $from,
+                to: $to,
+                nextCursor: null,
+                prevCursor: null,
+                hasMore: $prefilledRows->hasMorePages(),
+                hasPrevious: $currentPage > 1,
+            );
+        }
+
+        if ($prefilledRows instanceof CursorPaginator) {
+            /** @var Collection<int, mixed> $rows */
+            $rows = new Collection(array_values($prefilledRows->items()));
+            $perPage = max(1, (int) $prefilledRows->perPage());
+            $mode = $config->getPaginationMode() === PaginationMode::LoadMore
+                ? PaginationMode::LoadMore
+                : PaginationMode::Cursor;
+
+            return new DataSourceResult(
+                rows: $rows,
+                mode: $mode,
+                currentPage: null,
+                perPage: $perPage,
+                total: $rowsTotal !== null ? max(0, $rowsTotal) : null,
+                totalIsEstimate: false,
+                totalCapped: false,
+                lastPage: null,
+                from: null,
+                to: null,
+                nextCursor: $prefilledRows->nextCursor()?->encode(),
+                prevCursor: $prefilledRows->previousCursor()?->encode(),
+                hasMore: $prefilledRows->hasMorePages(),
+                hasPrevious: $prefilledRows->previousCursor() !== null,
+            );
+        }
+
+        if ($prefilledRows instanceof Collection) {
+            $all = $prefilledRows->values();
+        } elseif (is_array($prefilledRows)) {
+            $all = new Collection(array_values($prefilledRows));
+        } else {
+            $collected = [];
+
+            if (is_iterable($prefilledRows)) {
+                foreach ($prefilledRows as $item) {
+                    $collected[] = $item;
+                }
+            }
+
+            $all = new Collection($collected);
+        }
+
+        $page = max(1, $state->page);
+        $perPage = max(1, $state->perPage);
+        $total = $rowsTotal !== null ? max(0, $rowsTotal) : $all->count();
+        $lastPage = max(1, (int) ceil($total / $perPage));
+
+        if ($config->shouldClampOutOfRangePage() && $total > 0 && $page > $lastPage) {
+            $page = $lastPage;
+        }
+
+        /** @var Collection<int, mixed> $rows */
+        $rows = ($all->count() > $perPage || $rowsTotal === null)
+            ? $all->forPage($page, $perPage)->values()
+            : $all;
+
+        $count = $rows->count();
+        $from = $count > 0 ? (($page - 1) * $perPage) + 1 : null;
+        $to = $count > 0 && $from !== null ? $from + $count - 1 : null;
+
+        return new DataSourceResult(
+            rows: $rows,
+            mode: PaginationMode::Offset,
+            currentPage: $page,
+            perPage: $perPage,
+            total: $total,
+            totalIsEstimate: false,
+            totalCapped: false,
+            lastPage: $lastPage,
+            from: $from,
+            to: $to,
+            nextCursor: null,
+            prevCursor: null,
+            hasMore: $page < $lastPage,
+            hasPrevious: $page > 1 && $total > 0,
+        );
+    }
+
+    /**
      * Compute batched footer summaries across columns (supporting Filtered, Page, Both, and groupByCurrency).
      *
      * @param  list<Column<mixed>>  $summaryColumns
@@ -1297,6 +1484,7 @@ final class TableQueryEngine
         array $summaryColumns,
         Collection $pageModels,
         ?DataSource $customDataSource = null,
+        bool $skipFiltered = false,
     ): array {
         if ($summaryColumns === []) {
             return [];
@@ -1304,12 +1492,14 @@ final class TableQueryEngine
 
         $needsFiltered = false;
 
-        foreach ($summaryColumns as $column) {
-            foreach ($column->getSummarizers() as $summarizer) {
-                if (in_array($summarizer->getScope(), [SummaryScope::Filtered, SummaryScope::Both], true)) {
-                    $needsFiltered = true;
+        if (! $skipFiltered) {
+            foreach ($summaryColumns as $column) {
+                foreach ($column->getSummarizers() as $summarizer) {
+                    if (in_array($summarizer->getScope(), [SummaryScope::Filtered, SummaryScope::Both], true)) {
+                        $needsFiltered = true;
 
-                    break 2;
+                        break 2;
+                    }
                 }
             }
         }
@@ -1357,7 +1547,7 @@ final class TableQueryEngine
             foreach ($column->getSummarizers() as $idx => $summarizer) {
                 $scope = $summarizer->getScope();
 
-                if ($scope === SummaryScope::Filtered || $scope === SummaryScope::Both) {
+                if (! $skipFiltered && ($scope === SummaryScope::Filtered || $scope === SummaryScope::Both)) {
                     $entries[] = [
                         'key' => $summarizer->getKey(),
                         'label' => $summarizer->getLabel(),
