@@ -126,6 +126,7 @@ const DEFAULT_I18N: Record<string, string> = {
     'columns.reset': 'Reset columns',
     'columns.resize': 'Resize :column column',
     'columns.resize_title': 'Drag to resize column (double-click to auto-fit)',
+    'columns.reorder': 'Drag to reorder :column column',
     'columns.density': 'Density',
     'columns.densities.compact': 'Compact',
     'columns.densities.comfortable': 'Comfortable',
