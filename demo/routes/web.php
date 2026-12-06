@@ -12,6 +12,7 @@ use App\Tables\ActionsShowcaseTable;
 use App\Tables\ComponentsCatalogTable;
 use App\Tables\CustomersDashboardTable;
 use App\Tables\DetailsAndQueryingTable;
+use App\Tables\ExtendingShowcaseTable;
 use App\Tables\ExtensionsShowcaseTable;
 use App\Tables\HeadlessOrdersTable;
 use App\Tables\InvoicesDashboardTable;
@@ -159,3 +160,7 @@ Route::table('/demo/prefill', PrefillShowcaseTable::class)
     ->prefill(static fn (Request $request): TablePrefill => PrefillShowcaseTable::buildPresetPrefill(
         PrefillShowcaseTable::resolvePreset($request),
     ));
+
+Route::table('/demo/extending', ExtendingShowcaseTable::class)
+    ->name('demo.extending')
+    ->withPage('Demo/Extending');
