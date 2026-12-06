@@ -173,6 +173,13 @@ class HandleInertiaRequests extends Middleware
                 'milestone' => 'M8',
                 'description' => 'All 12 Eloquent Relationships, XLSX Lookups & Import',
             ],
+            [
+                'key' => 'enterprise',
+                'label' => 'Enterprise & Policy',
+                'href' => '/demo/enterprise',
+                'milestone' => 'M9',
+                'description' => 'Policies, Guardrails, AutoColumns, Observability & CLI',
+            ],
         ];
 
         return array_map(

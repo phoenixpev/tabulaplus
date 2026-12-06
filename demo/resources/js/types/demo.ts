@@ -131,6 +131,62 @@ export type DemoPageKey =
     | 'paginatedPages'
     | 'teamOrders'
     | 'relationships'
+    | 'enterprise'
+
+export type DemoEnterpriseEncoderMode = 'encrypted' | 'plain'
+
+export type DemoPolicyPermissionKey =
+    | 'viewAny'
+    | 'view'
+    | 'create'
+    | 'update'
+    | 'delete'
+    | 'restore'
+    | 'forceDelete'
+    | 'export'
+    | 'import'
+
+export interface DemoPolicyMatrixRow {
+    role: DemoPersonaRole
+    label: string
+    permissions: Record<DemoPolicyPermissionKey, boolean>
+}
+
+export interface DemoHookTelemetry {
+    hooks_executed: string[]
+    last_run_at: string | null
+    last_endpoint: string | null
+    before_query_filters: number
+    page_row_count: number
+    page_total_cents: number
+    updatable_rows_in_page: number
+    request_hooks: Array<{ hook: string; detail: string }>
+}
+
+export interface DemoObservabilityEvent {
+    id: string
+    event_type: 'TableQueryExecuted' | 'TableActionExecuted' | 'TableComponentInteracted'
+    table_name: string
+    table_class: string
+    actor: string
+    summary: string
+    details: Record<string, unknown>
+    occurred_at: string
+}
+
+export interface DemoCliCommandRef {
+    command: string
+    signature: string
+    category: string
+    description: string
+}
+
+export interface DemoGuardrailsConfig {
+    max_execution_ms: number
+    max_filter_count: number
+    max_search_terms: number
+    throttle: string
+}
 
 export interface DemoFeatureChecklistProps {
     title?: string | undefined
@@ -277,6 +333,15 @@ export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
         href: '/demo/relationships',
         milestone: 'M8',
         description: 'All 12 Eloquent Relationships, XLSX Lookups & Import',
+        status: 'live',
+        active: false,
+    },
+    {
+        key: 'enterprise',
+        label: 'Enterprise & Policy',
+        href: '/demo/enterprise',
+        milestone: 'M9',
+        description: 'Policies, Guardrails, AutoColumns, Observability & CLI',
         status: 'live',
         active: false,
     },
