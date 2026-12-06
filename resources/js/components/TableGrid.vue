@@ -102,6 +102,7 @@ const draggedRowKey = shallowRef<string | null>(null)
 const draggedColumnKey = shallowRef<string | null>(null)
 const dragOverColumnKey = shallowRef<string | null>(null)
 const dragOverColumnEdge = shallowRef<'start' | 'end' | null>(null)
+const activeResizeColumnKey = shallowRef<string | null>(null)
 
 const reorderEnabled = computed(
     () => tableController.schema.value.capabilities.reorderable,
@@ -457,6 +458,7 @@ type DensityVariant = 'minimal' | TableDensity
 interface DensityTokens {
     readonly cellPadding: string
     readonly headerPadding: string
+    readonly resizableHeaderEndPadding: string
     readonly utilityHeaderPadding: string
     readonly selectionHeaderPadding: string
     readonly sortButtonHeight: string
@@ -484,6 +486,7 @@ const DENSITY_TOKENS: Record<DensityVariant, DensityTokens> = {
     minimal: {
         cellPadding: 'px-1.5 py-0.5 text-xs leading-tight',
         headerPadding: 'px-1.5 py-1 text-[11px]',
+        resizableHeaderEndPadding: 'pe-4',
         utilityHeaderPadding: 'px-1 py-1 text-[11px]',
         selectionHeaderPadding: 'px-1.5 py-1 text-[11px]',
         sortButtonHeight: 'min-h-6',
@@ -509,6 +512,7 @@ const DENSITY_TOKENS: Record<DensityVariant, DensityTokens> = {
     compact: {
         cellPadding: 'px-3 py-1.5',
         headerPadding: 'px-3 py-1.5 text-[11px]',
+        resizableHeaderEndPadding: 'pe-4',
         utilityHeaderPadding: 'px-1.5 py-1.5 text-[11px]',
         selectionHeaderPadding: 'px-2 py-1.5 text-[11px]',
         sortButtonHeight: 'min-h-6',
@@ -534,6 +538,7 @@ const DENSITY_TOKENS: Record<DensityVariant, DensityTokens> = {
     comfortable: {
         cellPadding: 'px-4 py-3',
         headerPadding: 'px-4 py-3',
+        resizableHeaderEndPadding: 'pe-5',
         utilityHeaderPadding: 'px-2 py-3',
         selectionHeaderPadding: 'px-3 py-3',
         sortButtonHeight: 'min-h-9',
@@ -559,6 +564,7 @@ const DENSITY_TOKENS: Record<DensityVariant, DensityTokens> = {
     spacious: {
         cellPadding: 'px-5 py-4',
         headerPadding: 'px-5 py-4',
+        resizableHeaderEndPadding: 'pe-5',
         utilityHeaderPadding: 'px-3 py-4',
         selectionHeaderPadding: 'px-4 py-4',
         sortButtonHeight: 'min-h-10',
@@ -600,6 +606,9 @@ const densityTokens = computed<DensityTokens>(() => {
 
 const densityCellPadding = computed(() => densityTokens.value.cellPadding)
 const densityHeaderPadding = computed(() => densityTokens.value.headerPadding)
+const densityResizableHeaderEndPadding = computed(
+    () => densityTokens.value.resizableHeaderEndPadding,
+)
 const densityUtilityHeaderPadding = computed(() => densityTokens.value.utilityHeaderPadding)
 const densitySelectionHeaderPadding = computed(() => densityTokens.value.selectionHeaderPadding)
 const densitySortButtonHeight = computed(() => densityTokens.value.sortButtonHeight)
@@ -673,6 +682,16 @@ function alignmentClass(align: ColumnAlignment | undefined): string {
     return 'text-start'
 }
 
+function headerAlignmentFlexClass(align: ColumnAlignment | undefined): string {
+    if (align === 'center') {
+        return 'justify-center'
+    }
+    if (align === 'right') {
+        return 'justify-end'
+    }
+    return 'justify-start'
+}
+
 function fallbackColumnSchema(id: string): ColumnSchema {
     return {
         key: id,
@@ -716,6 +735,82 @@ function getColumnWidthStyle(
         }
     }
     return undefined
+}
+
+const isResizingAnyColumn = computed(
+    () =>
+        activeResizeColumnKey.value !== null ||
+        Boolean(tableController.table.atoms.columnResizing?.get().isResizingColumn) ||
+        visibleLeafColumns.value.some((column) => column.getIsResizing()),
+)
+
+const RESIZE_CLEANUP_EVENTS = [
+    'mouseup',
+    'touchend',
+    'touchcancel',
+    'pointerup',
+    'pointercancel',
+] as const
+let resizeTrackingAttached = false
+
+function toggleResizeCleanupListeners(action: 'add' | 'remove'): void {
+    const method = action === 'add' ? 'addEventListener' : 'removeEventListener'
+    if (typeof document !== 'undefined') {
+        for (const eventName of RESIZE_CLEANUP_EVENTS) {
+            document[method](eventName, clearResizeTracking)
+        }
+    }
+    if (typeof window !== 'undefined') {
+        for (const eventName of RESIZE_CLEANUP_EVENTS) {
+            window[method](eventName, clearResizeTracking)
+        }
+        window[method]('blur', clearResizeTracking)
+    }
+}
+
+function clearResizeTracking(): void {
+    activeResizeColumnKey.value = null
+    if (!resizeTrackingAttached) {
+        return
+    }
+    resizeTrackingAttached = false
+    toggleResizeCleanupListeners('remove')
+}
+
+function startResizeTracking(columnKey: string): void {
+    activeResizeColumnKey.value = columnKey
+    if (resizeTrackingAttached) {
+        return
+    }
+    resizeTrackingAttached = true
+    toggleResizeCleanupListeners('add')
+}
+
+function onResizeHandlePointerDown(
+    header: Header<ServerTableFeatures, TableRow<TCells>, unknown>,
+): void {
+    startResizeTracking(header.column.id)
+}
+
+function onResizeHandleMouseDown(
+    header: Header<ServerTableFeatures, TableRow<TCells>, unknown>,
+    event: MouseEvent,
+): void {
+    startResizeTracking(header.column.id)
+    header.getResizeHandler()(event)
+}
+
+function onResizeHandleTouchStart(
+    header: Header<ServerTableFeatures, TableRow<TCells>, unknown>,
+    event: TouchEvent,
+): void {
+    if (event.touches.length > 1) {
+        return
+    }
+    startResizeTracking(header.column.id)
+    if (event.touches.length > 0) {
+        header.getResizeHandler()(event)
+    }
 }
 
 function canResizeHeader(
@@ -808,7 +903,7 @@ function onColumnDragStart(
     header: Header<ServerTableFeatures, TableRow<TCells>, unknown>,
     event: DragEvent,
 ): void {
-    if (!canDragColumnHeader(header)) {
+    if (isResizingAnyColumn.value || !canDragColumnHeader(header)) {
         event.preventDefault()
         return
     }
@@ -819,6 +914,17 @@ function onColumnDragStart(
         event.preventDefault()
         return
     }
+    const handleEl =
+        (event.currentTarget instanceof Element
+            ? event.currentTarget.closest('[data-tabula-column-drag-handle]')
+            : null) ??
+        (event.target instanceof Element
+            ? event.target.closest('[data-tabula-column-drag-handle]')
+            : null)
+    if (handleEl === null) {
+        event.preventDefault()
+        return
+    }
     draggedColumnKey.value = header.column.id
     dragOverColumnKey.value = null
     dragOverColumnEdge.value = null
@@ -826,6 +932,21 @@ function onColumnDragStart(
         event.dataTransfer.effectAllowed = 'move'
         event.dataTransfer.setData('text/x-tabula-column', header.column.id)
         event.dataTransfer.setData('text/plain', header.column.id)
+        const headerCell = handleEl.closest('th')
+        if (headerCell !== null && typeof event.dataTransfer.setDragImage === 'function') {
+            const rect = headerCell.getBoundingClientRect()
+            const hasPointerCoords =
+                rect.width > 0 &&
+                rect.height > 0 &&
+                (event.clientX !== 0 || event.clientY !== 0)
+            const offsetX = hasPointerCoords
+                ? Math.max(0, Math.min(rect.width, Math.round(event.clientX - rect.left)))
+                : 12
+            const offsetY = hasPointerCoords
+                ? Math.max(0, Math.min(rect.height, Math.round(event.clientY - rect.top)))
+                : 12
+            event.dataTransfer.setDragImage(headerCell, offsetX, offsetY)
+        }
     }
 }
 
@@ -833,7 +954,7 @@ function onColumnDragOver(
     header: Header<ServerTableFeatures, TableRow<TCells>, unknown>,
     event: DragEvent,
 ): void {
-    if (draggedRowKey.value !== null) {
+    if (draggedRowKey.value !== null || isResizingAnyColumn.value) {
         return
     }
     const sourceKey =
@@ -886,7 +1007,7 @@ function onColumnDrop(
     header: Header<ServerTableFeatures, TableRow<TCells>, unknown>,
     event: DragEvent,
 ): void {
-    if (draggedRowKey.value !== null) {
+    if (draggedRowKey.value !== null || isResizingAnyColumn.value) {
         return
     }
     event.preventDefault()
@@ -1227,6 +1348,7 @@ watch(
 )
 
 onScopeDispose(() => {
+    clearResizeTracking()
     if (typeof document !== 'undefined') {
         document.removeEventListener('click', handleDocumentClick)
         document.removeEventListener('keydown', handleDocumentKeydown)
@@ -1331,7 +1453,6 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                         :colspan="header.colSpan > 1 ? header.colSpan : undefined"
                         :aria-sort="getAriaSort(header.column)"
                         :data-tabula-column-group="header.column.columnDef.meta?.group?.key"
-                        :draggable="canDragColumnHeader(header) ? 'true' : undefined"
                         :data-tabula-draggable-column="
                             canDragColumnHeader(header) ? header.column.id : undefined
                         "
@@ -1344,10 +1465,10 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                         class="relative whitespace-nowrap font-semibold"
                         :class="[
                             densityHeaderPadding,
+                            canResizeHeader(header) ? densityResizableHeaderEndPadding : '',
                             alignmentClass(header.column.columnDef.meta?.align),
                             header.subHeaders.length === 0 ? getPinnedClass(header.column, true) : '',
                             header.column.columnDef.meta?.group ? 'border-b border-tabula-border' : '',
-                            canDragColumnHeader(header) ? 'cursor-grab active:cursor-grabbing' : '',
                             dragOverColumnKey === header.column.id && dragOverColumnEdge === 'start'
                                 ? 'border-s-2 border-s-tabula-accent'
                                 : dragOverColumnKey === header.column.id && dragOverColumnEdge === 'end'
@@ -1355,7 +1476,6 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                   : '',
                             ui?.th,
                         ]"
-                        @dragstart="onColumnDragStart(header, $event)"
                         @dragover="onColumnDragOver(header, $event)"
                         @dragleave="onColumnDragLeave(header, $event)"
                         @drop="onColumnDrop(header, $event)"
@@ -1368,58 +1488,103 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                             >
                                 {{ header.column.columnDef.meta.group.label }}
                             </span>
-                            <slot
-                                v-else-if="getHeaderSlot(header.column.id)"
-                                :name="`header-${header.column.id}`"
-                                :header="header"
-                                :column="resolveColumnSchema(header.column)"
-                                :table="tableController"
-                            />
-                            <button
-                                v-else-if="header.column.getCanSort()"
-                                type="button"
-                                class="inline-flex items-center gap-1.5 rounded px-1 -ms-1 text-tabula-text transition-colors hover:text-tabula-accent"
-                                :class="densitySortButtonHeight"
-                                @click="onHeaderSortClick(header, $event)"
+                            <div
+                                v-else
+                                class="flex items-center gap-1"
+                                :class="headerAlignmentFlexClass(header.column.columnDef.meta?.align)"
                             >
-                                <span>{{ resolveColumnSchema(header.column).label }}</span>
                                 <span
-                                    v-if="resolveColumnSchema(header.column).unit"
-                                    class="text-[11px] font-normal text-tabula-muted"
-                                >
-                                    ({{ resolveColumnSchema(header.column).unit }})
-                                </span>
-                                <component
-                                    :is="
-                                        header.column.getIsSorted() === 'asc'
-                                            ? sortAscIcon
-                                            : header.column.getIsSorted() === 'desc'
-                                              ? sortDescIcon
-                                              : sortNeutralIcon
+                                    v-if="canDragColumnHeader(header)"
+                                    :data-tabula-column-drag-handle="header.column.id"
+                                    :draggable="isResizingAnyColumn ? 'false' : 'true'"
+                                    :aria-label="
+                                        translate(
+                                            tableController.schema.value,
+                                            plugin.t,
+                                            'columns.reorder',
+                                            {
+                                                column: resolveColumnSchema(header.column).label,
+                                            },
+                                        )
                                     "
-                                    class="h-3.5 w-3.5"
+                                    :title="
+                                        translate(
+                                            tableController.schema.value,
+                                            plugin.t,
+                                            'columns.reorder',
+                                            {
+                                                column: resolveColumnSchema(header.column).label,
+                                            },
+                                        )
+                                    "
+                                    class="inline-flex shrink-0 items-center justify-center rounded p-0.5 text-tabula-muted/70 transition-colors"
                                     :class="
-                                        header.column.getIsSorted()
-                                            ? 'text-tabula-accent'
-                                            : 'text-tabula-muted/60'
+                                        isResizingAnyColumn
+                                            ? 'pointer-events-none cursor-default opacity-40'
+                                            : 'cursor-grab hover:bg-tabula-surface-subtle hover:text-tabula-text active:cursor-grabbing'
                                     "
+                                    @click.stop
+                                    @dragstart="onColumnDragStart(header, $event)"
+                                    @dragend="onColumnDragEnd"
+                                >
+                                    <component :is="gripIcon" class="h-3.5 w-3.5" />
+                                </span>
+                                <slot
+                                    v-if="getHeaderSlot(header.column.id)"
+                                    :name="`header-${header.column.id}`"
+                                    :header="header"
+                                    :column="resolveColumnSchema(header.column)"
+                                    :table="tableController"
                                 />
-                                <span
-                                    v-if="getSortPriorityBadge(header.column) !== null"
-                                    class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-tabula-accent/15 px-1 text-[10px] font-bold text-tabula-accent"
+                                <button
+                                    v-else-if="header.column.getCanSort()"
+                                    type="button"
+                                    class="inline-flex items-center gap-1.5 rounded px-1 text-tabula-text transition-colors hover:text-tabula-accent"
+                                    :class="[
+                                        densitySortButtonHeight,
+                                        !canDragColumnHeader(header) ? '-ms-1' : '',
+                                    ]"
+                                    @click="onHeaderSortClick(header, $event)"
                                 >
-                                    {{ getSortPriorityBadge(header.column) }}
+                                    <span>{{ resolveColumnSchema(header.column).label }}</span>
+                                    <span
+                                        v-if="resolveColumnSchema(header.column).unit"
+                                        class="text-[11px] font-normal text-tabula-muted"
+                                    >
+                                        ({{ resolveColumnSchema(header.column).unit }})
+                                    </span>
+                                    <component
+                                        :is="
+                                            header.column.getIsSorted() === 'asc'
+                                                ? sortAscIcon
+                                                : header.column.getIsSorted() === 'desc'
+                                                  ? sortDescIcon
+                                                  : sortNeutralIcon
+                                        "
+                                        class="h-3.5 w-3.5"
+                                        :class="
+                                            header.column.getIsSorted()
+                                                ? 'text-tabula-accent'
+                                                : 'text-tabula-muted/60'
+                                        "
+                                    />
+                                    <span
+                                        v-if="getSortPriorityBadge(header.column) !== null"
+                                        class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-tabula-accent/15 px-1 text-[10px] font-bold text-tabula-accent"
+                                    >
+                                        {{ getSortPriorityBadge(header.column) }}
+                                    </span>
+                                </button>
+                                <span v-else class="inline-flex items-center gap-1">
+                                    <span>{{ resolveColumnSchema(header.column).label }}</span>
+                                    <span
+                                        v-if="resolveColumnSchema(header.column).unit"
+                                        class="text-[11px] font-normal text-tabula-muted"
+                                    >
+                                        ({{ resolveColumnSchema(header.column).unit }})
+                                    </span>
                                 </span>
-                            </button>
-                            <span v-else class="inline-flex items-center gap-1">
-                                <span>{{ resolveColumnSchema(header.column).label }}</span>
-                                <span
-                                    v-if="resolveColumnSchema(header.column).unit"
-                                    class="text-[11px] font-normal text-tabula-muted"
-                                >
-                                    ({{ resolveColumnSchema(header.column).unit }})
-                                </span>
-                            </span>
+                            </div>
 
                             <div
                                 v-if="canResizeHeader(header)"
@@ -1441,25 +1606,35 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                 "
                                 :data-tabula-resize-handle="header.column.id"
                                 :data-tabula-resizing="
-                                    header.column.getIsResizing() ? 'true' : undefined
+                                    header.column.getIsResizing() ||
+                                    activeResizeColumnKey === header.column.id
+                                        ? 'true'
+                                        : undefined
                                 "
-                                class="group/resize absolute inset-y-0 end-0 z-10 w-2 cursor-col-resize select-none touch-none hover:bg-tabula-accent/15 focus-visible:bg-tabula-accent/15 focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                                :class="header.column.getIsResizing() ? 'bg-tabula-accent/25' : ''"
+                                class="group/resize absolute inset-y-0 end-0 z-10 w-3.5 cursor-col-resize select-none touch-none hover:bg-tabula-accent/15 focus-visible:bg-tabula-accent/15 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                :class="
+                                    header.column.getIsResizing() ||
+                                    activeResizeColumnKey === header.column.id
+                                        ? 'bg-tabula-accent/25'
+                                        : ''
+                                "
                                 @click.stop
                                 @dragstart.stop.prevent
-                                @mousedown.stop="header.getResizeHandler()($event)"
-                                @touchstart.stop="header.getResizeHandler()($event)"
+                                @pointerdown.stop="onResizeHandlePointerDown(header)"
+                                @mousedown.stop="onResizeHandleMouseDown(header, $event)"
+                                @touchstart.stop="onResizeHandleTouchStart(header, $event)"
                                 @dblclick.stop="tableController.autoFitColumn(header.column.id)"
                                 @keydown="onResizeHandleKeydown(header, $event)"
                             >
                                 <span
                                     aria-hidden="true"
                                     data-tabula-resize-grip
-                                    class="pointer-events-none absolute inset-y-1.5 end-0.5 rounded-full transition-colors"
+                                    class="pointer-events-none absolute inset-y-1.5 end-1 rounded-full transition-all"
                                     :class="
-                                        header.column.getIsResizing()
+                                        header.column.getIsResizing() ||
+                                        activeResizeColumnKey === header.column.id
                                             ? 'w-[3px] bg-tabula-accent'
-                                            : 'w-0.5 bg-tabula-border/80 group-hover/resize:bg-tabula-accent group-focus-visible/resize:bg-tabula-accent'
+                                            : 'w-0.5 bg-tabula-border group-hover/resize:w-[3px] group-hover/resize:bg-tabula-accent group-focus-visible/resize:w-[3px] group-focus-visible/resize:bg-tabula-accent'
                                     "
                                 />
                             </div>
