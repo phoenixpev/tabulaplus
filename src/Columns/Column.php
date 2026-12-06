@@ -9,14 +9,17 @@ use Carbon\CarbonImmutable;
 use Closure;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use Illuminate\Support\Traits\Macroable;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use LogicException;
+use ReflectionClass;
 use ReflectionMethod;
 use ReflectionNamedType;
 use ReflectionUnionType;
@@ -30,6 +33,7 @@ use Tabula\Enums\PinPosition;
 use Tabula\Enums\WrapMode;
 use Tabula\Exceptions\InvalidEditableColumnException;
 use Tabula\Summaries\Summarizer;
+use Tabula\Support\FriendlyValidationMessages;
 use Tabula\Support\JsonPathSql;
 use UnitEnum;
 
@@ -842,9 +846,11 @@ class Column
             return false;
         }
 
+        $segments = explode('.', $relationPath);
+        $lastIndex = count($segments) - 1;
         $current = $root;
 
-        foreach (explode('.', $relationPath) as $segment) {
+        foreach ($segments as $index => $segment) {
             if (! $current instanceof Model || ! self::isSafeRelationMethod($current, $segment)) {
                 return false;
             }
@@ -869,6 +875,46 @@ class Column
                 return false;
             }
 
+            if ($relation instanceof MorphTo) {
+                $morphType = $current->getAttribute($relation->getMorphType());
+
+                if (is_string($morphType) && $morphType !== '') {
+                    $resolvedClass = Relation::getMorphedModel($morphType) ?? $morphType;
+
+                    if (
+                        class_exists($resolvedClass)
+                        && is_subclass_of($resolvedClass, Model::class)
+                        && ! (new ReflectionClass($resolvedClass))->isAbstract()
+                    ) {
+                        $current = new $resolvedClass;
+
+                        continue;
+                    }
+
+                    return false;
+                }
+
+                if ($index === $lastIndex) {
+                    return true;
+                }
+
+                $softDeleteMethods = get_class_methods(SoftDeletes::class) ?: [];
+
+                for ($remainingIndex = $index + 1; $remainingIndex <= $lastIndex; $remainingIndex++) {
+                    $remainingSegment = $segments[$remainingIndex];
+
+                    if (
+                        preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $remainingSegment) !== 1
+                        || method_exists(Model::class, $remainingSegment)
+                        || in_array($remainingSegment, $softDeleteMethods, true)
+                    ) {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
             $current = $relation->getRelated();
         }
 
@@ -877,45 +923,47 @@ class Column
 
     public static function resolveRelatedModel(mixed $row, string $relationPath, bool $throwOnInvalid = false): ?Model
     {
-        if (! $row instanceof Model || $relationPath === '') {
+        $notEditable = static function () use ($throwOnInvalid): null {
             if ($throwOnInvalid) {
                 throw ValidationException::withMessages([
-                    'value' => ["Invalid relation [{$relationPath}]."],
+                    'value' => [FriendlyValidationMessages::line('relation_not_editable', 'This field cannot be edited directly here.')],
                 ]);
             }
 
             return null;
+        };
+
+        if (! $row instanceof Model || $relationPath === '') {
+            return $notEditable();
         }
 
         $current = $row;
 
         foreach (explode('.', $relationPath) as $segment) {
             if (! $current instanceof Model || ! self::isSafeRelationMethod($current, $segment)) {
-                if ($throwOnInvalid) {
-                    throw ValidationException::withMessages([
-                        'value' => ["Invalid relation [{$relationPath}]."],
-                    ]);
-                }
-
-                return null;
+                return $notEditable();
             }
 
             try {
                 $next = $current->getRelationValue($segment);
             } catch (LogicException) {
+                return $notEditable();
+            }
+
+            if ($next instanceof Collection) {
                 if ($throwOnInvalid) {
                     throw ValidationException::withMessages([
-                        'value' => ["Invalid relation [{$relationPath}]."],
+                        'value' => [FriendlyValidationMessages::line('relation_collection_not_editable', 'Multiple linked items cannot be edited inline in a single cell.')],
                     ]);
                 }
 
                 return null;
             }
 
-            if (! $next instanceof Model) {
+            if (! $next instanceof Model || ! $next->exists) {
                 if ($throwOnInvalid) {
                     throw ValidationException::withMessages([
-                        'value' => ["Related record for [{$relationPath}] does not exist."],
+                        'value' => [FriendlyValidationMessages::line('related_record_missing', 'There is no linked record to update yet.')],
                     ]);
                 }
 

@@ -100,6 +100,20 @@ abstract class CellComponent
         return false;
     }
 
+    public function shouldCreateRelationIfMissing(): bool
+    {
+        return false;
+    }
+
+    /**
+     * @param  Column<TRow>  $column
+     * @return list<string>
+     */
+    public function getRelationEagerLoads(Column $column): array
+    {
+        return [];
+    }
+
     /**
      * @param  Column<TRow>  $column
      * @return array{relation: string, attribute: string}|null
