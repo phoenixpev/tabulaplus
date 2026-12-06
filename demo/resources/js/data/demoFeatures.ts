@@ -878,4 +878,106 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
             ],
         },
     ],
+
+    relationships: [
+        {
+            category: 'Core & Through Relationships (HasOne, BelongsTo, HasMany, Through)',
+            items: [
+                {
+                    name: 'HasOne with Auto-Create',
+                    api: 'shipmentProfile · allowRelationSave()->createIfMissing()',
+                    description:
+                        'Edit tracking_code, estimated_delivery_at, and signature_required inline, creating missing ShipmentProfile records automatically.',
+                },
+                {
+                    name: 'BelongsTo & Foreign Key Switcher',
+                    api: 'customer / team · saveForeignKey() / saveRelation()',
+                    description:
+                        'Update related customer.company and customer.email (with custom validation messages) or switch Order team assignments inline.',
+                },
+                {
+                    name: 'HasMany Line Items & Sub-Table',
+                    api: 'items · saveUsing() / items.*.sku / ExpandableRow',
+                    description:
+                        'Adjust primary OrderItem quantity, quick-add items by product SKU, view wildcard item_skus pills, and expand OrderLineItemsTable.',
+                },
+                {
+                    name: 'BelongsToMany & Pivot Role',
+                    api: 'tags · syncRelation(\'tags\') / tags.*.pivot.role',
+                    description:
+                        'Sync Order tags via multi-select, update order_tag.role pivot values inline, and display wildcard pivot role badges.',
+                },
+                {
+                    name: 'HasOneThrough via Customer',
+                    api: 'accountManager · allowRelationSave() / saveRelation()',
+                    description:
+                        'Edit AccountManager name, region, and is_vip_handler flag inline through the intermediate Customer model.',
+                },
+                {
+                    name: 'HasManyThrough Products',
+                    api: 'products · saveUsing() / products.*.sku',
+                    description:
+                        'Update primary through-product name and unit price in cents inline while rendering wildcard product_skus pills.',
+                },
+            ],
+        },
+        {
+            category: 'Polymorphic & Hierarchical Relationships (Morph*, Nested)',
+            items: [
+                {
+                    name: 'MorphOne with Auto-Create',
+                    api: 'primaryAttachment · allowRelationSave()->createIfMissing()',
+                    description:
+                        'Edit OrderAttachment label, url, and is_public inline, creating missing polymorphic attachments on demand.',
+                },
+                {
+                    name: 'MorphMany Comments',
+                    api: 'comments · saveUsing() / comments.*.body',
+                    description:
+                        'Edit the latest OrderComment body, append new polymorphic comments inline, and display all_comments badges.',
+                },
+                {
+                    name: 'MorphToMany & Pivot Priority',
+                    api: 'morphLabels · syncRelation(\'morphLabels\') / morphLabels.*.pivot.priority',
+                    description:
+                        'Sync polymorphic CatalogLabel tags, edit catalog_labelables.priority inline, and inspect wildcard pivot priorities.',
+                },
+                {
+                    name: 'MorphTo & Nested withMorph',
+                    api: 'notable · saveMorphRelation() / withMorph(\'notable\', ...)',
+                    description:
+                        'Switch OrderNote targets across Order and Customer (or clear to null), edit summaries, and edit notable.customer.company safely.',
+                },
+                {
+                    name: 'MorphedByMany Inverse Poly',
+                    api: 'labeledOrders · syncRelation(\'labeledOrders\') / CountColumn',
+                    description:
+                        'Sync attached Orders on CatalogLabel, update inverse pivot priority inline, and inspect labeled_orders_count and order_numbers.',
+                },
+                {
+                    name: 'Nested Categories -> Subcategories',
+                    api: 'categories.subcategories · syncNestedRelation() / exportHierarchy()',
+                    description:
+                        'Sync 2-level CatalogCategory > CatalogSubcategory hierarchies on Product and render formatted hierarchy_path pills.',
+                },
+            ],
+        },
+        {
+            category: 'CSV & Multi-Sheet XLSX Export + Round-Trip Import',
+            items: [
+                {
+                    name: 'Multi-Sheet XLSX Exports & Lookups',
+                    api: 'ExportConfig::includeRelationLookups(true) / XlsxLookupSheet',
+                    description:
+                        'Export CSV or multi-sheet XLSX workbooks containing minimal Ref_* lookup sheets and native OOXML <dataValidations> dropdowns.',
+                },
+                {
+                    name: 'Round-Trip Relation Import & Templates',
+                    api: 'ImportConfig / ImportColumn::belongsTo | morphTo | morphedByMany | nestedRelation()',
+                    description:
+                        'Download ?format=xlsx import templates with Ref_* dropdowns, dry-run Sheet 1 preview, and upsert all relationship kinds cleanly.',
+                },
+            ],
+        },
+    ],
 }

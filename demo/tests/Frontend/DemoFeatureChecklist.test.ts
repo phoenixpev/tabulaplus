@@ -29,6 +29,7 @@ import PaginatedPagesPage, {
     resetPaginatedPagesShowcaseState,
 } from '@/Pages/Demo/PaginatedPages.vue'
 import PrefillPage from '@/Pages/Demo/Prefill.vue'
+import RelationshipsPage from '@/Pages/Demo/Relationships.vue'
 import TeamOrdersPage from '@/Pages/Demo/TeamOrders.vue'
 import ViewModesPage from '@/Pages/Demo/ViewModes.vue'
 import ViewsAndIoPage from '@/Pages/Demo/ViewsAndIo.vue'
@@ -52,6 +53,10 @@ import type {
     PrefillShowcaseTableCells,
     ProductsCollectionTableCells,
     ProductsQueryBuilderTableCells,
+    RelationshipsLabelsTableCells,
+    RelationshipsNestedProductsTableCells,
+    RelationshipsNotesTableCells,
+    RelationshipsOrdersTableCells,
     TeamScopedOrdersTableCells,
     ViewModesShowcaseTableCells,
     ViewsAndIoOrdersTableCells,
@@ -132,6 +137,7 @@ const ALL_DEMO_PAGE_KEYS: readonly DemoPageKey[] = [
     'extending',
     'paginatedPages',
     'teamOrders',
+    'relationships',
 ]
 
 function createTestQueryClient(): QueryClient {
@@ -316,7 +322,7 @@ describe('DemoFeatureChecklist.vue', () => {
 })
 
 describe('DEMO_PAGE_FEATURES catalog and Headless isolation', () => {
-    it('defines non-empty verified feature groups for all 12 demo pages', () => {
+    it('defines non-empty verified feature groups for all 13 demo pages', () => {
         expect(Object.keys(DEMO_PAGE_FEATURES).sort()).toEqual([...ALL_DEMO_PAGE_KEYS].sort())
 
         for (const key of ALL_DEMO_PAGE_KEYS) {
@@ -359,7 +365,7 @@ describe('DEMO_PAGE_FEATURES catalog and Headless isolation', () => {
     })
 })
 
-describe('All 12 Demo pages render DemoFeatureChecklist', () => {
+describe('All 13 Demo pages render DemoFeatureChecklist', () => {
     beforeEach(() => {
         window.history.replaceState({}, '', '/demo/orders')
         resetPaginatedPagesShowcaseState()
@@ -657,6 +663,41 @@ describe('All 12 Demo pages render DemoFeatureChecklist', () => {
             wrapper,
             'teamOrders',
             '[data-tabula-table="team_scoped_orders"]',
+        )
+    })
+
+    it('renders retracted checklist on Relationships.vue', async () => {
+        type OrdersCells = TabulaCellRecord<RelationshipsOrdersTableCells>
+        type NotesCells = TabulaCellRecord<RelationshipsNotesTableCells>
+        type LabelsCells = TabulaCellRecord<RelationshipsLabelsTableCells>
+        type NestedCells = TabulaCellRecord<RelationshipsNestedProductsTableCells>
+        const wrapper = mountWithPlugins(RelationshipsPage, {
+            relationshipsOrdersTable: makeSmokePayload<OrdersCells>(
+                'relationships_orders',
+                'relationshipsOrdersTable',
+                '/demo/relationships',
+            ),
+            notesTable: makeSmokePayload<NotesCells>(
+                'relationships_notes',
+                'relationshipsNotesTable',
+                '/demo/relationships/notes',
+            ),
+            labelsTable: makeSmokePayload<LabelsCells>(
+                'relationships_labels',
+                'relationshipsLabelsTable',
+                '/demo/relationships/labels',
+            ),
+            nestedProductsTable: makeSmokePayload<NestedCells>(
+                'relationships_nested_products',
+                'relationshipsNestedProductsTable',
+                '/demo/relationships/nested-products',
+            ),
+            transport: createMockTransport<TableRow<OrdersCells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            wrapper,
+            'relationships',
+            '[data-tabula-table="relationships_orders"]',
         )
     })
 })

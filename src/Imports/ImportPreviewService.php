@@ -47,6 +47,7 @@ final class ImportPreviewService
     public function __construct(
         private readonly ActorResolver $actorResolver = new ActorResolver,
         private readonly ?TableRouteRegistry $routeRegistry = null,
+        private readonly ImportRelationResolver $relationResolver = new ImportRelationResolver,
     ) {}
 
     /**
@@ -197,10 +198,17 @@ final class ImportPreviewService
         $errors = [];
         $rejectedRows = [];
 
+        /** @var list<array<string, mixed>> $mappedRows */
+        $mappedRows = [];
+        /** @var list<array<string, mixed>> $prefetchRows */
+        $prefetchRows = [];
+        /** @var list<array<string, list<string>>> $transformerErrors */
+        $transformerErrors = [];
+
         foreach ($rawRows as $idx => $rawRow) {
-            $rowNumber = $idx + 1;
             $mappedInput = [];
-            $rowErrors = [];
+            $prefetchInput = [];
+            $rowTransformerErrors = [];
 
             foreach ($columns as $column) {
                 $colKey = $column->getKey();
@@ -218,18 +226,32 @@ final class ImportPreviewService
                 }
 
                 $transformer = $column->getTransformer();
+                $hadTransformError = false;
 
                 if ($transformer !== null && ($rawValue !== null || $column->isRequired())) {
                     try {
                         $rawValue = $transformer($rawValue, $rawRow, $request);
                     } catch (Throwable $e) {
-                        $rowErrors[$colKey][] = $e->getMessage();
+                        $rowTransformerErrors[$colKey][] = $e->getMessage();
+                        $hadTransformError = true;
                     }
                 }
 
                 $mappedInput[$colKey] = $rawValue;
+                $prefetchInput[$colKey] = $hadTransformError ? null : $rawValue;
             }
 
+            $mappedRows[$idx] = $mappedInput;
+            $prefetchRows[$idx] = $prefetchInput;
+            $transformerErrors[$idx] = $rowTransformerErrors;
+        }
+
+        $prefetched = $this->relationResolver->prefetchLookups($importConfig, $prefetchRows, $request);
+
+        foreach ($rawRows as $idx => $rawRow) {
+            $rowNumber = $idx + 1;
+            $mappedInput = $mappedRows[$idx];
+            $rowErrors = $transformerErrors[$idx];
             $rules = [];
 
             foreach ($columns as $column) {
@@ -244,6 +266,22 @@ final class ImportPreviewService
                     foreach ($messages as $msg) {
                         $rowErrors[$field][] = $msg;
                     }
+                }
+            }
+
+            foreach ($columns as $column) {
+                if (! $column->hasRelationSpec()) {
+                    continue;
+                }
+
+                $colKey = $column->getKey();
+
+                if (isset($rowErrors[$colKey])) {
+                    continue;
+                }
+
+                foreach ($this->relationResolver->validateRowColumn($column, $mappedInput[$colKey] ?? null, $prefetched) as $msg) {
+                    $rowErrors[$colKey][] = $msg;
                 }
             }
 

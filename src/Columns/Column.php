@@ -9,28 +9,36 @@ use Carbon\CarbonImmutable;
 use Closure;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use Illuminate\Support\Traits\Macroable;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use LogicException;
+use ReflectionClass;
 use ReflectionMethod;
 use ReflectionNamedType;
 use ReflectionUnionType;
 use Tabula\Components\CellComponent;
 use Tabula\Components\Cells\MaskedTextCell;
+use Tabula\Components\Cells\TagListCell;
 use Tabula\Components\Cells\TextCell;
 use Tabula\Components\ComponentInteraction;
+use Tabula\Components\CustomCell;
 use Tabula\Enums\Alignment;
 use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PinPosition;
 use Tabula\Enums\WrapMode;
 use Tabula\Exceptions\InvalidEditableColumnException;
+use Tabula\Exports\ExportValueExtractor;
 use Tabula\Summaries\Summarizer;
+use Tabula\Support\FriendlyValidationMessages;
 use Tabula\Support\JsonPathSql;
+use Traversable;
 use UnitEnum;
 
 /**
@@ -67,6 +75,9 @@ class Column
 
     /** @var list<string> */
     protected array $eagerLoads = [];
+
+    /** @var array<string, array<class-string<Model>, list<string>|string>> */
+    protected array $morphEagerLoads = [];
 
     protected bool|Closure $sortable = false;
 
@@ -115,6 +126,11 @@ class Column
     protected bool $exportable = true;
 
     protected ?Closure $exportFormatter = null;
+
+    protected string $exportSeparator = ', ';
+
+    /** @var array{relation_path: string, parent_attr: string, child_attr: string, path_delimiter: string}|null */
+    protected ?array $exportHierarchyConfig = null;
 
     /** @var array<string, mixed> */
     protected array $meta = [];
@@ -233,6 +249,29 @@ class Column
     public function with(array|string $relations): static
     {
         $this->eagerLoads = array_values(is_array($relations) ? $relations : [$relations]);
+
+        return $this;
+    }
+
+    /**
+     * @param  array<class-string<Model>, list<string>|string>  $morphMap
+     */
+    public function withMorph(string $relation, array $morphMap): static
+    {
+        $existing = $this->morphEagerLoads[$relation] ?? [];
+
+        foreach ($morphMap as $morphClass => $relations) {
+            $normalized = is_array($relations) ? $relations : [$relations];
+
+            if (isset($existing[$morphClass])) {
+                $previous = is_array($existing[$morphClass]) ? $existing[$morphClass] : [$existing[$morphClass]];
+                $existing[$morphClass] = array_merge($previous, $normalized);
+            } else {
+                $existing[$morphClass] = $normalized;
+            }
+        }
+
+        $this->morphEagerLoads[$relation] = $existing;
 
         return $this;
     }
@@ -391,6 +430,67 @@ class Column
         return $this;
     }
 
+    public function exportSeparator(string $separator = ', '): static
+    {
+        $this->exportSeparator = $separator;
+
+        return $this;
+    }
+
+    public function getExportSeparator(): string
+    {
+        return $this->exportSeparator;
+    }
+
+    public function exportHierarchy(
+        string $relationPath,
+        string $parentAttr,
+        string $childAttr,
+        string $pathDelimiter = ' > ',
+    ): static {
+        $trimmedPath = trim($relationPath);
+        $segments = $trimmedPath === '' ? [] : explode('.', $trimmedPath);
+
+        if (count($segments) !== 2 || trim($segments[0]) === '' || trim($segments[1]) === '') {
+            throw new InvalidArgumentException('exportHierarchy() requires a 2-level dot relation path such as "categories.subcategories".');
+        }
+
+        $normalizedPath = trim($segments[0]).'.'.trim($segments[1]);
+        $trimmedParentAttr = trim($parentAttr);
+        $trimmedChildAttr = trim($childAttr);
+
+        if ($trimmedParentAttr === '' || $trimmedChildAttr === '') {
+            throw new InvalidArgumentException('exportHierarchy() requires non-empty parentAttr and childAttr.');
+        }
+
+        if ($pathDelimiter === '') {
+            throw new InvalidArgumentException('exportHierarchy() requires a non-empty pathDelimiter.');
+        }
+
+        $this->exportHierarchyConfig = [
+            'relation_path' => $normalizedPath,
+            'parent_attr' => $trimmedParentAttr,
+            'child_attr' => $trimmedChildAttr,
+            'path_delimiter' => $pathDelimiter,
+        ];
+
+        $alreadyRegistered = false;
+
+        foreach ($this->eagerLoads as $declared) {
+            if (explode(':', $declared, 2)[0] === $normalizedPath) {
+                $alreadyRegistered = true;
+
+                break;
+            }
+        }
+
+        if (! $alreadyRegistered) {
+            $this->eagerLoads[] = $normalizedPath;
+        }
+
+        return $this;
+    }
+
     /**
      * @param  array<string, mixed>  $meta
      */
@@ -541,7 +641,50 @@ class Column
      */
     public function getEagerLoads(): array
     {
-        return $this->eagerLoads;
+        $loads = $this->eagerLoads;
+
+        if ($this->exportHierarchyConfig !== null) {
+            $hierarchyPath = $this->exportHierarchyConfig['relation_path'];
+            $covered = false;
+
+            foreach ($loads as $declared) {
+                if (explode(':', $declared, 2)[0] === $hierarchyPath) {
+                    $covered = true;
+
+                    break;
+                }
+            }
+
+            if (! $covered) {
+                $loads[] = $hierarchyPath;
+            }
+        }
+
+        if ($this->jsonPath !== null) {
+            return $loads;
+        }
+
+        $wildcardLoad = ExportValueExtractor::extractWildcardEagerLoad($this->attribute);
+
+        if ($wildcardLoad === null) {
+            return $loads;
+        }
+
+        foreach ($loads as $declared) {
+            if (explode(':', $declared, 2)[0] === $wildcardLoad) {
+                return $loads;
+            }
+        }
+
+        return [...$loads, $wildcardLoad];
+    }
+
+    /**
+     * @return array<string, array<class-string<Model>, list<string>|string>>
+     */
+    public function getMorphEagerLoads(): array
+    {
+        return $this->morphEagerLoads;
     }
 
     public function isSortable(): bool
@@ -687,16 +830,60 @@ class Column
     {
         $raw = $this->extractValue($row);
 
+        if ($this->component instanceof MaskedTextCell && ! $this->component->allowsExportUnmasked($request)) {
+            return $this->component->serializeValue($raw, $row);
+        }
+
         if ($this->exportFormatter !== null) {
             return ($this->exportFormatter)($raw, $row, $request);
         }
 
+        if ($this->exportHierarchyConfig !== null) {
+            return ExportValueExtractor::extractHierarchy(
+                row: $row,
+                relationPath: $this->exportHierarchyConfig['relation_path'],
+                parentAttr: $this->exportHierarchyConfig['parent_attr'],
+                childAttr: $this->exportHierarchyConfig['child_attr'],
+                pathDelimiter: $this->exportHierarchyConfig['path_delimiter'],
+                separator: $this->exportSeparator,
+            );
+        }
+
         if ($this->component instanceof MaskedTextCell) {
-            if ($this->component->allowsExportUnmasked($request)) {
+            return $this->normalizeExportValue($raw);
+        }
+
+        if ($this->component instanceof CustomCell) {
+            return $this->normalizeExportValue($this->component->serializeValue($raw, $row));
+        }
+
+        if ($this->component instanceof TagListCell) {
+            $isNested = false;
+
+            if (is_array($raw) || $raw instanceof Traversable) {
+                foreach ($raw as $item) {
+                    if (is_array($item) || $item instanceof Traversable) {
+                        $isNested = true;
+
+                        break;
+                    }
+                }
+            }
+
+            if ($isNested) {
                 return $this->normalizeExportValue($raw);
             }
 
-            return $this->component->serializeValue($raw, $row);
+            return $this->normalizeExportValue($this->component->serializeValue($raw, $row));
+        }
+
+        if (
+            $raw instanceof Traversable
+            || $raw instanceof Model
+            || is_array($raw)
+            || ($this->component instanceof TextCell && $raw instanceof DateTimeInterface)
+        ) {
+            return $this->normalizeExportValue($raw);
         }
 
         return $this->normalizeExportValue($this->component->serializeValue($raw, $row));
@@ -704,46 +891,7 @@ class Column
 
     private function normalizeExportValue(mixed $value): mixed
     {
-        if ($value === null || is_scalar($value)) {
-            return $value;
-        }
-
-        if ($value instanceof BackedEnum) {
-            return $value->value;
-        }
-
-        if ($value instanceof UnitEnum) {
-            return $value->name;
-        }
-
-        if ($value instanceof DateTimeInterface) {
-            return $value->format(DateTimeInterface::ATOM);
-        }
-
-        if (is_array($value)) {
-            $scalarItems = [];
-            $allScalar = true;
-
-            foreach ($value as $item) {
-                if (! is_scalar($item) && $item !== null) {
-                    $allScalar = false;
-
-                    break;
-                }
-
-                $scalarItems[] = (string) ($item ?? '');
-            }
-
-            return $allScalar
-                ? implode(', ', $scalarItems)
-                : json_encode($value, JSON_THROW_ON_ERROR);
-        }
-
-        if (is_object($value) && method_exists($value, '__toString')) {
-            return (string) $value;
-        }
-
-        return json_encode($value, JSON_THROW_ON_ERROR);
+        return ExportValueExtractor::normalize($value, $this->exportSeparator);
     }
 
     /**
@@ -842,9 +990,11 @@ class Column
             return false;
         }
 
+        $segments = explode('.', $relationPath);
+        $lastIndex = count($segments) - 1;
         $current = $root;
 
-        foreach (explode('.', $relationPath) as $segment) {
+        foreach ($segments as $index => $segment) {
             if (! $current instanceof Model || ! self::isSafeRelationMethod($current, $segment)) {
                 return false;
             }
@@ -869,6 +1019,46 @@ class Column
                 return false;
             }
 
+            if ($relation instanceof MorphTo) {
+                $morphType = $current->getAttribute($relation->getMorphType());
+
+                if (is_string($morphType) && $morphType !== '') {
+                    $resolvedClass = Relation::getMorphedModel($morphType) ?? $morphType;
+
+                    if (
+                        class_exists($resolvedClass)
+                        && is_subclass_of($resolvedClass, Model::class)
+                        && ! (new ReflectionClass($resolvedClass))->isAbstract()
+                    ) {
+                        $current = new $resolvedClass;
+
+                        continue;
+                    }
+
+                    return false;
+                }
+
+                if ($index === $lastIndex) {
+                    return true;
+                }
+
+                $softDeleteMethods = get_class_methods(SoftDeletes::class) ?: [];
+
+                for ($remainingIndex = $index + 1; $remainingIndex <= $lastIndex; $remainingIndex++) {
+                    $remainingSegment = $segments[$remainingIndex];
+
+                    if (
+                        preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $remainingSegment) !== 1
+                        || method_exists(Model::class, $remainingSegment)
+                        || in_array($remainingSegment, $softDeleteMethods, true)
+                    ) {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
             $current = $relation->getRelated();
         }
 
@@ -877,45 +1067,47 @@ class Column
 
     public static function resolveRelatedModel(mixed $row, string $relationPath, bool $throwOnInvalid = false): ?Model
     {
-        if (! $row instanceof Model || $relationPath === '') {
+        $notEditable = static function () use ($throwOnInvalid): null {
             if ($throwOnInvalid) {
                 throw ValidationException::withMessages([
-                    'value' => ["Invalid relation [{$relationPath}]."],
+                    'value' => [FriendlyValidationMessages::line('relation_not_editable', 'This field cannot be edited directly here.')],
                 ]);
             }
 
             return null;
+        };
+
+        if (! $row instanceof Model || $relationPath === '') {
+            return $notEditable();
         }
 
         $current = $row;
 
         foreach (explode('.', $relationPath) as $segment) {
             if (! $current instanceof Model || ! self::isSafeRelationMethod($current, $segment)) {
-                if ($throwOnInvalid) {
-                    throw ValidationException::withMessages([
-                        'value' => ["Invalid relation [{$relationPath}]."],
-                    ]);
-                }
-
-                return null;
+                return $notEditable();
             }
 
             try {
                 $next = $current->getRelationValue($segment);
             } catch (LogicException) {
+                return $notEditable();
+            }
+
+            if ($next instanceof Collection) {
                 if ($throwOnInvalid) {
                     throw ValidationException::withMessages([
-                        'value' => ["Invalid relation [{$relationPath}]."],
+                        'value' => [FriendlyValidationMessages::line('relation_collection_not_editable', 'Multiple linked items cannot be edited inline in a single cell.')],
                     ]);
                 }
 
                 return null;
             }
 
-            if (! $next instanceof Model) {
+            if (! $next instanceof Model || ! $next->exists) {
                 if ($throwOnInvalid) {
                     throw ValidationException::withMessages([
-                        'value' => ["Related record for [{$relationPath}] does not exist."],
+                        'value' => [FriendlyValidationMessages::line('related_record_missing', 'There is no linked record to update yet.')],
                     ]);
                 }
 
@@ -941,7 +1133,7 @@ class Column
             return data_get($row, str_replace('->', '.', $this->jsonPath));
         }
 
-        return data_get($row, $this->attribute);
+        return ExportValueExtractor::extract($row, $this->attribute);
     }
 
     /**

@@ -15,6 +15,7 @@ use Tabula\Columns\ComputedColumn;
 use Tabula\Columns\MoneyColumn;
 use Tabula\Columns\TextColumn;
 use Tabula\Components\Cells\EditableTextCell;
+use Tabula\Components\Cells\SelectCell;
 use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PaginationMode;
 use Tabula\Filters\SelectFilter;
@@ -120,8 +121,9 @@ final class ArtisanCliSuiteTest extends TestCase
             $files->deleteDirectory($tmpDir);
         }
 
-        // 3. tabula:types + --check (including ->dynamic() Record<string, unknown> emission).
+        // 3. tabula:types + --check (including ->dynamic() Record<string, unknown> and SelectCell::multiple() string[] emission).
         Route::table('/cli-orders', CliHealthyOrdersTable::class)->name('cli.orders');
+        Route::table('/cli-select-types', CliSelectTypesTable::class)->name('cli.select_types');
         $typesOut = sys_get_temp_dir().'/tabula_types_'.uniqid('', true).'.d.ts';
 
         try {
@@ -133,6 +135,9 @@ final class ArtisanCliSuiteTest extends TestCase
             $this->assertStringContainsString('& Record<string, unknown>;', $dts);
             $this->assertStringContainsString('export interface CliHealthyOrdersTableFilters', $dts);
             $this->assertStringContainsString('export type CliHealthyOrdersTablePayload =', $dts);
+            $this->assertStringContainsString('export interface CliSelectTypesTableCells {', $dts);
+            $this->assertStringContainsString('    status: string | null;', $dts);
+            $this->assertStringContainsString('    multi_statuses: string[];', $dts);
 
             $this->artisan('tabula:types', ['--output' => $typesOut, '--check' => true])
                 ->assertExitCode(0);
@@ -266,5 +271,30 @@ final class CliUnhealthyOrdersTable extends AbstractTable
     public function configure(TableConfig $config): void
     {
         $config->paginationMode(PaginationMode::LoadMore);
+    }
+}
+
+final class CliSelectTypesTable extends AbstractTable
+{
+    public function authorize(Request $request): bool
+    {
+        return true;
+    }
+
+    public function query(): Builder
+    {
+        return Order::query();
+    }
+
+    public function columns(): array
+    {
+        return [
+            TextColumn::make('status')->component(
+                SelectCell::make()->options(['pending' => 'Pending', 'completed' => 'Completed']),
+            ),
+            TextColumn::make('multi_statuses')->component(
+                SelectCell::make()->multiple()->options(['pending' => 'Pending', 'completed' => 'Completed']),
+            ),
+        ];
     }
 }

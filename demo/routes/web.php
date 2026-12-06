@@ -22,6 +22,10 @@ use App\Tables\PaginatedPagesOrdersTable;
 use App\Tables\PrefillShowcaseTable;
 use App\Tables\ProductsCollectionTable;
 use App\Tables\ProductsQueryBuilderTable;
+use App\Tables\Relationships\RelationshipsLabelsTable;
+use App\Tables\Relationships\RelationshipsNestedProductsTable;
+use App\Tables\Relationships\RelationshipsNotesTable;
+use App\Tables\Relationships\RelationshipsOrdersTable;
 use App\Tables\TeamScopedOrdersTable;
 use App\Tables\ViewModesShowcaseTable;
 use App\Tables\ViewsAndIoOrdersTable;
@@ -176,3 +180,20 @@ Route::post('/demo/paginated-pages/mode', [DemoPaginatedPagesController::class, 
 Route::table('/demo/extending', ExtendingShowcaseTable::class)
     ->name('demo.extending')
     ->withPage('Demo/Extending');
+
+Route::table('/demo/relationships', RelationshipsOrdersTable::class)
+    ->name('demo.relationships')
+    ->withPage('Demo/Relationships', static fn (Request $request): array => [
+        'notesTable' => app(RelationshipsNotesTable::class)->toInertiaProp($request),
+        'labelsTable' => app(RelationshipsLabelsTable::class)->toInertiaProp($request),
+        'nestedProductsTable' => app(RelationshipsNestedProductsTable::class)->toInertiaProp($request),
+    ]);
+
+Route::table('/demo/relationships/notes', RelationshipsNotesTable::class)
+    ->name('demo.relationships.notes');
+
+Route::table('/demo/relationships/labels', RelationshipsLabelsTable::class)
+    ->name('demo.relationships.labels');
+
+Route::table('/demo/relationships/nested-products', RelationshipsNestedProductsTable::class)
+    ->name('demo.relationships.nested-products');

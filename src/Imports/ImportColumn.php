@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tabula\Imports;
 
 use Closure;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Unique;
@@ -35,6 +36,8 @@ class ImportColumn
     protected mixed $example = null;
 
     protected bool $hasExample = false;
+
+    protected ?ImportRelationSpec $relationSpec = null;
 
     final protected function __construct(
         protected readonly string $key,
@@ -129,6 +132,250 @@ class ImportColumn
         $this->hasExample = true;
 
         return $this;
+    }
+
+    /**
+     * @param  class-string<Model>  $modelClass
+     * @param  array<string, mixed>|Closure  $createDefaults
+     */
+    public function belongsTo(
+        string $modelClass,
+        string $lookupColumn = 'id',
+        ?string $foreignKey = null,
+        bool $createIfMissing = false,
+        ?Closure $scope = null,
+        array|Closure $createDefaults = [],
+    ): static {
+        $this->relationSpec = new ImportRelationSpec(
+            kind: ImportRelationSpec::KIND_BELONGS_TO,
+            modelClass: $modelClass,
+            lookupColumn: $lookupColumn,
+            foreignKey: $foreignKey,
+            createIfMissing: $createIfMissing,
+            scope: $scope,
+            createDefaults: $createDefaults,
+        );
+
+        return $this;
+    }
+
+    /**
+     * @param  array<string, mixed>|Closure  $createDefaults
+     */
+    public function hasOne(string $relation, string $attribute, array|Closure $createDefaults = []): static
+    {
+        $this->relationSpec = new ImportRelationSpec(
+            kind: ImportRelationSpec::KIND_HAS_ONE,
+            relation: $relation,
+            attribute: $attribute,
+            createDefaults: $createDefaults,
+        );
+
+        return $this;
+    }
+
+    /**
+     * @param  array<string, mixed>|Closure  $createDefaults
+     */
+    public function morphOne(string $relation, string $attribute, array|Closure $createDefaults = []): static
+    {
+        $this->relationSpec = new ImportRelationSpec(
+            kind: ImportRelationSpec::KIND_MORPH_ONE,
+            relation: $relation,
+            attribute: $attribute,
+            createDefaults: $createDefaults,
+        );
+
+        return $this;
+    }
+
+    /**
+     * @param  class-string<Model>  $modelClass
+     * @param  array<string, mixed>|Closure  $createDefaults
+     */
+    public function belongsToMany(
+        string $relation,
+        string $modelClass,
+        string $lookupColumn = 'id',
+        string $separator = ',',
+        bool $createIfMissing = false,
+        bool $detach = true,
+        ?Closure $scope = null,
+        array|Closure $createDefaults = [],
+    ): static {
+        $this->relationSpec = new ImportRelationSpec(
+            kind: ImportRelationSpec::KIND_BELONGS_TO_MANY,
+            relation: $relation,
+            modelClass: $modelClass,
+            lookupColumn: $lookupColumn,
+            separator: $separator,
+            createIfMissing: $createIfMissing,
+            detach: $detach,
+            scope: $scope,
+            createDefaults: $createDefaults,
+        );
+
+        return $this;
+    }
+
+    /**
+     * @param  class-string<Model>  $modelClass
+     * @param  array<string, mixed>|Closure  $createDefaults
+     */
+    public function morphToMany(
+        string $relation,
+        string $modelClass,
+        string $lookupColumn = 'id',
+        string $separator = ',',
+        bool $createIfMissing = false,
+        bool $detach = true,
+        ?Closure $scope = null,
+        array|Closure $createDefaults = [],
+    ): static {
+        return $this->belongsToMany($relation, $modelClass, $lookupColumn, $separator, $createIfMissing, $detach, $scope, $createDefaults);
+    }
+
+    /**
+     * @param  class-string<Model>  $modelClass
+     * @param  array<string, mixed>|Closure  $createDefaults
+     */
+    public function morphedByMany(
+        string $relation,
+        string $modelClass,
+        string $lookupColumn = 'id',
+        string $separator = ',',
+        bool $createIfMissing = false,
+        bool $detach = true,
+        ?Closure $scope = null,
+        array|Closure $createDefaults = [],
+    ): static {
+        return $this->belongsToMany($relation, $modelClass, $lookupColumn, $separator, $createIfMissing, $detach, $scope, $createDefaults);
+    }
+
+    /**
+     * @param  'replace'|'append'  $mode
+     * @param  array<string, mixed>|Closure  $createDefaults
+     */
+    public function hasMany(
+        string $relation,
+        string $attribute,
+        string $separator = ',',
+        string $mode = 'replace',
+        array|Closure $createDefaults = [],
+    ): static {
+        $this->relationSpec = new ImportRelationSpec(
+            kind: ImportRelationSpec::KIND_HAS_MANY,
+            relation: $relation,
+            attribute: $attribute,
+            separator: $separator,
+            mode: $mode,
+            createDefaults: $createDefaults,
+        );
+
+        return $this;
+    }
+
+    /**
+     * @param  'replace'|'append'  $mode
+     * @param  array<string, mixed>|Closure  $createDefaults
+     */
+    public function morphMany(
+        string $relation,
+        string $attribute,
+        string $separator = ',',
+        string $mode = 'replace',
+        array|Closure $createDefaults = [],
+    ): static {
+        $this->relationSpec = new ImportRelationSpec(
+            kind: ImportRelationSpec::KIND_MORPH_MANY,
+            relation: $relation,
+            attribute: $attribute,
+            separator: $separator,
+            mode: $mode,
+            createDefaults: $createDefaults,
+        );
+
+        return $this;
+    }
+
+    /**
+     * @param  array<string, class-string<Model>>  $morphMap
+     */
+    public function morphTo(
+        string $relation,
+        array $morphMap,
+        string $lookupColumn = 'id',
+        string $delimiter = ':',
+        ?string $typeColumn = null,
+        ?string $idColumn = null,
+        ?Closure $scope = null,
+    ): static {
+        $this->relationSpec = new ImportRelationSpec(
+            kind: ImportRelationSpec::KIND_MORPH_TO,
+            relation: $relation,
+            lookupColumn: $lookupColumn,
+            scope: $scope,
+            morphMap: $morphMap,
+            delimiter: $delimiter,
+            typeColumn: $typeColumn,
+            idColumn: $idColumn,
+        );
+
+        return $this;
+    }
+
+    /**
+     * @param  class-string<Model>  $parentModelClass
+     * @param  class-string<Model>  $childModelClass
+     * @param  array<string, mixed>|Closure  $parentDefaults
+     * @param  array<string, mixed>|Closure  $childDefaults
+     */
+    public function nestedRelation(
+        string $relationPath,
+        string $parentModelClass,
+        string $childModelClass,
+        string $parentLookup = 'name',
+        string $childLookup = 'name',
+        string $pathDelimiter = ' > ',
+        string $separator = ',',
+        bool $createIfMissing = false,
+        bool $detach = true,
+        ?Closure $scope = null,
+        array|Closure $parentDefaults = [],
+        array|Closure $childDefaults = [],
+    ): static {
+        $segments = array_map('trim', explode('.', trim($relationPath)));
+        $normalizedPath = count($segments) === 2 && $segments[0] !== '' && $segments[1] !== ''
+            ? $segments[0].'.'.$segments[1]
+            : $relationPath;
+
+        $this->relationSpec = new ImportRelationSpec(
+            kind: ImportRelationSpec::KIND_NESTED_RELATION,
+            relation: $normalizedPath,
+            separator: $separator,
+            createIfMissing: $createIfMissing,
+            detach: $detach,
+            scope: $scope,
+            parentModelClass: $parentModelClass,
+            childModelClass: $childModelClass,
+            parentLookup: $parentLookup,
+            childLookup: $childLookup,
+            pathDelimiter: $pathDelimiter,
+            parentDefaults: $parentDefaults,
+            childDefaults: $childDefaults,
+        );
+
+        return $this;
+    }
+
+    public function getRelationSpec(): ?ImportRelationSpec
+    {
+        return $this->relationSpec;
+    }
+
+    public function hasRelationSpec(): bool
+    {
+        return $this->relationSpec !== null;
     }
 
     public function getKey(): string
