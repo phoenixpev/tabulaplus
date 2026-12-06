@@ -106,6 +106,37 @@ export interface DemoScheduledExportPreview {
     next_run_at: string
 }
 
+export interface DemoFeatureItem {
+    name: string
+    api?: string | undefined
+    description: string
+}
+
+export interface DemoFeatureGroup {
+    category: string
+    items: readonly DemoFeatureItem[]
+}
+
+export type DemoPageKey =
+    | 'orders'
+    | 'components'
+    | 'actions'
+    | 'viewsAndIo'
+    | 'detailsAndQuerying'
+    | 'viewModes'
+    | 'extensions'
+    | 'headless'
+    | 'prefill'
+    | 'extending'
+    | 'paginatedPages'
+    | 'teamOrders'
+
+export interface DemoFeatureChecklistProps {
+    title?: string | undefined
+    groups: readonly DemoFeatureGroup[]
+    defaultOpen?: boolean | undefined
+}
+
 export type DemoThemeKey = 'default' | 'minimal' | 'bordered' | 'striped' | 'compact-ops'
 
 export const DEMO_THEME_PRESETS: Record<DemoThemeKey, DataTableUiClasses> = {

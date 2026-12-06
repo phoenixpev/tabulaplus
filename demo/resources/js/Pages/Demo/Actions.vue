@@ -8,6 +8,8 @@ import {
     type TableRow,
     type TableTransport,
 } from '@tabula'
+import DemoFeatureChecklist from '@/components/DemoFeatureChecklist.vue'
+import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import DemoLayout from '@/Layouts/DemoLayout.vue'
 import type { TabulaCellRecord } from '@/types/demo'
 import type { ActionsShowcaseTableCells } from '@/types/tabula'
@@ -79,6 +81,8 @@ function clearEvents(): void {
                 Demonstrates Function, Route, Frontend, Modal (<code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">demo:order-payload-modal</code>), and Download actions, cohort selection matching (<code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">status</code> + <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">currency</code>), <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">&lt;TableBulkBar&gt;</code> currency summaries, undoable mutations, and inline quick create.
             </p>
         </header>
+
+        <DemoFeatureChecklist :groups="DEMO_PAGE_FEATURES.actions" />
 
         <aside
             aria-label="Ellipsis row actions and cross-page pinned selections"
