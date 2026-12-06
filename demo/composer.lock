@@ -3448,12 +3448,12 @@
             "source": {
                 "type": "git",
                 "url": "https://codeberg.org/Resurgencebird/tabulaplus.git",
-                "reference": "44f6ba74df67f657968069f6b186255cfa3efc2a"
+                "reference": "44745437b6079d64da8a16b580e0440f29fc123c"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://codeberg.org/api/v1/repos/Resurgencebird/tabulaplus/archive/44f6ba74df67f657968069f6b186255cfa3efc2a.zip",
-                "reference": "44f6ba74df67f657968069f6b186255cfa3efc2a",
+                "url": "https://codeberg.org/api/v1/repos/Resurgencebird/tabulaplus/archive/44745437b6079d64da8a16b580e0440f29fc123c.zip",
+                "reference": "44745437b6079d64da8a16b580e0440f29fc123c",
                 "shasum": ""
             },
             "require": {
@@ -3468,6 +3468,7 @@
             "require-dev": {
                 "inertiajs/inertia-laravel": "^2.0|^3.0",
                 "laravel/pint": "^1.27",
+                "openspout/openspout": "^5.15",
                 "orchestra/testbench": "^10.0|^11.0",
                 "phpunit/phpunit": "^11.5|^12.5"
             },
@@ -3505,7 +3506,7 @@
                 "source": "https://codeberg.org/Resurgencebird/tabulaplus/branch/master",
                 "issues": "https://codeberg.org/Resurgencebird/tabulaplus/issues"
             },
-            "time": "2026-12-06T15:43:22+00:00"
+            "time": "2026-12-06T21:55:56+00:00"
         },
         {
             "name": "symfony/clock",
