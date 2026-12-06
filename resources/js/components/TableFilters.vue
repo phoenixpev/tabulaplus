@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
-import { translate } from '../formatters'
+import { isMinimalTheme, translate } from '../formatters'
 import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses, FilterSlotProps } from '../types/components'
-import type { FilterOption, FilterSchema, TableSchema } from '../types/schema'
+import type { FilterOption, FilterSchema, TableDensity, TableSchema } from '../types/schema'
 import type {
     DatePreset,
     DateRangeFilterValue,
@@ -30,6 +30,7 @@ const props = defineProps<{
     schema: TableSchema
     ui?: DataTableUiClasses | undefined
     compact?: boolean | undefined
+    density?: TableDensity | undefined
     fetchOptions?:
         | ((
               filterKey: string,
@@ -453,6 +454,19 @@ const layoutClasses = computed(() => {
     }
     return 'flex flex-wrap items-end gap-3'
 })
+
+const filterControlHeight = computed(() => {
+    if (!props.compact) {
+        return 'min-h-9'
+    }
+    if (isMinimalTheme(props.schema) || props.density === 'compact') {
+        return 'min-h-7'
+    }
+    if (props.density === 'spacious') {
+        return 'min-h-10'
+    }
+    return 'min-h-9'
+})
 </script>
 
 <template>
@@ -491,7 +505,8 @@ const layoutClasses = computed(() => {
                         :value="searchQueries[filter.key] ?? ''"
                         :placeholder="filter.placeholder ?? filter.label"
                         :data-tabula-filter-search="filter.key"
-                        class="min-h-9 w-full min-w-44 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted disabled:cursor-not-allowed disabled:opacity-50"
+                        class="w-full min-w-44 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted disabled:cursor-not-allowed disabled:opacity-50"
+                        :class="filterControlHeight"
                         @focus="openCombobox(filter)"
                         @input="onComboboxSearch(filter, $event)"
                     />
@@ -567,7 +582,8 @@ const layoutClasses = computed(() => {
                     :aria-label="props.compact ? filter.label : undefined"
                     :value="getStringValue(filter.key)"
                     :disabled="isDisabled(filter)"
-                    class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text shadow-2xs transition-colors hover:border-slate-400 disabled:cursor-not-allowed disabled:opacity-50"
+                    class="rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text shadow-2xs transition-colors hover:border-slate-400 disabled:cursor-not-allowed disabled:opacity-50"
+                    :class="filterControlHeight"
                     @change="onSelectChange(filter.key, $event)"
                 >
                     <option value="">
@@ -596,12 +612,13 @@ const layoutClasses = computed(() => {
                         type="button"
                         :aria-pressed="getMultiSelectValues(filter.key).includes(option.value)"
                         :disabled="isDisabled(filter)"
-                        class="inline-flex min-h-9 items-center rounded-md border px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50"
-                        :class="
+                        class="inline-flex items-center rounded-md border px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                        :class="[
+                            filterControlHeight,
                             getMultiSelectValues(filter.key).includes(option.value)
                                 ? 'border-tabula-accent bg-tabula-accent/10 text-tabula-accent'
-                                : 'border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle'
-                        "
+                                : 'border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle',
+                        ]"
                         @click="toggleMultiSelectOption(filter.key, option.value)"
                     >
                         {{ option.label }}
@@ -622,7 +639,8 @@ const layoutClasses = computed(() => {
                     :aria-label="props.compact ? filter.label : undefined"
                     :disabled="isDisabled(filter)"
                     :value="getBooleanValue(filter.key)"
-                    class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text shadow-2xs transition-colors hover:border-slate-400 disabled:cursor-not-allowed disabled:opacity-50"
+                    class="rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text shadow-2xs transition-colors hover:border-slate-400 disabled:cursor-not-allowed disabled:opacity-50"
+                    :class="filterControlHeight"
                     @change="onSelectChange(filter.key, $event)"
                 >
                     <option value="">
@@ -645,7 +663,8 @@ const layoutClasses = computed(() => {
                     :id="`tabula-filter-${props.schema.name}-${filter.key}`"
                     :aria-label="props.compact ? filter.label : undefined"
                     :value="getStringValue(filter.key)"
-                    class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text shadow-2xs transition-colors hover:border-slate-400"
+                    class="rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text shadow-2xs transition-colors hover:border-slate-400"
+                    :class="filterControlHeight"
                     @change="onSelectChange(filter.key, $event)"
                 >
                     <option value="">
@@ -668,7 +687,8 @@ const layoutClasses = computed(() => {
                         :aria-label="`${filter.label} ${translate(props.schema, plugin.t, 'filters.from')}`"
                         :value="getDateRangeValue(filter.key).from"
                         :disabled="isDisabled(filter)"
-                        class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-sm text-tabula-text"
+                        class="rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-sm text-tabula-text"
+                        :class="filterControlHeight"
                         @change="onDateInput(filter.key, 'from', $event)"
                     />
                     <span class="text-xs text-tabula-muted">–</span>
@@ -677,7 +697,8 @@ const layoutClasses = computed(() => {
                         :aria-label="`${filter.label} ${translate(props.schema, plugin.t, 'filters.to')}`"
                         :value="getDateRangeValue(filter.key).to"
                         :disabled="isDisabled(filter)"
-                        class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-sm text-tabula-text"
+                        class="rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-sm text-tabula-text"
+                        :class="filterControlHeight"
                         @change="onDateInput(filter.key, 'to', $event)"
                     />
                 </div>
@@ -710,7 +731,8 @@ const layoutClasses = computed(() => {
                         :aria-label="`${filter.label} ${translate(props.schema, plugin.t, 'filters.min')}`"
                         :value="getNumberRangeValue(filter.key).min"
                         :disabled="isDisabled(filter)"
-                        class="min-h-9 w-24 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-sm text-tabula-text"
+                        class="w-24 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-sm text-tabula-text"
+                        :class="filterControlHeight"
                         @change="onNumberInput(filter.key, 'min', $event)"
                     />
                     <span class="text-xs text-tabula-muted">–</span>
@@ -721,7 +743,8 @@ const layoutClasses = computed(() => {
                         :aria-label="`${filter.label} ${translate(props.schema, plugin.t, 'filters.max')}`"
                         :value="getNumberRangeValue(filter.key).max"
                         :disabled="isDisabled(filter)"
-                        class="min-h-9 w-24 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-sm text-tabula-text"
+                        class="w-24 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-sm text-tabula-text"
+                        :class="filterControlHeight"
                         @change="onNumberInput(filter.key, 'max', $event)"
                     />
                 </div>
@@ -734,7 +757,8 @@ const layoutClasses = computed(() => {
                         :aria-label="filter.label"
                         :value="getHasRelationMode(filter.key)"
                         :disabled="isDisabled(filter)"
-                        class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text"
+                        class="rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text"
+                        :class="filterControlHeight"
                         @change="onHasRelationSelect(filter.key, $event)"
                     >
                         <option value="">{{ translate(props.schema, plugin.t, 'filters.any') }}</option>
@@ -751,7 +775,8 @@ const layoutClasses = computed(() => {
                         :aria-label="`${filter.label} count`"
                         :value="getHasRelationCount(filter.key)"
                         :disabled="isDisabled(filter)"
-                        class="min-h-9 w-20 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-sm text-tabula-text"
+                        class="w-20 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-sm text-tabula-text"
+                        :class="filterControlHeight"
                         @change="onHasRelationCountInput(filter.key, $event)"
                     />
                 </div>
