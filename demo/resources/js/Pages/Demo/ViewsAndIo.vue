@@ -11,6 +11,8 @@ import {
     type TableRow,
     type TableTransport,
 } from '@tabula'
+import DemoFeatureChecklist from '@/components/DemoFeatureChecklist.vue'
+import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import DemoLayout from '@/Layouts/DemoLayout.vue'
 import { DEMO_THEME_PRESETS, type DemoThemeKey, type TabulaCellRecord } from '@/types/demo'
 import type {
@@ -159,6 +161,8 @@ function clearLinkedCustomer(): void {
                     Switch filter layouts, UI themes, dark mode, and RTL direction live. Explore Preset, Personal, and Locked Team Views, Shareable Snapshots, CSV exports, and the tenant-scoped Import wizard.
                 </p>
             </header>
+
+            <DemoFeatureChecklist :groups="DEMO_PAGE_FEATURES.viewsAndIo" />
 
             <section
                 aria-label="Layout, theme, dark mode, and RTL controls"

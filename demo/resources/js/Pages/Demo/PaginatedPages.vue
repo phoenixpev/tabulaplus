@@ -108,7 +108,9 @@ import {
     watch,
     type PropType,
 } from 'vue'
+import DemoFeatureChecklist from '@/components/DemoFeatureChecklist.vue'
 import OrderStatusBadge from '@/components/OrderStatusBadge.vue'
+import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import DemoLayout from '@/Layouts/DemoLayout.vue'
 import type { DemoPaginatedPagesMode } from '@/types/demo'
 import type { OrderStatus } from '@/types/orders'
@@ -927,6 +929,8 @@ function formatCellText(value: unknown): string {
                 <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">?page=3</code>) acts as its own standalone web page and browser history entry across both Inertia visits and TanStack Query fetches.
             </p>
         </header>
+
+        <DemoFeatureChecklist :groups="DEMO_PAGE_FEATURES.paginatedPages" />
 
         <section
             aria-label="Separate-page pagination inspector"

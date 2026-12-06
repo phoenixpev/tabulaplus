@@ -7,6 +7,8 @@ import {
     type TableRow,
     type TableTransport,
 } from '@tabula'
+import DemoFeatureChecklist from '@/components/DemoFeatureChecklist.vue'
+import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import DemoLayout from '@/Layouts/DemoLayout.vue'
 import type { TabulaCellRecord } from '@/types/demo'
 import type {
@@ -54,6 +56,8 @@ const props = defineProps<{
                     Switch between Table, List, SplitInbox, Grid, Kanban, Calendar, Timeline, Map, and custom <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">Invoice Strip</code> (<code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">demo:view-invoice-strip</code>). Toggle collapsible charts, batch cell editing, row pinning, right-click context menus, or press <kbd class="rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] text-slate-700">Cmd/Ctrl+K</kbd> for the command palette.
                 </p>
             </header>
+
+            <DemoFeatureChecklist :groups="DEMO_PAGE_FEATURES.viewModes" />
 
             <DataTable :initial="props.viewModesTable" :transport="props.transport" />
         </div>
