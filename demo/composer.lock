@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "91eab9f1a439b4dc50b55d0e5142aa11",
+    "content-hash": "ce2bc66129eb16d6f049aa6878785539",
     "packages": [
         {
             "name": "brick/math",
@@ -1064,11 +1064,17 @@
         },
         {
             "name": "resurgencebird/tabulaplus",
-            "version": "dev-feat/m1-foundation",
+            "version": "dev-master",
+            "source": {
+                "type": "git",
+                "url": "https://codeberg.org/Resurgencebird/tabulaplus.git",
+                "reference": "4f2b99c65a1715654aea27f64dad511e66bdea3f"
+            },
             "dist": {
-                "type": "path",
-                "url": "..",
-                "reference": "16d058970076c05529cfac44b284dd0cd2dc68d9"
+                "type": "zip",
+                "url": "https://codeberg.org/api/v1/repos/Resurgencebird/tabulaplus/archive/4f2b99c65a1715654aea27f64dad511e66bdea3f.zip",
+                "reference": "4f2b99c65a1715654aea27f64dad511e66bdea3f",
+                "shasum": ""
             },
             "require": {
                 "illuminate/contracts": "^12.0|^13.0",
@@ -1089,6 +1095,7 @@
                 "inertiajs/inertia-laravel": "Required for Inertia SSR hydration and the Inertia transport (^2.0|^3.0).",
                 "openspout/openspout": "Required to use the built-in XLSX export driver (^4.0|^5.0)."
             },
+            "default-branch": true,
             "type": "library",
             "extra": {
                 "laravel": {
@@ -1114,10 +1121,11 @@
                 "MIT"
             ],
             "description": "Backend-driven server tables for Laravel, Inertia, Vue 3, and TanStack Table v9.",
-            "transport-options": {
-                "symlink": true,
-                "relative": true
-            }
+            "support": {
+                "source": "https://codeberg.org/Resurgencebird/tabulaplus/branch/master",
+                "issues": "https://codeberg.org/Resurgencebird/tabulaplus/issues"
+            },
+            "time": "2026-12-06T14:12:08+00:00"
         },
         {
             "name": "inertiajs/inertia-laravel",
