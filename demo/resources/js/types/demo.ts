@@ -38,6 +38,11 @@ export interface DemoOrdersShowcaseState {
     url_history_mode: 'replace' | 'push'
 }
 
+export interface DemoPaginatedPagesMode {
+    url_history_mode: 'push' | 'replace'
+    transport: 'inertia' | 'tanstack-query'
+}
+
 export type DemoPersonaRole = 'admin' | 'manager' | 'viewer' | 'guest'
 
 export interface DemoPersona {
@@ -213,6 +218,15 @@ export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
         href: '/demo/prefill',
         milestone: 'M7',
         description: 'Query State, Rows, Cohorts & Draft Edits',
+        status: 'live',
+        active: false,
+    },
+    {
+        key: 'paginated-pages',
+        label: 'Paginated Pages',
+        href: '/demo/paginated-pages',
+        milestone: 'M1',
+        description: 'Separate Pages per Pagination & History',
         status: 'live',
         active: false,
     },
