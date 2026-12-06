@@ -7,6 +7,8 @@ namespace Tabula\Actions;
 use BackedEnum;
 use Closure;
 use DateTimeInterface;
+use Illuminate\Container\Container;
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Http\Request;
 use ReflectionFunction;
 use ReflectionNamedType;
@@ -31,6 +33,13 @@ final class SelectionConfig
     private ?string $matchReason = null;
 
     private ?bool $allowSelectAllMatching = null;
+
+    private bool $pinSelectedRows;
+
+    public function __construct()
+    {
+        $this->pinSelectedRows = $this->resolveDefaultPinSelectedRows();
+    }
 
     public static function make(): self
     {
@@ -73,6 +82,18 @@ final class SelectionConfig
     public function getAllowSelectAllMatching(): ?bool
     {
         return $this->allowSelectAllMatching;
+    }
+
+    public function pinSelectedRows(bool $enabled = true): self
+    {
+        $this->pinSelectedRows = $enabled;
+
+        return $this;
+    }
+
+    public function shouldPinSelectedRows(): bool
+    {
+        return $this->pinSelectedRows;
     }
 
     /**
@@ -211,6 +232,7 @@ final class SelectionConfig
      * @return array{
      *     enabled: bool,
      *     select_all_matching: bool,
+     *     pin_selected_rows: bool,
      *     summaries: list<string>,
      *     match_columns: list<string>,
      *     match_reason: string|null,
@@ -221,9 +243,29 @@ final class SelectionConfig
         return [
             'enabled' => $enabled,
             'select_all_matching' => $selectAllMatching,
+            'pin_selected_rows' => $this->pinSelectedRows,
             'summaries' => array_values($summaryColumns),
             'match_columns' => $this->matchColumns,
             'match_reason' => $this->matchReason,
         ];
+    }
+
+    private function resolveDefaultPinSelectedRows(): bool
+    {
+        $container = Container::getInstance();
+
+        if (! $container->bound('config')) {
+            return true;
+        }
+
+        $repo = $container->make('config');
+
+        if (! $repo instanceof ConfigRepository) {
+            return true;
+        }
+
+        $value = $repo->get('tabula.defaults.pin_selected_rows', true);
+
+        return is_bool($value) ? $value : true;
     }
 }

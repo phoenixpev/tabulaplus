@@ -30,6 +30,9 @@ final readonly class TableQueryState
         public string $mode = 'table',
         public string $now = '',
         public string $timezone = 'UTC',
+        public ?string $dateStart = null,
+        public ?string $dateEnd = null,
+        public ?string $datePeriod = null,
     ) {}
 
     /**
@@ -47,6 +50,9 @@ final readonly class TableQueryState
      *     mode: string,
      *     now: string,
      *     timezone: string,
+     *     date_start: string|null,
+     *     date_end: string|null,
+     *     date_period: string|null,
      * }
      */
     public function toArray(): array
@@ -68,6 +74,9 @@ final readonly class TableQueryState
             'mode' => $this->mode,
             'now' => $this->now,
             'timezone' => $this->timezone,
+            'date_start' => $this->dateStart,
+            'date_end' => $this->dateEnd,
+            'date_period' => $this->datePeriod,
         ];
     }
 }

@@ -39,6 +39,9 @@ return [
         'tab_counts' => 'auto',
         'strict_api_validation' => true,
         'invalid_web_query_behavior' => 'fallback',
+        'url_history_mode' => 'replace',
+        'pin_selected_rows' => true,
+        'date_window_max_rows' => 500,
     ],
 
     /*

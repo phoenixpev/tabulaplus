@@ -16,6 +16,7 @@ final readonly class DataSourceResult
 {
     /**
      * @param  Collection<int, TRow>  $rows
+     * @param  array<string, mixed>|null  $dateWindow
      */
     public function __construct(
         public Collection $rows,
@@ -32,30 +33,17 @@ final readonly class DataSourceResult
         public ?string $prevCursor = null,
         public bool $hasMore = false,
         public bool $hasPrevious = false,
+        public ?array $dateWindow = null,
     ) {}
 
     /**
      * Serialize pagination metadata into the canonical wire `meta` payload.
      *
-     * @return array{
-     *     mode: string,
-     *     current_page: int|null,
-     *     per_page: int,
-     *     total: int|null,
-     *     total_is_estimate: bool,
-     *     total_capped: bool,
-     *     last_page: int|null,
-     *     from: int|null,
-     *     to: int|null,
-     *     next_cursor: string|null,
-     *     prev_cursor: string|null,
-     *     has_more: bool,
-     *     has_previous: bool,
-     * }
+     * @return array<string, mixed>
      */
     public function toMetaArray(): array
     {
-        return [
+        $meta = [
             'mode' => $this->mode->value,
             'current_page' => $this->currentPage,
             'per_page' => $this->perPage,
@@ -70,5 +58,11 @@ final readonly class DataSourceResult
             'has_more' => $this->hasMore,
             'has_previous' => $this->hasPrevious,
         ];
+
+        if ($this->dateWindow !== null) {
+            $meta['date_window'] = $this->dateWindow;
+        }
+
+        return $meta;
     }
 }

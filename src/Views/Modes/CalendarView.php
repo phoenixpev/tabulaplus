@@ -7,15 +7,14 @@ namespace Tabula\Views\Modes;
 use Carbon\CarbonImmutable;
 use Closure;
 use DateTimeInterface;
-use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Http\Request;
 use InvalidArgumentException;
 use ReflectionFunction;
 use ReflectionNamedType;
 use Tabula\AbstractTable;
 use Tabula\Components\ComponentInteractionResult;
+use Tabula\Query\DateWindowResolver;
 use Tabula\Query\TableQueryContext;
 use Tabula\Security\PolicyResolver;
 use Tabula\TableConfig;
@@ -208,43 +207,29 @@ class CalendarView extends TableViewMode
         return ComponentInteractionResult::updated($row);
     }
 
+    public function isDatePaginated(): bool
+    {
+        return true;
+    }
+
+    public function defaultSortColumn(): ?string
+    {
+        return $this->dateColumn;
+    }
+
+    public function defaultSortDirection(): string
+    {
+        return 'asc';
+    }
+
+    public function getDefaultDatePeriod(): string
+    {
+        return $this->defaultGranularity;
+    }
+
     public function modifyQuery(TableQueryContext $context): void
     {
-        $query = $context->query();
-
-        if (! $query instanceof EloquentBuilder && ! $query instanceof QueryBuilder) {
-            return;
-        }
-
-        $start = $this->queryParam($context, 'calendar_start');
-        $end = $this->queryParam($context, 'calendar_end');
-
-        if ($start === null && $end === null) {
-            return;
-        }
-
-        $tz = $context->state->timezone;
-        $column = $query instanceof EloquentBuilder
-            ? $query->getModel()->qualifyColumn($this->dateColumn)
-            : $this->dateColumn;
-
-        if ($start !== null) {
-            try {
-                $utcStart = CarbonImmutable::parse($start, $tz)->startOfDay()->utc();
-                $query->where($column, '>=', $utcStart->toDateTimeString());
-            } catch (\Throwable) {
-                // Ignore unparseable range parameters.
-            }
-        }
-
-        if ($end !== null) {
-            try {
-                $utcEnd = CarbonImmutable::parse($end, $tz)->endOfDay()->utc();
-                $query->where($column, '<=', $utcEnd->toDateTimeString());
-            } catch (\Throwable) {
-                // Ignore unparseable range parameters.
-            }
-        }
+        DateWindowResolver::applyRangeToQuery($context->query(), $context, $this);
     }
 
     /**
@@ -261,6 +246,7 @@ class CalendarView extends TableViewMode
                 : $this->isRescheduleAuthorized($request));
 
         return [
+            'date_paginated' => true,
             'date_column' => $this->dateColumn,
             'end_date_column' => $this->endDateColumn,
             'title_column' => $this->titleColumn,
@@ -268,22 +254,6 @@ class CalendarView extends TableViewMode
             'default_granularity' => $this->defaultGranularity,
             'can_reschedule' => $canReschedule,
         ];
-    }
-
-    private function queryParam(TableQueryContext $context, string $key): ?string
-    {
-        $prefix = $context->config->getUrlParamPrefix();
-        $raw = $prefix !== null && $prefix !== ''
-            ? $context->request->query("{$prefix}.{$key}")
-            : $context->request->query($key);
-
-        if (! is_string($raw)) {
-            return null;
-        }
-
-        $trimmed = trim($raw);
-
-        return $trimmed !== '' ? $trimmed : null;
     }
 
     private function coerceDateParameter(?\ReflectionParameter $param, string $value, string $timezone): CarbonImmutable|string

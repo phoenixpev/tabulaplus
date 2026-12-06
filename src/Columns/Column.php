@@ -8,10 +8,18 @@ use BackedEnum;
 use Carbon\CarbonImmutable;
 use Closure;
 use DateTimeInterface;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Support\Traits\Macroable;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
+use LogicException;
+use ReflectionMethod;
+use ReflectionNamedType;
+use ReflectionUnionType;
 use Tabula\Components\CellComponent;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\Cells\TextCell;
@@ -764,13 +772,158 @@ class Column
             throw InvalidEditableColumnException::forColumn($this->key, $this::class, 'aggregate_or_computed');
         }
 
-        if ($this->valueResolver !== null) {
+        if ($this->valueResolver !== null && ! ($this->component->allowsRelationSave() && $this->component->hasExplicitSaveRelation())) {
             throw InvalidEditableColumnException::forColumn($this->key, $this::class, 'value_closure');
         }
 
-        if ($this->jsonPath === null && $this->usesDotRelation()) {
+        if ($this->jsonPath === null && $this->usesDotRelation() && ! $this->component->allowsRelationSave()) {
             throw InvalidEditableColumnException::forColumn($this->key, $this::class, 'dot_relation');
         }
+    }
+
+    public static function isSafeRelationMethod(Model $model, string $segment): bool
+    {
+        if ($segment === '' || $model->hasAttributeMutator($segment)) {
+            return false;
+        }
+
+        if ($model->relationLoaded($segment)) {
+            return true;
+        }
+
+        if ($model->relationResolver($model::class, $segment) !== null) {
+            return true;
+        }
+
+        if (! method_exists($model, $segment) || method_exists(Model::class, $segment)) {
+            return false;
+        }
+
+        if (in_array($segment, get_class_methods(SoftDeletes::class) ?: [], true)) {
+            return false;
+        }
+
+        $ref = new ReflectionMethod($model, $segment);
+
+        if (! $ref->isPublic() || $ref->isStatic() || $ref->getNumberOfRequiredParameters() > 0) {
+            return false;
+        }
+
+        $declaringClass = $ref->getDeclaringClass()->getName();
+
+        if ($declaringClass === Model::class || str_starts_with($declaringClass, 'Illuminate\\Database\\Eloquent\\Concerns\\')) {
+            return false;
+        }
+
+        $returnType = $ref->getReturnType();
+
+        if ($returnType instanceof ReflectionNamedType) {
+            return ! $returnType->isBuiltin() && is_a($returnType->getName(), Relation::class, true);
+        }
+
+        if ($returnType instanceof ReflectionUnionType) {
+            foreach ($returnType->getTypes() as $member) {
+                if ($member instanceof ReflectionNamedType && ! $member->isBuiltin() && is_a($member->getName(), Relation::class, true)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        return true;
+    }
+
+    public static function isValidRelationPath(Model $root, string $relationPath): bool
+    {
+        if ($relationPath === '') {
+            return false;
+        }
+
+        $current = $root;
+
+        foreach (explode('.', $relationPath) as $segment) {
+            if (! $current instanceof Model || ! self::isSafeRelationMethod($current, $segment)) {
+                return false;
+            }
+
+            if ($current->relationLoaded($segment)) {
+                $loaded = $current->getRelation($segment);
+
+                if ($loaded instanceof Model) {
+                    $current = $loaded;
+
+                    continue;
+                }
+            }
+
+            try {
+                $relation = Relation::noConstraints(static fn (): mixed => $current->{$segment}());
+            } catch (\Throwable) {
+                return false;
+            }
+
+            if (! $relation instanceof Relation) {
+                return false;
+            }
+
+            $current = $relation->getRelated();
+        }
+
+        return true;
+    }
+
+    public static function resolveRelatedModel(mixed $row, string $relationPath, bool $throwOnInvalid = false): ?Model
+    {
+        if (! $row instanceof Model || $relationPath === '') {
+            if ($throwOnInvalid) {
+                throw ValidationException::withMessages([
+                    'value' => ["Invalid relation [{$relationPath}]."],
+                ]);
+            }
+
+            return null;
+        }
+
+        $current = $row;
+
+        foreach (explode('.', $relationPath) as $segment) {
+            if (! $current instanceof Model || ! self::isSafeRelationMethod($current, $segment)) {
+                if ($throwOnInvalid) {
+                    throw ValidationException::withMessages([
+                        'value' => ["Invalid relation [{$relationPath}]."],
+                    ]);
+                }
+
+                return null;
+            }
+
+            try {
+                $next = $current->getRelationValue($segment);
+            } catch (LogicException) {
+                if ($throwOnInvalid) {
+                    throw ValidationException::withMessages([
+                        'value' => ["Invalid relation [{$relationPath}]."],
+                    ]);
+                }
+
+                return null;
+            }
+
+            if (! $next instanceof Model) {
+                if ($throwOnInvalid) {
+                    throw ValidationException::withMessages([
+                        'value' => ["Related record for [{$relationPath}] does not exist."],
+                    ]);
+                }
+
+                return null;
+            }
+
+            $current = $next;
+        }
+
+        return $current;
     }
 
     /**

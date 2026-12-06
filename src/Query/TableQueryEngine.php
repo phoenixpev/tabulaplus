@@ -52,7 +52,9 @@ use Tabula\Support\JsonPathSql;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\Tabs\TabCountResolver;
+use Tabula\Views\Modes\CalendarView;
 use Tabula\Views\Modes\TableViewMode;
+use Tabula\Views\Modes\TimelineView;
 use UnitEnum;
 
 /**
@@ -484,7 +486,12 @@ final class TableQueryEngine
         array $hiddenColumnKeys = [],
         ?QueryCacheBuffer $cacheBuffer = null,
     ): DataSourceResult {
-        $this->assertCursorSortSafety($context);
+        $activeMode = self::resolveActiveViewMode($context);
+        $isDatePaginated = $activeMode !== null && $activeMode->isDatePaginated();
+
+        if (! $isDatePaginated) {
+            $this->assertCursorSortSafety($context);
+        }
 
         if ($hiddenColumnKeys === []) {
             $builder = TableBuilder::resolve($context->table, $context->config, $context->request);
@@ -492,6 +499,10 @@ final class TableQueryEngine
         }
 
         $query = $this->buildScopedQuery($context, forListing: true, hiddenColumnKeys: $hiddenColumnKeys);
+
+        if ($isDatePaginated) {
+            return $this->paginateDateWindow($query, $context, $activeMode);
+        }
 
         $mode = $context->config->getPaginationMode();
 
@@ -600,6 +611,13 @@ final class TableQueryEngine
         if ($forListing) {
             $activeMode = self::resolveActiveViewMode($context);
             $activeMode?->modifyQuery($context->withQuery($query));
+
+            if ($activeMode !== null
+                && $activeMode->isDatePaginated()
+                && ! $activeMode instanceof CalendarView
+                && ! $activeMode instanceof TimelineView) {
+                DateWindowResolver::applyRangeToQuery($query, $context, $activeMode);
+            }
 
             $this->applySorting($query, $context);
         }
@@ -739,10 +757,43 @@ final class TableQueryEngine
     private function applyColumnEagerLoads(Builder $query, array $visibleColumns): void
     {
         $relations = [];
+        $coveredBases = [];
+
+        foreach (array_keys($query->getEagerLoads()) as $existingRel) {
+            $coveredBases[explode(':', (string) $existingRel, 2)[0]] = true;
+        }
 
         foreach ($visibleColumns as $column) {
             foreach ($column->getEagerLoads() as $relation) {
                 $relations[] = $relation;
+                $coveredBases[explode(':', $relation, 2)[0]] = true;
+            }
+        }
+
+        $rootModel = $query->getModel();
+
+        foreach ($visibleColumns as $column) {
+            $component = $column->getComponent();
+
+            if (! $component->allowsRelationSave()) {
+                continue;
+            }
+
+            $target = $component->resolveSaveRelationTarget($column);
+
+            if ($target === null) {
+                continue;
+            }
+
+            $relPath = $target['relation'];
+
+            if ($relPath === '' || isset($coveredBases[$relPath])) {
+                continue;
+            }
+
+            if (Column::isValidRelationPath($rootModel, $relPath)) {
+                $relations[] = $relPath;
+                $coveredBases[$relPath] = true;
             }
         }
 
@@ -812,6 +863,25 @@ final class TableQueryEngine
 
         $lastDirection = null;
         $lastColumn = null;
+
+        if ($context->state->sort === []) {
+            $activeMode = self::resolveActiveViewMode($context);
+
+            if ($activeMode !== null && $activeMode->isDatePaginated() && $activeMode->defaultSortColumn() !== null) {
+                $dateSortCol = (string) $activeMode->defaultSortColumn();
+                $dateSortDir = strtolower($activeMode->defaultSortDirection()) === 'desc' ? 'desc' : 'asc';
+                $lastDirection = $dateSortDir;
+
+                if (JsonPathSql::isJsonPath($dateSortCol)) {
+                    $query->orderByRaw(JsonPathSql::extract($query, $dateSortCol).' '.strtoupper($dateSortDir));
+                } else {
+                    $query->orderBy(
+                        $query->getModel()->qualifyColumn($dateSortCol),
+                        $dateSortDir,
+                    );
+                }
+            }
+        }
 
         foreach ($context->state->sort as $clause) {
             $column = $sortableByKey[$clause->column] ?? null;
@@ -965,6 +1035,55 @@ final class TableQueryEngine
         }
 
         return "COALESCE({$wrappedExpression}, {$literal})";
+    }
+
+    /**
+     * @param  Builder<Model>  $query
+     * @return DataSourceResult<Model>
+     */
+    private function paginateDateWindow(
+        Builder $query,
+        TableQueryContext $context,
+        TableViewMode $viewMode,
+    ): DataSourceResult {
+        $cap = $this->resolveDateWindowMaxRows();
+        $fetched = (clone $query)->limit($cap + 1)->get();
+        $exceeded = $fetched->count() > $cap;
+        $rows = ($exceeded ? $fetched->take($cap) : $fetched)->values();
+        $count = $rows->count();
+
+        return new DataSourceResult(
+            rows: $rows,
+            mode: $context->config->getPaginationMode(),
+            currentPage: 1,
+            perPage: $cap,
+            total: $exceeded ? $cap : $count,
+            totalIsEstimate: false,
+            totalCapped: $exceeded,
+            lastPage: 1,
+            from: $count > 0 ? 1 : null,
+            to: $count > 0 ? $count : null,
+            nextCursor: null,
+            prevCursor: null,
+            hasMore: false,
+            hasPrevious: false,
+            dateWindow: DateWindowResolver::resolveMeta($context, $viewMode),
+        );
+    }
+
+    private function resolveDateWindowMaxRows(): int
+    {
+        $container = Container::getInstance();
+
+        if (! $container->bound('config')) {
+            return 500;
+        }
+
+        /** @var ConfigRepository $repo */
+        $repo = $container->make('config');
+        $configured = $repo->get('tabula.defaults.date_window_max_rows', 500);
+
+        return is_numeric($configured) ? max(1, (int) $configured) : 500;
     }
 
     /**

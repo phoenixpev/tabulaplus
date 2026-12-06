@@ -4,12 +4,17 @@ declare(strict_types=1);
 
 namespace Tabula\Actions;
 
+use BadMethodCallException;
 use Closure;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 use Tabula\Enums\ActionVariant;
 
 /**
  * Groups related header, row, or bulk actions into a menu, auto-hiding when all children are unauthorized.
+ *
+ * @method static static ellipsis(string $key = 'more', array<int, Action<mixed>> $actions = [])
+ * @method static ellipsis(bool $enabled = true)
  */
 final class ActionGroup
 {
@@ -18,6 +23,10 @@ final class ActionGroup
     private ActionVariant $variant = ActionVariant::Default;
 
     private bool|Closure $authorize = true;
+
+    private string $triggerStyle = 'button';
+
+    private bool $iconOnly = false;
 
     /**
      * @param  list<Action<mixed>>  $actions
@@ -34,6 +43,30 @@ final class ActionGroup
     public static function make(string $key, string $label, array $actions = []): self
     {
         return new self($key, $label, array_values($actions));
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $arguments
+     */
+    public static function __callStatic(string $name, array $arguments): mixed
+    {
+        if ($name === 'ellipsis') {
+            return self::makeEllipsis(...$arguments);
+        }
+
+        throw new BadMethodCallException(sprintf('Call to undefined static method %s::%s().', self::class, $name));
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $arguments
+     */
+    public function __call(string $name, array $arguments): mixed
+    {
+        if ($name === 'ellipsis') {
+            return $this->setEllipsis(...$arguments);
+        }
+
+        throw new BadMethodCallException(sprintf('Call to undefined method %s::%s().', self::class, $name));
     }
 
     public function getKey(): string
@@ -58,6 +91,23 @@ final class ActionGroup
         $this->variant = $variant;
 
         return $this;
+    }
+
+    public function iconOnly(bool $enabled = true): static
+    {
+        $this->iconOnly = $enabled;
+
+        return $this;
+    }
+
+    public function getTriggerStyle(): string
+    {
+        return $this->triggerStyle;
+    }
+
+    public function isIconOnly(): bool
+    {
+        return $this->iconOnly;
     }
 
     public function authorize(bool|Closure $callback): self
@@ -121,10 +171,31 @@ final class ActionGroup
             'type' => 'group',
             'icon' => $this->icon,
             'variant' => $this->variant->value,
+            'trigger_style' => $this->triggerStyle,
+            'icon_only' => $this->iconOnly,
             'confirm' => null,
             'fields' => [],
             'actions' => $childSchemas,
         ];
+    }
+
+    /**
+     * @param  list<Action<mixed>>  $actions
+     */
+    private static function makeEllipsis(string $key = 'more', array $actions = []): static
+    {
+        $group = new self($key, Str::headline($key), array_values($actions));
+        $group->triggerStyle = 'ellipsis';
+        $group->iconOnly = true;
+
+        return $group;
+    }
+
+    private function setEllipsis(bool $enabled = true): static
+    {
+        $this->triggerStyle = $enabled ? 'ellipsis' : 'button';
+
+        return $this;
     }
 
     /**

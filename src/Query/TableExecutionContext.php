@@ -209,6 +209,9 @@ final readonly class TableExecutionContext
             mode: is_string($raw['mode'] ?? null) ? $raw['mode'] : 'table',
             now: is_string($raw['now'] ?? null) ? $raw['now'] : '',
             timezone: is_string($raw['timezone'] ?? null) && $raw['timezone'] !== '' ? $raw['timezone'] : $this->timezone,
+            dateStart: is_string($raw['date_start'] ?? null) && $raw['date_start'] !== '' ? $raw['date_start'] : null,
+            dateEnd: is_string($raw['date_end'] ?? null) && $raw['date_end'] !== '' ? $raw['date_end'] : null,
+            datePeriod: is_string($raw['date_period'] ?? null) && $raw['date_period'] !== '' ? $raw['date_period'] : null,
         );
     }
 

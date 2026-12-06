@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tabula\Http\Controllers;
 
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
@@ -222,7 +223,7 @@ final class TableSetController
         }
 
         // Step 5: Interaction authorization MUST precede _version check -> 403
-        if (! PolicyResolver::authorizeInteraction($interaction, $table, $config, $request, $model)) {
+        if (! PolicyResolver::authorizeInteraction($interaction, $table, $config, $request, $model, $column)) {
             return $this->unauthorizedResponse();
         }
 
@@ -261,8 +262,15 @@ final class TableSetController
         }
 
         // Step 8: Execute handler inside DB::transaction() when transactional
+        $request->attributes->set('tabula.table', $table);
+        $request->attributes->set('tabula.config', $config);
         $execute = static fn (): ComponentInteractionResult => $interaction->execute($model, $validatedPayload, $request, $column);
-        $result = $interaction->isTransactional() ? DB::transaction($execute) : $execute();
+
+        try {
+            $result = $interaction->isTransactional() ? DB::transaction($execute) : $execute();
+        } catch (AuthorizationException) {
+            return $this->unauthorizedResponse();
+        }
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
 
@@ -410,7 +418,7 @@ final class TableSetController
         foreach ($resolvedItems as $item) {
             $model = $modelsById[(string) $item['decoded_id']];
 
-            if (! PolicyResolver::authorizeInteraction($item['interaction'], $table, $config, $request, $model)) {
+            if (! PolicyResolver::authorizeInteraction($item['interaction'], $table, $config, $request, $model, $item['column'])) {
                 return $this->unauthorizedResponse();
             }
         }
@@ -527,16 +535,22 @@ final class TableSetController
         }
 
         // 7. Execute atomically in a single DB transaction
+        $request->attributes->set('tabula.table', $table);
+        $request->attributes->set('tabula.config', $config);
         $touchedIds = [];
 
-        DB::transaction(static function () use (&$resolvedItems, $modelsById, $request, &$touchedIds): void {
-            foreach ($resolvedItems as $item) {
-                $idKey = (string) $item['decoded_id'];
-                $model = $modelsById[$idKey];
-                $item['interaction']->execute($model, $item['validated'], $request, $item['column']);
-                $touchedIds[$idKey] = $item['decoded_id'];
-            }
-        });
+        try {
+            DB::transaction(static function () use (&$resolvedItems, $modelsById, $request, &$touchedIds): void {
+                foreach ($resolvedItems as $item) {
+                    $idKey = (string) $item['decoded_id'];
+                    $model = $modelsById[$idKey];
+                    $item['interaction']->execute($model, $item['validated'], $request, $item['column']);
+                    $touchedIds[$idKey] = $item['decoded_id'];
+                }
+            });
+        } catch (AuthorizationException) {
+            return $this->unauthorizedResponse();
+        }
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
 
@@ -663,15 +677,21 @@ final class TableSetController
             return $this->precognitionSuccessResponse();
         }
 
+        $request->attributes->set('tabula.table', $table);
+        $request->attributes->set('tabula.config', $config);
         $touchedIds = [];
 
         foreach ($validItems as $item) {
             $idKey = (string) $item['decoded_id'];
             $model = $modelsById[$idKey];
 
-            DB::transaction(static function () use ($item, $model, $request): void {
-                $item['interaction']->execute($model, $item['validated'], $request, $item['column']);
-            });
+            try {
+                DB::transaction(static function () use ($item, $model, $request): void {
+                    $item['interaction']->execute($model, $item['validated'], $request, $item['column']);
+                });
+            } catch (AuthorizationException) {
+                return $this->unauthorizedResponse();
+            }
 
             $touchedIds[$idKey] = $item['decoded_id'];
             $this->dispatchEvent(new TableComponentInteracted(
@@ -1098,7 +1118,13 @@ final class TableSetController
     {
         $builder = TableBuilder::resolve($table, $table->resolveConfig(), $request);
         $query = $table->query();
+        $rootModel = $query->getModel();
         $eagerLoads = [];
+        $coveredBases = [];
+
+        foreach (array_keys($query->getEagerLoads()) as $existingRel) {
+            $coveredBases[explode(':', (string) $existingRel, 2)[0]] = true;
+        }
 
         foreach ($builder->columns() as $column) {
             if (! $column->isVisible($request)) {
@@ -1107,10 +1133,45 @@ final class TableSetController
 
             foreach ($column->getEagerLoads() as $rel) {
                 $eagerLoads[] = $rel;
+                $coveredBases[explode(':', $rel, 2)[0]] = true;
             }
 
             if ($column instanceof CountColumn || $column instanceof SumColumn || $column instanceof ExistsColumn) {
                 $column->applyAggregate($query);
+            }
+        }
+
+        foreach ($builder->columns() as $column) {
+            if (! $column->isVisible($request)) {
+                continue;
+            }
+
+            $candidates = [];
+
+            if ($column->usesDotRelation()) {
+                $attr = $column->getAttribute();
+                $lastDot = strrpos($attr, '.');
+
+                if ($lastDot !== false) {
+                    $candidates[] = substr($attr, 0, $lastDot);
+                }
+            }
+
+            $target = $column->getComponent()->resolveSaveRelationTarget($column);
+
+            if ($target !== null) {
+                $candidates[] = $target['relation'];
+            }
+
+            foreach ($candidates as $relPath) {
+                if ($relPath === '' || isset($coveredBases[$relPath])) {
+                    continue;
+                }
+
+                if (Column::isValidRelationPath($rootModel, $relPath)) {
+                    $eagerLoads[] = $relPath;
+                    $coveredBases[$relPath] = true;
+                }
             }
         }
 

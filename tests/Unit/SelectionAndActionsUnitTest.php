@@ -205,6 +205,7 @@ final class SelectionAndActionsUnitTest extends TestCase
         $this->assertSame([
             'enabled' => true,
             'select_all_matching' => true,
+            'pin_selected_rows' => true,
             'summaries' => ['amount_cents'],
             'match_columns' => ['status', 'currency'],
             'match_reason' => 'Same status and currency required.',
