@@ -379,6 +379,7 @@ function onRootKeydown(event: KeyboardEvent): void {
     <section
         :data-tabula-table="tableState.schema.value.name"
         :data-tabula-theme="themeName"
+        :data-tabula-density="tableState.density.value"
         :dir="tableState.schema.value.dir"
         :aria-label="translate(tableState.schema.value, plugin.t, 'accessibility.table_label')"
         tabindex="-1"

@@ -20,6 +20,7 @@ import type {
     EmptyStateSchema,
     FilterSchema,
     SemanticTone,
+    TableDensity,
 } from '../types/schema'
 import type { RowDetailPayload, TableGroupItem, TableRow, TableSummaryItem } from '../types/wire'
 import TableExpandableRow from '@tabula/components/TableExpandableRow.vue'
@@ -451,20 +452,175 @@ const hasSummaries = computed(() =>
     ),
 )
 
-const densityCellPadding = computed(() => {
+type DensityVariant = 'minimal' | TableDensity
+
+interface DensityTokens {
+    readonly cellPadding: string
+    readonly headerPadding: string
+    readonly utilityHeaderPadding: string
+    readonly selectionHeaderPadding: string
+    readonly sortButtonHeight: string
+    readonly headerFilterPadding: string
+    readonly utilityHeaderFilterPadding: string
+    readonly selectionHeaderFilterPadding: string
+    readonly unmappedHeaderFilterPadding: string
+    readonly groupHeaderPadding: string
+    readonly groupUtilityHeaderPadding: string
+    readonly groupSelectionHeaderPadding: string
+    readonly utilityCellPadding: string
+    readonly selectionCellPadding: string
+    readonly utilityButtonSize: string
+    readonly dragHandleSize: string
+    readonly rowActionButton: string
+    readonly rowActionGroupGap: string
+    readonly rowActionMenuItemPadding: string
+    readonly expandedRowPadding: string
+    readonly summaryPadding: string
+    readonly utilitySummaryPadding: string
+    readonly selectionSummaryPadding: string
+}
+
+const DENSITY_TOKENS: Record<DensityVariant, DensityTokens> = {
+    minimal: {
+        cellPadding: 'px-1.5 py-0.5 text-xs leading-tight',
+        headerPadding: 'px-1.5 py-1 text-[11px]',
+        utilityHeaderPadding: 'px-1 py-1 text-[11px]',
+        selectionHeaderPadding: 'px-1.5 py-1 text-[11px]',
+        sortButtonHeight: 'min-h-6',
+        headerFilterPadding: 'px-1.5 py-1',
+        utilityHeaderFilterPadding: 'px-1 py-1',
+        selectionHeaderFilterPadding: 'px-1.5 py-1',
+        unmappedHeaderFilterPadding: 'px-1.5 py-1',
+        groupHeaderPadding: 'px-1.5 py-1',
+        groupUtilityHeaderPadding: 'px-1 py-1',
+        groupSelectionHeaderPadding: 'px-1.5 py-1',
+        utilityCellPadding: 'px-1 py-0.5 text-xs leading-tight',
+        selectionCellPadding: 'px-1.5 py-0.5 text-xs leading-tight',
+        utilityButtonSize: 'min-h-6 min-w-6',
+        dragHandleSize: 'min-h-6 min-w-6',
+        rowActionButton: 'min-h-6 min-w-6 px-1.5 py-0.5 text-xs',
+        rowActionGroupGap: 'gap-1',
+        rowActionMenuItemPadding: 'px-2 py-1',
+        expandedRowPadding: 'p-2.5 sm:p-3',
+        summaryPadding: 'px-1.5 py-1',
+        utilitySummaryPadding: 'px-1 py-1',
+        selectionSummaryPadding: 'px-1.5 py-1',
+    },
+    compact: {
+        cellPadding: 'px-3 py-1.5',
+        headerPadding: 'px-3 py-1.5 text-[11px]',
+        utilityHeaderPadding: 'px-1.5 py-1.5 text-[11px]',
+        selectionHeaderPadding: 'px-2 py-1.5 text-[11px]',
+        sortButtonHeight: 'min-h-6',
+        headerFilterPadding: 'px-3 py-1',
+        utilityHeaderFilterPadding: 'px-1.5 py-1',
+        selectionHeaderFilterPadding: 'px-2 py-1',
+        unmappedHeaderFilterPadding: 'px-3 py-1',
+        groupHeaderPadding: 'px-3 py-1',
+        groupUtilityHeaderPadding: 'px-1.5 py-1',
+        groupSelectionHeaderPadding: 'px-2 py-1',
+        utilityCellPadding: 'px-1.5 py-1.5',
+        selectionCellPadding: 'px-2 py-1.5',
+        utilityButtonSize: 'min-h-6 min-w-6',
+        dragHandleSize: 'min-h-6 min-w-6',
+        rowActionButton: 'min-h-6 min-w-6 px-1.5 py-0.5 text-xs',
+        rowActionGroupGap: 'gap-1',
+        rowActionMenuItemPadding: 'px-2 py-1',
+        expandedRowPadding: 'p-2.5 sm:p-3',
+        summaryPadding: 'px-3 py-1.5',
+        utilitySummaryPadding: 'px-1.5 py-1.5',
+        selectionSummaryPadding: 'px-2 py-1.5',
+    },
+    comfortable: {
+        cellPadding: 'px-4 py-3',
+        headerPadding: 'px-4 py-3',
+        utilityHeaderPadding: 'px-2 py-3',
+        selectionHeaderPadding: 'px-3 py-3',
+        sortButtonHeight: 'min-h-9',
+        headerFilterPadding: 'px-3 py-2',
+        utilityHeaderFilterPadding: 'px-2 py-2',
+        selectionHeaderFilterPadding: 'px-3 py-2',
+        unmappedHeaderFilterPadding: 'px-4 py-2',
+        groupHeaderPadding: 'px-4 py-2',
+        groupUtilityHeaderPadding: 'px-2 py-2',
+        groupSelectionHeaderPadding: 'px-3 py-2',
+        utilityCellPadding: 'px-2 py-3',
+        selectionCellPadding: 'px-3 py-3',
+        utilityButtonSize: 'min-h-7 min-w-7',
+        dragHandleSize: 'min-h-7 min-w-6',
+        rowActionButton: 'min-h-7 min-w-7 px-2 py-1 text-xs',
+        rowActionGroupGap: 'gap-1.5',
+        rowActionMenuItemPadding: 'px-3 py-1.5',
+        expandedRowPadding: 'p-4 sm:p-5',
+        summaryPadding: 'px-4 py-2.5',
+        utilitySummaryPadding: 'px-2 py-2.5',
+        selectionSummaryPadding: 'px-3 py-2.5',
+    },
+    spacious: {
+        cellPadding: 'px-5 py-4',
+        headerPadding: 'px-5 py-4',
+        utilityHeaderPadding: 'px-3 py-4',
+        selectionHeaderPadding: 'px-4 py-4',
+        sortButtonHeight: 'min-h-10',
+        headerFilterPadding: 'px-5 py-3',
+        utilityHeaderFilterPadding: 'px-3 py-3',
+        selectionHeaderFilterPadding: 'px-4 py-3',
+        unmappedHeaderFilterPadding: 'px-5 py-3',
+        groupHeaderPadding: 'px-5 py-3',
+        groupUtilityHeaderPadding: 'px-3 py-3',
+        groupSelectionHeaderPadding: 'px-4 py-3',
+        utilityCellPadding: 'px-3 py-4',
+        selectionCellPadding: 'px-4 py-4',
+        utilityButtonSize: 'min-h-8 min-w-8',
+        dragHandleSize: 'min-h-8 min-w-6',
+        rowActionButton: 'min-h-8 min-w-8 px-2.5 py-1.5 text-xs',
+        rowActionGroupGap: 'gap-2',
+        rowActionMenuItemPadding: 'px-3.5 py-2',
+        expandedRowPadding: 'p-5 sm:p-6',
+        summaryPadding: 'px-5 py-3.5',
+        utilitySummaryPadding: 'px-3 py-3.5',
+        selectionSummaryPadding: 'px-4 py-3.5',
+    },
+}
+
+const densityTokens = computed<DensityTokens>(() => {
     if (isMinimal.value) {
-        return 'px-1.5 py-0.5 text-xs leading-tight'
+        return DENSITY_TOKENS.minimal
     }
     switch (tableController.density.value) {
         case 'compact':
-            return 'px-3 py-1.5'
+            return DENSITY_TOKENS.compact
         case 'spacious':
-            return 'px-5 py-4'
+            return DENSITY_TOKENS.spacious
         case 'comfortable':
         default:
-            return 'px-4 py-3'
+            return DENSITY_TOKENS.comfortable
     }
 })
+
+const densityCellPadding = computed(() => densityTokens.value.cellPadding)
+const densityHeaderPadding = computed(() => densityTokens.value.headerPadding)
+const densityUtilityHeaderPadding = computed(() => densityTokens.value.utilityHeaderPadding)
+const densitySelectionHeaderPadding = computed(() => densityTokens.value.selectionHeaderPadding)
+const densitySortButtonHeight = computed(() => densityTokens.value.sortButtonHeight)
+const densityHeaderFilterPadding = computed(() => densityTokens.value.headerFilterPadding)
+const densityUtilityHeaderFilterPadding = computed(() => densityTokens.value.utilityHeaderFilterPadding)
+const densitySelectionHeaderFilterPadding = computed(() => densityTokens.value.selectionHeaderFilterPadding)
+const densityUnmappedHeaderFilterPadding = computed(() => densityTokens.value.unmappedHeaderFilterPadding)
+const densityGroupHeaderPadding = computed(() => densityTokens.value.groupHeaderPadding)
+const densityGroupUtilityHeaderPadding = computed(() => densityTokens.value.groupUtilityHeaderPadding)
+const densityGroupSelectionHeaderPadding = computed(() => densityTokens.value.groupSelectionHeaderPadding)
+const densityUtilityCellPadding = computed(() => densityTokens.value.utilityCellPadding)
+const densitySelectionCellPadding = computed(() => densityTokens.value.selectionCellPadding)
+const densityUtilityButtonSize = computed(() => densityTokens.value.utilityButtonSize)
+const densityDragHandleSize = computed(() => densityTokens.value.dragHandleSize)
+const densityRowActionButtonClasses = computed(() => densityTokens.value.rowActionButton)
+const densityRowActionGroupGap = computed(() => densityTokens.value.rowActionGroupGap)
+const densityRowActionMenuItemPadding = computed(() => densityTokens.value.rowActionMenuItemPadding)
+const densityExpandedRowPadding = computed(() => densityTokens.value.expandedRowPadding)
+const densitySummaryPadding = computed(() => densityTokens.value.summaryPadding)
+const densityUtilitySummaryPadding = computed(() => densityTokens.value.utilitySummaryPadding)
+const densitySelectionSummaryPadding = computed(() => densityTokens.value.selectionSummaryPadding)
 
 const cellWrapClass = computed(() => {
     switch (tableController.wrapMode.value) {
@@ -1119,7 +1275,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                         scope="col"
                         :rowspan="headerGroups.length > 1 ? headerGroups.length : undefined"
                         class="text-center align-middle"
-                        :class="[isMinimal ? 'w-14 px-1 py-1 text-[11px]' : 'w-16 px-2 py-3', ui?.th]"
+                        :class="[isMinimal ? 'w-14' : 'w-16', densityUtilityHeaderPadding, ui?.th]"
                     >
                         <span class="sr-only">Reorder</span>
                     </th>
@@ -1129,7 +1285,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                         scope="col"
                         :rowspan="headerGroups.length > 1 ? headerGroups.length : undefined"
                         class="text-center align-middle"
-                        :class="[isMinimal ? 'w-7 px-1 py-1 text-[11px]' : 'w-9 px-2 py-3', ui?.th]"
+                        :class="[isMinimal ? 'w-7' : 'w-9', densityUtilityHeaderPadding, ui?.th]"
                     >
                         <span class="sr-only">Pin</span>
                     </th>
@@ -1139,7 +1295,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                         scope="col"
                         :rowspan="headerGroups.length > 1 ? headerGroups.length : undefined"
                         class="text-center align-middle"
-                        :class="[isMinimal ? 'w-8 px-1.5 py-1 text-[11px]' : 'w-10 px-3 py-3', ui?.th]"
+                        :class="[isMinimal ? 'w-8' : 'w-10', densitySelectionHeaderPadding, ui?.th]"
                     >
                         <input
                             type="checkbox"
@@ -1163,7 +1319,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                         scope="col"
                         :rowspan="headerGroups.length > 1 ? headerGroups.length : undefined"
                         class="text-center align-middle"
-                        :class="[isMinimal ? 'w-8 px-1 py-1 text-[11px]' : 'w-10 px-2 py-3', ui?.th]"
+                        :class="[isMinimal ? 'w-8' : 'w-10', densityUtilityHeaderPadding, ui?.th]"
                     >
                         <span class="sr-only">Details</span>
                     </th>
@@ -1187,7 +1343,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                         :style="getColumnWidthStyle(header.column)"
                         class="relative whitespace-nowrap font-semibold"
                         :class="[
-                            isMinimal ? 'px-1.5 py-1 text-[11px]' : 'px-4 py-3',
+                            densityHeaderPadding,
                             alignmentClass(header.column.columnDef.meta?.align),
                             header.subHeaders.length === 0 ? getPinnedClass(header.column, true) : '',
                             header.column.columnDef.meta?.group ? 'border-b border-tabula-border' : '',
@@ -1223,7 +1379,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                 v-else-if="header.column.getCanSort()"
                                 type="button"
                                 class="inline-flex items-center gap-1.5 rounded px-1 -ms-1 text-tabula-text transition-colors hover:text-tabula-accent"
-                                :class="isMinimal ? 'min-h-6' : 'min-h-9'"
+                                :class="densitySortButtonHeight"
                                 @click="onHeaderSortClick(header, $event)"
                             >
                                 <span>{{ resolveColumnSchema(header.column).label }}</span>
@@ -1315,7 +1471,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                         scope="col"
                         :rowspan="headerGroups.length > 1 ? headerGroups.length : undefined"
                         class="whitespace-nowrap text-end align-middle font-semibold"
-                        :class="[isMinimal ? 'px-1.5 py-1 text-[11px]' : 'px-4 py-3', ui?.th]"
+                        :class="[densityHeaderPadding, ui?.th]"
                     >
                         <span class="sr-only">
                             {{
@@ -1339,19 +1495,20 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                             : 'border-tabula-border bg-tabula-surface'
                     "
                 >
-                    <th v-if="reorderEnabled" :class="isMinimal ? 'px-1 py-1' : 'px-2 py-2'" />
-                    <th v-if="rowPinningEnabled" :class="isMinimal ? 'px-1 py-1' : 'px-2 py-2'" />
-                    <th v-if="selectionEnabled" :class="isMinimal ? 'px-1.5 py-1' : 'px-3 py-2'" />
-                    <th v-if="expandingEnabled" :class="isMinimal ? 'px-1 py-1' : 'px-2 py-2'" />
+                    <th v-if="reorderEnabled" :class="densityUtilityHeaderFilterPadding" />
+                    <th v-if="rowPinningEnabled" :class="densityUtilityHeaderFilterPadding" />
+                    <th v-if="selectionEnabled" :class="densitySelectionHeaderFilterPadding" />
+                    <th v-if="expandingEnabled" :class="densityUtilityHeaderFilterPadding" />
                     <th
                         v-for="col in visibleLeafColumns"
                         :key="`hdr-filter-${col.id}`"
                         class="align-top font-normal"
-                        :class="isMinimal ? 'px-1.5 py-1' : 'px-3 py-2'"
+                        :class="densityHeaderFilterPadding"
                     >
                         <TableFilters
                             v-if="filterByColumnKey.get(col.id)"
                             compact
+                            :density="tableController.density.value"
                             :filters="[filterByColumnKey.get(col.id)!]"
                             :values="tableController.queryState.value.filters"
                             :schema="tableController.schema.value"
@@ -1368,7 +1525,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                             </template>
                         </TableFilters>
                     </th>
-                    <th v-if="rowActionsEnabled" :class="isMinimal ? 'px-1.5 py-1' : 'px-3 py-2'" />
+                    <th v-if="rowActionsEnabled" :class="densityHeaderFilterPadding" />
                 </tr>
 
                 <tr
@@ -1384,9 +1541,10 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                     <th
                         :colspan="visibleColumnCount"
                         class="text-start font-normal"
-                        :class="isMinimal ? 'px-1.5 py-1' : 'px-4 py-2'"
+                        :class="densityUnmappedHeaderFilterPadding"
                     >
                         <TableFilters
+                            :density="tableController.density.value"
                             :filters="unmappedHeaderFilters"
                             :values="tableController.queryState.value.filters"
                             :schema="tableController.schema.value"
@@ -1503,16 +1661,16 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                 : 'border-b border-tabula-border bg-tabula-surface-subtle/80'
                         "
                     >
-                        <th v-if="reorderEnabled" :class="isMinimal ? 'px-1 py-1' : 'px-2 py-2'" />
-                        <th v-if="rowPinningEnabled" :class="isMinimal ? 'px-1 py-1' : 'px-2 py-2'" />
-                        <th v-if="selectionEnabled" :class="isMinimal ? 'px-1.5 py-1' : 'px-3 py-2'" />
-                        <th v-if="expandingEnabled" :class="isMinimal ? 'px-1 py-1' : 'px-2 py-2'" />
+                        <th v-if="reorderEnabled" :class="densityGroupUtilityHeaderPadding" />
+                        <th v-if="rowPinningEnabled" :class="densityGroupUtilityHeaderPadding" />
+                        <th v-if="selectionEnabled" :class="densityGroupSelectionHeaderPadding" />
+                        <th v-if="expandingEnabled" :class="densityGroupUtilityHeaderPadding" />
                         <td
                             v-for="(col, colIdx) in visibleLeafColumns"
                             :key="`grp-${section.group.key}-${col.id}`"
                             class="align-middle"
                             :class="[
-                                isMinimal ? 'px-1.5 py-1' : 'px-4 py-2',
+                                densityGroupHeaderPadding,
                                 alignmentClass(col.columnDef.meta?.align),
                                 getPinnedClass(col, false),
                             ]"
@@ -1557,7 +1715,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                 </div>
                             </div>
                         </td>
-                        <th v-if="rowActionsEnabled" :class="isMinimal ? 'px-1.5 py-1' : 'px-4 py-2'" />
+                        <th v-if="rowActionsEnabled" :class="densityGroupHeaderPadding" />
                     </tr>
 
                     <template v-for="row in section.rows" :key="row.id">
@@ -1619,19 +1777,20 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                 data-tabula-reorder-cell
                                 aria-roledescription="sortable"
                                 class="text-center align-middle"
-                                :class="[isMinimal ? 'w-14' : 'w-16 px-2', densityCellPadding]"
+                                :class="[isMinimal ? 'w-14' : 'w-16', densityUtilityCellPadding]"
                                 @click.stop
                             >
                                 <div class="inline-flex items-center gap-0.5">
                                     <span
                                         :data-tabula-drag-handle="row.original._key"
                                         :title="tableController.reorderDisabledReason.value ?? undefined"
-                                        class="inline-flex min-h-7 min-w-6 items-center justify-center rounded text-tabula-muted"
-                                        :class="
+                                        class="inline-flex items-center justify-center rounded text-tabula-muted"
+                                        :class="[
+                                            densityDragHandleSize,
                                             tableController.canReorder.value
                                                 ? 'cursor-grab hover:text-tabula-text active:cursor-grabbing'
-                                                : 'cursor-not-allowed opacity-40'
-                                        "
+                                                : 'cursor-not-allowed opacity-40',
+                                        ]"
                                     >
                                         <component :is="gripIcon" class="h-3.5 w-3.5" />
                                     </span>
@@ -1666,7 +1825,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                 v-if="rowPinningEnabled"
                                 data-tabula-pin-cell
                                 class="text-center align-middle"
-                                :class="[isMinimal ? 'w-7' : 'w-9 px-2', densityCellPadding]"
+                                :class="[isMinimal ? 'w-7' : 'w-9', densityUtilityCellPadding]"
                                 @click.stop
                             >
                                 <button
@@ -1681,12 +1840,13 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                             isRowPinned(row.original._key) ? 'pin.unpin' : 'pin.top',
                                         )
                                     "
-                                    class="inline-flex min-h-7 min-w-7 items-center justify-center rounded transition-colors"
-                                    :class="
+                                    class="inline-flex items-center justify-center rounded transition-colors"
+                                    :class="[
+                                        densityUtilityButtonSize,
                                         isRowPinned(row.original._key)
                                             ? 'bg-tabula-accent/15 text-tabula-accent'
-                                            : 'text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text'
-                                    "
+                                            : 'text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text',
+                                    ]"
                                     @click.stop="onTogglePinRow(row.original._key)"
                                 >
                                     <component :is="pinIcon" class="h-3.5 w-3.5" />
@@ -1697,7 +1857,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                 v-if="selectionEnabled"
                                 data-tabula-select-cell
                                 class="text-center align-middle"
-                                :class="[isMinimal ? 'w-8' : 'w-10 px-3', densityCellPadding]"
+                                :class="[isMinimal ? 'w-8' : 'w-10', densitySelectionCellPadding]"
                             >
                                 <input
                                     type="checkbox"
@@ -1723,7 +1883,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                 v-if="expandingEnabled"
                                 data-tabula-expand-cell
                                 class="text-center align-middle"
-                                :class="[isMinimal ? 'w-8' : 'w-10 px-2', densityCellPadding]"
+                                :class="[isMinimal ? 'w-8' : 'w-10', densityUtilityCellPadding]"
                             >
                                 <button
                                     v-if="row.original._expandable !== false"
@@ -1744,7 +1904,8 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                                   'accessibility.expand_row',
                                               )
                                     "
-                                    class="inline-flex min-h-7 min-w-7 items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                    class="inline-flex items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                    :class="densityUtilityButtonSize"
                                     @click.stop="onToggleRowDetail(row.original)"
                                     @mouseenter="onHoverRowDetail(row.original)"
                                 >
@@ -1861,11 +2022,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                             "
                                             :aria-label="rowActionsMenuLabel"
                                             class="inline-flex items-center justify-center gap-1 rounded border border-tabula-border bg-tabula-surface font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45"
-                                            :class="
-                                                isMinimal
-                                                    ? 'min-h-6 min-w-6 px-1.5 py-0.5 text-xs'
-                                                    : 'min-h-7 min-w-7 px-2 py-1 text-xs'
-                                            "
+                                            :class="densityRowActionButtonClasses"
                                             @click.stop="toggleRowActionsMenu(row.original._key)"
                                             @keydown="
                                                 handleMenuTriggerKeydown(
@@ -1926,7 +2083,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                                     child.variant === 'danger'
                                                         ? 'text-tabula-danger'
                                                         : '',
-                                                    isMinimal ? 'px-2 py-1' : 'px-3 py-1.5',
+                                                    densityRowActionMenuItemPadding,
                                                 ]"
                                                 @click.stop="triggerRowAction(child, row.original)"
                                             >
@@ -1940,7 +2097,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                 <div
                                     v-else
                                     class="inline-flex items-center justify-end"
-                                    :class="isMinimal ? 'gap-1' : 'gap-1.5'"
+                                    :class="densityRowActionGroupGap"
                                 >
                                     <template
                                         v-for="action in getVisibleRowActions(row.original)"
@@ -1964,11 +2121,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                                 "
                                                 :aria-label="action.label"
                                                 class="inline-flex items-center justify-center gap-1 rounded border border-tabula-border bg-tabula-surface font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45"
-                                                :class="
-                                                    isMinimal
-                                                        ? 'min-h-6 min-w-6 px-1.5 py-0.5 text-xs'
-                                                        : 'min-h-7 min-w-7 px-2 py-1 text-xs'
-                                                "
+                                                :class="densityRowActionButtonClasses"
                                                 @click.stop="
                                                     toggleRowActionGroup(row.original._key, action.key)
                                                 "
@@ -2048,7 +2201,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                                         child.variant === 'danger'
                                                             ? 'text-tabula-danger'
                                                             : '',
-                                                        isMinimal ? 'px-2 py-1' : 'px-3 py-1.5',
+                                                        densityRowActionMenuItemPadding,
                                                     ]"
                                                     @click.stop="triggerRowAction(child, row.original)"
                                                 >
@@ -2078,9 +2231,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                             class="inline-flex items-center justify-center gap-1 rounded border font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45"
                                             :class="[
                                                 ACTION_VARIANT_CLASSES[action.variant],
-                                                isMinimal
-                                                    ? 'min-h-6 min-w-6 px-1.5 py-0.5 text-xs'
-                                                    : 'min-h-7 min-w-7 px-2 py-1 text-xs',
+                                                densityRowActionButtonClasses,
                                             ]"
                                             @click.stop="triggerRowAction(action, row.original)"
                                         >
@@ -2111,7 +2262,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                             :data-tabula-expanded-row="row.original._key"
                             class="bg-tabula-surface-subtle/50"
                         >
-                            <td :colspan="visibleColumnCount" class="p-4 sm:p-5">
+                            <td :colspan="visibleColumnCount" :class="densityExpandedRowPadding">
                                 <TableExpandableRow
                                     :table="tableController"
                                     :row="row.original"
@@ -2140,17 +2291,17 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                 ]"
             >
                 <tr>
-                    <td v-if="reorderEnabled" :class="isMinimal ? 'px-1 py-1' : 'px-2 py-2.5'" />
-                    <td v-if="rowPinningEnabled" :class="isMinimal ? 'px-1 py-1' : 'px-2 py-2.5'" />
-                    <td v-if="selectionEnabled" :class="isMinimal ? 'px-1.5 py-1' : 'px-3 py-2.5'" />
-                    <td v-if="expandingEnabled" :class="isMinimal ? 'px-1 py-1' : 'px-2 py-2.5'" />
+                    <td v-if="reorderEnabled" :class="densityUtilitySummaryPadding" />
+                    <td v-if="rowPinningEnabled" :class="densityUtilitySummaryPadding" />
+                    <td v-if="selectionEnabled" :class="densitySelectionSummaryPadding" />
+                    <td v-if="expandingEnabled" :class="densityUtilitySummaryPadding" />
                     <td
                         v-for="col in visibleLeafColumns"
                         :key="`summary-${col.id}`"
                         :data-tabula-summary-cell="col.id"
                         class="align-top"
                         :class="[
-                            isMinimal ? 'px-1.5 py-1' : 'px-4 py-2.5',
+                            densitySummaryPadding,
                             alignmentClass(col.columnDef.meta?.align),
                             getPinnedClass(col, false),
                         ]"
@@ -2178,7 +2329,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                             </div>
                         </div>
                     </td>
-                    <td v-if="rowActionsEnabled" :class="isMinimal ? 'px-1.5 py-1' : 'px-4 py-2.5'" />
+                    <td v-if="rowActionsEnabled" :class="densitySummaryPadding" />
                 </tr>
             </tfoot>
         </table>
