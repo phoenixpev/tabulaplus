@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tabula\Query;
 
+use BackedEnum;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -28,6 +29,7 @@ use Tabula\Columns\SumColumn;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
+use Tabula\Contracts\RowKeyEncoder;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Enums\ActionType;
 use Tabula\Enums\ExpandMode;
@@ -50,6 +52,7 @@ use Tabula\Views\ColumnPreferences;
 use Tabula\Views\Modes\TableView;
 use Tabula\Views\Modes\TableViewMode;
 use Throwable;
+use UnitEnum;
 
 /**
  * Serializes table schema, dynamic state, encrypted row keys, pagination metadata, and endpoints into the frozen v1 wire envelope.
@@ -104,8 +107,8 @@ final class TablePayloadSerializer
             $includeSchema = false;
         }
 
-        $dynamic = $this->buildDynamic($table, $config, $builder, $state, $execution, $context->visibleColumns, $context->visibleFilters, $request);
         $data = $this->serializeRows($table, $config, $builder, $context, $execution, $request);
+        $dynamic = $this->buildDynamic($table, $config, $builder, $state, $execution, $context->visibleColumns, $context->visibleFilters, $request, $data);
         $endpoints = $this->routeRegistry->endpointsFor($table, $config, $request);
 
         return [
@@ -484,6 +487,19 @@ final class TablePayloadSerializer
             $payload['dynamic']['deep_link'] = null;
             $payload['dynamic']['tab_counts'] = $payload['dynamic']['tab_counts'] ?? [];
             unset($payload['dynamic']['saved_views']);
+
+            if (is_array($payload['dynamic']['prefill'] ?? null)) {
+                $rowsPrefilled = ($payload['dynamic']['prefill']['rows_prefilled'] ?? false) === true;
+                $payload['dynamic']['prefill'] = $rowsPrefilled
+                    ? [
+                        'selected_keys' => [],
+                        'selection_cohort' => null,
+                        'quick_create' => [],
+                        'draft_edits' => [],
+                        'rows_prefilled' => true,
+                    ]
+                    : null;
+            }
 
             if ($sensitiveKeys !== [] && is_array($payload['dynamic']['preferences']['columns'] ?? null)) {
                 $cols = $payload['dynamic']['preferences']['columns'];
@@ -959,6 +975,7 @@ final class TablePayloadSerializer
     /**
      * @param  list<Column<mixed>>  $visibleColumns
      * @param  list<Filter<Model>>  $visibleFilters
+     * @param  list<array<string, mixed>>  $serializedRows
      * @return array<string, mixed>
      */
     private function buildDynamic(
@@ -970,6 +987,7 @@ final class TablePayloadSerializer
         array $visibleColumns,
         array $visibleFilters,
         Request $request,
+        array $serializedRows = [],
     ): array {
         $preferenceManager = $this->resolvePreferenceManager();
         $store = $preferenceManager->resolveForTable($config);
@@ -1019,7 +1037,348 @@ final class TablePayloadSerializer
             'deep_link' => $execution->context->endpoint === 'embed'
                 ? null
                 : $this->resolveDeepLink($table, $config, $builder, $execution->context, $request),
+            'prefill' => $this->buildPrefillDynamic($table, $config, $builder, $execution->context, $request, $serializedRows),
         ];
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $serializedRows
+     * @return array{
+     *     selected_keys: list<string>,
+     *     selection_cohort: array<string, bool|float|int|string|null>|null,
+     *     quick_create: array<string, mixed>,
+     *     draft_edits: list<array{row_key: string, column: string, interaction: string, value: mixed}>,
+     *     rows_prefilled: bool,
+     * }|null
+     */
+    private function buildPrefillDynamic(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        TableQueryContext $context,
+        Request $request,
+        array $serializedRows,
+    ): ?array {
+        $prefill = $table->resolvePrefill($request);
+
+        if ($prefill === null || $prefill->isEmpty()) {
+            return null;
+        }
+
+        $rowsPrefilled = $prefill->rows !== null;
+
+        if ($context->endpoint === 'embed') {
+            return $rowsPrefilled
+                ? [
+                    'selected_keys' => [],
+                    'selection_cohort' => null,
+                    'quick_create' => [],
+                    'draft_edits' => [],
+                    'rows_prefilled' => true,
+                ]
+                : null;
+        }
+
+        $serializedByKey = [];
+
+        foreach ($serializedRows as $serializedRow) {
+            if (isset($serializedRow['_key']) && is_string($serializedRow['_key'])) {
+                $serializedByKey[$serializedRow['_key']] = $serializedRow;
+            }
+        }
+
+        $encoder = $this->rowKeyEncoders->encoder($config->getRowKeyEncoder());
+        $tableScope = $this->rowKeyEncoders->tableScope($table);
+        $routeScope = $this->rowKeyEncoders->routeScope($table);
+        $actorScope = $this->rowKeyEncoders->actorScope($request);
+
+        $selectionConfig = $config->getSelectionConfig();
+        $bulkActionItems = $builder->bulkActions();
+        $rowSelectionEnabled = $this->isRowSelectionEnabled($config, $selectionConfig, $bulkActionItems);
+        $bulkActions = $rowSelectionEnabled ? $this->flattenAuthorizedActions($bulkActionItems, $request) : [];
+
+        $selectedKeys = [];
+        $selectionCohort = null;
+
+        if ($rowSelectionEnabled && $prefill->selectedRows !== []) {
+            $seenSelected = [];
+
+            foreach ($prefill->selectedRows as $entry) {
+                $target = $this->resolvePrefillRowTarget($entry, $config, $encoder, $tableScope, $routeScope, $actorScope);
+
+                if ($target === null) {
+                    continue;
+                }
+
+                $encodedKey = $target['encoded_key'];
+
+                if (isset($seenSelected[$encodedKey])) {
+                    continue;
+                }
+
+                $pageRow = $serializedByKey[$encodedKey] ?? null;
+
+                if ($pageRow !== null) {
+                    if (! (bool) ($pageRow['_selectable'] ?? false)) {
+                        continue;
+                    }
+
+                    /** @var array<string, bool|float|int|string|null> $rowCohort */
+                    $rowCohort = is_array($pageRow['_selection_cohort'] ?? null) ? $pageRow['_selection_cohort'] : [];
+                } else {
+                    if ($target['model'] !== null && $selectionConfig !== null && ! $selectionConfig->isRowSelectable($target['model'], $request)) {
+                        continue;
+                    }
+
+                    $rowCohort = $target['model'] !== null
+                        ? $this->resolvePrefillRowCohort($target['model'], $selectionConfig, $bulkActions)
+                        : null;
+                }
+
+                if (is_array($rowCohort) && $rowCohort !== []) {
+                    if ($selectionCohort === null) {
+                        $selectionCohort = $rowCohort;
+                    } elseif (! $this->cohortsMatch($selectionCohort, $rowCohort)) {
+                        continue;
+                    }
+                }
+
+                $seenSelected[$encodedKey] = true;
+                $selectedKeys[] = $encodedKey;
+            }
+        }
+
+        $quickCreate = [];
+        $quickCreateConfig = $table->quickCreate();
+
+        if (
+            $quickCreateConfig !== null
+            && $prefill->quickCreateValues !== []
+            && PolicyResolver::authorizeQuickCreate($quickCreateConfig, $table, $config, $request)
+        ) {
+            $allowedFields = [];
+
+            foreach ($quickCreateConfig->getFields() as $field) {
+                $allowedFields[$field->getName()] = true;
+            }
+
+            foreach ($prefill->quickCreateValues as $fieldKey => $value) {
+                $key = (string) $fieldKey;
+
+                if (! isset($allowedFields[$key])) {
+                    continue;
+                }
+
+                $quickCreate[$key] = $this->normalizePrefillValue($value);
+            }
+        }
+
+        $draftEdits = [];
+
+        if ($config->allowsBatchCellEditing() && $prefill->draftEdits !== []) {
+            $visibleColumnsByKey = [];
+
+            foreach ($context->visibleColumns as $column) {
+                $visibleColumnsByKey[$column->getKey()] = $column;
+            }
+
+            $dedupedDrafts = [];
+
+            foreach ($prefill->draftEdits as $draft) {
+                $colKey = $draft['column'];
+                $column = $visibleColumnsByKey[$colKey] ?? null;
+
+                if ($column === null) {
+                    continue;
+                }
+
+                $component = $column->getComponent();
+                $interactionsByName = [];
+
+                foreach ($component->interactions() as $interaction) {
+                    if ($component instanceof MaskedTextCell && $interaction->getName() === 'reveal') {
+                        continue;
+                    }
+
+                    $interactionsByName[$interaction->getName()] = $interaction;
+                }
+
+                if ($interactionsByName === []) {
+                    continue;
+                }
+
+                $explicitInteraction = $draft['interaction'] ?? null;
+                $targetInteraction = is_string($explicitInteraction) && $explicitInteraction !== ''
+                    ? ($interactionsByName[$explicitInteraction] ?? null)
+                    : ($interactionsByName['update'] ?? ($interactionsByName['toggle'] ?? null));
+
+                if ($targetInteraction === null) {
+                    continue;
+                }
+
+                $target = $this->resolvePrefillRowTarget($draft['row'], $config, $encoder, $tableScope, $routeScope, $actorScope);
+
+                if ($target === null) {
+                    continue;
+                }
+
+                $encodedKey = $target['encoded_key'];
+                $interactionName = $targetInteraction->getName();
+                $pageRow = $serializedByKey[$encodedKey] ?? null;
+
+                if ($pageRow !== null) {
+                    $allowedInteractions = $pageRow['_interactions'][$colKey] ?? [];
+
+                    if (! is_array($allowedInteractions) || ! in_array($interactionName, $allowedInteractions, true)) {
+                        continue;
+                    }
+                } elseif ($target['model'] instanceof Model) {
+                    if (! PolicyResolver::authorizeInteraction($targetInteraction, $table, $config, $request, $target['model'])) {
+                        continue;
+                    }
+                } else {
+                    continue;
+                }
+
+                $dedupKey = "{$encodedKey}\0{$colKey}\0{$interactionName}";
+                $dedupedDrafts[$dedupKey] = [
+                    'row_key' => $encodedKey,
+                    'column' => $colKey,
+                    'interaction' => $interactionName,
+                    'value' => $this->normalizePrefillValue($draft['value']),
+                ];
+            }
+
+            $draftEdits = array_values($dedupedDrafts);
+        }
+
+        if ($selectedKeys === [] && $quickCreate === [] && $draftEdits === [] && ! $rowsPrefilled) {
+            return null;
+        }
+
+        return [
+            'selected_keys' => $selectedKeys,
+            'selection_cohort' => $selectionCohort,
+            'quick_create' => $quickCreate,
+            'draft_edits' => $draftEdits,
+            'rows_prefilled' => $rowsPrefilled,
+        ];
+    }
+
+    /**
+     * @return array{encoded_key: string, raw_key: string|int, model: mixed}|null
+     */
+    private function resolvePrefillRowTarget(
+        mixed $rowOrId,
+        TableConfig $config,
+        RowKeyEncoder $encoder,
+        string $tableScope,
+        string $routeScope,
+        ?string $actorScope,
+    ): ?array {
+        if ($rowOrId instanceof Model || is_object($rowOrId) || is_array($rowOrId)) {
+            $rawKey = data_get($rowOrId, $config->getRowKey());
+
+            if ((! is_int($rawKey) && ! is_string($rawKey)) || $rawKey === '') {
+                return null;
+            }
+
+            return [
+                'encoded_key' => $encoder->encode($rawKey, $tableScope, $routeScope, $actorScope),
+                'raw_key' => $rawKey,
+                'model' => $rowOrId,
+            ];
+        }
+
+        if (is_string($rowOrId) && str_starts_with($rowOrId, 'tb1_')) {
+            try {
+                $decoded = $encoder->decode($rowOrId, $tableScope, $routeScope, $actorScope);
+            } catch (InvalidRowKeyException) {
+                return null;
+            }
+
+            return [
+                'encoded_key' => $rowOrId,
+                'raw_key' => $decoded,
+                'model' => null,
+            ];
+        }
+
+        if (is_int($rowOrId) || is_string($rowOrId)) {
+            if ($rowOrId === '') {
+                return null;
+            }
+
+            return [
+                'encoded_key' => $encoder->encode($rowOrId, $tableScope, $routeScope, $actorScope),
+                'raw_key' => $rowOrId,
+                'model' => null,
+            ];
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  list<Action<mixed>>  $bulkActions
+     * @return array<string, bool|float|int|string|null>
+     */
+    private function resolvePrefillRowCohort(
+        mixed $row,
+        ?SelectionConfig $selectionConfig,
+        array $bulkActions,
+    ): array {
+        $cohort = $selectionConfig !== null ? $selectionConfig->resolveCohort($row) : [];
+
+        foreach ($bulkActions as $bulkAction) {
+            if ($bulkAction->hasCohortConstraint()) {
+                $cohort = array_merge($cohort, $bulkAction->resolveCohort($row));
+            }
+        }
+
+        return $cohort;
+    }
+
+    /**
+     * @param  array<string, bool|float|int|string|null>  $a
+     * @param  array<string, bool|float|int|string|null>  $b
+     */
+    private function cohortsMatch(array $a, array $b): bool
+    {
+        if (count($a) !== count($b)) {
+            return false;
+        }
+
+        foreach ($a as $key => $value) {
+            if (! array_key_exists($key, $b) || $b[$key] !== $value) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function normalizePrefillValue(mixed $value): mixed
+    {
+        if ($value instanceof BackedEnum) {
+            return $value->value;
+        }
+
+        if ($value instanceof UnitEnum) {
+            return $value->name;
+        }
+
+        if (is_array($value)) {
+            $normalized = [];
+
+            foreach ($value as $k => $v) {
+                $normalized[$k] = $this->normalizePrefillValue($v);
+            }
+
+            return $normalized;
+        }
+
+        return $value;
     }
 
     /**
@@ -1393,6 +1752,7 @@ final class TablePayloadSerializer
 
             $scopeToken = $scopeTokenHelper->encode($chain, $rootTableScope, $rootRouteScope);
             $childContext = $parentContext
+                ->withPrefill(null)
                 ->withBoundParent($table, $row)
                 ->withScope($scopeToken, $rootTableClass, $rootRoutePrefix, $chain);
 

@@ -88,6 +88,10 @@ final class TableRequestValidator
             explicitInput: $explicitInput,
             visibleColumns: $visibleColumns,
             visibleFilters: $visibleFilters,
+            authorizedTabs: $authorizedTabs,
+            allowedModes: $modeConfig['allowed'],
+            allowedGroups: $groupConfig['allowed'],
+            allowedPresets: $allowedPresets,
         );
         $rawInput = $this->normalizeRawInput($rawInput, $visibleFilters);
 
@@ -257,13 +261,17 @@ final class TableRequestValidator
     }
 
     /**
-     * Apply the deterministic 6-tier read state precedence:
-     * 1. Explicit URL params > 2. ?view= / ?snapshot= > 3. StateStore > 4. Personal default view > 5. defaultView() > 6. Table defaults.
+     * Apply the deterministic 7-tier read state precedence:
+     * 1. Explicit URL params > 2. ?view= / ?snapshot= > 3. TablePrefill > 4. StateStore > 5. Personal default view > 6. defaultView() > 7. Table defaults.
      *
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, mixed>  $explicitInput
      * @param  list<Column<mixed>>  $visibleColumns
      * @param  list<Filter<Model>>  $visibleFilters
+     * @param  list<TableTab>  $authorizedTabs
+     * @param  list<string>  $allowedModes
+     * @param  list<string>  $allowedGroups
+     * @param  list<string>  $allowedPresets
      * @return array<string, mixed>
      */
     private function applyReadStatePrecedence(
@@ -274,6 +282,10 @@ final class TableRequestValidator
         array $explicitInput,
         array $visibleColumns,
         array $visibleFilters,
+        array $authorizedTabs = [],
+        array $allowedModes = ['table'],
+        array $allowedGroups = [],
+        array $allowedPresets = [],
     ): array {
         $snapshotParam = isset($explicitInput['snapshot']) && is_string($explicitInput['snapshot'])
             ? trim($explicitInput['snapshot'])
@@ -297,6 +309,9 @@ final class TableRequestValidator
                 break;
             }
         }
+
+        $prefill = $table->resolvePrefill($request);
+        $prefillQueryInput = $prefill !== null ? $prefill->toQueryInput() : [];
 
         $baseState = [];
 
@@ -322,6 +337,44 @@ final class TableRequestValidator
                 if ($matchesUnauthorizedPreset || $store->isServerBacked()) {
                     $explicitInput['view'] = null;
                 }
+            }
+        } elseif ($prefillQueryInput !== []) {
+            if (isset($prefillQueryInput['view']) && is_string($prefillQueryInput['view']) && trim($prefillQueryInput['view']) !== '') {
+                $resolvedPrefillView = $this->resolveViewById(trim($prefillQueryInput['view']), $table, $config, $builder, $request, $visibleColumns, $visibleFilters);
+
+                if ($resolvedPrefillView !== null) {
+                    $baseState = $this->sanitizeInheritedState($resolvedPrefillView->state, $table, $config, $request, $visibleColumns, $visibleFilters);
+                    $baseState['view'] = $resolvedPrefillView->id;
+                }
+            }
+
+            unset($prefillQueryInput['view']);
+
+            $sanitizedPrefill = $this->sanitizePrefillState(
+                input: $prefillQueryInput,
+                table: $table,
+                config: $config,
+                request: $request,
+                visibleColumns: $visibleColumns,
+                visibleFilters: $visibleFilters,
+                authorizedTabs: $authorizedTabs,
+                allowedModes: $allowedModes,
+                allowedGroups: $allowedGroups,
+                allowedPresets: $allowedPresets,
+            );
+
+            foreach ($sanitizedPrefill as $key => $value) {
+                if ($key === 'filters' && is_array($value) && isset($baseState['filters']) && is_array($baseState['filters'])) {
+                    $mergedFilters = array_merge($baseState['filters'], $value);
+                    $baseState['filters'] = $this->enforceMaxFilterCount(
+                        $mergedFilters,
+                        $config->resolveGuardrails()->getMaxFilterCount(),
+                    );
+
+                    continue;
+                }
+
+                $baseState[$key] = $value;
             }
         } elseif (! $hasOtherExplicitParams) {
             $persisted = $this->resolveStateManager()->resolveForTable($config)->get($request, $table->name());
@@ -371,6 +424,12 @@ final class TableRequestValidator
         $merged = $baseState;
 
         foreach ($explicitInput as $key => $value) {
+            if ($key === 'presets' && ! array_key_exists('filter_presets', $explicitInput)) {
+                $merged['filter_presets'] = $value;
+
+                continue;
+            }
+
             if ($key === 'filters' && is_array($value) && isset($merged['filters']) && is_array($merged['filters'])) {
                 $merged['filters'] = array_merge($merged['filters'], $value);
 
@@ -381,6 +440,251 @@ final class TableRequestValidator
         }
 
         return $merged;
+    }
+
+    /**
+     * Sanitize TablePrefill query state strictly against visible columns, visible filters, authorized options, and guardrails.
+     *
+     * @param  array<string, mixed>  $input
+     * @param  AbstractTable<mixed>  $table
+     * @param  list<Column<mixed>>  $visibleColumns
+     * @param  list<Filter<Model>>  $visibleFilters
+     * @param  list<TableTab>  $authorizedTabs
+     * @param  list<string>  $allowedModes
+     * @param  list<string>  $allowedGroups
+     * @param  list<string>  $allowedPresets
+     * @return array<string, mixed>
+     */
+    private function sanitizePrefillState(
+        array $input,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        array $visibleColumns,
+        array $visibleFilters,
+        array $authorizedTabs,
+        array $allowedModes,
+        array $allowedGroups,
+        array $allowedPresets,
+    ): array {
+        $normalized = $this->normalizeRawInput($input, $visibleFilters);
+        $sanitized = [];
+
+        if (array_key_exists('page', $normalized) && $normalized['page'] !== null) {
+            $rawPage = $normalized['page'];
+
+            if (is_int($rawPage) || (is_string($rawPage) && ctype_digit($rawPage))) {
+                $page = (int) $rawPage;
+
+                if ($page >= 1 && $page <= $config->getMaxPage()) {
+                    $sanitized['page'] = $page;
+                }
+            }
+        }
+
+        if (array_key_exists('per_page', $normalized) && $normalized['per_page'] !== null) {
+            $rawPerPage = $normalized['per_page'];
+
+            if (is_int($rawPerPage) || (is_string($rawPerPage) && ctype_digit($rawPerPage))) {
+                $perPage = (int) $rawPerPage;
+
+                if (in_array($perPage, $config->getPerPageOptions(), true)) {
+                    $sanitized['per_page'] = $perPage;
+                }
+            }
+        }
+
+        $searchConfig = $table->search();
+        $guardrails = $config->resolveGuardrails();
+
+        if ($searchConfig !== null && array_key_exists('search', $normalized)) {
+            if ($normalized['search'] === null) {
+                $sanitized['search'] = null;
+            } elseif (is_string($normalized['search'])) {
+                $trimmed = trim($normalized['search']);
+
+                if ($trimmed !== '' && mb_strlen($trimmed) <= $searchConfig->getMaxLength()) {
+                    $maxTerms = $guardrails->getMaxSearchTerms();
+                    $withinTerms = true;
+
+                    if ($maxTerms !== null) {
+                        $parts = preg_split('/\s+/', $trimmed);
+                        $terms = is_array($parts) ? array_filter($parts, static fn (string $t): bool => $t !== '') : [];
+                        $withinTerms = count($terms) <= $maxTerms;
+                    }
+
+                    if ($withinTerms) {
+                        $sanitized['search'] = $trimmed;
+                    }
+                }
+            }
+        }
+
+        if (isset($normalized['sort']) && is_array($normalized['sort'])) {
+            $sortableKeys = [];
+
+            foreach ($visibleColumns as $column) {
+                if ($column->isSortable()) {
+                    $sortableKeys[$column->getKey()] = true;
+                }
+            }
+
+            $maxSort = $config->allowsMultiSort() ? max(1, $config->getMaxSortColumns()) : 1;
+            $sorts = [];
+            $seen = [];
+
+            foreach ($normalized['sort'] as $entry) {
+                if (! is_array($entry)) {
+                    continue;
+                }
+
+                $col = $entry['column'] ?? null;
+
+                if (! is_string($col) || ! isset($sortableKeys[$col]) || isset($seen[$col])) {
+                    continue;
+                }
+
+                $dir = strtolower((string) ($entry['direction'] ?? 'asc'));
+                $seen[$col] = true;
+                $sorts[] = [
+                    'column' => $col,
+                    'direction' => $dir === 'desc' ? 'desc' : 'asc',
+                ];
+
+                if (count($sorts) >= $maxSort) {
+                    break;
+                }
+            }
+
+            if ($sorts !== []) {
+                $sanitized['sort'] = $sorts;
+            }
+        }
+
+        if (isset($normalized['tab']) && is_string($normalized['tab']) && $normalized['tab'] !== '') {
+            $tabKeys = array_map(static fn (TableTab $tab): string => $tab->getKey(), $authorizedTabs);
+
+            if (mb_strlen($normalized['tab']) <= 128 && in_array($normalized['tab'], $tabKeys, true)) {
+                $sanitized['tab'] = $normalized['tab'];
+            }
+        }
+
+        if (isset($normalized['mode']) && is_string($normalized['mode']) && mb_strlen($normalized['mode']) <= 64 && in_array($normalized['mode'], $allowedModes, true)) {
+            $sanitized['mode'] = $normalized['mode'];
+        }
+
+        if (isset($normalized['group_by']) && is_string($normalized['group_by']) && mb_strlen($normalized['group_by']) <= 128 && in_array($normalized['group_by'], $allowedGroups, true)) {
+            $sanitized['group_by'] = $normalized['group_by'];
+        }
+
+        if (isset($normalized['filter_presets']) && is_array($normalized['filter_presets'])) {
+            $validPresets = [];
+
+            foreach ($normalized['filter_presets'] as $presetKey) {
+                if (is_string($presetKey) && mb_strlen($presetKey) <= 128 && in_array($presetKey, $allowedPresets, true)) {
+                    $validPresets[] = $presetKey;
+                }
+            }
+
+            $validPresets = array_values(array_unique($validPresets));
+
+            if ($validPresets !== []) {
+                $sanitized['filter_presets'] = $validPresets;
+            }
+        }
+
+        if (isset($normalized['filters']) && is_array($normalized['filters'])) {
+            $filterByKey = [];
+
+            foreach ($visibleFilters as $filter) {
+                $filterByKey[$filter->getKey()] = $filter;
+            }
+
+            /** @var array<string, mixed> $candidateFilters */
+            $candidateFilters = $normalized['filters'];
+            $validFilters = $this->validateCandidateFilters($candidateFilters, $filterByKey, $table, $request);
+
+            // Re-validate surviving filters when any entry dropped so dependent cascading filters also drop cleanly.
+            if (count($validFilters) < count($candidateFilters) && $validFilters !== []) {
+                $validFilters = $this->validateCandidateFilters($validFilters, $filterByKey, $table, $request);
+            }
+
+            $validFilters = $this->enforceMaxFilterCount($validFilters, $guardrails->getMaxFilterCount());
+
+            if ($validFilters !== []) {
+                $sanitized['filters'] = $validFilters;
+            }
+        }
+
+        return $sanitized;
+    }
+
+    /**
+     * @param  array<string, mixed>  $candidateFilters
+     * @param  array<string, Filter<Model>>  $filterByKey
+     * @param  AbstractTable<mixed>  $table
+     * @return array<string, mixed>
+     */
+    private function validateCandidateFilters(
+        array $candidateFilters,
+        array $filterByKey,
+        AbstractTable $table,
+        Request $request,
+    ): array {
+        $validFilters = [];
+
+        foreach ($candidateFilters as $key => $val) {
+            $strKey = (string) $key;
+
+            if (! isset($filterByKey[$strKey])) {
+                continue;
+            }
+
+            $filterRules = [];
+
+            foreach ($filterByKey[$strKey]->validationRulesForTable($table, $request, $candidateFilters) as $subKey => $subRules) {
+                $path = $subKey === '' ? $strKey : "{$strKey}.{$subKey}";
+                $filterRules[$path] = $subRules;
+            }
+
+            $check = Validator::make([$strKey => $val], $filterRules);
+
+            if (! $check->fails()) {
+                $validFilters[$strKey] = $val;
+            }
+        }
+
+        return $validFilters;
+    }
+
+    /**
+     * @param  array<string, mixed>  $filters
+     * @return array<string, mixed>
+     */
+    private function enforceMaxFilterCount(array $filters, ?int $maxFilters): array
+    {
+        if ($maxFilters === null) {
+            return $filters;
+        }
+
+        $capped = [];
+        $activeCount = 0;
+
+        foreach ($filters as $key => $val) {
+            $isActive = $val !== null && $val !== '' && $val !== [];
+
+            if ($isActive) {
+                if ($activeCount >= $maxFilters) {
+                    continue;
+                }
+
+                $activeCount++;
+            }
+
+            $capped[$key] = $val;
+        }
+
+        return $capped;
     }
 
     /**

@@ -40,6 +40,8 @@ final class TablePageController
             throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
         }
 
+        $table = $this->registry->applyRoutePrefill($definition, $table, $request);
+
         try {
             $payload = $table->toInertiaProp($request);
         } catch (InvalidRowKeyException) {

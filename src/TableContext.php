@@ -4,10 +4,15 @@ declare(strict_types=1);
 
 namespace Tabula;
 
+use Closure;
+use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
 use Illuminate\Support\Str;
+use ReflectionFunction;
+use ReflectionNamedType;
+use Tabula\Query\TablePrefill;
 
 /**
  * Immutable route-parameter and parent-model context bound to a cloned AbstractTable instance.
@@ -26,6 +31,10 @@ final readonly class TableContext
         private ?string $rootTableClass = null,
         private ?string $rootRoutePrefix = null,
         private array $scopeChain = [],
+        private ?TablePrefill $prefill = null,
+        private ?Closure $prefillCallback = null,
+        private bool $prefillMaterialized = false,
+        private bool $boundRouteContext = false,
     ) {}
 
     public static function empty(): self
@@ -38,13 +47,13 @@ final readonly class TableContext
         $route = $request->route();
 
         if (! $route instanceof Route) {
-            return self::empty();
+            return new self(boundRouteContext: true);
         }
 
         /** @var array<string, mixed> $parameters */
         $parameters = $route->parameters();
 
-        return new self(routeParameters: $parameters);
+        return new self(routeParameters: $parameters, boundRouteContext: true);
     }
 
     public function route(string $key, mixed $default = null): mixed
@@ -73,6 +82,10 @@ final readonly class TableContext
             rootTableClass: $this->rootTableClass,
             rootRoutePrefix: $this->rootRoutePrefix,
             scopeChain: $this->scopeChain,
+            prefill: $this->prefill,
+            prefillCallback: $this->prefillCallback,
+            prefillMaterialized: $this->prefillMaterialized,
+            boundRouteContext: $this->boundRouteContext,
         );
     }
 
@@ -101,6 +114,10 @@ final readonly class TableContext
             rootTableClass: $this->rootTableClass,
             rootRoutePrefix: $this->rootRoutePrefix,
             scopeChain: $this->scopeChain,
+            prefill: $this->prefill,
+            prefillCallback: $this->prefillCallback,
+            prefillMaterialized: $this->prefillMaterialized,
+            boundRouteContext: $this->boundRouteContext,
         );
     }
 
@@ -116,6 +133,10 @@ final readonly class TableContext
             rootTableClass: $this->rootTableClass,
             rootRoutePrefix: $this->rootRoutePrefix,
             scopeChain: $this->scopeChain,
+            prefill: $this->prefill,
+            prefillCallback: $this->prefillCallback,
+            prefillMaterialized: $this->prefillMaterialized,
+            boundRouteContext: true,
         );
     }
 
@@ -125,7 +146,20 @@ final readonly class TableContext
     public function withoutRouteParams(array $keys): self
     {
         if ($keys === []) {
-            return $this;
+            return $this->boundRouteContext
+                ? $this
+                : new self(
+                    routeParameters: $this->routeParameters,
+                    parents: $this->parents,
+                    scopeToken: $this->scopeToken,
+                    rootTableClass: $this->rootTableClass,
+                    rootRoutePrefix: $this->rootRoutePrefix,
+                    scopeChain: $this->scopeChain,
+                    prefill: $this->prefill,
+                    prefillCallback: $this->prefillCallback,
+                    prefillMaterialized: $this->prefillMaterialized,
+                    boundRouteContext: true,
+                );
         }
 
         $params = $this->routeParameters;
@@ -141,6 +175,10 @@ final readonly class TableContext
             rootTableClass: $this->rootTableClass,
             rootRoutePrefix: $this->rootRoutePrefix,
             scopeChain: $this->scopeChain,
+            prefill: $this->prefill,
+            prefillCallback: $this->prefillCallback,
+            prefillMaterialized: $this->prefillMaterialized,
+            boundRouteContext: true,
         );
     }
 
@@ -160,7 +198,123 @@ final readonly class TableContext
             rootTableClass: $rootTableClass,
             rootRoutePrefix: $rootRoutePrefix,
             scopeChain: $scopeChain,
+            prefill: $this->prefill,
+            prefillCallback: $this->prefillCallback,
+            prefillMaterialized: $this->prefillMaterialized,
+            boundRouteContext: true,
         );
+    }
+
+    public function prefill(): ?TablePrefill
+    {
+        return $this->prefill;
+    }
+
+    public function withPrefill(?TablePrefill $prefill): self
+    {
+        return new self(
+            routeParameters: $this->routeParameters,
+            parents: $this->parents,
+            scopeToken: $this->scopeToken,
+            rootTableClass: $this->rootTableClass,
+            rootRoutePrefix: $this->rootRoutePrefix,
+            scopeChain: $this->scopeChain,
+            prefill: $prefill,
+            prefillCallback: null,
+            prefillMaterialized: false,
+            boundRouteContext: $this->boundRouteContext,
+        );
+    }
+
+    public function withPrefillCallback(?Closure $callback): self
+    {
+        return new self(
+            routeParameters: $this->routeParameters,
+            parents: $this->parents,
+            scopeToken: $this->scopeToken,
+            rootTableClass: $this->rootTableClass,
+            rootRoutePrefix: $this->rootRoutePrefix,
+            scopeChain: $this->scopeChain,
+            prefill: null,
+            prefillCallback: $callback,
+            prefillMaterialized: false,
+            boundRouteContext: $this->boundRouteContext,
+        );
+    }
+
+    /**
+     * @param  Closure(TablePrefill): TablePrefill  $updater
+     */
+    public function updatePrefill(Closure $updater): self
+    {
+        $current = $this->prefill ?? TablePrefill::make();
+        $updated = $updater($current);
+
+        return new self(
+            routeParameters: $this->routeParameters,
+            parents: $this->parents,
+            scopeToken: $this->scopeToken,
+            rootTableClass: $this->rootTableClass,
+            rootRoutePrefix: $this->rootRoutePrefix,
+            scopeChain: $this->scopeChain,
+            prefill: $updated instanceof TablePrefill ? $updated : $current,
+            prefillCallback: $this->prefillCallback,
+            prefillMaterialized: false,
+            boundRouteContext: $this->boundRouteContext,
+        );
+    }
+
+    public function resolvePrefillCallback(Request $request): ?TablePrefill
+    {
+        if ($this->prefillCallback === null) {
+            return null;
+        }
+
+        $callback = $this->prefillCallback;
+        $reflection = new ReflectionFunction($callback);
+        $params = $reflection->getParameters();
+
+        if ($params === []) {
+            $result = $callback();
+        } else {
+            $firstType = $params[0]->getType();
+
+            if (! $firstType instanceof ReflectionNamedType || $firstType->getName() === Request::class) {
+                $result = $callback($request);
+            } else {
+                $result = Container::getInstance()->call($callback, [
+                    'request' => $request,
+                ]);
+            }
+        }
+
+        return $result instanceof TablePrefill ? $result : null;
+    }
+
+    public function withMaterializedPrefill(?TablePrefill $prefill): self
+    {
+        return new self(
+            routeParameters: $this->routeParameters,
+            parents: $this->parents,
+            scopeToken: $this->scopeToken,
+            rootTableClass: $this->rootTableClass,
+            rootRoutePrefix: $this->rootRoutePrefix,
+            scopeChain: $this->scopeChain,
+            prefill: $prefill,
+            prefillCallback: null,
+            prefillMaterialized: true,
+            boundRouteContext: $this->boundRouteContext,
+        );
+    }
+
+    public function hasMaterializedPrefill(): bool
+    {
+        return $this->prefillMaterialized;
+    }
+
+    public function hasBoundRouteContext(): bool
+    {
+        return $this->boundRouteContext;
     }
 
     public function scopeToken(): ?string
