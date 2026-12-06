@@ -86,7 +86,7 @@ describe('DemoLayout.vue', () => {
         document.body.innerHTML = ''
     })
 
-    it('renders all 8 showcase routes with live M1 links, upcoming pills, and Orders Directory back link', () => {
+    it('renders all 8 showcase routes as live links with Live badges and Orders Directory back link', () => {
         const wrapper = mountDemoLayout()
 
         try {
@@ -95,28 +95,23 @@ describe('DemoLayout.vue', () => {
             expect(items).toHaveLength(8)
 
             for (const expected of DEFAULT_DEMO_NAV) {
+                expect(expected.status).toBe('live')
                 expect(nav.text()).toContain(expected.label)
                 expect(nav.text()).toContain(expected.milestone)
                 expect(nav.text()).toContain(expected.description)
             }
 
             const liveLinks = nav.findAll('a')
-            expect(liveLinks).toHaveLength(2)
-            expect(liveLinks.map((link) => link.attributes('href'))).toEqual([
-                '/demo/orders',
-                '/demo/headless',
-            ])
+            expect(liveLinks).toHaveLength(8)
+            expect(liveLinks.map((link) => link.attributes('href'))).toEqual(
+                DEFAULT_DEMO_NAV.map((item) => item.href),
+            )
             for (const link of liveLinks) {
                 expect(link.text()).toContain('Live')
                 expect(link.text()).not.toContain('Upcoming')
             }
 
-            const disabledItems = nav.findAll('[aria-disabled="true"]')
-            expect(disabledItems).toHaveLength(6)
-            for (const item of disabledItems) {
-                expect(item.text()).toContain('Upcoming')
-                expect(item.text()).not.toContain('Live')
-            }
+            expect(nav.findAll('[aria-disabled="true"]')).toHaveLength(0)
 
             const backLink = wrapper.findAll('a[href="/"]').find((el) => el.text().includes('Orders Directory'))
             expect(backLink).toBeDefined()
@@ -175,15 +170,30 @@ describe('DemoLayout.vue', () => {
         } finally {
             nestedRouteWrapper.unmount()
         }
+
+        inertiaMocks.page.url = '/demo/teams/north-america/orders'
+        inertiaMocks.page.props = {
+            appName: 'Tabula Showcase',
+            demoNav: cloneNav(),
+        }
+
+        const teamScopedRouteWrapper = mountDemoLayout()
+        try {
+            const currentEls = teamScopedRouteWrapper.findAll('[aria-current="page"]')
+            expect(currentEls).toHaveLength(1)
+            expect(currentEls[0].attributes('href')).toBe('/demo/details-and-querying')
+        } finally {
+            teamScopedRouteWrapper.unmount()
+        }
     })
 
-    it('renders Inertia Link for live routes and non-navigating aria-disabled items for upcoming routes', async () => {
+    it('renders Inertia Link for all 8 showcase routes even if legacy upcoming status is passed', () => {
         inertiaMocks.page.url = '/demo/orders'
         inertiaMocks.page.props = {
             appName: 'Tabula Showcase',
             demoNav: cloneNav({
                 orders: { status: 'live', active: true },
-                headless: { status: 'live', active: false },
+                components: { status: 'upcoming', active: false },
             }),
         }
 
@@ -192,24 +202,20 @@ describe('DemoLayout.vue', () => {
         try {
             const nav = wrapper.get('nav[aria-label="Showcase navigation"]')
             const ordersLink = nav.find('a[href="/demo/orders"]')
-            const headlessLink = nav.find('a[href="/demo/headless"]')
+            const componentsLink = nav.find('a[href="/demo/components"]')
 
             expect(ordersLink.exists()).toBe(true)
             expect(ordersLink.attributes('aria-current')).toBe('page')
             expect(ordersLink.text()).toContain('Live')
             expect(ordersLink.text()).not.toContain('Upcoming')
 
-            expect(headlessLink.exists()).toBe(true)
-            expect(headlessLink.attributes('aria-current')).toBeUndefined()
-            expect(headlessLink.text()).toContain('Live')
-            expect(headlessLink.text()).not.toContain('Upcoming')
+            expect(componentsLink.exists()).toBe(true)
+            expect(componentsLink.attributes('aria-current')).toBeUndefined()
+            expect(componentsLink.text()).toContain('Live')
+            expect(componentsLink.text()).not.toContain('Upcoming')
 
-            expect(nav.find('a[href="/demo/components"]').exists()).toBe(false)
-            const upcomingItems = nav.findAll('[aria-disabled="true"]')
-            expect(upcomingItems).toHaveLength(6)
-
-            await upcomingItems[0].trigger('click')
-            expect(inertiaMocks.post).not.toHaveBeenCalled()
+            expect(nav.findAll('[aria-disabled="true"]')).toHaveLength(0)
+            expect(nav.text()).not.toContain('Upcoming')
         } finally {
             wrapper.unmount()
         }

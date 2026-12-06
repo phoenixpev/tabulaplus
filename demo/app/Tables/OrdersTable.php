@@ -186,7 +186,8 @@ final class OrdersTable extends AbstractTable
             CountColumn::make('items_count', 'Items')
                 ->relation('items')
                 ->attribute('items_line_count')
-                ->sortable(! $isCursor),
+                ->sortable(! $isCursor)
+                ->unindexedOk(),
 
             BooleanColumn::make('is_priority', 'Priority')
                 ->value(static fn (Order $order): bool => ($order->metadata['priority_tier'] ?? null) === 'vip')
@@ -196,7 +197,9 @@ final class OrdersTable extends AbstractTable
 
             DateColumn::make('shipped_at', 'Shipped')
                 ->sortable()
-                ->nulls(NullsPosition::Last),
+                ->nulls(NullsPosition::Last)
+                ->coalesce('9999-12-31 23:59:59')
+                ->unindexedOk(),
 
             DateColumn::make('ordered_at', 'Ordered')
                 ->sortable()

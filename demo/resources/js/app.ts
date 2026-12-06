@@ -3,6 +3,11 @@ import '../css/app.css'
 import { createInertiaApp } from '@inertiajs/vue3'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { TabulaPlugin } from '@tabula'
+import ChannelPillCell from '@/components/tabula/ChannelPillCell.vue'
+import InvoiceStripView from '@/components/tabula/InvoiceStripView.vue'
+import OrderPayloadModal from '@/components/tabula/OrderPayloadModal.vue'
+import QuantityStepperCell from '@/components/tabula/QuantityStepperCell.vue'
+import { DEMO_THEME_PRESETS } from '@/types/demo'
 import { createApp, createSSRApp, h } from 'vue'
 
 /**
@@ -29,7 +34,19 @@ createInertiaApp({
             ? createSSRApp({ render: () => h(App, props) })
             : createApp({ render: () => h(App, props) })
 
-        app.use(plugin).use(VueQueryPlugin, { queryClient }).use(TabulaPlugin)
+        app.use(plugin)
+            .use(VueQueryPlugin, { queryClient })
+            .use(TabulaPlugin, {
+                components: {
+                    'demo:quantity-stepper': QuantityStepperCell,
+                    'demo:channel-pill': ChannelPillCell,
+                    'demo:order-payload-modal': OrderPayloadModal,
+                },
+                views: {
+                    'demo:view-invoice-strip': InvoiceStripView,
+                },
+                themes: DEMO_THEME_PRESETS,
+            })
 
         if (el) {
             app.mount(el)
