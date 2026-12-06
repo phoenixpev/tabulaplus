@@ -61,6 +61,8 @@ class TableConfig
 
     private int $defaultPerPage;
 
+    private ?int $maxPerPage = null;
+
     private int $maxPage;
 
     private bool $clampOutOfRangePage;
@@ -429,6 +431,26 @@ class TableConfig
     public function getDefaultPerPage(): int
     {
         return $this->defaultPerPage;
+    }
+
+    public function maxPerPage(?int $maxPerPage): self
+    {
+        $this->maxPerPage = $maxPerPage !== null ? max(1, $maxPerPage) : null;
+
+        return $this;
+    }
+
+    public function getMaxPerPage(): int
+    {
+        if ($this->maxPerPage !== null) {
+            return $this->maxPerPage;
+        }
+
+        if ($this->perPageOptions !== []) {
+            return max(1, max($this->perPageOptions), $this->defaultPerPage);
+        }
+
+        return max(1, $this->defaultPerPage);
     }
 
     public function maxPage(int $maxPage): self

@@ -53,6 +53,7 @@ use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\Tabs\TabCountResolver;
 use Tabula\Views\Modes\CalendarView;
+use Tabula\Views\Modes\GridView;
 use Tabula\Views\Modes\TableViewMode;
 use Tabula\Views\Modes\TimelineView;
 use UnitEnum;
@@ -638,6 +639,33 @@ final class TableQueryEngine
         return null;
     }
 
+    /**
+     * @return array{
+     *     items_per_row: int,
+     *     rows_per_page: int,
+     *     rows_per_page_options: list<int>,
+     *     items_per_page: int,
+     * }|null
+     */
+    public static function resolveGridPaginationMeta(TableQueryContext $context, int $effectivePerPage): ?array
+    {
+        $activeMode = self::resolveActiveViewMode($context);
+
+        if (! $activeMode instanceof GridView) {
+            return null;
+        }
+
+        $itemsPerRow = $activeMode->getItemsPerRow();
+        $effective = max(1, $effectivePerPage);
+
+        return [
+            'items_per_row' => $itemsPerRow,
+            'rows_per_page' => max(1, (int) ceil($effective / $itemsPerRow)),
+            'rows_per_page_options' => $activeMode->getRowsPerPageOptions($context->config),
+            'items_per_page' => $effective,
+        ];
+    }
+
     private function assertCursorSortSafety(TableQueryContext $context): void
     {
         $mode = $context->config->getPaginationMode();
@@ -1169,6 +1197,7 @@ final class TableQueryEngine
             prevCursor: null,
             hasMore: $hasMore,
             hasPrevious: $page > 1 && $total > 0,
+            gridPagination: self::resolveGridPaginationMeta($context, $perPage),
         );
     }
 
@@ -1204,6 +1233,7 @@ final class TableQueryEngine
             prevCursor: null,
             hasMore: $paginator->hasMorePages(),
             hasPrevious: $page > 1,
+            gridPagination: self::resolveGridPaginationMeta($context, $perPage),
         );
     }
 
@@ -1241,6 +1271,7 @@ final class TableQueryEngine
             prevCursor: $paginator->previousCursor()?->encode(),
             hasMore: $paginator->hasMorePages(),
             hasPrevious: $paginator->previousCursor() !== null,
+            gridPagination: self::resolveGridPaginationMeta($context, $perPage),
         );
     }
 

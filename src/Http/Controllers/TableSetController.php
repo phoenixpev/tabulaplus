@@ -1656,7 +1656,7 @@ final class TableSetController
 
         $visibleColumns = $this->visibleColumns($builder, $request);
         $visibleFilters = $this->visibleFilters($builder, $request);
-        $sanitizedState = SavedViewData::sanitizeState($validated['state'], $config, $visibleColumns, $visibleFilters);
+        $sanitizedState = SavedViewData::sanitizeState($validated['state'], $config, $visibleColumns, $visibleFilters, $table, $request, $builder);
 
         $view = new SavedViewData(
             id: '',
@@ -1760,8 +1760,8 @@ final class TableSetController
         $visibleColumns = $this->visibleColumns($builder, $request);
         $visibleFilters = $this->visibleFilters($builder, $request);
         $state = array_key_exists('state', $validated)
-            ? SavedViewData::sanitizeState($validated['state'], $config, $visibleColumns, $visibleFilters)
-            : $existing->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters)->state;
+            ? SavedViewData::sanitizeState($validated['state'], $config, $visibleColumns, $visibleFilters, $table, $request, $builder)
+            : $existing->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters, $request, $builder)->state;
 
         $isOwner = $preferenceManager->isViewOwner($existing, $request);
         $isDefault = $isOwner
@@ -1924,7 +1924,7 @@ final class TableSetController
 
         $visibleColumns = $this->visibleColumns($builder, $request);
         $visibleFilters = $this->visibleFilters($builder, $request);
-        $migratedSource = $source->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters);
+        $migratedSource = $source->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters, $request, $builder);
 
         $customName = isset($validated['name']) && is_string($validated['name']) ? trim($validated['name']) : '';
         $newName = $customName !== ''
@@ -2027,7 +2027,7 @@ final class TableSetController
         $visibleColumns = $this->visibleColumns($builder, $request);
         $visibleFilters = $this->visibleFilters($builder, $request);
 
-        $sanitized = SavedViewData::sanitizeState($validated['state'], $config, $visibleColumns, $visibleFilters);
+        $sanitized = SavedViewData::sanitizeState($validated['state'], $config, $visibleColumns, $visibleFilters, $table, $request, $builder);
 
         if (isset($validated['state']['page']) && is_numeric($validated['state']['page'])) {
             $page = max(1, min($config->getMaxPage(), (int) $validated['state']['page']));

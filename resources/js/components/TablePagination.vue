@@ -154,6 +154,35 @@ const pageLabel = computed(() => {
     return ''
 })
 
+interface PerPageSelectOption {
+    value: number
+    label: string
+}
+
+const perPageSelectOptions = computed<readonly PerPageSelectOption[]>(() => {
+    const gridPagination = meta.grid_pagination
+    if (gridPagination && gridPagination.rows_per_page_options.length > 0) {
+        return gridPagination.rows_per_page_options.map((rows) => {
+            const items = rows * gridPagination.items_per_row
+            return {
+                value: items,
+                label: `${rows} (${items} items)`,
+            }
+        })
+    }
+    return schema.per_page_options.map((optionSize) => ({
+        value: optionSize,
+        label: String(optionSize),
+    }))
+})
+
+const selectedPerPageValue = computed<number>(() => {
+    if (perPageSelectOptions.value.some((option) => option.value === perPage)) {
+        return perPage
+    }
+    return meta.grid_pagination?.items_per_page ?? perPage
+})
+
 function onPerPageChange(event: Event): void {
     const target = event.target
     if (!(target instanceof HTMLSelectElement)) {
@@ -264,7 +293,7 @@ function onPerPageChange(event: Event): void {
                 :class="isMinimal ? 'gap-1' : 'gap-4'"
             >
                 <div
-                    v-if="schema.per_page_options.length > 0"
+                    v-if="perPageSelectOptions.length > 0"
                     class="flex items-center"
                     :class="isMinimal ? 'gap-1' : 'gap-2'"
                 >
@@ -276,17 +305,17 @@ function onPerPageChange(event: Event): void {
                     </label>
                     <select
                         :id="`tabula-per-page-${schema.name}`"
-                        :value="perPage"
+                        :value="selectedPerPageValue"
                         class="rounded-md border border-tabula-border bg-tabula-surface text-tabula-text shadow-2xs transition-colors hover:border-slate-400"
                         :class="isMinimal ? 'min-h-7 px-1.5 py-0.5 text-xs' : 'min-h-9 px-2.5 py-1.5 text-sm'"
                         @change="onPerPageChange"
                     >
                         <option
-                            v-for="optionSize in schema.per_page_options"
-                            :key="optionSize"
-                            :value="optionSize"
+                            v-for="option in perPageSelectOptions"
+                            :key="option.value"
+                            :value="option.value"
                         >
-                            {{ optionSize }}
+                            {{ option.label }}
                         </option>
                     </select>
                 </div>

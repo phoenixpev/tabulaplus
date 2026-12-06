@@ -304,6 +304,27 @@ export interface TableTabSchema {
         | null
 }
 
+export interface GridColumnsConfig {
+    sm?: number | undefined
+    md?: number | undefined
+    lg?: number | undefined
+}
+
+export interface GridViewModeProps {
+    columns?: GridColumnsConfig | number | undefined
+    items_per_row?: number | undefined
+    rows_per_page_options?: readonly number[] | undefined
+    default_rows_per_page?: number | undefined
+    sm?: number | undefined
+    md?: number | undefined
+    lg?: number | undefined
+    cover_column?: string | null | undefined
+    title_column?: string | null | undefined
+    subtitle_column?: string | null | undefined
+    badge_column?: string | null | undefined
+    meta_columns?: readonly string[] | undefined
+}
+
 export interface TableViewModeSchema {
     key: string
     label: string

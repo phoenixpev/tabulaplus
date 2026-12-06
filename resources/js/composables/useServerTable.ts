@@ -60,6 +60,7 @@ import {
     generateIdempotencyKey,
 } from '../transports/types'
 import { formatRowsForClipboard } from '../utils/clipboard'
+import { resolveModePerPageConfig } from '../utils/gridPagination'
 import { sanitizeSafeUrl } from '../utils/url'
 import type {
     ClipboardFormat,
@@ -920,6 +921,18 @@ export function useServerTable<
         { immediate: true, flush: 'sync' },
     )
 
+    const activeViewMode = computed<TableViewModeSchema | null>(
+        () =>
+            liveSchema.value.view_modes.find((mode) => mode.key === queryState.value.mode) ??
+            liveSchema.value.view_modes.find((mode) => mode.default) ??
+            liveSchema.value.view_modes[0] ??
+            null,
+    )
+
+    const viewMode = computed<string>(
+        () => queryState.value.mode || activeViewMode.value?.key || 'table',
+    )
+
     const clientPrefs = useClientPreferences({
         schema,
         dynamic,
@@ -929,6 +942,7 @@ export function useServerTable<
         ...(options.cookieMirrorPreferences !== undefined
             ? { cookieMirrorPreferences: options.cookieMirrorPreferences }
             : {}),
+        mode: viewMode,
         columnVisibility,
         columnOrder,
         columnPinning,
@@ -1333,7 +1347,11 @@ export function useServerTable<
         })),
         onPaginationChange: (updater) => {
             const next = functionalUpdate(updater, paginationState.value)
-            const allowedPerPage = liveSchema.value.per_page_options
+            const { allowed: allowedPerPage } = resolveModePerPageConfig(
+                liveSchema.value,
+                queryState.value.mode,
+                meta.value,
+            )
             const normalizedSize =
                 allowedPerPage.length === 0 || allowedPerPage.includes(next.pageSize)
                     ? next.pageSize
@@ -1438,6 +1456,46 @@ export function useServerTable<
         }, debounceMs)
     }
 
+    function resolveModeTransitionPerPage(
+        targetMode: string,
+        explicitPerPage?: number,
+    ): number | undefined {
+        const targetConfig = resolveModePerPageConfig(liveSchema.value, targetMode)
+        if (explicitPerPage !== undefined) {
+            const isValid =
+                Number.isFinite(explicitPerPage) &&
+                explicitPerPage > 0 &&
+                (targetConfig.allowed.length === 0 || targetConfig.allowed.includes(explicitPerPage))
+            return isValid ? explicitPerPage : targetConfig.defaultPerPage
+        }
+        if (targetMode !== queryState.value.mode && targetConfig.isGrid) {
+            return targetConfig.defaultPerPage
+        }
+        if (
+            targetConfig.allowed.length > 0 &&
+            !targetConfig.allowed.includes(queryState.value.per_page)
+        ) {
+            return targetConfig.defaultPerPage
+        }
+        return undefined
+    }
+
+    function buildModeChangePatch(nextMode: string): Partial<TableQueryState> {
+        if (nextMode === queryState.value.mode) {
+            return { mode: nextMode }
+        }
+        const nextPerPage = resolveModeTransitionPerPage(nextMode)
+        if (nextPerPage !== undefined) {
+            return {
+                mode: nextMode,
+                per_page: nextPerPage,
+                page: 1,
+                cursor: null,
+            }
+        }
+        return { mode: nextMode }
+    }
+
     function setTab(tabKey: string | null): void {
         const matchedTab =
             tabKey !== null ? liveSchema.value.tabs.find((tab) => tab.key === tabKey) : undefined
@@ -1456,7 +1514,7 @@ export function useServerTable<
                 patch.sort = matchedTab.defaults.sort.map((clause) => ({ ...clause }))
             }
             if (typeof matchedTab.defaults.view_mode === 'string') {
-                patch.mode = matchedTab.defaults.view_mode
+                Object.assign(patch, buildModeChangePatch(matchedTab.defaults.view_mode))
             }
             if (Array.isArray(matchedTab.defaults.columns)) {
                 const targetSet = new Set(matchedTab.defaults.columns)
@@ -1542,10 +1600,15 @@ export function useServerTable<
         searchInput.value = ''
         activeViewId.value = null
         const defaultTab = liveSchema.value.tabs[0]?.key ?? null
+        const { defaultPerPage } = resolveModePerPageConfig(
+            liveSchema.value,
+            queryState.value.mode,
+            meta.value,
+        )
         commitQueryState({
             page: 1,
             cursor: null,
-            per_page: liveSchema.value.default_per_page,
+            per_page: defaultPerPage,
             sort: liveSchema.value.default_sort.map((clause) => ({ ...clause })),
             search: '',
             filters: {},
@@ -1638,7 +1701,11 @@ export function useServerTable<
     }
 
     function setPerPage(size: number): void {
-        const allowed = liveSchema.value.per_page_options
+        const { allowed } = resolveModePerPageConfig(
+            liveSchema.value,
+            queryState.value.mode,
+            meta.value,
+        )
         if (allowed.length > 0 && !allowed.includes(size)) {
             return
         }
@@ -1972,6 +2039,21 @@ export function useServerTable<
         clearPendingSearchTimer()
         searchInput.value = nextSearch
 
+        const matchedTab =
+            typeof vs.tab === 'string' && vs.tab !== ''
+                ? liveSchema.value.tabs.find((tab) => tab.key === vs.tab)
+                : undefined
+        const tabViewMode =
+            typeof matchedTab?.defaults?.view_mode === 'string' &&
+            matchedTab.defaults.view_mode !== ''
+                ? matchedTab.defaults.view_mode
+                : undefined
+        const explicitMode =
+            typeof vs.mode === 'string' && vs.mode !== '' ? vs.mode : undefined
+        const resolvedMode = explicitMode ?? tabViewMode
+        const targetMode = resolvedMode ?? queryState.value.mode
+        const resolvedPerPage = resolveModeTransitionPerPage(targetMode, vs.per_page)
+
         commitQueryState({
             view: view.id,
             page: 1,
@@ -1981,13 +2063,13 @@ export function useServerTable<
             sort: Array.isArray(vs.sort)
                 ? vs.sort.map((clause) => ({ ...clause }))
                 : liveSchema.value.default_sort.map((clause) => ({ ...clause })),
-            ...(vs.per_page !== undefined ? { per_page: vs.per_page } : {}),
+            ...(resolvedPerPage !== undefined ? { per_page: resolvedPerPage } : {}),
             ...(vs.tab !== undefined ? { tab: vs.tab } : {}),
             ...(vs.filter_presets !== undefined
                 ? { filter_presets: [...vs.filter_presets] }
                 : {}),
             ...(vs.group_by !== undefined ? { group_by: vs.group_by } : {}),
-            ...(vs.mode !== undefined ? { mode: vs.mode } : {}),
+            ...(resolvedMode !== undefined ? { mode: resolvedMode } : {}),
         })
     }
 
@@ -2898,24 +2980,12 @@ export function useServerTable<
         )
     }
 
-    const activeViewMode = computed<TableViewModeSchema | null>(
-        () =>
-            liveSchema.value.view_modes.find((mode) => mode.key === queryState.value.mode) ??
-            liveSchema.value.view_modes.find((mode) => mode.default) ??
-            liveSchema.value.view_modes[0] ??
-            null,
-    )
-
-    const viewMode = computed<string>(
-        () => queryState.value.mode || activeViewMode.value?.key || 'table',
-    )
-
     function setViewMode(key: string): void {
         const hasModes = liveSchema.value.view_modes.length > 0
         if (hasModes && key !== 'table' && !liveSchema.value.view_modes.some((m) => m.key === key)) {
             return
         }
-        commitQueryState({ mode: key })
+        commitQueryState(buildModeChangePatch(key))
     }
 
     const isDatePaginated = computed<boolean>(() => {

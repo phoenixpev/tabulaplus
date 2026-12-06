@@ -22,6 +22,7 @@ import type {
     TableDynamicPayload,
     TableEndpoints,
 } from '../types/wire'
+import { resolveModePerPageConfig } from '../utils/gridPagination'
 
 export interface UseClientPreferencesOptions {
     schema: ComputedRef<TableSchema>
@@ -30,6 +31,7 @@ export interface UseClientPreferencesOptions {
     transport: TableTransport
     storagePrefix?: string | undefined
     cookieMirrorPreferences?: boolean | undefined
+    mode?: ComputedRef<string> | undefined
     columnVisibility: Ref<ColumnVisibilityState>
     columnOrder: Ref<ColumnOrderState>
     columnPinning: Ref<ColumnPinningState>
@@ -346,6 +348,13 @@ export function useClientPreferences(
         }
     }
 
+    function isGridPaginationMode(): boolean {
+        return resolveModePerPageConfig(
+            options.schema.value,
+            options.mode?.value ?? '',
+        ).isGrid
+    }
+
     function applyServerPreferencesPayload(payload: {
         columns: ColumnPreferencesState
         density: TableDensity
@@ -368,7 +377,11 @@ export function useClientPreferences(
             options.columnPinning.value = reconciled.pinning
             options.columnSizing.value = reconciled.sizing
             options.density.value = reconciled.density
-            if (reconciled.perPage !== null && reconciled.perPage !== options.perPage.value) {
+            if (
+                !isGridPaginationMode() &&
+                reconciled.perPage !== null &&
+                reconciled.perPage !== options.perPage.value
+            ) {
                 options.onPerPageChange(reconciled.perPage)
             }
         } finally {
@@ -395,9 +408,33 @@ export function useClientPreferences(
         }
 
         const colState = buildColumnPreferencesState(true)
+        const tablePerPageOptions = options.schema.value.per_page_options
+        const isValidTablePerPage =
+            !isGridPaginationMode() &&
+            (tablePerPageOptions.length === 0 ||
+                tablePerPageOptions.includes(options.perPage.value))
+        let persistedPerPage: number | undefined
+        if (isValidTablePerPage) {
+            persistedPerPage = options.perPage.value
+        } else {
+            try {
+                const existingRaw = storage.getItem(getStorageKey())
+                const existing = existingRaw ? parseStoredPreferences(existingRaw) : null
+                if (
+                    existing?.per_page !== undefined &&
+                    (tablePerPageOptions.length === 0 ||
+                        tablePerPageOptions.includes(existing.per_page))
+                ) {
+                    persistedPerPage = existing.per_page
+                }
+            } catch {
+                // Ignore storage read errors.
+            }
+        }
+
         const envelope: StoredPreferencesEnvelope = {
             density: options.density.value,
-            per_page: options.perPage.value,
+            ...(persistedPerPage !== undefined ? { per_page: persistedPerPage } : {}),
             wrap_mode: options.wrapMode.value,
             columns: {
                 visible: colState.visible,
@@ -502,6 +539,7 @@ export function useClientPreferences(
                             options.density.value = reconciled.density
                             options.wrapMode.value = reconciled.wrapMode
                             if (
+                                !isGridPaginationMode() &&
                                 reconciled.perPage !== null &&
                                 reconciled.perPage !== options.perPage.value &&
                                 options.dynamic.value.prefill?.rows_prefilled !== true
@@ -587,10 +625,12 @@ export function useClientPreferences(
         try {
             const colState = buildColumnPreferencesState(false)
             const allowedPerPage = options.schema.value.per_page_options
-            const currentPerPage = options.perPage.value
+            const candidatePerPage = isGridPaginationMode()
+                ? options.dynamic.value.preferences.per_page
+                : options.perPage.value
             const validPerPage =
-                allowedPerPage.length === 0 || allowedPerPage.includes(currentPerPage)
-                    ? currentPerPage
+                allowedPerPage.length === 0 || allowedPerPage.includes(candidatePerPage)
+                    ? candidatePerPage
                     : options.schema.value.default_per_page
 
             const response = await options.transport.mutateSet<SavePreferencesResponse>(
@@ -618,6 +658,13 @@ export function useClientPreferences(
     async function resetPreferences(): Promise<void> {
         const driver = options.schema.value.preference_driver
         const defaults = buildSchemaDefaultColumnState(options.schema.value)
+        const modeConfig = resolveModePerPageConfig(
+            options.schema.value,
+            options.mode?.value ?? '',
+        )
+        const resetPerPageTarget = modeConfig.isGrid
+            ? modeConfig.defaultPerPage
+            : defaults.perPage
 
         const applyDefaults = (): void => {
             isApplyingHydration = true
@@ -628,8 +675,8 @@ export function useClientPreferences(
                 options.columnSizing.value = defaults.sizing
                 options.density.value = defaults.density
                 options.wrapMode.value = defaults.wrapMode
-                if (defaults.perPage !== options.perPage.value) {
-                    options.onPerPageChange(defaults.perPage)
+                if (resetPerPageTarget !== options.perPage.value) {
+                    options.onPerPageChange(resetPerPageTarget)
                 }
             } finally {
                 isApplyingHydration = false
