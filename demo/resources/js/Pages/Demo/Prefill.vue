@@ -9,6 +9,8 @@ import {
     type TableRow,
     type TableTransport,
 } from '@tabula'
+import DemoFeatureChecklist from '@/components/DemoFeatureChecklist.vue'
+import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import DemoLayout from '@/Layouts/DemoLayout.vue'
 import type { DemoPrefillPreset, TabulaCellRecord } from '@/types/demo'
 import type { PrefillShowcaseTableCells } from '@/types/tabula'
@@ -179,6 +181,8 @@ function getSwitcherButtonClasses(active: boolean): string {
                 Interactive showcase of <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">TablePrefill</code> and <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">Route::table()-&gt;prefill(...)</code> hydrating query state, in-memory Eloquent rows, cohort selection, quick-create defaults, and staged batch edits on initial mount.
             </p>
         </header>
+
+        <DemoFeatureChecklist :groups="DEMO_PAGE_FEATURES.prefill" />
 
         <section
             aria-label="Pre-fill preset switcher"

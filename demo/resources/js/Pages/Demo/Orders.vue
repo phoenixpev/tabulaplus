@@ -11,7 +11,9 @@ import {
     type TableTransport,
     type UseServerTableOptions,
 } from '@tabula'
+import DemoFeatureChecklist from '@/components/DemoFeatureChecklist.vue'
 import OrderStatusBadge from '@/components/OrderStatusBadge.vue'
+import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import DemoLayout from '@/Layouts/DemoLayout.vue'
 import type { DemoOrderCells, DemoOrdersShowcaseState } from '@/types/demo'
 import type { OrderStatus } from '@/types/orders'
@@ -236,6 +238,8 @@ function formatCellText(value: unknown): string {
                 </p>
             </div>
         </div>
+
+        <DemoFeatureChecklist :groups="DEMO_PAGE_FEATURES.orders" />
 
         <section
             aria-label="Live showcase controls"

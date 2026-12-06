@@ -2,6 +2,8 @@
 import { Head, router } from '@inertiajs/vue3'
 import { shallowRef } from 'vue'
 import { DataTable, formatDate, type TableInitialPayload, type TableRow, type TableTransport } from '@tabula'
+import DemoFeatureChecklist from '@/components/DemoFeatureChecklist.vue'
+import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import DemoLayout from '@/Layouts/DemoLayout.vue'
 import type { DemoRevealLogEntry, TabulaCellRecord } from '@/types/demo'
 import type { ComponentsCatalogTableCells } from '@/types/tabula'
@@ -57,6 +59,8 @@ function reloadRevealLogs(): void {
                 Every built-in <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">tabula:*</code> cell component alongside custom consumer cells (<code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">demo:quantity-stepper</code>, <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">demo:channel-pill</code>). Switch to Admin or Manager to test interactive edits and audited tax ID reveals.
             </p>
         </header>
+
+        <DemoFeatureChecklist :groups="DEMO_PAGE_FEATURES.components" />
 
         <aside
             aria-label="Truncated text info modes and related-model inline editing"

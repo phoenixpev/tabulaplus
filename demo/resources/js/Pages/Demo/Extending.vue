@@ -7,6 +7,8 @@ import {
     type TableRow,
     type TableTransport,
 } from '@tabula'
+import DemoFeatureChecklist from '@/components/DemoFeatureChecklist.vue'
+import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import DemoLayout from '@/Layouts/DemoLayout.vue'
 import type { TabulaCellRecord } from '@/types/demo'
 import type { ExtendingShowcaseTableCells } from '@/types/tabula'
@@ -522,6 +524,8 @@ async function copySnippet(snippet: BlueprintSnippet): Promise<void> {
                     for <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">resurgencebird/tabulaplus</code>.
                 </p>
             </header>
+
+            <DemoFeatureChecklist :groups="DEMO_PAGE_FEATURES.extending" />
 
             <aside
                 aria-label="Persona permissions and interactive guidance"
