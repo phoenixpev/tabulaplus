@@ -26,6 +26,13 @@ export interface DateWindowMeta {
     label: string
 }
 
+export interface GridPaginationMeta {
+    items_per_row: number
+    rows_per_page: number
+    rows_per_page_options: readonly number[]
+    items_per_page: number
+}
+
 export interface OffsetPaginationMeta {
     mode: 'offset'
     current_page: number
@@ -41,6 +48,7 @@ export interface OffsetPaginationMeta {
     has_more: boolean
     has_previous: boolean
     date_window?: DateWindowMeta | null | undefined
+    grid_pagination?: GridPaginationMeta | null | undefined
 }
 
 export interface SimplePaginationMeta {
@@ -58,6 +66,7 @@ export interface SimplePaginationMeta {
     has_more: boolean
     has_previous: boolean
     date_window?: DateWindowMeta | null | undefined
+    grid_pagination?: GridPaginationMeta | null | undefined
 }
 
 export interface CursorPaginationMeta {
@@ -75,6 +84,7 @@ export interface CursorPaginationMeta {
     has_more: boolean
     has_previous: boolean
     date_window?: DateWindowMeta | null | undefined
+    grid_pagination?: GridPaginationMeta | null | undefined
 }
 
 export type PaginationMeta =
@@ -83,6 +93,8 @@ export type PaginationMeta =
     | CursorPaginationMeta
 
 export type TablePaginationMeta = PaginationMeta
+
+export type TableMeta = PaginationMeta
 
 export interface ColumnPinningPreference {
     left: string[]

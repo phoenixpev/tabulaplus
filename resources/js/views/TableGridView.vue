@@ -11,33 +11,20 @@ import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { ViewModeComponentProps } from '../types/components'
-import type { ActionSchema, ColumnSchema, EmptyStateSchema } from '../types/schema'
+import type { ActionSchema, ColumnSchema, EmptyStateSchema, GridViewModeProps } from '../types/schema'
 import type { TableRow } from '../types/wire'
+import { clampGridColumns } from '../utils/gridPagination'
 import { sanitizeSafeUrl } from '../utils/url'
 
-interface GridColumnsConfig {
-    sm?: number | undefined
-    md?: number | undefined
-    lg?: number | undefined
-}
-
-interface GridViewProps {
-    columns?: GridColumnsConfig | number | undefined
-    sm?: number | undefined
-    md?: number | undefined
-    lg?: number | undefined
-    cover_column?: string | undefined
-    title_column?: string | undefined
-    subtitle_column?: string | undefined
-    badge_column?: string | undefined
-    meta_columns?: readonly string[] | undefined
-}
+type GridViewProps = GridViewModeProps
 
 const SM_COLS_CLASS: Record<number, string> = {
     1: 'grid-cols-1',
     2: 'sm:grid-cols-2',
     3: 'sm:grid-cols-3',
     4: 'sm:grid-cols-4',
+    5: 'sm:grid-cols-5',
+    6: 'sm:grid-cols-6',
 }
 
 const MD_COLS_CLASS: Record<number, string> = {
@@ -45,6 +32,8 @@ const MD_COLS_CLASS: Record<number, string> = {
     2: 'md:grid-cols-2',
     3: 'md:grid-cols-3',
     4: 'md:grid-cols-4',
+    5: 'md:grid-cols-5',
+    6: 'md:grid-cols-6',
 }
 
 const LG_COLS_CLASS: Record<number, string> = {
@@ -52,6 +41,8 @@ const LG_COLS_CLASS: Record<number, string> = {
     2: 'lg:grid-cols-2',
     3: 'lg:grid-cols-3',
     4: 'lg:grid-cols-4',
+    5: 'lg:grid-cols-5',
+    6: 'lg:grid-cols-6',
 }
 
 const props = defineProps<ViewModeComponentProps<TCells, GridViewProps>>()
@@ -92,7 +83,7 @@ const visibleColumns = computed<readonly ColumnSchema[]>(() =>
     props.schema.columns.filter((col) => props.table.columnVisibility.value[col.key] !== false),
 )
 
-function findCol(key: string | undefined): ColumnSchema | null {
+function findCol(key: string | null | undefined): ColumnSchema | null {
     if (!key) {
         return null
     }
@@ -100,25 +91,29 @@ function findCol(key: string | undefined): ColumnSchema | null {
 }
 
 function clampCols(value: number | undefined, fallback: number): number {
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
-        return fallback
-    }
-    return Math.min(4, Math.max(1, Math.round(value)))
+    return clampGridColumns(value, fallback)
 }
 
 const gridClass = computed(() => {
     const colCfg = props.viewProps?.columns
-    const smVal = typeof colCfg === 'object' ? colCfg.sm : props.viewProps?.sm
-    const mdVal = typeof colCfg === 'object' ? colCfg.md : props.viewProps?.md
-    const lgVal =
+    const colObj = colCfg !== null && typeof colCfg === 'object' ? colCfg : undefined
+    const smVal = colObj ? colObj.sm : props.viewProps?.sm
+    const mdVal = colObj ? colObj.md : props.viewProps?.md
+    const rawLgVal =
         typeof colCfg === 'number'
             ? colCfg
-            : typeof colCfg === 'object'
-              ? colCfg.lg
+            : colObj
+              ? colObj.lg
               : props.viewProps?.lg
+    const itemsPerRow = props.viewProps?.items_per_row
+    const lgVal = itemsPerRow ?? rawLgVal
 
     const sm = clampCols(smVal, 1)
-    const md = clampCols(mdVal, 2)
+    const mdFallback =
+        typeof itemsPerRow === 'number' && Number.isFinite(itemsPerRow)
+            ? Math.min(2, clampCols(itemsPerRow, 2))
+            : 2
+    const md = clampCols(mdVal, mdFallback)
     const lg = clampCols(lgVal, 3)
 
     return [

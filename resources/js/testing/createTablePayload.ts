@@ -270,6 +270,9 @@ function buildPaginationMeta(
             ...(override?.date_window !== undefined
                 ? { date_window: override.date_window }
                 : {}),
+            ...(override?.grid_pagination !== undefined
+                ? { grid_pagination: override.grid_pagination }
+                : {}),
         }
         return meta
     }
@@ -311,6 +314,9 @@ function buildPaginationMeta(
             ...(override?.date_window !== undefined
                 ? { date_window: override.date_window }
                 : {}),
+            ...(override?.grid_pagination !== undefined
+                ? { grid_pagination: override.grid_pagination }
+                : {}),
         }
         return meta
     }
@@ -345,6 +351,9 @@ function buildPaginationMeta(
         has_previous: offsetOverride?.has_previous ?? resolvedPage > 1,
         ...(override?.date_window !== undefined
             ? { date_window: override.date_window }
+            : {}),
+        ...(override?.grid_pagination !== undefined
+            ? { grid_pagination: override.grid_pagination }
             : {}),
     }
     return meta

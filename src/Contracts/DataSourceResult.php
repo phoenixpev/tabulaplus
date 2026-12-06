@@ -17,6 +17,7 @@ final readonly class DataSourceResult
     /**
      * @param  Collection<int, TRow>  $rows
      * @param  array<string, mixed>|null  $dateWindow
+     * @param  array{items_per_row: int, rows_per_page: int, rows_per_page_options: list<int>, items_per_page: int}|null  $gridPagination
      */
     public function __construct(
         public Collection $rows,
@@ -34,6 +35,7 @@ final readonly class DataSourceResult
         public bool $hasMore = false,
         public bool $hasPrevious = false,
         public ?array $dateWindow = null,
+        public ?array $gridPagination = null,
     ) {}
 
     /**
@@ -61,6 +63,10 @@ final readonly class DataSourceResult
 
         if ($this->dateWindow !== null) {
             $meta['date_window'] = $this->dateWindow;
+        }
+
+        if ($this->gridPagination !== null) {
+            $meta['grid_pagination'] = $this->gridPagination;
         }
 
         return $meta;

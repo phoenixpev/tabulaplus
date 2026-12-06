@@ -2,6 +2,7 @@ import { getCurrentInstance, onScopeDispose } from 'vue'
 import { router } from '@inertiajs/vue3'
 import type { DatePeriod, TableSchema } from '../types/schema'
 import type { FilterValue, SortClause, TableQueryState } from '../types/state'
+import { resolveDefaultViewModeKey, resolveModePerPageConfig } from '../utils/gridPagination'
 
 const UNPREFIXED_TABLE_KEYS = new Set([
     'page',
@@ -159,7 +160,8 @@ export function serializeUrlQueryParams(
         preserved.set(scopedKey(prefix, ['page']), String(state.page))
     }
 
-    if (state.per_page !== schema.default_per_page) {
+    const { defaultPerPage } = resolveModePerPageConfig(schema, state.mode)
+    if (state.per_page !== defaultPerPage) {
         preserved.set(scopedKey(prefix, ['per_page']), String(state.per_page))
     }
 
@@ -200,7 +202,8 @@ export function serializeUrlQueryParams(
         preserved.set(scopedKey(prefix, ['view']), state.view)
     }
 
-    if (state.mode !== '' && state.mode !== 'table') {
+    const defaultMode = resolveDefaultViewModeKey(schema)
+    if (state.mode !== '' && state.mode !== defaultMode) {
         preserved.set(scopedKey(prefix, ['mode']), state.mode)
     }
 
@@ -389,15 +392,37 @@ export function parseUrlQueryState(
     const rawCursor = parsedBag['cursor']
     const parsedCursor = typeof rawCursor === 'string' && rawCursor !== '' ? rawCursor : null
 
+    const rawTab = parsedBag['tab']
+    const defaultTab = schema.tabs[0]?.key ?? null
+    const parsedTab = typeof rawTab === 'string' && rawTab !== '' ? rawTab : defaultTab
+
+    const matchedTab =
+        parsedTab !== null ? schema.tabs.find((tab) => tab.key === parsedTab) : undefined
+    const rawTabMode = matchedTab?.defaults?.view_mode
+    const tabMode =
+        typeof rawTabMode === 'string' &&
+        rawTabMode !== '' &&
+        (schema.view_modes.length === 0 || schema.view_modes.some((mode) => mode.key === rawTabMode))
+            ? rawTabMode
+            : undefined
+
+    const defaultMode = resolveDefaultViewModeKey(schema)
+    const explicitMode =
+        typeof parsedBag['mode'] === 'string' && parsedBag['mode'] !== ''
+            ? parsedBag['mode']
+            : undefined
+    const parsedMode = explicitMode ?? tabMode ?? defaultMode
+
+    const modePerPageConfig = resolveModePerPageConfig(schema, parsedMode)
     const rawPerPage = parsedBag['per_page']
     const parsedPerPageNum =
         typeof rawPerPage === 'string' && /^\d+$/.test(rawPerPage)
             ? Number(rawPerPage)
-            : schema.default_per_page
+            : modePerPageConfig.defaultPerPage
     const parsedPerPage =
-        schema.per_page_options.length === 0 || schema.per_page_options.includes(parsedPerPageNum)
+        modePerPageConfig.allowed.length === 0 || modePerPageConfig.allowed.includes(parsedPerPageNum)
             ? parsedPerPageNum
-            : schema.default_per_page
+            : modePerPageConfig.defaultPerPage
 
     const parsedSearch = typeof parsedBag['search'] === 'string' ? parsedBag['search'] : ''
 
@@ -443,10 +468,6 @@ export function parseUrlQueryState(
         }
     }
 
-    const rawTab = parsedBag['tab']
-    const defaultTab = schema.tabs[0]?.key ?? null
-    const parsedTab = typeof rawTab === 'string' && rawTab !== '' ? rawTab : defaultTab
-
     const rawPresets = parsedBag['presets'] ?? parsedBag['filter_presets']
     const parsedPresets = Array.isArray(rawPresets)
         ? rawPresets.filter((item): item is string => typeof item === 'string' && item !== '')
@@ -461,11 +482,6 @@ export function parseUrlQueryState(
         typeof parsedBag['view'] === 'string' && parsedBag['view'] !== ''
             ? parsedBag['view']
             : null
-
-    const parsedMode =
-        typeof parsedBag['mode'] === 'string' && parsedBag['mode'] !== ''
-            ? parsedBag['mode']
-            : 'table'
 
     const validPeriods = new Set<string>(['day', 'week', 'month', 'quarter'])
     const rawDateStart = parsedBag['date_start']
