@@ -74,7 +74,7 @@ class DemoRelationshipsShowcaseTest extends TestCase
             ->assertOk()
             ->assertInertia(function (Assert $page) use ($shouldExist): void {
                 $page->component('Demo/Relationships', shouldExist: $shouldExist)
-                    ->has('demoNav', 12)
+                    ->has('demoNav', 13)
                     ->where('demoNav.11', [
                         'key' => 'relationships',
                         'label' => 'Relationships',
@@ -84,6 +84,8 @@ class DemoRelationshipsShowcaseTest extends TestCase
                         'status' => 'live',
                         'active' => true,
                     ])
+                    ->where('demoNav.12.key', 'enterprise')
+                    ->where('demoNav.12.active', false)
                     ->where('relationshipsOrdersTable.schema.inertia_prop', 'relationshipsOrdersTable')
                     ->where('relationshipsOrdersTable.schema.url_param_prefix', 'rel_orders')
                     ->has('relationshipsOrdersTable.schema.columns', 28)
