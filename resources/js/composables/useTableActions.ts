@@ -69,6 +69,9 @@ export interface UseTableActionsOptions<
     onRefreshDetail?: ((rowKey: string) => Promise<void>) | undefined
     onApplyFilters?: ((filters: Record<string, FilterValue>) => void) | undefined
     onError?: ((error: Error) => void) | undefined
+    initialSelectedKeys?: readonly string[] | undefined
+    initialSelectionCohort?: Record<string, unknown> | null | undefined
+    initialQuickCreateValues?: Record<string, unknown> | undefined
 }
 
 export interface UseTableActionsReturn<
@@ -121,7 +124,7 @@ export interface UseTableActionsReturn<
     isCreatingRow: ComputedRef<boolean>
     validateQuickCreateField: (fieldName: string) => Promise<boolean>
     submitQuickCreate: () => Promise<boolean>
-    resetQuickCreate: () => void
+    resetQuickCreate: (options?: { restorePrefill?: boolean | undefined }) => void
     compareModalRows: Readonly<Ref<readonly TableRow<TCells>[] | null>>
     openCompareModal: (rows?: readonly TableRow<TCells>[]) => void
     closeCompareModal: () => void
@@ -238,6 +241,22 @@ function buildInitialFieldValues(fields: readonly ActionFieldSchema[]): Record<s
     return values
 }
 
+function buildQuickCreateFieldValues(
+    fields: readonly ActionFieldSchema[],
+    prefillValues?: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+    const values = buildInitialFieldValues(fields)
+    if (!prefillValues) {
+        return values
+    }
+    for (const field of fields) {
+        if (Object.hasOwn(prefillValues, field.name) && prefillValues[field.name] !== undefined) {
+            values[field.name] = prefillValues[field.name]
+        }
+    }
+    return values
+}
+
 function isQueuedResponse(res: ActionExecutionResponse): res is BulkActionQueuedResponse {
     return 'mode' in res && res.mode === 'queued'
 }
@@ -308,7 +327,10 @@ export function useTableActions<
     let undoTicker: ReturnType<typeof setInterval> | undefined
 
     const quickCreateValues = ref<Record<string, unknown>>(
-        buildInitialFieldValues(options.schema.value.quick_create?.fields ?? []),
+        buildQuickCreateFieldValues(
+            options.schema.value.quick_create?.fields ?? [],
+            options.initialQuickCreateValues,
+        ),
     )
     const quickCreateErrors = shallowRef<Record<string, string[]>>({})
     const isCreatingRow = shallowRef(false)
@@ -387,6 +409,86 @@ export function useTableActions<
         }
         return Object.keys(rowCohort).length > 0 ? { ...rowCohort } : null
     }
+
+    function resolveInitialTargetCohort(): Record<string, unknown> | null {
+        const rawCohort = options.initialSelectionCohort
+        if (
+            rawCohort === null ||
+            rawCohort === undefined ||
+            typeof rawCohort !== 'object' ||
+            Array.isArray(rawCohort) ||
+            Object.keys(rawCohort).length === 0 ||
+            !hasTableLevelCohortRules()
+        ) {
+            return null
+        }
+        const matchCols = options.schema.value.selection.match_columns
+        if (matchCols.length > 0) {
+            const picked: Record<string, unknown> = {}
+            for (const col of matchCols) {
+                if (Object.hasOwn(rawCohort, col)) {
+                    picked[col] = rawCohort[col]
+                }
+            }
+            return Object.keys(picked).length > 0 ? picked : null
+        }
+        return { ...rawCohort }
+    }
+
+    function seedInitialSelection(): void {
+        const rawKeys = options.initialSelectedKeys
+        if (!rawKeys || rawKeys.length === 0) {
+            return
+        }
+
+        const seen = new Set<string>()
+        const candidateKeys: string[] = []
+        for (const key of rawKeys) {
+            if (typeof key === 'string' && key !== '' && !seen.has(key)) {
+                seen.add(key)
+                candidateKeys.push(key)
+            }
+        }
+        if (candidateKeys.length === 0) {
+            return
+        }
+
+        const rowByKey = new Map<string, TableRow<TCells>>()
+        for (const row of options.rows.value) {
+            rowByKey.set(row._key, row)
+        }
+
+        let targetCohort = resolveInitialTargetCohort()
+        const seeded: RowSelectionState = {}
+
+        for (const key of candidateKeys) {
+            const row = rowByKey.get(key)
+            if (row !== undefined) {
+                if (row._selectable === false) {
+                    continue
+                }
+                if (targetCohort !== null && !cohortsMatch(row._selection_cohort, targetCohort)) {
+                    continue
+                }
+                seeded[key] = true
+                if (targetCohort === null) {
+                    const extracted = extractTableCohortFromRow(row)
+                    if (extracted !== null) {
+                        targetCohort = extracted
+                    }
+                }
+            } else {
+                seeded[key] = true
+            }
+        }
+
+        if (Object.keys(seeded).length > 0) {
+            options.rowSelection.value = seeded
+            pinnedCohort.value = targetCohort
+        }
+    }
+
+    seedInitialSelection()
 
     const selectedKeys = computed<string[]>(() => {
         if (selectAllMatching.value) {
@@ -763,6 +865,7 @@ export function useTableActions<
 
             void fetchServerSelectionSummary()
         },
+        { immediate: true },
     )
 
     const selectedTotals = computed<TableSummaries>(() => {
@@ -1719,10 +1822,11 @@ export function useTableActions<
         },
     )
 
-    function resetQuickCreate(): void {
-        quickCreateValues.value = buildInitialFieldValues(
-            options.schema.value.quick_create?.fields ?? [],
-        )
+    function resetQuickCreate(resetOptions?: { restorePrefill?: boolean | undefined }): void {
+        const fields = options.schema.value.quick_create?.fields ?? []
+        quickCreateValues.value = resetOptions?.restorePrefill
+            ? buildQuickCreateFieldValues(fields, options.initialQuickCreateValues)
+            : buildInitialFieldValues(fields)
         quickCreateErrors.value = {}
     }
 

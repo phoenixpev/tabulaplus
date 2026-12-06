@@ -23,6 +23,7 @@ import type { FilterValue } from '../types/state'
 import type { TableTransport } from '../types/transport'
 import type { TableInitialPayload, TableRow } from '../types/wire'
 import TableActionModal from '@tabula/components/TableActionModal.vue'
+import TableBatchEditBar from '@tabula/components/TableBatchEditBar.vue'
 import TableBulkBar from '@tabula/components/TableBulkBar.vue'
 import TableDebugFooter from '@tabula/components/TableDebugFooter.vue'
 import TableErrorBanner from '@tabula/components/TableErrorBanner.vue'
@@ -42,7 +43,6 @@ const TableExportModal = defineAsyncComponent(() => import('./TableExportModal.v
 const TableImportModal = defineAsyncComponent(() => import('./TableImportModal.vue'))
 const TableSlideOverDrawer = defineAsyncComponent(() => import('./TableSlideOverDrawer.vue'))
 const TableChartStrip = defineAsyncComponent(() => import('./TableChartStrip.vue'))
-const TableBatchEditBar = defineAsyncComponent(() => import('./TableBatchEditBar.vue'))
 const TableCommandPalette = defineAsyncComponent(() => import('./TableCommandPalette.vue'))
 const TableRealtimeBanner = defineAsyncComponent(() => import('./TableRealtimeBanner.vue'))
 const TableRowContextMenu = defineAsyncComponent(() => import('./TableRowContextMenu.vue'))

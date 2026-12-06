@@ -34,6 +34,7 @@ export interface TabulaCellEnvironment {
               options?: {
                   interaction?: string | undefined
                   payload?: Record<string, unknown> | undefined
+                  version?: string | null | undefined
               },
           ) => void)
         | undefined

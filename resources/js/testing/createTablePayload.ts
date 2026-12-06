@@ -512,6 +512,9 @@ export function createTablePayload(
             },
         },
         client_storage_scope: dynamicOverride?.client_storage_scope ?? schema.name,
+        ...(dynamicOverride?.prefill !== undefined
+            ? { prefill: dynamicOverride.prefill }
+            : {}),
     }
 
     const endpoints: TableEndpoints = {

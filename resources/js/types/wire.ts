@@ -111,6 +111,21 @@ export interface SavedViewSchema {
     state: SavedViewStateSchema
 }
 
+export interface TablePrefillDraftEdit {
+    row_key: string
+    column: string
+    interaction: string
+    value: unknown
+}
+
+export interface TablePrefillPayload {
+    selected_keys?: readonly string[] | undefined
+    selection_cohort?: Record<string, string | number | boolean | null> | null | undefined
+    quick_create?: Record<string, unknown> | undefined
+    draft_edits?: readonly TablePrefillDraftEdit[] | undefined
+    rows_prefilled?: boolean | undefined
+}
+
 export interface TableDynamicPayload {
     tab_counts: Record<string, number>
     views: SavedViewSchema[]
@@ -120,6 +135,7 @@ export interface TableDynamicPayload {
         columns: ColumnPreferencesState
     }
     client_storage_scope: string
+    prefill?: TablePrefillPayload | null | undefined
 }
 
 export interface TableEndpoints {

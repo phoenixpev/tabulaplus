@@ -804,6 +804,7 @@ export function useServerTable<
         return ordered
     })
     const dynamic = rawConnection.dynamic
+    const isPrefilledRows = computed<boolean>(() => dynamic.value.prefill?.rows_prefilled === true)
     const meta = rawConnection.meta
     const summaries = rawConnection.summaries
     const groups = rawConnection.groups
@@ -935,6 +936,16 @@ export function useServerTable<
         }
     }
 
+    const initialPrefill = initialSnapshot.dynamic.prefill
+    const initialSelectedKeys = options.initialSelectedKeys ?? initialPrefill?.selected_keys
+    const initialSelectionCohort =
+        options.initialSelectedKeys !== undefined
+            ? null
+            : (initialPrefill?.selection_cohort ?? null)
+    const initialQuickCreateValues =
+        options.initialQuickCreateValues ?? initialPrefill?.quick_create
+    const initialDraftEdits = options.initialDraftEdits ?? initialPrefill?.draft_edits
+
     const tableActions = useTableActions<TCells>({
         schema,
         endpoints,
@@ -966,6 +977,9 @@ export function useServerTable<
             })
         },
         onError: options.onError,
+        initialSelectedKeys,
+        initialSelectionCohort,
+        initialQuickCreateValues,
     })
 
     const interactions = useComponentInteractions<TCells>({
@@ -986,6 +1000,7 @@ export function useServerTable<
         pluginTranslator: pluginContext.t,
         clearCellError: interactions.clearCellError,
         invokeBatchCellInteractions: interactions.invokeBatchCellInteractions,
+        initialDraftEdits,
     })
 
     const rowLocking = useRowLocking<TCells>({
@@ -3005,6 +3020,7 @@ export function useServerTable<
         schema,
         dynamic,
         rows,
+        isPrefilledRows,
         meta,
         queryState: readonlyQueryState,
         searchInput: readonlySearchInput,
