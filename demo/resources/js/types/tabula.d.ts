@@ -243,6 +243,23 @@ export interface OrdersTableFilters {
 export type OrdersTableRow = TableRow<OrdersTableCells>;
 export type OrdersTablePayload = TableInitialPayload<OrdersTableCells, OrdersTableRow>;
 
+export interface PaginatedPagesOrdersTableCells {
+    order_number: string | null;
+    customer_name: string | null;
+    team_name: string | null;
+    status: string | null;
+    category: string | null;
+    amount_cents: number | null;
+    ordered_at: string | null;
+}
+
+export interface PaginatedPagesOrdersTableFilters {
+    status?: string | null | undefined;
+}
+
+export type PaginatedPagesOrdersTableRow = TableRow<PaginatedPagesOrdersTableCells>;
+export type PaginatedPagesOrdersTablePayload = TableInitialPayload<PaginatedPagesOrdersTableCells, PaginatedPagesOrdersTableRow>;
+
 export interface PrefillShowcaseTableCells {
     order_number: string | null;
     customer_name: string | null;
