@@ -34,6 +34,7 @@ use Tabula\Enums\TableDensity;
 use Tabula\Events\TableComponentInteracted;
 use Tabula\Events\TableSensitiveValueRevealed;
 use Tabula\Exceptions\InvalidRowKeyException;
+use Tabula\Exports\ExportValueExtractor;
 use Tabula\Filters\Filter;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
@@ -1141,70 +1142,21 @@ final class TableSetController
     {
         $builder = TableBuilder::resolve($table, $table->resolveConfig(), $request);
         $query = $table->query();
-        $rootModel = $query->getModel();
-        $eagerLoads = [];
-        $coveredBases = [];
-
-        foreach (array_keys($query->getEagerLoads()) as $existingRel) {
-            $coveredBases[explode(':', (string) $existingRel, 2)[0]] = true;
-        }
+        $visibleColumns = [];
 
         foreach ($builder->columns() as $column) {
             if (! $column->isVisible($request)) {
                 continue;
             }
 
-            foreach ($column->getEagerLoads() as $rel) {
-                $eagerLoads[] = $rel;
-                $coveredBases[explode(':', $rel, 2)[0]] = true;
-            }
+            $visibleColumns[] = $column;
 
             if ($column instanceof CountColumn || $column instanceof SumColumn || $column instanceof ExistsColumn) {
                 $column->applyAggregate($query);
             }
         }
 
-        foreach ($builder->columns() as $column) {
-            if (! $column->isVisible($request)) {
-                continue;
-            }
-
-            $candidates = [];
-
-            if ($column->usesDotRelation()) {
-                $attr = $column->getAttribute();
-                $lastDot = strrpos($attr, '.');
-
-                if ($lastDot !== false) {
-                    $candidates[] = substr($attr, 0, $lastDot);
-                }
-            }
-
-            $target = $column->getComponent()->resolveSaveRelationTarget($column);
-
-            if ($target !== null) {
-                $candidates[] = $target['relation'];
-            }
-
-            foreach ($column->getComponent()->getRelationEagerLoads($column) as $componentRel) {
-                $candidates[] = $componentRel;
-            }
-
-            foreach ($candidates as $relPath) {
-                if ($relPath === '' || isset($coveredBases[$relPath])) {
-                    continue;
-                }
-
-                if (Column::isValidRelationPath($rootModel, $relPath)) {
-                    $eagerLoads[] = $relPath;
-                    $coveredBases[$relPath] = true;
-                }
-            }
-        }
-
-        if ($eagerLoads !== []) {
-            $query->with(array_values(array_unique($eagerLoads)));
-        }
+        ExportValueExtractor::applyColumnEagerLoads($query, $visibleColumns, autoLoadDotRelations: true);
 
         return $query;
     }

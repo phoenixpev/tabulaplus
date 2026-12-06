@@ -130,6 +130,7 @@ export type DemoPageKey =
     | 'extending'
     | 'paginatedPages'
     | 'teamOrders'
+    | 'relationships'
 
 export interface DemoFeatureChecklistProps {
     title?: string | undefined
@@ -267,6 +268,15 @@ export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
         href: '/demo/extending',
         milestone: 'M8',
         description: 'Custom Tables, Columns, Cells, Filters, Actions & Views',
+        status: 'live',
+        active: false,
+    },
+    {
+        key: 'relationships',
+        label: 'Relationships',
+        href: '/demo/relationships',
+        milestone: 'M8',
+        description: 'All 12 Eloquent Relationships, XLSX Lookups & Import',
         status: 'live',
         active: false,
     },

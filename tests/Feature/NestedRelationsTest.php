@@ -1544,6 +1544,75 @@ final class NestedRelationsTest extends TestCase
         $this->assertDatabaseHas('nest_categories', ['id' => $brokenCat->id, 'nest_product_id' => $brokenProd->id]);
     }
 
+    public function test_sync_nested_relation_with_detach_children_false_preserves_shared_parent_children(): void
+    {
+        Gate::policy(NestProduct::class, NestProductPolicy::class);
+        Gate::policy(NestCategory::class, NestCategoryPolicy::class);
+        Gate::policy(NestSubcategory::class, NestSubcategoryPolicy::class);
+
+        $electronics = NestCategory::create(['name' => 'Electronics', 'slug' => 'electronics', 'is_active' => true]);
+        $home = NestCategory::create(['name' => 'Home', 'slug' => 'home', 'is_active' => true]);
+
+        $phones = NestSubcategory::create(['name' => 'Phones', 'slug' => 'phones']);
+        $laptops = NestSubcategory::create(['name' => 'Laptops', 'slug' => 'laptops']);
+        $tablets = NestSubcategory::create(['name' => 'Tablets', 'slug' => 'tablets']);
+        $kitchen = NestSubcategory::create(['name' => 'Kitchen', 'slug' => 'kitchen']);
+
+        $electronics->subcategories()->sync([$phones->id, $laptops->id, $tablets->id]);
+        $home->subcategories()->sync([$kitchen->id]);
+
+        $product = NestProduct::create(['sku' => 'PRD-SHARED', 'name' => 'Shared Taxonomy Phone']);
+        $product->categories()->sync([$electronics->id, $home->id]);
+
+        $directProd = NestProduct::create(['sku' => 'PRD-SHARED-HM', 'name' => 'Direct Shared Prod']);
+        $hardware = NestCategory::create(['nest_product_id' => $directProd->id, 'name' => 'Hardware', 'slug' => 'hardware', 'is_active' => true]);
+        $software = NestCategory::create(['nest_product_id' => $directProd->id, 'name' => 'Software', 'slug' => 'software', 'is_active' => true]);
+        $cables = NestSubcategory::create(['nest_category_id' => $hardware->id, 'name' => 'Cables', 'slug' => 'cables']);
+        $adapters = NestSubcategory::create(['nest_category_id' => $hardware->id, 'name' => 'Adapters', 'slug' => 'adapters']);
+        $licenses = NestSubcategory::create(['nest_category_id' => $software->id, 'name' => 'Licenses', 'slug' => 'licenses']);
+
+        Route::table('/nest/products-preserve', NestProductsPreserveChildrenTable::class)->name('nest.products_preserve');
+
+        $this->actingAs(new GenericUser(['id' => 1, 'role' => 'editor']));
+
+        $rows = $this->getJson('/nest/products-preserve')->assertOk()->json('data');
+        $sharedRow = collect($rows)->firstWhere('cells.sku', 'PRD-SHARED');
+        $directRow = collect($rows)->firstWhere('cells.sku', 'PRD-SHARED-HM');
+        $this->assertNotNull($sharedRow);
+        $this->assertNotNull($directRow);
+
+        // BelongsToMany -> BelongsToMany: detaches omitted parent (Home), preserves sibling children on Electronics
+        $this->postJson('/nest/products-preserve/set', [
+            'operation' => 'component_interaction',
+            'row_key' => $sharedRow['_key'],
+            'column' => 'subcategories_preserve',
+            'interaction' => 'update',
+            'payload' => ['value' => ['Electronics > Phones']],
+        ])->assertOk();
+
+        $this->assertSame(['electronics'], $product->fresh()->categories()->orderBy('slug')->pluck('slug')->all());
+        $this->assertSame(
+            ['laptops', 'phones', 'tablets'],
+            $electronics->fresh()->subcategories()->orderBy('slug')->pluck('slug')->all(),
+        );
+        $this->assertSame(['kitchen'], $home->fresh()->subcategories()->pluck('slug')->all());
+
+        // HasMany -> HasMany: detaches omitted parent (Software), preserves sibling child (Adapters) on Hardware
+        $this->postJson('/nest/products-preserve/set', [
+            'operation' => 'component_interaction',
+            'row_key' => $directRow['_key'],
+            'column' => 'direct_hierarchy_preserve',
+            'interaction' => 'update',
+            'payload' => ['value' => ['Hardware > Cables']],
+        ])->assertOk();
+
+        $this->assertSame($directProd->id, $hardware->fresh()->nest_product_id);
+        $this->assertNull($software->fresh()->nest_product_id);
+        $this->assertSame($hardware->id, $cables->fresh()->nest_category_id);
+        $this->assertSame($hardware->id, $adapters->fresh()->nest_category_id);
+        $this->assertSame($software->id, $licenses->fresh()->nest_category_id);
+    }
+
     private function expectInvalidArg(callable $fn): void
     {
         try {
@@ -2696,5 +2765,50 @@ final class NestStrictDeleteProductsTable extends AbstractTable
     public function configure(TableConfig $config): void
     {
         $config->usePolicy(NestStrictProductPolicy::class);
+    }
+}
+
+final class NestProductsPreserveChildrenTable extends AbstractTable
+{
+    public function query(): Builder
+    {
+        return NestProduct::query()->with(['categories.subcategories', 'directCategories.directSubcategories']);
+    }
+
+    public function columns(): array
+    {
+        $activeScope = static fn (Builder $query) => $query->where('is_active', true);
+
+        return [
+            TextColumn::make('sku'),
+            Column::make('subcategories_preserve')
+                ->component(
+                    SelectCell::make()
+                        ->options([
+                            'Electronics > Phones' => 'Electronics > Phones',
+                            'Electronics > Laptops' => 'Electronics > Laptops',
+                            'Electronics > Tablets' => 'Electronics > Tablets',
+                            'Home > Kitchen' => 'Home > Kitchen',
+                        ])
+                        ->multiple()
+                        ->syncNestedRelation('categories.subcategories', 'name', 'name', detach: true, scope: $activeScope, detachChildren: false),
+                ),
+            Column::make('direct_hierarchy_preserve')
+                ->component(
+                    SelectCell::make()
+                        ->options([
+                            'Hardware > Cables' => 'Hardware > Cables',
+                            'Hardware > Adapters' => 'Hardware > Adapters',
+                            'Software > Licenses' => 'Software > Licenses',
+                        ])
+                        ->multiple()
+                        ->syncNestedRelation('directCategories.directSubcategories', 'name', 'name', detach: true, detachChildren: false),
+                ),
+        ];
+    }
+
+    public function configure(TableConfig $config): void
+    {
+        $config->usePolicy(NestProductPolicy::class);
     }
 }

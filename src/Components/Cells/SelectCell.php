@@ -68,6 +68,11 @@ class SelectCell extends BadgeCell
         return $this;
     }
 
+    public function isMultiple(): bool
+    {
+        return $this->multiple;
+    }
+
     public function placeholder(?string $placeholder): static
     {
         $this->placeholder = $placeholder;

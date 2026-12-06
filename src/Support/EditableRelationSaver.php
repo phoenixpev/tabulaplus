@@ -361,6 +361,7 @@ final class EditableRelationSaver
         Request $request,
         ?TableConfig $config,
         bool $explicitAuthorize,
+        bool $detachChildren = true,
     ): void {
         $segments = explode('.', $relationPath);
 
@@ -588,6 +589,7 @@ final class EditableRelationSaver
             $parentsByToken,
             $orderedChildrenByParentToken,
             $detach,
+            $detachChildren,
             $request,
             $config,
             $explicitAuthorize,
@@ -613,7 +615,7 @@ final class EditableRelationSaver
                     $childRel,
                     $parentChildRel,
                     $orderedChildren,
-                    $detach,
+                    $detach && $detachChildren,
                     $request,
                     $config,
                     $explicitAuthorize,

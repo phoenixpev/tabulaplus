@@ -53,6 +53,8 @@ class DemoShowcaseSeeder extends Seeder
                 $this->seedAuditLogs($orders, $users, $anchor);
             }
         });
+
+        $this->call(DemoRelationshipsSeeder::class);
     }
 
     /**

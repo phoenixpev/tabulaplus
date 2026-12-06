@@ -166,6 +166,13 @@ class HandleInertiaRequests extends Middleware
                 'milestone' => 'M8',
                 'description' => 'Custom Tables, Columns, Cells, Filters, Actions & Views',
             ],
+            [
+                'key' => 'relationships',
+                'label' => 'Relationships',
+                'href' => '/demo/relationships',
+                'milestone' => 'M8',
+                'description' => 'All 12 Eloquent Relationships, XLSX Lookups & Import',
+            ],
         ];
 
         return array_map(
