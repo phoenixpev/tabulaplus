@@ -11,6 +11,7 @@ use Illuminate\Container\Container;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Http\Request;
 use Illuminate\Support\Traits\Macroable;
+use InvalidArgumentException;
 use ReflectionEnum;
 use ReflectionNamedType;
 use Tabula\Actions\SelectionConfig;
@@ -234,6 +235,14 @@ class TableConfig
 
     private ?string $cacheStore = null;
 
+    private bool $rowActionsMenu = false;
+
+    private ?string $rowActionsMenuLabel = null;
+
+    private string $rowActionsMenuTriggerStyle = 'ellipsis';
+
+    private string $urlHistoryMode;
+
     public function __construct()
     {
         $config = $this->resolveConfigRepository();
@@ -267,6 +276,8 @@ class TableConfig
         $this->strictApiValidation = $this->configBool($config, 'tabula.defaults.strict_api_validation', true);
         $this->debug = $this->configBool($config, 'tabula.debug', false);
         $this->shareableSnapshotTtlDays = max(1, $this->configInt($config, 'tabula.snapshots.default_ttl_days', 30));
+        $historyMode = strtolower(trim($this->configString($config, 'tabula.defaults.url_history_mode', 'replace')));
+        $this->urlHistoryMode = in_array($historyMode, ['replace', 'push'], true) ? $historyMode : 'replace';
     }
 
     public static function make(): self
@@ -717,6 +728,69 @@ class TableConfig
     public function hasExplicitUrlParamPrefix(): bool
     {
         return $this->explicitUrlParamPrefix;
+    }
+
+    public function urlHistoryMode(string $mode): self
+    {
+        $normalized = strtolower(trim($mode));
+
+        if (! in_array($normalized, ['replace', 'push'], true)) {
+            throw new InvalidArgumentException("Invalid urlHistoryMode [{$mode}]. Expected 'replace' or 'push'.");
+        }
+
+        $this->urlHistoryMode = $normalized;
+
+        return $this;
+    }
+
+    public function paginateAsPages(bool $enabled = true): self
+    {
+        $this->urlHistoryMode = $enabled ? 'push' : 'replace';
+
+        return $this;
+    }
+
+    public function getUrlHistoryMode(): string
+    {
+        return $this->urlHistoryMode;
+    }
+
+    public function paginatesAsPages(): bool
+    {
+        return $this->urlHistoryMode === 'push';
+    }
+
+    public function rowActionsMenu(
+        bool $asDropdown = true,
+        ?string $label = null,
+        string $triggerStyle = 'ellipsis',
+    ): self {
+        $normalized = strtolower(trim($triggerStyle));
+
+        if (! in_array($normalized, ['ellipsis', 'button'], true)) {
+            throw new InvalidArgumentException("Invalid rowActionsMenu triggerStyle [{$triggerStyle}]. Expected 'ellipsis' or 'button'.");
+        }
+
+        $this->rowActionsMenu = $asDropdown;
+        $this->rowActionsMenuLabel = $label;
+        $this->rowActionsMenuTriggerStyle = $normalized;
+
+        return $this;
+    }
+
+    public function usesRowActionsMenu(): bool
+    {
+        return $this->rowActionsMenu;
+    }
+
+    public function getRowActionsMenuLabel(): ?string
+    {
+        return $this->rowActionsMenuLabel;
+    }
+
+    public function getRowActionsMenuTriggerStyle(): string
+    {
+        return $this->rowActionsMenuTriggerStyle;
     }
 
     public function transport(TransportMode $mode): self

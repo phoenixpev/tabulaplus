@@ -53,6 +53,11 @@ final class TableRequestValidator
         'mode',
         'view',
         'snapshot',
+        'date_start',
+        'calendar_start',
+        'date_end',
+        'calendar_end',
+        'date_period',
     ];
 
     public function __construct(
@@ -224,6 +229,9 @@ final class TableRequestValidator
             mode: $state->mode,
             now: $now,
             timezone: $timezone,
+            dateStart: $state->dateStart,
+            dateEnd: $state->dateEnd,
+            datePeriod: $state->datePeriod,
         );
     }
 
@@ -426,6 +434,18 @@ final class TableRequestValidator
         foreach ($explicitInput as $key => $value) {
             if ($key === 'presets' && ! array_key_exists('filter_presets', $explicitInput)) {
                 $merged['filter_presets'] = $value;
+
+                continue;
+            }
+
+            if ($key === 'calendar_start' && ! array_key_exists('date_start', $explicitInput)) {
+                $merged['date_start'] = $value;
+
+                continue;
+            }
+
+            if ($key === 'calendar_end' && ! array_key_exists('date_end', $explicitInput)) {
+                $merged['date_end'] = $value;
 
                 continue;
             }
@@ -923,10 +943,25 @@ final class TableRequestValidator
      */
     private function normalizeRawInput(array $input, array $visibleFilters): array
     {
-        foreach (['page', 'cursor', 'per_page', 'tab', 'group_by', 'view', 'mode'] as $scalarKey) {
+        foreach (['page', 'cursor', 'per_page', 'tab', 'group_by', 'view', 'mode', 'date_start', 'calendar_start', 'date_end', 'calendar_end', 'date_period'] as $scalarKey) {
             if (array_key_exists($scalarKey, $input) && $input[$scalarKey] === '') {
                 $input[$scalarKey] = null;
             }
+        }
+
+        if (array_key_exists('calendar_start', $input) && ($input['date_start'] ?? null) === null) {
+            $input['date_start'] = $input['calendar_start'];
+        }
+        unset($input['calendar_start']);
+
+        if (array_key_exists('calendar_end', $input) && ($input['date_end'] ?? null) === null) {
+            $input['date_end'] = $input['calendar_end'];
+        }
+        unset($input['calendar_end']);
+
+        if (array_key_exists('date_period', $input) && is_string($input['date_period'])) {
+            $trimmedPeriod = strtolower(trim($input['date_period']));
+            $input['date_period'] = $trimmedPeriod === '' ? null : $trimmedPeriod;
         }
 
         if (array_key_exists('presets', $input) && ! array_key_exists('filter_presets', $input)) {
@@ -1096,6 +1131,9 @@ final class TableRequestValidator
                 : ['nullable', 'prohibited'],
             'view' => ['nullable', 'string', 'max:128'],
             'mode' => ['nullable', 'string', 'max:64', Rule::in($allowedModes)],
+            'date_start' => ['nullable', 'date'],
+            'date_end' => ['nullable', 'date', 'after_or_equal:date_start'],
+            'date_period' => ['nullable', 'string', Rule::in(DateWindowResolver::PERIODS)],
         ];
 
         if ($searchConfig !== null) {
@@ -1273,6 +1311,20 @@ final class TableRequestValidator
                 continue;
             }
 
+            if ($failedKey === 'date_start') {
+                Arr::forget($queryParams, $prefix !== null ? "{$prefix}.date_start" : 'date_start');
+                Arr::forget($queryParams, $prefix !== null ? "{$prefix}.calendar_start" : 'calendar_start');
+
+                continue;
+            }
+
+            if ($failedKey === 'date_end') {
+                Arr::forget($queryParams, $prefix !== null ? "{$prefix}.date_end" : 'date_end');
+                Arr::forget($queryParams, $prefix !== null ? "{$prefix}.calendar_end" : 'calendar_end');
+
+                continue;
+            }
+
             $fullPath = $prefix !== null ? "{$prefix}.{$failedKey}" : $failedKey;
             Arr::forget($queryParams, $fullPath);
         }
@@ -1331,7 +1383,7 @@ final class TableRequestValidator
      * @param  list<Filter<Model>>  $visibleFilters
      * @param  list<TableTab>  $authorizedTabs
      * @param  array<string, mixed>  $validated
-     * @param  array{allowed: list<string>, default: string}|null  $modeConfig
+     * @param  array{allowed: list<string>, default: string, date_paginated?: array<string, bool>}|null  $modeConfig
      * @param  array{allowed: list<string>, default: string|null}|null  $groupConfig
      * @param  array<string, mixed>  $rawInput
      */
@@ -1378,7 +1430,19 @@ final class TableRequestValidator
             }
         }
 
-        $sorts = $this->resolveSortClauses($config, $visibleColumns, $validated, $activeTab);
+        $allowedModes = $modeConfig['allowed'] ?? ['table'];
+        $defaultMode = $modeConfig['default'] ?? 'table';
+        $tabMode = $activeTab?->getViewMode();
+        $fallbackMode = ($tabMode !== null && in_array($tabMode, $allowedModes, true))
+            ? $tabMode
+            : $defaultMode;
+
+        $mode = isset($validated['mode']) && is_string($validated['mode']) && $validated['mode'] !== ''
+            ? $validated['mode']
+            : $fallbackMode;
+
+        $isDatePaginated = (bool) ($modeConfig['date_paginated'][$mode] ?? false);
+        $sorts = $this->resolveSortClauses($config, $visibleColumns, $validated, $activeTab, skipDefaultSort: $isDatePaginated);
         $search = $table->search() !== null && isset($validated['search']) && is_string($validated['search'])
             ? $validated['search']
             : '';
@@ -1402,16 +1466,17 @@ final class TableRequestValidator
         $view = isset($validated['view']) && is_string($validated['view']) && $validated['view'] !== ''
             ? $validated['view']
             : null;
-        $allowedModes = $modeConfig['allowed'] ?? ['table'];
-        $defaultMode = $modeConfig['default'] ?? 'table';
-        $tabMode = $activeTab?->getViewMode();
-        $fallbackMode = ($tabMode !== null && in_array($tabMode, $allowedModes, true))
-            ? $tabMode
-            : $defaultMode;
 
-        $mode = isset($validated['mode']) && is_string($validated['mode']) && $validated['mode'] !== ''
-            ? $validated['mode']
-            : $fallbackMode;
+        $timezone = $config->resolveTimezone($request);
+        $dateStart = isset($validated['date_start']) && is_string($validated['date_start']) && trim($validated['date_start']) !== ''
+            ? CarbonImmutable::parse(trim($validated['date_start']), $timezone)->setTimezone($timezone)->toDateString()
+            : null;
+        $dateEnd = isset($validated['date_end']) && is_string($validated['date_end']) && trim($validated['date_end']) !== ''
+            ? CarbonImmutable::parse(trim($validated['date_end']), $timezone)->setTimezone($timezone)->toDateString()
+            : null;
+        $datePeriod = isset($validated['date_period']) && is_string($validated['date_period']) && $validated['date_period'] !== ''
+            ? strtolower(trim($validated['date_period']))
+            : null;
 
         return new TableQueryState(
             page: $page,
@@ -1426,7 +1491,10 @@ final class TableRequestValidator
             view: $view,
             mode: $mode,
             now: CarbonImmutable::now('UTC')->toIso8601ZuluString(),
-            timezone: $config->resolveTimezone($request),
+            timezone: $timezone,
+            dateStart: $dateStart,
+            dateEnd: $dateEnd,
+            datePeriod: $datePeriod,
         );
     }
 
@@ -1440,6 +1508,7 @@ final class TableRequestValidator
         array $visibleColumns,
         array $validated,
         ?TableTab $activeTab = null,
+        bool $skipDefaultSort = false,
     ): array {
         if (isset($validated['sort']) && is_array($validated['sort']) && $validated['sort'] !== []) {
             $seen = [];
@@ -1464,6 +1533,10 @@ final class TableRequestValidator
             if ($clauses !== []) {
                 return $clauses;
             }
+        }
+
+        if ($skipDefaultSort) {
+            return [];
         }
 
         if ($activeTab !== null && $activeTab->getSort() !== null) {
@@ -1587,14 +1660,14 @@ final class TableRequestValidator
     }
 
     /**
-     * @return array{allowed: list<string>, default: string}
+     * @return array{allowed: list<string>, default: string, date_paginated: array<string, bool>}
      */
     private function resolveModeConfig(TableBuilder $builder, Request $request): array
     {
         $declared = $builder->viewModes();
 
         if ($declared === []) {
-            return ['allowed' => ['table'], 'default' => 'table'];
+            return ['allowed' => ['table'], 'default' => 'table', 'date_paginated' => []];
         }
 
         $authorized = array_values(array_filter(
@@ -1603,22 +1676,28 @@ final class TableRequestValidator
         ));
 
         if ($authorized === []) {
-            return ['allowed' => ['table'], 'default' => 'table'];
+            return ['allowed' => ['table'], 'default' => 'table', 'date_paginated' => []];
         }
 
         $allowed = [];
         $default = $authorized[0]->key();
+        $datePaginated = [];
 
         foreach ($authorized as $mode) {
             $key = $mode->key();
             $allowed[] = $key;
+            $datePaginated[$key] = $mode->isDatePaginated();
 
             if ($mode->isDefault()) {
                 $default = $key;
             }
         }
 
-        return ['allowed' => array_values(array_unique($allowed)), 'default' => $default];
+        return [
+            'allowed' => array_values(array_unique($allowed)),
+            'default' => $default,
+            'date_paginated' => $datePaginated,
+        ];
     }
 
     /**

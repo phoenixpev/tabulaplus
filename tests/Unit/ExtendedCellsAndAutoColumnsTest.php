@@ -120,7 +120,11 @@ final class ExtendedCellsAndAutoColumnsTest extends TestCase
             'empty_text' => '—',
             'max_length' => 25,
             'show_tooltip' => false,
+            'tooltip' => false,
             'expandable' => true,
+            'info_button' => true,
+            'full_text_display' => 'hover',
+            'modal_title' => null,
         ], $truncated->schemaProps($request));
 
         $stack = StackCell::make()->subtitle('email')->subtitleMonospace()->truncate(false);

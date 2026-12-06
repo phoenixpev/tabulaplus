@@ -5,9 +5,10 @@ declare(strict_types=1);
 namespace Tabula\Components\Cells;
 
 use Illuminate\Http\Request;
+use Tabula\Enums\FullTextDisplay;
 
 /**
- * Truncated text cell component ("tabula:truncated-text") with optional tooltip and inline expand toggle.
+ * Truncated text cell component ("tabula:truncated-text") with optional tooltip, info button, and full-text display mode.
  *
  * @template TRow of mixed = \Illuminate\Database\Eloquent\Model
  *
@@ -20,6 +21,12 @@ class TruncatedTextCell extends TextCell
     protected bool $showTooltip = true;
 
     protected bool $expandable = false;
+
+    protected bool $infoButton = true;
+
+    protected FullTextDisplay $fullTextDisplay = FullTextDisplay::Hover;
+
+    protected ?string $modalTitle = null;
 
     public function component(): string
     {
@@ -47,6 +54,27 @@ class TruncatedTextCell extends TextCell
         return $this;
     }
 
+    public function showFullTextIn(FullTextDisplay $display = FullTextDisplay::Hover): static
+    {
+        $this->fullTextDisplay = $display;
+
+        return $this;
+    }
+
+    public function infoButton(bool $enabled = true): static
+    {
+        $this->infoButton = $enabled;
+
+        return $this;
+    }
+
+    public function modalTitle(?string $title = null): static
+    {
+        $this->modalTitle = $title;
+
+        return $this;
+    }
+
     /**
      * @return array{
      *     monospace: bool,
@@ -54,7 +82,11 @@ class TruncatedTextCell extends TextCell
      *     empty_text: string|null,
      *     max_length: int,
      *     show_tooltip: bool,
+     *     tooltip: bool,
      *     expandable: bool,
+     *     info_button: bool,
+     *     full_text_display: 'hover'|'popover'|'modal',
+     *     modal_title: string|null,
      * }
      */
     public function schemaProps(Request $request): array
@@ -63,7 +95,11 @@ class TruncatedTextCell extends TextCell
             ...parent::schemaProps($request),
             'max_length' => $this->maxLength,
             'show_tooltip' => $this->showTooltip,
+            'tooltip' => $this->showTooltip,
             'expandable' => $this->expandable,
+            'info_button' => $this->infoButton,
+            'full_text_display' => $this->fullTextDisplay->value,
+            'modal_title' => $this->modalTitle,
         ];
     }
 }
