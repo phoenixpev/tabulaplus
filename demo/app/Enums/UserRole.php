@@ -19,6 +19,11 @@ enum UserRole: string
         };
     }
 
+    public function canMutate(): bool
+    {
+        return $this === self::Admin || $this === self::Manager;
+    }
+
     /**
      * @return list<string>
      */

@@ -1,6 +1,13 @@
 import type { PageProps } from '@inertiajs/core'
+import type { DataTableUiClasses } from '@tabula'
 import type { CountStrategy, TransportMode } from '@tabula/headless'
 import type { OrderCategory, OrderStatus } from '@/types/orders'
+
+/**
+ * Mapped object alias preserving exact properties of generated `tabula.d.ts` cell interfaces
+ * while providing an implicit index signature required by `Record<string, unknown>` generics.
+ */
+export type TabulaCellRecord<T> = { [K in keyof T]: T[K] }
 
 export interface DemoOrderCells extends Record<string, unknown> {
     order_number: string
@@ -62,6 +69,67 @@ export interface DemoSharedPageProps extends PageProps {
     demoNav?: DemoNavItem[]
 }
 
+export interface DemoRevealLogEntry {
+    id: number
+    order_id: number | null
+    event: string
+    actor_name: string
+    description: string
+    column: string | null
+    created_at: string
+}
+
+export interface DemoTeamSummary {
+    id: number
+    name: string
+    slug: string
+    region: string
+}
+
+export interface DemoScheduledExportPreview {
+    key: string
+    table: string
+    cron: string
+    timezone: string
+    format: string
+    scope: string
+    filename: string | null
+    delivery_target: string
+    next_run_at: string
+}
+
+export type DemoThemeKey = 'default' | 'minimal' | 'bordered' | 'striped' | 'compact-ops'
+
+export const DEMO_THEME_PRESETS: Record<DemoThemeKey, DataTableUiClasses> = {
+    default: {},
+    minimal: {
+        root: 'rounded-lg border border-transparent bg-tabula-surface shadow-none',
+        toolbar: 'border-b border-tabula-border/60 bg-transparent px-3 py-2.5',
+        thead: 'border-b border-tabula-border bg-transparent text-[11px] tracking-wider',
+        tr: 'hover:bg-tabula-surface-subtle/50',
+        pagination: 'border-t border-tabula-border/60 bg-transparent',
+    },
+    bordered: {
+        root: 'rounded-md border-2 border-tabula-border bg-tabula-surface shadow-none',
+        thead: 'border-b-2 border-tabula-border bg-tabula-surface-subtle',
+        th: 'border-e border-tabula-border last:border-e-0',
+        td: 'border-e border-tabula-border/80 last:border-e-0',
+        tr: 'border-b border-tabula-border',
+    },
+    striped: {
+        root: 'rounded-tabula border border-tabula-border bg-tabula-surface shadow-xs',
+        thead: 'border-b border-tabula-border bg-tabula-surface-subtle',
+        tr: 'even:bg-tabula-surface-subtle/60 hover:bg-tabula-accent/5',
+    },
+    'compact-ops': {
+        root: 'rounded-md border border-tabula-border bg-tabula-surface shadow-xs',
+        toolbar: 'px-3 py-2 gap-2',
+        th: 'px-2.5 py-1.5 text-[11px]',
+        td: 'px-2.5 py-1.5 text-xs',
+        pagination: 'px-3 py-2 text-xs',
+    },
+}
+
 export const DEMO_PERSONA_OPTIONS: DemoPersonaOption[] = [
     { role: 'admin', label: 'Admin', summary: 'Full access' },
     { role: 'manager', label: 'Manager', summary: 'Team ops' },
@@ -85,7 +153,7 @@ export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
         href: '/demo/components',
         milestone: 'M2',
         description: '24 Built-in Cells & Custom Stepper',
-        status: 'upcoming',
+        status: 'live',
         active: false,
     },
     {
@@ -94,7 +162,7 @@ export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
         href: '/demo/actions',
         milestone: 'M2',
         description: 'Action Primitives, Cohorts & Precognition',
-        status: 'upcoming',
+        status: 'live',
         active: false,
     },
     {
@@ -103,7 +171,7 @@ export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
         href: '/demo/views-and-io',
         milestone: 'M3',
         description: 'Saved Views, Multi-Table & CSV/XLSX',
-        status: 'upcoming',
+        status: 'live',
         active: false,
     },
     {
@@ -112,7 +180,7 @@ export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
         href: '/demo/details-and-querying',
         milestone: 'M4',
         description: 'Drawers, Scope Chains & Aggregates',
-        status: 'upcoming',
+        status: 'live',
         active: false,
     },
     {
@@ -121,7 +189,7 @@ export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
         href: '/demo/view-modes',
         milestone: 'M5',
         description: 'Kanban, Calendar, Maps & Batch Edit',
-        status: 'upcoming',
+        status: 'live',
         active: false,
     },
     {
@@ -130,7 +198,7 @@ export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
         href: '/demo/extensions',
         milestone: 'M6',
         description: 'Public Embeds, Caching & Diff Modal',
-        status: 'upcoming',
+        status: 'live',
         active: false,
     },
     {

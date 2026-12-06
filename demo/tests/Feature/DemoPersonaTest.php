@@ -42,12 +42,12 @@ class DemoPersonaTest extends TestCase
                     'status' => 'live',
                     'active' => false,
                 ])
-                ->where('demoNav.1.status', 'upcoming')
-                ->where('demoNav.2.status', 'upcoming')
-                ->where('demoNav.3.status', 'upcoming')
-                ->where('demoNav.4.status', 'upcoming')
-                ->where('demoNav.5.status', 'upcoming')
-                ->where('demoNav.6.status', 'upcoming')
+                ->where('demoNav.1.status', 'live')
+                ->where('demoNav.2.status', 'live')
+                ->where('demoNav.3.status', 'live')
+                ->where('demoNav.4.status', 'live')
+                ->where('demoNav.5.status', 'live')
+                ->where('demoNav.6.status', 'live')
                 ->where('demoNav.7', [
                     'key' => 'headless',
                     'label' => 'Headless Markup',
@@ -114,11 +114,11 @@ class DemoPersonaTest extends TestCase
         $this->seed(DemoShowcaseSeeder::class);
 
         $response = $this
-            ->from('/?page=2')
+            ->from('/orders?page=2')
             ->post(route('demo.persona.store'), ['persona' => 'admin']);
 
         $response->assertStatus(303)
-            ->assertRedirect('/?page=2')
+            ->assertRedirect('/orders?page=2')
             ->assertSessionHas('demo.persona', 'admin');
     }
 
@@ -153,7 +153,7 @@ class DemoPersonaTest extends TestCase
                 ->component('Demo/Orders', shouldExist: is_file(resource_path('js/Pages/Demo/Orders.vue')))
                 ->where('demoNav.0.status', 'live')
                 ->where('demoNav.0.active', true)
-                ->where('demoNav.1.status', 'upcoming')
+                ->where('demoNav.1.status', 'live')
                 ->where('demoNav.1.active', false)
                 ->where('demoNav.7.status', 'live')
                 ->where('demoNav.7.active', false)
