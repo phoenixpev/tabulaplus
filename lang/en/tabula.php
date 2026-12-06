@@ -295,6 +295,11 @@ return [
         'multiple_of' => 'Must be a multiple of :value.',
         'prohibited' => ':Attribute cannot be changed.',
         'bulk_fields_required' => 'Please choose at least one field to update.',
+        'relation_not_editable' => 'This field cannot be edited directly here.',
+        'relation_collection_not_editable' => 'Multiple linked items cannot be edited inline in a single cell.',
+        'related_record_missing' => 'There is no linked record to update yet.',
+        'related_record_not_found' => 'The selected option could not be found.',
+        'invalid_morph_target' => 'Please choose one of the available options.',
     ],
 
     'accessibility' => [
