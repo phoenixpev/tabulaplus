@@ -22,15 +22,19 @@ use ReflectionNamedType;
 use ReflectionUnionType;
 use Tabula\Components\CellComponent;
 use Tabula\Components\Cells\MaskedTextCell;
+use Tabula\Components\Cells\TagListCell;
 use Tabula\Components\Cells\TextCell;
 use Tabula\Components\ComponentInteraction;
+use Tabula\Components\CustomCell;
 use Tabula\Enums\Alignment;
 use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PinPosition;
 use Tabula\Enums\WrapMode;
 use Tabula\Exceptions\InvalidEditableColumnException;
+use Tabula\Exports\ExportValueExtractor;
 use Tabula\Summaries\Summarizer;
 use Tabula\Support\JsonPathSql;
+use Traversable;
 use UnitEnum;
 
 /**
@@ -67,6 +71,9 @@ class Column
 
     /** @var list<string> */
     protected array $eagerLoads = [];
+
+    /** @var array<string, array<class-string<Model>, list<string>|string>> */
+    protected array $morphEagerLoads = [];
 
     protected bool|Closure $sortable = false;
 
@@ -115,6 +122,8 @@ class Column
     protected bool $exportable = true;
 
     protected ?Closure $exportFormatter = null;
+
+    protected string $exportSeparator = ', ';
 
     /** @var array<string, mixed> */
     protected array $meta = [];
@@ -233,6 +242,29 @@ class Column
     public function with(array|string $relations): static
     {
         $this->eagerLoads = array_values(is_array($relations) ? $relations : [$relations]);
+
+        return $this;
+    }
+
+    /**
+     * @param  array<class-string<Model>, list<string>|string>  $morphMap
+     */
+    public function withMorph(string $relation, array $morphMap): static
+    {
+        $existing = $this->morphEagerLoads[$relation] ?? [];
+
+        foreach ($morphMap as $morphClass => $relations) {
+            $normalized = is_array($relations) ? $relations : [$relations];
+
+            if (isset($existing[$morphClass])) {
+                $previous = is_array($existing[$morphClass]) ? $existing[$morphClass] : [$existing[$morphClass]];
+                $existing[$morphClass] = array_merge($previous, $normalized);
+            } else {
+                $existing[$morphClass] = $normalized;
+            }
+        }
+
+        $this->morphEagerLoads[$relation] = $existing;
 
         return $this;
     }
@@ -391,6 +423,18 @@ class Column
         return $this;
     }
 
+    public function exportSeparator(string $separator = ', '): static
+    {
+        $this->exportSeparator = $separator;
+
+        return $this;
+    }
+
+    public function getExportSeparator(): string
+    {
+        return $this->exportSeparator;
+    }
+
     /**
      * @param  array<string, mixed>  $meta
      */
@@ -541,7 +585,31 @@ class Column
      */
     public function getEagerLoads(): array
     {
-        return $this->eagerLoads;
+        if ($this->jsonPath !== null) {
+            return $this->eagerLoads;
+        }
+
+        $wildcardLoad = ExportValueExtractor::extractWildcardEagerLoad($this->attribute);
+
+        if ($wildcardLoad === null) {
+            return $this->eagerLoads;
+        }
+
+        foreach ($this->eagerLoads as $declared) {
+            if (explode(':', $declared, 2)[0] === $wildcardLoad) {
+                return $this->eagerLoads;
+            }
+        }
+
+        return [...$this->eagerLoads, $wildcardLoad];
+    }
+
+    /**
+     * @return array<string, array<class-string<Model>, list<string>|string>>
+     */
+    public function getMorphEagerLoads(): array
+    {
+        return $this->morphEagerLoads;
     }
 
     public function isSortable(): bool
@@ -687,16 +755,49 @@ class Column
     {
         $raw = $this->extractValue($row);
 
+        if ($this->component instanceof MaskedTextCell && ! $this->component->allowsExportUnmasked($request)) {
+            return $this->component->serializeValue($raw, $row);
+        }
+
         if ($this->exportFormatter !== null) {
             return ($this->exportFormatter)($raw, $row, $request);
         }
 
         if ($this->component instanceof MaskedTextCell) {
-            if ($this->component->allowsExportUnmasked($request)) {
+            return $this->normalizeExportValue($raw);
+        }
+
+        if ($this->component instanceof CustomCell) {
+            return $this->normalizeExportValue($this->component->serializeValue($raw, $row));
+        }
+
+        if ($this->component instanceof TagListCell) {
+            $isNested = false;
+
+            if (is_array($raw) || $raw instanceof Traversable) {
+                foreach ($raw as $item) {
+                    if (is_array($item) || $item instanceof Traversable) {
+                        $isNested = true;
+
+                        break;
+                    }
+                }
+            }
+
+            if ($isNested) {
                 return $this->normalizeExportValue($raw);
             }
 
-            return $this->component->serializeValue($raw, $row);
+            return $this->normalizeExportValue($this->component->serializeValue($raw, $row));
+        }
+
+        if (
+            $raw instanceof Traversable
+            || $raw instanceof Model
+            || is_array($raw)
+            || ($this->component instanceof TextCell && $raw instanceof DateTimeInterface)
+        ) {
+            return $this->normalizeExportValue($raw);
         }
 
         return $this->normalizeExportValue($this->component->serializeValue($raw, $row));
@@ -704,46 +805,7 @@ class Column
 
     private function normalizeExportValue(mixed $value): mixed
     {
-        if ($value === null || is_scalar($value)) {
-            return $value;
-        }
-
-        if ($value instanceof BackedEnum) {
-            return $value->value;
-        }
-
-        if ($value instanceof UnitEnum) {
-            return $value->name;
-        }
-
-        if ($value instanceof DateTimeInterface) {
-            return $value->format(DateTimeInterface::ATOM);
-        }
-
-        if (is_array($value)) {
-            $scalarItems = [];
-            $allScalar = true;
-
-            foreach ($value as $item) {
-                if (! is_scalar($item) && $item !== null) {
-                    $allScalar = false;
-
-                    break;
-                }
-
-                $scalarItems[] = (string) ($item ?? '');
-            }
-
-            return $allScalar
-                ? implode(', ', $scalarItems)
-                : json_encode($value, JSON_THROW_ON_ERROR);
-        }
-
-        if (is_object($value) && method_exists($value, '__toString')) {
-            return (string) $value;
-        }
-
-        return json_encode($value, JSON_THROW_ON_ERROR);
+        return ExportValueExtractor::normalize($value, $this->exportSeparator);
     }
 
     /**
@@ -941,7 +1003,7 @@ class Column
             return data_get($row, str_replace('->', '.', $this->jsonPath));
         }
 
-        return data_get($row, $this->attribute);
+        return ExportValueExtractor::extract($row, $this->attribute);
     }
 
     /**
