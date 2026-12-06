@@ -51,6 +51,8 @@ export interface DemoPersonaOption {
     summary: string
 }
 
+export type DemoPrefillPreset = 'all' | 'query' | 'rows' | 'selection' | 'drafts'
+
 export type DemoNavStatus = 'live' | 'upcoming'
 
 export interface DemoNavItem {
@@ -207,6 +209,15 @@ export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
         href: '/demo/headless',
         milestone: 'M1',
         description: 'Pure @tabula/headless Custom UI',
+        status: 'live',
+        active: false,
+    },
+    {
+        key: 'prefill',
+        label: 'Pre-Filled Tables',
+        href: '/demo/prefill',
+        milestone: 'M7',
+        description: 'Query State, Rows, Cohorts & Draft Edits',
         status: 'live',
         active: false,
     },
