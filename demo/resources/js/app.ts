@@ -4,9 +4,13 @@ import { createInertiaApp } from '@inertiajs/vue3'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { TabulaPlugin } from '@tabula'
 import ChannelPillCell from '@/components/tabula/ChannelPillCell.vue'
+import CompactLedgerView from '@/components/tabula/CompactLedgerView.vue'
 import InvoiceStripView from '@/components/tabula/InvoiceStripView.vue'
+import OrderMarginCell from '@/components/tabula/OrderMarginCell.vue'
 import OrderPayloadModal from '@/components/tabula/OrderPayloadModal.vue'
+import PriorityRatingCell from '@/components/tabula/PriorityRatingCell.vue'
 import QuantityStepperCell from '@/components/tabula/QuantityStepperCell.vue'
+import SlaCountdownCell from '@/components/tabula/SlaCountdownCell.vue'
 import { DEMO_THEME_PRESETS } from '@/types/demo'
 import { createApp, createSSRApp, h } from 'vue'
 
@@ -41,9 +45,13 @@ createInertiaApp({
                     'demo:quantity-stepper': QuantityStepperCell,
                     'demo:channel-pill': ChannelPillCell,
                     'demo:order-payload-modal': OrderPayloadModal,
+                    'demo:sla-countdown': SlaCountdownCell,
+                    'demo:order-margin': OrderMarginCell,
+                    'demo:priority-rating': PriorityRatingCell,
                 },
                 views: {
                     'demo:view-invoice-strip': InvoiceStripView,
+                    'demo:compact-ledger': CompactLedgerView,
                 },
                 themes: DEMO_THEME_PRESETS,
             })
