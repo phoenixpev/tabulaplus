@@ -80,14 +80,15 @@ final class ArtisanCliSuiteTest extends TestCase
             ])->assertExitCode(0);
 
             $viteContents = $files->get($tmpDir.'/vite.config.ts');
-            $this->assertStringContainsString('vite-plugin.mjs', $viteContents);
+            $this->assertStringContainsString('./vendor/resurgencebird/tabulaplus/resources/js/vite-plugin.mjs', $viteContents);
             $this->assertStringContainsString('tabula()', $viteContents);
 
             $tsconfig = json_decode($files->get($tmpDir.'/tsconfig.json'), true);
             $this->assertSame(['./vendor/resurgencebird/tabulaplus/resources/js/index.ts'], $tsconfig['compilerOptions']['paths']['@tabula']);
+            $this->assertSame(['./vendor/resurgencebird/tabulaplus/resources/js/*'], $tsconfig['compilerOptions']['paths']['@tabula/*']);
 
             $appCss = $files->get($tmpDir.'/resources/css/app.css');
-            $this->assertStringContainsString('tabula.css', $appCss);
+            $this->assertStringContainsString('../../vendor/resurgencebird/tabulaplus/resources/css/tabula.css', $appCss);
 
             $publishedCfg = $files->get($tmpDir.'/config/tabula.php');
             $this->assertStringContainsString("'transport' => env('TABULA_TRANSPORT', 'inertia')", $publishedCfg);

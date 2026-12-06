@@ -80,44 +80,68 @@ const snippets = computed<readonly InstallSnippet[]>(() => [
 composer require resurgencebird/tabulaplus:dev-master`,
     },
     {
-        id: 'vite',
+        id: 'npm',
         step: 'Step 2',
+        title: 'Install Frontend Peer Dependencies',
+        filename: 'npm install',
+        description:
+            'Install Vue 3, Inertia, and TanStack Table, plus TanStack Query if you use the query transport.',
+        code: `npm install vue @inertiajs/vue3 @tanstack/vue-table
+npm install @tanstack/vue-query`,
+    },
+    {
+        id: 'vite',
+        step: 'Step 3',
         title: 'Register Vite Plugin',
         filename: 'vite.config.ts',
         description:
             'Resolves @tabula aliases, ejected component overrides, and virtual:tabula-env automatically.',
-        code: `import { defineConfig } from 'vite'
+        code: `import inertia from '@inertiajs/vite'
+import tailwindcss from '@tailwindcss/vite'
+import vue from '@vitejs/plugin-vue'
+import laravel from 'laravel-vite-plugin'
+import { defineConfig } from 'vite'
 import tabula from './vendor/resurgencebird/tabulaplus/resources/js/vite-plugin.mjs'
 
 export default defineConfig({
     plugins: [
-        // ...laravel(), vue(), inertia(), tailwindcss()
+        laravel({
+            input: ['resources/css/app.css', 'resources/js/app.ts'],
+            refresh: true,
+        }),
+        vue(),
+        inertia(),
+        tailwindcss(),
         tabula(),
     ],
 })`,
     },
     {
         id: 'tsconfig',
-        step: 'Step 3',
+        step: 'Step 4',
         title: 'Configure TypeScript Paths',
         filename: 'tsconfig.json',
         description:
             'Enable strict TypeScript resolution for @tabula imports and virtual:tabula-env declarations.',
         code: `{
     "compilerOptions": {
+        "types": ["vite/client"],
+        "skipLibCheck": true,
         "paths": {
             "@tabula": ["./vendor/resurgencebird/tabulaplus/resources/js/index.ts"],
             "@tabula/*": ["./vendor/resurgencebird/tabulaplus/resources/js/*"]
         }
     },
     "include": [
+        "resources/js/**/*.ts",
+        "resources/js/**/*.vue",
         "./vendor/resurgencebird/tabulaplus/resources/js/env.d.ts"
     ]
 }`,
     },
     {
         id: 'css',
-        step: 'Step 4',
+        step: 'Step 5',
         title: 'Import Tabula Stylesheet',
         filename: 'resources/css/app.css',
         description:
@@ -127,7 +151,7 @@ export default defineConfig({
     },
     {
         id: 'artisan',
-        step: 'Step 5',
+        step: 'Step 6',
         title: 'Publish Config & Run Installer',
         filename: 'php artisan tabula:install',
         description:

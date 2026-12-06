@@ -13,10 +13,10 @@
     ],
     "require": {
         "php": "^8.3",
-        "resurgencebird/tabulaplus": "dev-master",
         "inertiajs/inertia-laravel": "^3.0",
         "laravel/framework": "^13.17",
-        "laravel/tinker": "^3.0"
+        "laravel/tinker": "^3.0",
+        "resurgencebird/tabulaplus": "dev-master"
     },
     "require-dev": {
         "fakerphp/faker": "^1.23",
