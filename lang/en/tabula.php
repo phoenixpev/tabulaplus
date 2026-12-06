@@ -300,6 +300,7 @@ return [
         'related_record_missing' => 'There is no linked record to update yet.',
         'related_record_not_found' => 'The selected option could not be found.',
         'invalid_morph_target' => 'Please choose one of the available options.',
+        'invalid_nested_relation_token' => 'Please choose a valid option in Parent > Child format.',
     ],
 
     'accessibility' => [

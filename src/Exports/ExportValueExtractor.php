@@ -10,7 +10,9 @@ use DateTimeInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Tabula\Columns\Column;
+use Throwable;
 use Traversable;
 use UnitEnum;
 
@@ -245,6 +247,57 @@ final class ExportValueExtractor
     }
 
     /**
+     * Extract and format a 2-level relationship hierarchy (e.g. "Parent > Child") joined by $separator.
+     */
+    public static function extractHierarchy(
+        mixed $row,
+        string $relationPath,
+        string $parentAttr,
+        string $childAttr,
+        string $pathDelimiter = ' > ',
+        string $separator = ', ',
+    ): string {
+        $segments = explode('.', $relationPath);
+
+        if (count($segments) !== 2 || $segments[0] === '' || $segments[1] === '') {
+            return '';
+        }
+
+        [$parentRel, $childRel] = $segments;
+        $parents = self::readHierarchyBranch($row, $parentRel);
+
+        if ($parents === []) {
+            return '';
+        }
+
+        $entries = [];
+
+        foreach ($parents as $parent) {
+            $parentStr = self::extractHierarchyAttribute($parent, $parentAttr, $separator);
+
+            if ($parentStr === null) {
+                continue;
+            }
+
+            foreach (self::readHierarchyBranch($parent, $childRel) as $child) {
+                $childStr = self::extractHierarchyAttribute($child, $childAttr, $separator);
+
+                if ($childStr === null) {
+                    continue;
+                }
+
+                $entry = $parentStr.$pathDelimiter.$childStr;
+
+                if (! in_array($entry, $entries, true)) {
+                    $entries[] = $entry;
+                }
+            }
+        }
+
+        return implode($separator, $entries);
+    }
+
+    /**
      * Normalize extracted scalar, enum, date, Traversable, Eloquent Model, TagListCell, or nested list values for export.
      */
     public static function normalize(mixed $value, string $separator = ', '): mixed
@@ -336,17 +389,35 @@ final class ExportValueExtractor
             static fn (string $segment): bool => $segment !== '',
         ));
 
-        while ($segments !== []) {
-            $candidate = implode('.', $segments);
+        $current = $rootModel;
+        $validSegments = [];
 
-            if (Column::isValidRelationPath($rootModel, $candidate)) {
-                return $candidate;
+        foreach ($segments as $segment) {
+            if (! Column::isSafeRelationMethod($current, $segment)) {
+                break;
             }
 
-            array_pop($segments);
+            try {
+                $relation = Relation::noConstraints(static fn (): mixed => $current->{$segment}());
+            } catch (Throwable) {
+                break;
+            }
+
+            if (! $relation instanceof Relation) {
+                break;
+            }
+
+            $validSegments[] = $segment;
+
+            // Cannot auto-eager-load nested relations beyond a MorphTo hop on a multi-row Builder; callers use withMorph().
+            if ($relation instanceof MorphTo) {
+                break;
+            }
+
+            $current = $relation->getRelated();
         }
 
-        return null;
+        return $validSegments !== [] ? implode('.', $validSegments) : null;
     }
 
     /**
@@ -430,5 +501,56 @@ final class ExportValueExtractor
         }
 
         $parts[] = json_encode($leaf, JSON_THROW_ON_ERROR);
+    }
+
+    /**
+     * @return list<mixed>
+     */
+    private static function readHierarchyBranch(mixed $owner, string $relation): array
+    {
+        if ($owner instanceof Model) {
+            if (! Column::isSafeRelationMethod($owner, $relation)) {
+                return [];
+            }
+
+            $branch = $owner->relationLoaded($relation)
+                ? $owner->getRelation($relation)
+                : $owner->getRelationValue($relation);
+        } else {
+            $branch = data_get($owner, $relation);
+        }
+
+        if ($branch === null) {
+            return [];
+        }
+
+        if ($branch instanceof Model || (is_array($branch) && ! array_is_list($branch))) {
+            return [$branch];
+        }
+
+        if ($branch instanceof Traversable) {
+            return iterator_to_array($branch, false);
+        }
+
+        return is_array($branch) ? array_values($branch) : [];
+    }
+
+    private static function extractHierarchyAttribute(mixed $item, string $attribute, string $separator): ?string
+    {
+        $raw = ($item instanceof Model && ! str_contains($attribute, '.'))
+            ? $item->getAttribute($attribute)
+            : data_get($item, $attribute);
+
+        $normalized = self::normalize($raw, $separator);
+
+        if ($normalized === null || $normalized === '') {
+            return null;
+        }
+
+        if (is_bool($normalized)) {
+            return $normalized ? 'true' : 'false';
+        }
+
+        return is_scalar($normalized) ? (string) $normalized : null;
     }
 }

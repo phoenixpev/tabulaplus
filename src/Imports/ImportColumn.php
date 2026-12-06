@@ -324,6 +324,50 @@ class ImportColumn
         return $this;
     }
 
+    /**
+     * @param  class-string<Model>  $parentModelClass
+     * @param  class-string<Model>  $childModelClass
+     * @param  array<string, mixed>|Closure  $parentDefaults
+     * @param  array<string, mixed>|Closure  $childDefaults
+     */
+    public function nestedRelation(
+        string $relationPath,
+        string $parentModelClass,
+        string $childModelClass,
+        string $parentLookup = 'name',
+        string $childLookup = 'name',
+        string $pathDelimiter = ' > ',
+        string $separator = ',',
+        bool $createIfMissing = false,
+        bool $detach = true,
+        ?Closure $scope = null,
+        array|Closure $parentDefaults = [],
+        array|Closure $childDefaults = [],
+    ): static {
+        $segments = array_map('trim', explode('.', trim($relationPath)));
+        $normalizedPath = count($segments) === 2 && $segments[0] !== '' && $segments[1] !== ''
+            ? $segments[0].'.'.$segments[1]
+            : $relationPath;
+
+        $this->relationSpec = new ImportRelationSpec(
+            kind: ImportRelationSpec::KIND_NESTED_RELATION,
+            relation: $normalizedPath,
+            separator: $separator,
+            createIfMissing: $createIfMissing,
+            detach: $detach,
+            scope: $scope,
+            parentModelClass: $parentModelClass,
+            childModelClass: $childModelClass,
+            parentLookup: $parentLookup,
+            childLookup: $childLookup,
+            pathDelimiter: $pathDelimiter,
+            parentDefaults: $parentDefaults,
+            childDefaults: $childDefaults,
+        );
+
+        return $this;
+    }
+
     public function getRelationSpec(): ?ImportRelationSpec
     {
         return $this->relationSpec;

@@ -115,7 +115,7 @@ final class TableExportsRelationsTest extends TestCase
             }
         };
 
-        $query = RelOrder::query()->with(['items:id,order_id,sku']);
+        $query = ExpRelOrder::query()->with(['items:id,order_id,sku']);
         ExportValueExtractor::applyColumnEagerLoads($query, [
             TextColumn::make('items.*.product.name'),
             TextColumn::make('payload.*.code'),
@@ -129,16 +129,16 @@ final class TableExportsRelationsTest extends TestCase
         $this->assertArrayNotHasKey('payload', $eagerLoads);
 
         // Verify constrained select on 'items' was NOT overwritten by addNestedWiths('items.product')
-        $country = RelCountry::create(['name' => 'Canada', 'code' => 'CA']);
-        $customer = RelCustomer::create(['country_id' => $country->id, 'name' => 'Alice', 'email' => 'a@test.local']);
-        $product = RelProduct::create(['name' => 'Widget', 'sku' => 'WDG-1']);
-        $order = RelOrder::create([
+        $country = ExpRelCountry::create(['name' => 'Canada', 'code' => 'CA']);
+        $customer = ExpRelCustomer::create(['country_id' => $country->id, 'name' => 'Alice', 'email' => 'a@test.local']);
+        $product = ExpRelProduct::create(['name' => 'Widget', 'sku' => 'WDG-1']);
+        $order = ExpRelOrder::create([
             'customer_id' => $customer->id,
             'order_number' => 'ORD-CONSTRAINED',
             'status' => 'pending',
             'tier' => 'gold',
         ]);
-        RelOrderItem::create(['order_id' => $order->id, 'product_id' => $product->id, 'sku' => 'SKU-KEEP', 'qty' => 3]);
+        ExpRelOrderItem::create(['order_id' => $order->id, 'product_id' => $product->id, 'sku' => 'SKU-KEEP', 'qty' => 3]);
 
         $loadedOrder = $query->findOrFail($order->id);
         $firstItem = $loadedOrder->items->first();
@@ -151,16 +151,16 @@ final class TableExportsRelationsTest extends TestCase
         $this->assertSame(0, ExportValueExtractor::normalize(0));
         $this->assertSame('0', ExportValueExtractor::normalize('0'));
         $this->assertFalse(ExportValueExtractor::normalize(false));
-        $this->assertSame('gold', ExportValueExtractor::normalize(RelTierEnum::Gold));
-        $this->assertSame('Standard', ExportValueExtractor::normalize(RelUnitEnum::Standard));
+        $this->assertSame('gold', ExportValueExtractor::normalize(ExpRelTierEnum::Gold));
+        $this->assertSame('Standard', ExportValueExtractor::normalize(ExpRelUnitEnum::Standard));
 
         $dt = new DateTimeImmutable('2026-05-01T12:30:00+00:00');
         $this->assertSame($dt->format(DATE_ATOM), ExportValueExtractor::normalize($dt));
 
         // Traversable converted BEFORE __toString() (no Collection JSON leak!)
         $collection = new EloquentCollection([
-            new RelTag(['name' => 'Alpha']),
-            new RelTag(['name' => 'Beta']),
+            new ExpRelTag(['name' => 'Alpha']),
+            new ExpRelTag(['name' => 'Beta']),
         ]);
         $this->assertSame('Alpha, Beta', ExportValueExtractor::normalize($collection));
 
@@ -176,7 +176,7 @@ final class TableExportsRelationsTest extends TestCase
         $this->assertSame('First | 0 | 0 | false | true', ExportValueExtractor::normalize($generator, ' | '));
 
         // Model normalized BEFORE __toString() (name ?? title ?? label ?? key)
-        $namedModel = new RelCountry(['name' => 'France', 'code' => 'FR']);
+        $namedModel = new ExpRelCountry(['name' => 'France', 'code' => 'FR']);
         $this->assertSame('France', ExportValueExtractor::normalize($namedModel));
 
         $keyOnlyModel = new class extends Model
@@ -222,9 +222,9 @@ final class TableExportsRelationsTest extends TestCase
 
         [$firstIds] = $this->seedRichRelationalDataset(2);
 
-        Route::table('/rel-orders', RelOrdersExportTable::class)->name('rel.orders');
-        Route::table('/rel-comments', RelCommentsMorphToTable::class)->name('rel.comments');
-        Route::table('/rel-morph-tags', RelMorphTagsExportTable::class)->name('rel.morph_tags');
+        Route::table('/rel-orders', ExpRelOrdersExportTable::class)->name('rel.orders');
+        Route::table('/rel-comments', ExpRelCommentsMorphToTable::class)->name('rel.comments');
+        Route::table('/rel-morph-tags', ExpRelMorphTagsExportTable::class)->name('rel.morph_tags');
 
         $orderColumns = [
             'order_number',
@@ -341,10 +341,10 @@ final class TableExportsRelationsTest extends TestCase
         $this->assertStringContainsString('Alice 1', $commentCsv);
 
         // Add 5 more comments and assert query count stays strictly constant (zero N+1 on MorphTo + morphWith!)
-        $extraOrder = RelOrder::query()->firstOrFail();
+        $extraOrder = ExpRelOrder::query()->firstOrFail();
         for ($c = 0; $c < 5; $c++) {
-            RelComment::create([
-                'commentable_type' => RelOrder::class,
+            ExpRelComment::create([
+                'commentable_type' => ExpRelOrder::class,
                 'commentable_id' => $extraOrder->id,
                 'body' => 'Extra '.$c,
             ]);
@@ -382,7 +382,7 @@ final class TableExportsRelationsTest extends TestCase
 
         // 6. Queued GenerateTableExportJob (both selected and filtered)
         $actor = new GenericUser(['id' => 1]);
-        RelOrdersExportTable::$executionMode = ExecutionMode::Queued;
+        ExpRelOrdersExportTable::$executionMode = ExecutionMode::Queued;
 
         $queuedInit = $this->actingAs($actor)->postJson('/rel-orders/export', [
             'format' => 'xlsx',
@@ -405,7 +405,7 @@ final class TableExportsRelationsTest extends TestCase
 
         try {
             $sheetNames = $this->readXlsxSheetNames($tempQueuedPath);
-            $this->assertSame(['Rel Orders Export', 'Ref_Teams', 'Ref_Status'], $sheetNames);
+            $this->assertSame(['Exp Rel Orders Export', 'Ref_Teams', 'Ref_Status'], $sheetNames);
         } finally {
             @unlink($tempQueuedPath);
         }
@@ -450,16 +450,16 @@ final class TableExportsRelationsTest extends TestCase
             $this->assertSame('v1.0, v1.1', $firstSheetRows[1][4]);
         } finally {
             @unlink($tempFilteredPath);
-            RelOrdersExportTable::$executionMode = ExecutionMode::Sync;
+            ExpRelOrdersExportTable::$executionMode = ExecutionMode::Sync;
         }
     }
 
     public function test_csv_export_does_not_execute_xlsx_lookup_from_query_closures(): void
     {
         $this->seedRichRelationalDataset(1);
-        Route::table('/rel-orders-closure-guard', RelOrdersClosureGuardTable::class)->name('rel.closure_guard');
+        Route::table('/rel-orders-closure-guard', ExpRelOrdersClosureGuardTable::class)->name('rel.closure_guard');
 
-        RelOrdersClosureGuardTable::$lookupExecuted = false;
+        ExpRelOrdersClosureGuardTable::$lookupExecuted = false;
 
         $this->postJson('/rel-orders-closure-guard/export', [
             'format' => 'csv',
@@ -470,7 +470,7 @@ final class TableExportsRelationsTest extends TestCase
             'query' => [],
         ])->assertOk()->streamedContent();
 
-        $this->assertFalse(RelOrdersClosureGuardTable::$lookupExecuted);
+        $this->assertFalse(ExpRelOrdersClosureGuardTable::$lookupExecuted);
 
         $this->postJson('/rel-orders-closure-guard/export', [
             'format' => 'xlsx',
@@ -481,13 +481,13 @@ final class TableExportsRelationsTest extends TestCase
             'query' => [],
         ])->assertOk()->streamedContent();
 
-        $this->assertTrue(RelOrdersClosureGuardTable::$lookupExecuted);
+        $this->assertTrue(ExpRelOrdersClosureGuardTable::$lookupExecuted);
     }
 
     public function test_multisheet_xlsx_export_has_minimal_lookup_sheets_and_valid_ooxml_dropdowns(): void
     {
         $this->seedRichRelationalDataset(5);
-        Route::table('/rel-xlsx-orders', RelOrdersXlsxDropdownTable::class)->name('rel.xlsx_orders');
+        Route::table('/rel-xlsx-orders', ExpRelOrdersXlsxDropdownTable::class)->name('rel.xlsx_orders');
 
         $response = $this->postJson('/rel-xlsx-orders/export', [
             'format' => 'xlsx',
@@ -528,7 +528,7 @@ final class TableExportsRelationsTest extends TestCase
 
             $sheetNames = array_keys($sheetsData);
             $this->assertSame([
-                'Rel Orders Xlsx Dropdown',
+                'Exp Rel Orders Xlsx Dropdown',
                 "Ref_Team's Roster",
                 'Ref_Tags',
                 'Ref_Status',
@@ -536,7 +536,7 @@ final class TableExportsRelationsTest extends TestCase
             ], $sheetNames);
 
             // Primary sheet includes metadata header (rows 1..4 + blank row 5), header at row 6, 5 data rows (7..11)
-            $primaryRows = $sheetsData['Rel Orders Xlsx Dropdown'];
+            $primaryRows = $sheetsData['Exp Rel Orders Xlsx Dropdown'];
             $this->assertSame(['Order #', 'Team', 'Tags', 'Status', 'Tier'], $primaryRows[6]);
             $this->assertSame('ORD-1', $primaryRows[7][0]);
 
@@ -652,16 +652,16 @@ final class TableExportsRelationsTest extends TestCase
         $this->assertStringEndsWith('_2', $resolved[1]->sheetName);
 
         // fromQuery selects only 1-2 columns and respects limit
-        RelTeam::create(['name' => 'Gamma']);
-        RelTeam::create(['name' => 'Delta']);
-        RelTeam::create(['name' => 'Epsilon']);
+        ExpRelTeam::create(['name' => 'Gamma']);
+        ExpRelTeam::create(['name' => 'Delta']);
+        ExpRelTeam::create(['name' => 'Epsilon']);
 
         DB::flushQueryLog();
         DB::enableQueryLog();
         $fromQuerySheet = XlsxLookupSheet::fromQuery(
             columnKey: 'team_id',
             sheetName: 'Teams',
-            query: RelTeam::query()->orderBy('id'),
+            query: ExpRelTeam::query()->orderBy('id'),
             valueColumn: 'id',
             labelColumn: 'name',
             limit: 2,
@@ -682,7 +682,7 @@ final class TableExportsRelationsTest extends TestCase
         $this->assertFalse($importCfg->shouldIncludeRelationLookups());
 
         $disabledAuto = XlsxLookupSheet::resolveForColumns(
-            columns: [EnumColumn::make('tier')->enum(RelTierEnum::class)],
+            columns: [EnumColumn::make('tier')->enum(ExpRelTierEnum::class)],
             explicitSheets: [],
             request: Request::create('/'),
             includeAutoLookups: $exportCfg->shouldIncludeRelationLookups(),
@@ -695,7 +695,7 @@ final class TableExportsRelationsTest extends TestCase
         Model::preventLazyLoading(true);
 
         $this->seedRichRelationalDataset(3);
-        Route::table('/rel-listing-wildcard', RelListingWildcardOrdersTable::class)->name('rel.listing_wildcard');
+        Route::table('/rel-listing-wildcard', ExpRelListingWildcardOrdersTable::class)->name('rel.listing_wildcard');
 
         // Normal GET listing loads wildcard items.*.sku and withMorph without lazy loading!
         $this->getJson('/rel-listing-wildcard')
@@ -722,13 +722,13 @@ final class TableExportsRelationsTest extends TestCase
     {
         Model::preventLazyLoading(true);
 
-        RelOrder::create([
+        ExpRelOrder::create([
             'order_number' => 'ORD-EMPTY',
             'status' => 'pending',
             'tier' => 'gold',
         ]);
 
-        Route::table('/rel-empty-orders', RelOrdersExportTable::class)->name('rel.empty_orders');
+        Route::table('/rel-empty-orders', ExpRelOrdersExportTable::class)->name('rel.empty_orders');
 
         $csv = $this->postJson('/rel-empty-orders/export', [
             'format' => 'csv',
@@ -774,11 +774,11 @@ final class TableExportsRelationsTest extends TestCase
 
     public function test_import_template_xlsx_and_multisheet_import_preview_reads_only_first_sheet(): void
     {
-        RelTeam::create(['name' => 'Alpha Team']);
-        RelTeam::create(['name' => 'Beta Team']);
+        ExpRelTeam::create(['name' => 'Alpha Team']);
+        ExpRelTeam::create(['name' => 'Beta Team']);
 
-        Route::table('/rel-imports', RelOrdersImportTable::class)->name('rel.imports');
-        Route::table('/rel-csv-only-imports', RelCsvOnlyImportTable::class)->name('rel.csv_only_imports');
+        Route::table('/rel-imports', ExpRelOrdersImportTable::class)->name('rel.imports');
+        Route::table('/rel-csv-only-imports', ExpRelCsvOnlyImportTable::class)->name('rel.csv_only_imports');
 
         // Reject ?format=xlsx with 422 when xlsx is not enabled on ImportConfig
         $this->getJson('/rel-csv-only-imports/import/template?format=xlsx')
@@ -796,7 +796,7 @@ final class TableExportsRelationsTest extends TestCase
             $xlsxRes->headers->get('Content-Type'),
         );
         $this->assertStringContainsString(
-            'rel_orders_import-import-template.xlsx',
+            'exp_rel_orders_import-import-template.xlsx',
             (string) $xlsxRes->headers->get('Content-Disposition'),
         );
 
@@ -805,7 +805,7 @@ final class TableExportsRelationsTest extends TestCase
 
         try {
             $sheetNames = $this->readXlsxSheetNames($tplPath);
-            $this->assertSame(['Rel Orders Import', 'Ref_Teams', 'Ref_Status'], $sheetNames);
+            $this->assertSame(['Exp Rel Orders Import', 'Ref_Teams', 'Ref_Status'], $sheetNames);
 
             $zip = new ZipArchive;
             $this->assertTrue($zip->open($tplPath) === true);
@@ -866,25 +866,25 @@ final class TableExportsRelationsTest extends TestCase
      */
     private function seedRichRelationalDataset(int $count, int $startOffset = 1): array
     {
-        $country = RelCountry::firstOrCreate(['code' => 'CA'], ['name' => 'Canada']);
-        $team = RelTeam::firstOrCreate(['name' => 'Team Alpha']);
-        $product1 = RelProduct::firstOrCreate(['sku' => 'PROD-1'], ['name' => 'Widget']);
-        $product2 = RelProduct::firstOrCreate(['sku' => 'PROD-2'], ['name' => 'Gadget']);
-        $tag1 = RelTag::firstOrCreate(['name' => 'Priority']);
-        $tag2 = RelTag::firstOrCreate(['name' => 'Express']);
-        $morphTag1 = RelMorphTag::firstOrCreate(['name' => 'hot']);
-        $morphTag2 = RelMorphTag::firstOrCreate(['name' => 'fragile']);
+        $country = ExpRelCountry::firstOrCreate(['code' => 'CA'], ['name' => 'Canada']);
+        $team = ExpRelTeam::firstOrCreate(['name' => 'Team Alpha']);
+        $product1 = ExpRelProduct::firstOrCreate(['sku' => 'PROD-1'], ['name' => 'Widget']);
+        $product2 = ExpRelProduct::firstOrCreate(['sku' => 'PROD-2'], ['name' => 'Gadget']);
+        $tag1 = ExpRelTag::firstOrCreate(['name' => 'Priority']);
+        $tag2 = ExpRelTag::firstOrCreate(['name' => 'Express']);
+        $morphTag1 = ExpRelMorphTag::firstOrCreate(['name' => 'hot']);
+        $morphTag2 = ExpRelMorphTag::firstOrCreate(['name' => 'fragile']);
 
         $ids = [];
 
         for ($i = $startOffset; $i < $startOffset + $count; $i++) {
-            $customer = RelCustomer::create([
+            $customer = ExpRelCustomer::create([
                 'country_id' => $country->id,
                 'name' => 'Alice '.$i,
                 'email' => "alice{$i}@example.test",
             ]);
 
-            $order = RelOrder::create([
+            $order = ExpRelOrder::create([
                 'team_id' => $team->id,
                 'customer_id' => $customer->id,
                 'order_number' => 'ORD-'.$i,
@@ -894,30 +894,30 @@ final class TableExportsRelationsTest extends TestCase
             ]);
             $ids[] = $order->id;
 
-            $invoice = RelInvoice::create([
+            $invoice = ExpRelInvoice::create([
                 'order_id' => $order->id,
                 'invoice_number' => 'INV-'.$i,
             ]);
 
-            RelShipment::create([
+            ExpRelShipment::create([
                 'invoice_id' => $invoice->id,
                 'tracking_code' => 'TRK-'.$i,
             ]);
 
-            $project = RelProject::create([
+            $project = ExpRelProject::create([
                 'order_id' => $order->id,
                 'name' => 'Project '.$i,
             ]);
-            RelDeployment::create(['project_id' => $project->id, 'version' => 'v1.0']);
-            RelDeployment::create(['project_id' => $project->id, 'version' => 'v1.1']);
+            ExpRelDeployment::create(['project_id' => $project->id, 'version' => 'v1.0']);
+            ExpRelDeployment::create(['project_id' => $project->id, 'version' => 'v1.1']);
 
-            RelOrderItem::create([
+            ExpRelOrderItem::create([
                 'order_id' => $order->id,
                 'product_id' => $product1->id,
                 'sku' => $i === 1 ? '=cmd|calc' : "SKU-{$i}-A",
                 'qty' => 1,
             ]);
-            RelOrderItem::create([
+            ExpRelOrderItem::create([
                 'order_id' => $order->id,
                 'product_id' => $product2->id,
                 'sku' => "SKU-{$i}-B",
@@ -929,22 +929,22 @@ final class TableExportsRelationsTest extends TestCase
                 $tag2->id => ['role' => 'secondary'],
             ]);
 
-            RelImage::create([
-                'imageable_type' => RelOrder::class,
+            ExpRelImage::create([
+                'imageable_type' => ExpRelOrder::class,
                 'imageable_id' => $order->id,
                 'url' => "https://cdn.example.test/{$i}.png",
             ]);
 
-            RelComment::create([
-                'commentable_type' => RelOrder::class,
+            ExpRelComment::create([
+                'commentable_type' => ExpRelOrder::class,
                 'commentable_id' => $order->id,
                 'body' => $i === 1 ? '+bad-formula' : "Note {$i}",
             ]);
 
             // Mix a second MorphTo target type without a customer() relation
             if ($i === 1) {
-                RelComment::create([
-                    'commentable_type' => RelProduct::class,
+                ExpRelComment::create([
+                    'commentable_type' => ExpRelProduct::class,
                     'commentable_id' => $product1->id,
                     'body' => 'Product feedback',
                 ]);
@@ -1082,127 +1082,127 @@ final class TableExportsRelationsTest extends TestCase
     }
 }
 
-enum RelTierEnum: string
+enum ExpRelTierEnum: string
 {
     case Gold = 'gold';
     case Silver = 'silver';
 }
 
-enum RelUnitEnum
+enum ExpRelUnitEnum
 {
     case Standard;
 }
 
-final class RelCountry extends Model
+final class ExpRelCountry extends Model
 {
     protected $table = 'rel_countries';
 
     protected $guarded = [];
 }
 
-final class RelCustomer extends Model
+final class ExpRelCustomer extends Model
 {
     protected $table = 'rel_customers';
 
     protected $guarded = [];
 
     /**
-     * @return BelongsTo<RelCountry, $this>
+     * @return BelongsTo<ExpRelCountry, $this>
      */
     public function country(): BelongsTo
     {
-        return $this->belongsTo(RelCountry::class, 'country_id');
+        return $this->belongsTo(ExpRelCountry::class, 'country_id');
     }
 }
 
-final class RelTeam extends Model
+final class ExpRelTeam extends Model
 {
     protected $table = 'rel_teams';
 
     protected $guarded = [];
 }
 
-final class RelProduct extends Model
+final class ExpRelProduct extends Model
 {
     protected $table = 'rel_products';
 
     protected $guarded = [];
 
     /**
-     * @return BelongsToMany<RelTag, $this>
+     * @return BelongsToMany<ExpRelTag, $this>
      */
     public function tags(): BelongsToMany
     {
-        return $this->belongsToMany(RelTag::class, 'rel_order_tag', 'order_id', 'tag_id');
+        return $this->belongsToMany(ExpRelTag::class, 'rel_order_tag', 'order_id', 'tag_id');
     }
 }
 
-final class RelInvoice extends Model
+final class ExpRelInvoice extends Model
 {
     protected $table = 'rel_invoices';
 
     protected $guarded = [];
 }
 
-final class RelShipment extends Model
+final class ExpRelShipment extends Model
 {
     protected $table = 'rel_shipments';
 
     protected $guarded = [];
 }
 
-final class RelProject extends Model
+final class ExpRelProject extends Model
 {
     protected $table = 'rel_projects';
 
     protected $guarded = [];
 }
 
-final class RelDeployment extends Model
+final class ExpRelDeployment extends Model
 {
     protected $table = 'rel_deployments';
 
     protected $guarded = [];
 }
 
-final class RelOrderItem extends Model
+final class ExpRelOrderItem extends Model
 {
     protected $table = 'rel_order_items';
 
     protected $guarded = [];
 
     /**
-     * @return BelongsTo<RelProduct, $this>
+     * @return BelongsTo<ExpRelProduct, $this>
      */
     public function product(): BelongsTo
     {
-        return $this->belongsTo(RelProduct::class, 'product_id');
+        return $this->belongsTo(ExpRelProduct::class, 'product_id');
     }
 
     /**
-     * @return BelongsToMany<RelTag, $this>
+     * @return BelongsToMany<ExpRelTag, $this>
      */
     public function tags(): BelongsToMany
     {
-        return $this->belongsToMany(RelTag::class, 'rel_order_tag', 'order_id', 'tag_id', 'order_id');
+        return $this->belongsToMany(ExpRelTag::class, 'rel_order_tag', 'order_id', 'tag_id', 'order_id');
     }
 }
 
-final class RelTag extends Model
+final class ExpRelTag extends Model
 {
     protected $table = 'rel_tags';
 
     protected $guarded = [];
 }
 
-final class RelImage extends Model
+final class ExpRelImage extends Model
 {
     protected $table = 'rel_images';
 
     protected $guarded = [];
 }
 
-final class RelComment extends Model
+final class ExpRelComment extends Model
 {
     protected $table = 'rel_comments';
 
@@ -1217,22 +1217,22 @@ final class RelComment extends Model
     }
 }
 
-final class RelMorphTag extends Model
+final class ExpRelMorphTag extends Model
 {
     protected $table = 'rel_morph_tags';
 
     protected $guarded = [];
 
     /**
-     * @return MorphToMany<RelOrder, $this>
+     * @return MorphToMany<ExpRelOrder, $this>
      */
     public function orders(): MorphToMany
     {
-        return $this->morphedByMany(RelOrder::class, 'taggable', 'rel_taggables', 'morph_tag_id', 'taggable_id');
+        return $this->morphedByMany(ExpRelOrder::class, 'taggable', 'rel_taggables', 'morph_tag_id', 'taggable_id');
     }
 }
 
-final class RelOrder extends Model
+final class ExpRelOrder extends Model
 {
     protected $table = 'rel_orders';
 
@@ -1249,93 +1249,93 @@ final class RelOrder extends Model
     }
 
     /**
-     * @return BelongsTo<RelTeam, $this>
+     * @return BelongsTo<ExpRelTeam, $this>
      */
     public function team(): BelongsTo
     {
-        return $this->belongsTo(RelTeam::class, 'team_id');
+        return $this->belongsTo(ExpRelTeam::class, 'team_id');
     }
 
     /**
-     * @return BelongsTo<RelCustomer, $this>
+     * @return BelongsTo<ExpRelCustomer, $this>
      */
     public function customer(): BelongsTo
     {
-        return $this->belongsTo(RelCustomer::class, 'customer_id');
+        return $this->belongsTo(ExpRelCustomer::class, 'customer_id');
     }
 
     /**
-     * @return HasOne<RelInvoice, $this>
+     * @return HasOne<ExpRelInvoice, $this>
      */
     public function invoice(): HasOne
     {
-        return $this->hasOne(RelInvoice::class, 'order_id');
+        return $this->hasOne(ExpRelInvoice::class, 'order_id');
     }
 
     /**
-     * @return HasMany<RelOrderItem, $this>
+     * @return HasMany<ExpRelOrderItem, $this>
      */
     public function items(): HasMany
     {
-        return $this->hasMany(RelOrderItem::class, 'order_id');
+        return $this->hasMany(ExpRelOrderItem::class, 'order_id');
     }
 
     /**
-     * @return BelongsToMany<RelTag, $this>
+     * @return BelongsToMany<ExpRelTag, $this>
      */
     public function tags(): BelongsToMany
     {
-        return $this->belongsToMany(RelTag::class, 'rel_order_tag', 'order_id', 'tag_id')->withPivot('role');
+        return $this->belongsToMany(ExpRelTag::class, 'rel_order_tag', 'order_id', 'tag_id')->withPivot('role');
     }
 
     /**
-     * @return HasOneThrough<RelShipment, RelInvoice, $this>
+     * @return HasOneThrough<ExpRelShipment, ExpRelInvoice, $this>
      */
     public function latestShipment(): HasOneThrough
     {
-        return $this->hasOneThrough(RelShipment::class, RelInvoice::class, 'order_id', 'invoice_id');
+        return $this->hasOneThrough(ExpRelShipment::class, ExpRelInvoice::class, 'order_id', 'invoice_id');
     }
 
     /**
-     * @return HasManyThrough<RelDeployment, RelProject, $this>
+     * @return HasManyThrough<ExpRelDeployment, ExpRelProject, $this>
      */
     public function deployments(): HasManyThrough
     {
-        return $this->hasManyThrough(RelDeployment::class, RelProject::class, 'order_id', 'project_id');
+        return $this->hasManyThrough(ExpRelDeployment::class, ExpRelProject::class, 'order_id', 'project_id');
     }
 
     /**
-     * @return MorphOne<RelImage, $this>
+     * @return MorphOne<ExpRelImage, $this>
      */
     public function image(): MorphOne
     {
-        return $this->morphOne(RelImage::class, 'imageable');
+        return $this->morphOne(ExpRelImage::class, 'imageable');
     }
 
     /**
-     * @return MorphMany<RelComment, $this>
+     * @return MorphMany<ExpRelComment, $this>
      */
     public function comments(): MorphMany
     {
-        return $this->morphMany(RelComment::class, 'commentable');
+        return $this->morphMany(ExpRelComment::class, 'commentable');
     }
 
     /**
-     * @return MorphToMany<RelMorphTag, $this>
+     * @return MorphToMany<ExpRelMorphTag, $this>
      */
     public function morphTags(): MorphToMany
     {
-        return $this->morphToMany(RelMorphTag::class, 'taggable', 'rel_taggables', 'taggable_id', 'morph_tag_id')->withPivot('weight');
+        return $this->morphToMany(ExpRelMorphTag::class, 'taggable', 'rel_taggables', 'taggable_id', 'morph_tag_id')->withPivot('weight');
     }
 }
 
-final class RelOrdersExportTable extends AbstractTable
+final class ExpRelOrdersExportTable extends AbstractTable
 {
     public static ExecutionMode $executionMode = ExecutionMode::Sync;
 
     public function query(): Builder
     {
-        return RelOrder::query();
+        return ExpRelOrder::query();
     }
 
     public function columns(): array
@@ -1375,18 +1375,18 @@ final class RelOrdersExportTable extends AbstractTable
             ->lookupSheet(static fn (): XlsxLookupSheet => XlsxLookupSheet::fromQuery(
                 columnKey: 'team_id',
                 sheetName: 'Teams',
-                query: RelTeam::query(),
+                query: ExpRelTeam::query(),
                 valueColumn: 'id',
                 labelColumn: 'name',
             ));
     }
 }
 
-final class RelCommentsMorphToTable extends AbstractTable
+final class ExpRelCommentsMorphToTable extends AbstractTable
 {
     public function query(): Builder
     {
-        return RelComment::query();
+        return ExpRelComment::query();
     }
 
     public function columns(): array
@@ -1396,7 +1396,7 @@ final class RelCommentsMorphToTable extends AbstractTable
             TextColumn::make('target_order', 'Order #')->attribute('commentable.order_number'),
             TextColumn::make('target_customer', 'Customer')
                 ->attribute('commentable.customer.name')
-                ->withMorph('commentable', [RelOrder::class => ['customer']]),
+                ->withMorph('commentable', [ExpRelOrder::class => ['customer']]),
         ];
     }
 
@@ -1408,11 +1408,11 @@ final class RelCommentsMorphToTable extends AbstractTable
     }
 }
 
-final class RelMorphTagsExportTable extends AbstractTable
+final class ExpRelMorphTagsExportTable extends AbstractTable
 {
     public function query(): Builder
     {
-        return RelMorphTag::query();
+        return ExpRelMorphTag::query();
     }
 
     public function columns(): array
@@ -1431,13 +1431,13 @@ final class RelMorphTagsExportTable extends AbstractTable
     }
 }
 
-final class RelOrdersClosureGuardTable extends AbstractTable
+final class ExpRelOrdersClosureGuardTable extends AbstractTable
 {
     public static bool $lookupExecuted = false;
 
     public function query(): Builder
     {
-        return RelOrder::query();
+        return ExpRelOrder::query();
     }
 
     public function columns(): array
@@ -1459,7 +1459,7 @@ final class RelOrdersClosureGuardTable extends AbstractTable
                 return XlsxLookupSheet::fromQuery(
                     columnKey: 'team_id',
                     sheetName: 'Teams',
-                    query: RelTeam::query(),
+                    query: ExpRelTeam::query(),
                     valueColumn: 'id',
                     labelColumn: 'name',
                 );
@@ -1467,11 +1467,11 @@ final class RelOrdersClosureGuardTable extends AbstractTable
     }
 }
 
-final class RelOrdersXlsxDropdownTable extends AbstractTable
+final class ExpRelOrdersXlsxDropdownTable extends AbstractTable
 {
     public function query(): Builder
     {
-        return RelOrder::query();
+        return ExpRelOrder::query();
     }
 
     public function columns(): array
@@ -1484,7 +1484,7 @@ final class RelOrdersXlsxDropdownTable extends AbstractTable
                 'pending' => 'Pending',
                 'completed' => 'Completed',
             ])),
-            EnumColumn::make('tier', 'Tier')->enum(RelTierEnum::class),
+            EnumColumn::make('tier', 'Tier')->enum(ExpRelTierEnum::class),
         ];
     }
 
@@ -1514,11 +1514,11 @@ final class RelOrdersXlsxDropdownTable extends AbstractTable
     }
 }
 
-final class RelOrdersImportTable extends AbstractTable
+final class ExpRelOrdersImportTable extends AbstractTable
 {
     public function query(): Builder
     {
-        return RelOrder::query();
+        return ExpRelOrder::query();
     }
 
     public function columns(): array
@@ -1545,18 +1545,18 @@ final class RelOrdersImportTable extends AbstractTable
             ->lookupSheet(static fn (): XlsxLookupSheet => XlsxLookupSheet::fromQuery(
                 columnKey: 'team_id',
                 sheetName: 'Teams',
-                query: RelTeam::query(),
+                query: ExpRelTeam::query(),
                 valueColumn: 'id',
                 labelColumn: 'name',
             ));
     }
 }
 
-final class RelCsvOnlyImportTable extends AbstractTable
+final class ExpRelCsvOnlyImportTable extends AbstractTable
 {
     public function query(): Builder
     {
-        return RelOrder::query();
+        return ExpRelOrder::query();
     }
 
     public function columns(): array
@@ -1576,11 +1576,11 @@ final class RelCsvOnlyImportTable extends AbstractTable
     }
 }
 
-final class RelListingWildcardOrdersTable extends AbstractTable
+final class ExpRelListingWildcardOrdersTable extends AbstractTable
 {
     public function query(): Builder
     {
-        return RelOrder::query();
+        return ExpRelOrder::query();
     }
 
     public function columns(): array

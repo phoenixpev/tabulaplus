@@ -8,6 +8,10 @@ use BackedEnum;
 use Closure;
 use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Database\Eloquent\Relations\HasOneOrMany;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -16,6 +20,8 @@ use Tabula\Columns\Column;
 use Tabula\Components\Cells\EnumCell;
 use Tabula\Components\Cells\SelectCell;
 use Tabula\Exports\Drivers\CsvExportDriver;
+use Throwable;
+use Traversable;
 use UnitEnum;
 
 /**
@@ -204,6 +210,145 @@ final readonly class XlsxLookupSheet
             columnKey: $columnKey,
             sheetName: $sheetName,
             headers: $headers,
+            rows: $rows,
+            allowMultiple: $allowMultiple,
+            maxValidationRows: $maxValidationRows,
+        );
+    }
+
+    /**
+     * Build a minimal 1-column hierarchical lookup worksheet ("Parent > Child") from a parent query and child relation.
+     *
+     * @param  EloquentBuilder<Model>|Closure  $parentQuery
+     */
+    public static function fromNestedQuery(
+        string $columnKey,
+        string $sheetName,
+        EloquentBuilder|Closure $parentQuery,
+        string $childRelation,
+        string $parentColumn,
+        string $childColumn,
+        string $pathDelimiter = ' > ',
+        bool $allowMultiple = true,
+        int $limit = 500,
+        ?string $valueHeader = null,
+        int $maxValidationRows = 1000,
+    ): self {
+        $resolved = $parentQuery instanceof Closure ? $parentQuery() : clone $parentQuery;
+
+        if (! $resolved instanceof EloquentBuilder) {
+            throw new InvalidArgumentException('XlsxLookupSheet::fromNestedQuery() expects an Eloquent Builder instance.');
+        }
+
+        if (trim($childRelation) === '' || trim($parentColumn) === '' || trim($childColumn) === '' || $pathDelimiter === '') {
+            throw new InvalidArgumentException('XlsxLookupSheet::fromNestedQuery() requires non-empty relation, columns, and delimiter.');
+        }
+
+        $parentModel = $resolved->getModel();
+
+        if (! Column::isSafeRelationMethod($parentModel, $childRelation)) {
+            throw new InvalidArgumentException("Relation [{$childRelation}] is not a safe Eloquent relation on ".$parentModel::class.'.');
+        }
+
+        try {
+            $rel = Relation::noConstraints(static fn (): mixed => $parentModel->{$childRelation}());
+        } catch (Throwable $e) {
+            throw new InvalidArgumentException("Unable to inspect relation [{$childRelation}] on ".$parentModel::class.'.', 0, $e);
+        }
+
+        if (! $rel instanceof Relation) {
+            throw new InvalidArgumentException("Method [{$childRelation}] on ".$parentModel::class.' did not return an Eloquent Relation.');
+        }
+
+        $parentLocalKey = match (true) {
+            $rel instanceof HasOneOrMany => $rel->getLocalKeyName(),
+            $rel instanceof BelongsToMany => $rel->getParentKeyName(),
+            $rel instanceof BelongsTo => $rel->getForeignKeyName(),
+            default => $parentModel->getKeyName(),
+        };
+
+        $parentSelect = array_values(array_unique([
+            $parentModel->qualifyColumn($parentLocalKey),
+            $parentModel->qualifyColumn($parentColumn),
+        ]));
+
+        $childModel = $rel->getRelated();
+        $childSelect = match (true) {
+            $rel instanceof BelongsToMany => array_values(array_unique([
+                $childModel->qualifyColumn($rel->getRelatedKeyName()),
+                $childModel->qualifyColumn($childColumn),
+            ])),
+            $rel instanceof HasOneOrMany => array_values(array_unique([
+                $childModel->qualifyColumn($childModel->getKeyName()),
+                $rel->getQualifiedForeignKeyName(),
+                $childModel->qualifyColumn($childColumn),
+            ])),
+            $rel instanceof BelongsTo => array_values(array_unique([
+                $childModel->qualifyColumn($rel->getOwnerKeyName()),
+                $childModel->qualifyColumn($childColumn),
+            ])),
+            default => ['*'],
+        };
+
+        $effectiveLimit = max(1, $limit);
+        $parents = (clone $resolved)
+            ->setEagerLoads([])
+            ->select($parentSelect)
+            ->with([
+                $childRelation => static function (Relation $relation) use ($childSelect): void {
+                    $relation->select($childSelect);
+                },
+            ])
+            ->limit($effectiveLimit)
+            ->get();
+
+        $parentAttrKey = str_contains($parentColumn, '.') ? Str::afterLast($parentColumn, '.') : $parentColumn;
+        $childAttrKey = str_contains($childColumn, '.') ? Str::afterLast($childColumn, '.') : $childColumn;
+
+        $rows = [];
+        $seen = [];
+
+        foreach ($parents as $parent) {
+            $parentStr = self::extractDisplayString(data_get($parent, $parentAttrKey));
+
+            if ($parentStr === null) {
+                continue;
+            }
+
+            $children = $parent->getRelation($childRelation);
+            $childList = match (true) {
+                $children instanceof Model => [$children],
+                $children instanceof Traversable => iterator_to_array($children, false),
+                is_array($children) => $children,
+                default => [],
+            };
+
+            foreach ($childList as $child) {
+                $childStr = self::extractDisplayString(data_get($child, $childAttrKey));
+
+                if ($childStr === null) {
+                    continue;
+                }
+
+                $combined = CsvExportDriver::sanitizeFormula($parentStr.$pathDelimiter.$childStr);
+
+                if (isset($seen[$combined])) {
+                    continue;
+                }
+
+                $seen[$combined] = true;
+                $rows[] = [$combined];
+
+                if (count($rows) >= $effectiveLimit) {
+                    break 2;
+                }
+            }
+        }
+
+        return new self(
+            columnKey: $columnKey,
+            sheetName: $sheetName,
+            headers: [$valueHeader ?? 'Value'],
             rows: $rows,
             allowMultiple: $allowMultiple,
             maxValidationRows: $maxValidationRows,
@@ -422,5 +567,26 @@ final readonly class XlsxLookupSheet
         $str = is_scalar($value) ? (string) $value : json_encode($value, JSON_THROW_ON_ERROR);
 
         return CsvExportDriver::sanitizeFormula($str);
+    }
+
+    private static function extractDisplayString(mixed $value): ?string
+    {
+        if ($value instanceof BackedEnum) {
+            $str = (string) $value->value;
+
+            return $str !== '' ? $str : null;
+        }
+
+        if ($value instanceof UnitEnum) {
+            return $value->name !== '' ? $value->name : null;
+        }
+
+        if (is_scalar($value) && ! is_bool($value)) {
+            $str = (string) $value;
+
+            return $str !== '' ? $str : null;
+        }
+
+        return null;
     }
 }

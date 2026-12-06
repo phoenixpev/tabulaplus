@@ -174,33 +174,68 @@ final class PolicyResolver
                 }
 
                 if ($related === null && $column->getComponent()->shouldCreateRelationIfMissing() && $row instanceof Model) {
-                    $relationPath = $target['relation'];
-                    $lastDot = strrpos($relationPath, '.');
-                    $parent = $lastDot === false
-                        ? $row
-                        : Column::resolveRelatedModel($row, substr($relationPath, 0, $lastDot), throwOnInvalid: false);
-                    $terminalSegment = $lastDot === false ? $relationPath : substr($relationPath, $lastDot + 1);
+                    $segments = explode('.', $target['relation']);
+                    $current = $row;
+                    $missingHopClasses = [];
+                    $allMissingAreSingleCreatable = true;
+                    $reachedMissing = false;
 
-                    if ($parent instanceof Model && Column::isSafeRelationMethod($parent, $terminalSegment)) {
-                        try {
-                            $relation = Relation::noConstraints(static fn (): mixed => $parent->{$terminalSegment}());
-                        } catch (Throwable) {
-                            $relation = null;
+                    foreach ($segments as $segment) {
+                        if (! $current instanceof Model || ! Column::isSafeRelationMethod($current, $segment)) {
+                            $allMissingAreSingleCreatable = false;
+
+                            break;
                         }
 
-                        if ($relation instanceof HasOne || $relation instanceof MorphOne) {
-                            if (! self::allows($request, $config, $table, $ability, $row)) {
-                                return false;
+                        if (! $reachedMissing) {
+                            try {
+                                $next = $current->getRelationValue($segment);
+                            } catch (Throwable) {
+                                $allMissingAreSingleCreatable = false;
+
+                                break;
                             }
 
-                            return self::allowsRelatedModelClass(
-                                $request,
-                                $config,
-                                'create',
-                                $relation->getRelated()::class,
-                                $rootModelClass,
-                            );
+                            if ($next instanceof Model && $next->exists) {
+                                $current = $next;
+
+                                continue;
+                            }
+
+                            $reachedMissing = true;
                         }
+
+                        try {
+                            $hopRelation = Relation::noConstraints(static fn (): mixed => $current->{$segment}());
+                        } catch (Throwable) {
+                            $allMissingAreSingleCreatable = false;
+
+                            break;
+                        }
+
+                        if (! ($hopRelation instanceof HasOne || $hopRelation instanceof MorphOne)) {
+                            $allMissingAreSingleCreatable = false;
+
+                            break;
+                        }
+
+                        $hopModel = $hopRelation->getRelated();
+                        $missingHopClasses[] = $hopModel::class;
+                        $current = $hopModel;
+                    }
+
+                    if ($allMissingAreSingleCreatable && $missingHopClasses !== []) {
+                        if (! self::allows($request, $config, $table, $ability, $row)) {
+                            return false;
+                        }
+
+                        foreach ($missingHopClasses as $hopModelClass) {
+                            if (! self::allowsRelatedModelClass($request, $config, 'create', $hopModelClass, $rootModelClass)) {
+                                return false;
+                            }
+                        }
+
+                        return true;
                     }
                 }
 

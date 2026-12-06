@@ -68,7 +68,7 @@ final class TableImportsRelationsTest extends TestCase
         $col = ImportColumn::make('customer_email', 'Customer')
             ->required()
             ->default('default@example.com')
-            ->belongsTo(RelCustomer::class, 'email', 'customer_id');
+            ->belongsTo(ImpRelCustomer::class, 'email', 'customer_id');
 
         $this->assertTrue($col->hasRelationSpec());
         $this->assertSame(ImportRelationSpec::KIND_BELONGS_TO, $col->getRelationSpec()?->kind);
@@ -86,10 +86,10 @@ final class TableImportsRelationsTest extends TestCase
         $this->assertNull($plainCol->getRelationSpec());
 
         // morphToMany and morphedByMany map to KIND_BELONGS_TO_MANY.
-        $morphManyCol = ImportColumn::make('labels')->morphToMany('labels', RelLabel::class, 'slug');
+        $morphManyCol = ImportColumn::make('labels')->morphToMany('labels', ImpRelLabel::class, 'slug');
         $this->assertSame(ImportRelationSpec::KIND_BELONGS_TO_MANY, $morphManyCol->getRelationSpec()?->kind);
 
-        $morphedByCol = ImportColumn::make('orders')->morphedByMany('orders', RelOrder::class, 'order_number');
+        $morphedByCol = ImportColumn::make('orders')->morphedByMany('orders', ImpRelOrder::class, 'order_number');
         $this->assertSame(ImportRelationSpec::KIND_BELONGS_TO_MANY, $morphedByCol->getRelationSpec()?->kind);
 
         // Space separator and delimiter are valid non-empty strings.
@@ -98,48 +98,48 @@ final class TableImportsRelationsTest extends TestCase
         $this->assertSame('append', $spaceHasMany->getRelationSpec()?->mode);
 
         $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->belongsTo(stdClass::class));
-        $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->belongsTo(RelAbstractModel::class));
+        $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->belongsTo(ImpRelAbstractModel::class));
         $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->belongsTo('NonExistent\\Model'));
-        $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->belongsTo(RelCustomer::class, '   '));
-        $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->belongsTo(RelCustomer::class, 'email', ''));
+        $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->belongsTo(ImpRelCustomer::class, '   '));
+        $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->belongsTo(ImpRelCustomer::class, 'email', ''));
         $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->hasOne('', 'bio'));
         $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->morphOne('image', ''));
         $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->belongsToMany('tags', stdClass::class));
-        $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->belongsToMany('tags', RelTag::class, 'slug', ''));
+        $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->belongsToMany('tags', ImpRelTag::class, 'slug', ''));
         $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->hasMany('items', 'sku', ',', 'upsert'));
         $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->morphMany('notes', 'body', '', 'replace'));
         $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->morphTo('commentable', []));
-        $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->morphTo('commentable', ['' => RelPost::class]));
-        $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->morphTo('commentable', [0 => RelPost::class]));
-        $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->morphTo('commentable', ['post' => RelAbstractModel::class]));
-        $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->morphTo('commentable', ['post' => RelPost::class], 'id', ''));
+        $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->morphTo('commentable', ['' => ImpRelPost::class]));
+        $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->morphTo('commentable', [0 => ImpRelPost::class]));
+        $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->morphTo('commentable', ['post' => ImpRelAbstractModel::class]));
+        $this->assertThrowsInvalidArg(static fn () => ImportColumn::make('c')->morphTo('commentable', ['post' => ImpRelPost::class], 'id', ''));
         $this->assertThrowsInvalidArg(static fn () => new ImportRelationSpec(kind: 'unknown_kind'));
     }
 
     public function test_belongs_to_preview_batches_queries_enforces_scope_zero_writes_and_upsert_and_fill_scope(): void
     {
-        $teamA = RelTeam::create(['name' => 'Alpha', 'slug' => 'alpha']);
-        $teamB = RelTeam::create(['name' => 'Beta', 'slug' => 'beta']);
+        $teamA = ImpRelTeam::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $teamB = ImpRelTeam::create(['name' => 'Beta', 'slug' => 'beta']);
 
-        $custAlphaOnly = RelCustomer::create([
+        $custAlphaOnly = ImpRelCustomer::create([
             'team_id' => $teamA->id,
             'email' => 'alpha-only@example.com',
             'code' => '0',
             'name' => 'Alpha Only',
         ]);
-        $custAlphaShared = RelCustomer::create([
+        $custAlphaShared = ImpRelCustomer::create([
             'team_id' => $teamA->id,
             'email' => 'shared@example.com',
             'code' => 'SHARED',
             'name' => 'Alpha Shared',
         ]);
-        $custBetaShared = RelCustomer::create([
+        $custBetaShared = ImpRelCustomer::create([
             'team_id' => $teamB->id,
             'email' => 'shared@example.com',
             'code' => 'SHARED',
             'name' => 'Beta Shared',
         ]);
-        $custBetaZero = RelCustomer::create([
+        $custBetaZero = ImpRelCustomer::create([
             'team_id' => $teamB->id,
             'email' => 'zero@example.com',
             'code' => '0',
@@ -147,18 +147,18 @@ final class TableImportsRelationsTest extends TestCase
         ]);
 
         // Existing order for Beta to test upsertBy(['customer_id', 'order_number']).
-        $existingBetaOrder = RelOrder::create([
+        $existingBetaOrder = ImpRelOrder::create([
             'team_id' => $teamB->id,
             'customer_id' => $custBetaShared->id,
             'order_number' => 'ORD-100',
             'total' => 100,
         ]);
 
-        Route::model('team', RelTeam::class);
-        Route::table('/rel-teams/{team}/orders-bt', RelBelongsToOrdersTable::class)
+        Route::model('team', ImpRelTeam::class);
+        Route::table('/rel-teams/{team}/orders-bt', ImpRelBelongsToOrdersTable::class)
             ->name('rel_teams.orders_bt')
             ->scopeBindings();
-        Route::table('/rel-teams/{team}/orders-bt-create', RelBelongsToCreateOrdersTable::class)
+        Route::table('/rel-teams/{team}/orders-bt-create', ImpRelBelongsToCreateOrdersTable::class)
             ->name('rel_teams.orders_bt_create')
             ->scopeBindings();
 
@@ -213,7 +213,7 @@ final class TableImportsRelationsTest extends TestCase
         // Ensure valid_rows returned by evaluateRows() are strictly JSON-serializable (zero Model/Closure instances).
         $previewService = $this->app->make(ImportPreviewService::class);
         $rawEval = $previewService->evaluateRows(
-            (new RelBelongsToOrdersTable)->withRouteParams(['team' => $teamB])->import(),
+            (new ImpRelBelongsToOrdersTable)->withRouteParams(['team' => $teamB])->import(),
             ['order_number', 'customer_email', 'customer_code', 'total', 'team_id'],
             [
                 ['order_number' => 'ORD-100', 'customer_email' => 'shared@example.com', 'customer_code' => '0', 'total' => '250', 'team_id' => '999'],
@@ -243,14 +243,14 @@ final class TableImportsRelationsTest extends TestCase
         $this->assertSame($teamB->id, $existingBetaOrder->team_id);
         $this->assertSame($custBetaShared->id, $existingBetaOrder->customer_id);
 
-        $ord101 = RelOrder::query()->where('order_number', 'ORD-101')->first();
+        $ord101 = ImpRelOrder::query()->where('order_number', 'ORD-101')->first();
         $this->assertNotNull($ord101);
         $this->assertSame($teamB->id, $ord101->team_id);
         $this->assertSame($custBetaShared->id, $ord101->customer_id);
         $this->assertSame($custBetaZero->id, $ord101->secondary_customer_id);
 
         // 2. Dry-run preview with createIfMissing: true MUST perform ZERO DB writes!
-        $customerCountBefore = RelCustomer::query()->count();
+        $customerCountBefore = ImpRelCustomer::query()->count();
         $csvCreate = UploadedFile::fake()->createWithContent(
             'bt_create.csv',
             implode("\n", [
@@ -272,7 +272,7 @@ final class TableImportsRelationsTest extends TestCase
         $createPreviewQueries = DB::getQueryLog();
         DB::disableQueryLog();
 
-        $this->assertSame($customerCountBefore, RelCustomer::query()->count());
+        $this->assertSame($customerCountBefore, ImpRelCustomer::query()->count());
         $this->assertCount(0, array_filter(
             $createPreviewQueries,
             static fn (array $q): bool => preg_match('/^\s*(insert|update|delete)\b/i', (string) $q['query']) === 1,
@@ -287,15 +287,15 @@ final class TableImportsRelationsTest extends TestCase
             ->assertJsonPath('imported', 2)
             ->assertJsonPath('updated', 0);
 
-        $newBuyers = RelCustomer::query()
+        $newBuyers = ImpRelCustomer::query()
             ->where('team_id', $teamB->id)
             ->where('email', 'new-buyer@example.com')
             ->get();
         $this->assertCount(1, $newBuyers);
         $this->assertSame('Auto Created', $newBuyers->first()->name);
 
-        $ord200 = RelOrder::query()->where('order_number', 'ORD-200')->firstOrFail();
-        $ord201 = RelOrder::query()->where('order_number', 'ORD-201')->firstOrFail();
+        $ord200 = ImpRelOrder::query()->where('order_number', 'ORD-200')->firstOrFail();
+        $ord201 = ImpRelOrder::query()->where('order_number', 'ORD-201')->firstOrFail();
         $this->assertSame($teamB->id, $ord200->team_id);
         $this->assertSame($newBuyers->first()->id, $ord200->customer_id);
         $this->assertSame($newBuyers->first()->id, $ord201->customer_id);
@@ -305,9 +305,9 @@ final class TableImportsRelationsTest extends TestCase
 
     public function test_has_one_and_morph_one_group_multiple_columns_into_single_child_create_and_update(): void
     {
-        $team = RelTeam::create(['name' => 'SingleChild', 'slug' => 'single-child']);
-        Route::model('team', RelTeam::class);
-        Route::table('/rel-teams/{team}/customers-one', RelCustomersSingleChildTable::class)
+        $team = ImpRelTeam::create(['name' => 'SingleChild', 'slug' => 'single-child']);
+        Route::model('team', ImpRelTeam::class);
+        Route::table('/rel-teams/{team}/customers-one', ImpRelCustomersSingleChildTable::class)
             ->name('rel_teams.customers_one')
             ->scopeBindings();
 
@@ -351,18 +351,18 @@ final class TableImportsRelationsTest extends TestCase
         $this->assertCount(1, $profileInserts);
         $this->assertCount(1, $imageInserts);
 
-        $alice = RelCustomer::query()->where('email', 'alice@example.com')->firstOrFail();
+        $alice = ImpRelCustomer::query()->where('email', 'alice@example.com')->firstOrFail();
         $this->assertSame('Bio A', $alice->profile?->bio);
         $this->assertSame('https://a.test', $alice->profile?->website);
         $this->assertSame('en', $alice->profile?->locale);
 
         $this->assertSame('https://cdn.test/a.png', $alice->avatar?->url);
         $this->assertSame('Alice Avatar', $alice->avatar?->alt);
-        $this->assertSame(RelCustomer::class, $alice->avatar?->imageable_type);
+        $this->assertSame(ImpRelCustomer::class, $alice->avatar?->imageable_type);
         $this->assertSame($alice->id, $alice->avatar?->imageable_id);
 
         // Blank child columns skipped completely.
-        $blank = RelCustomer::query()->where('email', 'blank@example.com')->firstOrFail();
+        $blank = ImpRelCustomer::query()->where('email', 'blank@example.com')->firstOrFail();
         $this->assertNull($blank->profile);
         $this->assertNull($blank->avatar);
 
@@ -386,8 +386,8 @@ final class TableImportsRelationsTest extends TestCase
             'skip_invalid_rows' => false,
         ])->assertOk()->assertJsonPath('updated', 2);
 
-        $this->assertSame(2, RelCustomerProfile::query()->count());
-        $this->assertSame(1, RelImage::query()->count());
+        $this->assertSame(2, ImpRelCustomerProfile::query()->count());
+        $this->assertSame(1, ImpRelImage::query()->count());
 
         $alice->refresh();
         $this->assertSame('Bio B', $alice->profile?->bio);
@@ -402,26 +402,26 @@ final class TableImportsRelationsTest extends TestCase
 
     public function test_belongs_to_many_batches_preview_enforces_scope_creates_missing_and_respects_detach(): void
     {
-        $teamA = RelTeam::create(['name' => 'Alpha', 'slug' => 'alpha']);
-        $teamB = RelTeam::create(['name' => 'Beta', 'slug' => 'beta']);
+        $teamA = ImpRelTeam::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $teamB = ImpRelTeam::create(['name' => 'Beta', 'slug' => 'beta']);
 
-        $alphaTag = RelTag::create(['team_id' => $teamA->id, 'slug' => 'alpha-secret', 'name' => 'Alpha Secret']);
-        $phpTag = RelTag::create(['team_id' => $teamB->id, 'slug' => 'php', 'name' => 'PHP']);
-        $laravelTag = RelTag::create(['team_id' => $teamB->id, 'slug' => 'laravel', 'name' => 'Laravel']);
-        $vueTag = RelTag::create(['team_id' => $teamB->id, 'slug' => 'vue', 'name' => 'Vue']);
+        $alphaTag = ImpRelTag::create(['team_id' => $teamA->id, 'slug' => 'alpha-secret', 'name' => 'Alpha Secret']);
+        $phpTag = ImpRelTag::create(['team_id' => $teamB->id, 'slug' => 'php', 'name' => 'PHP']);
+        $laravelTag = ImpRelTag::create(['team_id' => $teamB->id, 'slug' => 'laravel', 'name' => 'Laravel']);
+        $vueTag = ImpRelTag::create(['team_id' => $teamB->id, 'slug' => 'vue', 'name' => 'Vue']);
 
-        $existingOrder = RelOrder::create([
+        $existingOrder = ImpRelOrder::create([
             'team_id' => $teamB->id,
             'order_number' => 'ORD-T1',
             'total' => 50,
         ]);
         $existingOrder->tags()->sync([$phpTag->id, $laravelTag->id]);
 
-        Route::model('team', RelTeam::class);
-        Route::table('/rel-teams/{team}/orders-btm-strict', RelBelongsToManyStrictOrdersTable::class)
+        Route::model('team', ImpRelTeam::class);
+        Route::table('/rel-teams/{team}/orders-btm-strict', ImpRelBelongsToManyStrictOrdersTable::class)
             ->name('rel_teams.orders_btm_strict')
             ->scopeBindings();
-        Route::table('/rel-teams/{team}/orders-btm-append', RelBelongsToManyAppendOrdersTable::class)
+        Route::table('/rel-teams/{team}/orders-btm-append', ImpRelBelongsToManyAppendOrdersTable::class)
             ->name('rel_teams.orders_btm_append')
             ->scopeBindings();
 
@@ -471,7 +471,7 @@ final class TableImportsRelationsTest extends TestCase
         $this->assertFalse($existingOrder->tags()->whereKey($alphaTag->id)->exists());
 
         // 2. Preview with createIfMissing: true must write ZERO tags, then commit creates missing tags and detach: false preserves existing.
-        $tagCountBefore = RelTag::query()->count();
+        $tagCountBefore = ImpRelTag::query()->count();
         $csvAppend = UploadedFile::fake()->createWithContent(
             'btm_append.csv',
             implode("\n", [
@@ -486,7 +486,7 @@ final class TableImportsRelationsTest extends TestCase
             'file' => $csvAppend,
         ])->assertOk()->assertJsonPath('valid_rows', 3);
 
-        $this->assertSame($tagCountBefore, RelTag::query()->count());
+        $this->assertSame($tagCountBefore, ImpRelTag::query()->count());
 
         $this->actingAs($user)->postJson('/rel-teams/beta/orders-btm-append/import', [
             'import_token' => $appendPreview->json('import_token'),
@@ -502,20 +502,20 @@ final class TableImportsRelationsTest extends TestCase
             $existingOrder->tags()->orderBy('slug')->pluck('slug')->all(),
         );
         // fresh-two was created once and shared between ORD-T1 and ORD-T3.
-        $this->assertSame(1, RelTag::query()->where('team_id', $teamB->id)->where('slug', 'fresh-two')->count());
-        $this->assertSame('Auto Tag', RelTag::query()->where('slug', 'fresh-one')->firstOrFail()->name);
+        $this->assertSame(1, ImpRelTag::query()->where('team_id', $teamB->id)->where('slug', 'fresh-two')->count());
+        $this->assertSame('Auto Tag', ImpRelTag::query()->where('slug', 'fresh-one')->firstOrFail()->name);
     }
 
     public function test_morph_to_many_morphed_by_many_and_queued_job_execution(): void
     {
-        $team = RelTeam::create(['name' => 'MorphManyTeam', 'slug' => 'morph-many-team']);
-        $urgent = RelLabel::create(['slug' => 'urgent', 'name' => 'Urgent']);
+        $team = ImpRelTeam::create(['name' => 'MorphManyTeam', 'slug' => 'morph-many-team']);
+        $urgent = ImpRelLabel::create(['slug' => 'urgent', 'name' => 'Urgent']);
 
-        Route::model('team', RelTeam::class);
-        Route::table('/rel-teams/{team}/orders-queued-morph', RelQueuedMorphOrdersTable::class)
+        Route::model('team', ImpRelTeam::class);
+        Route::table('/rel-teams/{team}/orders-queued-morph', ImpRelQueuedMorphOrdersTable::class)
             ->name('rel_teams.orders_queued_morph')
             ->scopeBindings();
-        Route::table('/rel-teams/{team}/labels-morphed-by', RelMorphedByLabelsTable::class)
+        Route::table('/rel-teams/{team}/labels-morphed-by', ImpRelMorphedByLabelsTable::class)
             ->name('rel_teams.labels_morphed_by')
             ->scopeBindings();
 
@@ -554,7 +554,7 @@ final class TableImportsRelationsTest extends TestCase
         $this->assertSame('urgent,vip', $meta['valid_rows_payload'][0]['labels']);
 
         // Execute queued ImportTableRowsJob synchronously.
-        $tableInstance = (new RelQueuedMorphOrdersTable)->withRouteParams(['team' => $team]);
+        $tableInstance = (new ImpRelQueuedMorphOrdersTable)->withRouteParams(['team' => $team]);
         $req = Request::create('/rel-teams/morph-many-team/orders-queued-morph', 'POST');
         $req->setUserResolver(static fn () => $user);
 
@@ -579,16 +579,16 @@ final class TableImportsRelationsTest extends TestCase
             ->assertJsonPath('status', 'completed')
             ->assertJsonPath('imported', 2);
 
-        $qm1 = RelOrder::query()->where('order_number', 'QM-1')->firstOrFail();
-        $qm2 = RelOrder::query()->where('order_number', 'QM-2')->firstOrFail();
+        $qm1 = ImpRelOrder::query()->where('order_number', 'QM-1')->firstOrFail();
+        $qm2 = ImpRelOrder::query()->where('order_number', 'QM-2')->firstOrFail();
 
         $this->assertSame(['urgent', 'vip'], $qm1->labels()->orderBy('slug')->pluck('slug')->all());
         $this->assertSame(['bulk', 'vip'], $qm2->labels()->orderBy('slug')->pluck('slug')->all());
         $this->assertSame(['SKU-A', 'SKU-B'], $qm1->items()->orderBy('sku')->pluck('sku')->all());
         $this->assertSame(['SKU-C'], $qm2->items()->orderBy('sku')->pluck('sku')->all());
-        $this->assertSame($urgent->id, RelLabel::query()->where('slug', 'urgent')->firstOrFail()->id);
+        $this->assertSame($urgent->id, ImpRelLabel::query()->where('slug', 'urgent')->firstOrFail()->id);
 
-        // Now test morphedByMany inverse on RelLabel -> orders!
+        // Now test morphedByMany inverse on ImpRelLabel -> orders!
         $csvLabels = UploadedFile::fake()->createWithContent(
             'morphed_by.csv',
             "slug,name,orders\npriority,Priority,\"QM-1,QM-2\"\n",
@@ -604,21 +604,21 @@ final class TableImportsRelationsTest extends TestCase
             'skip_invalid_rows' => false,
         ])->assertOk()->assertJsonPath('imported', 1);
 
-        $priorityLabel = RelLabel::query()->where('slug', 'priority')->firstOrFail();
+        $priorityLabel = ImpRelLabel::query()->where('slug', 'priority')->firstOrFail();
         $this->assertSame(['QM-1', 'QM-2'], $priorityLabel->orders()->orderBy('order_number')->pluck('order_number')->all());
     }
 
     public function test_has_many_and_morph_many_replace_vs_append_modes_and_custom_separator(): void
     {
-        $team = RelTeam::create(['name' => 'ManyChildren', 'slug' => 'many-children']);
-        $post = RelPost::create(['team_id' => $team->id, 'slug' => 'unrelated-post', 'title' => 'Keep My Notes']);
+        $team = ImpRelTeam::create(['name' => 'ManyChildren', 'slug' => 'many-children']);
+        $post = ImpRelPost::create(['team_id' => $team->id, 'slug' => 'unrelated-post', 'title' => 'Keep My Notes']);
         $post->notes()->create(['body' => 'Post Note Must Survive']);
 
-        Route::model('team', RelTeam::class);
-        Route::table('/rel-teams/{team}/orders-many-replace', RelManyReplaceOrdersTable::class)
+        Route::model('team', ImpRelTeam::class);
+        Route::table('/rel-teams/{team}/orders-many-replace', ImpRelManyReplaceOrdersTable::class)
             ->name('rel_teams.orders_many_replace')
             ->scopeBindings();
-        Route::table('/rel-teams/{team}/orders-many-append', RelManyAppendOrdersTable::class)
+        Route::table('/rel-teams/{team}/orders-many-append', ImpRelManyAppendOrdersTable::class)
             ->name('rel_teams.orders_many_append')
             ->scopeBindings();
 
@@ -640,7 +640,7 @@ final class TableImportsRelationsTest extends TestCase
             'skip_invalid_rows' => false,
         ])->assertOk()->assertJsonPath('imported', 1);
 
-        $order = RelOrder::query()->where('order_number', 'HM-1')->firstOrFail();
+        $order = ImpRelOrder::query()->where('order_number', 'HM-1')->firstOrFail();
         $this->assertSame(['SKU-1', 'SKU-2'], $order->items()->orderBy('sku')->pluck('sku')->all());
         $this->assertSame(['qty' => 2, 'qty2' => 2], ['qty' => $order->items()->where('qty', 2)->count(), 'qty2' => 2]);
         $this->assertSame(['First note', 'Second note'], $order->notes()->orderBy('body')->pluck('body')->all());
@@ -687,16 +687,16 @@ final class TableImportsRelationsTest extends TestCase
 
     public function test_morph_to_allowlist_batch_prefetch_scope_morph_map_and_column_inference(): void
     {
-        $teamA = RelTeam::create(['name' => 'Alpha', 'slug' => 'alpha']);
-        $teamB = RelTeam::create(['name' => 'Beta', 'slug' => 'beta']);
+        $teamA = ImpRelTeam::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $teamB = ImpRelTeam::create(['name' => 'Beta', 'slug' => 'beta']);
 
-        $alphaPost = RelPost::create(['team_id' => $teamA->id, 'slug' => 'alpha-post', 'title' => 'Alpha Post']);
-        $betaPost = RelPost::create(['team_id' => $teamB->id, 'slug' => 'hello-world', 'title' => 'Hello World']);
-        $betaVideo = RelVideo::create(['team_id' => $teamB->id, 'slug' => 'intro-clip', 'title' => 'Intro Clip']);
-        $secret = RelSecretModel::create(['code' => 'TOP-SECRET']);
+        $alphaPost = ImpRelPost::create(['team_id' => $teamA->id, 'slug' => 'alpha-post', 'title' => 'Alpha Post']);
+        $betaPost = ImpRelPost::create(['team_id' => $teamB->id, 'slug' => 'hello-world', 'title' => 'Hello World']);
+        $betaVideo = ImpRelVideo::create(['team_id' => $teamB->id, 'slug' => 'intro-clip', 'title' => 'Intro Clip']);
+        $secret = ImpRelSecretModel::create(['code' => 'TOP-SECRET']);
 
-        Route::model('team', RelTeam::class);
-        Route::table('/rel-teams/{team}/comments-mt', RelMorphToCommentsTable::class)
+        Route::model('team', ImpRelTeam::class);
+        Route::table('/rel-teams/{team}/comments-mt', ImpRelMorphToCommentsTable::class)
             ->name('rel_teams.comments_mt')
             ->scopeBindings();
 
@@ -711,7 +711,7 @@ final class TableImportsRelationsTest extends TestCase
                 'Bad format,no-delimiter',
                 'Empty val,post:',
                 'Unknown alias,invoice:1',
-                'Class injection,'.addslashes(RelSecretModel::class).':TOP-SECRET',
+                'Class injection,'.addslashes(ImpRelSecretModel::class).':TOP-SECRET',
                 'Cross tenant,post:alpha-post',
                 'Missing video,video:nope',
             ]),
@@ -727,7 +727,7 @@ final class TableImportsRelationsTest extends TestCase
         $queries = DB::getQueryLog();
         DB::disableQueryLog();
 
-        // Must execute 1 whereIn query for 'post' and 1 whereIn query for 'video', and NEVER query RelSecretModel!
+        // Must execute 1 whereIn query for 'post' and 1 whereIn query for 'video', and NEVER query ImpRelSecretModel!
         $secretQueries = array_filter($queries, static fn (array $q): bool => str_contains((string) $q['query'], 'rel_secrets'));
         $postQueries = array_filter($queries, static fn (array $q): bool => str_contains((string) $q['query'], 'rel_posts'));
         $videoQueries = array_filter($queries, static fn (array $q): bool => str_contains((string) $q['query'], 'rel_videos'));
@@ -742,7 +742,7 @@ final class TableImportsRelationsTest extends TestCase
             ->assertJsonPath('errors.0.message', "Invalid Target format. Expected 'type:value'.")
             ->assertJsonPath('errors.1.message', "Invalid Target format. Expected 'type:value'.")
             ->assertJsonPath('errors.2.message', "Unknown Target type 'invoice'.")
-            ->assertJsonPath('errors.3.message', 'Unknown Target type \''.addslashes(RelSecretModel::class)."'.")
+            ->assertJsonPath('errors.3.message', 'Unknown Target type \''.addslashes(ImpRelSecretModel::class)."'.")
             ->assertJsonPath('errors.4.message', "No matching post found for 'alpha-post'.")
             ->assertJsonPath('errors.5.message', "No matching video found for 'nope'.");
 
@@ -755,19 +755,19 @@ final class TableImportsRelationsTest extends TestCase
             ->assertJsonPath('imported', 2)
             ->assertJsonPath('skipped', 6);
 
-        $c1 = RelComment::query()->where('body', 'Nice post')->firstOrFail();
-        $c2 = RelComment::query()->where('body', 'Nice video')->firstOrFail();
-        $this->assertSame(RelPost::class, $c1->owner_kind);
+        $c1 = ImpRelComment::query()->where('body', 'Nice post')->firstOrFail();
+        $c2 = ImpRelComment::query()->where('body', 'Nice video')->firstOrFail();
+        $this->assertSame(ImpRelPost::class, $c1->owner_kind);
         $this->assertSame($betaPost->id, $c1->owner_ref);
         $this->assertTrue($c1->target->is($betaPost));
-        $this->assertSame(RelVideo::class, $c2->owner_kind);
+        $this->assertSame(ImpRelVideo::class, $c2->owner_kind);
         $this->assertSame($betaVideo->id, $c2->owner_ref);
         $this->assertTrue($c2->target->is($betaVideo));
 
         // Now register Relation::morphMap and verify Relation::getMorphAlias() resolves mapped morph alias!
         Relation::morphMap([
-            'posts_alias' => RelPost::class,
-            'videos_alias' => RelVideo::class,
+            'posts_alias' => ImpRelPost::class,
+            'videos_alias' => ImpRelVideo::class,
         ]);
 
         $csvMapped = UploadedFile::fake()->createWithContent(
@@ -785,20 +785,20 @@ final class TableImportsRelationsTest extends TestCase
             'skip_invalid_rows' => false,
         ])->assertOk()->assertJsonPath('imported', 1);
 
-        $cMapped = RelComment::query()->where('body', 'Mapped post')->firstOrFail();
+        $cMapped = ImpRelComment::query()->where('body', 'Mapped post')->firstOrFail();
         $this->assertSame('posts_alias', $cMapped->owner_kind);
         $this->assertSame($betaPost->id, $cMapped->owner_ref);
         $this->assertTrue($cMapped->target->is($betaPost));
 
         // Execution-time guard also rejects direct unknown/arbitrary class injection even if preview is bypassed.
         $executor = $this->app->make(ImportExecutor::class);
-        $table = (new RelMorphToCommentsTable)->withRouteParams(['team' => $teamB]);
+        $table = (new ImpRelMorphToCommentsTable)->withRouteParams(['team' => $teamB]);
         $req = Request::create('/rel-teams/beta/comments-mt', 'POST');
 
         try {
             $executor->persistRow($table, $table->import(), [
                 'body' => 'Sneaky',
-                'target' => RelSecretModel::class.':'.$secret->code,
+                'target' => ImpRelSecretModel::class.':'.$secret->code,
             ], $req);
             $this->fail('Expected ValidationException for unmapped class injection.');
         } catch (ValidationException $e) {
@@ -819,11 +819,11 @@ final class TableImportsRelationsTest extends TestCase
 
     public function test_handle_row_callback_supports_through_relations_and_post_save_hooks(): void
     {
-        $team = RelTeam::create(['name' => 'ThroughTeam', 'slug' => 'through-team']);
-        $country = RelCountry::create(['code' => 'US', 'name' => 'United States']);
+        $team = ImpRelTeam::create(['name' => 'ThroughTeam', 'slug' => 'through-team']);
+        $country = ImpRelCountry::create(['code' => 'US', 'name' => 'United States']);
 
-        Route::model('team', RelTeam::class);
-        Route::table('/rel-teams/{team}/shipments-through', RelThroughShipmentsTable::class)
+        Route::model('team', ImpRelTeam::class);
+        Route::table('/rel-teams/{team}/shipments-through', ImpRelThroughShipmentsTable::class)
             ->name('rel_teams.shipments_through')
             ->scopeBindings();
 
@@ -844,7 +844,7 @@ final class TableImportsRelationsTest extends TestCase
             'skip_invalid_rows' => false,
         ])->assertOk()->assertJsonPath('imported', 1);
 
-        $shipment = RelShipment::query()->where('tracking_code', 'TRK-1')->firstOrFail();
+        $shipment = ImpRelShipment::query()->where('tracking_code', 'TRK-1')->firstOrFail();
         // Through-relation resolves Hub -> Country via HasOneThrough!
         $this->assertTrue($shipment->country->is($country));
         $this->assertSame('HUB-LAX', $shipment->hub->code);
@@ -856,8 +856,8 @@ final class TableImportsRelationsTest extends TestCase
 
     public function test_apply_post_save_rejects_unsafe_relation_method(): void
     {
-        $team = RelTeam::create(['name' => 'UnsafeTeam', 'slug' => 'unsafe-team']);
-        $order = RelOrder::create(['team_id' => $team->id, 'order_number' => 'ORD-UNSAFE', 'total' => 10]);
+        $team = ImpRelTeam::create(['name' => 'UnsafeTeam', 'slug' => 'unsafe-team']);
+        $order = ImpRelOrder::create(['team_id' => $team->id, 'order_number' => 'ORD-UNSAFE', 'total' => 10]);
 
         $resolver = new ImportRelationResolver;
         $col = ImportColumn::make('bad')->hasOne('delete', 'sku');
@@ -874,8 +874,8 @@ final class TableImportsRelationsTest extends TestCase
 
     public function test_belongs_to_same_column_key_as_fk_backed_enum_rule_precedence_and_chunk_rollback(): void
     {
-        $team = RelTeam::create(['name' => 'EdgeTeam', 'slug' => 'edge-team']);
-        $customer = RelCustomer::create([
+        $team = ImpRelTeam::create(['name' => 'EdgeTeam', 'slug' => 'edge-team']);
+        $customer = ImpRelCustomer::create([
             'team_id' => $team->id,
             'email' => 'vip@example.com',
             'code' => 'gold',
@@ -888,9 +888,9 @@ final class TableImportsRelationsTest extends TestCase
             ->columns([
                 ImportColumn::make('customer_id', 'Customer')
                     ->rules(['email'])
-                    ->belongsTo(RelCustomer::class, lookupColumn: 'email'),
+                    ->belongsTo(ImpRelCustomer::class, lookupColumn: 'email'),
                 ImportColumn::make('secondary_customer_id', 'Secondary')
-                    ->belongsTo(RelEnumCustomer::class, lookupColumn: 'code'),
+                    ->belongsTo(ImpRelEnumCustomer::class, lookupColumn: 'code'),
             ]);
 
         $eval = $previewService->evaluateRows(
@@ -916,12 +916,12 @@ final class TableImportsRelationsTest extends TestCase
 
         // 2. Column key === foreignKey ('customer_id') resolves email -> customer->id directly.
         $executor = $this->app->make(ImportExecutor::class);
-        $table = (new RelBelongsToOrdersTable)->withRouteParams(['team' => $team]);
+        $table = (new ImpRelBelongsToOrdersTable)->withRouteParams(['team' => $team]);
         $sameKeyConfig = ImportConfig::make()
             ->fillScope(['team_id' => $team->id])
             ->columns([
                 ImportColumn::make('order_number')->required(),
-                ImportColumn::make('customer_id')->belongsTo(RelCustomer::class, lookupColumn: 'email'),
+                ImportColumn::make('customer_id')->belongsTo(ImpRelCustomer::class, lookupColumn: 'email'),
             ]);
 
         $this->assertSame('imported', $executor->persistRow($table, $sameKeyConfig, [
@@ -929,7 +929,7 @@ final class TableImportsRelationsTest extends TestCase
             'customer_id' => 'vip@example.com',
         ], Request::create('/', 'POST')));
 
-        $savedOrder = RelOrder::query()->where('order_number', 'ORD-SAME-KEY')->firstOrFail();
+        $savedOrder = ImpRelOrder::query()->where('order_number', 'ORD-SAME-KEY')->firstOrFail();
         $this->assertSame($customer->id, $savedOrder->customer_id);
 
         // 3. Direct persistRow with createIfMissing: false throws ValidationException on unknown lookup.
@@ -942,15 +942,15 @@ final class TableImportsRelationsTest extends TestCase
 
     public function test_morph_to_scope_signatures_custom_delimiter_and_explicit_columns(): void
     {
-        $teamA = RelTeam::create(['name' => 'Alpha', 'slug' => 'alpha']);
-        $teamB = RelTeam::create(['name' => 'Beta', 'slug' => 'beta']);
+        $teamA = ImpRelTeam::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $teamB = ImpRelTeam::create(['name' => 'Beta', 'slug' => 'beta']);
 
-        $postBeta = RelPost::create(['team_id' => $teamB->id, 'slug' => 'foo:bar', 'title' => 'Colon Slug']);
-        RelPost::create(['team_id' => $teamA->id, 'slug' => 'foo:bar', 'title' => 'Alpha Colon']);
+        $postBeta = ImpRelPost::create(['team_id' => $teamB->id, 'slug' => 'foo:bar', 'title' => 'Colon Slug']);
+        ImpRelPost::create(['team_id' => $teamA->id, 'slug' => 'foo:bar', 'title' => 'Alpha Colon']);
 
         $previewService = $this->app->make(ImportPreviewService::class);
         $executor = $this->app->make(ImportExecutor::class);
-        $table = (new RelMorphToCommentsTable)->withRouteParams(['team' => $teamB]);
+        $table = (new ImpRelMorphToCommentsTable)->withRouteParams(['team' => $teamB]);
         $req = Request::create('/?team_id='.$teamB->id, 'POST');
 
         $scopes = [
@@ -969,7 +969,7 @@ final class TableImportsRelationsTest extends TestCase
                     ImportColumn::make('subject', 'Subject')
                         ->morphTo(
                             relation: 'subject',
-                            morphMap: ['post' => RelPost::class],
+                            morphMap: ['post' => ImpRelPost::class],
                             lookupColumn: 'slug',
                             delimiter: '/',
                             typeColumn: 'owner_kind',
@@ -990,13 +990,13 @@ final class TableImportsRelationsTest extends TestCase
             $executor->persistRow($table, $config, $eval['valid_rows'][0], $req);
         }
 
-        $this->assertSame(5, RelComment::query()->where('owner_ref', $postBeta->id)->count());
+        $this->assertSame(5, ImpRelComment::query()->where('owner_ref', $postBeta->id)->count());
     }
 
     public function test_handle_row_void_on_upsert_runs_post_save_create_defaults_variants_and_wrong_relation_type_throws(): void
     {
-        $team = RelTeam::create(['name' => 'VoidUpsert', 'slug' => 'void-upsert']);
-        $existing = RelOrder::create([
+        $team = ImpRelTeam::create(['name' => 'VoidUpsert', 'slug' => 'void-upsert']);
+        $existing = ImpRelOrder::create([
             'team_id' => $team->id,
             'order_number' => 'ORD-VOID-1',
             'total' => 10,
@@ -1004,7 +1004,7 @@ final class TableImportsRelationsTest extends TestCase
         $existing->items()->create(['sku' => 'OLD-SKU', 'qty' => 1]);
 
         $executor = $this->app->make(ImportExecutor::class);
-        $table = (new RelManyReplaceOrdersTable)->withRouteParams(['team' => $team]);
+        $table = (new ImpRelManyReplaceOrdersTable)->withRouteParams(['team' => $team]);
         $req = Request::create('/?default_qty=7', 'POST');
 
         // handleRow returns void on upsert update -> post_save runs on $existing with $wasUpdated = true (mode replace deletes OLD-SKU).
@@ -1231,9 +1231,9 @@ final class TableImportsRelationsTest extends TestCase
     }
 }
 
-abstract class RelAbstractModel extends Model {}
+abstract class ImpRelAbstractModel extends Model {}
 
-final class RelTeam extends Model
+final class ImpRelTeam extends Model
 {
     protected $table = 'rel_teams';
 
@@ -1245,7 +1245,7 @@ final class RelTeam extends Model
     }
 }
 
-final class RelCustomer extends Model
+final class ImpRelCustomer extends Model
 {
     protected $table = 'rel_customers';
 
@@ -1253,22 +1253,22 @@ final class RelCustomer extends Model
 
     public function profile(): HasOne
     {
-        return $this->hasOne(RelCustomerProfile::class, 'customer_id');
+        return $this->hasOne(ImpRelCustomerProfile::class, 'customer_id');
     }
 
     public function avatar(): MorphOne
     {
-        return $this->morphOne(RelImage::class, 'imageable');
+        return $this->morphOne(ImpRelImage::class, 'imageable');
     }
 }
 
-enum RelCustomerTier: string
+enum ImpRelCustomerTier: string
 {
     case Gold = 'gold';
     case Silver = 'silver';
 }
 
-final class RelEnumCustomer extends Model
+final class ImpRelEnumCustomer extends Model
 {
     protected $table = 'rel_customers';
 
@@ -1277,19 +1277,19 @@ final class RelEnumCustomer extends Model
     protected function casts(): array
     {
         return [
-            'code' => RelCustomerTier::class,
+            'code' => ImpRelCustomerTier::class,
         ];
     }
 }
 
-final class RelCustomerProfile extends Model
+final class ImpRelCustomerProfile extends Model
 {
     protected $table = 'rel_customer_profiles';
 
     protected $guarded = [];
 }
 
-final class RelOrder extends Model
+final class ImpRelOrder extends Model
 {
     protected $table = 'rel_orders';
 
@@ -1297,45 +1297,45 @@ final class RelOrder extends Model
 
     public function customer(): BelongsTo
     {
-        return $this->belongsTo(RelCustomer::class, 'customer_id');
+        return $this->belongsTo(ImpRelCustomer::class, 'customer_id');
     }
 
     public function items(): HasMany
     {
-        return $this->hasMany(RelOrderItem::class, 'order_id');
+        return $this->hasMany(ImpRelOrderItem::class, 'order_id');
     }
 
     public function tags(): BelongsToMany
     {
-        return $this->belongsToMany(RelTag::class, 'rel_order_tag', 'order_id', 'tag_id');
+        return $this->belongsToMany(ImpRelTag::class, 'rel_order_tag', 'order_id', 'tag_id');
     }
 
     public function labels(): MorphToMany
     {
-        return $this->morphToMany(RelLabel::class, 'labelable', 'rel_labelables', 'labelable_id', 'label_id');
+        return $this->morphToMany(ImpRelLabel::class, 'labelable', 'rel_labelables', 'labelable_id', 'label_id');
     }
 
     public function notes(): MorphMany
     {
-        return $this->morphMany(RelNote::class, 'notable');
+        return $this->morphMany(ImpRelNote::class, 'notable');
     }
 }
 
-final class RelOrderItem extends Model
+final class ImpRelOrderItem extends Model
 {
     protected $table = 'rel_order_items';
 
     protected $guarded = [];
 }
 
-final class RelTag extends Model
+final class ImpRelTag extends Model
 {
     protected $table = 'rel_tags';
 
     protected $guarded = [];
 }
 
-final class RelLabel extends Model
+final class ImpRelLabel extends Model
 {
     protected $table = 'rel_labels';
 
@@ -1343,25 +1343,25 @@ final class RelLabel extends Model
 
     public function orders(): MorphToMany
     {
-        return $this->morphedByMany(RelOrder::class, 'labelable', 'rel_labelables', 'label_id', 'labelable_id');
+        return $this->morphedByMany(ImpRelOrder::class, 'labelable', 'rel_labelables', 'label_id', 'labelable_id');
     }
 }
 
-final class RelImage extends Model
+final class ImpRelImage extends Model
 {
     protected $table = 'rel_images';
 
     protected $guarded = [];
 }
 
-final class RelNote extends Model
+final class ImpRelNote extends Model
 {
     protected $table = 'rel_notes';
 
     protected $guarded = [];
 }
 
-final class RelPost extends Model
+final class ImpRelPost extends Model
 {
     protected $table = 'rel_posts';
 
@@ -1369,18 +1369,18 @@ final class RelPost extends Model
 
     public function notes(): MorphMany
     {
-        return $this->morphMany(RelNote::class, 'notable');
+        return $this->morphMany(ImpRelNote::class, 'notable');
     }
 }
 
-final class RelVideo extends Model
+final class ImpRelVideo extends Model
 {
     protected $table = 'rel_videos';
 
     protected $guarded = [];
 }
 
-final class RelComment extends Model
+final class ImpRelComment extends Model
 {
     protected $table = 'rel_comments';
 
@@ -1392,14 +1392,14 @@ final class RelComment extends Model
     }
 }
 
-final class RelSecretModel extends Model
+final class ImpRelSecretModel extends Model
 {
     protected $table = 'rel_secrets';
 
     protected $guarded = [];
 }
 
-final class RelCountry extends Model
+final class ImpRelCountry extends Model
 {
     protected $table = 'rel_countries';
 
@@ -1407,18 +1407,18 @@ final class RelCountry extends Model
 
     public function shipments(): HasManyThrough
     {
-        return $this->hasManyThrough(RelShipment::class, RelHub::class, 'country_id', 'hub_id');
+        return $this->hasManyThrough(ImpRelShipment::class, ImpRelHub::class, 'country_id', 'hub_id');
     }
 }
 
-final class RelHub extends Model
+final class ImpRelHub extends Model
 {
     protected $table = 'rel_hubs';
 
     protected $guarded = [];
 }
 
-final class RelShipment extends Model
+final class ImpRelShipment extends Model
 {
     protected $table = 'rel_shipments';
 
@@ -1426,27 +1426,27 @@ final class RelShipment extends Model
 
     public function hub(): BelongsTo
     {
-        return $this->belongsTo(RelHub::class, 'hub_id');
+        return $this->belongsTo(ImpRelHub::class, 'hub_id');
     }
 
     public function country(): HasOneThrough
     {
-        return $this->hasOneThrough(RelCountry::class, RelHub::class, 'id', 'id', 'hub_id', 'country_id');
+        return $this->hasOneThrough(ImpRelCountry::class, ImpRelHub::class, 'id', 'id', 'hub_id', 'country_id');
     }
 
     public function tags(): BelongsToMany
     {
-        return $this->belongsToMany(RelTag::class, 'rel_shipment_tag', 'shipment_id', 'tag_id');
+        return $this->belongsToMany(ImpRelTag::class, 'rel_shipment_tag', 'shipment_id', 'tag_id');
     }
 }
 
-final class RelBelongsToOrdersTable extends AbstractTable
+final class ImpRelBelongsToOrdersTable extends AbstractTable
 {
     public function query(): Builder
     {
         $team = $this->context()->route('team');
 
-        return RelOrder::query()->where('team_id', $team instanceof RelTeam ? $team->id : null);
+        return ImpRelOrder::query()->where('team_id', $team instanceof ImpRelTeam ? $team->id : null);
     }
 
     public function columns(): array
@@ -1457,7 +1457,7 @@ final class RelBelongsToOrdersTable extends AbstractTable
     public function import(): ?ImportConfig
     {
         $team = $this->context()->route('team');
-        $teamId = $team instanceof RelTeam ? $team->id : null;
+        $teamId = $team instanceof ImpRelTeam ? $team->id : null;
 
         return ImportConfig::make()
             ->formats(['csv'])
@@ -1469,14 +1469,14 @@ final class RelBelongsToOrdersTable extends AbstractTable
                 ImportColumn::make('customer_email', 'Customer Email')
                     ->required()
                     ->belongsTo(
-                        RelCustomer::class,
+                        ImpRelCustomer::class,
                         lookupColumn: 'email',
                         foreignKey: 'customer_id',
                         scope: static fn (Builder $q) => $q->where('team_id', $teamId),
                     ),
                 ImportColumn::make('customer_code', 'Customer Code')
                     ->belongsTo(
-                        RelCustomer::class,
+                        ImpRelCustomer::class,
                         lookupColumn: 'code',
                         foreignKey: 'secondary_customer_id',
                         scope: static fn (Builder $q) => $q->where('team_id', $teamId),
@@ -1487,13 +1487,13 @@ final class RelBelongsToOrdersTable extends AbstractTable
     }
 }
 
-final class RelBelongsToCreateOrdersTable extends AbstractTable
+final class ImpRelBelongsToCreateOrdersTable extends AbstractTable
 {
     public function query(): Builder
     {
         $team = $this->context()->route('team');
 
-        return RelOrder::query()->where('team_id', $team instanceof RelTeam ? $team->id : null);
+        return ImpRelOrder::query()->where('team_id', $team instanceof ImpRelTeam ? $team->id : null);
     }
 
     public function columns(): array
@@ -1504,7 +1504,7 @@ final class RelBelongsToCreateOrdersTable extends AbstractTable
     public function import(): ?ImportConfig
     {
         $team = $this->context()->route('team');
-        $teamId = $team instanceof RelTeam ? $team->id : null;
+        $teamId = $team instanceof ImpRelTeam ? $team->id : null;
 
         return ImportConfig::make()
             ->formats(['csv'])
@@ -1515,7 +1515,7 @@ final class RelBelongsToCreateOrdersTable extends AbstractTable
                 ImportColumn::make('customer')
                     ->required()
                     ->belongsTo(
-                        RelCustomer::class,
+                        ImpRelCustomer::class,
                         lookupColumn: 'email',
                         createIfMissing: true,
                         scope: static fn (Builder $q) => $q->where('team_id', $teamId),
@@ -1530,13 +1530,13 @@ final class RelBelongsToCreateOrdersTable extends AbstractTable
     }
 }
 
-final class RelCustomersSingleChildTable extends AbstractTable
+final class ImpRelCustomersSingleChildTable extends AbstractTable
 {
     public function query(): Builder
     {
         $team = $this->context()->route('team');
 
-        return RelCustomer::query()->where('team_id', $team instanceof RelTeam ? $team->id : null);
+        return ImpRelCustomer::query()->where('team_id', $team instanceof ImpRelTeam ? $team->id : null);
     }
 
     public function columns(): array
@@ -1547,7 +1547,7 @@ final class RelCustomersSingleChildTable extends AbstractTable
     public function import(): ?ImportConfig
     {
         $team = $this->context()->route('team');
-        $teamId = $team instanceof RelTeam ? $team->id : null;
+        $teamId = $team instanceof ImpRelTeam ? $team->id : null;
 
         return ImportConfig::make()
             ->formats(['csv'])
@@ -1565,13 +1565,13 @@ final class RelCustomersSingleChildTable extends AbstractTable
     }
 }
 
-final class RelBelongsToManyStrictOrdersTable extends AbstractTable
+final class ImpRelBelongsToManyStrictOrdersTable extends AbstractTable
 {
     public function query(): Builder
     {
         $team = $this->context()->route('team');
 
-        return RelOrder::query()->where('team_id', $team instanceof RelTeam ? $team->id : null);
+        return ImpRelOrder::query()->where('team_id', $team instanceof ImpRelTeam ? $team->id : null);
     }
 
     public function columns(): array
@@ -1582,7 +1582,7 @@ final class RelBelongsToManyStrictOrdersTable extends AbstractTable
     public function import(): ?ImportConfig
     {
         $team = $this->context()->route('team');
-        $teamId = $team instanceof RelTeam ? $team->id : null;
+        $teamId = $team instanceof ImpRelTeam ? $team->id : null;
 
         return ImportConfig::make()
             ->formats(['csv'])
@@ -1594,7 +1594,7 @@ final class RelBelongsToManyStrictOrdersTable extends AbstractTable
                 ImportColumn::make('tags', 'Tags')
                     ->belongsToMany(
                         relation: 'tags',
-                        modelClass: RelTag::class,
+                        modelClass: ImpRelTag::class,
                         lookupColumn: 'slug',
                         separator: ',',
                         createIfMissing: false,
@@ -1606,13 +1606,13 @@ final class RelBelongsToManyStrictOrdersTable extends AbstractTable
     }
 }
 
-final class RelBelongsToManyAppendOrdersTable extends AbstractTable
+final class ImpRelBelongsToManyAppendOrdersTable extends AbstractTable
 {
     public function query(): Builder
     {
         $team = $this->context()->route('team');
 
-        return RelOrder::query()->where('team_id', $team instanceof RelTeam ? $team->id : null);
+        return ImpRelOrder::query()->where('team_id', $team instanceof ImpRelTeam ? $team->id : null);
     }
 
     public function columns(): array
@@ -1623,7 +1623,7 @@ final class RelBelongsToManyAppendOrdersTable extends AbstractTable
     public function import(): ?ImportConfig
     {
         $team = $this->context()->route('team');
-        $teamId = $team instanceof RelTeam ? $team->id : null;
+        $teamId = $team instanceof ImpRelTeam ? $team->id : null;
 
         return ImportConfig::make()
             ->formats(['csv'])
@@ -1635,7 +1635,7 @@ final class RelBelongsToManyAppendOrdersTable extends AbstractTable
                 ImportColumn::make('tags', 'Tags')
                     ->belongsToMany(
                         relation: 'tags',
-                        modelClass: RelTag::class,
+                        modelClass: ImpRelTag::class,
                         lookupColumn: 'slug',
                         separator: '|',
                         createIfMissing: true,
@@ -1648,13 +1648,13 @@ final class RelBelongsToManyAppendOrdersTable extends AbstractTable
     }
 }
 
-final class RelQueuedMorphOrdersTable extends AbstractTable
+final class ImpRelQueuedMorphOrdersTable extends AbstractTable
 {
     public function query(): Builder
     {
         $team = $this->context()->route('team');
 
-        return RelOrder::query()->where('team_id', $team instanceof RelTeam ? $team->id : null);
+        return ImpRelOrder::query()->where('team_id', $team instanceof ImpRelTeam ? $team->id : null);
     }
 
     public function columns(): array
@@ -1665,7 +1665,7 @@ final class RelQueuedMorphOrdersTable extends AbstractTable
     public function import(): ?ImportConfig
     {
         $team = $this->context()->route('team');
-        $teamId = $team instanceof RelTeam ? $team->id : null;
+        $teamId = $team instanceof ImpRelTeam ? $team->id : null;
 
         return ImportConfig::make()
             ->formats(['csv'])
@@ -1677,7 +1677,7 @@ final class RelQueuedMorphOrdersTable extends AbstractTable
                 ImportColumn::make('labels')
                     ->morphToMany(
                         relation: 'labels',
-                        modelClass: RelLabel::class,
+                        modelClass: ImpRelLabel::class,
                         lookupColumn: 'slug',
                         separator: ',',
                         createIfMissing: true,
@@ -1690,11 +1690,11 @@ final class RelQueuedMorphOrdersTable extends AbstractTable
     }
 }
 
-final class RelMorphedByLabelsTable extends AbstractTable
+final class ImpRelMorphedByLabelsTable extends AbstractTable
 {
     public function query(): Builder
     {
-        return RelLabel::query();
+        return ImpRelLabel::query();
     }
 
     public function columns(): array
@@ -1705,7 +1705,7 @@ final class RelMorphedByLabelsTable extends AbstractTable
     public function import(): ?ImportConfig
     {
         $team = $this->context()->route('team');
-        $teamId = $team instanceof RelTeam ? $team->id : null;
+        $teamId = $team instanceof ImpRelTeam ? $team->id : null;
 
         return ImportConfig::make()
             ->formats(['csv'])
@@ -1716,7 +1716,7 @@ final class RelMorphedByLabelsTable extends AbstractTable
                 ImportColumn::make('orders')
                     ->morphedByMany(
                         relation: 'orders',
-                        modelClass: RelOrder::class,
+                        modelClass: ImpRelOrder::class,
                         lookupColumn: 'order_number',
                         separator: ',',
                         createIfMissing: false,
@@ -1727,13 +1727,13 @@ final class RelMorphedByLabelsTable extends AbstractTable
     }
 }
 
-final class RelManyReplaceOrdersTable extends AbstractTable
+final class ImpRelManyReplaceOrdersTable extends AbstractTable
 {
     public function query(): Builder
     {
         $team = $this->context()->route('team');
 
-        return RelOrder::query()->where('team_id', $team instanceof RelTeam ? $team->id : null);
+        return ImpRelOrder::query()->where('team_id', $team instanceof ImpRelTeam ? $team->id : null);
     }
 
     public function columns(): array
@@ -1744,7 +1744,7 @@ final class RelManyReplaceOrdersTable extends AbstractTable
     public function import(): ?ImportConfig
     {
         $team = $this->context()->route('team');
-        $teamId = $team instanceof RelTeam ? $team->id : null;
+        $teamId = $team instanceof ImpRelTeam ? $team->id : null;
 
         return ImportConfig::make()
             ->formats(['csv'])
@@ -1760,13 +1760,13 @@ final class RelManyReplaceOrdersTable extends AbstractTable
     }
 }
 
-final class RelManyAppendOrdersTable extends AbstractTable
+final class ImpRelManyAppendOrdersTable extends AbstractTable
 {
     public function query(): Builder
     {
         $team = $this->context()->route('team');
 
-        return RelOrder::query()->where('team_id', $team instanceof RelTeam ? $team->id : null);
+        return ImpRelOrder::query()->where('team_id', $team instanceof ImpRelTeam ? $team->id : null);
     }
 
     public function columns(): array
@@ -1777,7 +1777,7 @@ final class RelManyAppendOrdersTable extends AbstractTable
     public function import(): ?ImportConfig
     {
         $team = $this->context()->route('team');
-        $teamId = $team instanceof RelTeam ? $team->id : null;
+        $teamId = $team instanceof ImpRelTeam ? $team->id : null;
 
         return ImportConfig::make()
             ->formats(['csv'])
@@ -1793,13 +1793,13 @@ final class RelManyAppendOrdersTable extends AbstractTable
     }
 }
 
-final class RelMorphToCommentsTable extends AbstractTable
+final class ImpRelMorphToCommentsTable extends AbstractTable
 {
     public function query(): Builder
     {
         $team = $this->context()->route('team');
 
-        return RelComment::query()->where('team_id', $team instanceof RelTeam ? $team->id : null);
+        return ImpRelComment::query()->where('team_id', $team instanceof ImpRelTeam ? $team->id : null);
     }
 
     public function columns(): array
@@ -1810,7 +1810,7 @@ final class RelMorphToCommentsTable extends AbstractTable
     public function import(): ?ImportConfig
     {
         $team = $this->context()->route('team');
-        $teamId = $team instanceof RelTeam ? $team->id : null;
+        $teamId = $team instanceof ImpRelTeam ? $team->id : null;
 
         return ImportConfig::make()
             ->formats(['csv'])
@@ -1823,8 +1823,8 @@ final class RelMorphToCommentsTable extends AbstractTable
                     ->morphTo(
                         relation: 'target',
                         morphMap: [
-                            'post' => RelPost::class,
-                            'video' => RelVideo::class,
+                            'post' => ImpRelPost::class,
+                            'video' => ImpRelVideo::class,
                         ],
                         lookupColumn: 'slug',
                         delimiter: ':',
@@ -1834,13 +1834,13 @@ final class RelMorphToCommentsTable extends AbstractTable
     }
 }
 
-final class RelThroughShipmentsTable extends AbstractTable
+final class ImpRelThroughShipmentsTable extends AbstractTable
 {
     public function query(): Builder
     {
         $team = $this->context()->route('team');
 
-        return RelShipment::query()->where('team_id', $team instanceof RelTeam ? $team->id : null);
+        return ImpRelShipment::query()->where('team_id', $team instanceof ImpRelTeam ? $team->id : null);
     }
 
     public function columns(): array
@@ -1851,7 +1851,7 @@ final class RelThroughShipmentsTable extends AbstractTable
     public function import(): ?ImportConfig
     {
         $team = $this->context()->route('team');
-        $teamId = $team instanceof RelTeam ? $team->id : null;
+        $teamId = $team instanceof ImpRelTeam ? $team->id : null;
 
         return ImportConfig::make()
             ->formats(['csv'])
@@ -1863,20 +1863,20 @@ final class RelThroughShipmentsTable extends AbstractTable
                 ImportColumn::make('country_code')->required(),
                 ImportColumn::make('tags')->belongsToMany(
                     relation: 'tags',
-                    modelClass: RelTag::class,
+                    modelClass: ImpRelTag::class,
                     lookupColumn: 'slug',
                     createIfMissing: true,
                     createDefaults: ['team_id' => $teamId, 'name' => 'Shipment Tag'],
                 ),
             ])
-            ->handleRow(static function (array $attrs, Request $req, ?Model $existing): RelShipment {
-                $country = RelCountry::query()->where('code', $attrs['country_code'])->firstOrFail();
-                $hub = RelHub::query()->firstOrCreate(
+            ->handleRow(static function (array $attrs, Request $req, ?Model $existing): ImpRelShipment {
+                $country = ImpRelCountry::query()->where('code', $attrs['country_code'])->firstOrFail();
+                $hub = ImpRelHub::query()->firstOrCreate(
                     ['code' => $attrs['hub_code']],
                     ['country_id' => $country->id],
                 );
 
-                $shipment = $existing instanceof RelShipment ? $existing : new RelShipment;
+                $shipment = $existing instanceof ImpRelShipment ? $existing : new ImpRelShipment;
                 $shipment->forceFill(array_merge(
                     Arr::except($attrs, ['hub_code', 'country_code']),
                     ['hub_id' => $hub->id],

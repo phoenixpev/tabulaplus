@@ -27,6 +27,7 @@ final class FriendlyValidationMessages
         'related_record_missing',
         'related_record_not_found',
         'invalid_morph_target',
+        'invalid_nested_relation_token',
     ];
 
     /**

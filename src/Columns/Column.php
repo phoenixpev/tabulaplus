@@ -129,6 +129,9 @@ class Column
 
     protected string $exportSeparator = ', ';
 
+    /** @var array{relation_path: string, parent_attr: string, child_attr: string, path_delimiter: string}|null */
+    protected ?array $exportHierarchyConfig = null;
+
     /** @var array<string, mixed> */
     protected array $meta = [];
 
@@ -439,6 +442,55 @@ class Column
         return $this->exportSeparator;
     }
 
+    public function exportHierarchy(
+        string $relationPath,
+        string $parentAttr,
+        string $childAttr,
+        string $pathDelimiter = ' > ',
+    ): static {
+        $trimmedPath = trim($relationPath);
+        $segments = $trimmedPath === '' ? [] : explode('.', $trimmedPath);
+
+        if (count($segments) !== 2 || trim($segments[0]) === '' || trim($segments[1]) === '') {
+            throw new InvalidArgumentException('exportHierarchy() requires a 2-level dot relation path such as "categories.subcategories".');
+        }
+
+        $normalizedPath = trim($segments[0]).'.'.trim($segments[1]);
+        $trimmedParentAttr = trim($parentAttr);
+        $trimmedChildAttr = trim($childAttr);
+
+        if ($trimmedParentAttr === '' || $trimmedChildAttr === '') {
+            throw new InvalidArgumentException('exportHierarchy() requires non-empty parentAttr and childAttr.');
+        }
+
+        if ($pathDelimiter === '') {
+            throw new InvalidArgumentException('exportHierarchy() requires a non-empty pathDelimiter.');
+        }
+
+        $this->exportHierarchyConfig = [
+            'relation_path' => $normalizedPath,
+            'parent_attr' => $trimmedParentAttr,
+            'child_attr' => $trimmedChildAttr,
+            'path_delimiter' => $pathDelimiter,
+        ];
+
+        $alreadyRegistered = false;
+
+        foreach ($this->eagerLoads as $declared) {
+            if (explode(':', $declared, 2)[0] === $normalizedPath) {
+                $alreadyRegistered = true;
+
+                break;
+            }
+        }
+
+        if (! $alreadyRegistered) {
+            $this->eagerLoads[] = $normalizedPath;
+        }
+
+        return $this;
+    }
+
     /**
      * @param  array<string, mixed>  $meta
      */
@@ -589,23 +641,42 @@ class Column
      */
     public function getEagerLoads(): array
     {
+        $loads = $this->eagerLoads;
+
+        if ($this->exportHierarchyConfig !== null) {
+            $hierarchyPath = $this->exportHierarchyConfig['relation_path'];
+            $covered = false;
+
+            foreach ($loads as $declared) {
+                if (explode(':', $declared, 2)[0] === $hierarchyPath) {
+                    $covered = true;
+
+                    break;
+                }
+            }
+
+            if (! $covered) {
+                $loads[] = $hierarchyPath;
+            }
+        }
+
         if ($this->jsonPath !== null) {
-            return $this->eagerLoads;
+            return $loads;
         }
 
         $wildcardLoad = ExportValueExtractor::extractWildcardEagerLoad($this->attribute);
 
         if ($wildcardLoad === null) {
-            return $this->eagerLoads;
+            return $loads;
         }
 
-        foreach ($this->eagerLoads as $declared) {
+        foreach ($loads as $declared) {
             if (explode(':', $declared, 2)[0] === $wildcardLoad) {
-                return $this->eagerLoads;
+                return $loads;
             }
         }
 
-        return [...$this->eagerLoads, $wildcardLoad];
+        return [...$loads, $wildcardLoad];
     }
 
     /**
@@ -765,6 +836,17 @@ class Column
 
         if ($this->exportFormatter !== null) {
             return ($this->exportFormatter)($raw, $row, $request);
+        }
+
+        if ($this->exportHierarchyConfig !== null) {
+            return ExportValueExtractor::extractHierarchy(
+                row: $row,
+                relationPath: $this->exportHierarchyConfig['relation_path'],
+                parentAttr: $this->exportHierarchyConfig['parent_attr'],
+                childAttr: $this->exportHierarchyConfig['child_attr'],
+                pathDelimiter: $this->exportHierarchyConfig['path_delimiter'],
+                separator: $this->exportSeparator,
+            );
         }
 
         if ($this->component instanceof MaskedTextCell) {

@@ -28,6 +28,8 @@ final readonly class ImportRelationSpec
 
     public const string KIND_MORPH_TO = 'morphTo';
 
+    public const string KIND_NESTED_RELATION = 'nestedRelation';
+
     /** @var list<string> */
     private const array VALID_KINDS = [
         self::KIND_BELONGS_TO,
@@ -37,6 +39,7 @@ final readonly class ImportRelationSpec
         self::KIND_HAS_MANY,
         self::KIND_MORPH_MANY,
         self::KIND_MORPH_TO,
+        self::KIND_NESTED_RELATION,
     ];
 
     /**
@@ -44,6 +47,10 @@ final readonly class ImportRelationSpec
      * @param  'replace'|'append'  $mode
      * @param  array<string, mixed>|Closure  $createDefaults
      * @param  array<string, class-string<Model>>  $morphMap
+     * @param  class-string<Model>|null  $parentModelClass
+     * @param  class-string<Model>|null  $childModelClass
+     * @param  array<string, mixed>|Closure  $parentDefaults
+     * @param  array<string, mixed>|Closure  $childDefaults
      */
     public function __construct(
         public string $kind,
@@ -62,6 +69,13 @@ final readonly class ImportRelationSpec
         public string $delimiter = ':',
         public ?string $typeColumn = null,
         public ?string $idColumn = null,
+        public ?string $parentModelClass = null,
+        public ?string $childModelClass = null,
+        public string $parentLookup = 'name',
+        public string $childLookup = 'name',
+        public string $pathDelimiter = ' > ',
+        public array|Closure $parentDefaults = [],
+        public array|Closure $childDefaults = [],
     ) {
         $this->assertValid();
     }
@@ -92,6 +106,7 @@ final readonly class ImportRelationSpec
             self::KIND_BELONGS_TO_MANY => $this->assertBelongsToManyValid(),
             self::KIND_HAS_MANY, self::KIND_MORPH_MANY => $this->assertManyChildValid(),
             self::KIND_MORPH_TO => $this->assertMorphToValid(),
+            self::KIND_NESTED_RELATION => $this->assertNestedRelationValid(),
         };
     }
 
@@ -159,6 +174,29 @@ final readonly class ImportRelationSpec
             }
 
             self::assertConcreteModelClass($modelClass, "morphMap['{$alias}']");
+        }
+    }
+
+    private function assertNestedRelationValid(): void
+    {
+        $trimmed = $this->relation !== null ? trim($this->relation) : '';
+        $segments = $trimmed === '' ? [] : explode('.', $trimmed);
+
+        if (count($segments) !== 2 || trim($segments[0]) === '' || trim($segments[1]) === '') {
+            throw new InvalidArgumentException('Import nestedRelation requires a 2-level dot relation path such as "categories.subcategories".');
+        }
+
+        self::assertConcreteModelClass($this->parentModelClass, 'nestedRelation parentModelClass');
+        self::assertConcreteModelClass($this->childModelClass, 'nestedRelation childModelClass');
+        self::assertNonEmptyIdentifier($this->parentLookup, 'parentLookup');
+        self::assertNonEmptyIdentifier($this->childLookup, 'childLookup');
+
+        if ($this->pathDelimiter === '') {
+            throw new InvalidArgumentException('Import nestedRelation pathDelimiter must not be empty.');
+        }
+
+        if ($this->separator === '') {
+            throw new InvalidArgumentException('Import relation separator must not be empty.');
         }
     }
 
