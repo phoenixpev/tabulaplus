@@ -45,6 +45,7 @@ use Tabula\Components\Cells\TruncatedTextCell;
 use Tabula\Components\ComponentInteractionResult;
 use Tabula\Components\CustomCell;
 use Tabula\Enums\ActionVariant;
+use Tabula\Enums\FullTextDisplay;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\TransportMode;
 use Tabula\Filters\SelectFilter;
@@ -157,13 +158,58 @@ final class ComponentsCatalogTable extends AbstractTable
                 ->with(['team'])
                 ->component(TextCell::make()),
 
-            // 7. TruncatedTextCell (tabula:truncated-text)
-            TextColumn::make('notes', 'Notes')
+            // 7. TruncatedTextCell (tabula:truncated-text) — Hover info mode
+            TextColumn::make('notes', 'Notes (Hover)')
+                ->value(static function (Order $order): string {
+                    $prefix = $order->notes !== null && trim($order->notes) !== ''
+                        ? trim($order->notes).' — '
+                        : '';
+
+                    return $prefix.sprintf(
+                        'Priority fulfillment memo for %s (%s): verify customs clearance, carrier handoff, and SLA notification.',
+                        $order->order_number,
+                        $order->customer_name,
+                    );
+                })
                 ->component(
                     TruncatedTextCell::make()
-                        ->maxLength(32)
+                        ->maxLength(28)
                         ->tooltip(true)
-                        ->expandable(true),
+                        ->infoButton(true)
+                        ->showFullTextIn(FullTextDisplay::Hover),
+                ),
+
+            // 8. TruncatedTextCell (tabula:truncated-text) — Popover info mode
+            TextColumn::make('shipping_instructions', 'Shipping (Popover)')
+                ->value(static fn (Order $order): string => sprintf(
+                    'Route %s via %s hub (%s tier): palletize fragile items, require signature on delivery, and scan tracking at dock gate.',
+                    $order->order_number,
+                    (string) ($order->metadata['warehouse'] ?? 'us-east-1'),
+                    (string) ($order->metadata['priority_tier'] ?? 'standard'),
+                ))
+                ->component(
+                    TruncatedTextCell::make()
+                        ->maxLength(28)
+                        ->infoButton(true)
+                        ->showFullTextIn(FullTextDisplay::Popover)
+                        ->modalTitle('Shipping Instructions'),
+                ),
+
+            // 9. TruncatedTextCell (tabula:truncated-text) — Modal info mode
+            TextColumn::make('contract_terms', 'Terms (Modal)')
+                ->value(static fn (Order $order): string => sprintf(
+                    'Master supply agreement for %s (%s): Net-30 invoicing in %s, automated SLA credit coverage, and dedicated escalation channel for %s.',
+                    $order->order_number,
+                    $order->category->label(),
+                    $order->currency,
+                    $order->customer_name,
+                ))
+                ->component(
+                    TruncatedTextCell::make()
+                        ->maxLength(28)
+                        ->infoButton(true)
+                        ->showFullTextIn(FullTextDisplay::Modal)
+                        ->modalTitle('Full Order Details'),
                 ),
 
             // 8. LinkCell (tabula:link)
@@ -313,6 +359,18 @@ final class ComponentsCatalogTable extends AbstractTable
                         ->authorize($canMutate)
                         ->rules(['required', 'string', 'max:120'])
                         ->placeholder('Customer name'),
+                ),
+
+            // 19b. EditableTextCell (tabula:editable-text) — Related Customer model
+            TextColumn::make('customer_company', 'Customer Company')
+                ->attribute('customer.company')
+                ->with(['customer'])
+                ->component(
+                    EditableTextCell::make()
+                        ->allowRelationSave()
+                        ->authorize($canMutate)
+                        ->rules(['required', 'string', 'max:120'])
+                        ->placeholder('Company name'),
                 ),
 
             // 20. EditableNumberCell (tabula:editable-number)

@@ -66,6 +66,7 @@ const primaryInitial = computed<TableInitialPayload<ViewsOrdersCells>>(() => ({
     schema: {
         ...props.viewsOrdersTable.schema,
         dir: isRtl.value ? 'rtl' : 'ltr',
+        theme: selectedTheme.value,
     },
 }))
 
@@ -249,6 +250,13 @@ function clearLinkedCustomer(): void {
                     </div>
                 </div>
             </section>
+
+            <p
+                data-testid="views-and-io-ux-banner"
+                class="rounded-lg border border-slate-200/90 bg-slate-100/70 px-3.5 py-2 text-xs text-slate-700 dark:border-slate-700/80 dark:bg-slate-900/70 dark:text-slate-300"
+            >
+                Drag any column header to reorder, drag the column edge grip to resize (double-click to auto-fit), or switch to the Minimal theme for ultra-compact spacing.
+            </p>
 
             <DataTable
                 :key="props.filterLayout"

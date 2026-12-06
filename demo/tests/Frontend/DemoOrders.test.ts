@@ -100,6 +100,7 @@ function makeOrdersPayload(
             transport: showcase.transport_mode,
             pagination_mode: showcase.pagination_mode,
             count_strategy: showcase.count_strategy,
+            url_history_mode: showcase.url_history_mode,
             per_page_options: [10, 25, 50],
             default_per_page: 10,
             default_sort: [{ column: 'ordered_at', direction: 'desc' }],
@@ -242,6 +243,7 @@ describe('Demo/Orders.vue', () => {
         pagination_mode: 'offset',
         count_strategy: 'exact',
         transport_mode: 'tanstack-query',
+        url_history_mode: 'replace',
     }
 
     const sampleRows = [
@@ -274,6 +276,8 @@ describe('Demo/Orders.vue', () => {
     beforeEach(() => {
         window.history.replaceState({}, '', '/demo/orders')
         inertiaMocks.post.mockReset()
+        inertiaMocks.replace.mockReset()
+        inertiaMocks.push.mockReset()
         inertiaMocks.post.mockImplementation((_url, _data, options?: { onFinish?: () => void }) => {
             options?.onFinish?.()
         })
@@ -333,6 +337,14 @@ describe('Demo/Orders.vue', () => {
                 .attributes('aria-pressed'),
         ).toBe('true')
 
+        const historyGroup = wrapper.get('[role="group"][aria-label="Page history mode"]')
+        expect(
+            historyGroup.get('button[data-showcase-value="replace"]').attributes('aria-pressed'),
+        ).toBe('true')
+        expect(
+            historyGroup.get('button[data-showcase-value="push"]').attributes('aria-pressed'),
+        ).toBe('false')
+
         wrapper.unmount()
     })
 
@@ -365,6 +377,7 @@ describe('Demo/Orders.vue', () => {
                 pagination_mode: 'cursor',
                 count_strategy: 'exact',
                 transport_mode: 'tanstack-query',
+                url_history_mode: 'replace',
             },
             expect.objectContaining({
                 preserveScroll: true,
@@ -381,6 +394,7 @@ describe('Demo/Orders.vue', () => {
                 pagination_mode: 'offset',
                 count_strategy: 'capped',
                 transport_mode: 'tanstack-query',
+                url_history_mode: 'replace',
             },
             expect.objectContaining({
                 preserveScroll: true,
@@ -397,11 +411,35 @@ describe('Demo/Orders.vue', () => {
                 pagination_mode: 'offset',
                 count_strategy: 'exact',
                 transport_mode: 'fetch',
+                url_history_mode: 'replace',
             },
             expect.objectContaining({
                 preserveScroll: true,
             }),
         )
+
+        await wrapper
+            .get('button[data-showcase-group="url_history_mode"][data-showcase-value="push"]')
+            .trigger('click')
+
+        expect(inertiaMocks.post).toHaveBeenLastCalledWith(
+            '/demo/orders/showcase',
+            {
+                pagination_mode: 'offset',
+                count_strategy: 'exact',
+                transport_mode: 'tanstack-query',
+                url_history_mode: 'push',
+            },
+            expect.objectContaining({
+                preserveScroll: true,
+            }),
+        )
+
+        const postCountBeforeNoop = inertiaMocks.post.mock.calls.length
+        await wrapper
+            .get('button[data-showcase-group="url_history_mode"][data-showcase-value="replace"]')
+            .trigger('click')
+        expect(inertiaMocks.post).toHaveBeenCalledTimes(postCountBeforeNoop)
 
         wrapper.unmount()
     })
@@ -411,6 +449,7 @@ describe('Demo/Orders.vue', () => {
             pagination_mode: 'cursor',
             count_strategy: 'capped',
             transport_mode: 'fetch',
+            url_history_mode: 'push',
         }
         const initialPayload = makeOrdersPayload(sampleRows, cursorCappedFetchShowcase, {
             total: 25,
@@ -454,7 +493,10 @@ describe('Demo/Orders.vue', () => {
         const requestUrl = String(fetchMock.mock.calls[0]?.[0])
         expect(requestUrl).toContain('pagination_mode=cursor')
         expect(requestUrl).toContain('count_strategy=capped')
+        expect(requestUrl).toContain('url_history_mode=push')
         expect(requestUrl).toContain('cursor=cursor-page-2')
+        expect(inertiaMocks.push).toHaveBeenCalledTimes(1)
+        expect(inertiaMocks.replace).not.toHaveBeenCalled()
         expect(wrapper.text()).toContain('Alan Turing')
 
         await wrapper
@@ -467,6 +509,7 @@ describe('Demo/Orders.vue', () => {
                 pagination_mode: 'simple',
                 count_strategy: 'capped',
                 transport_mode: 'fetch',
+                url_history_mode: 'push',
             },
             expect.objectContaining({
                 preserveScroll: true,

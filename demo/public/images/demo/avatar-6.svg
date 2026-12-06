@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="Customer avatar 6">
+  <defs>
+    <linearGradient id="av6-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E11D48" />
+      <stop offset="100%" stop-color="#FB7185" />
+    </linearGradient>
+  </defs>
+  <rect width="120" height="120" rx="28" fill="url(#av6-bg)" />
+  <circle cx="88" cy="30" r="20" fill="#FFFFFF" fill-opacity="0.16" />
+  <path d="M32 76 C32 52, 54 36, 78 44 C90 48, 92 66, 80 76 C68 86, 44 90, 32 76 Z" fill="#FFFFFF" fill-opacity="0.92" />
+  <circle cx="60" cy="60" r="10" fill="#E11D48" />
+</svg>

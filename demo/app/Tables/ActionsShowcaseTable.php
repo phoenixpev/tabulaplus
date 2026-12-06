@@ -104,7 +104,8 @@ final class ActionsShowcaseTable extends AbstractTable
                         'Cancelled or refunded orders cannot be selected.',
                     )
                     ->matchSelectedBy(['status', 'currency'], 'Selected orders must share the same status and currency.')
-                    ->allowSelectAllMatching(true);
+                    ->allowSelectAllMatching(true)
+                    ->pinSelectedRows(true);
             })
             ->selectionSummaries([
                 'amount_cents' => Sum::make()->groupByCurrency(),
@@ -518,86 +519,9 @@ final class ActionsShowcaseTable extends AbstractTable
                         ->refreshRow($fresh);
                 }),
 
-            RouteAction::make('view_team_portal', 'Team Portal')
-                ->icon('arrow-top-right-on-square')
-                ->route('demo.teams.orders.page', static fn (Order $order): array => [
-                    'team' => $order->team?->slug ?? 'north-america',
-                ])
-                ->dispatch(RouteDispatch::Inertia)
-                ->authorize(true),
-
-            FrontendAction::make('copy_order_number', 'Copy Order #')
-                ->icon('clipboard')
-                ->copy(static fn (Order $order): string => $order->order_number, 'Order # copied.')
-                ->authorize(true),
-
-            ModalAction::make('inspect_order_json', 'Inspect Payload')
-                ->icon('code-bracket')
-                ->modal(
-                    component: 'demo:order-payload-modal',
-                    presentation: DetailPresentation::Modal,
-                    props: static fn (Order $order): array => [
-                        'order_number' => $order->order_number,
-                        'status' => $order->status->value,
-                    ],
-                    lazyProps: static fn (Order $order): array => [
-                        'payload' => [
-                            'id' => $order->id,
-                            'order_number' => $order->order_number,
-                            'customer_name' => $order->customer_name,
-                            'customer_email' => $order->customer_email,
-                            'status' => $order->status->value,
-                            'category' => $order->category->value,
-                            'amount_cents' => $order->amount_cents,
-                            'currency' => $order->currency,
-                            'metadata' => $order->metadata ?? [],
-                            'shipped_at' => $order->shipped_at?->toIso8601String(),
-                        ],
-                    ],
-                )
-                ->authorize(true),
-
-            DownloadAction::make('download_receipt', 'Download Receipt')
-                ->icon('document-arrow-down')
-                ->download(static function (Order $order): StreamedResponse {
-                    $filename = sprintf('receipt-%s.txt', Str::slug($order->order_number));
-
-                    return response()->streamDownload(static function () use ($order): void {
-                        echo "Tabula Receipt\n";
-                        echo "Order: {$order->order_number}\n";
-                        echo "Customer: {$order->customer_name} ({$order->customer_email})\n";
-                        echo "Status: {$order->status->label()}\n";
-                        echo sprintf("Amount: %s %.2f\n", $order->currency, $order->amount_cents / 100);
-                    }, $filename, [
-                        'Content-Type' => 'text/plain; charset=UTF-8',
-                    ]);
-                })
-                ->authorize(true),
-
             OpenDetailAction::make('open_detail', 'Open Drawer')
                 ->presentation(DetailPresentation::SlideOver)
                 ->authorize(true),
-
-            TableModalAction::make('order_audit_logs', 'Order Audit Logs')
-                ->icon('clock')
-                ->table(OrderAuditLogsTable::class)
-                ->authorize(true),
-
-            ToggleAction::make('toggle_shipped', 'Mark Shipped')
-                ->attribute('shipped_at')
-                ->asTimestamp(true)
-                ->trueLabel('Mark Unshipped')
-                ->falseLabel('Mark Shipped')
-                ->authorize($canMutate),
-
-            DuplicateAction::make('duplicate', 'Duplicate')
-                ->except(['order_number', 'sort_order', 'deleted_at'])
-                ->beforeSave(static function (Order $replica, Order $original): void {
-                    $replica->order_number = substr($original->order_number, 0, 20).'-C'.Str::upper(Str::random(4));
-                    $replica->shipped_at = null;
-                    $replica->sort_order = ((int) Order::withTrashed()->max('sort_order')) + 1;
-                })
-                ->authorize($canMutate),
 
             EditAction::make('edit', 'Edit')
                 ->fields([
@@ -619,7 +543,84 @@ final class ActionsShowcaseTable extends AbstractTable
                 ])
                 ->authorize($canMutate),
 
-            ActionGroup::make('lifecycle_actions', 'Lifecycle', [
+            ActionGroup::ellipsis('more', [
+                RouteAction::make('view_team_portal', 'Team Portal')
+                    ->icon('arrow-top-right-on-square')
+                    ->route('demo.teams.orders.page', static fn (Order $order): array => [
+                        'team' => $order->team?->slug ?? 'north-america',
+                    ])
+                    ->dispatch(RouteDispatch::Inertia)
+                    ->authorize(true),
+
+                FrontendAction::make('copy_order_number', 'Copy Order #')
+                    ->icon('clipboard')
+                    ->copy(static fn (Order $order): string => $order->order_number, 'Order # copied.')
+                    ->authorize(true),
+
+                ModalAction::make('inspect_order_json', 'Inspect Payload')
+                    ->icon('code-bracket')
+                    ->modal(
+                        component: 'demo:order-payload-modal',
+                        presentation: DetailPresentation::Modal,
+                        props: static fn (Order $order): array => [
+                            'order_number' => $order->order_number,
+                            'status' => $order->status->value,
+                        ],
+                        lazyProps: static fn (Order $order): array => [
+                            'payload' => [
+                                'id' => $order->id,
+                                'order_number' => $order->order_number,
+                                'customer_name' => $order->customer_name,
+                                'customer_email' => $order->customer_email,
+                                'status' => $order->status->value,
+                                'category' => $order->category->value,
+                                'amount_cents' => $order->amount_cents,
+                                'currency' => $order->currency,
+                                'metadata' => $order->metadata ?? [],
+                                'shipped_at' => $order->shipped_at?->toIso8601String(),
+                            ],
+                        ],
+                    )
+                    ->authorize(true),
+
+                DownloadAction::make('download_receipt', 'Download Receipt')
+                    ->icon('document-arrow-down')
+                    ->download(static function (Order $order): StreamedResponse {
+                        $filename = sprintf('receipt-%s.txt', Str::slug($order->order_number));
+
+                        return response()->streamDownload(static function () use ($order): void {
+                            echo "Tabula Receipt\n";
+                            echo "Order: {$order->order_number}\n";
+                            echo "Customer: {$order->customer_name} ({$order->customer_email})\n";
+                            echo "Status: {$order->status->label()}\n";
+                            echo sprintf("Amount: %s %.2f\n", $order->currency, $order->amount_cents / 100);
+                        }, $filename, [
+                            'Content-Type' => 'text/plain; charset=UTF-8',
+                        ]);
+                    })
+                    ->authorize(true),
+
+                TableModalAction::make('order_audit_logs', 'Order Audit Logs')
+                    ->icon('clock')
+                    ->table(OrderAuditLogsTable::class)
+                    ->authorize(true),
+
+                ToggleAction::make('toggle_shipped', 'Mark Shipped')
+                    ->attribute('shipped_at')
+                    ->asTimestamp(true)
+                    ->trueLabel('Mark Unshipped')
+                    ->falseLabel('Mark Shipped')
+                    ->authorize($canMutate),
+
+                DuplicateAction::make('duplicate', 'Duplicate')
+                    ->except(['order_number', 'sort_order', 'deleted_at'])
+                    ->beforeSave(static function (Order $replica, Order $original): void {
+                        $replica->order_number = substr($original->order_number, 0, 20).'-C'.Str::upper(Str::random(4));
+                        $replica->shipped_at = null;
+                        $replica->sort_order = ((int) Order::withTrashed()->max('sort_order')) + 1;
+                    })
+                    ->authorize($canMutate),
+
                 DeleteAction::make('delete', 'Delete')
                     ->undoable(true, 30)
                     ->authorize($canNotTrashedMutator),

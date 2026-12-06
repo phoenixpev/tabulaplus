@@ -16,11 +16,12 @@ final class DemoOrdersShowcaseController extends Controller
 {
     public function store(Request $request, OrdersTable $table): RedirectResponse
     {
-        /** @var array{pagination_mode?: string, count_strategy?: string, transport_mode?: string} $validated */
+        /** @var array{pagination_mode?: string, count_strategy?: string, transport_mode?: string, url_history_mode?: string} $validated */
         $validated = $request->validate([
             'pagination_mode' => ['sometimes', 'string', Rule::in(OrdersTable::ALLOWED_PAGINATION_MODES)],
             'count_strategy' => ['sometimes', 'string', Rule::in(OrdersTable::ALLOWED_COUNT_STRATEGIES)],
             'transport_mode' => ['sometimes', 'string', Rule::in(OrdersTable::ALLOWED_TRANSPORT_MODES)],
+            'url_history_mode' => ['sometimes', 'string', Rule::in(OrdersTable::ALLOWED_URL_HISTORY_MODES)],
         ]);
 
         $current = $table->showcaseOptions($request, includeQuery: false);

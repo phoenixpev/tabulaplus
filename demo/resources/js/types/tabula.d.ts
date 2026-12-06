@@ -33,6 +33,8 @@ export interface ComponentsCatalogTableCells {
     customer_stack: string | null;
     team_region: string | null;
     notes: string | null;
+    shipping_instructions: string | null;
+    contract_terms: string | null;
     team_link: string | null;
     sort_order: number | null;
     amount_display: number | null;
@@ -45,6 +47,7 @@ export interface ComponentsCatalogTableCells {
     tags: string[];
     channel_pill: string | null;
     customer_name: string | null;
+    customer_company: string | null;
     items_count_edit: number | null;
     amount_cents: number | null;
     shipped_at: string | null;
