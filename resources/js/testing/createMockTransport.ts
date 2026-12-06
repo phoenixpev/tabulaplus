@@ -1,5 +1,9 @@
 import { computed, shallowRef, toValue, watch } from 'vue'
-import { buildTableGetUrl, insertRowIntoPayload } from '../transports/types'
+import {
+    buildTableGetUrl,
+    insertRowIntoPayload,
+    serializeQueryStateKey,
+} from '../transports/types'
 import type { TransportMode } from '../types/schema'
 import type { TableQueryState } from '../types/state'
 import type {
@@ -430,7 +434,7 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             )
             const isFetching = shallowRef(false)
             const error = shallowRef<Error | null>(null)
-            const lastLoadedStateKey = shallowRef(JSON.stringify(context.queryState.value))
+            const lastLoadedStateKey = shallowRef(serializeQueryStateKey(initialPayload.state))
             let disposed = false
             let requestCounter = 0
 
@@ -441,7 +445,7 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
                 (nextInitial) => {
                     currentPayload.value = nextInitial
                     context.schemaHash.value = nextInitial.schema_hash
-                    lastLoadedStateKey.value = JSON.stringify(nextInitial.state)
+                    lastLoadedStateKey.value = serializeQueryStateKey(nextInitial.state)
                     error.value = null
                     isFetching.value = false
                     activeEndpoint = nextInitial.endpoints.get
@@ -510,7 +514,7 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
 
                     currentPayload.value = mergedPayload
                     context.schemaHash.value = mergedPayload.schema_hash
-                    lastLoadedStateKey.value = JSON.stringify(snapshotState)
+                    lastLoadedStateKey.value = serializeQueryStateKey(snapshotState)
                     context.onPayload?.(typedPayload)
                 } catch (err) {
                     if (disposed || seq !== requestCounter) {
@@ -525,7 +529,7 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             }
 
             watch(
-                () => JSON.stringify(context.queryState.value),
+                () => serializeQueryStateKey(context.queryState.value),
                 (nextKey) => {
                     if (disposed || nextKey === lastLoadedStateKey.value) {
                         return

@@ -7,6 +7,7 @@ import type { TableSchema } from '../types/schema'
 import type {
     BatchComponentInteractionItem,
     BatchComponentInteractionResponse,
+    TablePrefillDraftEdit,
     TableRow,
 } from '../types/wire'
 
@@ -20,6 +21,7 @@ export interface UseBatchCellEditingOptions<
     invokeBatchCellInteractions: (
         changes: BatchComponentInteractionItem[],
     ) => Promise<BatchComponentInteractionResponse<TCells>>
+    initialDraftEdits?: readonly TablePrefillDraftEdit[] | undefined
 }
 
 export interface UseBatchCellEditingReturn<
@@ -36,7 +38,11 @@ export interface UseBatchCellEditingReturn<
         rowKey: string,
         columnKey: string,
         value: unknown,
-        options?: { interaction?: string | undefined; payload?: Record<string, unknown> | undefined },
+        options?: {
+            interaction?: string | undefined
+            payload?: Record<string, unknown> | undefined
+            version?: string | null | undefined
+        },
     ) => void
     commitBatchChanges: () => Promise<BatchComponentInteractionResponse<TCells>>
     discardBatchChanges: () => void
@@ -150,6 +156,7 @@ export function useBatchCellEditing<
         stageOptions?: {
             interaction?: string | undefined
             payload?: Record<string, unknown> | undefined
+            version?: string | null | undefined
         },
     ): void {
         const cellKey = `${rowKey}:${columnKey}`
@@ -158,7 +165,9 @@ export function useBatchCellEditing<
         const originalValue =
             existing !== undefined
                 ? existing.originalValue
-                : (currentRow?.cells[columnKey] ?? null)
+                : currentRow !== undefined
+                  ? (currentRow.cells[columnKey] ?? null)
+                  : undefined
 
         const nextMap = new Map(dirtyCells.value)
         if (Object.is(value, originalValue)) {
@@ -171,13 +180,38 @@ export function useBatchCellEditing<
                 value,
                 originalValue,
                 payload: stageOptions?.payload ?? { value },
-                version: existing?.version ?? currentRow?._version ?? null,
+                version:
+                    stageOptions?.version !== undefined
+                        ? stageOptions.version
+                        : (existing?.version ?? currentRow?._version ?? null),
             })
         }
 
         dirtyCells.value = nextMap
         batchCommitError.value = null
         options.clearCellError(rowKey, columnKey)
+    }
+
+    if (
+        options.schema.value.capabilities.batch_cell_editing === true &&
+        options.initialDraftEdits &&
+        options.initialDraftEdits.length > 0
+    ) {
+        const validColumnKeys = new Set(options.schema.value.columns.map((col) => col.key))
+        const validDrafts = options.initialDraftEdits.filter(
+            (draft) => draft.row_key !== '' && validColumnKeys.has(draft.column),
+        )
+        if (validDrafts.length > 0) {
+            isBatchEditMode.value = true
+            for (const draft of validDrafts) {
+                const matchedRow = options.rows.value.find((row) => row._key === draft.row_key)
+                stageCellChange(draft.row_key, draft.column, draft.value, {
+                    interaction: draft.interaction || 'update',
+                    payload: { value: draft.value },
+                    version: matchedRow?._version ?? null,
+                })
+            }
+        }
     }
 
     function discardBatchChanges(): void {

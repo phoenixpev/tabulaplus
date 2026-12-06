@@ -10,7 +10,7 @@ import type {
 } from '../types/transport'
 import type { IncludeSection, TableInitialPayload, TableRow } from '../types/wire'
 import { createDefaultHttpClient } from './httpClient'
-import { createBaseTransportWriteMethods } from './types'
+import { createBaseTransportWriteMethods, serializeQueryStateKey } from './types'
 
 type CancelHandle = { cancel: () => void }
 
@@ -57,31 +57,6 @@ function areSortsEqual(
         return false
     }
     return a.every((entry, idx) => entry.column === b[idx]?.column && entry.direction === b[idx]?.direction)
-}
-
-function canonicalizeJsonValue(value: unknown): unknown {
-    if (Array.isArray(value)) {
-        return value.map(canonicalizeJsonValue)
-    }
-
-    if (value !== null && typeof value === 'object') {
-        const sortedEntries = Object.entries(value).sort(([a], [b]) =>
-            a < b ? -1 : a > b ? 1 : 0,
-        )
-        const canonical: Record<string, unknown> = Object.create(null)
-        for (const [key, entryValue] of sortedEntries) {
-            if (entryValue !== undefined) {
-                canonical[key] = canonicalizeJsonValue(entryValue)
-            }
-        }
-        return canonical
-    }
-
-    return value
-}
-
-function serializeStateKey(state: TableQueryState): string {
-    return JSON.stringify(canonicalizeJsonValue(state))
 }
 
 function buildInertiaVisitParams(
@@ -180,7 +155,7 @@ export function createInertiaTransport(
             )
             const isFetching = shallowRef(false)
             const error = shallowRef<Error | null>(null)
-            const lastLoadedStateKey = shallowRef(serializeStateKey(initialPayload.state))
+            const lastLoadedStateKey = shallowRef(serializeQueryStateKey(initialPayload.state))
 
             let requestSeq = 0
             let activeCancelToken: CancelHandle | null = null
@@ -199,7 +174,7 @@ export function createInertiaTransport(
                 (nextInitial) => {
                     currentPayload.value = nextInitial
                     context.schemaHash.value = nextInitial.schema_hash
-                    lastLoadedStateKey.value = serializeStateKey(nextInitial.state)
+                    lastLoadedStateKey.value = serializeQueryStateKey(nextInitial.state)
                     isFetching.value = false
                     error.value = null
                 },
@@ -260,7 +235,7 @@ export function createInertiaTransport(
             }
 
             watch(
-                () => serializeStateKey(context.queryState.value),
+                () => serializeQueryStateKey(context.queryState.value),
                 (nextKey) => {
                     if (nextKey === lastLoadedStateKey.value) {
                         return
