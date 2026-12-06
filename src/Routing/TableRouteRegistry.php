@@ -12,9 +12,12 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\URL;
+use ReflectionFunction;
+use ReflectionNamedType;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Exceptions\AmbiguousTableRouteException;
+use Tabula\Query\TablePrefill;
 use Tabula\Security\PolicyResolver;
 use Tabula\TableConfig;
 use Tabula\TableContext;
@@ -609,6 +612,60 @@ final class TableRouteRegistry
         }
 
         return [$definition, $table];
+    }
+
+    /**
+     * Evaluate and apply route-level ->prefill() directives onto an already-authorized table clone.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @return AbstractTable<mixed>
+     */
+    public function applyRoutePrefill(
+        TableRouteDefinition $definition,
+        AbstractTable $table,
+        Request $request,
+    ): AbstractTable {
+        if ($definition->prefill === null) {
+            return $table;
+        }
+
+        if ($definition->prefill instanceof TablePrefill) {
+            $evaluated = $definition->prefill;
+        } else {
+            $callback = $definition->prefill;
+            $reflection = new ReflectionFunction($callback);
+            $params = $reflection->getParameters();
+
+            if ($params === []) {
+                $result = $callback();
+            } else {
+                $firstType = $params[0]->getType();
+
+                if (! $firstType instanceof ReflectionNamedType || $firstType->getName() === Request::class) {
+                    $result = $callback($request, $table);
+                } else {
+                    $result = Container::getInstance()->call($callback, [
+                        'request' => $request,
+                        'table' => $table,
+                    ]);
+                }
+            }
+
+            if (! $result instanceof TablePrefill) {
+                return $table;
+            }
+
+            $evaluated = $result;
+        }
+
+        if ($evaluated->isEmpty()) {
+            return $table;
+        }
+
+        $existing = $table->context()->prefill();
+        $merged = $existing !== null ? $existing->merge($evaluated) : $evaluated;
+
+        return $table->withPrefill($merged);
     }
 
     private function normalizeRouteParameter(mixed $value): mixed

@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace Tabula\Testing;
 
+use Closure;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Contracts\Pagination\CursorPaginator;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Contracts\Pagination\Paginator;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Application;
 use Illuminate\Http\JsonResponse;
@@ -25,6 +29,7 @@ use Tabula\Http\Controllers\TableFilterOptionsController;
 use Tabula\Http\Controllers\TableGetController;
 use Tabula\Http\Controllers\TableRowDetailController;
 use Tabula\Http\Controllers\TableSetController;
+use Tabula\Query\TablePrefill;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
@@ -75,6 +80,24 @@ final class PendingTableTest
 
     /** @var array<string, string> */
     private array $headers = [];
+
+    private TablePrefill|Closure|null $prefill = null;
+
+    /** @var iterable<mixed>|LengthAwarePaginator<int, mixed>|Paginator<int, mixed>|CursorPaginator<int, mixed>|null */
+    private iterable|LengthAwarePaginator|Paginator|CursorPaginator|null $prefillRows = null;
+
+    private bool $hasPrefillRows = false;
+
+    private ?int $prefillRowsTotal = null;
+
+    /** @var list<mixed>|null */
+    private ?array $prefillSelectedRows = null;
+
+    /** @var array<string, mixed>|null */
+    private ?array $prefillQuickCreateValues = null;
+
+    /** @var array<mixed>|null */
+    private ?array $prefillDraftEdits = null;
 
     /**
      * @param  class-string<AbstractTable>  $tableClass
@@ -233,12 +256,74 @@ final class PendingTableTest
         return $this;
     }
 
+    /**
+     * @param  TablePrefill|Closure(Request): (?TablePrefill)  $prefill
+     */
+    public function withPrefill(TablePrefill|Closure $prefill): self
+    {
+        $this->prefill = $prefill;
+
+        return $this;
+    }
+
+    /**
+     * @param  iterable<mixed>|LengthAwarePaginator<int, mixed>|Paginator<int, mixed>|CursorPaginator<int, mixed>  $rows
+     */
+    public function withRows(
+        iterable|LengthAwarePaginator|Paginator|CursorPaginator $rows,
+        ?int $total = null,
+    ): self {
+        $this->prefillRows = $rows;
+        $this->hasPrefillRows = true;
+        $this->prefillRowsTotal = $total;
+
+        return $this;
+    }
+
+    /**
+     * @param  iterable<mixed>  $rowsOrIds
+     */
+    public function withSelectedRows(iterable $rowsOrIds): self
+    {
+        $items = [];
+
+        foreach ($rowsOrIds as $item) {
+            $items[] = $item;
+        }
+
+        $this->prefillSelectedRows = $items;
+
+        return $this;
+    }
+
+    /**
+     * @param  array<string, mixed>  $values
+     */
+    public function withQuickCreateValues(array $values): self
+    {
+        $this->prefillQuickCreateValues = $values;
+
+        return $this;
+    }
+
+    /**
+     * @param  array<mixed>  $drafts
+     */
+    public function withDraftEdits(array $drafts): self
+    {
+        $this->prefillDraftEdits = $drafts;
+
+        return $this;
+    }
+
     public function get(): TableTestResponse
     {
         [$table, $config] = $this->resolveTableAndConfig();
         $params = $this->buildQueryParameters($config);
 
-        $url = $this->resolveMountedEndpointUrl($table, $config, 'get');
+        $url = $this->hasRuntimePrefill()
+            ? null
+            : $this->resolveMountedEndpointUrl($table, $config, 'get');
 
         if ($url !== null && method_exists($this->testCase, 'getJson')) {
             $query = http_build_query($params);
@@ -546,7 +631,36 @@ final class PendingTableTest
             $table = $table->withUrlPrefix($this->urlPrefix);
         }
 
+        if ($this->prefill !== null) {
+            $table = $table->withPrefill($this->prefill);
+        }
+
+        if ($this->hasPrefillRows && $this->prefillRows !== null) {
+            $table = $table->withRows($this->prefillRows, $this->prefillRowsTotal);
+        }
+
+        if ($this->prefillSelectedRows !== null) {
+            $table = $table->withSelectedRows($this->prefillSelectedRows);
+        }
+
+        if ($this->prefillQuickCreateValues !== null) {
+            $table = $table->withQuickCreateValues($this->prefillQuickCreateValues);
+        }
+
+        if ($this->prefillDraftEdits !== null) {
+            $table = $table->withDraftEdits($this->prefillDraftEdits);
+        }
+
         return [$table, $table->resolveConfig()];
+    }
+
+    private function hasRuntimePrefill(): bool
+    {
+        return $this->prefill !== null
+            || $this->hasPrefillRows
+            || $this->prefillSelectedRows !== null
+            || $this->prefillQuickCreateValues !== null
+            || $this->prefillDraftEdits !== null;
     }
 
     /**
