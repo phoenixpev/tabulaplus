@@ -145,6 +145,13 @@ class HandleInertiaRequests extends Middleware
                 'milestone' => 'M1',
                 'description' => 'Pure @tabula/headless Custom UI',
             ],
+            [
+                'key' => 'prefill',
+                'label' => 'Pre-Filled Tables',
+                'href' => '/demo/prefill',
+                'milestone' => 'M7',
+                'description' => 'Query State, Rows, Cohorts & Draft Edits',
+            ],
         ];
 
         return array_map(

@@ -16,6 +16,7 @@ use App\Tables\ExtensionsShowcaseTable;
 use App\Tables\HeadlessOrdersTable;
 use App\Tables\InvoicesDashboardTable;
 use App\Tables\OrdersTable;
+use App\Tables\PrefillShowcaseTable;
 use App\Tables\ProductsCollectionTable;
 use App\Tables\ProductsQueryBuilderTable;
 use App\Tables\TeamScopedOrdersTable;
@@ -23,6 +24,7 @@ use App\Tables\ViewModesShowcaseTable;
 use App\Tables\ViewsAndIoOrdersTable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
+use Tabula\Query\TablePrefill;
 use Tabula\TabulaManager;
 
 Route::redirect('/', '/demo/orders');
@@ -148,3 +150,12 @@ Route::post('/demo/extensions/flush-cache', [DemoExtensionsController::class, 'f
 Route::table('/demo/headless', HeadlessOrdersTable::class)
     ->name('demo.headless')
     ->withPage('Demo/Headless');
+
+Route::table('/demo/prefill', PrefillShowcaseTable::class)
+    ->name('demo.prefill')
+    ->withPage('Demo/Prefill', static fn (Request $request): array => [
+        'preset' => PrefillShowcaseTable::resolvePreset($request),
+    ])
+    ->prefill(static fn (Request $request): TablePrefill => PrefillShowcaseTable::buildPresetPrefill(
+        PrefillShowcaseTable::resolvePreset($request),
+    ));
