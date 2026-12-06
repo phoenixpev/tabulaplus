@@ -152,6 +152,13 @@ class HandleInertiaRequests extends Middleware
                 'milestone' => 'M7',
                 'description' => 'Query State, Rows, Cohorts & Draft Edits',
             ],
+            [
+                'key' => 'paginated-pages',
+                'label' => 'Paginated Pages',
+                'href' => '/demo/paginated-pages',
+                'milestone' => 'M1',
+                'description' => 'Separate Pages per Pagination & History',
+            ],
         ];
 
         return array_map(
