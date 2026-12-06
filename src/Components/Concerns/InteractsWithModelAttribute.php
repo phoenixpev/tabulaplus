@@ -75,6 +75,18 @@ trait InteractsWithModelAttribute
 
     protected ?Closure $syncScope = null;
 
+    protected ?string $syncNestedRelationPath = null;
+
+    protected ?string $syncNestedParentLookup = null;
+
+    protected ?string $syncNestedChildLookup = null;
+
+    protected string $syncNestedPathDelimiter = ' > ';
+
+    protected bool $syncNestedDetach = true;
+
+    protected ?Closure $syncNestedScope = null;
+
     protected ?string $foreignKeyTarget = null;
 
     protected ?string $foreignKeyLookupColumn = null;
@@ -277,6 +289,39 @@ trait InteractsWithModelAttribute
     /**
      * @param  Closure(Builder<Model>, Request): mixed|null  $scope
      */
+    public function syncNestedRelation(
+        string $relationPath,
+        ?string $parentLookup = null,
+        ?string $childLookup = null,
+        string $pathDelimiter = ' > ',
+        bool $detach = true,
+        ?Closure $scope = null,
+    ): static {
+        $trimmedPath = trim($relationPath);
+        $segments = $trimmedPath === '' ? [] : explode('.', $trimmedPath);
+
+        if (count($segments) !== 2 || trim($segments[0]) === '' || trim($segments[1]) === '') {
+            throw new InvalidArgumentException('syncNestedRelation() requires a 2-level dot relation path such as "categories.subcategories".');
+        }
+
+        if ($pathDelimiter === '') {
+            throw new InvalidArgumentException('syncNestedRelation() requires a non-empty pathDelimiter.');
+        }
+
+        $this->allowRelationSave = true;
+        $this->syncNestedRelationPath = trim($segments[0]).'.'.trim($segments[1]);
+        $this->syncNestedParentLookup = $parentLookup !== null && trim($parentLookup) !== '' ? trim($parentLookup) : null;
+        $this->syncNestedChildLookup = $childLookup !== null && trim($childLookup) !== '' ? trim($childLookup) : null;
+        $this->syncNestedPathDelimiter = $pathDelimiter;
+        $this->syncNestedDetach = $detach;
+        $this->syncNestedScope = $scope;
+
+        return $this;
+    }
+
+    /**
+     * @param  Closure(Builder<Model>, Request): mixed|null  $scope
+     */
     public function saveForeignKey(
         string $foreignKeyOrRelation,
         ?string $lookupColumn = null,
@@ -326,6 +371,7 @@ trait InteractsWithModelAttribute
             $this->saveRelationPath !== null
             || $this->morphRelation !== null
             || $this->syncRelation !== null
+            || $this->syncNestedRelationPath !== null
             || $this->foreignKeyTarget !== null
         );
     }
@@ -336,6 +382,10 @@ trait InteractsWithModelAttribute
      */
     public function getRelationEagerLoads(Column $column): array
     {
+        if ($this->syncNestedRelationPath !== null) {
+            return [$this->syncNestedRelationPath];
+        }
+
         if ($this->syncRelation !== null) {
             return [$this->syncRelation];
         }
@@ -365,7 +415,7 @@ trait InteractsWithModelAttribute
             return null;
         }
 
-        if ($this->morphRelation !== null || $this->syncRelation !== null || $this->foreignKeyTarget !== null) {
+        if ($this->morphRelation !== null || $this->syncRelation !== null || $this->syncNestedRelationPath !== null || $this->foreignKeyTarget !== null) {
             return null;
         }
 
@@ -532,6 +582,24 @@ trait InteractsWithModelAttribute
                     );
 
                     return $this->reloadUpdatedRow($row, $column, [$this->morphRelation]);
+                }
+
+                if ($this->syncNestedRelationPath !== null) {
+                    EditableRelationSaver::syncNestedManyToMany(
+                        row: $row,
+                        relationPath: $this->syncNestedRelationPath,
+                        parentLookup: $this->syncNestedParentLookup,
+                        childLookup: $this->syncNestedChildLookup,
+                        pathDelimiter: $this->syncNestedPathDelimiter,
+                        detach: $this->syncNestedDetach,
+                        scope: $this->syncNestedScope,
+                        values: $value,
+                        request: $request,
+                        config: $resolvedConfig,
+                        explicitAuthorize: $this->explicitAuthorize,
+                    );
+
+                    return $this->reloadUpdatedRow($row, $column, [$this->syncNestedRelationPath]);
                 }
 
                 if ($this->syncRelation !== null) {

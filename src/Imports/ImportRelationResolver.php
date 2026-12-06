@@ -150,6 +150,100 @@ final class ImportRelationResolver
                         $alias,
                     );
                 }
+
+                continue;
+            }
+
+            if ($spec->kind === ImportRelationSpec::KIND_NESTED_RELATION) {
+                if ($spec->createIfMissing) {
+                    continue;
+                }
+
+                $parentTokens = [];
+                $childTokens = [];
+
+                foreach ($mappedRows as $row) {
+                    foreach ($this->tokenizeMultiValue($row[$colKey] ?? null, $spec->separator) as $item) {
+                        $parsed = $this->parseNestedValue($item, $spec->pathDelimiter);
+
+                        if ($parsed === null) {
+                            continue;
+                        }
+
+                        [$pToken, $cToken] = $parsed;
+                        $parentTokens[$pToken] = $pToken;
+                        $childTokens[$cToken] = $cToken;
+                    }
+                }
+
+                if ($parentTokens === [] || $childTokens === []) {
+                    continue;
+                }
+
+                [$parentRel, $childRel] = explode('.', (string) $spec->relation, 2);
+                /** @var class-string<Model> $parentClass */
+                $parentClass = $spec->parentModelClass;
+                /** @var class-string<Model> $childClass */
+                $childClass = $spec->childModelClass;
+                $parentPrototype = new $parentClass;
+                $childPrototype = new $childClass;
+
+                $parentQuery = $parentClass::query();
+                $this->applyScope($parentQuery, $spec->scope, $request);
+                $parents = $parentQuery
+                    ->whereIn($parentPrototype->qualifyColumn($spec->parentLookup), array_values($parentTokens))
+                    ->get();
+
+                $childTokenValues = array_values($childTokens);
+
+                if ($parents->isNotEmpty() && Column::isSafeRelationMethod($parentPrototype, $childRel)) {
+                    $qualifiedChildLookup = $childPrototype->qualifyColumn($spec->childLookup);
+                    $parents->load([
+                        $childRel => static function (Relation $rel) use ($qualifiedChildLookup, $childTokenValues): void {
+                            $rel->whereIn($qualifiedChildLookup, $childTokenValues);
+                        },
+                    ]);
+                }
+
+                $lookup = [
+                    'parents' => [],
+                    'children_by_parent' => [],
+                ];
+
+                foreach ($parents as $parent) {
+                    $parentKey = $this->normalizeScalarLookupValue($parent->getAttribute($spec->parentLookup));
+
+                    if ($parentKey === null) {
+                        continue;
+                    }
+
+                    $lookup['parents'][$parentKey] = true;
+                    $lookup['children_by_parent'][$parentKey] ??= [];
+
+                    if ($parent->relationLoaded($childRel)) {
+                        $children = $parent->getRelation($childRel);
+
+                        if ($children instanceof Model) {
+                            $children = [$children];
+                        }
+
+                        if (is_iterable($children)) {
+                            foreach ($children as $child) {
+                                if (! $child instanceof Model) {
+                                    continue;
+                                }
+
+                                $childKey = $this->normalizeScalarLookupValue($child->getAttribute($spec->childLookup));
+
+                                if ($childKey !== null) {
+                                    $lookup['children_by_parent'][$parentKey][$childKey] = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                $prefetched[$colKey] = $lookup;
             }
         }
 
@@ -233,6 +327,40 @@ final class ImportRelationResolver
             }
 
             return [];
+        }
+
+        if ($spec->kind === ImportRelationSpec::KIND_NESTED_RELATION) {
+            $tokens = $this->tokenizeMultiValue($value, $spec->separator);
+
+            if ($tokens === []) {
+                return [];
+            }
+
+            $errors = [];
+
+            foreach ($tokens as $token) {
+                $parsed = $this->parseNestedValue($token, $spec->pathDelimiter);
+
+                if ($parsed === null) {
+                    $errors[] = "Invalid {$label} format '{$token}'. Expected 'Parent{$spec->pathDelimiter}Child'.";
+
+                    continue;
+                }
+
+                if ($spec->createIfMissing) {
+                    continue;
+                }
+
+                [$pToken, $cToken] = $parsed;
+
+                if (! isset($prefetched[$colKey]['parents'][$pToken])) {
+                    $errors[] = "Unknown {$label} parent '{$pToken}'.";
+                } elseif (! isset($prefetched[$colKey]['children_by_parent'][$pToken][$cToken])) {
+                    $errors[] = "Unknown {$label} child '{$cToken}' under '{$pToken}'.";
+                }
+            }
+
+            return array_values(array_unique($errors));
         }
 
         return [];
@@ -377,6 +505,8 @@ final class ImportRelationResolver
                 $this->applyBelongsToManyRelation($model, $item['column'], $spec, $item['value'], $rowAttributes, $request);
             } elseif ($spec->kind === ImportRelationSpec::KIND_HAS_MANY || $spec->kind === ImportRelationSpec::KIND_MORPH_MANY) {
                 $this->applyHasManyRelation($model, $spec, $item['value'], $wasUpdated, $rowAttributes, $request);
+            } elseif ($spec->kind === ImportRelationSpec::KIND_NESTED_RELATION) {
+                $this->applyNestedRelation($model, $item['column'], $spec, $item['value'], $rowAttributes, $request);
             }
         }
     }
@@ -546,6 +676,250 @@ final class ImportRelationResolver
             $child = $rel->make();
             $child->forceFill(array_merge($defaults, [(string) $spec->attribute => $token]));
             $rel->save($child);
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $rowAttributes
+     */
+    private function applyNestedRelation(
+        Model $model,
+        ImportColumn $column,
+        ImportRelationSpec $spec,
+        mixed $value,
+        array $rowAttributes,
+        Request $request,
+    ): void {
+        [$parentRel, $childRel] = explode('.', (string) $spec->relation, 2);
+        /** @var BelongsToMany<Model, Model>|HasMany<Model, Model>|MorphMany<Model, Model> $rootParentRel */
+        $rootParentRel = $this->resolveValidatedRelation($model, $parentRel, [
+            BelongsToMany::class,
+            HasMany::class,
+            MorphMany::class,
+        ]);
+
+        /** @var class-string<Model> $parentClass */
+        $parentClass = $spec->parentModelClass;
+        $parentPrototype = new $parentClass;
+        /** @var class-string<Model> $childClass */
+        $childClass = $spec->childModelClass;
+        $childPrototype = new $childClass;
+
+        $this->resolveValidatedRelation($parentPrototype, $childRel, [
+            BelongsToMany::class,
+            HasMany::class,
+            MorphMany::class,
+        ]);
+
+        if ($value === null || $value === '') {
+            return;
+        }
+
+        $tokens = $this->tokenizeMultiValue($value, $spec->separator);
+
+        if ($tokens === [] && ! is_array($value)) {
+            return;
+        }
+
+        if ($tokens === []) {
+            if ($spec->detach) {
+                if ($rootParentRel instanceof BelongsToMany) {
+                    $rootParentRel->sync([]);
+                } else {
+                    $this->detachRemainingHasManyChildren($model, $parentRel, $rootParentRel, []);
+                }
+
+                $model->unsetRelation($parentRel);
+            }
+
+            return;
+        }
+
+        /** @var array<string, list<string>> $requestedByParent */
+        $requestedByParent = [];
+
+        foreach ($tokens as $token) {
+            $parsed = $this->parseNestedValue($token, $spec->pathDelimiter);
+
+            if ($parsed === null) {
+                throw ValidationException::withMessages([
+                    $column->getKey() => ["Invalid {$column->getLabel()} format '{$token}'. Expected 'Parent{$spec->pathDelimiter}Child'."],
+                ]);
+            }
+
+            [$pToken, $cToken] = $parsed;
+            $requestedByParent[$pToken] ??= [];
+
+            if (! in_array($cToken, $requestedByParent[$pToken], true)) {
+                $requestedByParent[$pToken][] = $cToken;
+            }
+        }
+
+        $parentTokens = array_keys($requestedByParent);
+        $qualifiedParentLookup = $parentPrototype->qualifyColumn($spec->parentLookup);
+
+        if ($rootParentRel instanceof BelongsToMany) {
+            $parentQuery = $parentClass::query();
+            $this->applyScope($parentQuery, $spec->scope, $request);
+            $existingParents = $parentQuery->whereIn($qualifiedParentLookup, $parentTokens)->get();
+        } else {
+            /** @var Builder<Model> $ownedParentQuery */
+            $ownedParentQuery = $model->{$parentRel}()->getQuery();
+            $this->applyScope($ownedParentQuery, $spec->scope, $request);
+            $existingParents = $ownedParentQuery->whereIn($qualifiedParentLookup, $parentTokens)->get();
+        }
+
+        /** @var array<string, Model> $parentsByToken */
+        $parentsByToken = [];
+
+        foreach ($existingParents as $foundParent) {
+            $norm = $this->normalizeScalarLookupValue($foundParent->getAttribute($spec->parentLookup));
+
+            if ($norm !== null) {
+                $parentsByToken[$norm] = $foundParent;
+            }
+        }
+
+        $orderedParents = [];
+
+        foreach ($parentTokens as $pToken) {
+            if (array_key_exists($pToken, $parentsByToken)) {
+                $orderedParents[] = $parentsByToken[$pToken];
+
+                continue;
+            }
+
+            if (! $spec->createIfMissing) {
+                throw ValidationException::withMessages([
+                    $column->getKey() => ["Unknown {$column->getLabel()} parent '{$pToken}'."],
+                ]);
+            }
+
+            $pDefaults = $this->resolveCreateDefaults($spec->parentDefaults, $pToken, $rowAttributes, $request);
+            /** @var Model $createdParent */
+            $createdParent = new $parentClass;
+            $createdParent->forceFill(array_merge($pDefaults, [$spec->parentLookup => $pToken]));
+
+            if ($rootParentRel instanceof BelongsToMany) {
+                $createdParent->save();
+            } else {
+                $rootParentRel->save($createdParent);
+            }
+
+            $parentsByToken[$pToken] = $createdParent;
+            $orderedParents[] = $createdParent;
+        }
+
+        if ($rootParentRel instanceof BelongsToMany) {
+            $relatedKeyName = $rootParentRel->getRelatedKeyName();
+            $parentIds = array_values(array_unique(
+                array_map(static fn (Model $p): mixed => $p->getAttribute($relatedKeyName), $orderedParents),
+                SORT_REGULAR,
+            ));
+
+            if ($spec->detach) {
+                $rootParentRel->sync($parentIds);
+            } else {
+                $rootParentRel->syncWithoutDetaching($parentIds);
+            }
+        } elseif ($spec->detach) {
+            $keepIds = array_values(array_unique(
+                array_map(static fn (Model $p): mixed => $p->getKey(), $orderedParents),
+                SORT_REGULAR,
+            ));
+            $this->detachRemainingHasManyChildren($model, $parentRel, $rootParentRel, $keepIds);
+        }
+
+        $model->unsetRelation($parentRel);
+
+        $qualifiedChildLookup = $childPrototype->qualifyColumn($spec->childLookup);
+
+        foreach ($requestedByParent as $pToken => $childTokens) {
+            $parent = $parentsByToken[$pToken];
+            /** @var BelongsToMany<Model, Model>|HasMany<Model, Model>|MorphMany<Model, Model> $parentChildRel */
+            $parentChildRel = $this->resolveValidatedRelation($parent, $childRel, [
+                BelongsToMany::class,
+                HasMany::class,
+                MorphMany::class,
+            ]);
+
+            $attachedChildren = $parentChildRel
+                ->whereIn($qualifiedChildLookup, $childTokens)
+                ->get();
+
+            /** @var array<string, Model> $attachedByToken */
+            $attachedByToken = [];
+
+            foreach ($attachedChildren as $foundChild) {
+                $norm = $this->normalizeScalarLookupValue($foundChild->getAttribute($spec->childLookup));
+
+                if ($norm !== null) {
+                    $attachedByToken[$norm] = $foundChild;
+                }
+            }
+
+            $missingTokens = [];
+
+            foreach ($childTokens as $cToken) {
+                if (! array_key_exists($cToken, $attachedByToken)) {
+                    $missingTokens[] = $cToken;
+                }
+            }
+
+            if ($missingTokens !== []) {
+                if (! $spec->createIfMissing) {
+                    throw ValidationException::withMessages([
+                        $column->getKey() => ["Unknown {$column->getLabel()} child '{$missingTokens[0]}' under '{$pToken}'."],
+                    ]);
+                }
+
+                if ($parentChildRel instanceof BelongsToMany) {
+                    $existingGlobalChildren = $childClass::query()
+                        ->whereIn($qualifiedChildLookup, $missingTokens)
+                        ->get();
+
+                    /** @var array<string, Model> $globalByToken */
+                    $globalByToken = [];
+
+                    foreach ($existingGlobalChildren as $existingChild) {
+                        $norm = $this->normalizeScalarLookupValue($existingChild->getAttribute($spec->childLookup));
+
+                        if ($norm !== null) {
+                            $globalByToken[$norm] = $existingChild;
+                        }
+                    }
+
+                    $childRelatedKey = $parentChildRel->getRelatedKeyName();
+                    $toAttachIds = [];
+
+                    foreach ($missingTokens as $cToken) {
+                        if (isset($globalByToken[$cToken])) {
+                            $childModel = $globalByToken[$cToken];
+                        } else {
+                            $cDefaults = $this->resolveCreateDefaults($spec->childDefaults, $cToken, $rowAttributes, $request);
+                            /** @var Model $childModel */
+                            $childModel = new $childClass;
+                            $childModel->forceFill(array_merge($cDefaults, [$spec->childLookup => $cToken]));
+                            $childModel->save();
+                            $globalByToken[$cToken] = $childModel;
+                        }
+
+                        $toAttachIds[] = $childModel->getAttribute($childRelatedKey);
+                    }
+
+                    // Never detach existing children from shared parent categories during row-by-row import.
+                    $parentChildRel->syncWithoutDetaching(array_values(array_unique($toAttachIds, SORT_REGULAR)));
+                } else {
+                    foreach ($missingTokens as $cToken) {
+                        $cDefaults = $this->resolveCreateDefaults($spec->childDefaults, $cToken, $rowAttributes, $request);
+                        $childModel = $parentChildRel->make();
+                        $childModel->forceFill(array_merge($cDefaults, [$spec->childLookup => $cToken]));
+                        $parentChildRel->save($childModel);
+                    }
+                }
+            }
+
+            $parent->unsetRelation($childRel);
         }
     }
 
@@ -876,6 +1250,82 @@ final class ImportRelationResolver
         }
 
         return [$alias, $lookupValue];
+    }
+
+    /**
+     * @return array{0: string, 1: string}|null
+     */
+    private function parseNestedValue(mixed $value, string $delimiter): ?array
+    {
+        if (! is_scalar($value) || is_bool($value)) {
+            return null;
+        }
+
+        $raw = (string) $value;
+
+        if ($delimiter === '' || ! str_contains($raw, $delimiter)) {
+            return null;
+        }
+
+        $parts = explode($delimiter, $raw, 3);
+
+        if (count($parts) !== 2) {
+            return null;
+        }
+
+        $parent = trim($parts[0]);
+        $child = trim($parts[1]);
+
+        if ($parent === '' || $child === '') {
+            return null;
+        }
+
+        return [$parent, $child];
+    }
+
+    /**
+     * @param  HasMany<Model, Model>|MorphMany<Model, Model>  $rel
+     * @param  list<mixed>  $keepIds
+     */
+    private function detachRemainingHasManyChildren(
+        Model $owner,
+        string $relName,
+        HasMany|MorphMany $rel,
+        array $keepIds,
+    ): void {
+        $related = $rel->getRelated();
+        $fkCol = $rel->getForeignKeyName();
+        $detachQuery = $owner->{$relName}();
+
+        if ($keepIds !== []) {
+            $detachQuery->whereNotIn($related->qualifyColumn($related->getKeyName()), $keepIds);
+        }
+
+        $nullable = false;
+
+        try {
+            foreach ($related->getConnection()->getSchemaBuilder()->getColumns($related->getTable()) as $col) {
+                if (($col['name'] ?? null) === $fkCol) {
+                    $nullable = (bool) ($col['nullable'] ?? false);
+
+                    break;
+                }
+            }
+        } catch (Throwable) {
+            $nullable = false;
+        }
+
+        if ($nullable) {
+            $updates = [$fkCol => null];
+
+            if ($rel instanceof MorphMany) {
+                $updates[$rel->getMorphType()] = null;
+            }
+
+            $detachQuery->update($updates);
+        } else {
+            $detachQuery->delete();
+        }
     }
 
     private function normalizeScalarLookupValue(mixed $val): ?string

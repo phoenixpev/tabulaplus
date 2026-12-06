@@ -147,9 +147,13 @@ class SelectCell extends BadgeCell
                     );
 
                     if ($this->multiple) {
+                        $itemRules = ($this->syncNestedRelationPath !== null && $this->options === [])
+                            ? ['string']
+                            : ['string', Rule::in($values)];
+
                         return [
                             'value' => [$this->nullable ? 'nullable' : 'present', 'array'],
-                            'value.*' => ['string', Rule::in($values)],
+                            'value.*' => $itemRules,
                         ];
                     }
 
@@ -192,6 +196,10 @@ class SelectCell extends BadgeCell
      */
     private function serializeMultipleValue(mixed $value, mixed $row): array
     {
+        if ($this->syncNestedRelationPath !== null && $row instanceof Model) {
+            return $this->serializeNestedMultipleValue($row);
+        }
+
         $source = $value;
 
         if (
@@ -229,6 +237,79 @@ class SelectCell extends BadgeCell
 
                 if (! in_array($str, $items, true)) {
                     $items[] = $str;
+                }
+            }
+        }
+
+        return $items;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function serializeNestedMultipleValue(Model $row): array
+    {
+        $segments = explode('.', (string) $this->syncNestedRelationPath);
+
+        if (count($segments) !== 2 || ! Column::isSafeRelationMethod($row, $segments[0])) {
+            return [];
+        }
+
+        [$parentRel, $childRel] = $segments;
+        $parents = $row->relationLoaded($parentRel)
+            ? $row->getRelation($parentRel)
+            : $row->getRelationValue($parentRel);
+
+        if ($parents instanceof Model) {
+            $parents = [$parents];
+        } elseif (! is_array($parents) && ! $parents instanceof Traversable) {
+            return [];
+        }
+
+        $items = [];
+
+        foreach ($parents as $parent) {
+            if (! $parent instanceof Model) {
+                continue;
+            }
+
+            $parentLookupCol = $this->syncNestedParentLookup ?? $parent->getKeyName();
+            $normalizedParent = parent::serializeValue($parent->getAttribute($parentLookupCol), $row);
+
+            if (! is_scalar($normalizedParent) || (string) $normalizedParent === '') {
+                continue;
+            }
+
+            if (! Column::isSafeRelationMethod($parent, $childRel)) {
+                continue;
+            }
+
+            $children = $parent->relationLoaded($childRel)
+                ? $parent->getRelation($childRel)
+                : $parent->getRelationValue($childRel);
+
+            if ($children instanceof Model) {
+                $children = [$children];
+            } elseif (! is_array($children) && ! $children instanceof Traversable) {
+                continue;
+            }
+
+            foreach ($children as $child) {
+                if (! $child instanceof Model) {
+                    continue;
+                }
+
+                $childLookupCol = $this->syncNestedChildLookup ?? $child->getKeyName();
+                $normalizedChild = parent::serializeValue($child->getAttribute($childLookupCol), $row);
+
+                if (! is_scalar($normalizedChild) || (string) $normalizedChild === '') {
+                    continue;
+                }
+
+                $token = (string) $normalizedParent.$this->syncNestedPathDelimiter.(string) $normalizedChild;
+
+                if (! in_array($token, $items, true)) {
+                    $items[] = $token;
                 }
             }
         }
