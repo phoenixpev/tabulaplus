@@ -12,6 +12,7 @@ import {
     createMockTransport,
     createTablePayload,
     createTableRow,
+    type MockTableTransport,
 } from '@tabula/testing'
 import DemoRelationshipsPage from '@/Pages/Demo/Relationships.vue'
 import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
@@ -323,12 +324,14 @@ function mountRelationshipsPage(options: {
     importTemplate?: string | null
     importsNull?: boolean
     useAliasPropNames?: boolean
+    transport?: MockTableTransport<TableRow<Record<string, unknown>>>
+    nestedProductsPayload?: TableInitialPayload<NestedCells>
 } = {}) {
     const queryClient = createTestQueryClient()
-    const transport = createMockTransport<TableRow<Record<string, unknown>>>()
+    const transport = options.transport ?? createMockTransport<TableRow<Record<string, unknown>>>()
     const notesPayload = makeNotesPayload(options)
     const labelsPayload = makeLabelsPayload(options)
-    const nestedPayload = makeNestedProductsPayload(options)
+    const nestedPayload = options.nestedProductsPayload ?? makeNestedProductsPayload(options)
 
     const secondaryProps = options.useAliasPropNames
         ? {
@@ -548,6 +551,261 @@ describe('Demo/Relationships.vue', () => {
             expect(wrapper.get('[data-tabula-table="relationships_notes"]').text()).toContain(
                 'Note-001: Customs Verified',
             )
+        } finally {
+            wrapper.unmount()
+        }
+    })
+
+    it('documents optionsForRow, maxVisibleTags, modalTitle, and per-product subcategories in the checklist and renders category-scoped options + overflow modal on Nested Products', async () => {
+        const transport = createMockTransport<TableRow<Record<string, unknown>>>()
+        const nestedPayload = createTablePayload<NestedCells>({
+            schema: {
+                name: 'relationships_nested_products',
+                inertia_prop: 'relationshipsNestedProductsTable',
+                url_param_prefix: 'rel_products',
+                transport: 'tanstack-query',
+                pagination_mode: 'offset',
+                capabilities: {
+                    exports: true,
+                    imports: true,
+                    component_interactions: true,
+                },
+                imports: {
+                    formats: ['csv', 'xlsx'],
+                    max_rows: 1000,
+                    max_file_size_kb: 2048,
+                    columns: [{ key: 'sku', label: 'SKU', required: true, default: null }],
+                },
+            },
+            columns: [
+                createColumnSchema({ key: 'sku', label: 'SKU', sortable: true }),
+                createColumnSchema({ key: 'name', label: 'Product Name' }),
+                createColumnSchema({
+                    key: 'categories',
+                    label: 'Categories',
+                    component: {
+                        name: 'tabula:select',
+                        props: {
+                            multiple: true,
+                            max_visible_tags: 2,
+                            modal_title: 'Assigned Categories',
+                            options: [
+                                { value: 'Electronics', label: 'Electronics' },
+                                { value: 'Home', label: 'Home' },
+                            ],
+                        },
+                        interactions: [{ name: 'update' }],
+                    },
+                }),
+                createColumnSchema({
+                    key: 'category_subcategories',
+                    label: 'Category > Subcategory',
+                    component: {
+                        name: 'tabula:select',
+                        props: {
+                            multiple: true,
+                            max_visible_tags: 2,
+                            modal_title: 'Assigned Subcategories',
+                            options: [],
+                        },
+                        interactions: [{ name: 'update' }],
+                    },
+                }),
+                createColumnSchema({ key: 'hierarchy_path', label: 'Hierarchy Path' }),
+            ],
+            data: [
+                createTableRow<NestedCells>({
+                    _key: 'prod-1',
+                    _interactions: {
+                        categories: ['update'],
+                        category_subcategories: ['update'],
+                    },
+                    _component_props: {
+                        category_subcategories: {
+                            options: [
+                                { value: 'Electronics > Phones', label: 'Electronics > Phones' },
+                                { value: 'Electronics > Laptops', label: 'Electronics > Laptops' },
+                                { value: 'Electronics > Audio', label: 'Electronics > Audio' },
+                                { value: 'Electronics > Monitors', label: 'Electronics > Monitors' },
+                            ],
+                        },
+                    },
+                    cells: {
+                        sku: 'SKU-0001',
+                        name: 'Edge Switch Pro',
+                        categories: ['Electronics'],
+                        category_subcategories: [
+                            'Electronics > Phones',
+                            'Electronics > Laptops',
+                            'Electronics > Audio',
+                        ],
+                        hierarchy_path: [
+                            'Electronics > Phones',
+                            'Electronics > Laptops',
+                            'Electronics > Audio',
+                        ],
+                    },
+                }),
+                createTableRow<NestedCells>({
+                    _key: 'prod-2',
+                    _interactions: {
+                        categories: ['update'],
+                        category_subcategories: ['update'],
+                    },
+                    _component_props: {
+                        category_subcategories: {
+                            options: [
+                                { value: 'Home > Lighting', label: 'Home > Lighting' },
+                                { value: 'Home > Furniture', label: 'Home > Furniture' },
+                            ],
+                        },
+                    },
+                    cells: {
+                        sku: 'SKU-0002',
+                        name: 'Desk Lamp',
+                        categories: ['Home'],
+                        category_subcategories: ['Home > Lighting'],
+                        hierarchy_path: ['Home > Lighting'],
+                    },
+                }),
+                createTableRow<NestedCells>({
+                    _key: 'prod-3',
+                    _interactions: {},
+                    cells: {
+                        sku: 'SKU-0003',
+                        name: 'Studio Bundle',
+                        categories: ['Electronics'],
+                        category_subcategories: [
+                            'Electronics > Phones',
+                            'Electronics > Laptops',
+                            'Electronics > Audio',
+                        ],
+                        hierarchy_path: [
+                            'Electronics > Phones',
+                            'Electronics > Laptops',
+                            'Electronics > Audio',
+                        ],
+                    },
+                }),
+            ],
+            endpoints: {
+                page: '/demo/relationships',
+                get: '/demo/relationships/nested-products',
+                set: '/demo/relationships/nested-products/set',
+                export: '/demo/relationships/nested-products/export',
+                import_template: '/demo/relationships/nested-products/import/template',
+                import_preview: '/demo/relationships/nested-products/import/preview',
+                import: '/demo/relationships/nested-products/import',
+            },
+        })
+
+        const wrapper = mountRelationshipsPage({
+            transport,
+            nestedProductsPayload: nestedPayload,
+        })
+
+        try {
+            await flushPromises()
+
+            // Verify updated checklist entry highlights optionsForRow, maxVisibleTags, modalTitle, and per-product subcategories
+            await wrapper.get('[data-testid="demo-feature-checklist-toggle"]').trigger('click')
+            const panelText = wrapper.get('[data-testid="demo-feature-checklist-panel"]').text()
+            expect(panelText).toContain('Nested Categories -> Subcategories')
+            expect(panelText).toContain('optionsForRow()')
+            expect(panelText).toContain('maxVisibleTags')
+            expect(panelText).toContain('modalTitle')
+            expect(panelText).toContain('subcategories')
+
+            // Switch to Nested Products tab
+            await wrapper.get('button[data-relationship-tab="nested"]').trigger('click')
+            await flushPromises()
+            await nextTick()
+
+            const row1 = wrapper.get('[data-tabula-row="prod-1"]')
+            const row2 = wrapper.get('[data-tabula-row="prod-2"]')
+
+            // Row 1 has 3 subcategories with max_visible_tags: 2 -> shows +1 more overflow trigger
+            const row1SubcatCell = row1.get('[data-tabula-cell="category_subcategories"]')
+            expect(row1SubcatCell.text()).toContain('Electronics > Phones')
+            expect(row1SubcatCell.text()).toContain('Electronics > Laptops')
+            expect(row1SubcatCell.text()).not.toContain('Electronics > Audio')
+            const overflowBtn = row1SubcatCell.get('[data-tabula-multiselect-overflow-trigger]')
+            expect(overflowBtn.text()).toBe('+1 more')
+
+            // Per-row options scoping: Row 1 dropdown shows Electronics only; Row 2 dropdown shows Home only
+            await row1SubcatCell.get('[data-tabula-editable-trigger]').trigger('click')
+            const row1Options = row1SubcatCell
+                .findAll('[role="listbox"] [role="option"]')
+                .map((el) => el.text().trim())
+            expect(row1Options).toEqual([
+                'Electronics > Phones',
+                'Electronics > Laptops',
+                'Electronics > Audio',
+                'Electronics > Monitors',
+            ])
+            expect(row1Options).not.toContain('Home > Lighting')
+
+            const row2SubcatCell = row2.get('[data-tabula-cell="category_subcategories"]')
+            await row2SubcatCell.get('[data-tabula-editable-trigger]').trigger('click')
+            const row2Options = row2SubcatCell
+                .findAll('[role="listbox"] [role="option"]')
+                .map((el) => el.text().trim())
+            expect(row2Options).toEqual(['Home > Lighting', 'Home > Furniture'])
+            expect(row2Options).not.toContain('Electronics > Phones')
+
+            // Open Row 1's View All modal -> verify modalTitle and unsetting a subcategory via transport.set
+            await overflowBtn.trigger('click')
+            await nextTick()
+
+            const modal = document.querySelector('[data-tabula-multiselect-modal]') as HTMLElement | null
+            expect(modal).not.toBeNull()
+            const modalTitleId = modal?.getAttribute('aria-labelledby')
+            expect(document.getElementById(modalTitleId!)?.textContent?.trim()).toBe(
+                'Assigned Subcategories',
+            )
+            expect(modal?.textContent).toContain('Electronics > Audio')
+            expect(modal?.textContent).not.toContain('Home > Lighting')
+
+            const removeAudioBtn = modal?.querySelector<HTMLButtonElement>(
+                'button[aria-label="Remove Electronics > Audio"]',
+            )
+            expect(removeAudioBtn).not.toBeNull()
+            removeAudioBtn?.click()
+            await flushPromises()
+
+            expect(transport.setCalls).toHaveLength(1)
+            expect(transport.setCalls[0]).toMatchObject({
+                endpoint: '/demo/relationships/nested-products/set',
+                payload: {
+                    operation: 'component_interaction',
+                    row_key: 'prod-1',
+                    column: 'category_subcategories',
+                    interaction: 'update',
+                    payload: {
+                        value: ['Electronics > Phones', 'Electronics > Laptops'],
+                    },
+                },
+            })
+
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+            await nextTick()
+            await nextTick()
+            expect(document.querySelector('[data-tabula-multiselect-modal]')).toBeNull()
+
+            // Read-only Row 3 also truncates >2 items and opens View All modal without edit controls
+            const row3 = wrapper.get('[data-tabula-row="prod-3"]')
+            const row3OverflowBtn = row3
+                .get('[data-tabula-cell="category_subcategories"]')
+                .get('[data-tabula-multiselect-overflow-trigger]')
+            expect(row3OverflowBtn.text()).toBe('+1 more')
+            await row3OverflowBtn.trigger('click')
+            await nextTick()
+
+            const readonlyModal = document.querySelector('[data-tabula-multiselect-modal]')
+            expect(readonlyModal).not.toBeNull()
+            expect(readonlyModal?.textContent).toContain('Electronics > Audio')
+            expect(readonlyModal?.querySelector('button[aria-label^="Remove "]')).toBeNull()
+            expect(readonlyModal?.querySelector('[data-tabula-multiselect-modal-option]')).toBeNull()
         } finally {
             wrapper.unmount()
         }

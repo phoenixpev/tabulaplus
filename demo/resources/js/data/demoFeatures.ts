@@ -938,9 +938,9 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
                 },
                 {
                     name: 'Nested Categories -> Subcategories',
-                    api: 'categories.subcategories · syncNestedRelation() / exportHierarchy()',
+                    api: 'SelectCell::optionsForRow() / maxVisibleTags(2) / modalTitle() · subcategories',
                     description:
-                        'Sync 2-level CatalogCategory > CatalogSubcategory hierarchies on Product and render formatted hierarchy_path pills.',
+                        'Scope Category > Subcategory options per row via optionsForRow() from each product\'s assigned categories, sync per-product subcategories cleanly (supporting individual/full unset & orphan pruning), and open the maxVisibleTags(2) View All modal.',
                 },
             ],
         },

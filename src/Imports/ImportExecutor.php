@@ -307,6 +307,12 @@ final class ImportExecutor
             $this->relationResolver->applyPostSave($savedModel, $prepared['post_save'], $wasUpdated, $attributes, $request);
         }
 
+        $afterRow = $importConfig->getAfterRow();
+
+        if ($afterRow !== null && $savedModel instanceof Model) {
+            $afterRow($savedModel, $validatedRow, $request, $wasUpdated);
+        }
+
         return $existing instanceof Model ? 'updated' : 'imported';
     }
 }

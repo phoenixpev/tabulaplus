@@ -61,9 +61,10 @@ export function buildRowCellProps<
     column: ColumnSchema,
     value: unknown = row.cells[column.key],
 ): CellComponentProps<unknown, Record<string, unknown>, TCells> {
+    const rowSpecificProps = row._component_props?.[column.key]
     const mergedProps: Record<string, unknown> = {
         ...column.component.props,
-        ...(row._component_props?.[column.key] ?? {}),
+        ...(rowSpecificProps ?? {}),
     }
     const cellId = `${row._key}:${column.key}`
 
@@ -72,6 +73,7 @@ export function buildRowCellProps<
         row,
         column,
         componentProps: mergedProps,
+        rowProps: rowSpecificProps,
         allowedInteractions: row._interactions?.[column.key] ?? [],
         isBusy: table.busyCells.value.has(cellId),
         error: table.cellErrors.value[cellId] ?? null,
