@@ -16,6 +16,7 @@
     "require-dev": {
         "inertiajs/inertia-laravel": "^2.0|^3.0",
         "laravel/pint": "^1.27",
+        "openspout/openspout": "^5.15",
         "orchestra/testbench": "^10.0|^11.0",
         "phpunit/phpunit": "^11.5|^12.5"
     },

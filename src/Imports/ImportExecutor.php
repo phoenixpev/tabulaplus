@@ -31,6 +31,7 @@ final class ImportExecutor
         private readonly ImportPreviewService $previewService,
         private readonly ActorResolver $actorResolver = new ActorResolver,
         private readonly ?TableRouteRegistry $routeRegistry = null,
+        private readonly ImportRelationResolver $relationResolver = new ImportRelationResolver,
     ) {}
 
     /**
@@ -234,8 +235,24 @@ final class ImportExecutor
         array $validatedRow,
         Request $request,
     ): string {
+        $hasRelations = false;
+
+        foreach ($importConfig->getColumns() as $column) {
+            if ($column->hasRelationSpec()) {
+                $hasRelations = true;
+
+                break;
+            }
+        }
+
+        $handler = $importConfig->getHandleRow();
+        $rootModel = ($hasRelations || $handler === null) ? $table->query()->getModel() : null;
+        $prepared = $hasRelations
+            ? $this->relationResolver->prepareRow($importConfig, $validatedRow, $request, $rootModel)
+            : ['attributes' => $validatedRow, 'post_save' => []];
+
         $scopeAttributes = $importConfig->resolveFillScope($request);
-        $attributes = array_merge($validatedRow, $scopeAttributes);
+        $attributes = array_merge($prepared['attributes'], $scopeAttributes);
         $upsertBy = $importConfig->getUpsertBy();
         $existing = null;
 
@@ -262,27 +279,34 @@ final class ImportExecutor
             }
         }
 
-        $handler = $importConfig->getHandleRow();
+        $savedModel = null;
 
         if ($existing instanceof Model) {
             if ($handler !== null) {
-                $handler($attributes, $request, $existing);
+                $handlerResult = $handler($attributes, $request, $existing);
+                $savedModel = $handlerResult instanceof Model ? $handlerResult : $existing;
             } else {
                 $existing->forceFill($attributes)->save();
+                $savedModel = $existing;
             }
-
-            return 'updated';
-        }
-
-        if ($handler !== null) {
-            $handler($attributes, $request, null);
+        } elseif ($handler !== null) {
+            $handlerResult = $handler($attributes, $request, null);
+            $savedModel = $handlerResult instanceof Model ? $handlerResult : null;
         } else {
-            $modelClass = $table->query()->getModel()::class;
+            $modelClass = $rootModel !== null ? $rootModel::class : $table->query()->getModel()::class;
             /** @var Model $model */
             $model = new $modelClass;
             $model->forceFill($attributes)->save();
+            $savedModel = $model;
         }
 
-        return 'imported';
+        $wasUpdated = $existing instanceof Model
+            || ($savedModel instanceof Model && ! $savedModel->wasRecentlyCreated);
+
+        if ($savedModel instanceof Model && $prepared['post_save'] !== []) {
+            $this->relationResolver->applyPostSave($savedModel, $prepared['post_save'], $wasUpdated, $attributes, $request);
+        }
+
+        return $existing instanceof Model ? 'updated' : 'imported';
     }
 }

@@ -19,6 +19,7 @@ use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use RuntimeException;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
@@ -32,7 +33,9 @@ use Tabula\Exports\DataSourceExportHelper;
 use Tabula\Exports\ExportConfig;
 use Tabula\Exports\ExportManager;
 use Tabula\Exports\ExportStatusManager;
+use Tabula\Exports\ExportValueExtractor;
 use Tabula\Exports\ScheduledExport;
+use Tabula\Exports\XlsxLookupSheet;
 use Tabula\Filters\Filter;
 use Tabula\Query\TableExecutionContext;
 use Tabula\Query\TableQueryContext;
@@ -141,12 +144,33 @@ final class GenerateTableExportJob implements ShouldQueue
                 endpoint: 'export',
             );
 
-            $driver = $exportManager->driver($this->format, [
+            $resolvedColumnKeys = array_map(static fn (Column $col): string => $col->getKey(), $exportColumns);
+            $driverOptions = [
                 'metadata_header' => $this->metadataHeader,
                 'watermark' => $this->watermark,
                 'password' => $this->password,
                 'sanitize_formulas' => $this->sanitizeFormulas,
-            ]);
+            ];
+
+            if (strtolower($this->format) === 'xlsx') {
+                $lookupSheets = XlsxLookupSheet::resolveForColumns(
+                    columns: $exportColumns,
+                    explicitSheets: $exportConfig->resolveLookupSheets($request),
+                    request: $request,
+                    includeAutoLookups: $exportConfig->shouldIncludeRelationLookups(),
+                    allowedColumnKeys: $resolvedColumnKeys,
+                );
+                $headline = Str::headline($table->name());
+                $driverOptions['sheet_name'] = $headline !== '' ? $headline : 'Data';
+                $driverOptions['column_keys'] = $resolvedColumnKeys;
+                $driverOptions['header_row_index'] = $this->metadataHeader !== [] ? count($this->metadataHeader) + 2 : 1;
+
+                if ($lookupSheets !== []) {
+                    $driverOptions['lookup_sheets'] = $lookupSheets;
+                }
+            }
+
+            $driver = $exportManager->driver($this->format, $driverOptions);
 
             $headers = array_map(static fn (Column $col): string => $col->getLabel(), $exportColumns);
             $processed = 0;
@@ -333,21 +357,14 @@ final class GenerateTableExportJob implements ShouldQueue
 
         if ($this->scope === 'selected') {
             $query = $table->query();
+            TableQueryEngine::applyReadConnectionToBuilder($query, $config, $queryContext->request, $table);
 
-            $eagerLoads = [];
+            ExportValueExtractor::applyColumnEagerLoads($query, $exportColumns, autoLoadDotRelations: true);
 
             foreach ($exportColumns as $col) {
-                foreach ($col->getEagerLoads() as $rel) {
-                    $eagerLoads[] = $rel;
-                }
-
                 if ($col instanceof CountColumn || $col instanceof SumColumn || $col instanceof ExistsColumn) {
                     $col->applyAggregate($query);
                 }
-            }
-
-            if ($eagerLoads !== []) {
-                $query->with(array_values(array_unique($eagerLoads)));
             }
 
             $table->beforeQuery($query, $queryContext);
@@ -359,6 +376,7 @@ final class GenerateTableExportJob implements ShouldQueue
         }
 
         $query = $engine->buildScopedQuery($queryContext, forListing: true);
+        ExportValueExtractor::applyColumnEagerLoads($query, $exportColumns, autoLoadDotRelations: true);
         $qualifiedKey = $query->getModel()->qualifyColumn($rowKey);
 
         if ($this->excludedIds !== []) {

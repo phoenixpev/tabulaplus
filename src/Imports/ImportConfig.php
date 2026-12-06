@@ -11,6 +11,7 @@ use Illuminate\Http\Request;
 use ReflectionFunction;
 use ReflectionNamedType;
 use Tabula\Enums\ExecutionMode;
+use Tabula\Exports\XlsxLookupSheet;
 
 /**
  * Declarative per-table CSV/XLSX import configuration with tenant scope enforcement and resumable chunking.
@@ -52,6 +53,11 @@ class ImportConfig
     protected ?string $queueConnection = null;
 
     protected bool $includeExampleRow = true;
+
+    /** @var list<XlsxLookupSheet|Closure> */
+    protected array $lookupSheets = [];
+
+    protected bool $includeRelationLookups = true;
 
     final protected function __construct()
     {
@@ -218,6 +224,37 @@ class ImportConfig
     }
 
     /**
+     * @param  XlsxLookupSheet|Closure(Request): (?XlsxLookupSheet)  $sheet
+     */
+    public function lookupSheet(XlsxLookupSheet|Closure $sheet): static
+    {
+        $this->lookupSheets[] = $sheet;
+
+        return $this;
+    }
+
+    /**
+     * @param  list<XlsxLookupSheet|Closure(Request): (?XlsxLookupSheet)>  $sheets
+     */
+    public function lookupSheets(array $sheets): static
+    {
+        foreach ($sheets as $sheet) {
+            if ($sheet instanceof XlsxLookupSheet || $sheet instanceof Closure) {
+                $this->lookupSheets[] = $sheet;
+            }
+        }
+
+        return $this;
+    }
+
+    public function includeRelationLookups(bool $enabled = true): static
+    {
+        $this->includeRelationLookups = $enabled;
+
+        return $this;
+    }
+
+    /**
      * @return list<string>
      */
     public function getFormats(): array
@@ -291,6 +328,11 @@ class ImportConfig
         return $this->includeExampleRow;
     }
 
+    public function shouldIncludeRelationLookups(): bool
+    {
+        return $this->includeRelationLookups;
+    }
+
     public function isAuthorized(Request $request): bool
     {
         if (is_bool($this->authorize)) {
@@ -327,6 +369,24 @@ class ImportConfig
             : $this->fillScope;
 
         return is_array($resolved) ? $resolved : [];
+    }
+
+    /**
+     * @return list<XlsxLookupSheet>
+     */
+    public function resolveLookupSheets(Request $request): array
+    {
+        $resolved = [];
+
+        foreach ($this->lookupSheets as $sheet) {
+            $candidate = $sheet instanceof Closure ? $sheet($request) : $sheet;
+
+            if ($candidate instanceof XlsxLookupSheet) {
+                $resolved[] = $candidate;
+            }
+        }
+
+        return $resolved;
     }
 
     /**
