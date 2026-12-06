@@ -52,6 +52,7 @@ use Tabula\Summaries\Max;
 use Tabula\Summaries\Min;
 use Tabula\Summaries\Sum;
 use Tabula\Summaries\Summarizer;
+use Tabula\Support\FriendlyValidationMessages;
 use Tabula\Support\JsonPathSql;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
@@ -113,7 +114,7 @@ final class TableSetController
 
         if (! is_string($operation) || $operation === '') {
             throw ValidationException::withMessages([
-                'operation' => ['The operation field is required.'],
+                'operation' => ['Please specify an operation.'],
             ]);
         }
 
@@ -186,7 +187,7 @@ final class TableSetController
 
         if ($columnKey !== null && ! is_string($columnKey)) {
             throw ValidationException::withMessages([
-                'column' => ['Column must be a string or null.'],
+                'column' => ['Column must be valid text.'],
             ]);
         }
 
@@ -255,6 +256,7 @@ final class TableSetController
             $model,
             $request,
             $this->precognitionValidateOnly($request),
+            $column?->getLabel(),
         );
 
         if ($this->isPrecognition($request)) {
@@ -374,7 +376,7 @@ final class TableSetController
 
             if ($columnKey !== null && ! is_string($columnKey)) {
                 throw ValidationException::withMessages([
-                    "changes.{$index}.column" => ['Column must be a string or null.'],
+                    "changes.{$index}.column" => ['Column must be valid text.'],
                 ]);
             }
 
@@ -504,7 +506,13 @@ final class TableSetController
             $model = $modelsById[(string) $item['decoded_id']];
 
             try {
-                $item['validated'] = $item['interaction']->validatePayload($item['payload'], $model, $request, $validateOnly);
+                $item['validated'] = $item['interaction']->validatePayload(
+                    $item['payload'],
+                    $model,
+                    $request,
+                    $validateOnly,
+                    $item['column']?->getLabel(),
+                );
             } catch (ValidationException $e) {
                 $cellKey = $item['row_key'].':'.($item['column']?->getKey() ?? '_row');
 
@@ -649,7 +657,13 @@ final class TableSetController
             }
 
             try {
-                $item['validated'] = $item['interaction']->validatePayload($item['payload'], $model, $request, $validateOnly);
+                $item['validated'] = $item['interaction']->validatePayload(
+                    $item['payload'],
+                    $model,
+                    $request,
+                    $validateOnly,
+                    $item['column']?->getLabel(),
+                );
                 $validItems[] = $item;
             } catch (ValidationException $e) {
                 foreach ($e->errors() as $field => $messages) {
@@ -870,7 +884,7 @@ final class TableSetController
 
         if (! is_array($values)) {
             throw ValidationException::withMessages([
-                'values' => ['The values field must be an object.'],
+                'values' => ['Please provide valid values.'],
             ]);
         }
 
@@ -1376,7 +1390,10 @@ final class TableSetController
                 $valueRules[] = Rule::in($allowedTargets);
             }
 
-            $validated = Validator::make(['value' => $candidate], ['value' => $valueRules])->validate();
+            $validated = $this->validateRequestData(
+                ['value' => $candidate],
+                ['value' => $valueRules],
+            );
 
             if ($this->isPrecognition($request)) {
                 return $this->precognitionSuccessResponse();
@@ -1398,13 +1415,14 @@ final class TableSetController
                 ?? $request->input('end_date')
                 ?? $request->input('end');
 
-            $validated = Validator::make(
+            $validated = $this->validateRequestData(
                 ['date' => $startCandidate, 'end_date' => $endCandidate],
                 [
                     'date' => ['required', 'date'],
                     'end_date' => ['nullable', 'date', 'after_or_equal:date'],
                 ],
-            )->validate();
+                attributes: ['date' => 'start date', 'end_date' => 'end date'],
+            );
 
             if ($this->isPrecognition($request)) {
                 return $this->precognitionSuccessResponse();
@@ -1504,7 +1522,7 @@ final class TableSetController
 
         $densities = array_map(static fn (TableDensity $d): string => $d->value, TableDensity::cases());
 
-        $validated = Validator::make($request->all(), [
+        $validated = $this->validateRequestData($request->all(), [
             'columns' => ['required', 'array'],
             'columns.visible' => ['present', 'array'],
             'columns.visible.*' => ['string', 'max:128'],
@@ -1519,7 +1537,15 @@ final class TableSetController
             'columns.widths.*' => ['numeric', 'min:1'],
             'density' => ['nullable', 'string', Rule::in($densities)],
             'per_page' => ['nullable', 'integer', Rule::in($config->getPerPageOptions())],
-        ])->validate();
+        ], attributes: [
+            'columns' => 'columns',
+            'columns.visible' => 'visible columns',
+            'columns.order' => 'column order',
+            'columns.pinned' => 'pinned columns',
+            'columns.widths' => 'column widths',
+            'density' => 'density',
+            'per_page' => 'rows per page',
+        ]);
 
         $visibleColumns = $this->visibleColumns($builder, $request);
 
@@ -1591,7 +1617,7 @@ final class TableSetController
             return $this->unauthorizedResponse();
         }
 
-        $validated = Validator::make($request->all(), [
+        $validated = $this->validateRequestData($request->all(), [
             'name' => ['required', 'string', 'max:120'],
             'group' => ['nullable', 'string', 'max:80'],
             'is_shared' => ['nullable', 'boolean'],
@@ -1603,7 +1629,11 @@ final class TableSetController
             'is_default' => ['nullable', 'boolean'],
             'is_pinned' => ['nullable', 'boolean'],
             'state' => ['required', 'array'],
-        ])->validate();
+        ], attributes: [
+            'name' => 'view name',
+            'group' => 'view group',
+            'state' => 'view state',
+        ]);
 
         $isShared = (bool) ($validated['is_shared'] ?? false);
         $isLocked = (bool) ($validated['is_locked'] ?? false);
@@ -1680,7 +1710,7 @@ final class TableSetController
             return $this->unauthorizedResponse();
         }
 
-        $validated = Validator::make($request->all(), [
+        $validated = $this->validateRequestData($request->all(), [
             'view_id' => ['required', 'string', 'max:128'],
             'name' => ['sometimes', 'required', 'string', 'max:120'],
             'group' => ['nullable', 'string', 'max:80'],
@@ -1693,7 +1723,12 @@ final class TableSetController
             'is_default' => ['sometimes', 'boolean'],
             'is_pinned' => ['sometimes', 'boolean'],
             'state' => ['sometimes', 'array'],
-        ])->validate();
+        ], attributes: [
+            'view_id' => 'view',
+            'name' => 'view name',
+            'group' => 'view group',
+            'state' => 'view state',
+        ]);
 
         $viewId = (string) $validated['view_id'];
 
@@ -1794,9 +1829,11 @@ final class TableSetController
             return $this->unauthorizedResponse();
         }
 
-        $validated = Validator::make($request->all(), [
+        $validated = $this->validateRequestData($request->all(), [
             'view_id' => ['required', 'string', 'max:128'],
-        ])->validate();
+        ], attributes: [
+            'view_id' => 'view',
+        ]);
 
         $viewId = (string) $validated['view_id'];
 
@@ -1846,10 +1883,13 @@ final class TableSetController
             return $this->unauthorizedResponse();
         }
 
-        $validated = Validator::make($request->all(), [
+        $validated = $this->validateRequestData($request->all(), [
             'view_id' => ['required', 'string', 'max:128'],
             'name' => ['nullable', 'string', 'max:120'],
-        ])->validate();
+        ], attributes: [
+            'view_id' => 'view',
+            'name' => 'view name',
+        ]);
 
         $viewId = (string) $validated['view_id'];
         $source = null;
@@ -1918,9 +1958,11 @@ final class TableSetController
      */
     private function handlePersistState(AbstractTable $table, TableConfig $config, Request $request): Response
     {
-        $validated = Validator::make($request->all(), [
+        $validated = $this->validateRequestData($request->all(), [
             'state' => ['required', 'array'],
-        ])->validate();
+        ], attributes: [
+            'state' => 'table state',
+        ]);
 
         $allowedKeys = [
             'page',
@@ -1976,9 +2018,11 @@ final class TableSetController
             return $this->unauthorizedResponse();
         }
 
-        $validated = Validator::make($request->all(), [
+        $validated = $this->validateRequestData($request->all(), [
             'state' => ['required', 'array'],
-        ])->validate();
+        ], attributes: [
+            'state' => 'table state',
+        ]);
 
         $visibleColumns = $this->visibleColumns($builder, $request);
         $visibleFilters = $this->visibleFilters($builder, $request);
@@ -2224,7 +2268,7 @@ final class TableSetController
 
         if (! is_string($rowKey) || $rowKey === '') {
             throw ValidationException::withMessages([
-                'row_key' => ['The row_key field is required.'],
+                'row_key' => ['Row key is required.'],
             ]);
         }
 
@@ -2290,7 +2334,7 @@ final class TableSetController
 
         if (! is_string($rowKey) || $rowKey === '') {
             throw ValidationException::withMessages([
-                'row_key' => ['The row_key field is required.'],
+                'row_key' => ['Row key is required.'],
             ]);
         }
 
@@ -2350,7 +2394,7 @@ final class TableSetController
 
         if (! is_string($rowKey) || $rowKey === '') {
             throw ValidationException::withMessages([
-                'row_key' => ['The row_key field is required.'],
+                'row_key' => ['Row key is required.'],
             ]);
         }
 
@@ -2386,12 +2430,17 @@ final class TableSetController
             ]);
         }
 
-        $validated = Validator::make($request->all(), [
+        $validated = $this->validateRequestData($request->all(), [
             'ordered_keys' => ['required', 'array', 'min:1'],
             'ordered_keys.*' => ['required', 'string', 'max:255'],
             'after_key' => ['nullable', 'string', 'max:255'],
             'before_key' => ['nullable', 'string', 'max:255'],
-        ])->validate();
+        ], attributes: [
+            'ordered_keys' => 'rows',
+            'ordered_keys.*' => 'row',
+            'after_key' => 'after row',
+            'before_key' => 'before row',
+        ]);
 
         $orderedIds = [];
         $allIds = [];
@@ -2540,5 +2589,25 @@ final class TableSetController
         }
 
         return false;
+    }
+
+    /**
+     * Validate request data using friendly plain-English defaults and attribute labels.
+     *
+     * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>  $rules
+     * @param  array<string, string>  $attributes
+     * @param  array<string, mixed>  $customMessages
+     * @return array<string, mixed>
+     */
+    private function validateRequestData(
+        array $data,
+        array $rules,
+        array $attributes = [],
+        array $customMessages = [],
+    ): array {
+        $messages = FriendlyValidationMessages::forRules($rules, $customMessages, $attributes);
+
+        return Validator::make($data, $rules, $messages, $attributes)->validate();
     }
 }

@@ -140,6 +140,7 @@ class Column
         $this->component = TextCell::make();
 
         $this->setUp();
+        $this->component->withColumnLabel($this->label);
     }
 
     public static function make(string $key, ?string $label = null): static
@@ -155,6 +156,7 @@ class Column
     public function component(CellComponent $component): static
     {
         $this->component = $component;
+        $this->component->withColumnLabel($this->label);
 
         return $this;
     }

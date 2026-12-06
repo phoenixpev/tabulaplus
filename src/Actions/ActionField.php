@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use Tabula\Support\FriendlyValidationMessages;
 
 /**
  * Schema-driven and reactive modal/quick-create input field definition.
@@ -43,6 +44,9 @@ class ActionField
 
     /** @var list<mixed> */
     protected array $rules = [];
+
+    /** @var array<int|string, mixed> */
+    protected array $messages = [];
 
     /** @var array{field: string, operator: string, value: mixed}|null */
     protected ?array $visibleWhen = null;
@@ -187,6 +191,32 @@ class ActionField
         return $this;
     }
 
+    /**
+     * @param  array<int|string, mixed>  $messages
+     */
+    public function messages(array $messages): static
+    {
+        $this->messages = $messages;
+
+        return $this;
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $messages
+     */
+    public function validationMessages(array $messages): static
+    {
+        return $this->messages($messages);
+    }
+
+    /**
+     * @return array<int|string, mixed>
+     */
+    public function getMessages(): array
+    {
+        return $this->messages;
+    }
+
     public function visibleWhen(string $field, mixed $operatorOrValue, mixed $value = null): static
     {
         $this->visibleWhen = $this->normalizeCondition($field, $operatorOrValue, $value, func_num_args());
@@ -316,6 +346,8 @@ class ActionField
     ): array {
         $visibleInput = [];
         $rules = [];
+        $attributes = [];
+        $customMessages = [];
 
         foreach ($fields as $field) {
             $name = $field->getName();
@@ -329,13 +361,25 @@ class ActionField
             }
 
             $rules[$name] = $field->buildRules($rawInput, $request);
+            $attributes[$name] = $field->getLabel();
+
+            foreach ($field->getMessages() as $ruleKey => $message) {
+                $ruleKeyStr = (string) $ruleKey;
+
+                if ($ruleKeyStr === '') {
+                    continue;
+                }
+
+                $customMessages[str_starts_with($ruleKeyStr, "{$name}.") ? $ruleKeyStr : "{$name}.{$ruleKeyStr}"] = $message;
+            }
         }
 
         if ($rules === []) {
             return [];
         }
 
-        $validator = Validator::make($visibleInput, $rules);
+        $friendlyMessages = FriendlyValidationMessages::forRules($rules, $customMessages, $attributes);
+        $validator = Validator::make($visibleInput, $rules, $friendlyMessages, $attributes);
 
         if ($validator->fails()) {
             $messages = $validator->errors()->messages();
