@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "ce2bc66129eb16d6f049aa6878785539",
+    "content-hash": "86d7fd71e1b4cf8fa0675a002659fce0",
     "packages": [
         {
             "name": "brick/math",
@@ -1061,71 +1061,6 @@
                 }
             ],
             "time": "2026-08-24T17:13:02+00:00"
-        },
-        {
-            "name": "resurgencebird/tabulaplus",
-            "version": "dev-master",
-            "source": {
-                "type": "git",
-                "url": "https://codeberg.org/Resurgencebird/tabulaplus.git",
-                "reference": "4f2b99c65a1715654aea27f64dad511e66bdea3f"
-            },
-            "dist": {
-                "type": "zip",
-                "url": "https://codeberg.org/api/v1/repos/Resurgencebird/tabulaplus/archive/4f2b99c65a1715654aea27f64dad511e66bdea3f.zip",
-                "reference": "4f2b99c65a1715654aea27f64dad511e66bdea3f",
-                "shasum": ""
-            },
-            "require": {
-                "illuminate/contracts": "^12.0|^13.0",
-                "illuminate/database": "^12.0|^13.0",
-                "illuminate/http": "^12.0|^13.0",
-                "illuminate/routing": "^12.0|^13.0",
-                "illuminate/support": "^12.0|^13.0",
-                "illuminate/validation": "^12.0|^13.0",
-                "php": "^8.3"
-            },
-            "require-dev": {
-                "inertiajs/inertia-laravel": "^2.0|^3.0",
-                "laravel/pint": "^1.27",
-                "orchestra/testbench": "^10.0|^11.0",
-                "phpunit/phpunit": "^11.5|^12.5"
-            },
-            "suggest": {
-                "inertiajs/inertia-laravel": "Required for Inertia SSR hydration and the Inertia transport (^2.0|^3.0).",
-                "openspout/openspout": "Required to use the built-in XLSX export driver (^4.0|^5.0)."
-            },
-            "default-branch": true,
-            "type": "library",
-            "extra": {
-                "laravel": {
-                    "providers": [
-                        "Tabula\\TabulaServiceProvider"
-                    ],
-                    "aliases": {
-                        "Tabula": "Tabula\\Tabula"
-                    }
-                }
-            },
-            "autoload": {
-                "psr-4": {
-                    "Tabula\\": "src/"
-                }
-            },
-            "autoload-dev": {
-                "psr-4": {
-                    "Tabula\\Tests\\": "tests/"
-                }
-            },
-            "license": [
-                "MIT"
-            ],
-            "description": "Backend-driven server tables for Laravel, Inertia, Vue 3, and TanStack Table v9.",
-            "support": {
-                "source": "https://codeberg.org/Resurgencebird/tabulaplus/branch/master",
-                "issues": "https://codeberg.org/Resurgencebird/tabulaplus/issues"
-            },
-            "time": "2026-12-06T14:12:08+00:00"
         },
         {
             "name": "inertiajs/inertia-laravel",
@@ -3410,6 +3345,71 @@
                 "source": "https://github.com/ramsey/uuid/tree/4.10.0"
             },
             "time": "2026-11-14T23:23:20+00:00"
+        },
+        {
+            "name": "resurgencebird/tabulaplus",
+            "version": "dev-master",
+            "source": {
+                "type": "git",
+                "url": "https://codeberg.org/Resurgencebird/tabulaplus.git",
+                "reference": "44f6ba74df67f657968069f6b186255cfa3efc2a"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://codeberg.org/api/v1/repos/Resurgencebird/tabulaplus/archive/44f6ba74df67f657968069f6b186255cfa3efc2a.zip",
+                "reference": "44f6ba74df67f657968069f6b186255cfa3efc2a",
+                "shasum": ""
+            },
+            "require": {
+                "illuminate/contracts": "^12.0|^13.0",
+                "illuminate/database": "^12.0|^13.0",
+                "illuminate/http": "^12.0|^13.0",
+                "illuminate/routing": "^12.0|^13.0",
+                "illuminate/support": "^12.0|^13.0",
+                "illuminate/validation": "^12.0|^13.0",
+                "php": "^8.3"
+            },
+            "require-dev": {
+                "inertiajs/inertia-laravel": "^2.0|^3.0",
+                "laravel/pint": "^1.27",
+                "orchestra/testbench": "^10.0|^11.0",
+                "phpunit/phpunit": "^11.5|^12.5"
+            },
+            "suggest": {
+                "inertiajs/inertia-laravel": "Required for Inertia SSR hydration and the Inertia transport (^2.0|^3.0).",
+                "openspout/openspout": "Required to use the built-in XLSX export driver (^4.0|^5.0)."
+            },
+            "default-branch": true,
+            "type": "library",
+            "extra": {
+                "laravel": {
+                    "providers": [
+                        "Tabula\\TabulaServiceProvider"
+                    ],
+                    "aliases": {
+                        "Tabula": "Tabula\\Tabula"
+                    }
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Tabula\\": "src/"
+                }
+            },
+            "autoload-dev": {
+                "psr-4": {
+                    "Tabula\\Tests\\": "tests/"
+                }
+            },
+            "license": [
+                "MIT"
+            ],
+            "description": "Backend-driven server tables for Laravel, Inertia, Vue 3, and TanStack Table v9.",
+            "support": {
+                "source": "https://codeberg.org/Resurgencebird/tabulaplus/branch/master",
+                "issues": "https://codeberg.org/Resurgencebird/tabulaplus/issues"
+            },
+            "time": "2026-12-06T15:43:22+00:00"
         },
         {
             "name": "symfony/clock",
