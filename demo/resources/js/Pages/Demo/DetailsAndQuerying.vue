@@ -8,6 +8,8 @@ import {
     type TableRow,
     type TableTransport,
 } from '@tabula'
+import DemoFeatureChecklist from '@/components/DemoFeatureChecklist.vue'
+import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import DemoLayout from '@/Layouts/DemoLayout.vue'
 import type { DemoTeamSummary, TabulaCellRecord } from '@/types/demo'
 import type { DetailsAndQueryingTableCells } from '@/types/tabula'
@@ -91,6 +93,8 @@ function getSwitcherButtonClasses(active: boolean): string {
                 Explore nested <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">OrderLineItemsTable</code> via <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">tb_sc_...</code> scope chains, <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">TableModalAction</code> audit trails, cascading <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">dependsOn()</code> filters, <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">QueryBuilderFilter</code>, structured search, and drag-reorder.
             </p>
         </header>
+
+        <DemoFeatureChecklist :groups="DEMO_PAGE_FEATURES.detailsAndQuerying" />
 
         <section
             aria-label="Detail presentation and team portals"

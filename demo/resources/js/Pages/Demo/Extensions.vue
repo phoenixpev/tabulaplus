@@ -9,6 +9,8 @@ import {
     type TableRow,
     type TableTransport,
 } from '@tabula'
+import DemoFeatureChecklist from '@/components/DemoFeatureChecklist.vue'
+import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import DemoLayout from '@/Layouts/DemoLayout.vue'
 import type { DemoScheduledExportPreview, TabulaCellRecord } from '@/types/demo'
 import type { ExtensionsShowcaseTableCells } from '@/types/tabula'
@@ -114,6 +116,8 @@ function flushTableCache(): void {
                     Copy rows as TSV, Markdown, or JSON from the toolbar or bulk bar, select 2–4 rows to launch the side-by-side <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">CompareRowsAction</code> diff modal, inspect the signed read-only <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">publicEmbed()</code> feed, and flush taggable server cache.
                 </p>
             </header>
+
+            <DemoFeatureChecklist :groups="DEMO_PAGE_FEATURES.extensions" />
 
             <DataTable :initial="props.extensionsTable" :transport="props.transport" />
         </div>

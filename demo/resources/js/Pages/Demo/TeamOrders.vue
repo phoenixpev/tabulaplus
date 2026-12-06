@@ -6,6 +6,8 @@ import {
     type TableRow,
     type TableTransport,
 } from '@tabula'
+import DemoFeatureChecklist from '@/components/DemoFeatureChecklist.vue'
+import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import DemoLayout from '@/Layouts/DemoLayout.vue'
 import type { DemoTeamSummary, TabulaCellRecord } from '@/types/demo'
 import type { TeamScopedOrdersTableCells } from '@/types/tabula'
@@ -95,6 +97,8 @@ const props = defineProps<{
                 </Link>
             </nav>
         </header>
+
+        <DemoFeatureChecklist :groups="DEMO_PAGE_FEATURES.teamOrders" />
 
         <DataTable
             :key="props.team.slug"

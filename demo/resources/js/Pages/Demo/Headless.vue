@@ -14,6 +14,8 @@ import type {
     TableRow,
     TableTransport,
 } from '@tabula/headless'
+import DemoFeatureChecklist from '@/components/DemoFeatureChecklist.vue'
+import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import DemoLayout from '@/Layouts/DemoLayout.vue'
 import type { HeadlessOrderCells } from '@/types/demo'
 import type { OrderCategory, OrderStatus } from '@/types/orders'
@@ -278,6 +280,8 @@ function onResetAll(): void {
                 </span>
             </div>
         </div>
+
+        <DemoFeatureChecklist :groups="DEMO_PAGE_FEATURES.headless" />
 
         <div
             v-if="isError"
