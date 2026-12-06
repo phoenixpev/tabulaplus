@@ -71,6 +71,19 @@ const SHOWCASE_CONTROL_GROUPS: readonly ShowcaseControlGroup[] = [
             { value: 'fetch', label: 'Fetch', patch: { transport_mode: 'fetch' } },
         ],
     },
+    {
+        key: 'url_history_mode',
+        label: 'Page history',
+        ariaLabel: 'Page history mode',
+        options: [
+            { value: 'replace', label: 'Replace URL', patch: { url_history_mode: 'replace' } },
+            {
+                value: 'push',
+                label: 'Separate Web Pages (Push History)',
+                patch: { url_history_mode: 'push' },
+            },
+        ],
+    },
 ]
 
 const VALID_ORDER_STATUSES = new Set<OrderStatus>([
@@ -88,7 +101,7 @@ const defaultHttpClient = createDefaultHttpClient()
 
 const tableInstanceKey = computed(
     () =>
-        `${props.showcase.pagination_mode}:${props.showcase.count_strategy}:${props.showcase.transport_mode}`,
+        `${props.showcase.pagination_mode}:${props.showcase.count_strategy}:${props.showcase.transport_mode}:${props.showcase.url_history_mode}`,
 )
 
 const activeTransport = computed(() => props.transport ?? props.showcase.transport_mode)
@@ -104,6 +117,7 @@ function appendShowcaseQueryParams(url: string, showcase: DemoOrdersShowcaseStat
     const params = new URLSearchParams(rawQuery)
     params.set('pagination_mode', showcase.pagination_mode)
     params.set('count_strategy', showcase.count_strategy)
+    params.set('url_history_mode', showcase.url_history_mode)
 
     const formatted = params.toString().replace(/%5B/gi, '[').replace(/%5D/gi, ']')
     return `${path}?${formatted}${hash}`
@@ -137,7 +151,8 @@ function updateShowcase(patch: Partial<DemoOrdersShowcaseState>): void {
     if (
         nextShowcase.pagination_mode === props.showcase.pagination_mode &&
         nextShowcase.count_strategy === props.showcase.count_strategy &&
-        nextShowcase.transport_mode === props.showcase.transport_mode
+        nextShowcase.transport_mode === props.showcase.transport_mode &&
+        nextShowcase.url_history_mode === props.showcase.url_history_mode
     ) {
         return
     }
@@ -153,6 +168,7 @@ function updateShowcase(patch: Partial<DemoOrdersShowcaseState>): void {
             pagination_mode: nextShowcase.pagination_mode,
             count_strategy: nextShowcase.count_strategy,
             transport_mode: nextShowcase.transport_mode,
+            url_history_mode: nextShowcase.url_history_mode,
         },
         {
             preserveScroll: true,
@@ -216,7 +232,7 @@ function formatCellText(value: unknown): string {
                 <p class="max-w-3xl text-sm text-slate-600">
                     Server-driven <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">&lt;DataTable&gt;</code>
                     powered by <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">OrdersTable</code>.
-                    Switch pagination mode, count strategy, and transport live below.
+                    Switch pagination mode, count strategy, transport, and page history live below.
                 </p>
             </div>
         </div>

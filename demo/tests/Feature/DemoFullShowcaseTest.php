@@ -88,7 +88,7 @@ class DemoFullShowcaseTest extends TestCase
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Demo/Components', shouldExist: is_file(resource_path('js/Pages/Demo/Components.vue')))
-                ->has('componentsCatalogTable.schema.columns', 26)
+                ->has('componentsCatalogTable.schema.columns', 29)
                 ->has('recentRevealLogs', 10)
             );
 

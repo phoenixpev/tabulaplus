@@ -146,8 +146,10 @@ final class ViewModesShowcaseTable extends AbstractTable
                 ),
 
             TextColumn::make('cover_url', 'Cover URL')
-                ->attribute('customer.avatar_url')
-                ->with(['customer'])
+                ->value(static fn (Order $order): string => sprintf(
+                    '/images/demo/order-cover-%d.svg',
+                    ((max(1, $order->sort_order > 0 ? $order->sort_order : (int) $order->id) - 1) % 6) + 1,
+                ))
                 ->hiddenByDefault(true),
 
             NumberColumn::make('latitude', 'Latitude')

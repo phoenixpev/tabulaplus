@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360" role="img" aria-label="Order cover artwork 1">
+  <defs>
+    <linearGradient id="oc1-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E1B4B" />
+      <stop offset="55%" stop-color="#4338CA" />
+      <stop offset="100%" stop-color="#06B6D4" />
+    </linearGradient>
+    <linearGradient id="oc1-card" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.24" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06" />
+    </linearGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#oc1-bg)" />
+  <circle cx="560" cy="60" r="140" fill="#38BDF8" fill-opacity="0.18" />
+  <circle cx="80" cy="310" r="120" fill="#818CF8" fill-opacity="0.22" />
+  <rect x="88" y="64" width="464" height="232" rx="24" fill="url(#oc1-card)" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="2" />
+  <rect x="128" y="102" width="112" height="22" rx="11" fill="#38BDF8" fill-opacity="0.85" />
+  <rect x="128" y="144" width="220" height="18" rx="9" fill="#FFFFFF" fill-opacity="0.88" />
+  <rect x="128" y="174" width="164" height="12" rx="6" fill="#E0E7FF" fill-opacity="0.65" />
+  <rect x="128" y="218" width="96" height="42" rx="12" fill="#FFFFFF" fill-opacity="0.18" />
+  <rect x="238" y="218" width="96" height="42" rx="12" fill="#FFFFFF" fill-opacity="0.18" />
+  <path d="M404 236 L444 190 L476 212 L512 152" stroke="#67E8F9" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+  <circle cx="512" cy="152" r="9" fill="#FFFFFF" />
+</svg>

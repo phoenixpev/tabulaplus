@@ -104,6 +104,8 @@ final class ViewsAndIoOrdersTable extends AbstractTable
             ->preferenceDriver('database')
             ->manageLockedViews(static fn (Request $req): bool => $req->user()?->role === UserRole::Admin)
             ->shareableSnapshots(enabled: true, ttlDays: 30)
+            ->allowColumnResizing(true)
+            ->allowColumnOrdering(true)
             ->perPageOptions([10, 25, 50])
             ->defaultPerPage(10);
     }

@@ -80,6 +80,27 @@ function clearEvents(): void {
             </p>
         </header>
 
+        <aside
+            aria-label="Ellipsis row actions and cross-page pinned selections"
+            data-testid="actions-ux-callout"
+            class="rounded-xl border border-indigo-200/80 bg-indigo-50/60 px-4 py-3 text-xs text-slate-700 shadow-2xs sm:px-5"
+        >
+            <div class="flex flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-5 sm:gap-y-1.5">
+                <p>
+                    <strong class="font-semibold text-indigo-950">Row <code class="rounded bg-white px-1 py-0.5 font-mono text-[11px] text-indigo-900 ring-1 ring-inset ring-indigo-200/80">⋯</code> ellipsis menu:</strong>
+                    <span class="ms-1">
+                        Click the <code class="font-mono text-slate-800">⋯</code> trigger on any row to access secondary actions (Team Portal, Copy, Inspect, Receipt, Audit Logs, Toggle Shipped, Duplicate, Delete/Restore).
+                    </span>
+                </p>
+                <p>
+                    <strong class="font-semibold text-indigo-950">Auto-pinned selections (<code class="font-mono text-indigo-900">pinSelectedRows</code>):</strong>
+                    <span class="ms-1">
+                        Checking rows automatically pins selected rows to the top across paginated pages without reducing the page row count.
+                    </span>
+                </p>
+            </div>
+        </aside>
+
         <section
             v-if="recordedEvents.length > 0"
             role="status"

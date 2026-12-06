@@ -35,6 +35,7 @@ export interface DemoOrdersShowcaseState {
     pagination_mode: 'offset' | 'simple' | 'cursor'
     count_strategy: CountStrategy
     transport_mode: TransportMode
+    url_history_mode: 'replace' | 'push'
 }
 
 export type DemoPersonaRole = 'admin' | 'manager' | 'viewer' | 'guest'
@@ -104,13 +105,7 @@ export type DemoThemeKey = 'default' | 'minimal' | 'bordered' | 'striped' | 'com
 
 export const DEMO_THEME_PRESETS: Record<DemoThemeKey, DataTableUiClasses> = {
     default: {},
-    minimal: {
-        root: 'rounded-lg border border-transparent bg-tabula-surface shadow-none',
-        toolbar: 'border-b border-tabula-border/60 bg-transparent px-3 py-2.5',
-        thead: 'border-b border-tabula-border bg-transparent text-[11px] tracking-wider',
-        tr: 'hover:bg-tabula-surface-subtle/50',
-        pagination: 'border-t border-tabula-border/60 bg-transparent',
-    },
+    minimal: {},
     bordered: {
         root: 'rounded-md border-2 border-tabula-border bg-tabula-surface shadow-none',
         thead: 'border-b-2 border-tabula-border bg-tabula-surface-subtle',

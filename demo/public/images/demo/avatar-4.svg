@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="Customer avatar 4">
+  <defs>
+    <linearGradient id="av4-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#EA580C" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+  </defs>
+  <rect width="120" height="120" rx="28" fill="url(#av4-bg)" />
+  <circle cx="60" cy="60" r="36" fill="#FFFFFF" fill-opacity="0.16" />
+  <polygon points="60,28 70,50 94,53 76,69 81,92 60,80 39,92 44,69 26,53 50,50" fill="#FFFFFF" fill-opacity="0.94" />
+</svg>

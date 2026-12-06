@@ -168,7 +168,7 @@ class DemoShowcaseSeeder extends Seeder
             $company = fake()->company();
             $avatarUrl = $i % 4 === 0
                 ? null
-                : sprintf('https://avatars.tabula.test/customers/%03d.svg', $i + 1);
+                : sprintf('/images/demo/avatar-%d.svg', ($i % 8) + 1);
             $taxId = sprintf('%s-%02d-%06d', $countryCode, 10 + ($i % 89), 100000 + $i * 137);
             $latitude = round($baseLat + fake()->randomFloat(4, -1.8, 1.8), 7);
             $longitude = round($baseLng + fake()->randomFloat(4, -1.8, 1.8), 7);
@@ -328,7 +328,11 @@ class DemoShowcaseSeeder extends Seeder
             $category = $categories[$i % count($categories)];
             $status = $statuses[($i + intdiv($i, count($categories))) % count($statuses)];
             $currency = $currencies[$i % count($currencies)];
-            $orderedAt = $anchor->subHours($i * 11 + ($i % 5) * 2);
+            $orderedAt = match (true) {
+                $i < 6 => CarbonImmutable::create(2027, 1, 4 + ($i * 4), 10 + ($i % 6), 0, 0, 'UTC'),
+                $i < 12 => CarbonImmutable::create(2026, 12, 8 + (($i - 6) * 4), 10 + ($i % 6), 0, 0, 'UTC'),
+                default => $anchor->subHours(($i - 12) * 11 + (($i - 12) % 5) * 2),
+            };
 
             $shippedAt = match ($status) {
                 OrderStatus::Completed => $orderedAt->addHours(8 + ($i % 48)),

@@ -58,6 +58,29 @@ function reloadRevealLogs(): void {
             </p>
         </header>
 
+        <aside
+            aria-label="Truncated text info modes and related-model inline editing"
+            data-testid="components-ux-callout"
+            class="rounded-xl border border-indigo-200/80 bg-indigo-50/60 px-4 py-3 text-xs text-slate-700 shadow-2xs sm:px-5"
+        >
+            <div class="flex flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-5 sm:gap-y-1.5">
+                <p>
+                    <strong class="font-semibold text-indigo-950">TruncatedTextCell <code class="rounded bg-white px-1 py-0.5 font-mono text-[11px] text-indigo-900 ring-1 ring-inset ring-indigo-200/80">'i'</code> info modes:</strong>
+                    <span class="ms-1">
+                        <strong>Hover</strong> on <code class="font-mono text-slate-800">Notes</code>,
+                        <strong>Popover</strong> on <code class="font-mono text-slate-800">Shipping</code>, and
+                        <strong>Modal</strong> on <code class="font-mono text-slate-800">Terms</code>.
+                    </span>
+                </p>
+                <p>
+                    <strong class="font-semibold text-indigo-950">Related-model inline edit:</strong>
+                    <span class="ms-1">
+                        Switch persona to <strong>Admin</strong> or <strong>Manager</strong> and click any <code class="font-mono text-slate-800">Customer Company</code> (<code class="font-mono text-slate-800">customer.company</code>) cell to update the related <code class="font-mono text-slate-800">Customer</code> record inline.
+                    </span>
+                </p>
+            </div>
+        </aside>
+
         <DataTable :initial="props.componentsCatalogTable" :transport="props.transport" />
 
         <section

@@ -49,6 +49,8 @@ final class OrdersTable extends AbstractTable
 
     public const DEFAULT_TRANSPORT_MODE = 'tanstack-query';
 
+    public const DEFAULT_URL_HISTORY_MODE = 'replace';
+
     /** @var list<string> */
     public const ALLOWED_PAGINATION_MODES = ['offset', 'simple', 'cursor'];
 
@@ -57,6 +59,9 @@ final class OrdersTable extends AbstractTable
 
     /** @var list<string> */
     public const ALLOWED_TRANSPORT_MODES = ['tanstack-query', 'inertia', 'fetch'];
+
+    /** @var list<string> */
+    public const ALLOWED_URL_HISTORY_MODES = ['replace', 'push'];
 
     public function authorize(Request $request): bool
     {
@@ -78,6 +83,7 @@ final class OrdersTable extends AbstractTable
      *     pagination_mode: 'offset'|'simple'|'cursor',
      *     count_strategy: 'exact'|'estimated'|'capped'|'cached',
      *     transport_mode: 'tanstack-query'|'inertia'|'fetch',
+     *     url_history_mode: 'replace'|'push',
      * }
      */
     public function showcaseOptions(?Request $request = null, bool $includeQuery = true): array
@@ -113,10 +119,20 @@ final class OrdersTable extends AbstractTable
             self::DEFAULT_TRANSPORT_MODE,
         );
 
+        /** @var 'replace'|'push' $urlHistoryMode */
+        $urlHistoryMode = $this->resolveAllowlistedOption(
+            $querySource,
+            $sessionValues,
+            'url_history_mode',
+            self::ALLOWED_URL_HISTORY_MODES,
+            self::DEFAULT_URL_HISTORY_MODE,
+        );
+
         return [
             'pagination_mode' => $paginationMode,
             'count_strategy' => $countStrategy,
             'transport_mode' => $transportMode,
+            'url_history_mode' => $urlHistoryMode,
         ];
     }
 
@@ -128,6 +144,9 @@ final class OrdersTable extends AbstractTable
             ->paginationMode(PaginationMode::from($options['pagination_mode']))
             ->countStrategy(CountStrategy::from($options['count_strategy']), cap: 100, cacheTtl: 60)
             ->transport(TransportMode::from($options['transport_mode']))
+            ->paginateAsPages($options['url_history_mode'] === 'push')
+            ->allowColumnResizing(true)
+            ->allowColumnOrdering(true)
             ->inertiaPropName('ordersTable')
             ->routeNamePrefix('demo.orders')
             ->allowMultiSort(true, maxColumns: 3)
