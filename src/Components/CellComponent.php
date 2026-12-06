@@ -19,9 +19,23 @@ abstract class CellComponent
 {
     use Macroable;
 
+    protected ?string $columnLabel = null;
+
     public static function make(): static
     {
         return new static;
+    }
+
+    public function withColumnLabel(?string $label): static
+    {
+        $this->columnLabel = $label !== null && trim($label) !== '' ? trim($label) : null;
+
+        return $this;
+    }
+
+    public function getColumnLabel(): ?string
+    {
+        return $this->columnLabel;
     }
 
     /**

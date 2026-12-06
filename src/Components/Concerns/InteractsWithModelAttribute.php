@@ -24,6 +24,12 @@ trait InteractsWithModelAttribute
     /** @var array<int|string, mixed>|Closure|null */
     protected array|Closure|null $rules = null;
 
+    /** @var array<int|string, mixed>|Closure */
+    protected array|Closure $validationMessages = [];
+
+    /** @var array<string, string>|Closure */
+    protected array|Closure $validationAttributes = [];
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -52,6 +58,34 @@ trait InteractsWithModelAttribute
     public function rules(array|Closure $rules): static
     {
         $this->rules = $rules;
+
+        return $this;
+    }
+
+    /**
+     * @param  array<int|string, mixed>|Closure  $messages
+     */
+    public function messages(array|Closure $messages): static
+    {
+        $this->validationMessages = $messages;
+
+        return $this;
+    }
+
+    /**
+     * @param  array<int|string, mixed>|Closure  $messages
+     */
+    public function validationMessages(array|Closure $messages): static
+    {
+        return $this->messages($messages);
+    }
+
+    /**
+     * @param  array<string, string>|Closure  $attributes
+     */
+    public function validationAttributes(array|Closure $attributes): static
+    {
+        $this->validationAttributes = $attributes;
 
         return $this;
     }
@@ -256,14 +290,38 @@ trait InteractsWithModelAttribute
             }
 
             if ($hasExplicitPresence) {
-                $base = array_values(array_filter(
-                    $base,
+                $presence = array_values(array_filter(
+                    $custom,
+                    static fn (mixed $rule): bool => $rule === 'required' || $rule === 'nullable',
+                ));
+                $restCustom = array_values(array_filter(
+                    $custom,
                     static fn (mixed $rule): bool => $rule !== 'required' && $rule !== 'nullable',
                 ));
+                $base = array_values(array_filter(
+                    $base,
+                    static fn (mixed $rule): bool => $rule !== 'required'
+                        && $rule !== 'nullable'
+                        && ! (is_string($rule) && in_array($rule, $restCustom, true)),
+                ));
+
+                return ['value' => array_values(array_merge($presence, $base, $restCustom))];
             }
 
             return ['value' => array_values(array_merge($base, $custom))];
         });
+
+        if ($this->validationMessages !== []) {
+            $interaction->messages($this->validationMessages);
+        }
+
+        if ($this->validationAttributes !== []) {
+            $interaction->attributes($this->validationAttributes);
+        }
+
+        if ($this->getColumnLabel() !== null) {
+            $interaction->attributeLabel($this->getColumnLabel());
+        }
 
         $interaction->handle(function (mixed $row, array $payload, Request $request, ?Column $column) use ($valueCoercer): ComponentInteractionResult {
             $rawValue = $payload['value'] ?? null;

@@ -9,10 +9,12 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Tabula\Enums\ExecutionMode;
+use Tabula\Support\FriendlyValidationMessages;
 
 /**
  * Row and bulk action attaching, detaching, or syncing BelongsToMany / MorphToMany relation IDs safely in chunks.
@@ -153,7 +155,12 @@ class RelationAction extends Action
             $rules[$this->idsFieldName][] = 'min:1';
         }
 
-        $validator = Validator::make($rawInput, $rules);
+        $attributes = [
+            $this->idsFieldName => Str::headline($this->idsFieldName),
+            "{$this->idsFieldName}.*" => 'selected option',
+        ];
+        $messages = FriendlyValidationMessages::forRules($rules, [], $attributes);
+        $validator = Validator::make($rawInput, $rules, $messages, $attributes);
 
         if ($validator->fails()) {
             $prefixed = [];

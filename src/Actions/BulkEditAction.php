@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
+use Tabula\Support\FriendlyValidationMessages;
 
 /**
  * Declarative bulk edit action validating and applying only checked allowlisted fields in input.fields.
@@ -69,9 +70,26 @@ class BulkEditAction extends BulkAction
      */
     public function validateInput(array $rawInput, Request $request, ?array $validateOnly = null): array
     {
-        $envelopeValidator = Validator::make($rawInput, [
+        $envelopeRules = [
             'fields' => ['required', 'array', 'min:1'],
-        ]);
+        ];
+        $envelopeAttributes = [
+            'fields' => 'fields',
+        ];
+        $bulkFieldsRequired = FriendlyValidationMessages::line(
+            'bulk_fields_required',
+            'Please choose at least one field to update.',
+        );
+        $envelopeMessages = FriendlyValidationMessages::forRules(
+            $envelopeRules,
+            [
+                'fields.required' => $bulkFieldsRequired,
+                'fields.array' => $bulkFieldsRequired,
+                'fields.min.array' => $bulkFieldsRequired,
+            ],
+            $envelopeAttributes,
+        );
+        $envelopeValidator = Validator::make($rawInput, $envelopeRules, $envelopeMessages, $envelopeAttributes);
 
         if ($envelopeValidator->fails()) {
             throw ValidationException::withMessages([
