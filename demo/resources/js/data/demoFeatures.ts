@@ -6,10 +6,16 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
             category: 'Pagination, Counts & Transports',
             items: [
                 {
-                    name: 'Pagination Modes',
-                    api: 'PaginationMode::Offset | Simple | Cursor',
+                    name: 'Pagination Modes (incl. LoadMore)',
+                    api: 'PaginationMode::Offset | Simple | Cursor | LoadMore',
                     description:
-                        'Switch between Offset, Simple, and Cursor pagination; cursor mode disables sorting on items_count and is_priority.',
+                        'Switch between Offset, Simple, Cursor, and LoadMore append-in-place pagination; cursor/load-more modes disable sorting on customer_name, items_count, and is_priority.',
+                },
+                {
+                    name: 'Auto-Scroll Load, Cursor Totals & Page Clamping',
+                    api: 'autoLoadOnScroll() / includeCursorTotal(true) / clampOutOfRangePage(true)',
+                    description:
+                        'Toggle automatic scroll loading for LoadMore, inspect exact cursor totals, and clamp out-of-range ?page=999 requests to the final page.',
                 },
                 {
                     name: 'Count Strategies',
@@ -18,45 +24,39 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
                         'Compare Exact, Estimated, Capped (cap: 100), and Cached (cacheTtl: 60s) row count strategies live.',
                 },
                 {
-                    name: 'Live Transport Switching',
-                    api: 'TransportMode::TanStackQuery | Inertia | Fetch',
+                    name: 'Live Transport & History Switching',
+                    api: 'TransportMode::TanStackQuery | Inertia | Fetch / paginateAsPages()',
                     description:
-                        'Swap between TanStack Query caching, Inertia partial reloads, and native Fetch requests above the table.',
-                },
-                {
-                    name: 'Page History Mode',
-                    api: 'paginateAsPages()',
-                    description:
-                        'Toggle URL replace vs push history entries so page changes can become standalone browser history steps.',
+                        'Swap between TanStack Query caching, Inertia partial reloads, and native Fetch requests alongside URL replace vs push history steps.',
                 },
             ],
         },
         {
-            category: 'Sorting & Search',
+            category: 'Sorting, Search Modes & Display Controls',
             items: [
                 {
-                    name: 'Multi-Column Sorting',
-                    api: 'allowMultiSort(true, maxColumns: 3)',
+                    name: 'Search Modes & Match Highlighting',
+                    api: 'SearchMode::Contains | StartsWith | Exact / highlightSearch(true)',
                     description:
-                        'Hold Shift and click up to 3 column headers to compose multi-column sort clauses.',
+                        'Switch live between Contains, Starts With, and Exact search matching across order_number, customer_name, and customer_email with live match highlighting.',
                 },
                 {
-                    name: 'Portable NULLS LAST',
-                    api: 'NullsPosition::Last / coalesce()',
+                    name: 'Server Density & Theme Controls',
+                    api: 'defaultDensity(Compact | Comfortable | Spacious) / theme(\'default\' | \'minimal\')',
                     description:
-                        'Sort shipped_at in either direction while keeping unshipped (NULL) orders consistently at the bottom.',
+                        'Persist server-side default density and theme overrides via /demo/orders/showcase without resetting pagination preferences.',
                 },
                 {
-                    name: 'Dialect-Aware JSON Priority Sort',
-                    api: 'BooleanColumn::sortable()',
+                    name: 'Conditional 2-Column Default Sort & Multi-Sort',
+                    api: 'defaultSort(\'desc\', 1) + defaultSort(\'asc\', 2) / allowMultiSort(true, maxColumns: 3)',
                     description:
-                        'Sort the Priority column backed by metadata->priority_tier across SQLite, MySQL, and PostgreSQL dialects.',
+                        'Toggle between single-column ordered_at desc sorting and 2-column priority defaultSort (status desc, ordered_at asc), or Shift+Click up to 3 columns.',
                 },
                 {
-                    name: 'Search & Match Highlighting',
-                    api: 'SearchConfig / highlightSearch(true)',
+                    name: 'Relation Sort, Portable NULLS LAST & JSON Sort',
+                    api: 'SortByRelation::belongsTo(\'customer\', \'name\') / NullsPosition::Last',
                     description:
-                        'Search across order_number, customer_name, and customer_email with live match highlighting in cells.',
+                        'Sort customer_name via belongsTo relation, keep unshipped NULLs consistently last on shipped_at, and sort VIP JSON priority across dialects.',
                 },
             ],
         },
@@ -64,28 +64,28 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
             category: 'Core Filters & Column Controls',
             items: [
                 {
-                    name: 'Select & Multi-Select Filters',
-                    api: 'SelectFilter / MultiSelectFilter',
+                    name: 'Pinned Order #, FX Unit & Suffix Counts',
+                    api: 'defaultPin(PinPosition::Left) / unit(\'FX\') / CountColumn::decimals(0)->suffix(\' pcs\')',
                     description:
-                        'Filter orders by a single status or combine multiple category values simultaneously.',
+                        'Keep Order # pinned left, label Amount with FX unit metadata, and format relation item counts with integer precision and pcs suffixes.',
                 },
                 {
-                    name: 'JSON Priority Boolean Filter',
-                    api: 'BooleanFilter',
+                    name: 'Past-Due Date Highlighting',
+                    api: 'DateColumn::highlightWhenPast(\'warning\')',
                     description:
-                        'Filter VIP vs non-VIP orders directly against the JSON metadata->priority_tier field.',
+                        'Highlight shipped_at cells whose timestamp is in the past with warning tone and contextual tooltip.',
                 },
                 {
-                    name: 'Date & Number Range Filters',
-                    api: 'DateRangeFilter / NumberRangeFilter::multiplier(100)',
+                    name: 'Select, Multi-Select & JSON Boolean Filters',
+                    api: 'SelectFilter / MultiSelectFilter / BooleanFilter',
                     description:
-                        'Apply Last 7 Days, Last 30 Days, This Month, or YTD presets on ordered_at, or filter dollar amounts scaled to cents.',
+                        'Filter orders by status, combine multiple categories, or filter VIP vs non-VIP orders against JSON metadata->priority_tier.',
                 },
                 {
-                    name: 'Soft-Delete & Relation Filters',
-                    api: 'TrashedFilter / HasRelationFilter::allowCount(true)',
+                    name: 'Date, Number Range, Trashed & Relation Filters',
+                    api: 'DateRangeFilter / NumberRangeFilter / TrashedFilter / HasRelationFilter',
                     description:
-                        'Include soft-deleted orders or filter by whether related invoices exist and their count.',
+                        'Apply ordered_at presets, scaled dollar amount ranges, soft-deleted records, and invoice relation count filters.',
                 },
                 {
                     name: 'Column Resize, Reorder & Slots',
@@ -102,10 +102,10 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
             category: 'Display & Rich Formatting Cells',
             items: [
                 {
-                    name: 'Copyable Code & Identity Cells',
-                    api: 'CodeCell::copyable() / AvatarCell / StackCell / TextCell',
+                    name: 'Masked & Prefixed Code, Rounded Avatar & Identity Cells',
+                    api: 'CodeCell::prefix(\'ID-\')->mask(4) / AvatarCell::shape(\'rounded\') / StackCell / TextCell',
                     description:
-                        'Copy order numbers with one click and inspect AvatarCell images, StackCell email subtitles, and TextCell regions.',
+                        'Copy ID-prefixed tail-masked order codes and inspect rounded customer avatars, StackCell subtitles, and TextCell regions.',
                 },
                 {
                     name: 'TruncatedTextCell 3 Info Modes',
@@ -114,10 +114,10 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
                         'Click or hover the info trigger on Notes (Hover), Shipping (Popover), and Terms (Modal) to view full text.',
                 },
                 {
-                    name: 'Link, Progress & Status Dot',
-                    api: 'LinkCell::inertia(true) / ProgressCell::thresholds() / StatusDotCell::pulse()',
+                    name: 'External Link, Progress & Status Dot',
+                    api: 'LinkCell::external(true) / ProgressCell::thresholds() / StatusDotCell::pulse()',
                     description:
-                        'Open Team Portals via Inertia links, check thresholded fulfillment bars, and watch pulsing dots on Processing rows.',
+                        'Open external team links cleanly, check thresholded fulfillment bars, and watch pulsing dots on Processing rows.',
                 },
                 {
                     name: 'Numbers, Multi-Currency Money, Dates & Booleans',
@@ -126,10 +126,10 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
                         'Render #-prefixed sequence numbers, multi-currency amounts, formatted datetimes, and Yes/No dispatch labels.',
                 },
                 {
-                    name: 'Badges, Enums & Tag Lists',
-                    api: 'BadgeCell / EnumCell / TagListCell::maxVisible(2)',
+                    name: 'Badges, Enums & Comma-Separated Tag Lists',
+                    api: 'BadgeCell / EnumCell / TagListCell::separator(\',\')->maxVisible(2)',
                     description:
-                        'Display warehouse badges, category enums, and overflow-capped color tag pills.',
+                        'Display warehouse badges, category enums, and overflow-capped color tag pills including comma-separated string fallbacks.',
                 },
             ],
         },
@@ -137,16 +137,16 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
             category: 'Inline Editing & Interactive Cells',
             items: [
                 {
-                    name: 'Inline Editable Text & Related Model Save',
-                    api: 'EditableTextCell::allowRelationSave()',
+                    name: 'Multiline Text & Custom Validation Messages',
+                    api: 'EditableTextCell::multiline(true) / allowRelationSave()->messages()',
                     description:
-                        'Click Edit Name or Customer Company (customer.company) to edit the order or its related Customer record inline.',
+                        'Edit multiline customer names or related Customer Company (customer.company) values with plain-English custom validation messages.',
                 },
                 {
-                    name: 'Numeric, Money & Date Editors',
-                    api: 'EditableNumberCell / EditableMoneyCell / EditableDateCell::withTime()',
+                    name: 'Stepped Numbers, Bounded Dates & Confirm + Undo Money',
+                    api: 'EditableNumberCell::step(5)->messages() / EditableMoneyCell::confirm()->undo() / EditableDateCell::minDate()->maxDate()',
                     description:
-                        'Update item quantities (1–999), currency-aware money amounts, and nullable shipped_at timestamps inline.',
+                        'Increment Edit Qty by 5 with custom validation, constrain Edit Shipped between 2020 and 2035, and confirm + revert Edit Amount inline.',
                 },
                 {
                     name: 'Toggle, Checkbox & Inline Select',
@@ -172,10 +172,10 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
                         'Unmask Customer Tax ID for 15 seconds (Admin/Manager) and click Reload Feed below to inspect TableSensitiveValueRevealed logs.',
                 },
                 {
-                    name: 'Custom Consumer Cells',
-                    api: 'QuantityStepperCell / CustomCell::for(\'demo:channel-pill\')',
+                    name: 'Interactive Custom Consumer Cells',
+                    api: 'QuantityStepperCell / CustomCell::interaction(\'cycle_channel\')',
                     description:
-                        'Adjust quantities with the custom demo:quantity-stepper cell and view custom demo:channel-pill badges.',
+                        'Adjust quantities with demo:quantity-stepper and click Channel (demo:channel-pill) as Admin or Manager to cycle web, api, sales, and partner.',
                 },
                 {
                     name: 'Persona Gating & Filtering',
@@ -189,37 +189,31 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
 
     actions: [
         {
-            category: '5 Core Action Primitives',
+            category: '5 Core Action Primitives & Queued Execution',
             items: [
                 {
-                    name: 'Function Actions & Auto Queueing',
-                    api: 'FunctionAction / ExecutionMode::Auto',
+                    name: 'Function Actions & Unconditional Queued Bulk',
+                    api: 'FunctionAction / ExecutionMode::Auto | Queued',
                     description:
-                        'Run Flag Tier on any row or select rows for Expedite Cohort (auto-queues above queueThreshold: 25).',
+                        'Run Flag Tier on any row, Expedite Cohort (auto-queues above 25 rows), or Queue Audit Sweep running unconditionally on ExecutionMode::Queued.',
                 },
                 {
-                    name: 'Route Navigation Action',
-                    api: 'RouteAction::dispatch(RouteDispatch::Inertia)',
+                    name: 'Route, Frontend, Modal & Download Actions',
+                    api: 'RouteAction / FrontendAction / ModalAction / TableModalAction / DownloadAction',
                     description:
-                        'Open a row ⋯ ellipsis menu and choose Team Portal to navigate to that order\'s team page via Inertia.',
+                        'Navigate to Team Portals, copy order numbers, inspect lazy JSON payloads or OrderAuditLogsTable modals, and stream CSV/TXT downloads.',
                 },
                 {
-                    name: 'Frontend Event & Clipboard Actions',
-                    api: 'FrontendAction',
+                    name: 'Labeled Workflow ActionGroup Presets',
+                    api: 'ActionGroup::make(\'workflow\', \'Workflow\', [...])',
                     description:
-                        'Click Selection Guide in the header to log an event above the table, or run Copy Order # from the ⋯ menu.',
+                        'Run ApprovalAction (approve/reject with reason & audit), RelationAction::sync() (tags), and PipelineAction (multi-step fulfillment with eligibleWhen & ActionConfirm).',
                 },
                 {
-                    name: 'Custom & Sub-Table Modals',
-                    api: 'ModalAction / TableModalAction',
+                    name: 'Async Jobs, Mail, Notifications & Signed Webhooks',
+                    api: 'JobAction / MailAction / NotificationAction / WebhookAction',
                     description:
-                        'Inspect JSON payloads in demo:order-payload-modal (lazyProps) or open OrderAuditLogsTable in a modal.',
-                },
-                {
-                    name: 'Streamed Downloads',
-                    api: 'DownloadAction',
-                    description:
-                        'Stream orders-manifest.csv from the header toolbar or download per-row .txt receipts from the ⋯ menu.',
+                        'Dispatch DemoAuditOrderJob, send DemoOrderSummaryMail, trigger DemoOrderNotice alerts, or dispatch HMAC-signed outbound webhooks (Admin only).',
                 },
             ],
         },
@@ -227,22 +221,22 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
             category: 'CRUD, Quick Create & Undo',
             items: [
                 {
-                    name: 'Create Modal with Conditional Fields',
-                    api: 'CreateAction / visibleWhen() / requiredWhen()',
+                    name: 'Create Modal with Date, Checkbox & Mapped Options',
+                    api: 'CreateAction / ActionField::date() | checkbox() | optionsMap() / visibleWhen()',
                     description:
-                        'Open New Order and switch Fulfillment Type to watch Courier Tracking # and Dispatch Notes appear conditionally.',
+                        'Open New Order to test conditional Courier Tracking #, scheduled ship dates, VIP priority checkboxes, and fulfillment-mapped Service Tier options.',
                 },
                 {
-                    name: 'Bottom Quick-Create Row',
-                    api: 'QuickCreateConfig / QuickCreatePosition::Bottom',
+                    name: 'Switchable Quick-Create Row & Empty State Action',
+                    api: 'QuickCreatePosition::Top | Bottom / QuickCreateField::date() | textarea() / EmptyState::action()',
                     description:
-                        'Click Quick add order at the bottom of the table to create a new order inline without leaving the grid.',
+                        'Toggle Quick Create between Bottom and Top with date/textarea fields, or create a sample order directly from EmptyState::action().',
                 },
                 {
-                    name: 'Edit, Duplicate & Toggle Shipped',
-                    api: 'EditAction / DuplicateAction::beforeSave() / ToggleAction::asTimestamp()',
+                    name: 'Edit, Duplicate, Toggle & Row Actions Menu',
+                    api: 'EditAction / DuplicateAction / ToggleAction / rowActionsMenu()',
                     description:
-                        'Edit fields in a modal, clone orders with generated numbers, or toggle shipped_at timestamps.',
+                        'Edit orders in a modal, clone records, toggle shipped_at timestamps, or switch between inline + ellipsis and unified rowActionsMenu layout.',
                 },
                 {
                     name: 'Soft Deletes & Timed Undo',
@@ -256,10 +250,10 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
             category: 'Selection Cohorts & Drawers',
             items: [
                 {
-                    name: 'Cohort Selection & Auto-Pinning',
-                    api: 'SelectionConfig::matchSelectedBy([\'status\', \'currency\']) / pinSelectedRows(true)',
+                    name: 'Columns vs Closure Cohort Matching & Pinning',
+                    api: 'SelectionConfig::matchSelectedBy() / pinSelectedRows(true)',
                     description:
-                        'Select a row to enforce same-status + same-currency matching and auto-pin selected rows; cancelled/refunded rows stay disabled.',
+                        'Switch between column matching ([status, currency]) and closure cohort matching (currency + tier band) with automatic top-pinned selections.',
                 },
                 {
                     name: 'Currency-Grouped Totals & Bulk Ops',
@@ -279,31 +273,25 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
 
     viewsAndIo: [
         {
-            category: 'ColumnSets, Views & Snapshots',
+            category: 'ColumnSets, Views, Migrations & Drivers',
             items: [
                 {
-                    name: 'ColumnSets',
-                    api: 'columnSets()',
+                    name: 'ColumnSets & PresetView Modifiers',
+                    api: 'columnSets() / PresetView::visibleColumns() | columnOrder() | widths()',
                     description:
-                        'Switch column presets between Operations, Finance, and Fulfillment directly in the toolbar.',
+                        'Switch between Operations, Finance, and Fulfillment ColumnSets or apply PresetViews specifying visible columns, column ordering, and pixel widths.',
                 },
                 {
-                    name: 'Grouped Preset Views',
-                    api: 'presetViews()',
+                    name: 'Default View & Schema v2 State Migration',
+                    api: 'defaultView() / schemaVersion(2) / migrateSavedState()',
                     description:
-                        'Jump between Active Pipeline (pinned default), High-Value USD, and Unshipped Backlog views.',
+                        'Switch the default initial view live and automatically migrate legacy v1 column aliases (order_no, customer, total_cents) to v2 schemas.',
                 },
                 {
-                    name: 'Personal, Shared & Locked Views',
-                    api: 'allowSavedViews() / preferenceDriver(\'database\') / manageLockedViews()',
+                    name: 'Switchable Preference & State Drivers',
+                    api: 'preferenceDriver(\'database\' | \'session\' | \'client\') / stateDriver(\'url\' | \'session\' | \'database\')',
                     description:
-                        'Save personal or shared views to SQLite; switch to Admin to create or toggle locked team views.',
-                },
-                {
-                    name: 'Shareable Snapshots',
-                    api: 'shareableSnapshots(enabled: true, ttlDays: 30)',
-                    description:
-                        'Generate a 30-day shareable URL snapshot capturing the current view, filters, and sort state.',
+                        'Switch live where saved views/preferences and active table query state persist, alongside locked Admin views and 30-day Shareable Snapshots.',
                 },
             ],
         },
@@ -331,19 +319,19 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
             ],
         },
         {
-            category: 'Export & Tenant-Scoped Import',
+            category: 'Live CSV/XLSX Export & Lookup-Enabled Import',
             items: [
                 {
-                    name: 'Watermarked CSV Export',
-                    api: 'ExportConfig::withMetadataHeader() / watermark()',
+                    name: 'Live CSV & XLSX Export with Lookup Sheets',
+                    api: 'ExportConfig::formats([\'csv\', \'xlsx\'])->mode(Auto | Queued) / XlsxLookupSheet',
                     description:
-                        'Export filtered orders to CSV stamped with metadata headers and an actor/role/timestamp watermark.',
+                        'Export CSV or OpenSpout XLSX workbooks with Ref_Customers and Ref_Currencies sheets, metadata headers, watermarks, and Auto vs Queued toggle.',
                 },
                 {
-                    name: 'Tenant-Scoped CSV Import Wizard',
-                    api: 'ImportConfig::fillScope() / upsertBy([\'order_number\'])',
+                    name: 'XLSX & CSV Import with Lookups & Unique Rule',
+                    api: 'ImportConfig::formats([\'csv\', \'xlsx\'])->includeRelationLookups(true) / ImportColumn::unique()',
                     description:
-                        'As Admin or Manager, upload a CSV with encoding/delimiter auto-detection, example template download, and team-scoped upsert.',
+                        'Download XLSX templates with Ref_Teams and Ref_Customers lookup sheets, preview rows with encoding/delimiter detection, and upsert safely.',
                 },
             ],
         },
@@ -357,16 +345,10 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
                         'Sort, filter, and paginate Orders, Customers, and Invoices independently without URL parameter collisions.',
                 },
                 {
-                    name: 'Federated Global Search',
-                    api: '<TableGlobalSearch>',
+                    name: 'Federated Global Search & Master-Detail Linking',
+                    api: '<TableGlobalSearch> / useTableLinkBus() / linked_from / SelectFilter::asyncOptions()',
                     description:
-                        'Search across both customers and invoices simultaneously from the shared global search input below.',
-                },
-                {
-                    name: 'Master-Detail TableLinkBus',
-                    api: 'useTableLinkBus() / linked_from / SelectFilter::asyncOptions()',
-                    description:
-                        'Select a customer row in the directory to dynamically filter the linked Invoices table or search customers asynchronously.',
+                        'Search customers and invoices together or select a customer row to dynamically filter the linked Invoices table.',
                 },
             ],
         },
@@ -374,65 +356,65 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
 
     detailsAndQuerying: [
         {
-            category: 'Detail Views & Scoped Sub-Tables',
+            category: 'Detail Views, Tabs & Scoped Sub-Tables',
             items: [
                 {
-                    name: 'Switchable Detail Presentation',
-                    api: 'ExpandableRow / DetailPresentation::Inline | SlideOver',
+                    name: 'Presentation, Expand Mode & Tabbed Row Details',
+                    api: 'ExpandableRow / DetailPresentation::Inline | SlideOver / ExpandMode::Lazy | Eager / RowDetail::tabs()',
                     description:
-                        'Toggle between Inline Expandable Row (multiple rows open) and Slide-Over Drawer with stats and inline detail actions.',
+                        'Toggle Inline vs Slide-Over presentation and Lazy vs Eager detail loading across Overview, Line Items, and Audit Notes tabs.',
                 },
                 {
-                    name: 'Scoped Line Items Sub-Table',
-                    api: 'RowDetail::subTable(\'items\', OrderLineItemsTable::class)',
+                    name: 'Scoped Line Items Sub-Table & Modal Actions',
+                    api: 'RowDetail::subTable(\'items\', OrderLineItemsTable::class) / DetailPresentation::Modal',
                     description:
-                        'Expand any order to load OrderLineItemsTable via tb_sc_* scope tokens and edit line item quantities (1–99) inline.',
+                        'Edit line item quantities via tb_sc_* scope tokens or open OrderAuditLogsTable and JSON snapshots in DetailPresentation::Modal.',
                 },
                 {
-                    name: 'Modal Audit Trail & Team Portals',
-                    api: 'TableModalAction / rowUrl()',
+                    name: 'Custom Query/Column/Sort Tab & Team Portals',
+                    api: 'TableTab::withCounts(true) / TableTab::query()->columns()->sort() / rowUrl()',
                     description:
-                        'Launch OrderAuditLogsTable in a modal from a row action or click a row to navigate to its Team Portal.',
+                        'Switch between status count tabs and the High Value tab with custom query/columns/sort, or navigate to Team-Scoped Portals.',
                 },
             ],
         },
         {
-            category: 'Tabs, Cascading Filters & Rule Builder',
+            category: 'Advanced Filters & Structured Search',
             items: [
                 {
-                    name: 'Status Tabs with Counts',
-                    api: 'TableTab::withCounts(true)',
+                    name: 'Callback, JSON Path & Query-Backed Filters',
+                    api: 'CallbackFilter / Filter::jsonPath() / SelectFilter::optionsFromQuery()',
                     description:
-                        'Switch between All Orders, Pending, Processing, Completed, and Cancelled tabs with live count badges.',
+                        'Filter by minimum line items via CallbackFilter, metadata->channel via JSON path, or distinct DB currencies via optionsFromQuery().',
                 },
                 {
-                    name: 'Cascading Dependent Filter',
-                    api: 'SelectFilter::dependsOn(\'team_id\')',
+                    name: 'All 8 DatePresets, Bounded Numbers & Constrained Relations',
+                    api: 'DateRangeFilter::whereDate(true) / NumberRangeFilter::min(0)->max(50000)->step(5) / HasRelationFilter::constraint()',
                     description:
-                        'Choose a Team to unlock and filter the searchable async Customer dropdown; changing Team clears Customer automatically.',
+                        'Apply Today, Yesterday, LastMonth, ThisQuarter, and more DatePresets, step-5 number bounds, searchable MultiSelectFilter, and constrained Tags relation filters.',
                 },
                 {
-                    name: 'Visual QueryBuilderFilter',
-                    api: 'QueryBuilderFilter::maxDepth(2)->maxRules(10)',
+                    name: 'Cascading Filters & Visual Rule Builder',
+                    api: 'SelectFilter::dependsOn(\'team_id\') / QueryBuilderFilter::maxDepth(2)->maxRules(10)',
                     description:
-                        'Compose nested AND/OR rule groups across text, enum, number, date, and JSON priority_tier fields.',
+                        'Select a Team to unlock async Customer options or compose nested AND/OR rules across SQL and JSON priority_tier fields.',
                 },
                 {
-                    name: 'Structured Search & Relation Filters',
-                    api: 'SearchConfig::structured(true) / HasRelationFilter',
+                    name: 'Structured Search with Clickable Chips',
+                    api: 'SearchConfig::structured(true)',
                     description:
-                        'Enter structured tokens like status:completed @vip in search, or filter orders by Tags and Invoices relation counts.',
+                        'Click status:completed, -status:cancelled, or amount_cents:>=50000 chips above the table to execute structured search queries instantly.',
                 },
             ],
         },
         {
-            category: 'Columns, Grouping & Reorder',
+            category: 'Columns, Summaries, Grouping & Reorder',
             items: [
                 {
-                    name: 'Multi-Level ColumnGroups & Summaries',
-                    api: 'ColumnGroup / Count / Sum::groupByCurrency()',
+                    name: 'Multi-Level ColumnGroups & Both-Scope Summaries',
+                    api: 'ColumnGroup / Count / Sum / Average / Min / Max / CustomSummary::scope(SummaryScope::Both)',
                     description:
-                        'Inspect nested Order & Routing -> Customer & Team headers alongside footer order counts and currency-grouped totals.',
+                        'Inspect nested headers alongside Count, currency-grouped Sum, Average, Min, Max, and CustomSummary VIP Share % for both page and filtered totals.',
                 },
                 {
                     name: 'Computed & Relational Aggregate Columns',
@@ -441,10 +423,10 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
                         'View SQL-computed Avg / Item, Line Items count, Invoiced Total sum, and Invoiced? boolean indicator columns.',
                 },
                 {
-                    name: 'Row Grouping & Drag-Reorder',
-                    api: 'groupByOptions() / DateBucket::Month / reorderable(\'sort_order\')',
+                    name: 'Default Grouping Toggle & Drag-Reorder',
+                    api: 'RowGroup::default(true) / DateBucket::Month / reorderable(\'sort_order\')',
                     description:
-                        'Group rows by Status, Category, Priority Tier, or Order Month, or drag rows to reorder as Admin or Manager.',
+                        'Toggle ?grouped=1 default grouping by Status, group by Category/Priority/Order Month, or drag rows to reorder as Admin or Manager.',
                 },
                 {
                     name: 'Tones, Highlights & Empty State',
@@ -461,22 +443,22 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
             category: '9 Switchable View Modes',
             items: [
                 {
-                    name: 'Table, List, SplitInbox & Grid',
-                    api: 'TableView / ListView / SplitInboxView / GridView',
+                    name: 'Table, List, SplitInbox & Grid Row Pagination',
+                    api: 'GridView::itemsPerRow(2|3|4|5)->rowsPerPageOptions([2,3,4,6])->defaultRowsPerPage(3)',
                     description:
-                        'Switch between classic Table, List rows, master-detail Split Inbox, and cover-image Grid cards.',
+                        'Switch between Table, List, SplitInbox, and Grid with an items-per-row selector (2–5) guaranteeing full rows and zero orphan cards in meta.grid_pagination.',
                 },
                 {
-                    name: 'Interactive Kanban & Calendar',
-                    api: 'KanbanView::onMove() / CalendarView::onReschedule()',
+                    name: 'Swimlane Kanban & Interactive Calendar',
+                    api: 'KanbanView::swimlaneBy(\'category\')->perColumnLimit(8) / CalendarView::onReschedule()',
                     description:
-                        'Drag Kanban cards across status columns with revenue subtotals or reschedule orders in Calendar view (Admin/Manager).',
+                        'Inspect Kanban columns grouped into Category swimlanes (limit 8/column) with subtotals, or reschedule orders in Calendar view.',
                 },
                 {
-                    name: 'Timeline, Map & Custom Invoice Strip',
-                    api: 'TimelineView / MapView / CustomViewMode',
+                    name: 'Timeline Orientation, Clustered Map & Custom Strip',
+                    api: 'TimelineView::orientation() / MapView::cluster(true)->filterByViewport(true) / CustomViewMode',
                     description:
-                        'Inspect day-bucketed timelines, customer geo coordinates on Map view, or the custom demo:view-invoice-strip ribbon.',
+                        'Toggle Horizontal vs Vertical Timeline orientation, browse clustered viewport-filtered Map markers, or switch to demo:view-invoice-strip.',
                 },
             ],
         },
@@ -484,22 +466,22 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
             category: 'Charts, Batch Edits & Operational UX',
             items: [
                 {
-                    name: 'Collapsible Aggregate Charts',
-                    api: 'ChartSeries / ChartType::Donut | Bar',
+                    name: '4 Collapsible Aggregate Charts (incl. Line & Area)',
+                    api: 'ChartType::Donut | Bar | Line | Area / groupByDate() / Aggregate::Avg',
                     description:
-                        'Open the chart panel for Orders by Status (Donut count) and Revenue by Category (Bar money sum in USD).',
+                        'Inspect Donut status counts, Bar category revenue, Monthly Avg Order Value Line chart, and Weekly Order Volume Area chart.',
                 },
                 {
-                    name: 'Transactional Batch Edit & Edit Locking',
-                    api: 'allowBatchCellEditing(transactional: true) / lockOnEdit(ttlSeconds: 60)',
+                    name: 'Batch Editing & Soft vs Hard Edit Locking',
+                    api: 'allowBatchCellEditing(transactional: true) / lockOnEdit(blockOtherEditors: true | false)',
                     description:
-                        'Stage multiple inline cell edits with 60s optimistic edit locks and commit all changes atomically.',
+                        'Stage atomic batch cell edits and toggle between soft advisory locks and hard blockOtherEditors locking.',
                 },
                 {
-                    name: 'Row Pinning, Context Menu & Command Palette',
-                    api: 'pinRowWhen() / contextMenu(true) / commandPalette(true)',
+                    name: 'Top/Bottom Row Pinning, Mobile Cards & Command UX',
+                    api: 'pinRowWhen(\'top\' | \'bottom\') / MobileLayout::Cards | Auto / contextMenu() / commandPalette()',
                     description:
-                        'See VIP orders pinned at the top, right-click any row for actions, or press Cmd/Ctrl+K for the command palette.',
+                        'Pin VIP orders top and Cancelled orders bottom, toggle forced MobileLayout::Cards, right-click rows, or press Cmd/Ctrl+K.',
                 },
                 {
                     name: 'Presets, Print, Polling & Plugins',

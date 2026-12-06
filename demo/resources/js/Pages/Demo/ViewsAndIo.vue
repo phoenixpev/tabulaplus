@@ -37,11 +37,40 @@ const props = defineProps<{
     transport?: TableTransport<TableRow<ViewsOrdersCells>> | undefined
 }>()
 
+type PreferenceDriver = 'database' | 'session' | 'client'
+type StateDriver = 'url' | 'session' | 'database'
+type ExportExecutionMode = 'auto' | 'queued'
+type DefaultViewOption = 'active_pipeline' | 'high_value_usd' | 'unshipped_backlog' | 'none'
+
 const FILTER_LAYOUT_OPTIONS: ReadonlyArray<{ value: FilterLayout; label: string }> = [
     { value: 'toolbar', label: 'Toolbar' },
     { value: 'popover', label: 'Popover' },
     { value: 'header_row', label: 'Header Row' },
     { value: 'sidebar', label: 'Sidebar' },
+]
+
+const PREFERENCE_DRIVER_OPTIONS: ReadonlyArray<{ value: PreferenceDriver; label: string }> = [
+    { value: 'database', label: 'Database' },
+    { value: 'session', label: 'Session' },
+    { value: 'client', label: 'Client (localStorage)' },
+]
+
+const STATE_DRIVER_OPTIONS: ReadonlyArray<{ value: StateDriver; label: string }> = [
+    { value: 'url', label: 'URL Query' },
+    { value: 'session', label: 'Session' },
+    { value: 'database', label: 'Database' },
+]
+
+const EXPORT_MODE_OPTIONS: ReadonlyArray<{ value: ExportExecutionMode; label: string }> = [
+    { value: 'auto', label: 'Auto (Threshold)' },
+    { value: 'queued', label: 'Queued (Async Job)' },
+]
+
+const DEFAULT_VIEW_OPTIONS: ReadonlyArray<{ value: DefaultViewOption; label: string }> = [
+    { value: 'active_pipeline', label: 'Active Pipeline' },
+    { value: 'high_value_usd', label: 'High-Value USD' },
+    { value: 'unshipped_backlog', label: 'Unshipped Backlog' },
+    { value: 'none', label: 'None (All Rows)' },
 ]
 
 const THEME_OPTIONS: ReadonlyArray<{ value: DemoThemeKey; label: string }> = [
@@ -55,10 +84,79 @@ const THEME_OPTIONS: ReadonlyArray<{ value: DemoThemeKey; label: string }> = [
 const queryClient: QueryClient | null =
     inject<QueryClient | null>(VUE_QUERY_CLIENT, null) !== null ? useQueryClient() : null
 
+function readQueryParam(name: string): string | null {
+    if (typeof window === 'undefined') {
+        return null
+    }
+    return new URLSearchParams(window.location.search).get(name)
+}
+
 const selectedTheme = shallowRef<DemoThemeKey>('default')
 const isDarkMode = shallowRef(false)
 const isRtl = shallowRef(false)
 const isSwitchingLayout = shallowRef(false)
+const localExportMode = shallowRef<ExportExecutionMode>(
+    readQueryParam('export_mode') === 'queued' ? 'queued' : 'auto',
+)
+
+const activePreferenceDriver = computed<PreferenceDriver>(() => {
+    const raw = props.viewsOrdersTable.schema.preference_driver
+    if (raw === 'session' || raw === 'client' || raw === 'database') {
+        return raw
+    }
+    return 'database'
+})
+
+const activeStateDriver = computed<StateDriver>(() => {
+    const raw = props.viewsOrdersTable.schema.state_driver
+    if (raw === 'session' || raw === 'database' || raw === 'url') {
+        return raw
+    }
+    return 'url'
+})
+
+const activeExportMode = computed<ExportExecutionMode>(() => {
+    const fromQuery = readQueryParam('export_mode')
+    if (fromQuery === 'queued' || fromQuery === 'auto') {
+        return fromQuery
+    }
+    return localExportMode.value
+})
+
+const activeDefaultView = computed<DefaultViewOption>(() => {
+    const fromQuery = readQueryParam('default_view')
+    if (
+        fromQuery === 'active_pipeline' ||
+        fromQuery === 'high_value_usd' ||
+        fromQuery === 'unshipped_backlog' ||
+        fromQuery === 'none'
+    ) {
+        return fromQuery
+    }
+
+    const view = props.viewsOrdersTable.state.view
+    if (typeof view === 'string' && view.startsWith('preset:')) {
+        const stripped = view.slice('preset:'.length)
+        if (
+            stripped === 'active_pipeline' ||
+            stripped === 'high_value_usd' ||
+            stripped === 'unshipped_backlog'
+        ) {
+            return stripped
+        }
+    }
+
+    if (view === null && props.viewsOrdersTable.dynamic.views.length > 0) {
+        return 'none'
+    }
+
+    return 'active_pipeline'
+})
+
+const primaryTableKey = computed(
+    () =>
+        `${props.filterLayout}:${activePreferenceDriver.value}:${activeStateDriver.value}:${activeExportMode.value}:${activeDefaultView.value}`,
+)
 
 const linkBus = useTableLinkBus()
 const linkedCustomerSelection = linkBus.getSelection(props.customersTable.schema.name)
@@ -94,10 +192,34 @@ const selectedCustomerLabel = computed(() => {
     return typeof name === 'string' && name.trim() !== '' ? name : selection.rowKey
 })
 
-function switchFilterLayout(nextLayout: FilterLayout): void {
-    if (isSwitchingLayout.value || nextLayout === props.filterLayout) {
+function switchViewsConfig(next: {
+    filterLayout?: FilterLayout
+    preferenceDriver?: PreferenceDriver
+    stateDriver?: StateDriver
+    exportMode?: ExportExecutionMode
+    defaultView?: DefaultViewOption
+}): void {
+    if (isSwitchingLayout.value) {
         return
     }
+
+    const nextLayout = next.filterLayout ?? props.filterLayout
+    const nextPrefDriver = next.preferenceDriver ?? activePreferenceDriver.value
+    const nextStateDriver = next.stateDriver ?? activeStateDriver.value
+    const nextExportMode = next.exportMode ?? activeExportMode.value
+    const nextDefaultView = next.defaultView ?? activeDefaultView.value
+
+    if (
+        nextLayout === props.filterLayout &&
+        nextPrefDriver === activePreferenceDriver.value &&
+        nextStateDriver === activeStateDriver.value &&
+        nextExportMode === activeExportMode.value &&
+        nextDefaultView === activeDefaultView.value
+    ) {
+        return
+    }
+
+    localExportMode.value = nextExportMode
 
     queryClient?.removeQueries({
         queryKey: [props.viewsOrdersTable.endpoints.get],
@@ -106,7 +228,13 @@ function switchFilterLayout(nextLayout: FilterLayout): void {
     isSwitchingLayout.value = true
     router.get(
         '/demo/views-and-io',
-        { filter_layout: nextLayout },
+        {
+            filter_layout: nextLayout,
+            preference_driver: nextPrefDriver,
+            state_driver: nextStateDriver,
+            export_mode: nextExportMode,
+            default_view: nextDefaultView,
+        },
         {
             preserveScroll: true,
             onFinish: () => {
@@ -151,22 +279,22 @@ function clearLinkedCustomer(): void {
                         M3 Views &amp; I/O
                     </span>
                     <span class="text-xs font-medium text-slate-600 dark:text-slate-400">
-                        ColumnSets · Saved Views · ShareableSnapshots · CSV Export &amp; Import · Multi-Table
+                        ColumnSets · Preset/v2 Migrated Views · Driver Switchers · CSV &amp; XLSX Lookups · Multi-Table
                     </span>
                 </div>
                 <h1 class="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
                     Views, Layouts, I/O &amp; Multi-Table Dashboard
                 </h1>
                 <p class="max-w-3xl text-sm text-slate-600 dark:text-slate-300">
-                    Switch filter layouts, UI themes, dark mode, and RTL direction live. Explore Preset, Personal, and Locked Team Views, Shareable Snapshots, CSV exports, and the tenant-scoped Import wizard.
+                    Switch filter layouts, preference/state drivers, default views, export execution mode, themes, dark mode, and RTL direction live. Features v2 state migration (<code class="rounded bg-slate-100 px-1 py-0.5 font-mono text-xs text-slate-800 dark:bg-slate-800 dark:text-slate-200">schemaVersion()</code> / <code class="rounded bg-slate-100 px-1 py-0.5 font-mono text-xs text-slate-800 dark:bg-slate-800 dark:text-slate-200">migrateSavedState()</code>), <code class="rounded bg-slate-100 px-1 py-0.5 font-mono text-xs text-slate-800 dark:bg-slate-800 dark:text-slate-200">PresetView</code> column order &amp; widths, Shareable Snapshots, live CSV &amp; XLSX export with <code class="rounded bg-slate-100 px-1 py-0.5 font-mono text-xs text-slate-800 dark:bg-slate-800 dark:text-slate-200">Ref_Customers</code>/<code class="rounded bg-slate-100 px-1 py-0.5 font-mono text-xs text-slate-800 dark:bg-slate-800 dark:text-slate-200">Ref_Currencies</code> lookups, and CSV/XLSX import with <code class="rounded bg-slate-100 px-1 py-0.5 font-mono text-xs text-slate-800 dark:bg-slate-800 dark:text-slate-200">Ref_Teams</code> lookups and unique order validation.
                 </p>
             </header>
 
             <DemoFeatureChecklist :groups="DEMO_PAGE_FEATURES.viewsAndIo" />
 
             <section
-                aria-label="Layout, theme, dark mode, and RTL controls"
-                class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900 sm:px-5"
+                aria-label="Layout, driver, export mode, default view, theme, dark mode, and RTL controls"
+                class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900 sm:px-5"
             >
                 <div class="flex flex-wrap items-start justify-between gap-4">
                     <div class="space-y-1.5">
@@ -186,7 +314,7 @@ function clearLinkedCustomer(): void {
                                 :aria-pressed="props.filterLayout === option.value"
                                 :disabled="isSwitchingLayout"
                                 :class="getButtonClasses(props.filterLayout === option.value)"
-                                @click="switchFilterLayout(option.value)"
+                                @click="switchViewsConfig({ filterLayout: option.value })"
                             >
                                 {{ option.label }}
                             </button>
@@ -253,6 +381,104 @@ function clearLinkedCustomer(): void {
                         </div>
                     </div>
                 </div>
+
+                <div class="flex flex-wrap items-start gap-x-6 gap-y-3 border-t border-slate-100 pt-3 dark:border-slate-800">
+                    <div class="space-y-1.5">
+                        <span class="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                            Preference Driver
+                        </span>
+                        <div
+                            role="group"
+                            aria-label="Preference driver"
+                            class="inline-flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-slate-100/80 p-1 dark:border-slate-700 dark:bg-slate-800/70"
+                        >
+                            <button
+                                v-for="option in PREFERENCE_DRIVER_OPTIONS"
+                                :key="option.value"
+                                type="button"
+                                :data-preference-driver="option.value"
+                                :aria-pressed="activePreferenceDriver === option.value"
+                                :disabled="isSwitchingLayout"
+                                :class="getButtonClasses(activePreferenceDriver === option.value)"
+                                @click="switchViewsConfig({ preferenceDriver: option.value })"
+                            >
+                                {{ option.label }}
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="space-y-1.5">
+                        <span class="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                            State Driver
+                        </span>
+                        <div
+                            role="group"
+                            aria-label="State driver"
+                            class="inline-flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-slate-100/80 p-1 dark:border-slate-700 dark:bg-slate-800/70"
+                        >
+                            <button
+                                v-for="option in STATE_DRIVER_OPTIONS"
+                                :key="option.value"
+                                type="button"
+                                :data-state-driver="option.value"
+                                :aria-pressed="activeStateDriver === option.value"
+                                :disabled="isSwitchingLayout"
+                                :class="getButtonClasses(activeStateDriver === option.value)"
+                                @click="switchViewsConfig({ stateDriver: option.value })"
+                            >
+                                {{ option.label }}
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="space-y-1.5">
+                        <span class="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                            Export Mode
+                        </span>
+                        <div
+                            role="group"
+                            aria-label="Export execution mode"
+                            class="inline-flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-slate-100/80 p-1 dark:border-slate-700 dark:bg-slate-800/70"
+                        >
+                            <button
+                                v-for="option in EXPORT_MODE_OPTIONS"
+                                :key="option.value"
+                                type="button"
+                                :data-export-mode="option.value"
+                                :aria-pressed="activeExportMode === option.value"
+                                :disabled="isSwitchingLayout"
+                                :class="getButtonClasses(activeExportMode === option.value)"
+                                @click="switchViewsConfig({ exportMode: option.value })"
+                            >
+                                {{ option.label }}
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="space-y-1.5">
+                        <span class="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                            Default View
+                        </span>
+                        <div
+                            role="group"
+                            aria-label="Default view"
+                            class="inline-flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-slate-100/80 p-1 dark:border-slate-700 dark:bg-slate-800/70"
+                        >
+                            <button
+                                v-for="option in DEFAULT_VIEW_OPTIONS"
+                                :key="option.value"
+                                type="button"
+                                :data-default-view="option.value"
+                                :aria-pressed="activeDefaultView === option.value"
+                                :disabled="isSwitchingLayout"
+                                :class="getButtonClasses(activeDefaultView === option.value)"
+                                @click="switchViewsConfig({ defaultView: option.value })"
+                            >
+                                {{ option.label }}
+                            </button>
+                        </div>
+                    </div>
+                </div>
             </section>
 
             <p
@@ -263,7 +489,7 @@ function clearLinkedCustomer(): void {
             </p>
 
             <DataTable
-                :key="props.filterLayout"
+                :key="primaryTableKey"
                 :initial="primaryInitial"
                 :ui="DEMO_THEME_PRESETS[selectedTheme]"
                 :transport="props.transport"

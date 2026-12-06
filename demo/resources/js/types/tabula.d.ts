@@ -106,6 +106,12 @@ export interface DetailsAndQueryingTableFilters {
     customer_id?: string | null | undefined;
     tags?: 'has' | 'doesnt_have' | { op: 'gte' | 'lte' | 'eq'; count: number } | null | undefined;
     invoices?: 'has' | 'doesnt_have' | { op: 'gte' | 'lte' | 'eq'; count: number } | null | undefined;
+    channel?: string | null | undefined;
+    currency?: string | null | undefined;
+    category?: string[] | undefined;
+    shipped_at?: { from?: string; to?: string } | { preset: string } | null | undefined;
+    amount_cents?: { min?: number; max?: number } | null | undefined;
+    min_line_items?: FilterValue | undefined;
     advanced_rules?: FilterValue | undefined;
 }
 

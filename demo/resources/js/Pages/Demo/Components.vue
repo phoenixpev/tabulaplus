@@ -49,21 +49,21 @@ function reloadRevealLogs(): void {
                     M2 Components
                 </span>
                 <span class="text-xs font-medium text-slate-600">
-                    24 Built-in Cells · Custom QuantityStepperCell · Audited MaskedTextCell
+                    29 Columns · Built-in &amp; Interactive Cells · Confirm &amp; Undo · Custom Validation · Audited Reveals
                 </span>
             </div>
             <h1 class="text-2xl font-semibold tracking-tight text-slate-900">
                 Cell Components Catalog
             </h1>
             <p class="max-w-3xl text-sm text-slate-600">
-                Every built-in <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">tabula:*</code> cell component alongside custom consumer cells (<code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">demo:quantity-stepper</code>, <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">demo:channel-pill</code>). Switch to Admin or Manager to test interactive edits and audited tax ID reveals.
+                Showcases all built-in <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">tabula:*</code> cell components (<code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">CodeCell::prefix('ID-')->mask(4)</code>, <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">AvatarCell::shape('rounded')</code>, <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">LinkCell::external()</code>, <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">TagListCell::separator(',')</code>) alongside interactive custom cells (<code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">demo:quantity-stepper</code>, <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">demo:channel-pill</code>). Switch to Admin or Manager to test inline edits, confirmation/undo, custom validation messages, channel cycling, and audited tax ID reveals.
             </p>
         </header>
 
         <DemoFeatureChecklist :groups="DEMO_PAGE_FEATURES.components" />
 
         <aside
-            aria-label="Truncated text info modes and related-model inline editing"
+            aria-label="Truncated text info modes and interactive cell highlights"
             data-testid="components-ux-callout"
             class="rounded-xl border border-indigo-200/80 bg-indigo-50/60 px-4 py-3 text-xs text-slate-700 shadow-2xs sm:px-5"
         >
@@ -77,9 +77,9 @@ function reloadRevealLogs(): void {
                     </span>
                 </p>
                 <p>
-                    <strong class="font-semibold text-indigo-950">Related-model inline edit:</strong>
+                    <strong class="font-semibold text-indigo-950">Inline edit UX &amp; custom validation:</strong>
                     <span class="ms-1">
-                        Switch persona to <strong>Admin</strong> or <strong>Manager</strong> and click any <code class="font-mono text-slate-800">Customer Company</code> (<code class="font-mono text-slate-800">customer.company</code>) cell to update the related <code class="font-mono text-slate-800">Customer</code> record inline.
+                        Switch persona to <strong>Admin</strong> or <strong>Manager</strong> to edit <code class="font-mono text-slate-800">Customer Company</code> (<code class="font-mono text-slate-800">customer.company</code>) or <code class="font-mono text-slate-800">Edit Qty</code> (<code class="font-mono text-slate-800">step(5)</code>) with custom <code class="font-mono text-slate-800">messages()</code>, test multiline <code class="font-mono text-slate-800">Edit Name</code>, bounded <code class="font-mono text-slate-800">Edit Shipped</code> (<code class="font-mono text-slate-800">2020–2035</code>), <code class="font-mono text-slate-800">confirm()</code> + <code class="font-mono text-slate-800">undo('revert_amount')</code> on <code class="font-mono text-slate-800">Edit Amount</code>, or click <code class="font-mono text-slate-800">Channel</code> to cycle <code class="font-mono text-slate-800">web → api → sales → partner</code>.
                     </span>
                 </p>
             </div>
