@@ -36,6 +36,7 @@ use Tabula\Enums\PaginationMode;
 use Tabula\Enums\SummaryScope;
 use Tabula\Events\TableQueryExecuted;
 use Tabula\Exceptions\UnsupportedCursorSortException;
+use Tabula\Exports\ExportValueExtractor;
 use Tabula\Filters\Filter;
 use Tabula\Filters\QueryBuilderFilter;
 use Tabula\Grouping\GroupSummaryResolver;
@@ -784,50 +785,7 @@ final class TableQueryEngine
      */
     private function applyColumnEagerLoads(Builder $query, array $visibleColumns): void
     {
-        $relations = [];
-        $coveredBases = [];
-
-        foreach (array_keys($query->getEagerLoads()) as $existingRel) {
-            $coveredBases[explode(':', (string) $existingRel, 2)[0]] = true;
-        }
-
-        foreach ($visibleColumns as $column) {
-            foreach ($column->getEagerLoads() as $relation) {
-                $relations[] = $relation;
-                $coveredBases[explode(':', $relation, 2)[0]] = true;
-            }
-        }
-
-        $rootModel = $query->getModel();
-
-        foreach ($visibleColumns as $column) {
-            $component = $column->getComponent();
-
-            if (! $component->allowsRelationSave()) {
-                continue;
-            }
-
-            $target = $component->resolveSaveRelationTarget($column);
-
-            if ($target === null) {
-                continue;
-            }
-
-            $relPath = $target['relation'];
-
-            if ($relPath === '' || isset($coveredBases[$relPath])) {
-                continue;
-            }
-
-            if (Column::isValidRelationPath($rootModel, $relPath)) {
-                $relations[] = $relPath;
-                $coveredBases[$relPath] = true;
-            }
-        }
-
-        if ($relations !== []) {
-            $query->with(array_values(array_unique($relations)));
-        }
+        ExportValueExtractor::applyColumnEagerLoads($query, $visibleColumns, autoLoadDotRelations: false);
     }
 
     /**

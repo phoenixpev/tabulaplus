@@ -33,6 +33,8 @@ use Tabula\Exports\DataSourceExportHelper;
 use Tabula\Exports\ExportConfig;
 use Tabula\Exports\ExportManager;
 use Tabula\Exports\ExportStatusManager;
+use Tabula\Exports\ExportValueExtractor;
+use Tabula\Exports\XlsxLookupSheet;
 use Tabula\Filters\Filter;
 use Tabula\Jobs\GenerateTableExportJob;
 use Tabula\Query\TableExecutionContext;
@@ -244,13 +246,34 @@ final class TableExportController
             $watermark = $exportConfig->resolveWatermark($request);
             $password = $exportConfig->resolvePassword($request);
             $sanitizeFormulas = $exportConfig->shouldSanitizeFormulas();
+            $columnKeys = array_map(static fn (Column $c): string => $c->getKey(), $exportColumns);
 
-            $driver = $this->exportManager->driver($format, [
+            $driverOptions = [
                 'metadata_header' => $metadataHeader,
                 'watermark' => $watermark,
                 'password' => $password,
                 'sanitize_formulas' => $sanitizeFormulas,
-            ]);
+            ];
+
+            if (! $isQueued && $format === 'xlsx') {
+                $lookupSheets = XlsxLookupSheet::resolveForColumns(
+                    columns: $exportColumns,
+                    explicitSheets: $exportConfig->resolveLookupSheets($request),
+                    request: $request,
+                    includeAutoLookups: $exportConfig->shouldIncludeRelationLookups(),
+                    allowedColumnKeys: $columnKeys,
+                );
+                $headline = Str::headline($table->name());
+                $driverOptions['sheet_name'] = $headline !== '' ? $headline : 'Data';
+                $driverOptions['column_keys'] = $columnKeys;
+                $driverOptions['header_row_index'] = $metadataHeader !== [] ? count($metadataHeader) + 2 : 1;
+
+                if ($lookupSheets !== []) {
+                    $driverOptions['lookup_sheets'] = $lookupSheets;
+                }
+            }
+
+            $driver = $this->exportManager->driver($format, $driverOptions);
 
             $this->dispatchEvent(new TableExportRequested(
                 tableClass: $table::class,
@@ -322,7 +345,7 @@ final class TableExportController
                 executionContext: $executionContext,
                 format: $format,
                 scope: $scope,
-                columnKeys: array_map(static fn (Column $c): string => $c->getKey(), $exportColumns),
+                columnKeys: $columnKeys,
                 rawIds: $rawIds,
                 excludedIds: $excludedIds,
                 filename: $filename,
@@ -596,20 +619,13 @@ final class TableExportController
         if ($scope === 'selected') {
             $query = $table->query();
             TableQueryEngine::applyReadConnectionToBuilder($query, $config, $queryContext->request, $table);
-            $eagerLoads = [];
+
+            ExportValueExtractor::applyColumnEagerLoads($query, $exportColumns, autoLoadDotRelations: true);
 
             foreach ($exportColumns as $col) {
-                foreach ($col->getEagerLoads() as $rel) {
-                    $eagerLoads[] = $rel;
-                }
-
                 if ($col instanceof CountColumn || $col instanceof SumColumn || $col instanceof ExistsColumn) {
                     $col->applyAggregate($query);
                 }
-            }
-
-            if ($eagerLoads !== []) {
-                $query->with(array_values(array_unique($eagerLoads)));
             }
 
             $table->beforeQuery($query, $queryContext);
@@ -621,6 +637,7 @@ final class TableExportController
         }
 
         $query = $this->engine->buildScopedQuery($queryContext, forListing: true);
+        ExportValueExtractor::applyColumnEagerLoads($query, $exportColumns, autoLoadDotRelations: true);
         $qualifiedKey = $query->getModel()->qualifyColumn($rowKey);
 
         if ($excludedIds !== []) {

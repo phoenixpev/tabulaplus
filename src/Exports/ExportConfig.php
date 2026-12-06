@@ -51,6 +51,11 @@ class ExportConfig
 
     protected bool $sanitizeFormulas = true;
 
+    /** @var list<XlsxLookupSheet|Closure> */
+    protected array $lookupSheets = [];
+
+    protected bool $includeRelationLookups = true;
+
     final protected function __construct()
     {
         $repo = $this->resolveConfig();
@@ -242,6 +247,37 @@ class ExportConfig
     }
 
     /**
+     * @param  XlsxLookupSheet|Closure(Request): (?XlsxLookupSheet)  $sheet
+     */
+    public function lookupSheet(XlsxLookupSheet|Closure $sheet): static
+    {
+        $this->lookupSheets[] = $sheet;
+
+        return $this;
+    }
+
+    /**
+     * @param  list<XlsxLookupSheet|Closure(Request): (?XlsxLookupSheet)>  $sheets
+     */
+    public function lookupSheets(array $sheets): static
+    {
+        foreach ($sheets as $sheet) {
+            if ($sheet instanceof XlsxLookupSheet || $sheet instanceof Closure) {
+                $this->lookupSheets[] = $sheet;
+            }
+        }
+
+        return $this;
+    }
+
+    public function includeRelationLookups(bool $enabled = true): static
+    {
+        $this->includeRelationLookups = $enabled;
+
+        return $this;
+    }
+
+    /**
      * @return list<string>
      */
     public function getFormatKeys(): array
@@ -297,6 +333,11 @@ class ExportConfig
     public function shouldSanitizeFormulas(): bool
     {
         return $this->sanitizeFormulas;
+    }
+
+    public function shouldIncludeRelationLookups(): bool
+    {
+        return $this->includeRelationLookups;
     }
 
     public function isAuthorized(Request $request): bool
@@ -358,6 +399,24 @@ class ExportConfig
         }
 
         return is_string($this->password) && $this->password !== '' ? $this->password : null;
+    }
+
+    /**
+     * @return list<XlsxLookupSheet>
+     */
+    public function resolveLookupSheets(Request $request): array
+    {
+        $resolved = [];
+
+        foreach ($this->lookupSheets as $sheet) {
+            $candidate = $sheet instanceof Closure ? $sheet($request) : $sheet;
+
+            if ($candidate instanceof XlsxLookupSheet) {
+                $resolved[] = $candidate;
+            }
+        }
+
+        return $resolved;
     }
 
     /**
