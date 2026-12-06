@@ -7,6 +7,7 @@ import {
     shallowRef,
     useTemplateRef,
 } from 'vue'
+import InstallPackageModal from '@/components/InstallPackageModal.vue'
 import { DEFAULT_DEMO_NAV, DEMO_PERSONA_OPTIONS } from '@/types/demo'
 import type {
     DemoNavItem,
@@ -39,8 +40,10 @@ const VALID_PERSONA_ROLES = new Set<DemoPersonaRole>(['admin', 'manager', 'viewe
 const page = usePage<DemoSharedPageProps>()
 
 const mobileMenuOpen = shallowRef(false)
+const installModalOpen = shallowRef(false)
 const switchingPersona = shallowRef<DemoPersonaRole | null>(null)
 const menuToggleButton = useTemplateRef<HTMLButtonElement>('menuToggleButton')
+const installPackageButton = useTemplateRef<HTMLButtonElement>('installPackageButton')
 
 const isSwitchingPersona = computed(() => switchingPersona.value !== null)
 
@@ -196,8 +199,37 @@ function closeMobileMenu(restoreFocus = false): void {
     }
 }
 
+function openInstallModal(): void {
+    if (
+        typeof document !== 'undefined' &&
+        installPackageButton.value?.isConnected &&
+        document.activeElement !== installPackageButton.value
+    ) {
+        installPackageButton.value.focus()
+    }
+
+    installModalOpen.value = true
+}
+
+function closeInstallModal(): void {
+    if (!installModalOpen.value) {
+        return
+    }
+
+    installModalOpen.value = false
+}
+
 function handleWindowKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape' && mobileMenuOpen.value) {
+    if (event.key !== 'Escape' || event.defaultPrevented) {
+        return
+    }
+
+    if (installModalOpen.value) {
+        closeInstallModal()
+        return
+    }
+
+    if (mobileMenuOpen.value) {
         closeMobileMenu(true)
     }
 }
@@ -442,7 +474,34 @@ onBeforeUnmount(() => {
                         </div>
                     </div>
 
-                    <div class="flex items-center gap-2">
+                    <div class="flex flex-wrap items-center gap-2 sm:gap-3">
+                        <button
+                            ref="installPackageButton"
+                            type="button"
+                            data-testid="install-package-button"
+                            :aria-expanded="installModalOpen"
+                            aria-haspopup="dialog"
+                            :aria-controls="installModalOpen ? 'install-package-dialog' : undefined"
+                            class="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 shadow-2xs transition-colors hover:border-indigo-300 hover:bg-indigo-100 hover:text-indigo-900 focus-visible:outline-2 focus-visible:outline-indigo-600"
+                            @click="openInstallModal"
+                        >
+                            <svg
+                                viewBox="0 0 20 20"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="1.75"
+                                class="size-3.5 shrink-0"
+                                aria-hidden="true"
+                            >
+                                <path
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                    d="M6.75 7.5 4.25 10l2.5 2.5m6.5-5L15.75 10l-2.5 2.5M11.25 5.5l-2.5 9"
+                                />
+                            </svg>
+                            <span>Install Package</span>
+                        </button>
+
                         <span class="hidden text-xs font-medium text-slate-600 md:inline">
                             Persona
                         </span>
@@ -478,5 +537,7 @@ onBeforeUnmount(() => {
                 </div>
             </main>
         </div>
+
+        <InstallPackageModal :open="installModalOpen" @close="closeInstallModal" />
     </div>
 </template>
