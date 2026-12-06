@@ -25,6 +25,7 @@ use App\Models\ShipmentProfile;
 use App\Models\Tag;
 use App\Models\Team;
 use App\Models\User;
+use Database\Seeders\DemoRelationshipsSeeder;
 use Database\Seeders\DemoShowcaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -73,10 +74,12 @@ class DemoShowcaseSeederTest extends TestCase
         $this->assertTrue(Schema::hasTable('catalog_subcategories'));
         $this->assertTrue(Schema::hasTable('catalog_category_product'));
         $this->assertTrue(Schema::hasTable('catalog_category_subcategory'));
+        $this->assertTrue(Schema::hasTable('catalog_product_subcategory'));
 
-        // SQLite DDL inside RefreshDatabase transaction rollback test: ensure 1 relationships + 4 tabula_* + 9 showcase migrations roll back and re-run.
-        $this->artisan('migrate:rollback', ['--step' => 14])->assertExitCode(0);
+        // SQLite DDL inside RefreshDatabase transaction rollback test: ensure 2 relationships + 4 tabula_* + 9 showcase migrations roll back and re-run.
+        $this->artisan('migrate:rollback', ['--step' => 15])->assertExitCode(0);
 
+        $this->assertFalse(Schema::hasTable('catalog_product_subcategory'));
         $this->assertFalse(Schema::hasTable('catalog_category_subcategory'));
         $this->assertFalse(Schema::hasTable('catalog_category_product'));
         $this->assertFalse(Schema::hasTable('catalog_subcategories'));
@@ -137,6 +140,7 @@ class DemoShowcaseSeederTest extends TestCase
         $this->assertTrue(Schema::hasTable('catalog_subcategories'));
         $this->assertTrue(Schema::hasTable('catalog_category_product'));
         $this->assertTrue(Schema::hasTable('catalog_category_subcategory'));
+        $this->assertTrue(Schema::hasTable('catalog_product_subcategory'));
     }
 
     public function test_factories_work_with_zero_arguments_and_models_wire_relationships(): void
@@ -297,6 +301,40 @@ class DemoShowcaseSeederTest extends TestCase
         $this->assertSame(12, CatalogSubcategory::query()->count());
         $this->assertSame(0, DB::table('order_tag')->whereNull('role')->count());
         $this->assertSame(0, Product::query()->doesntHave('categories')->count());
+        $this->assertSame(0, Product::query()->doesntHave('subcategories')->count());
+
+        $seededProducts = Product::query()->with(['categories.subcategories', 'subcategories'])->orderBy('id')->get();
+        $hasSingleSub = false;
+        $hasOverflowSub = false;
+
+        foreach ($seededProducts as $seededProduct) {
+            $allowedSubIds = $seededProduct->categories
+                ->flatMap(static fn (CatalogCategory $cat) => $cat->subcategories->pluck('id'))
+                ->unique()
+                ->all();
+
+            foreach ($seededProduct->subcategories as $sub) {
+                $this->assertContains($sub->id, $allowedSubIds);
+            }
+
+            $subCount = $seededProduct->subcategories->count();
+
+            if ($subCount === 1) {
+                $hasSingleSub = true;
+            }
+
+            if ($subCount >= 3) {
+                $hasOverflowSub = true;
+            }
+        }
+
+        $this->assertTrue($hasSingleSub);
+        $this->assertTrue($hasOverflowSub);
+
+        // Re-running DemoRelationshipsSeeder repopulates empty product subcategories independently of existing categories
+        DB::table('catalog_product_subcategory')->delete();
+        $this->seed(DemoRelationshipsSeeder::class);
+        $this->assertSame(0, Product::query()->doesntHave('subcategories')->count());
     }
 
     public function test_demo_showcase_seeder_is_deterministic_across_fresh_database_runs(): void
@@ -313,8 +351,12 @@ class DemoShowcaseSeederTest extends TestCase
             'notes' => OrderNote::query()->orderBy('title')->get(['title', 'notable_type', 'body'])->toArray(),
             'labels' => CatalogLabel::query()->orderBy('slug')->pluck('name', 'slug')->all(),
             'categories' => CatalogCategory::query()->orderBy('slug')->pluck('name', 'slug')->all(),
+            'product_subcategories' => Product::query()->with('subcategories')->orderBy('sku')->get()->mapWithKeys(
+                static fn (Product $p): array => [$p->sku => $p->subcategories->pluck('slug')->sort()->values()->all()],
+            )->all(),
         ];
 
+        DB::table('catalog_product_subcategory')->delete();
         DB::table('catalog_category_product')->delete();
         DB::table('catalog_category_subcategory')->delete();
         CatalogSubcategory::query()->delete();
@@ -349,6 +391,9 @@ class DemoShowcaseSeederTest extends TestCase
             'notes' => OrderNote::query()->orderBy('title')->get(['title', 'notable_type', 'body'])->toArray(),
             'labels' => CatalogLabel::query()->orderBy('slug')->pluck('name', 'slug')->all(),
             'categories' => CatalogCategory::query()->orderBy('slug')->pluck('name', 'slug')->all(),
+            'product_subcategories' => Product::query()->with('subcategories')->orderBy('sku')->get()->mapWithKeys(
+                static fn (Product $p): array => [$p->sku => $p->subcategories->pluck('slug')->sort()->values()->all()],
+            )->all(),
         ];
 
         $this->assertSame($firstSnapshot, $secondSnapshot);

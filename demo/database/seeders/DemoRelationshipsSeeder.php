@@ -136,6 +136,53 @@ class DemoRelationshipsSeeder extends Seeder
 
             $product->categories()->syncWithoutDetaching(array_values(array_unique($attachIds)));
         }
+
+        $productsWithCategories = Product::query()
+            ->with(['categories.subcategories', 'subcategories'])
+            ->orderBy('id')
+            ->get();
+
+        foreach ($productsWithCategories as $idx => $product) {
+            if ($product->subcategories->isNotEmpty()) {
+                continue;
+            }
+
+            $attachedCategories = $product->categories->sortBy('id')->values();
+
+            if ($attachedCategories->isEmpty()) {
+                continue;
+            }
+
+            $subIdsToAttach = [];
+
+            if ($attachedCategories->count() >= 2) {
+                foreach ($attachedCategories as $cIdx => $category) {
+                    $catSubs = $category->subcategories->sortBy('id')->values();
+                    $takeCount = min(2, $catSubs->count());
+
+                    for ($s = 0; $s < $takeCount; $s++) {
+                        $subIdsToAttach[] = $catSubs[($idx + $cIdx + $s) % $catSubs->count()]->id;
+                    }
+                }
+            } else {
+                $category = $attachedCategories->first();
+                $catSubs = $category->subcategories->sortBy('id')->values();
+
+                if ($catSubs->isNotEmpty()) {
+                    $targetCount = $idx % 2 === 1 && $idx % 5 === 0
+                        ? min(3, $catSubs->count())
+                        : ($idx % 2 === 1 ? 1 : min(2, $catSubs->count()));
+
+                    for ($s = 0; $s < $targetCount; $s++) {
+                        $subIdsToAttach[] = $catSubs[($idx + $s) % $catSubs->count()]->id;
+                    }
+                }
+            }
+
+            if ($subIdsToAttach !== []) {
+                $product->subcategories()->syncWithoutDetaching(array_values(array_unique($subIdsToAttach)));
+            }
+        }
     }
 
     private function seedOrderRelations(): void

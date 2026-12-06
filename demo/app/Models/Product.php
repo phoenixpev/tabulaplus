@@ -72,4 +72,12 @@ class Product extends Model
     {
         return $this->belongsToMany(CatalogCategory::class, 'catalog_category_product', 'product_id', 'catalog_category_id');
     }
+
+    /**
+     * @return BelongsToMany<CatalogSubcategory, $this>
+     */
+    public function subcategories(): BelongsToMany
+    {
+        return $this->belongsToMany(CatalogSubcategory::class, 'catalog_product_subcategory', 'product_id', 'catalog_subcategory_id');
+    }
 }

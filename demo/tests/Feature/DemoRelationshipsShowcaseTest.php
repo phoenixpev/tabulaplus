@@ -541,34 +541,98 @@ class DemoRelationshipsShowcaseTest extends TestCase
             collect(array_column($labelRow['cells']['order_numbers'], 'value'))->sort()->values()->all(),
         );
 
-        // 12. Nested categories -> subcategories (RelationshipsNestedProductsTable)
-        $product = Product::query()->firstOrFail();
+        // 12. Nested categories -> per-product category-scoped subcategories (RelationshipsNestedProductsTable)
+        $products = Product::query()->orderBy('sku')->limit(2)->get();
+        $product = $products[0];
+        $siblingProduct = $products[1];
 
         $this->table(RelationshipsNestedProductsTable::class)
-            ->interact($product, 'categories', 'update', ['value' => ['Electronics', 'Office']])
+            ->interact($product, 'categories', 'update', ['value' => ['Electronics']])
             ->assertOk();
         $this->assertSame(
-            ['Electronics', 'Office'],
+            ['Electronics'],
             $product->categories()->orderBy('name')->pluck('name')->all(),
         );
 
+        // Product 1 with Electronics only receives Electronics subcategories in row._component_props and rejects Home > Lighting with 422
+        $productRowBefore = $this->table(RelationshipsNestedProductsTable::class)
+            ->search($product->sku)
+            ->get()
+            ->assertOk()
+            ->rows()[0];
+        $this->assertSame([
+            ['value' => 'Electronics > Audio', 'label' => 'Electronics > Audio'],
+            ['value' => 'Electronics > Laptops', 'label' => 'Electronics > Laptops'],
+            ['value' => 'Electronics > Phones', 'label' => 'Electronics > Phones'],
+        ], $productRowBefore['_component_props']['category_subcategories']['options'] ?? null);
+
         $this->table(RelationshipsNestedProductsTable::class)
-            ->interact($product, 'category_subcategories', 'update', ['value' => ['Home > Lighting', 'Outdoor > Gear']])
+            ->interact($product, 'category_subcategories', 'update', ['value' => ['Home > Lighting']])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['value.0']);
+
+        // Ensure sibling product has Electronics > Phones attached so we prove unsetting on Product 1 never touches sibling or CatalogCategory
+        $this->table(RelationshipsNestedProductsTable::class)
+            ->interact($siblingProduct, 'categories', 'update', ['value' => ['Electronics']])
+            ->assertOk();
+        $this->table(RelationshipsNestedProductsTable::class)
+            ->interact($siblingProduct, 'category_subcategories', 'update', ['value' => ['Electronics > Phones']])
+            ->assertOk();
+
+        // Set 2 subcategories on Product 1, then unset Phones -> Phones removed from Product 1 only
+        $this->table(RelationshipsNestedProductsTable::class)
+            ->interact($product, 'category_subcategories', 'update', ['value' => ['Electronics > Phones', 'Electronics > Laptops']])
             ->assertOk();
         $this->assertSame(
-            ['Home', 'Outdoor'],
-            $product->categories()->orderBy('name')->pluck('name')->all(),
+            ['Laptops', 'Phones'],
+            $product->subcategories()->orderBy('name')->pluck('name')->all(),
         );
 
-        $homeCategory = CatalogCategory::query()->where('name', 'Home')->firstOrFail();
-        $outdoorCategory = CatalogCategory::query()->where('name', 'Outdoor')->firstOrFail();
+        $this->table(RelationshipsNestedProductsTable::class)
+            ->interact($product, 'category_subcategories', 'update', ['value' => ['Electronics > Laptops']])
+            ->assertOk();
         $this->assertSame(
-            ['Decor', 'Furniture', 'Lighting'],
-            $homeCategory->subcategories()->orderBy('name')->pluck('name')->all(),
+            ['Laptops'],
+            $product->subcategories()->orderBy('name')->pluck('name')->all(),
         );
         $this->assertSame(
-            ['Apparel', 'Gear', 'Tools'],
-            $outdoorCategory->subcategories()->orderBy('name')->pluck('name')->all(),
+            ['Phones'],
+            $siblingProduct->subcategories()->orderBy('name')->pluck('name')->all(),
+        );
+
+        $electronicsCategory = CatalogCategory::query()->where('name', 'Electronics')->firstOrFail();
+        $this->assertSame(
+            ['Audio', 'Laptops', 'Phones'],
+            $electronicsCategory->subcategories()->orderBy('name')->pluck('name')->all(),
+        );
+
+        // Clearing all subcategories ([]) on Product 1 persists cleanly
+        $this->table(RelationshipsNestedProductsTable::class)
+            ->interact($product, 'category_subcategories', 'update', ['value' => []])
+            ->assertOk()
+            ->baseResponse()
+            ->assertJsonPath('row.cells.category_subcategories', [])
+            ->assertJsonPath('row.cells.hierarchy_path', []);
+        $this->assertSame([], $product->subcategories()->pluck('name')->all());
+
+        // Assign two categories + subcategories from both, then remove Home -> orphaned Home > Lighting auto-detached
+        $this->table(RelationshipsNestedProductsTable::class)
+            ->interact($product, 'categories', 'update', ['value' => ['Electronics', 'Home']])
+            ->assertOk();
+        $this->table(RelationshipsNestedProductsTable::class)
+            ->interact($product, 'category_subcategories', 'update', ['value' => ['Electronics > Phones', 'Home > Lighting']])
+            ->assertOk();
+        $this->assertSame(
+            ['Lighting', 'Phones'],
+            $product->subcategories()->orderBy('name')->pluck('name')->all(),
+        );
+
+        $this->table(RelationshipsNestedProductsTable::class)
+            ->interact($product, 'categories', 'update', ['value' => ['Electronics']])
+            ->assertOk();
+        $this->assertSame(
+            ['Phones'],
+            $product->subcategories()->orderBy('name')->pluck('name')->all(),
         );
 
         $productRow = $this->table(RelationshipsNestedProductsTable::class)
@@ -576,9 +640,23 @@ class DemoRelationshipsShowcaseTest extends TestCase
             ->get()
             ->assertOk()
             ->rows()[0];
+        $this->assertSame(['Electronics > Phones'], $productRow['cells']['category_subcategories']);
         $hierarchyValues = array_column($productRow['cells']['hierarchy_path'], 'value');
-        $this->assertContains('Home > Lighting', $hierarchyValues);
-        $this->assertContains('Outdoor > Gear', $hierarchyValues);
+        $this->assertSame(['Electronics > Phones'], $hierarchyValues);
+
+        // Overflow truncation schema props across /demo/relationships tables
+        $ordersSchemaCols = collect($this->getJson('/demo/relationships/data')->assertOk()->json('schema.columns'))->keyBy('key');
+        $this->assertSame(2, $ordersSchemaCols['tags']['component']['props']['max_visible_tags']);
+        $this->assertSame(2, $ordersSchemaCols['morph_labels']['component']['props']['max_visible_tags']);
+
+        $labelsSchemaCols = collect($this->getJson('/demo/relationships/labels')->assertOk()->json('schema.columns'))->keyBy('key');
+        $this->assertSame(2, $labelsSchemaCols['labeled_orders']['component']['props']['max_visible_tags']);
+
+        $nestedSchemaCols = collect($this->getJson('/demo/relationships/nested-products')->assertOk()->json('schema.columns'))->keyBy('key');
+        $this->assertSame(2, $nestedSchemaCols['categories']['component']['props']['max_visible_tags']);
+        $this->assertSame('Assigned Categories', $nestedSchemaCols['categories']['component']['props']['modal_title']);
+        $this->assertSame(2, $nestedSchemaCols['category_subcategories']['component']['props']['max_visible_tags']);
+        $this->assertSame('Assigned Subcategories', $nestedSchemaCols['category_subcategories']['component']['props']['modal_title']);
     }
 
     public function test_csv_and_multi_sheet_xlsx_exports_with_lookups_and_data_validations_across_all_four_tables(): void
@@ -844,8 +922,38 @@ class DemoRelationshipsShowcaseTest extends TestCase
             ['Electronics', 'Office'],
             $importedNested->categories()->orderBy('name')->pluck('name')->all(),
         );
+        $this->assertSame(
+            ['Desks', 'Phones'],
+            $importedNested->subcategories()->orderBy('name')->pluck('name')->all(),
+        );
         $this->assertSame(0, Product::query()->where('sku', 'SKU-NESTED-BAD')->count());
         $this->assertGreaterThan(0, CatalogCategory::query()->count());
+
+        // CSV export -> round-trip re-import for RelationshipsNestedProductsTable syncs Product::subcategories
+        $nestedCsv = UploadedFile::fake()->createWithContent('nested-roundtrip.csv', implode("\n", [
+            'sku,name,categories,category_subcategories',
+            'SKU-NESTED-901,Updated Roundtrip Product,Electronics,"Electronics > Phones, Electronics > Laptops"',
+            'SKU-NESTED-902,Cleared Subcategories Product,Home,',
+        ]));
+        $nestedCsvPreview = $this->postJson('/demo/relationships/nested-products/import/preview', ['file' => $nestedCsv])
+            ->assertOk()
+            ->assertJsonPath('total_rows', 2)
+            ->assertJsonPath('valid_rows', 2)
+            ->assertJsonPath('invalid_rows', 0);
+
+        $this->postJson('/demo/relationships/nested-products/import', [
+            'import_token' => (string) $nestedCsvPreview->json('import_token'),
+            'mapping' => (array) $nestedCsvPreview->json('detected_mapping'),
+            'skip_invalid_rows' => false,
+        ])->assertOk()->assertJsonPath('imported', 1)->assertJsonPath('updated', 1);
+
+        $importedNested->refresh();
+        $this->assertSame(['Electronics'], $importedNested->categories()->orderBy('name')->pluck('name')->all());
+        $this->assertSame(['Laptops', 'Phones'], $importedNested->subcategories()->orderBy('name')->pluck('name')->all());
+
+        $clearedNested = Product::query()->where('sku', 'SKU-NESTED-902')->firstOrFail();
+        $this->assertSame(['Home'], $clearedNested->categories()->orderBy('name')->pluck('name')->all());
+        $this->assertSame([], $clearedNested->subcategories()->pluck('name')->all());
     }
 
     /**

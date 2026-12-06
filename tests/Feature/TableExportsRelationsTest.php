@@ -65,6 +65,8 @@ final class TableExportsRelationsTest extends TestCase
 
     protected function tearDown(): void
     {
+        ExpRelOrdersExportTable::$executionMode = ExecutionMode::Sync;
+        ExpRelOrdersClosureGuardTable::$lookupExecuted = false;
         Model::preventLazyLoading(false);
         Relation::morphMap([], merge: false);
 
@@ -384,72 +386,75 @@ final class TableExportsRelationsTest extends TestCase
         $actor = new GenericUser(['id' => 1]);
         ExpRelOrdersExportTable::$executionMode = ExecutionMode::Queued;
 
-        $queuedInit = $this->actingAs($actor)->postJson('/rel-orders/export', [
-            'format' => 'xlsx',
-            'scope' => 'selected',
-            'columns' => ['order_number', 'team_id', 'status', 'item_skus', 'tag_names'],
-            'keys' => [$rowKey],
-            'excluded_keys' => [],
-            'query' => [],
-        ])->assertStatus(202);
-
-        $statusRes = $this->actingAs($actor)->getJson((string) $queuedInit->json('status_url'))->assertOk();
-        $statusRes->assertJsonPath('status', 'completed')->assertJsonPath('processed_rows', 1);
-
-        $xlsxDownload = $this->actingAs($actor)->get((string) $statusRes->json('download_url'))->assertOk();
-        $xlsxBinary = $xlsxDownload->streamedContent();
-        $this->assertNotEmpty($xlsxBinary);
-
-        $tempQueuedPath = tempnam(sys_get_temp_dir(), 'tabula_q_xlsx_').'.xlsx';
-        file_put_contents($tempQueuedPath, $xlsxBinary);
-
         try {
-            $sheetNames = $this->readXlsxSheetNames($tempQueuedPath);
-            $this->assertSame(['Exp Rel Orders Export', 'Ref_Teams', 'Ref_Status'], $sheetNames);
-        } finally {
-            @unlink($tempQueuedPath);
-        }
+            $queuedInit = $this->actingAs($actor)->postJson('/rel-orders/export', [
+                'format' => 'xlsx',
+                'scope' => 'selected',
+                'columns' => ['order_number', 'team_id', 'status', 'item_skus', 'tag_names'],
+                'keys' => [$rowKey],
+                'excluded_keys' => [],
+                'query' => [],
+            ])->assertStatus(202);
 
-        // Also test queued filtered scope across all 10 rows
-        $queuedFiltered = $this->actingAs($actor)->postJson('/rel-orders/export', [
-            'format' => 'xlsx',
-            'scope' => 'filtered',
-            'columns' => ['order_number', 'customer_name', 'item_skus', 'tag_roles', 'deployments'],
-            'keys' => [],
-            'excluded_keys' => [],
-            'query' => [],
-        ])->assertStatus(202);
+            $statusRes = $this->actingAs($actor)->getJson((string) $queuedInit->json('status_url'))->assertOk();
+            $statusRes->assertJsonPath('status', 'completed')->assertJsonPath('processed_rows', 1);
 
-        $filteredStatus = $this->actingAs($actor)->getJson((string) $queuedFiltered->json('status_url'))->assertOk();
-        $filteredStatus->assertJsonPath('status', 'completed')->assertJsonPath('processed_rows', 10);
+            $xlsxDownload = $this->actingAs($actor)->get((string) $statusRes->json('download_url'))->assertOk();
+            $xlsxBinary = $xlsxDownload->streamedContent();
+            $this->assertNotEmpty($xlsxBinary);
 
-        $filteredDownload = $this->actingAs($actor)->get((string) $filteredStatus->json('download_url'))->assertOk();
-        $tempFilteredPath = tempnam(sys_get_temp_dir(), 'tabula_qf_xlsx_').'.xlsx';
-        file_put_contents($tempFilteredPath, $filteredDownload->streamedContent());
-
-        try {
-            $reader = new Reader;
-            $reader->open($tempFilteredPath);
-            $firstSheetRows = [];
+            $tempQueuedPath = tempnam(sys_get_temp_dir(), 'tabula_q_xlsx_').'.xlsx';
+            file_put_contents($tempQueuedPath, $xlsxBinary);
 
             try {
-                foreach ($reader->getSheetIterator() as $sheet) {
-                    foreach ($sheet->getRowIterator() as $row) {
-                        $firstSheetRows[] = $row->toArray();
-                    }
-                    break;
-                }
+                $sheetNames = $this->readXlsxSheetNames($tempQueuedPath);
+                $this->assertSame(['Exp Rel Orders Export', 'Ref_Teams', 'Ref_Status'], $sheetNames);
             } finally {
-                $reader->close();
+                @unlink($tempQueuedPath);
             }
 
-            $this->assertCount(11, $firstSheetRows);
-            $this->assertSame('ORD-1', $firstSheetRows[1][0]);
-            $this->assertSame('Alice 1', $firstSheetRows[1][1]);
-            $this->assertSame('primary, secondary', $firstSheetRows[1][3]);
-            $this->assertSame('v1.0, v1.1', $firstSheetRows[1][4]);
+            // Also test queued filtered scope across all 10 rows
+            $queuedFiltered = $this->actingAs($actor)->postJson('/rel-orders/export', [
+                'format' => 'xlsx',
+                'scope' => 'filtered',
+                'columns' => ['order_number', 'customer_name', 'item_skus', 'tag_roles', 'deployments'],
+                'keys' => [],
+                'excluded_keys' => [],
+                'query' => [],
+            ])->assertStatus(202);
+
+            $filteredStatus = $this->actingAs($actor)->getJson((string) $queuedFiltered->json('status_url'))->assertOk();
+            $filteredStatus->assertJsonPath('status', 'completed')->assertJsonPath('processed_rows', 10);
+
+            $filteredDownload = $this->actingAs($actor)->get((string) $filteredStatus->json('download_url'))->assertOk();
+            $tempFilteredPath = tempnam(sys_get_temp_dir(), 'tabula_qf_xlsx_').'.xlsx';
+            file_put_contents($tempFilteredPath, $filteredDownload->streamedContent());
+
+            try {
+                $reader = new Reader;
+                $reader->open($tempFilteredPath);
+                $firstSheetRows = [];
+
+                try {
+                    foreach ($reader->getSheetIterator() as $sheet) {
+                        foreach ($sheet->getRowIterator() as $row) {
+                            $firstSheetRows[] = $row->toArray();
+                        }
+                        break;
+                    }
+                } finally {
+                    $reader->close();
+                }
+
+                $this->assertCount(11, $firstSheetRows);
+                $this->assertSame('ORD-1', $firstSheetRows[1][0]);
+                $this->assertSame('Alice 1', $firstSheetRows[1][1]);
+                $this->assertSame('primary, secondary', $firstSheetRows[1][3]);
+                $this->assertSame('v1.0, v1.1', $firstSheetRows[1][4]);
+            } finally {
+                @unlink($tempFilteredPath);
+            }
         } finally {
-            @unlink($tempFilteredPath);
             ExpRelOrdersExportTable::$executionMode = ExecutionMode::Sync;
         }
     }
