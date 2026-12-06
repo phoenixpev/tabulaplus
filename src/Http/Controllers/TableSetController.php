@@ -548,11 +548,16 @@ final class TableSetController
         $touchedIds = [];
 
         try {
-            DB::transaction(static function () use (&$resolvedItems, $modelsById, $request, &$touchedIds): void {
+            DB::transaction(static function () use (&$resolvedItems, &$modelsById, $request, &$touchedIds): void {
                 foreach ($resolvedItems as $item) {
                     $idKey = (string) $item['decoded_id'];
                     $model = $modelsById[$idKey];
-                    $item['interaction']->execute($model, $item['validated'], $request, $item['column']);
+                    $res = $item['interaction']->execute($model, $item['validated'], $request, $item['column']);
+
+                    if ($res->getRow() instanceof Model) {
+                        $modelsById[$idKey] = $res->getRow();
+                    }
+
                     $touchedIds[$idKey] = $item['decoded_id'];
                 }
             });
@@ -700,8 +705,12 @@ final class TableSetController
             $model = $modelsById[$idKey];
 
             try {
-                DB::transaction(static function () use ($item, $model, $request): void {
-                    $item['interaction']->execute($model, $item['validated'], $request, $item['column']);
+                DB::transaction(static function () use ($item, $model, $idKey, &$modelsById, $request): void {
+                    $res = $item['interaction']->execute($model, $item['validated'], $request, $item['column']);
+
+                    if ($res->getRow() instanceof Model) {
+                        $modelsById[$idKey] = $res->getRow();
+                    }
                 });
             } catch (AuthorizationException) {
                 return $this->unauthorizedResponse();
@@ -1175,6 +1184,10 @@ final class TableSetController
 
             if ($target !== null) {
                 $candidates[] = $target['relation'];
+            }
+
+            foreach ($column->getComponent()->getRelationEagerLoads($column) as $componentRel) {
+                $candidates[] = $componentRel;
             }
 
             foreach ($candidates as $relPath) {

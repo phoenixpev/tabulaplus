@@ -6,6 +6,9 @@ namespace Tabula\Security;
 
 use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Database\Eloquent\Relations\MorphOne;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use ReflectionClass;
@@ -170,6 +173,37 @@ final class PolicyResolver
                     return self::allowsRelatedModel($request, $config, $ability, $related, $rootModelClass);
                 }
 
+                if ($related === null && $column->getComponent()->shouldCreateRelationIfMissing() && $row instanceof Model) {
+                    $relationPath = $target['relation'];
+                    $lastDot = strrpos($relationPath, '.');
+                    $parent = $lastDot === false
+                        ? $row
+                        : Column::resolveRelatedModel($row, substr($relationPath, 0, $lastDot), throwOnInvalid: false);
+                    $terminalSegment = $lastDot === false ? $relationPath : substr($relationPath, $lastDot + 1);
+
+                    if ($parent instanceof Model && Column::isSafeRelationMethod($parent, $terminalSegment)) {
+                        try {
+                            $relation = Relation::noConstraints(static fn (): mixed => $parent->{$terminalSegment}());
+                        } catch (Throwable) {
+                            $relation = null;
+                        }
+
+                        if ($relation instanceof HasOne || $relation instanceof MorphOne) {
+                            if (! self::allows($request, $config, $table, $ability, $row)) {
+                                return false;
+                            }
+
+                            return self::allowsRelatedModelClass(
+                                $request,
+                                $config,
+                                'create',
+                                $relation->getRelated()::class,
+                                $rootModelClass,
+                            );
+                        }
+                    }
+                }
+
                 return self::allows($request, $config, $table, $ability, $row);
             }
         }
@@ -206,6 +240,40 @@ final class PolicyResolver
         }
 
         $allowed = self::evaluateRelatedModelAbility($request, $config, $ability, $related, $rootModelClass);
+        $bucket[$cacheKey] = $allowed;
+        self::$memo[$request] = $bucket;
+
+        return $allowed;
+    }
+
+    public static function allowsRelatedModelClass(
+        Request $request,
+        TableConfig $config,
+        string $ability,
+        string $relatedClass,
+        ?string $rootModelClass = null,
+    ): bool {
+        if (! $config->usesPolicy()) {
+            return true;
+        }
+
+        $explicitPolicyClass = $config->getPolicyClass();
+        $policyClass = is_string($explicitPolicyClass) && $explicitPolicyClass !== '' ? $explicitPolicyClass : '';
+        $rootClassKey = $rootModelClass ?? '';
+        $user = $request->user();
+        $userId = $user !== null && method_exists($user, 'getAuthIdentifier')
+            ? (string) $user->getAuthIdentifier()
+            : 'guest';
+        $cacheKey = "related_class|{$policyClass}|{$rootClassKey}|{$userId}|{$ability}|{$relatedClass}";
+
+        self::$memo ??= new WeakMap;
+        $bucket = self::$memo[$request] ?? [];
+
+        if (array_key_exists($cacheKey, $bucket)) {
+            return $bucket[$cacheKey];
+        }
+
+        $allowed = self::evaluateRelatedModelClassAbility($request, $config, $ability, $relatedClass, $rootModelClass);
         $bucket[$cacheKey] = $allowed;
         self::$memo[$request] = $bucket;
 
@@ -515,6 +583,32 @@ final class PolicyResolver
         }
 
         return Gate::forUser($request->user())->allows($ability, $related);
+    }
+
+    private static function evaluateRelatedModelClassAbility(
+        Request $request,
+        TableConfig $config,
+        string $ability,
+        string $relatedClass,
+        ?string $rootModelClass = null,
+    ): bool {
+        if ($rootModelClass !== null && $rootModelClass !== '' && $relatedClass === $rootModelClass) {
+            $policy = self::resolvePolicyInstance($config, $relatedClass);
+
+            if ($policy !== null) {
+                return self::evaluatePolicyObject($request, $policy, null, $relatedClass, $ability);
+            }
+
+            return Gate::forUser($request->user())->allows($ability, $relatedClass);
+        }
+
+        $relatedPolicy = Gate::getPolicyFor($relatedClass);
+
+        if (is_object($relatedPolicy)) {
+            return self::evaluatePolicyObject($request, $relatedPolicy, null, $relatedClass, $ability);
+        }
+
+        return Gate::forUser($request->user())->allows($ability, $relatedClass);
     }
 
     private static function evaluatePolicyObject(
