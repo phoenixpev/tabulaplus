@@ -1,10 +1,11 @@
-import type { ColumnSchema, TableSchema } from './types/schema'
+import type { ColumnSchema, DatePeriod, TableSchema } from './types/schema'
 import type {
+    DataTableUiClasses,
     TabulaFormatterContext,
     TabulaFormatters,
     TabulaTranslator,
 } from './types/components'
-import type { TableSummaryItem } from './types/wire'
+import type { TableRow, TableSummaryItem } from './types/wire'
 
 const ISO_4217_MINOR_UNITS: Record<string, number> = {
     BIF: 0,
@@ -53,6 +54,12 @@ const DEFAULT_I18N: Record<string, string> = {
     'pagination.load_more': 'Load more',
     'pagination.loading_more': 'Loading more...',
     'pagination.no_results': '0 results',
+    'pagination.today': 'Today',
+    'pagination.period_day': 'Day',
+    'pagination.period_week': 'Week',
+    'pagination.period_month': 'Month',
+    'pagination.period_quarter': 'Quarter',
+    'accessibility.date_pagination_nav': 'Date range pagination',
     'search.placeholder': 'Search...',
     'search.clear': 'Clear search',
     'search.searching': 'Searching...',
@@ -118,6 +125,7 @@ const DEFAULT_I18N: Record<string, string> = {
     'columns.unpin': 'Unpin',
     'columns.reset': 'Reset columns',
     'columns.resize': 'Resize :column column',
+    'columns.resize_title': 'Drag to resize column (double-click to auto-fit)',
     'columns.density': 'Density',
     'columns.densities.compact': 'Compact',
     'columns.densities.comfortable': 'Comfortable',
@@ -263,6 +271,8 @@ const DEFAULT_I18N: Record<string, string> = {
     'pin.top': 'Pin to top',
     'pin.bottom': 'Pin to bottom',
     'pin.unpin': 'Unpin',
+    'pin.selected_badge': 'Selected',
+    'truncated.show_full': 'Show full text',
     'clipboard.copy': 'Copy',
     'clipboard.copied': 'Copied!',
     'clipboard.copy_tsv': 'Copy as TSV',
@@ -776,4 +786,225 @@ export function formatSummaryItem(
     }
 
     return JSON.stringify(val)
+}
+
+export const MINIMAL_THEME_UI: DataTableUiClasses = {
+    root: 'overflow-hidden p-0 border-0 shadow-none bg-transparent text-tabula-text',
+    toolbar: 'flex flex-col gap-1 border-b border-tabula-border/50 bg-transparent px-1 py-1',
+    filters: 'gap-1',
+    filterChips: 'px-1 py-1 gap-1 border-b border-tabula-border/50 bg-transparent',
+    tabsBar: 'px-1 py-1 gap-1 border-b border-tabula-border/50 bg-transparent',
+    viewsBar: 'px-1 py-1 gap-1 border-b border-tabula-border/50 bg-transparent',
+    bulkBar: 'px-1 py-1 gap-1',
+    thead: 'border-b border-tabula-border/50 bg-transparent text-[11px] font-semibold uppercase tracking-wide text-tabula-muted',
+    th: 'px-1.5 py-1 text-[11px]',
+    tbody: 'divide-y divide-tabula-border/50 bg-transparent',
+    td: 'px-1.5 py-0.5 text-xs leading-tight',
+    pagination: 'flex flex-col gap-1 border-t border-tabula-border/50 bg-transparent px-1 py-1 text-xs sm:flex-row sm:items-center sm:justify-between',
+}
+
+export function isMinimalTheme(schema: Pick<TableSchema, 'theme'> | null | undefined): boolean {
+    return schema?.theme === 'minimal'
+}
+
+export function mergeDataTableUiClasses(
+    ...sources: Array<DataTableUiClasses | undefined>
+): DataTableUiClasses | undefined {
+    const merged: Record<string, string> = {}
+    for (const source of sources) {
+        if (!source) {
+            continue
+        }
+        for (const [key, value] of Object.entries(source)) {
+            if (typeof value === 'string' && value.trim() !== '') {
+                merged[key] = merged[key] ? `${merged[key]} ${value}` : value
+            }
+        }
+    }
+    return Object.keys(merged).length > 0 ? (merged as DataTableUiClasses) : undefined
+}
+
+export function toIsoDateString(raw: unknown): string | null {
+    if (raw === null || raw === undefined || raw === '') {
+        return null
+    }
+    const str = String(raw).trim()
+    const prefix = /^(\d{4}-\d{2}-\d{2})/.exec(str)
+    if (prefix?.[1]) {
+        return prefix[1]
+    }
+    const parsed = new Date(str)
+    if (Number.isNaN(parsed.getTime())) {
+        return null
+    }
+    return formatUtcIsoDate(parsed)
+}
+
+export function parseUtcIsoDate(isoDay: string): Date {
+    const [yStr, mStr, dStr] = isoDay.split('-')
+    const y = Number(yStr)
+    const m = Number(mStr)
+    const d = Number(dStr)
+    if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) {
+        return new Date(Date.UTC(2026, 0, 1))
+    }
+    return new Date(Date.UTC(y, m - 1, d))
+}
+
+export function formatUtcIsoDate(date: Date): string {
+    const y = date.getUTCFullYear()
+    const m = String(date.getUTCMonth() + 1).padStart(2, '0')
+    const d = String(date.getUTCDate()).padStart(2, '0')
+    return `${y}-${m}-${d}`
+}
+
+export function computeDateWindowRange(
+    period: DatePeriod,
+    anchorIso: string,
+): { start: string; end: string } {
+    const anchor = parseUtcIsoDate(anchorIso)
+    if (period === 'day') {
+        const day = formatUtcIsoDate(anchor)
+        return { start: day, end: day }
+    }
+    if (period === 'week') {
+        const sunday = new Date(anchor)
+        sunday.setUTCDate(anchor.getUTCDate() - anchor.getUTCDay())
+        const saturday = new Date(sunday)
+        saturday.setUTCDate(sunday.getUTCDate() + 6)
+        return {
+            start: formatUtcIsoDate(sunday),
+            end: formatUtcIsoDate(saturday),
+        }
+    }
+    if (period === 'quarter') {
+        const quarterStartMonth = Math.floor(anchor.getUTCMonth() / 3) * 3
+        const start = new Date(Date.UTC(anchor.getUTCFullYear(), quarterStartMonth, 1))
+        const end = new Date(Date.UTC(anchor.getUTCFullYear(), quarterStartMonth + 3, 0))
+        return {
+            start: formatUtcIsoDate(start),
+            end: formatUtcIsoDate(end),
+        }
+    }
+    const start = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth(), 1))
+    const end = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth() + 1, 0))
+    return {
+        start: formatUtcIsoDate(start),
+        end: formatUtcIsoDate(end),
+    }
+}
+
+export function shiftDateWindowRange(
+    period: DatePeriod,
+    currentStartIso: string,
+    delta: -1 | 1,
+): { start: string; end: string } {
+    const d = parseUtcIsoDate(currentStartIso)
+    if (period === 'day') {
+        d.setUTCDate(d.getUTCDate() + delta)
+    } else if (period === 'week') {
+        d.setUTCDate(d.getUTCDate() + delta * 7)
+    } else if (period === 'quarter') {
+        d.setUTCMonth(d.getUTCMonth() + delta * 3, 1)
+    } else {
+        d.setUTCMonth(d.getUTCMonth() + delta, 1)
+    }
+    return computeDateWindowRange(period, formatUtcIsoDate(d))
+}
+
+export function formatDateWindowLabel(
+    startIso: string,
+    endIso: string,
+    period: DatePeriod,
+    locale = 'en',
+): string {
+    const startDate = parseUtcIsoDate(startIso)
+    if (period === 'day') {
+        return getCachedDateFormatter(locale, {
+            weekday: 'short',
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric',
+            timeZone: 'UTC',
+        }).format(startDate)
+    }
+    if (period === 'week') {
+        const endDate = parseUtcIsoDate(endIso || startIso)
+        const startText = getCachedDateFormatter(locale, {
+            month: 'short',
+            day: 'numeric',
+            timeZone: 'UTC',
+        }).format(startDate)
+        const endText = getCachedDateFormatter(locale, {
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric',
+            timeZone: 'UTC',
+        }).format(endDate)
+        return `${startText} – ${endText}`
+    }
+    if (period === 'quarter') {
+        const q = Math.floor(startDate.getUTCMonth() / 3) + 1
+        return `Q${q} ${startDate.getUTCFullYear()}`
+    }
+    return getCachedDateFormatter(locale, {
+        month: 'long',
+        year: 'numeric',
+        timeZone: 'UTC',
+    }).format(startDate)
+}
+
+export function parseRowTimestamp(raw: unknown): number | null {
+    if (raw === null || raw === undefined || raw === '') {
+        return null
+    }
+    if (raw instanceof Date) {
+        const ms = raw.getTime()
+        return Number.isFinite(ms) ? ms : null
+    }
+    const ms = Date.parse(String(raw))
+    return Number.isFinite(ms) ? ms : null
+}
+
+export function compareRowsChronologically<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+>(
+    rows: readonly TableRow<TCells>[],
+    primaryDateCol: string | null | undefined,
+    secondaryDateCol?: string | null,
+): TableRow<TCells>[] {
+    if (!primaryDateCol && !secondaryDateCol) {
+        return [...rows]
+    }
+    return rows
+        .map((row, index) => ({
+            row,
+            index,
+            primaryMs: primaryDateCol ? parseRowTimestamp(row.cells[primaryDateCol]) : null,
+            secondaryMs: secondaryDateCol ? parseRowTimestamp(row.cells[secondaryDateCol]) : null,
+        }))
+        .sort((a, b) => {
+            if (a.primaryMs !== null && b.primaryMs !== null) {
+                if (a.primaryMs !== b.primaryMs) {
+                    return a.primaryMs - b.primaryMs
+                }
+            } else if (a.primaryMs !== null) {
+                return -1
+            } else if (b.primaryMs !== null) {
+                return 1
+            }
+
+            if (a.secondaryMs !== null && b.secondaryMs !== null && a.secondaryMs !== b.secondaryMs) {
+                return a.secondaryMs - b.secondaryMs
+            }
+            if (a.secondaryMs !== null && b.secondaryMs === null) {
+                return -1
+            }
+            if (a.secondaryMs === null && b.secondaryMs !== null) {
+                return 1
+            }
+
+            return a.index - b.index
+        })
+        .map((entry) => entry.row)
 }

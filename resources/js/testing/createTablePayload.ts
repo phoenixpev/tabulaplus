@@ -267,6 +267,9 @@ function buildPaginationMeta(
             has_more: simpleOverride?.has_more ?? override?.has_more ?? false,
             has_previous:
                 simpleOverride?.has_previous ?? override?.has_previous ?? resolvedPage > 1,
+            ...(override?.date_window !== undefined
+                ? { date_window: override.date_window }
+                : {}),
         }
         return meta
     }
@@ -305,6 +308,9 @@ function buildPaginationMeta(
                 cursorOverride?.has_more ?? override?.has_more ?? nextCursor !== null,
             has_previous:
                 cursorOverride?.has_previous ?? override?.has_previous ?? prevCursor !== null,
+            ...(override?.date_window !== undefined
+                ? { date_window: override.date_window }
+                : {}),
         }
         return meta
     }
@@ -337,6 +343,9 @@ function buildPaginationMeta(
         prev_cursor: null,
         has_more: offsetOverride?.has_more ?? resolvedPage < resolvedLastPage,
         has_previous: offsetOverride?.has_previous ?? resolvedPage > 1,
+        ...(override?.date_window !== undefined
+            ? { date_window: override.date_window }
+            : {}),
     }
     return meta
 }
@@ -438,6 +447,9 @@ export function createTablePayload(
         columns,
         filters,
         row_actions: schemaOverride?.row_actions ?? [],
+        ...(schemaOverride?.row_actions_menu !== undefined
+            ? { row_actions_menu: schemaOverride.row_actions_menu }
+            : {}),
         bulk_actions: schemaOverride?.bulk_actions ?? [],
         exports: schemaOverride?.exports ?? null,
         ...(schemaOverride?.imports !== undefined ? { imports: schemaOverride.imports } : {}),
@@ -450,6 +462,9 @@ export function createTablePayload(
         preference_driver: schemaOverride?.preference_driver ?? 'null',
         ...(schemaOverride?.state_driver !== undefined
             ? { state_driver: schemaOverride.state_driver }
+            : {}),
+        ...(schemaOverride?.url_history_mode !== undefined
+            ? { url_history_mode: schemaOverride.url_history_mode }
             : {}),
         ...(schemaOverride?.command_palette !== undefined
             ? { command_palette: schemaOverride.command_palette }
@@ -484,6 +499,15 @@ export function createTablePayload(
         mode: stateOverride?.mode ?? 'table',
         now: stateOverride?.now ?? '2026-01-01T00:00:00.000Z',
         timezone: stateOverride?.timezone ?? schema.timezone,
+        ...(stateOverride?.date_start !== undefined
+            ? { date_start: stateOverride.date_start }
+            : {}),
+        ...(stateOverride?.date_end !== undefined
+            ? { date_end: stateOverride.date_end }
+            : {}),
+        ...(stateOverride?.date_period !== undefined
+            ? { date_period: stateOverride.date_period }
+            : {}),
     }
 
     const dynamicOverride = overrides.dynamic

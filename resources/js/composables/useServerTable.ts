@@ -40,7 +40,15 @@ import {
     type RowSelectionState,
     type SortingState,
 } from '@tanstack/vue-table'
-import { formatDate, formatNumber, translate } from '../formatters'
+import {
+    computeDateWindowRange,
+    formatDate,
+    formatNumber,
+    formatUtcIsoDate,
+    shiftDateWindowRange,
+    toIsoDateString,
+    translate,
+} from '../formatters'
 import { useTabulaContext } from '../plugin'
 import { resolveRegisteredCellComponent } from '../registry/componentRegistry'
 import { resolveRegisteredViewModeComponent } from '../registry/viewModeRegistry'
@@ -66,6 +74,7 @@ import type {
 import type {
     ActionSchema,
     ColumnSchema,
+    DatePeriod,
     FilterOption,
     FilterSchema,
     IncludeSection,
@@ -148,6 +157,9 @@ function cloneQueryState(state: TableQueryState): TableQueryState {
         mode: state.mode,
         now: state.now,
         timezone: state.timezone,
+        ...(state.date_start !== undefined ? { date_start: state.date_start } : {}),
+        ...(state.date_end !== undefined ? { date_end: state.date_end } : {}),
+        ...(state.date_period !== undefined ? { date_period: state.date_period } : {}),
     }
 }
 
@@ -257,6 +269,9 @@ function resetFingerprint(state: TableQueryState): string {
         group_by: state.group_by,
         view: state.view,
         mode: state.mode,
+        date_start: state.date_start ?? null,
+        date_end: state.date_end ?? null,
+        date_period: state.date_period ?? null,
     })
 }
 
@@ -313,6 +328,18 @@ function extractInitialRowPinning(rows: readonly TableRow[]): RowPinningState {
         }
     }
     return { top, bottom }
+}
+
+function extractInitialPinnedRowCache<TRow extends TableRow>(
+    rowsList: readonly TRow[],
+): Record<string, TRow> {
+    const cache: Record<string, TRow> = {}
+    for (const row of rowsList) {
+        if (row._pinned === 'top' || row._pinned === 'bottom') {
+            cache[row._key] = row
+        }
+    }
+    return cache
 }
 
 function formatFilterChipValue(
@@ -448,8 +475,12 @@ export function useServerTable<
     })
     const expanded = shallowRef<ExpandedState>({})
     const rowPinning = shallowRef<RowPinningState>(extractInitialRowPinning(initialSnapshot.data))
+    const pinnedRowCache = shallowRef<Record<string, TableRow<TCells>>>(
+        extractInitialPinnedRowCache(initialSnapshot.data),
+    )
     const rowSelection = shallowRef<RowSelectionState>({})
     const manuallyUnpinnedKeys = new Set<string>()
+    let currentTableName = initialSnapshot.schema.name
 
     const activeViewId = shallowRef<string | null>(initialSnapshot.state.view ?? null)
     const localServerViews = shallowRef<readonly SavedViewSchema[] | null>(null)
@@ -611,6 +642,10 @@ export function useServerTable<
             : ['counts', 'summaries', 'groups']
     })
 
+    const resolvedHistoryMode = computed<'push' | 'replace'>(
+        () => options.urlHistoryMode ?? liveSchema.value.url_history_mode ?? 'replace',
+    )
+
     const rawConnection = resolvedTransport.connect<TableRow<TCells>>({
         initial: initialSource,
         queryState: readonlyQueryState,
@@ -618,6 +653,7 @@ export function useServerTable<
         endpoints,
         schemaHash,
         httpClient,
+        urlHistoryMode: resolvedHistoryMode,
         include: activeInclude,
         ...(options.staleTime !== undefined ? { staleTime: options.staleTime } : {}),
         onPayload(payload) {
@@ -638,6 +674,12 @@ export function useServerTable<
                 accumulatedRows.value = accumulatedRows.value.map((row) =>
                     row._key === rowKey ? nextRow : row,
                 )
+            }
+            if (rowKey in pinnedRowCache.value) {
+                pinnedRowCache.value = {
+                    ...pinnedRowCache.value,
+                    [rowKey]: nextRow,
+                }
             }
             prevRowSnapshots.set(rowKey, rowSignature(nextRow))
         },
@@ -663,13 +705,62 @@ export function useServerTable<
         clearPendingSearchTimer()
         searchInput.value = restored.search
         activeViewId.value = restored.view
+        prevResetKey = resetFingerprint(restored)
+        lastAppendedCursor = restored.cursor ?? null
+        isAppendingLoadMore.value = false
         queryState.value = restored
     })
+
+    function mergeRowPinningWithRows(nextRows: readonly TableRow<TCells>[]): void {
+        const currentTop = new Set(rowPinning.value.top)
+        const currentBottom = new Set(rowPinning.value.bottom)
+        const nextCache = { ...pinnedRowCache.value }
+        let pinningChanged = false
+        let cacheChanged = false
+
+        for (const row of nextRows) {
+            if (currentTop.has(row._key) || currentBottom.has(row._key)) {
+                if (nextCache[row._key] !== row) {
+                    nextCache[row._key] = row
+                    cacheChanged = true
+                }
+                continue
+            }
+            if (manuallyUnpinnedKeys.has(row._key)) {
+                continue
+            }
+            if (row._pinned === 'top') {
+                currentBottom.delete(row._key)
+                currentTop.add(row._key)
+                nextCache[row._key] = row
+                pinningChanged = true
+                cacheChanged = true
+            } else if (row._pinned === 'bottom') {
+                currentTop.delete(row._key)
+                currentBottom.add(row._key)
+                nextCache[row._key] = row
+                pinningChanged = true
+                cacheChanged = true
+            }
+        }
+
+        if (cacheChanged) {
+            pinnedRowCache.value = nextCache
+        }
+        if (pinningChanged) {
+            rowPinning.value = {
+                top: Array.from(currentTop),
+                bottom: Array.from(currentBottom),
+            }
+        }
+    }
 
     watch(
         () => toValue(initialSource),
         (nextInitial) => {
             clearPendingSearchTimer()
+            const isSameTable = nextInitial.schema.name === currentTableName
+            currentTableName = nextInitial.schema.name
             liveSchema.value = nextInitial.schema
             liveEndpoints.value = nextInitial.endpoints
             schemaHash.value = nextInitial.schema_hash
@@ -682,7 +773,13 @@ export function useServerTable<
             isAppendingLoadMore.value = false
             localOrderedKeys.value = null
             accumulatedRows.value = nextInitial.data
-            rowPinning.value = extractInitialRowPinning(nextInitial.data)
+            if (isSameTable) {
+                mergeRowPinningWithRows(nextInitial.data)
+            } else {
+                manuallyUnpinnedKeys.clear()
+                rowPinning.value = extractInitialRowPinning(nextInitial.data)
+                pinnedRowCache.value = extractInitialPinnedRowCache(nextInitial.data)
+            }
             prevRowSnapshots = new Map(
                 nextInitial.data.map((row) => [row._key, rowSignature(row)]),
             )
@@ -712,7 +809,7 @@ export function useServerTable<
 
         if (options.syncUrl !== false && resolvedTransport.mode !== 'inertia') {
             urlCoordinator.sync(next, liveSchema.value, {
-                historyMode: options.urlHistoryMode ?? 'replace',
+                historyMode: resolvedHistoryMode.value,
             })
         }
     }
@@ -818,33 +915,9 @@ export function useServerTable<
     watch(
         rows,
         (nextRows) => {
-            const currentTop = new Set(rowPinning.value.top)
-            const currentBottom = new Set(rowPinning.value.bottom)
-            let changed = false
-
-            for (const row of nextRows) {
-                if (manuallyUnpinnedKeys.has(row._key)) {
-                    continue
-                }
-                if (row._pinned === 'top' && !currentTop.has(row._key)) {
-                    currentBottom.delete(row._key)
-                    currentTop.add(row._key)
-                    changed = true
-                } else if (row._pinned === 'bottom' && !currentBottom.has(row._key)) {
-                    currentTop.delete(row._key)
-                    currentBottom.add(row._key)
-                    changed = true
-                }
-            }
-
-            if (changed) {
-                rowPinning.value = {
-                    top: Array.from(currentTop),
-                    bottom: Array.from(currentBottom),
-                }
-            }
+            mergeRowPinningWithRows(nextRows)
         },
-        { flush: 'sync' },
+        { immediate: true, flush: 'sync' },
     )
 
     const clientPrefs = useClientPreferences({
@@ -1178,10 +1251,49 @@ export function useServerTable<
         () => new Set(liveSchema.value.columns.filter((col) => col.sortable).map((col) => col.key)),
     )
 
+    const effectiveRowPinning = computed<RowPinningState>(() => {
+        const top = [...rowPinning.value.top]
+        const bottom = [...rowPinning.value.bottom]
+        if (liveSchema.value.selection.pin_selected_rows !== false) {
+            const existing = new Set([...top, ...bottom])
+            for (const key of Object.keys(tableActions.selectedRowCache.value)) {
+                if (!existing.has(key)) {
+                    top.push(key)
+                    existing.add(key)
+                }
+            }
+        }
+        return { top, bottom }
+    })
+
+    const tableGridRows = computed<readonly TableRow<TCells>[]>(() => {
+        const currentRows = rows.value
+        const currentKeys = new Set(currentRows.map((row) => row._key))
+        const extraRows: TableRow<TCells>[] = []
+        const addedKeys = new Set<string>()
+        const pinState = effectiveRowPinning.value
+        const allowSelectedPin = liveSchema.value.selection.pin_selected_rows !== false
+
+        for (const key of [...pinState.top, ...pinState.bottom]) {
+            if (currentKeys.has(key) || addedKeys.has(key)) {
+                continue
+            }
+            const cached =
+                pinnedRowCache.value[key] ??
+                (allowSelectedPin ? tableActions.selectedRowCache.value[key] : undefined)
+            if (cached) {
+                extraRows.push(cached)
+                addedKeys.add(key)
+            }
+        }
+
+        return extraRows.length > 0 ? [...extraRows, ...currentRows] : currentRows
+    })
+
     const table = useTable<ServerTableFeatures, TableRow<TCells>>({
         features: serverTableFeatures,
         columns: tableColumns,
-        data: rows,
+        data: tableGridRows,
         getRowId: (row) => row._key,
         manualPagination: true,
         manualSorting: true,
@@ -1196,9 +1308,12 @@ export function useServerTable<
         enableRowPinning: computed(
             () =>
                 liveSchema.value.capabilities.row_pinning ||
-                rows.value.some((row) => row._pinned === 'top' || row._pinned === 'bottom'),
+                rows.value.some((row) => row._pinned === 'top' || row._pinned === 'bottom') ||
+                Object.keys(pinnedRowCache.value).length > 0 ||
+                (liveSchema.value.selection.pin_selected_rows !== false &&
+                    Object.keys(tableActions.selectedRowCache.value).length > 0),
         ),
-        keepPinnedRows: true,
+        keepPinnedRows: false,
         enableRowSelection: (row) => tableActions.isRowSelectable(row.original),
         columnResizeDirection: computed<ColumnResizeDirection>(() => liveSchema.value.dir),
         pageCount,
@@ -1213,7 +1328,7 @@ export function useServerTable<
             columnPinning: columnPinning.value,
             columnSizing: columnSizing.value,
             expanded: expanded.value,
-            rowPinning: rowPinning.value,
+            rowPinning: effectiveRowPinning.value,
             rowSelection: rowSelection.value,
         })),
         onPaginationChange: (updater) => {
@@ -1610,6 +1725,82 @@ export function useServerTable<
 
     function reorderColumns(keys: string[]): void {
         columnOrder.value = [...keys]
+    }
+
+    function getColumnPinZone(key: string): 'start' | 'end' | 'center' {
+        if (columnPinning.value.start.includes(key)) {
+            return 'start'
+        }
+        if (columnPinning.value.end.includes(key)) {
+            return 'end'
+        }
+        return 'center'
+    }
+
+    function moveColumn(sourceKey: string, targetKey: string): void {
+        if (!liveSchema.value.capabilities.column_ordering || sourceKey === targetKey) {
+            return
+        }
+        const sourceCol = liveSchema.value.columns.find((col) => col.key === sourceKey)
+        const targetCol = liveSchema.value.columns.find((col) => col.key === targetKey)
+        if (!sourceCol || !targetCol) {
+            return
+        }
+        if (sourceCol.meta?.['locked'] === true || targetCol.meta?.['locked'] === true) {
+            return
+        }
+        const sourceZone = getColumnPinZone(sourceKey)
+        const targetZone = getColumnPinZone(targetKey)
+        if (sourceZone !== targetZone) {
+            return
+        }
+
+        const currentOrder =
+            columnOrder.value.length > 0
+                ? [...columnOrder.value]
+                : liveSchema.value.columns.map((col) => col.key)
+        const fromIdx = currentOrder.indexOf(sourceKey)
+        const toIdx = currentOrder.indexOf(targetKey)
+        if (fromIdx < 0 || toIdx < 0) {
+            return
+        }
+
+        const nextOrder = [...currentOrder]
+        const [moved] = nextOrder.splice(fromIdx, 1)
+        if (moved === undefined) {
+            return
+        }
+        nextOrder.splice(toIdx, 0, moved)
+        columnOrder.value = nextOrder
+
+        if (sourceZone === 'start') {
+            const nextStart = [...columnPinning.value.start]
+            const sFrom = nextStart.indexOf(sourceKey)
+            const sTo = nextStart.indexOf(targetKey)
+            if (sFrom >= 0 && sTo >= 0) {
+                const [pinnedMoved] = nextStart.splice(sFrom, 1)
+                if (pinnedMoved !== undefined) {
+                    nextStart.splice(sTo, 0, pinnedMoved)
+                    columnPinning.value = { ...columnPinning.value, start: nextStart }
+                }
+            }
+        } else if (sourceZone === 'end') {
+            const nextEnd = [...columnPinning.value.end]
+            const eFrom = nextEnd.indexOf(sourceKey)
+            const eTo = nextEnd.indexOf(targetKey)
+            if (eFrom >= 0 && eTo >= 0) {
+                const [pinnedMoved] = nextEnd.splice(eFrom, 1)
+                if (pinnedMoved !== undefined) {
+                    nextEnd.splice(eTo, 0, pinnedMoved)
+                    columnPinning.value = { ...columnPinning.value, end: nextEnd }
+                }
+            }
+        }
+
+        const driver = liveSchema.value.preference_driver
+        if (driver === 'session' || driver === 'database') {
+            void clientPrefs.savePreferences()
+        }
     }
 
     function pinColumn(key: string, position: PinPosition | false): void {
@@ -2727,6 +2918,117 @@ export function useServerTable<
         commitQueryState({ mode: key })
     }
 
+    const isDatePaginated = computed<boolean>(() => {
+        const active = activeViewMode.value
+        if (active?.date_paginated === false) {
+            return false
+        }
+        return Boolean(
+            active?.date_paginated === true ||
+                viewMode.value === 'calendar' ||
+                viewMode.value === 'timeline' ||
+                active?.component === 'tabula:view-calendar' ||
+                active?.component === 'tabula:view-timeline',
+        )
+    })
+
+    function resolveEffectiveDatePeriod(): DatePeriod {
+        const statePeriod = queryState.value.date_period
+        if (statePeriod) {
+            return statePeriod
+        }
+        const metaPeriod = meta.value.date_window?.period
+        if (metaPeriod) {
+            return metaPeriod
+        }
+        const viewDefault = activeViewMode.value?.props?.['default_mode']
+        if (
+            viewDefault === 'day' ||
+            viewDefault === 'week' ||
+            viewDefault === 'month' ||
+            viewDefault === 'quarter'
+        ) {
+            return viewDefault
+        }
+        return 'month'
+    }
+
+    function resolveTodayIso(): string {
+        return toIsoDateString(queryState.value.now) ?? formatUtcIsoDate(new Date())
+    }
+
+    function setDateWindow(start: string, end: string, period?: DatePeriod): void {
+        commitQueryState({
+            date_start: start,
+            date_end: end,
+            ...(period !== undefined ? { date_period: period } : {}),
+            page: 1,
+            cursor: null,
+        })
+    }
+
+    function setDatePeriod(period: DatePeriod, anchorIso?: string): void {
+        const anchor =
+            anchorIso ??
+            meta.value.date_window?.start ??
+            toIsoDateString(queryState.value.date_start) ??
+            resolveTodayIso()
+        const range = computeDateWindowRange(period, anchor)
+        setDateWindow(range.start, range.end, period)
+    }
+
+    function previousDateWindow(): void {
+        const period = resolveEffectiveDatePeriod()
+        const win = meta.value.date_window
+        const matchesServerWindow =
+            win !== null &&
+            win !== undefined &&
+            win.prev_start !== '' &&
+            win.prev_end !== '' &&
+            (!queryState.value.date_start || queryState.value.date_start === win.start) &&
+            (!queryState.value.date_period || queryState.value.date_period === win.period)
+
+        if (matchesServerWindow) {
+            setDateWindow(win.prev_start, win.prev_end, win.period)
+            return
+        }
+
+        const anchorStart =
+            toIsoDateString(queryState.value.date_start) ?? win?.start ?? resolveTodayIso()
+        const currentRange = computeDateWindowRange(period, anchorStart)
+        const prevRange = shiftDateWindowRange(period, currentRange.start, -1)
+        setDateWindow(prevRange.start, prevRange.end, period)
+    }
+
+    function nextDateWindow(): void {
+        const period = resolveEffectiveDatePeriod()
+        const win = meta.value.date_window
+        const matchesServerWindow =
+            win !== null &&
+            win !== undefined &&
+            win.next_start !== '' &&
+            win.next_end !== '' &&
+            (!queryState.value.date_start || queryState.value.date_start === win.start) &&
+            (!queryState.value.date_period || queryState.value.date_period === win.period)
+
+        if (matchesServerWindow) {
+            setDateWindow(win.next_start, win.next_end, win.period)
+            return
+        }
+
+        const anchorStart =
+            toIsoDateString(queryState.value.date_start) ?? win?.start ?? resolveTodayIso()
+        const currentRange = computeDateWindowRange(period, anchorStart)
+        const nextRange = shiftDateWindowRange(period, currentRange.start, 1)
+        setDateWindow(nextRange.start, nextRange.end, period)
+    }
+
+    function goToTodayDateWindow(period?: DatePeriod): void {
+        const targetPeriod = period ?? resolveEffectiveDatePeriod()
+        const range = computeDateWindowRange(targetPeriod, resolveTodayIso())
+        setDateWindow(range.start, range.end, targetPeriod)
+    }
+
     function resolveViewModeComponent(modeKey?: string): Component {
         const targetKey = modeKey ?? viewMode.value
         const matched = liveSchema.value.view_modes.find((m) => m.key === targetKey)
@@ -2779,15 +3081,28 @@ export function useServerTable<
     function pinRow(rowKey: string, position: 'top' | 'bottom' | false): void {
         const nextTop = rowPinning.value.top.filter((key) => key !== rowKey)
         const nextBottom = rowPinning.value.bottom.filter((key) => key !== rowKey)
-        if (position === 'top') {
-            nextTop.push(rowKey)
+        const nextCache = { ...pinnedRowCache.value }
+
+        if (position === 'top' || position === 'bottom') {
+            if (position === 'top') {
+                nextTop.push(rowKey)
+            } else {
+                nextBottom.push(rowKey)
+            }
             manuallyUnpinnedKeys.delete(rowKey)
-        } else if (position === 'bottom') {
-            nextBottom.push(rowKey)
-            manuallyUnpinnedKeys.delete(rowKey)
+            const found =
+                rows.value.find((row) => row._key === rowKey) ??
+                tableActions.selectedRowCache.value[rowKey] ??
+                nextCache[rowKey]
+            if (found) {
+                nextCache[rowKey] = found
+            }
         } else {
             manuallyUnpinnedKeys.add(rowKey)
+            delete nextCache[rowKey]
         }
+
+        pinnedRowCache.value = nextCache
         rowPinning.value = { top: nextTop, bottom: nextBottom }
     }
 
@@ -3060,6 +3375,7 @@ export function useServerTable<
         prefetchNextPage,
         setColumnVisible,
         reorderColumns,
+        moveColumn,
         pinColumn,
         setDensity,
         setWrapMode,
@@ -3140,6 +3456,7 @@ export function useServerTable<
         selectedKeys: tableActions.selectedKeys,
         selectedCount: tableActions.selectedCount,
         selectedRowsOnPage: tableActions.selectedRowsOnPage,
+        selectedRowCache: tableActions.selectedRowCache,
         selectAllMatching: tableActions.selectAllMatching,
         excludedKeys: tableActions.excludedKeys,
         activeSelectionCohort: tableActions.activeSelectionCohort,
@@ -3183,6 +3500,12 @@ export function useServerTable<
         activeViewMode,
         viewMode,
         setViewMode,
+        isDatePaginated,
+        setDateWindow,
+        setDatePeriod,
+        previousDateWindow,
+        nextDateWindow,
+        goToTodayDateWindow,
         resolveViewModeComponent,
         groupBy,
         setGroupBy,
@@ -3203,6 +3526,7 @@ export function useServerTable<
         commitBatchChanges: batchEditing.commitBatchChanges,
         discardBatchChanges: batchEditing.discardBatchChanges,
         pinRow,
+        pinnedRowCache: pinnedRowCache as Readonly<Ref<Record<string, TableRow<TCells>>>>,
         isCommandPaletteOpen: isCommandPaletteOpen as Readonly<Ref<boolean>>,
         openCommandPalette,
         closeCommandPalette,

@@ -110,7 +110,29 @@ function canonicalizeJsonValue(value: unknown): unknown {
 }
 
 export function serializeQueryStateKey(state: TableQueryState): string {
-    return JSON.stringify(canonicalizeJsonValue(state))
+    const normalized: Record<string, unknown> = { ...state }
+    if (
+        normalized['date_start'] === null ||
+        normalized['date_start'] === undefined ||
+        normalized['date_start'] === ''
+    ) {
+        delete normalized['date_start']
+    }
+    if (
+        normalized['date_end'] === null ||
+        normalized['date_end'] === undefined ||
+        normalized['date_end'] === ''
+    ) {
+        delete normalized['date_end']
+    }
+    if (
+        normalized['date_period'] === null ||
+        normalized['date_period'] === undefined ||
+        normalized['date_period'] === ''
+    ) {
+        delete normalized['date_period']
+    }
+    return JSON.stringify(canonicalizeJsonValue(normalized))
 }
 
 function isEmptyQueryValue(value: unknown): boolean {
@@ -229,6 +251,18 @@ export function buildFlatQueryParams(
 
     if (state.timezone !== '') {
         params.set('timezone', state.timezone)
+    }
+
+    if (state.date_start !== undefined && state.date_start !== null && state.date_start !== '') {
+        params.set('date_start', state.date_start)
+    }
+
+    if (state.date_end !== undefined && state.date_end !== null && state.date_end !== '') {
+        params.set('date_end', state.date_end)
+    }
+
+    if (state.date_period !== undefined && state.date_period !== null) {
+        params.set('date_period', state.date_period)
     }
 
     if (include !== undefined) {

@@ -80,6 +80,7 @@ export interface UseTableActionsReturn<
     selectedKeys: ComputedRef<string[]>
     selectedCount: ComputedRef<number>
     selectedRowsOnPage: ComputedRef<readonly TableRow<TCells>[]>
+    selectedRowCache: Readonly<Ref<Record<string, TableRow<TCells>>>>
     selectAllMatching: Readonly<Ref<boolean>>
     excludedKeys: ComputedRef<string[]>
     activeSelectionCohort: ComputedRef<Record<string, unknown> | null>
@@ -212,6 +213,9 @@ function toNonPaginatedQueryState(state: TableQueryState): NonPaginatedTableQuer
         mode: state.mode,
         now: state.now,
         timezone: state.timezone,
+        ...(state.date_start ? { date_start: state.date_start } : {}),
+        ...(state.date_end ? { date_end: state.date_end } : {}),
+        ...(state.date_period ? { date_period: state.date_period } : {}),
     }
 }
 
@@ -301,6 +305,7 @@ export function useTableActions<
     const selectAllMatching = shallowRef(false)
     const excludedKeySet = shallowRef<ReadonlySet<string>>(new Set())
     const pinnedCohort = shallowRef<Record<string, unknown> | null>(null)
+    const selectedRowCache = shallowRef<Record<string, TableRow<TCells>>>({})
 
     const serverSelectionSummary = shallowRef<TableSummaries | null>(null)
     const serverSelectionSummaryCount = shallowRef<number | null>(null)
@@ -460,6 +465,7 @@ export function useTableActions<
 
         let targetCohort = resolveInitialTargetCohort()
         const seeded: RowSelectionState = {}
+        const seededCache: Record<string, TableRow<TCells>> = {}
 
         for (const key of candidateKeys) {
             const row = rowByKey.get(key)
@@ -471,6 +477,7 @@ export function useTableActions<
                     continue
                 }
                 seeded[key] = true
+                seededCache[key] = row
                 if (targetCohort === null) {
                     const extracted = extractTableCohortFromRow(row)
                     if (extracted !== null) {
@@ -484,6 +491,7 @@ export function useTableActions<
 
         if (Object.keys(seeded).length > 0) {
             options.rowSelection.value = seeded
+            selectedRowCache.value = seededCache
             pinnedCohort.value = targetCohort
         }
     }
@@ -542,7 +550,39 @@ export function useTableActions<
         { immediate: true },
     )
 
-    const selectedCount = computed<number>(() => {
+        watch(
+            () => [options.rows.value, selectedKeys.value, selectAllMatching.value] as const,
+            ([currentRows, keys, allMatching]) => {
+                if (allMatching) {
+                    return
+                }
+                const keySet = new Set(keys)
+                const nextCache: Record<string, TableRow<TCells>> = {}
+                let changed = false
+
+                for (const [cachedKey, cachedRow] of Object.entries(selectedRowCache.value)) {
+                    if (keySet.has(cachedKey)) {
+                        nextCache[cachedKey] = cachedRow
+                    } else {
+                        changed = true
+                    }
+                }
+
+                for (const row of currentRows) {
+                    if (keySet.has(row._key) && nextCache[row._key] !== row) {
+                        nextCache[row._key] = row
+                        changed = true
+                    }
+                }
+
+                if (changed) {
+                    selectedRowCache.value = nextCache
+                }
+            },
+            { immediate: true, flush: 'sync' },
+        )
+
+        const selectedCount = computed<number>(() => {
         if (selectAllMatching.value) {
             if (serverSelectionSummaryCount.value !== null) {
                 return serverSelectionSummaryCount.value
@@ -634,17 +674,21 @@ export function useTableActions<
         }
 
         const nextSelection: RowSelectionState = { ...options.rowSelection.value }
+        const nextCache = { ...selectedRowCache.value }
         if (nextChecked) {
             if (pinnedCohort.value === null && Object.keys(nextSelection).length === 0) {
                 pinnedCohort.value = extractTableCohortFromRow(row)
             }
             nextSelection[row._key] = true
+            nextCache[row._key] = row
         } else {
             delete nextSelection[row._key]
+            delete nextCache[row._key]
             if (Object.keys(nextSelection).length === 0) {
                 pinnedCohort.value = null
             }
         }
+        selectedRowCache.value = nextCache
         options.rowSelection.value = nextSelection
     }
 
@@ -682,13 +726,16 @@ export function useTableActions<
         }
 
         const nextSelection: RowSelectionState = { ...options.rowSelection.value }
+        const nextCache = { ...selectedRowCache.value }
         if (!nextChecked) {
             for (const row of options.rows.value) {
                 delete nextSelection[row._key]
+                delete nextCache[row._key]
             }
             if (Object.keys(nextSelection).length === 0) {
                 pinnedCohort.value = null
             }
+            selectedRowCache.value = nextCache
             options.rowSelection.value = nextSelection
             return
         }
@@ -707,8 +754,10 @@ export function useTableActions<
         for (const row of options.rows.value) {
             if (isRowSelectableWithCohort(row, targetCohort)) {
                 nextSelection[row._key] = true
+                nextCache[row._key] = row
             }
         }
+        selectedRowCache.value = nextCache
         options.rowSelection.value = nextSelection
     }
 
@@ -721,12 +770,14 @@ export function useTableActions<
         }
         selectAllMatching.value = true
         excludedKeySet.value = new Set()
+        selectedRowCache.value = {}
         syncPageSelectionForAllMatching()
     }
 
     function clearSelection(): void {
         selectAllMatching.value = false
         excludedKeySet.value = new Set()
+        selectedRowCache.value = {}
         options.rowSelection.value = {}
         pinnedCohort.value = null
         serverSelectionSummary.value = null
@@ -1952,6 +2003,7 @@ export function useTableActions<
         selectedKeys,
         selectedCount,
         selectedRowsOnPage,
+        selectedRowCache: selectedRowCache as Readonly<Ref<Record<string, TableRow<TCells>>>>,
         selectAllMatching: selectAllMatching as Readonly<Ref<boolean>>,
         excludedKeys,
         activeSelectionCohort,

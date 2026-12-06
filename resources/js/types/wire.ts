@@ -1,6 +1,7 @@
 import type {
     ActionResultStatus,
     ActionSchema,
+    DatePeriod,
     SemanticTone,
     TableDensity,
     TableSchema,
@@ -12,6 +13,18 @@ import type {
     SortClause,
     TableQueryState,
 } from './state'
+
+export interface DateWindowMeta {
+    period: DatePeriod
+    date_column: string
+    start: string
+    end: string
+    prev_start: string
+    prev_end: string
+    next_start: string
+    next_end: string
+    label: string
+}
 
 export interface OffsetPaginationMeta {
     mode: 'offset'
@@ -27,6 +40,7 @@ export interface OffsetPaginationMeta {
     prev_cursor: null
     has_more: boolean
     has_previous: boolean
+    date_window?: DateWindowMeta | null | undefined
 }
 
 export interface SimplePaginationMeta {
@@ -43,6 +57,7 @@ export interface SimplePaginationMeta {
     prev_cursor?: null | undefined
     has_more: boolean
     has_previous: boolean
+    date_window?: DateWindowMeta | null | undefined
 }
 
 export interface CursorPaginationMeta {
@@ -59,6 +74,7 @@ export interface CursorPaginationMeta {
     prev_cursor: string | null
     has_more: boolean
     has_previous: boolean
+    date_window?: DateWindowMeta | null | undefined
 }
 
 export type PaginationMeta =

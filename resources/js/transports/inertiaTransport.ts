@@ -121,6 +121,18 @@ function buildInertiaVisitParams(
         inner['mode'] = state.mode
     }
 
+    if (state.date_start !== undefined && state.date_start !== null && state.date_start !== '') {
+        inner['date_start'] = state.date_start
+    }
+
+    if (state.date_end !== undefined && state.date_end !== null && state.date_end !== '') {
+        inner['date_end'] = state.date_end
+    }
+
+    if (state.date_period !== undefined && state.date_period !== null) {
+        inner['date_period'] = state.date_period
+    }
+
     if (schema.url_param_prefix !== null && schema.url_param_prefix !== '') {
         return Object.keys(inner).length > 0
             ? { [schema.url_param_prefix]: inner }
@@ -196,12 +208,17 @@ export function createInertiaTransport(
                 const seq = ++requestSeq
                 const params = buildInertiaVisitParams(state, context.schema.value)
                 const inertiaProp = context.schema.value.inertia_prop
+                const historyMode =
+                    toValue(context.urlHistoryMode) ??
+                    options.urlHistoryMode ??
+                    context.schema.value.url_history_mode ??
+                    'replace'
 
                 router.get(resolvePageUrl(), params, {
                     only: [inertiaProp],
                     preserveState: true,
                     preserveScroll: true,
-                    replace: true,
+                    replace: historyMode !== 'push',
                     onCancelToken: (token) => {
                         if (seq === requestSeq) {
                             activeCancelToken = token
