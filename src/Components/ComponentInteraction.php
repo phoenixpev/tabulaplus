@@ -15,6 +15,7 @@ use ReflectionFunction;
 use ReflectionNamedType;
 use Tabula\Actions\ActionConfirm;
 use Tabula\Columns\Column;
+use Tabula\Support\FriendlyValidationMessages;
 
 /**
  * Declares a named, authorized, validated backend interaction on a CellComponent or RowComponent.
@@ -25,6 +26,14 @@ final class ComponentInteraction implements JsonSerializable
 {
     /** @var array<int|string, mixed>|Closure */
     private array|Closure $rules = [];
+
+    /** @var array<int|string, mixed>|Closure */
+    private array|Closure $messages = [];
+
+    /** @var array<string, string>|Closure */
+    private array|Closure $attributes = [];
+
+    private ?string $attributeLabel = null;
 
     private bool|Closure $authorize = true;
 
@@ -65,6 +74,46 @@ final class ComponentInteraction implements JsonSerializable
         $this->rules = $rules;
 
         return $this;
+    }
+
+    /**
+     * @param  array<int|string, mixed>|Closure  $messages
+     */
+    public function messages(array|Closure $messages): static
+    {
+        $this->messages = $messages;
+
+        return $this;
+    }
+
+    /**
+     * @param  array<int|string, mixed>|Closure  $messages
+     */
+    public function validationMessages(array|Closure $messages): static
+    {
+        return $this->messages($messages);
+    }
+
+    /**
+     * @param  array<string, string>|Closure  $attributes
+     */
+    public function attributes(array|Closure $attributes): static
+    {
+        $this->attributes = $attributes;
+
+        return $this;
+    }
+
+    public function attributeLabel(?string $label): static
+    {
+        $this->attributeLabel = $label !== null && trim($label) !== '' ? trim($label) : null;
+
+        return $this;
+    }
+
+    public function getAttributeLabel(): ?string
+    {
+        return $this->attributeLabel;
     }
 
     public function authorize(bool|Closure $callback): self
@@ -218,23 +267,7 @@ final class ComponentInteraction implements JsonSerializable
      */
     public function resolveRules(mixed $row, Request $request): array
     {
-        $rawRules = $this->rules;
-
-        if ($rawRules instanceof Closure) {
-            $reflection = new ReflectionFunction($rawRules);
-            $params = $reflection->getParameters();
-
-            if ($params !== []) {
-                $firstType = $params[0]->getType();
-                $resolved = ($firstType instanceof ReflectionNamedType && $firstType->getName() === Request::class)
-                    ? $rawRules($request, $row)
-                    : $rawRules($row, $request);
-            } else {
-                $resolved = $rawRules();
-            }
-
-            $rawRules = is_array($resolved) ? $resolved : [];
-        }
+        $rawRules = $this->resolveClosureArray($this->rules, $row, $request);
 
         if ($rawRules === []) {
             return [];
@@ -249,21 +282,71 @@ final class ComponentInteraction implements JsonSerializable
     }
 
     /**
+     * Resolve custom validation error messages for the interaction payload.
+     *
+     * @param  TRow  $row
+     * @return array<int|string, mixed>
+     */
+    public function resolveMessages(mixed $row, Request $request): array
+    {
+        return $this->resolveClosureArray($this->messages, $row, $request);
+    }
+
+    /**
+     * Resolve custom attribute labels for the interaction payload.
+     *
+     * @param  TRow  $row
+     * @return array<string, string>
+     */
+    public function resolveAttributes(mixed $row, Request $request): array
+    {
+        $resolved = $this->resolveClosureArray($this->attributes, $row, $request);
+        $normalized = [];
+
+        foreach ($resolved as $key => $value) {
+            if (is_string($key) && is_string($value)) {
+                $normalized[$key] = $value;
+            }
+        }
+
+        return $normalized;
+    }
+
+    /**
      * Validate the interaction payload, returning validated input or throwing ValidationException.
      *
      * @param  array<string, mixed>  $payload
      * @param  TRow  $row
+     * @param  list<string>|null  $validateOnly
      * @return array<string, mixed>
      */
-    public function validatePayload(array $payload, mixed $row, Request $request, ?array $validateOnly = null): array
-    {
+    public function validatePayload(
+        array $payload,
+        mixed $row,
+        Request $request,
+        ?array $validateOnly = null,
+        ?string $defaultAttributeLabel = null,
+    ): array {
         $rules = $this->resolveRules($row, $request);
 
         if ($rules === []) {
             return $payload;
         }
 
-        $validator = Validator::make($payload, $rules);
+        $effectiveLabel = $this->attributeLabel ?? $defaultAttributeLabel;
+        $attributes = $this->resolveAttributes($row, $request);
+
+        if ($effectiveLabel !== null && trim($effectiveLabel) !== '') {
+            $attributes = ['value' => trim($effectiveLabel), ...$attributes];
+        }
+
+        $messages = FriendlyValidationMessages::forRules(
+            $rules,
+            $this->resolveMessages($row, $request),
+            $attributes,
+        );
+
+        $validator = Validator::make($payload, $rules, $messages, $attributes);
 
         if ($validator->fails()) {
             if ($validateOnly !== null && $validateOnly !== []) {
@@ -354,5 +437,34 @@ final class ComponentInteraction implements JsonSerializable
         }
 
         return (bool) reset($map);
+    }
+
+    /**
+     * @param  array<int|string, mixed>|Closure  $source
+     * @param  TRow  $row
+     * @return array<int|string, mixed>
+     */
+    private function resolveClosureArray(array|Closure $source, mixed $row, Request $request): array
+    {
+        if (! $source instanceof Closure) {
+            return $source;
+        }
+
+        $reflection = new ReflectionFunction($source);
+        $params = $reflection->getParameters();
+
+        if ($params === []) {
+            $resolved = $source();
+        } else {
+            $firstType = $params[0]->getType();
+            $isRequestFirst = $firstType instanceof ReflectionNamedType
+                && ($firstType->getName() === Request::class || is_subclass_of($firstType->getName(), Request::class));
+
+            $resolved = $isRequestFirst
+                ? $source($request, $row)
+                : $source($row, $request);
+        }
+
+        return is_array($resolved) ? $resolved : [];
     }
 }
