@@ -319,12 +319,18 @@ describe('Tabula UX Polish & Enhancements', () => {
                 'Drag to resize column (double-click to auto-fit)',
             )
             expect(nameHandle.classes()).toContain('cursor-col-resize')
+            expect(nameHandle.classes()).toContain('w-3.5')
+            expect(nameHandle.classes()).not.toContain('w-2')
             expect(nameHandle.find('[data-tabula-resize-grip]').exists()).toBe(true)
             expect(wrapper.find('[data-tabula-resize-handle="notes"]').exists()).toBe(false)
 
             // Double-click auto-fits column width
             await nameHandle.trigger('dblclick')
             const nameTh = wrapper.find('th[data-tabula-draggable-column="name"]')
+            const notesTh = wrapper.find('th[data-tabula-draggable-column="notes"]')
+            expect(nameTh.classes()).toContain('pe-5')
+            expect(notesTh.classes()).not.toContain('pe-5')
+            expect(notesTh.classes()).not.toContain('pe-4')
             const autoWidth = Number.parseInt(
                 (nameTh.element as HTMLElement).style.width.replace('px', ''),
                 10,
@@ -369,7 +375,7 @@ describe('Tabula UX Polish & Enhancements', () => {
             expect(rtlWidth).toBeGreaterThan(150)
         })
 
-        it('reorders columns via drag-and-drop, persists via PreferenceStore, blocks locked/pinned-incompatible drops, and ignores resize handle drags', async () => {
+        it('reorders columns via dedicated drag handle, persists via PreferenceStore, blocks locked/pinned-incompatible drops, and ignores th or resize handle drags', async () => {
             const payload = createTablePayload({
                 schema: {
                     name: 'dnd_cols_table',
@@ -404,15 +410,36 @@ describe('Tabula UX Polish & Enhancements', () => {
             const nameTh = wrapper.find('th[data-tabula-draggable-column="name"]')
             const emailTh = wrapper.find('th[data-tabula-draggable-column="email"]')
             const idTh = wrapper.find('th[data-tabula-draggable-column="id"]')
-            expect(nameTh.attributes('draggable')).toBe('true')
-            expect(emailTh.attributes('draggable')).toBe('true')
-            // Locked column must not be draggable
+            // <th> elements act as drop targets and must NEVER be directly draggable
+            expect(nameTh.attributes('draggable')).toBeUndefined()
+            expect(emailTh.attributes('draggable')).toBeUndefined()
+            expect(idTh.attributes('draggable')).toBeUndefined()
+            expect(nameTh.classes()).not.toContain('cursor-grab')
+            expect(emailTh.classes()).not.toContain('cursor-grab')
+
+            const nameDragHandle = nameTh.find('[data-tabula-column-drag-handle="name"]')
+            const emailDragHandle = emailTh.find('[data-tabula-column-drag-handle="email"]')
+            const idDragHandle = idTh.find('[data-tabula-column-drag-handle="id"]')
+            expect(nameDragHandle.element.tagName).toBe('SPAN')
+            expect(nameDragHandle.attributes('draggable')).toBe('true')
+            expect(nameDragHandle.attributes('aria-label')).toBe('Drag to reorder Name column')
+            expect(nameDragHandle.attributes('title')).toBe('Drag to reorder Name column')
+            expect(nameDragHandle.classes()).toContain('cursor-grab')
+            expect(emailDragHandle.attributes('draggable')).toBe('true')
+            expect(idDragHandle.attributes('draggable')).toBe('true')
+
+            // Locked column must not be draggable or render a drag handle
             const allThTexts = wrapper.findAll('thead th')
             const lockedTh = allThTexts.find((el) => el.text().includes('Locked'))!
             expect(lockedTh.attributes('data-tabula-draggable-column')).toBeUndefined()
             expect(lockedTh.attributes('draggable')).toBeUndefined()
+            expect(lockedTh.find('[data-tabula-column-drag-handle]').exists()).toBe(false)
 
-            // Starting drag on resize handle must NOT start column reorder
+            // Starting drag directly on <th> or on resize handle must NOT start column reorder
+            const thDirectDt = createMockDataTransfer()
+            await nameTh.trigger('dragstart', { dataTransfer: thDirectDt })
+            expect(thDirectDt.getData('text/x-tabula-column')).toBe('')
+
             const resizeHandle = nameTh.find('[data-tabula-resize-handle="name"]')
             const resizeDt = createMockDataTransfer()
             await resizeHandle.trigger('dragstart', { dataTransfer: resizeDt })
@@ -420,14 +447,17 @@ describe('Tabula UX Polish & Enhancements', () => {
 
             // Dragging 'email' over pinned 'id' must not show drop edge or reorder
             const dtCrossZone = createMockDataTransfer()
-            await emailTh.trigger('dragstart', { dataTransfer: dtCrossZone })
+            await emailDragHandle.trigger('dragstart', { dataTransfer: dtCrossZone })
             await idTh.trigger('dragover', { dataTransfer: dtCrossZone })
             expect(idTh.attributes('data-tabula-column-drop-edge')).toBeUndefined()
             await idTh.trigger('drop', { dataTransfer: dtCrossZone })
+            await emailDragHandle.trigger('dragend')
 
-            // Valid drag: 'email' -> 'name' shows drop edge and updates order + PreferenceStore
-            const dtValid = createMockDataTransfer()
-            await emailTh.trigger('dragstart', { dataTransfer: dtValid })
+            // Valid drag from dedicated handle: 'email' -> 'name' sets ghost to parent <th>, shows drop edge, and updates order + PreferenceStore
+            const setDragImage = vi.fn()
+            const dtValid = { ...createMockDataTransfer(), setDragImage }
+            await emailDragHandle.trigger('dragstart', { dataTransfer: dtValid })
+            expect(setDragImage).toHaveBeenCalledWith(emailTh.element, 12, 12)
             await nameTh.trigger('dragover', { dataTransfer: dtValid, clientX: 5 })
             expect(['start', 'end']).toContain(nameTh.attributes('data-tabula-column-drop-edge'))
             await nameTh.trigger('drop', { dataTransfer: dtValid })
@@ -443,6 +473,389 @@ describe('Tabula UX Polish & Enhancements', () => {
             const storedRaw = localStorage.getItem('tabula:scope_dnd:dnd_cols_table:v1')
             expect(storedRaw).toBeTruthy()
             expect(JSON.parse(storedRaw!).columns.order).toEqual(['id', 'email', 'name', 'locked_col'])
+        })
+
+        it('separates resize handles from drag handles and applies density-aware logical end buffer padding on resizable headers', async () => {
+            const mountForConfig = (config: { theme?: 'default' | 'minimal'; density?: 'compact' | 'comfortable' | 'spacious' }) =>
+                mount(DataTable, {
+                    props: {
+                        initial: createTablePayload({
+                            schema: {
+                                name: `padding_${config.theme ?? 'default'}_${config.density ?? 'comfortable'}`,
+                                ...(config.theme ? { theme: config.theme } : {}),
+                                ...(config.density ? { default_density: config.density } : {}),
+                                capabilities: {
+                                    column_resizing: true,
+                                    column_ordering: true,
+                                },
+                            },
+                            columns: [
+                                createColumnSchema({ key: 'name', label: 'Name', sortable: true, resizable: true }),
+                                createColumnSchema({ key: 'notes', label: 'Notes', resizable: false }),
+                                createColumnSchema({ key: 'locked_col', label: 'Locked', sortable: true, resizable: true, meta: { locked: true } }),
+                            ],
+                            rows: [createTableRow({ _key: 'r1', cells: { name: 'Alpha', notes: 'Memo', locked_col: 'L1' } })],
+                        }),
+                        transport: createMockTransport(),
+                        options: { syncUrl: false },
+                    },
+                })
+
+            const expectedPadding: Array<{
+                config: { theme?: 'default' | 'minimal'; density?: 'compact' | 'comfortable' | 'spacious' }
+                endClass: string
+                pxClass: string
+            }> = [
+                { config: { theme: 'minimal' }, endClass: 'pe-4', pxClass: 'px-1.5' },
+                { config: { density: 'compact' }, endClass: 'pe-4', pxClass: 'px-3' },
+                { config: { density: 'comfortable' }, endClass: 'pe-5', pxClass: 'px-4' },
+                { config: { density: 'spacious' }, endClass: 'pe-5', pxClass: 'px-5' },
+            ]
+
+            for (const entry of expectedPadding) {
+                const wrapper = mountForConfig(entry.config)
+                const nameTh = wrapper.find('th[data-tabula-draggable-column="name"]')
+                const notesTh = wrapper.find('th[data-tabula-draggable-column="notes"]')
+                const lockedTh = wrapper.findAll('thead th').find((el) => el.text().includes('Locked'))!
+
+                expect(nameTh.attributes('draggable')).toBeUndefined()
+                expect(nameTh.classes()).toContain(entry.pxClass)
+                expect(nameTh.classes()).toContain(entry.endClass)
+                expect(notesTh.classes()).not.toContain('pe-4')
+                expect(notesTh.classes()).not.toContain('pe-5')
+                expect(lockedTh.classes()).toContain(entry.endClass)
+
+                const dragHandle = nameTh.find('[data-tabula-column-drag-handle="name"]')
+                expect(dragHandle.exists()).toBe(true)
+                expect(dragHandle.element.tagName).toBe('SPAN')
+                expect(dragHandle.attributes('draggable')).toBe('true')
+                expect(dragHandle.findAll('circle')).toHaveLength(6)
+
+                // Sort button omits -ms-1 when drag handle is present, keeps -ms-1 when locked
+                const nameSortBtn = nameTh.find('button')
+                const lockedSortBtn = lockedTh.find('button')
+                expect(nameSortBtn.classes()).not.toContain('-ms-1')
+                expect(lockedSortBtn.classes()).toContain('-ms-1')
+
+                const resizeHandle = nameTh.find('[data-tabula-resize-handle="name"]')
+                expect(resizeHandle.attributes('draggable')).toBe('false')
+                expect(resizeHandle.classes()).toContain('w-3.5')
+                expect(resizeHandle.classes()).toContain('inset-y-0')
+                expect(resizeHandle.classes()).toContain('end-0')
+                expect(resizeHandle.find('[data-tabula-resize-grip]').exists()).toBe(true)
+
+                wrapper.unmount()
+            }
+        })
+
+        it('never initiates column reordering or writes preferences when interacting with resize handles', async () => {
+            const clientWrapper = mount(DataTable, {
+                props: {
+                    initial: createTablePayload({
+                        schema: {
+                            name: 'resize_no_reorder_client',
+                            preference_driver: 'client',
+                            capabilities: {
+                                column_ordering: true,
+                                column_resizing: true,
+                            },
+                        },
+                        dynamic: {
+                            client_storage_scope: 'scope_resize_guard',
+                        },
+                        columns: [
+                            createColumnSchema({ key: 'name', label: 'Name', resizable: true }),
+                            createColumnSchema({ key: 'email', label: 'Email', resizable: true }),
+                        ],
+                        rows: [createTableRow({ _key: 'r1', cells: { name: 'Alice', email: 'a@example.com' } })],
+                    }),
+                    transport: createMockTransport(),
+                    options: { syncUrl: false },
+                },
+                attachTo: document.body,
+            })
+
+            const clientNameHandle = clientWrapper.find('[data-tabula-resize-handle="name"]')
+            const clientEmailTh = clientWrapper.find('th[data-tabula-draggable-column="email"]')
+            const clientDt = createMockDataTransfer()
+
+            await clientNameHandle.trigger('mousedown', { clientX: 140 })
+            await clientNameHandle.trigger('dragstart', { dataTransfer: clientDt })
+            expect(clientDt.getData('text/x-tabula-column')).toBe('')
+            await clientEmailTh.trigger('dragover', { dataTransfer: clientDt })
+            expect(clientEmailTh.attributes('data-tabula-column-drop-edge')).toBeUndefined()
+            await clientEmailTh.trigger('drop', { dataTransfer: clientDt })
+
+            expect(
+                clientWrapper
+                    .findAll('th[data-tabula-draggable-column]')
+                    .map((el) => el.attributes('data-tabula-draggable-column')),
+            ).toEqual(['name', 'email'])
+            expect(localStorage.getItem('tabula:scope_resize_guard:resize_no_reorder_client:v1')).toBeNull()
+            document.dispatchEvent(new MouseEvent('mouseup', { clientX: 140 }))
+            clientWrapper.unmount()
+
+            const transport = createMockTransport()
+            const serverPayload = createTablePayload({
+                schema: {
+                    name: 'resize_no_reorder_server',
+                    preference_driver: 'session',
+                    capabilities: {
+                        column_ordering: true,
+                        column_resizing: true,
+                    },
+                },
+                endpoints: { set: '/tables/resize_no_reorder_server/set' },
+                columns: [
+                    createColumnSchema({ key: 'name', label: 'Name', resizable: true }),
+                    createColumnSchema({ key: 'email', label: 'Email', resizable: true }),
+                ],
+                rows: [createTableRow({ _key: 'r1', cells: { name: 'Alice', email: 'a@example.com' } })],
+            })
+
+            const serverWrapper = mount(DataTable, {
+                props: { initial: serverPayload, transport, options: { syncUrl: false } },
+                attachTo: document.body,
+            })
+
+            const nameTh = serverWrapper.find('th[data-tabula-draggable-column="name"]')
+            const emailTh = serverWrapper.find('th[data-tabula-draggable-column="email"]')
+            const resizeHandle = nameTh.find('[data-tabula-resize-handle="name"]')
+            const dt = createMockDataTransfer()
+
+            await resizeHandle.trigger('mousedown', { clientX: 140 })
+            await resizeHandle.trigger('dragstart', { dataTransfer: dt })
+            expect(dt.getData('text/x-tabula-column')).toBe('')
+
+            await emailTh.trigger('dragover', { dataTransfer: dt })
+            expect(emailTh.attributes('data-tabula-column-drop-edge')).toBeUndefined()
+            await emailTh.trigger('drop', { dataTransfer: dt })
+            document.dispatchEvent(new MouseEvent('mouseup', { clientX: 160 }))
+            await nextTick()
+
+            const orderedHeaders = serverWrapper
+                .findAll('th[data-tabula-draggable-column]')
+                .map((el) => el.attributes('data-tabula-draggable-column'))
+            expect(orderedHeaders).toEqual(['name', 'email'])
+            expect(transport.setCalls).toHaveLength(0)
+
+            // Confirm dragging from the dedicated handle still emits save_preferences
+            const emailHandle = serverWrapper.find('[data-tabula-column-drag-handle="email"]')
+            const validDt = createMockDataTransfer()
+            await emailHandle.trigger('dragstart', { dataTransfer: validDt })
+            await nameTh.trigger('drop', { dataTransfer: validDt })
+            await flushPromises()
+            expect(
+                serverWrapper
+                    .findAll('th[data-tabula-draggable-column]')
+                    .map((el) => el.attributes('data-tabula-draggable-column')),
+            ).toEqual(['email', 'name'])
+            expect(transport.setCalls).toHaveLength(1)
+            expect(transport.setCalls[0]?.payload).toMatchObject({
+                operation: 'save_preferences',
+                columns: { order: ['email', 'name'] },
+            })
+
+            serverWrapper.unmount()
+        })
+
+        it('supports LTR and RTL start/end drop-edge indicators when dragging from the dedicated column drag handle', async () => {
+            const buildTable = (dir: 'ltr' | 'rtl') =>
+                mount(DataTable, {
+                    props: {
+                        initial: createTablePayload({
+                            schema: {
+                                name: `dnd_dir_${dir}`,
+                                dir,
+                                capabilities: {
+                                    column_ordering: true,
+                                    column_resizing: true,
+                                },
+                            },
+                            columns: [
+                                createColumnSchema({ key: 'name', label: 'Name' }),
+                                createColumnSchema({ key: 'email', label: 'Email' }),
+                            ],
+                            rows: [createTableRow({ _key: 'r1', cells: { name: 'Alice', email: 'a@example.com' } })],
+                        }),
+                        transport: createMockTransport(),
+                        options: { syncUrl: false },
+                    },
+                })
+
+            // LTR: left half -> 'start', right half -> 'end', and setDragImage receives <th> + pointer offsets
+            const ltrWrapper = buildTable('ltr')
+            const ltrNameTh = ltrWrapper.find('th[data-tabula-draggable-column="name"]')
+            const ltrEmailTh = ltrWrapper.find('th[data-tabula-draggable-column="email"]')
+            const ltrEmailHandle = ltrWrapper.find('[data-tabula-column-drag-handle="email"]')
+
+            vi.spyOn(ltrEmailTh.element, 'getBoundingClientRect').mockReturnValue({
+                left: 200,
+                right: 360,
+                top: 20,
+                bottom: 60,
+                width: 160,
+                height: 40,
+                x: 200,
+                y: 20,
+                toJSON: () => ({}),
+            })
+            vi.spyOn(ltrNameTh.element, 'getBoundingClientRect').mockReturnValue({
+                left: 40,
+                right: 200,
+                top: 20,
+                bottom: 60,
+                width: 160,
+                height: 40,
+                x: 40,
+                y: 20,
+                toJSON: () => ({}),
+            })
+
+            const setDragImage = vi.fn()
+            const ltrDt = { ...createMockDataTransfer(), setDragImage }
+            await ltrEmailHandle.trigger('dragstart', { dataTransfer: ltrDt, clientX: 215, clientY: 36 })
+            expect(setDragImage).toHaveBeenCalledWith(ltrEmailTh.element, 15, 16)
+
+            await ltrNameTh.trigger('dragover', { dataTransfer: ltrDt, clientX: 60 })
+            expect(ltrNameTh.attributes('data-tabula-column-drop-edge')).toBe('start')
+            expect(ltrNameTh.classes()).toContain('border-s-2')
+
+            await ltrNameTh.trigger('dragover', { dataTransfer: ltrDt, clientX: 180 })
+            expect(ltrNameTh.attributes('data-tabula-column-drop-edge')).toBe('end')
+            expect(ltrNameTh.classes()).toContain('border-e-2')
+
+            await ltrNameTh.trigger('drop', { dataTransfer: ltrDt })
+            await nextTick()
+            expect(
+                ltrWrapper
+                    .findAll('th[data-tabula-draggable-column]')
+                    .map((el) => el.attributes('data-tabula-draggable-column')),
+            ).toEqual(['email', 'name'])
+            ltrWrapper.unmount()
+
+            // RTL: left half -> 'end', right half -> 'start'
+            const rtlWrapper = buildTable('rtl')
+            const rtlNameTh = rtlWrapper.find('th[data-tabula-draggable-column="name"]')
+            const rtlEmailHandle = rtlWrapper.find('[data-tabula-column-drag-handle="email"]')
+
+            vi.spyOn(rtlNameTh.element, 'getBoundingClientRect').mockReturnValue({
+                left: 40,
+                right: 200,
+                top: 20,
+                bottom: 60,
+                width: 160,
+                height: 40,
+                x: 40,
+                y: 20,
+                toJSON: () => ({}),
+            })
+
+            const rtlDt = createMockDataTransfer()
+            await rtlEmailHandle.trigger('dragstart', { dataTransfer: rtlDt })
+
+            await rtlNameTh.trigger('dragover', { dataTransfer: rtlDt, clientX: 60 })
+            expect(rtlNameTh.attributes('data-tabula-column-drop-edge')).toBe('end')
+            expect(rtlNameTh.classes()).toContain('border-e-2')
+
+            await rtlNameTh.trigger('dragover', { dataTransfer: rtlDt, clientX: 180 })
+            expect(rtlNameTh.attributes('data-tabula-column-drop-edge')).toBe('start')
+            expect(rtlNameTh.classes()).toContain('border-s-2')
+
+            await rtlNameTh.trigger('drop', { dataTransfer: rtlDt })
+            await nextTick()
+            expect(
+                rtlWrapper
+                    .findAll('th[data-tabula-draggable-column]')
+                    .map((el) => el.attributes('data-tabula-draggable-column')),
+            ).toEqual(['email', 'name'])
+            rtlWrapper.unmount()
+        })
+
+        it('disables column drag handles (draggable="false") and blocks dragstart while a column resize is active', async () => {
+            const payload = createTablePayload({
+                schema: {
+                    name: 'active_resize_guard',
+                    capabilities: {
+                        column_ordering: true,
+                        column_resizing: true,
+                    },
+                },
+                columns: [
+                    createColumnSchema({ key: 'name', label: 'Name', resizable: true }),
+                    createColumnSchema({ key: 'email', label: 'Email', resizable: true }),
+                ],
+                rows: [createTableRow({ _key: 'r1', cells: { name: 'Alice', email: 'a@example.com' } })],
+            })
+
+            const wrapper = mount(DataTable, {
+                props: { initial: payload, transport: createMockTransport(), options: { syncUrl: false } },
+                attachTo: document.body,
+            })
+
+            const nameTh = wrapper.find('th[data-tabula-draggable-column="name"]')
+            const nameResizeHandle = nameTh.find('[data-tabula-resize-handle="name"]')
+            const nameResizeGrip = nameResizeHandle.find('[data-tabula-resize-grip]')
+            const nameDragHandle = wrapper.find('[data-tabula-column-drag-handle="name"]')
+            const emailDragHandle = wrapper.find('[data-tabula-column-drag-handle="email"]')
+
+            expect(nameDragHandle.attributes('draggable')).toBe('true')
+            expect(emailDragHandle.attributes('draggable')).toBe('true')
+
+            // Activate resize via mousedown on resize handle
+            await nameResizeHandle.trigger('mousedown', { clientX: 120 })
+            await nextTick()
+
+            expect(nameResizeHandle.attributes('data-tabula-resizing')).toBe('true')
+            expect(nameResizeHandle.classes()).toContain('bg-tabula-accent/25')
+            expect(nameResizeGrip.classes()).toContain('w-[3px]')
+            expect(nameDragHandle.attributes('draggable')).toBe('false')
+            expect(emailDragHandle.attributes('draggable')).toBe('false')
+            expect(nameDragHandle.classes()).toContain('pointer-events-none')
+            expect(emailDragHandle.classes()).toContain('pointer-events-none')
+
+            // Even if dragstart is dispatched synthetically during active resize, it is prevented and ignored
+            const blockedDt = createMockDataTransfer()
+            await emailDragHandle.trigger('dragstart', { dataTransfer: blockedDt })
+            expect(blockedDt.getData('text/x-tabula-column')).toBe('')
+            await nameTh.trigger('drop', { dataTransfer: blockedDt })
+            expect(
+                wrapper
+                    .findAll('th[data-tabula-draggable-column]')
+                    .map((el) => el.attributes('data-tabula-draggable-column')),
+            ).toEqual(['name', 'email'])
+
+            // Release mouse via document mouseup -> restores draggable="true" and allows drag-reordering
+            document.dispatchEvent(new MouseEvent('mouseup', { clientX: 160 }))
+            await nextTick()
+
+            expect(nameResizeHandle.attributes('data-tabula-resizing')).toBeUndefined()
+            expect(nameDragHandle.attributes('draggable')).toBe('true')
+            expect(emailDragHandle.attributes('draggable')).toBe('true')
+
+            // Also verify synthetic touchstart (no Touch objects in happy-dom) safely disables drag handles until touchend
+            await nameResizeHandle.trigger('touchstart')
+            await nextTick()
+            expect(nameResizeHandle.attributes('data-tabula-resizing')).toBe('true')
+            expect(emailDragHandle.attributes('draggable')).toBe('false')
+            document.dispatchEvent(new Event('touchend'))
+            await nextTick()
+            expect(nameResizeHandle.attributes('data-tabula-resizing')).toBeUndefined()
+            expect(emailDragHandle.attributes('draggable')).toBe('true')
+
+            // Now drag-reordering works cleanly
+            const validDt = createMockDataTransfer()
+            await emailDragHandle.trigger('dragstart', { dataTransfer: validDt })
+            expect(validDt.getData('text/x-tabula-column')).toBe('email')
+            await nameTh.trigger('drop', { dataTransfer: validDt })
+            await nextTick()
+            expect(
+                wrapper
+                    .findAll('th[data-tabula-draggable-column]')
+                    .map((el) => el.attributes('data-tabula-draggable-column')),
+            ).toEqual(['email', 'name'])
+
+            wrapper.unmount()
         })
     })
 
