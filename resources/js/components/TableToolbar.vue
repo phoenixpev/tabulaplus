@@ -1,6 +1,6 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
-import { translate } from '../formatters'
+import { computed, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
+import { isMinimalTheme, translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type {
@@ -13,6 +13,7 @@ import type {
     ActionSchema,
     ActionVariant,
     FilterSchema,
+    GroupActionSchema,
     TableDensity,
 } from '../types/schema'
 import type { FilterValue } from '../types/state'
@@ -53,12 +54,15 @@ const searchInputRef = useTemplateRef<HTMLInputElement>('searchInputEl')
 const searchIcon = computed(() => resolveIcon('search', plugin.icons))
 const clearIcon = computed(() => resolveIcon('x', plugin.icons))
 const chevronDownIcon = computed(() => resolveIcon('chevronDown', plugin.icons))
+const moreHorizontalIcon = computed(() => resolveIcon('moreHorizontal', plugin.icons))
 const filterIcon = computed(() => resolveIcon('filter', plugin.icons))
 const exportIcon = computed(() => resolveIcon('arrowDownTray', plugin.icons))
 const importIcon = computed(() => resolveIcon('upload', plugin.icons))
 const printIcon = computed(() => resolveIcon('printer', plugin.icons))
 const commandIcon = computed(() => resolveIcon('command', plugin.icons))
 const copyIcon = computed(() => resolveIcon('copy', plugin.icons))
+
+const isMinimal = computed(() => isMinimalTheme(tableState.schema.value))
 
 const openHeaderGroupKey = shallowRef<string | null>(null)
 const isFilterPopoverOpen = shallowRef(false)
@@ -73,6 +77,88 @@ const ACTION_VARIANT_CLASSES: Record<ActionVariant, string> = {
         'border-transparent bg-tabula-accent text-white hover:opacity-90',
     danger:
         'border-transparent bg-tabula-danger text-white hover:opacity-90',
+}
+
+function isEllipsisGroup(action: GroupActionSchema): boolean {
+    return action.trigger_style === 'ellipsis' || action.icon_only === true
+}
+
+function getMenuItems(menuEl: HTMLElement): HTMLButtonElement[] {
+    return Array.from(
+        menuEl.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not([disabled])'),
+    )
+}
+
+function handleMenuKeydown(event: KeyboardEvent, closeMenu: () => void): void {
+    const menuEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+    if (!menuEl) {
+        return
+    }
+    if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        closeMenu()
+        menuEl.parentElement
+            ?.querySelector<HTMLElement>('[data-tabula-action-menu], [aria-haspopup="menu"]')
+            ?.focus()
+        return
+    }
+    if (event.key === 'Tab') {
+        closeMenu()
+        return
+    }
+    const items = getMenuItems(menuEl)
+    if (items.length === 0) {
+        return
+    }
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null
+    const currentIdx = items.findIndex((el) => el === activeEl)
+    if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        items[(currentIdx + 1) % items.length]?.focus()
+    } else if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        items[(currentIdx - 1 + items.length) % items.length]?.focus()
+    } else if (event.key === 'Home') {
+        event.preventDefault()
+        items[0]?.focus()
+    } else if (event.key === 'End') {
+        event.preventDefault()
+        items[items.length - 1]?.focus()
+    }
+}
+
+async function handleMenuTriggerKeydown(
+    event: KeyboardEvent,
+    isOpen: boolean,
+    openFn: () => void,
+    closeFn: () => void,
+): Promise<void> {
+    if (event.key === 'Escape' && isOpen) {
+        event.preventDefault()
+        event.stopPropagation()
+        closeFn()
+        return
+    }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') {
+        return
+    }
+    event.preventDefault()
+    const triggerEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+    if (!isOpen) {
+        openFn()
+        await nextTick()
+    }
+    const menuEl = triggerEl?.parentElement?.querySelector<HTMLElement>('[role="menu"]')
+    if (!menuEl) {
+        return
+    }
+    const items = getMenuItems(menuEl)
+    if (items.length === 0) {
+        return
+    }
+    const target = event.key === 'ArrowUp' ? items[items.length - 1] : items[0]
+    target?.focus()
 }
 
 function toggleHeaderGroup(key: string): void {
@@ -226,10 +312,17 @@ defineExpose({
 <template>
     <div
         data-tabula-toolbar
-        class="flex flex-col gap-3 border-b border-tabula-border bg-tabula-surface px-4 py-3.5 sm:px-5"
-        :class="ui?.toolbar"
+        :class="[
+            isMinimal
+                ? 'flex flex-col gap-1 border-b border-tabula-border/50 bg-transparent px-1 py-1'
+                : 'flex flex-col gap-3 border-b border-tabula-border bg-tabula-surface px-4 py-3.5 sm:px-5',
+            ui?.toolbar,
+        ]"
     >
-        <div class="flex flex-wrap items-center justify-between gap-3">
+        <div
+            class="flex flex-wrap items-center justify-between"
+            :class="isMinimal ? 'gap-1' : 'gap-3'"
+        >
             <div v-if="searchEnabled" class="relative min-w-60 flex-1 sm:max-w-sm">
                 <span
                     class="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-3 text-tabula-muted"
@@ -256,7 +349,10 @@ defineExpose({
                 </button>
             </div>
 
-            <div class="ms-auto flex flex-wrap items-center gap-2">
+            <div
+                class="ms-auto flex flex-wrap items-center"
+                :class="isMinimal ? 'gap-1' : 'gap-2'"
+            >
                 <span
                     v-if="tableState.isFetching.value"
                     class="inline-flex items-center gap-1.5 rounded-full bg-tabula-surface-subtle px-2.5 py-1 text-xs font-medium text-tabula-muted"
@@ -424,7 +520,14 @@ defineExpose({
                         :aria-expanded="isClipboardMenuOpen"
                         class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
                         @click.stop="isClipboardMenuOpen = !isClipboardMenuOpen"
-                        @keydown.escape="isClipboardMenuOpen = false"
+                        @keydown="
+                            handleMenuTriggerKeydown(
+                                $event,
+                                isClipboardMenuOpen,
+                                () => (isClipboardMenuOpen = true),
+                                () => (isClipboardMenuOpen = false),
+                            )
+                        "
                     >
                         <component :is="copyIcon" class="h-3.5 w-3.5 text-tabula-muted" />
                         <span>{{ translate(tableState.schema.value, plugin.t, 'clipboard.copy') }}</span>
@@ -434,6 +537,7 @@ defineExpose({
                         v-if="isClipboardMenuOpen"
                         role="menu"
                         class="absolute end-0 z-30 mt-1 min-w-40 rounded-md border border-tabula-border bg-tabula-surface py-1 shadow-lg"
+                        @keydown="handleMenuKeydown($event, () => (isClipboardMenuOpen = false))"
                     >
                         <button
                             v-for="fmt in (['tsv', 'markdown', 'json'] as const)"
@@ -540,14 +644,47 @@ defineExpose({
                         class="relative inline-block"
                     >
                         <button
+                            v-if="isEllipsisGroup(action)"
                             type="button"
+                            data-tabula-action-menu
+                            aria-haspopup="menu"
+                            :aria-expanded="openHeaderGroupKey === action.key"
+                            :aria-label="action.label"
+                            :data-tabula-action="action.key"
+                            class="inline-flex min-h-8 min-w-8 items-center justify-center rounded-md border px-2 py-1 text-xs font-medium shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
+                            :class="ACTION_VARIANT_CLASSES[action.variant]"
+                            @click.stop="toggleHeaderGroup(action.key)"
+                            @keydown="
+                                handleMenuTriggerKeydown(
+                                    $event,
+                                    openHeaderGroupKey === action.key,
+                                    () => (openHeaderGroupKey = action.key),
+                                    () => (openHeaderGroupKey = null),
+                                )
+                            "
+                        >
+                            <component :is="moreHorizontalIcon" class="h-4 w-4 shrink-0" />
+                            <span class="sr-only">{{ action.label }}</span>
+                        </button>
+
+                        <button
+                            v-else
+                            type="button"
+                            data-tabula-action-menu
                             aria-haspopup="menu"
                             :aria-expanded="openHeaderGroupKey === action.key"
                             :data-tabula-action="action.key"
                             class="inline-flex min-h-9 items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
                             :class="ACTION_VARIANT_CLASSES[action.variant]"
                             @click.stop="toggleHeaderGroup(action.key)"
-                            @keydown.escape="openHeaderGroupKey = null"
+                            @keydown="
+                                handleMenuTriggerKeydown(
+                                    $event,
+                                    openHeaderGroupKey === action.key,
+                                    () => (openHeaderGroupKey = action.key),
+                                    () => (openHeaderGroupKey = null),
+                                )
+                            "
                         >
                             <component
                                 :is="resolveIcon(action.icon, plugin.icons)"
@@ -562,6 +699,7 @@ defineExpose({
                             v-if="openHeaderGroupKey === action.key"
                             role="menu"
                             class="absolute end-0 z-30 mt-1 min-w-44 rounded-md border border-tabula-border bg-tabula-surface py-1 shadow-lg"
+                            @keydown="handleMenuKeydown($event, () => (openHeaderGroupKey = null))"
                         >
                             <button
                                 v-for="child in action.actions"
@@ -586,16 +724,18 @@ defineExpose({
                         v-else
                         type="button"
                         :data-tabula-action="action.key"
+                        :aria-label="action.icon_only ? action.label : undefined"
+                        :title="action.icon_only ? action.label : undefined"
                         class="inline-flex min-h-9 items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
                         :class="ACTION_VARIANT_CLASSES[action.variant]"
                         @click="onHeaderActionClick(action)"
                     >
                         <component
-                            :is="resolveIcon(action.icon, plugin.icons)"
-                            v-if="action.icon"
+                            :is="resolveIcon(action.icon ?? 'moreHorizontal', plugin.icons)"
+                            v-if="action.icon || action.icon_only"
                             class="h-3.5 w-3.5 shrink-0"
                         />
-                        <span>{{ action.label }}</span>
+                        <span :class="action.icon_only ? 'sr-only' : ''">{{ action.label }}</span>
                     </button>
                 </template>
             </div>

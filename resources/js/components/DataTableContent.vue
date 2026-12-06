@@ -10,7 +10,12 @@ import {
 } from 'vue'
 import { provideTabulaCellEnv } from '../cells/cellEnv'
 import { useServerTable } from '../composables/useServerTable'
-import { translate } from '../formatters'
+import {
+    MINIMAL_THEME_UI,
+    isMinimalTheme,
+    mergeDataTableUiClasses,
+    translate,
+} from '../formatters'
 import { useTabulaContext } from '../plugin'
 import type {
     DataTableEmits,
@@ -264,15 +269,28 @@ const useMobileCards = computed(() => {
     return false
 })
 
+const themeName = computed(() => tableState.schema.value.theme ?? 'default')
+const isMinimal = computed(() => isMinimalTheme(tableState.schema.value))
+const effectiveUi = computed(() =>
+    mergeDataTableUiClasses(
+        isMinimal.value ? MINIMAL_THEME_UI : undefined,
+        tableState.schema.value.theme !== undefined
+            ? plugin.themes[tableState.schema.value.theme]
+            : undefined,
+        props.ui,
+    ),
+)
+
 const rootClasses = computed(() => {
     const themeClasses =
         tableState.schema.value.theme !== undefined
             ? plugin.themes[tableState.schema.value.theme]?.root
             : undefined
-    const base =
-        props.variant === 'embedded'
-            ? 'overflow-hidden bg-tabula-surface text-tabula-text'
-            : 'overflow-hidden rounded-tabula border border-tabula-border bg-tabula-surface text-tabula-text shadow-xs'
+    const base = isMinimal.value
+        ? 'overflow-hidden p-0 border-0 shadow-none bg-transparent text-tabula-text'
+        : props.variant === 'embedded'
+          ? 'overflow-hidden bg-tabula-surface text-tabula-text'
+          : 'overflow-hidden rounded-tabula border border-tabula-border bg-tabula-surface text-tabula-text shadow-xs'
     return [base, themeClasses, props.ui?.root]
 })
 
@@ -360,6 +378,7 @@ function onRootKeydown(event: KeyboardEvent): void {
 <template>
     <section
         :data-tabula-table="tableState.schema.value.name"
+        :data-tabula-theme="themeName"
         :dir="tableState.schema.value.dir"
         :aria-label="translate(tableState.schema.value, plugin.t, 'accessibility.table_label')"
         tabindex="-1"
@@ -370,12 +389,12 @@ function onRootKeydown(event: KeyboardEvent): void {
             {{ liveStatusText }}
         </p>
 
-        <TableViewsBar :table="tableState" :ui="props.ui" />
+        <TableViewsBar :table="tableState" :ui="effectiveUi" />
 
         <TableRealtimeBanner
             v-if="tableState.pendingUpdatesCount.value > 0"
             :table="tableState"
-            :ui="props.ui"
+            :ui="effectiveUi"
         />
 
         <slot
@@ -386,14 +405,14 @@ function onRootKeydown(event: KeyboardEvent): void {
             :set-tab="tableState.setTab"
             :tab-counts="tableState.dynamic.value.tab_counts"
         />
-        <TableTabsBar v-else :table="tableState" :ui="props.ui" />
+        <TableTabsBar v-else :table="tableState" :ui="effectiveUi" />
 
         <slot v-if="slots.toolbar" name="toolbar" :table="tableState" />
         <TableToolbar
             v-else
             ref="toolbarEl"
             :table="tableState"
-            :ui="props.ui"
+            :ui="effectiveUi"
             :sidebar-open="isSidebarOpen"
             @open-export="openExportModal"
             @open-import="openImportModal"
@@ -421,14 +440,14 @@ function onRootKeydown(event: KeyboardEvent): void {
             v-else
             :chips="tableState.activeFilterChips.value"
             :schema="tableState.schema.value"
-            :ui="props.ui"
+            :ui="effectiveUi"
             @clear-all="tableState.clearAllFilters()"
         />
 
         <TableChartStrip
             v-if="tableState.schema.value.charts_enabled"
             :table="tableState"
-            :ui="props.ui"
+            :ui="effectiveUi"
         >
             <template v-for="slotName in getChartSlotNames()" #[slotName]="slotProps">
                 <slot :name="slotName" v-bind="slotProps" />
@@ -446,7 +465,7 @@ function onRootKeydown(event: KeyboardEvent): void {
                 v-else
                 :error="tableState.error.value"
                 :schema="tableState.schema.value"
-                :ui="props.ui"
+                :ui="effectiveUi"
                 @retry="tableState.retry()"
             />
         </template>
@@ -456,7 +475,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             name="bulk-bar"
             :table="tableState"
         />
-        <TableBulkBar v-else :table="tableState" :ui="props.ui" />
+        <TableBulkBar v-else :table="tableState" :ui="effectiveUi" />
 
         <template
             v-if="
@@ -474,7 +493,7 @@ function onRootKeydown(event: KeyboardEvent): void {
                 v-else
                 :table="tableState"
                 :config="tableState.schema.value.quick_create"
-                :ui="props.ui"
+                :ui="effectiveUi"
             />
         </template>
 
@@ -500,13 +519,13 @@ function onRootKeydown(event: KeyboardEvent): void {
                 "
                 data-tabula-filter-sidebar
                 class="w-full shrink-0 border-b border-tabula-border bg-tabula-surface-subtle/40 p-4 md:w-64 md:border-b-0 md:border-e"
-                :class="props.ui?.sidebar"
+                :class="effectiveUi?.sidebar"
             >
                 <TableFilters
                     :filters="tableState.schema.value.filters"
                     :values="tableState.queryState.value.filters"
                     :schema="tableState.schema.value"
-                    :ui="props.ui"
+                    :ui="effectiveUi"
                     :fetch-options="tableState.fetchFilterOptions"
                     :options-cache="tableState.filterOptionsCache.value"
                     :loading-options="tableState.loadingFilterOptions.value"
@@ -525,7 +544,7 @@ function onRootKeydown(event: KeyboardEvent): void {
                     v-if="useBuiltInTableGrid && useMobileCards"
                     :table="tableState"
                     :components="resolvedOptions.components"
-                    :ui="props.ui"
+                    :ui="effectiveUi"
                     @row-click="(row, event) => emit('row-click', row, event)"
                 >
                     <template v-if="slots['mobile-card']" #mobile-card="slotProps">
@@ -546,7 +565,7 @@ function onRootKeydown(event: KeyboardEvent): void {
                     v-else-if="useBuiltInTableGrid"
                     :table="tableState"
                     :components="resolvedOptions.components"
-                    :ui="props.ui"
+                    :ui="effectiveUi"
                     @row-click="(row, event) => emit('row-click', row, event)"
                     @row-contextmenu="onRowContextMenu"
                 >
@@ -606,7 +625,7 @@ function onRootKeydown(event: KeyboardEvent): void {
                 v-else
                 :table="tableState"
                 :config="tableState.schema.value.quick_create"
-                :ui="props.ui"
+                :ui="effectiveUi"
             />
         </template>
 
@@ -619,7 +638,7 @@ function onRootKeydown(event: KeyboardEvent): void {
                     tableState.batchCommitError.value !== null)
             "
             :table="tableState"
-            :ui="props.ui"
+            :ui="effectiveUi"
         />
 
         <slot
@@ -634,32 +653,38 @@ function onRootKeydown(event: KeyboardEvent): void {
             :per-page="tableState.queryState.value.per_page"
             :schema="tableState.schema.value"
             :is-loading-more="tableState.isLoadingMore.value"
-            :ui="props.ui"
+            :date-paginated="tableState.isDatePaginated.value"
+            :query-state="tableState.queryState.value"
+            :ui="effectiveUi"
             @first-page="tableState.firstPage()"
             @previous-page="tableState.previousPage()"
             @next-page="tableState.nextPage()"
             @load-more="tableState.loadMore()"
             @last-page="tableState.lastPage()"
             @update:per-page="tableState.setPerPage($event)"
+            @previous-date-window="tableState.previousDateWindow()"
+            @next-date-window="tableState.nextDateWindow()"
+            @today-date-window="tableState.goToTodayDateWindow()"
+            @update:date-period="tableState.setDatePeriod($event)"
         />
 
         <TableDebugFooter
             :debug="tableState.debug.value"
             :transport-mode="tableState.transportMode.value"
-            :ui="props.ui"
+            :ui="effectiveUi"
         />
 
-        <TableActionModal :table="tableState" :ui="props.ui" />
+        <TableActionModal :table="tableState" :ui="effectiveUi" />
         <TableManagedModal
             :table="tableState"
             :components="resolvedOptions.components"
-            :ui="props.ui"
+            :ui="effectiveUi"
         />
         <TableSlideOverDrawer
             v-if="hasOpenedDrawer"
             :table="tableState"
             :components="resolvedOptions.components"
-            :ui="props.ui"
+            :ui="effectiveUi"
         >
             <template v-if="slots['row-detail']" #row-detail="slotProps">
                 <slot name="row-detail" v-bind="slotProps" />
@@ -669,22 +694,22 @@ function onRootKeydown(event: KeyboardEvent): void {
             v-if="hasOpenedExport"
             :table="tableState"
             :open="isExportModalOpen"
-            :ui="props.ui"
+            :ui="effectiveUi"
             @close="isExportModalOpen = false"
         />
         <TableImportModal
             v-if="hasOpenedImport"
             :table="tableState"
             :open="isImportModalOpen"
-            :ui="props.ui"
+            :ui="effectiveUi"
             @close="isImportModalOpen = false"
         />
-        <TableUndoToast :table="tableState" :ui="props.ui" />
+        <TableUndoToast :table="tableState" :ui="effectiveUi" />
         <TableCommandPalette
             v-if="tableState.isCommandPaletteOpen.value || hasOpenedCommandPalette"
             :table="tableState"
             :open="tableState.isCommandPaletteOpen.value"
-            :ui="props.ui"
+            :ui="effectiveUi"
             @close="tableState.closeCommandPalette()"
             @open-export="openExportModal()"
             @open-import="openImportModal()"
@@ -695,13 +720,13 @@ function onRootKeydown(event: KeyboardEvent): void {
             :row="contextMenuState?.row ?? null"
             :x="contextMenuState?.x ?? 0"
             :y="contextMenuState?.y ?? 0"
-            :ui="props.ui"
+            :ui="effectiveUi"
             @close="contextMenuState = null"
         />
         <TableCompareRowsModal
             v-if="hasOpenedCompareModal"
             :table="tableState"
-            :ui="props.ui"
+            :ui="effectiveUi"
         />
     </section>
 </template>

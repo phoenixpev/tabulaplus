@@ -1,6 +1,6 @@
 import { getCurrentInstance, onScopeDispose } from 'vue'
 import { router } from '@inertiajs/vue3'
-import type { TableSchema } from '../types/schema'
+import type { DatePeriod, TableSchema } from '../types/schema'
 import type { FilterValue, SortClause, TableQueryState } from '../types/state'
 
 const UNPREFIXED_TABLE_KEYS = new Set([
@@ -17,6 +17,9 @@ const UNPREFIXED_TABLE_KEYS = new Set([
     'view',
     'mode',
     'group_by',
+    'date_start',
+    'date_end',
+    'date_period',
 ])
 
 export interface InertiaRouterAdapter {
@@ -199,6 +202,18 @@ export function serializeUrlQueryParams(
 
     if (state.mode !== '' && state.mode !== 'table') {
         preserved.set(scopedKey(prefix, ['mode']), state.mode)
+    }
+
+    if (state.date_start !== undefined && state.date_start !== null && state.date_start !== '') {
+        preserved.set(scopedKey(prefix, ['date_start']), state.date_start)
+    }
+
+    if (state.date_end !== undefined && state.date_end !== null && state.date_end !== '') {
+        preserved.set(scopedKey(prefix, ['date_end']), state.date_end)
+    }
+
+    if (state.date_period !== undefined && state.date_period !== null) {
+        preserved.set(scopedKey(prefix, ['date_period']), state.date_period)
     }
 
     return preserved
@@ -452,6 +467,19 @@ export function parseUrlQueryState(
             ? parsedBag['mode']
             : 'table'
 
+    const validPeriods = new Set<string>(['day', 'week', 'month', 'quarter'])
+    const rawDateStart = parsedBag['date_start']
+    const parsedDateStart =
+        typeof rawDateStart === 'string' && rawDateStart !== '' ? rawDateStart : undefined
+    const rawDateEnd = parsedBag['date_end']
+    const parsedDateEnd =
+        typeof rawDateEnd === 'string' && rawDateEnd !== '' ? rawDateEnd : undefined
+    const rawDatePeriod = parsedBag['date_period']
+    const parsedDatePeriod =
+        typeof rawDatePeriod === 'string' && validPeriods.has(rawDatePeriod)
+            ? (rawDatePeriod as DatePeriod)
+            : undefined
+
     return {
         page: parsedPage,
         cursor: parsedCursor,
@@ -466,6 +494,9 @@ export function parseUrlQueryState(
         mode: parsedMode,
         now: baseState.now,
         timezone: baseState.timezone,
+        ...(parsedDateStart !== undefined ? { date_start: parsedDateStart } : {}),
+        ...(parsedDateEnd !== undefined ? { date_end: parsedDateEnd } : {}),
+        ...(parsedDatePeriod !== undefined ? { date_period: parsedDatePeriod } : {}),
     }
 }
 

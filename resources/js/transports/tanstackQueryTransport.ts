@@ -60,6 +60,9 @@ export function normalizeQueryStateForKey(state: TableQueryState): TableQuerySta
         mode: state.mode,
         now: state.now,
         timezone: state.timezone,
+        ...(state.date_start ? { date_start: state.date_start } : {}),
+        ...(state.date_end ? { date_end: state.date_end } : {}),
+        ...(state.date_period ? { date_period: state.date_period } : {}),
     }
 }
 

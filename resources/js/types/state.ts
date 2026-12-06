@@ -1,3 +1,5 @@
+import type { DatePeriod } from './schema'
+
 export type SortDirection = 'asc' | 'desc'
 
 export interface SortClause {
@@ -86,6 +88,9 @@ export interface TableQueryState {
     mode: string
     now: string
     timezone: string
+    date_start?: string | null | undefined
+    date_end?: string | null | undefined
+    date_period?: DatePeriod | null | undefined
 }
 
 export type NonPaginatedTableQueryState = Omit<TableQueryState, 'page' | 'cursor' | 'per_page'>

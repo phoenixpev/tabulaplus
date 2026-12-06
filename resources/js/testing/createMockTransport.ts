@@ -238,6 +238,9 @@ function cloneQueryState(state: TableQueryState): TableQueryState {
         mode: state.mode,
         now: state.now,
         timezone: state.timezone,
+        ...(state.date_start !== undefined ? { date_start: state.date_start } : {}),
+        ...(state.date_end !== undefined ? { date_end: state.date_end } : {}),
+        ...(state.date_period !== undefined ? { date_period: state.date_period } : {}),
     }
 }
 

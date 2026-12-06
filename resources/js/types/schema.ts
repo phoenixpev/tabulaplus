@@ -16,6 +16,8 @@ export type PinPosition = 'left' | 'right'
 
 export type WrapMode = 'truncate' | 'wrap' | 'nowrap'
 
+export type DatePeriod = 'day' | 'week' | 'month' | 'quarter'
+
 export type FilterLayout = 'toolbar' | 'popover' | 'header_row' | 'sidebar'
 
 export type ActionVariant = 'default' | 'primary' | 'secondary' | 'danger'
@@ -139,6 +141,7 @@ interface ActionSchemaBase {
     match_reason?: string | null | undefined
     max_records?: number | undefined
     bulk_edit?: boolean | undefined
+    icon_only?: boolean | undefined
 }
 
 export interface FunctionActionSchema extends ActionSchemaBase {
@@ -179,6 +182,8 @@ export interface DownloadActionSchema extends ActionSchemaBase {
 export interface GroupActionSchema extends ActionSchemaBase {
     type: 'group'
     actions: ActionSchema[]
+    trigger_style?: 'ellipsis' | 'button' | undefined
+    icon_only?: boolean | undefined
     route?: null | undefined
     frontend?: null | undefined
     modal?: null | undefined
@@ -305,6 +310,7 @@ export interface TableViewModeSchema {
     icon: string | null
     component: string
     default: boolean
+    date_paginated?: boolean | undefined
     props: Record<string, unknown>
 }
 
@@ -328,6 +334,13 @@ export interface SelectionConfigSchema {
     summaries: string[]
     match_columns: string[]
     match_reason: string | null
+    pin_selected_rows?: boolean | undefined
+}
+
+export interface RowActionsMenuSchema {
+    enabled: boolean
+    label?: string | null | undefined
+    trigger_style?: 'ellipsis' | 'button' | undefined
 }
 
 export type SelectionSchema = SelectionConfigSchema
@@ -458,6 +471,7 @@ export interface TableSchema {
     columns: ColumnSchema[]
     filters: FilterSchema[]
     row_actions: ActionSchema[]
+    row_actions_menu?: RowActionsMenuSchema | null | undefined
     bulk_actions: ActionSchema[]
     exports: ExportSchema | null
     imports?: ImportSchema | null | undefined
@@ -465,6 +479,7 @@ export interface TableSchema {
     printable_config?: PrintableConfigSchema | null | undefined
     preference_driver: string
     state_driver?: string | undefined
+    url_history_mode?: 'push' | 'replace' | undefined
     command_palette?: boolean | undefined
     lock_config?: RowLockConfigSchema | null | undefined
     reorder_config?: ReorderConfigSchema | null | undefined
