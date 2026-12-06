@@ -962,4 +962,100 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
             ],
         },
     ],
+
+    enterprise: [
+        {
+            category: 'Policy, Guardrails & Row Keys',
+            items: [
+                {
+                    name: 'Laravel Policy Authorization',
+                    api: 'OrderPolicy / $config->usePolicy(OrderPolicy::class)',
+                    description:
+                        'Drive table, Create/Edit/Delete/Restore/ForceDelete actions, ToggleCell, exports, and imports directly from OrderPolicy across Admin, Manager, Viewer, and Guest roles.',
+                },
+                {
+                    name: 'TableGuardrails & Rate Limiting',
+                    api: 'TableGuardrails::maxExecutionMs(5000)->maxFilterCount(12)->maxSearchTerms(6)->throttle(\'120,1\')',
+                    description:
+                        'Bound SQL timeouts, reject >12 filters or >6 search terms with 422 validation errors, and rate-limit table endpoints.',
+                },
+                {
+                    name: 'Encrypted vs Plain Row Keys',
+                    api: 'rowKeyEncoder(\'encrypted\' | \'plain\')',
+                    description:
+                        'Toggle between opaque tb1_ HMAC-SIV encrypted row keys and plain numeric database IDs via ?encoder=plain.',
+                },
+                {
+                    name: 'Lifecycle Hooks & Telemetry',
+                    api: 'beforeQuery() / afterPaginate() / authorizeMany() / transformRow()',
+                    description:
+                        'Inspect live per-request hook execution order, page totals, batch policy counts, and row meta annotations.',
+                },
+                {
+                    name: 'Keyboard Grid Navigation & Palette',
+                    api: 'keyboardNavigation(true) / commandPalette(true)',
+                    description:
+                        'Navigate rows with j/k/Arrows, toggle selection with Space/x, open details with Enter, focus search with /, or press Cmd/Ctrl+K.',
+                },
+            ],
+        },
+        {
+            category: 'AutoColumns, Embedded Variant & Realtime',
+            items: [
+                {
+                    name: 'Model Schema AutoColumns',
+                    api: 'AutoColumns::from(Order::class)->except([...])->sortable([...])->searchable([...])',
+                    description:
+                        'Auto-generate 12 Order columns via schema introspection with explicit exclusions, sortable fields, and compact density.',
+                },
+                {
+                    name: 'Restricted Route Surface',
+                    api: 'Route::table()->withoutExports()->withoutImports()',
+                    description:
+                        'Strip export and import endpoints from AutoColumnsOrdersTable at route registration time.',
+                },
+                {
+                    name: 'Embedded Variant & Scoped Slots',
+                    api: '<DataTable variant="embedded"> / #toolbar-actions / #header-order_number / #empty',
+                    description:
+                        'Render borderless embedded tables inside host cards while customizing toolbar actions, column headers, and empty states.',
+                },
+                {
+                    name: 'Realtime Echo Banner',
+                    api: 'listen(\'orders.demo\', [\'OrderUpdated\'], BroadcastMode::Banner) / TableRealtimeBanner',
+                    description:
+                        'Simulate an OrderUpdated Echo broadcast to reveal the non-destructive TableRealtimeBanner refresh prompt.',
+                },
+            ],
+        },
+        {
+            category: 'Idempotency, Observability & Architecture',
+            items: [
+                {
+                    name: 'Idempotency-Key Deduplication',
+                    api: 'IdempotencyStore / Idempotent-Replayed: true',
+                    description:
+                        'Replay identical POST payloads safely with Idempotent-Replayed: true and reject changed payloads on the same key with HTTP 422 idempotency_key_reused.',
+                },
+                {
+                    name: 'Live Observability Event Feed',
+                    api: 'TableQueryExecuted / TableActionExecuted / TableComponentInteracted',
+                    description:
+                        'Capture query timing, action mutations, and cell interaction events in a bounded live feed as you interact.',
+                },
+                {
+                    name: '12 Artisan CLI Commands',
+                    api: 'tabula:types / tabula:doctor / tabula:inspect / tabula:schema / tabula:fixtures',
+                    description:
+                        'Reference all 12 package setup, scaffolding, contract export, diagnostics, and maintenance commands.',
+                },
+                {
+                    name: 'ScoutDataSource, Read-Replica & TabulaPlugin',
+                    api: 'ScoutDataSource::make() / connection() / TabulaPlugin',
+                    description:
+                        'Browse production blueprints for Laravel Scout hydration, read-replica routing with X-Tabula-Fresh, and global TabulaPlugin setup.',
+                },
+            ],
+        },
+    ],
 }

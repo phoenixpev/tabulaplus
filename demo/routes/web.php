@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\DemoEnterpriseController;
 use App\Http\Controllers\DemoExtensionsController;
 use App\Http\Controllers\DemoOrdersShowcaseController;
 use App\Http\Controllers\DemoPaginatedPagesController;
@@ -9,10 +10,13 @@ use App\Http\Controllers\DemoPersonaController;
 use App\Http\Controllers\OrderController;
 use App\Models\AuditLog;
 use App\Models\Team;
+use App\Policies\OrderPolicy;
 use App\Tables\ActionsShowcaseTable;
 use App\Tables\ComponentsCatalogTable;
 use App\Tables\CustomersDashboardTable;
 use App\Tables\DetailsAndQueryingTable;
+use App\Tables\Enterprise\AutoColumnsOrdersTable;
+use App\Tables\Enterprise\PolicyOrdersTable;
 use App\Tables\ExtendingShowcaseTable;
 use App\Tables\ExtensionsShowcaseTable;
 use App\Tables\HeadlessOrdersTable;
@@ -197,3 +201,36 @@ Route::table('/demo/relationships/labels', RelationshipsLabelsTable::class)
 
 Route::table('/demo/relationships/nested-products', RelationshipsNestedProductsTable::class)
     ->name('demo.relationships.nested-products');
+
+Route::table('/demo/enterprise', PolicyOrdersTable::class)
+    ->name('demo.enterprise')
+    ->withPage('Demo/Enterprise', static function (Request $request): array {
+        $controller = app(DemoEnterpriseController::class);
+        $autoColumnsTable = app(AutoColumnsOrdersTable::class)->toInertiaProp($request);
+
+        return [
+            'autoColumnsTable' => $autoColumnsTable,
+            'encoderMode' => app(PolicyOrdersTable::class)->resolveEncoderMode($request),
+            'guardrailsConfig' => [
+                'max_execution_ms' => 5000,
+                'max_filter_count' => 12,
+                'max_search_terms' => 6,
+                'throttle' => '120,1',
+            ],
+            'hookTelemetry' => PolicyOrdersTable::hookTelemetry($request),
+            'policyMatrix' => OrderPolicy::matrix(),
+            'recentEvents' => $controller->recentObservabilityEvents(),
+            'cliCommands' => $controller->cliCommandsReference(),
+        ];
+    });
+
+Route::table('/demo/enterprise/auto-columns', AutoColumnsOrdersTable::class)
+    ->name('demo.enterprise.auto-columns')
+    ->withoutExports()
+    ->withoutImports();
+
+Route::post('/demo/enterprise/idempotency-test', [DemoEnterpriseController::class, 'idempotencyTest'])
+    ->name('demo.enterprise.idempotency-test');
+
+Route::get('/demo/enterprise/observability', [DemoEnterpriseController::class, 'observability'])
+    ->name('demo.enterprise.observability');
