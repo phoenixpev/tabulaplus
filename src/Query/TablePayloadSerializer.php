@@ -121,6 +121,17 @@ final class TablePayloadSerializer
             }
         }
 
+        if (! array_key_exists('grid_pagination', $meta)) {
+            $gridPagination = TableQueryEngine::resolveGridPaginationMeta(
+                $context,
+                (int) ($meta['per_page'] ?? $state->perPage),
+            );
+
+            if ($gridPagination !== null) {
+                $meta['grid_pagination'] = $gridPagination;
+            }
+        }
+
         return [
             'contract_version' => TabulaManager::CONTRACT_VERSION,
             'schema_hash' => $schemaHash,
@@ -1059,7 +1070,7 @@ final class TablePayloadSerializer
 
             $views[] = $preset
                 ->toSavedViewData($table->schemaVersion())
-                ->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters)
+                ->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters, $request, $builder)
                 ->toWireArray();
         }
 
@@ -1068,7 +1079,7 @@ final class TablePayloadSerializer
                 $canEdit = $preferenceManager->canEditView($savedView, $request, $config);
                 $views[] = $savedView
                     ->withCanEdit($canEdit)
-                    ->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters)
+                    ->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters, $request, $builder)
                     ->toWireArray();
             }
         }

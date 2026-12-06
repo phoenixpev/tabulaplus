@@ -9,6 +9,7 @@ import type {
     TransportContext,
 } from '../types/transport'
 import type { IncludeSection, TableInitialPayload, TableRow } from '../types/wire'
+import { resolveDefaultViewModeKey, resolveModePerPageConfig } from '../utils/gridPagination'
 import { createDefaultHttpClient } from './httpClient'
 import { createBaseTransportWriteMethods, serializeQueryStateKey } from './types'
 
@@ -71,7 +72,8 @@ function buildInertiaVisitParams(
         inner['page'] = state.page
     }
 
-    if (state.per_page !== schema.default_per_page) {
+    const { defaultPerPage } = resolveModePerPageConfig(schema, state.mode)
+    if (state.per_page !== defaultPerPage) {
         inner['per_page'] = state.per_page
     }
 
@@ -117,7 +119,8 @@ function buildInertiaVisitParams(
         inner['view'] = state.view
     }
 
-    if (state.mode !== '' && state.mode !== 'table') {
+    const defaultMode = resolveDefaultViewModeKey(schema)
+    if (state.mode !== '' && state.mode !== defaultMode) {
         inner['mode'] = state.mode
     }
 

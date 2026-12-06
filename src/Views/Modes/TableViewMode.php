@@ -9,7 +9,9 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Traits\Macroable;
 use Tabula\AbstractTable;
 use Tabula\Query\TableQueryContext;
+use Tabula\TableBuilder;
 use Tabula\TableConfig;
+use Tabula\Tabs\TableTab;
 
 /**
  * Base class for extensible table layout view modes (Table, List, Split, Grid, Kanban, Calendar, Timeline, Map, Custom).
@@ -137,7 +139,7 @@ abstract class TableViewMode
     ): array {
         $resolvedLabel = $this->customLabel ?? $this->label();
         $resolvedIcon = $this->customIcon ?? $this->icon();
-        $props = ($this instanceof KanbanView || $this instanceof CalendarView)
+        $props = ($this instanceof KanbanView || $this instanceof CalendarView || $this instanceof GridView)
             ? $this->schemaProps($request, $table, $config)
             : $this->schemaProps($request);
 
@@ -149,5 +151,161 @@ abstract class TableViewMode
             'default' => $isDefault,
             'props' => $props,
         ];
+    }
+
+    /**
+     * Resolve the active view mode from request or persisted state given authorized modes and tabs.
+     *
+     * @param  array<string, TableViewMode>  $modesByKey
+     * @param  list<TableTab>  $authorizedTabs
+     */
+    public static function resolveActiveFromInput(
+        array $modesByKey,
+        array $authorizedTabs,
+        mixed $requestedMode,
+        mixed $requestedTab,
+        string $defaultMode,
+    ): ?self {
+        if (is_string($requestedMode) && $requestedMode !== '' && isset($modesByKey[$requestedMode])) {
+            return $modesByKey[$requestedMode];
+        }
+
+        $activeTab = null;
+
+        if (is_string($requestedTab) && $requestedTab !== '') {
+            foreach ($authorizedTabs as $candidate) {
+                if ($candidate->getKey() === $requestedTab) {
+                    $activeTab = $candidate;
+
+                    break;
+                }
+            }
+        }
+
+        if ($activeTab === null) {
+            foreach ($authorizedTabs as $candidate) {
+                if ($candidate->isDefault()) {
+                    $activeTab = $candidate;
+
+                    break;
+                }
+            }
+        }
+
+        $tabMode = $activeTab?->getViewMode();
+
+        if ($tabMode !== null && isset($modesByKey[$tabMode])) {
+            return $modesByKey[$tabMode];
+        }
+
+        return $modesByKey[$defaultMode] ?? null;
+    }
+
+    /**
+     * @return array{
+     *     allowed: list<string>,
+     *     default: string,
+     *     date_paginated: array<string, bool>,
+     *     modes: array<string, TableViewMode>,
+     * }
+     */
+    public static function resolveModeConfig(TableBuilder $builder, Request $request): array
+    {
+        $declared = $builder->viewModes();
+
+        if ($declared === []) {
+            return ['allowed' => ['table'], 'default' => 'table', 'date_paginated' => [], 'modes' => []];
+        }
+
+        $authorized = array_values(array_filter(
+            $declared,
+            static fn (TableViewMode $mode): bool => $mode->isAuthorized($request),
+        ));
+
+        if ($authorized === []) {
+            return ['allowed' => ['table'], 'default' => 'table', 'date_paginated' => [], 'modes' => []];
+        }
+
+        $allowed = [];
+        $default = $authorized[0]->key();
+        $datePaginated = [];
+        $modes = [];
+
+        foreach ($authorized as $mode) {
+            $key = $mode->key();
+            $allowed[] = $key;
+            $datePaginated[$key] = $mode->isDatePaginated();
+            $modes[$key] ??= $mode;
+
+            if ($mode->isDefault()) {
+                $default = $key;
+            }
+        }
+
+        return [
+            'allowed' => array_values(array_unique($allowed)),
+            'default' => $default,
+            'date_paginated' => $datePaginated,
+            'modes' => $modes,
+        ];
+    }
+
+    /**
+     * @return array{options: list<int>, default: int}
+     */
+    public static function resolvePerPageConfig(TableConfig $config, ?self $targetMode): array
+    {
+        if (! $targetMode instanceof GridView) {
+            return [
+                'options' => $config->getPerPageOptions(),
+                'default' => $config->getDefaultPerPage(),
+            ];
+        }
+
+        return [
+            'options' => $targetMode->getAllowedPerPageOptions($config),
+            'default' => $targetMode->getDefaultPerPage($config),
+        ];
+    }
+
+    public static function resolveActiveForBuilder(
+        TableBuilder $builder,
+        Request $request,
+        mixed $requestedMode = null,
+        mixed $requestedTab = null,
+    ): ?self {
+        $modeConfig = self::resolveModeConfig($builder, $request);
+
+        if ($modeConfig['modes'] === []) {
+            return null;
+        }
+
+        $authorizedTabs = array_values(array_filter(
+            $builder->tabs(),
+            static fn (TableTab $tab): bool => $tab->isAuthorized($request),
+        ));
+
+        return self::resolveActiveFromInput(
+            $modeConfig['modes'],
+            $authorizedTabs,
+            $requestedMode,
+            $requestedTab,
+            $modeConfig['default'],
+        );
+    }
+
+    /**
+     * @return list<int>
+     */
+    public static function resolveAllowedPerPageOptions(
+        TableBuilder $builder,
+        TableConfig $config,
+        Request $request,
+        mixed $requestedMode = null,
+        mixed $requestedTab = null,
+    ): array {
+        $targetMode = self::resolveActiveForBuilder($builder, $request, $requestedMode, $requestedTab);
+
+        return self::resolvePerPageConfig($config, $targetMode)['options'];
     }
 }
