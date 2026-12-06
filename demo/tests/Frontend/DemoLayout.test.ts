@@ -360,14 +360,19 @@ describe('DemoLayout.vue', () => {
             expect(dialogText).toContain('resurgencebird/tabulaplus')
             expect(dialogText).toContain('dev-master')
             expect(dialogText).toContain('composer require resurgencebird/tabulaplus:dev-master')
-            expect(dialogText).toContain('vite-plugin.mjs')
+            expect(dialogText).toContain('npm install vue @inertiajs/vue3 @tanstack/vue-table')
+            expect(dialogText).toContain('npm install @tanstack/vue-query')
+            expect(dialogText).toContain('inertia()')
+            expect(dialogText).toContain('./vendor/resurgencebird/tabulaplus/resources/js/vite-plugin.mjs')
+            expect(dialogText).toContain('"skipLibCheck": true')
+            expect(dialogText).toContain('"types": ["vite/client"]')
             expect(dialogText).toContain('@tabula')
             expect(dialogText).toContain('@tabula/*')
             expect(dialogText).toContain('env.d.ts')
             expect(dialogText).toContain('tabula.css')
             expect(dialogText).toContain('php artisan tabula:install')
 
-            for (const id of ['composer', 'vite', 'tsconfig', 'css', 'artisan']) {
+            for (const id of ['composer', 'npm', 'vite', 'tsconfig', 'css', 'artisan']) {
                 expect(dialog.find(`[data-testid="install-snippet-${id}"]`).exists()).toBe(true)
             }
 
