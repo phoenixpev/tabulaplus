@@ -5,6 +5,14 @@ import { formatSummaryItem, isMinimalTheme, translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import { normalizeMaxHeight } from '../utils/layout'
+import {
+    computeScrollTopForRow,
+    computeVirtualMetrics,
+    DEFAULT_VIRTUAL_OVERSCAN,
+    getVirtualGridBridge,
+    VIRTUAL_ROW_HEIGHT_BY_DENSITY,
+    type VirtualMetrics,
+} from '../utils/virtualScroll'
 import type {
     CellSlotProps,
     DataTableUiClasses,
@@ -1091,16 +1099,30 @@ function getAriaSort(
 const scrollContainerRef = useTemplateRef<HTMLDivElement>('scrollContainerEl')
 const tableRef = useTemplateRef<HTMLTableElement>('tableEl')
 const theadRef = useTemplateRef<HTMLTableSectionElement>('theadEl')
+const tfootRef = useTemplateRef<HTMLTableSectionElement>('tfootEl')
 const topScrollbarRef = useTemplateRef<HTMLDivElement>('topScrollbarEl')
 
 defineExpose({
     scrollContainerEl: scrollContainerRef,
 })
 
-const effectiveMaxHeight = computed<string | null>(() =>
-    normalizeMaxHeight(
-        maxHeight !== undefined ? maxHeight : tableController.schema.value.max_height,
-    ),
+const virtualBridge = getVirtualGridBridge(tableController)
+const isVirtualMode = computed<boolean>(
+    () =>
+        tableController.schema.value.virtualization?.enabled === true &&
+        tableController.schema.value.pagination_mode === 'none' &&
+        !isServerGrouped.value &&
+        virtualBridge !== undefined,
+)
+const virtualTotalCount = computed<number>(() =>
+    isVirtualMode.value && virtualBridge ? virtualBridge.total.value : 0,
+)
+
+const effectiveMaxHeight = computed<string | null>(
+    () =>
+        normalizeMaxHeight(
+            maxHeight !== undefined ? maxHeight : tableController.schema.value.max_height,
+        ) ?? (isVirtualMode.value ? '600px' : null),
 )
 
 const effectiveTopScrollbar = computed<boolean>(() =>
@@ -1110,9 +1132,100 @@ const effectiveTopScrollbar = computed<boolean>(() =>
 )
 
 const containerClientWidth = shallowRef(0)
+const containerClientHeight = shallowRef(0)
+const theadHeight = shallowRef(0)
+const tfootHeight = shallowRef(0)
+const measuredFirstRowHeight = shallowRef<number | null>(null)
+const virtualScrollTop = shallowRef(0)
 const tableScrollWidth = shallowRef(0)
 const measuredUtilWidths = shallowRef<Record<string, number>>({})
 const measuredColumnWidths = shallowRef<Record<string, number>>({})
+
+const effectiveRowHeight = computed<number>(() => {
+    const configured = tableController.schema.value.virtualization?.row_height
+    if (typeof configured === 'number' && Number.isFinite(configured) && configured > 0) {
+        return configured
+    }
+    if (measuredFirstRowHeight.value !== null && measuredFirstRowHeight.value > 0) {
+        return measuredFirstRowHeight.value
+    }
+    return (
+        VIRTUAL_ROW_HEIGHT_BY_DENSITY[tableController.density.value] ??
+        VIRTUAL_ROW_HEIGHT_BY_DENSITY.comfortable
+    )
+})
+
+const effectiveViewportHeight = computed<number>(() => {
+    const raw =
+        containerClientHeight.value > 0
+            ? containerClientHeight.value
+            : (parseNumericPx(effectiveMaxHeight.value) ?? 600)
+    return Math.max(effectiveRowHeight.value, raw - theadHeight.value - tfootHeight.value)
+})
+
+const EMPTY_VIRTUAL_METRICS: VirtualMetrics = {
+    totalLogicalHeight: 0,
+    physicalHeight: 0,
+    scaleFactor: 1,
+    visibleStart: 0,
+    visibleEnd: 0,
+    renderStart: 0,
+    renderEnd: 0,
+    topSpacerHeight: 0,
+    bottomSpacerHeight: 0,
+    logicalScrollTop: 0,
+}
+
+const virtualMetrics = computed<VirtualMetrics>(() => {
+    if (!isVirtualMode.value || !virtualBridge?.isVirtualized.value) {
+        return EMPTY_VIRTUAL_METRICS
+    }
+    return computeVirtualMetrics({
+        total: virtualBridge.total.value,
+        rowHeight: effectiveRowHeight.value,
+        viewportHeight: effectiveViewportHeight.value,
+        scrollTop: virtualScrollTop.value,
+        overscan: DEFAULT_VIRTUAL_OVERSCAN,
+    })
+})
+
+watch(
+    () => [
+        tableController.density.value,
+        tableController.wrapMode.value,
+        tableController.schema.value.virtualization?.row_height,
+    ],
+    () => {
+        measuredFirstRowHeight.value = null
+    },
+    { flush: 'sync' },
+)
+
+watch(
+    () =>
+        isVirtualMode.value && virtualBridge?.isVirtualized.value
+            ? {
+                  visibleStart: virtualMetrics.value.visibleStart,
+                  visibleEnd: virtualMetrics.value.visibleEnd,
+                  renderStart: virtualMetrics.value.renderStart,
+                  renderEnd: virtualMetrics.value.renderEnd,
+              }
+            : null,
+    (nextRange) => {
+        if (nextRange !== null && virtualBridge) {
+            virtualBridge.syncRange(nextRange)
+        }
+    },
+    { immediate: true, flush: 'sync' },
+)
+
+const centerRowByKey = computed(() => {
+    const map = new Map<string, Row<ServerTableFeatures, TableRow<TCells>>>()
+    for (const row of centerRows.value) {
+        map.set(row.original._key, row)
+    }
+    return map
+})
 
 const hasHorizontalOverflow = computed<boolean>(
     () =>
@@ -1137,9 +1250,11 @@ function measureLayoutMetrics(): void {
     const containerEl = scrollContainerRef.value
     const tableEl = tableRef.value
     const theadEl = theadRef.value
+    const tfootEl = tfootRef.value
 
     if (containerEl) {
         containerClientWidth.value = containerEl.clientWidth
+        containerClientHeight.value = containerEl.clientHeight
     }
     if (tableEl || containerEl) {
         tableScrollWidth.value = Math.max(
@@ -1149,6 +1264,12 @@ function measureLayoutMetrics(): void {
     }
 
     if (theadEl) {
+        const theadRectH =
+            typeof theadEl.getBoundingClientRect === 'function'
+                ? theadEl.getBoundingClientRect().height
+                : 0
+        theadHeight.value = theadRectH > 0 ? theadRectH : theadEl.offsetHeight
+
         const nextUtils: Record<string, number> = {}
         for (const el of theadEl.querySelectorAll<HTMLElement>('th[data-tabula-pin-util]')) {
             const key = el.getAttribute('data-tabula-pin-util')
@@ -1175,6 +1296,36 @@ function measureLayoutMetrics(): void {
         if (!shallowEqualNumberRecords(measuredColumnWidths.value, nextCols)) {
             measuredColumnWidths.value = nextCols
         }
+    } else {
+        theadHeight.value = 0
+    }
+
+    if (tfootEl) {
+        const tfootRectH =
+            typeof tfootEl.getBoundingClientRect === 'function'
+                ? tfootEl.getBoundingClientRect().height
+                : 0
+        tfootHeight.value = tfootRectH > 0 ? tfootRectH : tfootEl.offsetHeight
+    } else {
+        tfootHeight.value = 0
+    }
+
+    if (
+        isVirtualMode.value &&
+        (tableController.schema.value.virtualization?.row_height ?? null) === null &&
+        tableEl
+    ) {
+        const firstDataRow = tableEl.querySelector<HTMLElement>('tbody tr[data-tabula-row]')
+        if (firstDataRow) {
+            const rectH =
+                typeof firstDataRow.getBoundingClientRect === 'function'
+                    ? firstDataRow.getBoundingClientRect().height
+                    : 0
+            const measured = rectH > 0 ? rectH : firstDataRow.offsetHeight
+            if (measured > 0 && measured !== measuredFirstRowHeight.value) {
+                measuredFirstRowHeight.value = measured
+            }
+        }
     }
 }
 
@@ -1190,13 +1341,16 @@ watch(
         scrollContainerRef,
         tableRef,
         theadRef,
+        tfootRef,
         visibleLeafColumns,
         () => tableController.columnPinning.value,
         () => tableController.columnSizing.value,
         () => tableController.density.value,
+        () => tableController.wrapMode.value,
         isMinimal,
         effectiveTopScrollbar,
         effectiveMaxHeight,
+        isVirtualMode,
         reorderEnabled,
         rowPinningEnabled,
         selectionEnabled,
@@ -1212,6 +1366,7 @@ watch(
         const targets: Element[] = []
         if (scrollContainerRef.value) targets.push(scrollContainerRef.value)
         if (tableRef.value) targets.push(tableRef.value)
+        if (tfootRef.value) targets.push(tfootRef.value)
         if (theadRef.value) {
             targets.push(theadRef.value)
             for (const el of theadRef.value.querySelectorAll(
@@ -1242,6 +1397,72 @@ onMounted(() => {
 
 let syncingSource: 'top' | 'container' | null = null
 let syncRafId: number | null = null
+let virtualScrollRafId: number | null = null
+
+function cancelVirtualScrollRaf(): void {
+    if (virtualScrollRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(virtualScrollRafId)
+        virtualScrollRafId = null
+    }
+}
+
+function flushVirtualScroll(): void {
+    virtualScrollRafId = null
+    const containerEl = scrollContainerRef.value
+    if (!containerEl || !isVirtualMode.value) {
+        return
+    }
+    const nextTop = Math.max(0, containerEl.scrollTop)
+    if (nextTop !== virtualScrollTop.value) {
+        virtualScrollTop.value = nextTop
+    }
+}
+
+function applyVirtualScrollTop(nextScrollTop: number): void {
+    const clamped = Math.max(0, nextScrollTop)
+    const containerEl = scrollContainerRef.value
+    if (containerEl) {
+        containerEl.scrollTop = clamped
+    }
+    virtualScrollTop.value = clamped
+}
+
+function scrollToVirtualRow(index: number): void {
+    if (!virtualBridge) {
+        return
+    }
+    const nextTop = computeScrollTopForRow({
+        index,
+        total: virtualBridge.total.value,
+        rowHeight: effectiveRowHeight.value,
+        viewportHeight: effectiveViewportHeight.value,
+    })
+    cancelVirtualScrollRaf()
+    applyVirtualScrollTop(nextTop)
+    const metrics = computeVirtualMetrics({
+        total: virtualBridge.total.value,
+        rowHeight: effectiveRowHeight.value,
+        viewportHeight: effectiveViewportHeight.value,
+        scrollTop: nextTop,
+        overscan: DEFAULT_VIRTUAL_OVERSCAN,
+    })
+    virtualBridge.syncRange({
+        visibleStart: metrics.visibleStart,
+        visibleEnd: metrics.visibleEnd,
+        renderStart: metrics.renderStart,
+        renderEnd: metrics.renderEnd,
+    })
+}
+
+function resetVirtualScroll(): void {
+    cancelVirtualScrollRaf()
+    applyVirtualScrollTop(0)
+}
+
+const unregisterVirtualScroller = virtualBridge?.registerScroller({
+    scrollToRow: scrollToVirtualRow,
+    resetScroll: resetVirtualScroll,
+})
 
 function scheduleSyncReset(): void {
     if (typeof requestAnimationFrame !== 'function') {
@@ -1275,8 +1496,16 @@ function onTopScrollbarScroll(): void {
 }
 
 function onScrollContainerScroll(): void {
-    const topEl = topScrollbarRef.value
     const containerEl = scrollContainerRef.value
+    if (containerEl && isVirtualMode.value) {
+        if (typeof requestAnimationFrame !== 'function') {
+            flushVirtualScroll()
+        } else if (virtualScrollRafId === null) {
+            virtualScrollRafId = requestAnimationFrame(flushVirtualScroll)
+        }
+    }
+
+    const topEl = topScrollbarRef.value
     if (!topEl || !containerEl) {
         return
     }
@@ -1531,11 +1760,20 @@ function getRowActionsPinnedClass(section: PinnedSection, isMenuOpen = false): s
     return `sticky ${zClass} ${getPinnedSurfaceClass(section)} border-s border-tabula-border`
 }
 
-const isInitialEmptyFetching = computed<boolean>(
-    () =>
-        tableController.isFetching.value &&
-        !tableController.isLoadingMore.value &&
-        bodyRows.value.length === 0,
+const isInitialEmptyFetching = computed<boolean>(() =>
+    isVirtualMode.value
+        ? virtualTotalCount.value === 0 &&
+          tableController.isFetching.value &&
+          !tableController.isLoadingMore.value
+        : tableController.isFetching.value &&
+          !tableController.isLoadingMore.value &&
+          bodyRows.value.length === 0,
+)
+
+const showEmptyState = computed<boolean>(() =>
+    isVirtualMode.value
+        ? virtualTotalCount.value === 0 && !tableController.isFetching.value
+        : bodyRows.value.length === 0 && !isInitialEmptyFetching.value,
 )
 
 const isRefetchingRows = computed<boolean>(
@@ -1567,6 +1805,148 @@ const inlineSkeletonRows = computed<
         }))
     }
     return []
+})
+
+type DisplayBlock =
+    | {
+          id: string
+          kind: 'spacer'
+          position: 'top' | 'bottom'
+          height: number
+      }
+    | {
+          id: string
+          kind: 'group-header'
+          group: TableGroupItem
+      }
+    | {
+          id: string
+          kind: 'row'
+          sectionType: 'top' | 'center' | 'bottom' | 'group'
+          row: Row<ServerTableFeatures, TableRow<TCells>>
+          virtualIndex?: number | undefined
+      }
+    | {
+          id: string
+          kind: 'skeleton'
+          skeletonKind: 'empty' | 'append' | 'virtual'
+          index: number
+      }
+
+const displayBlocks = computed<readonly DisplayBlock[]>(() => {
+    const blocks: DisplayBlock[] = []
+
+    if (isVirtualMode.value && virtualBridge) {
+        const total = virtualTotalCount.value
+        if (total === 0) {
+            for (const skRow of inlineSkeletonRows.value) {
+                blocks.push({
+                    id: skRow.key,
+                    kind: 'skeleton',
+                    skeletonKind: skRow.kind,
+                    index: skRow.index,
+                })
+            }
+            return blocks
+        }
+
+        const _v = virtualBridge.cacheVersion.value
+        void _v
+
+        for (const row of topPinnedRows.value) {
+            blocks.push({
+                id: row.id,
+                kind: 'row',
+                sectionType: 'top',
+                row,
+            })
+        }
+
+        const metrics = virtualMetrics.value
+        blocks.push({
+            id: '_vspacer_top',
+            kind: 'spacer',
+            position: 'top',
+            height: metrics.topSpacerHeight,
+        })
+
+        const rowMap = centerRowByKey.value
+        const pinnedKeys = pinnedRowKeySet.value
+        const boundedEnd = Math.min(total, metrics.renderEnd)
+
+        for (let index = metrics.renderStart; index < boundedEnd; index++) {
+            const loaded = virtualBridge.getLoadedRow(index)
+            if (loaded !== undefined) {
+                if (pinnedKeys.has(loaded._key)) {
+                    continue
+                }
+                const tanstackRow = rowMap.get(loaded._key)
+                if (tanstackRow !== undefined) {
+                    blocks.push({
+                        id: tanstackRow.id,
+                        kind: 'row',
+                        sectionType: 'center',
+                        row: tanstackRow,
+                        virtualIndex: index,
+                    })
+                    continue
+                }
+            }
+            blocks.push({
+                id: `vsk-${index}`,
+                kind: 'skeleton',
+                skeletonKind: 'virtual',
+                index,
+            })
+        }
+
+        blocks.push({
+            id: '_vspacer_bottom',
+            kind: 'spacer',
+            position: 'bottom',
+            height: metrics.bottomSpacerHeight,
+        })
+
+        for (const row of bottomPinnedRows.value) {
+            blocks.push({
+                id: row.id,
+                kind: 'row',
+                sectionType: 'bottom',
+                row,
+            })
+        }
+
+        return blocks
+    }
+
+    for (const section of renderedSections.value) {
+        if (section.group) {
+            blocks.push({
+                id: `grp-${section.group.key}`,
+                kind: 'group-header',
+                group: section.group,
+            })
+        }
+        for (const row of section.rows) {
+            blocks.push({
+                id: row.id,
+                kind: 'row',
+                sectionType: section.sectionType,
+                row,
+            })
+        }
+    }
+
+    for (const skRow of inlineSkeletonRows.value) {
+        blocks.push({
+            id: skRow.key,
+            kind: 'skeleton',
+            skeletonKind: skRow.kind,
+            index: skRow.index,
+        })
+    }
+
+    return blocks
 })
 
 function getSkeletonBarWidthClass(rowIndex: number, colIndex: number): string {
@@ -1858,6 +2238,8 @@ watch(
 onScopeDispose(() => {
     clearResizeTracking()
     disconnectLayoutObserver()
+    cancelVirtualScrollRaf()
+    unregisterVirtualScroller?.()
     if (syncRafId !== null && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(syncRafId)
         syncRafId = null
@@ -1907,6 +2289,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
 
         <table
             ref="tableEl"
+            :aria-rowcount="isVirtualMode && virtualTotalCount > 0 ? virtualTotalCount : undefined"
             class="w-full border-collapse text-start text-sm text-tabula-text"
             :class="ui?.table"
         >
@@ -2396,7 +2779,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                     ui?.tbody,
                 ]"
             >
-                <tr v-if="bodyRows.length === 0 && !isInitialEmptyFetching">
+                <tr v-if="showEmptyState">
                     <td :colspan="visibleColumnCount" class="px-6 py-12 text-center" :class="ui?.empty">
                         <slot
                             v-if="slots.empty"
@@ -2474,543 +2857,472 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                     </td>
                 </tr>
 
-                <template v-for="section in renderedSections" v-else-if="bodyRows.length > 0" :key="section.id">
-                    <tr
-                        v-if="section.group"
-                        :data-tabula-group-header="section.group.key"
-                        class="text-xs font-semibold text-tabula-text"
-                        :class="
-                            isMinimal
-                                ? 'border-b border-tabula-border/50 bg-transparent'
-                                : 'border-b border-tabula-border bg-tabula-surface-subtle/80'
-                        "
-                    >
-                        <th
-                            v-if="reorderEnabled"
-                            :style="getLeadingUtilityPinnedStyle('reorder')"
-                            :class="[
-                                densityGroupUtilityHeaderPadding,
-                                getLeadingUtilityPinnedClass('reorder', 'tbody-group'),
-                            ]"
-                        />
-                        <th
-                            v-if="rowPinningEnabled"
-                            :style="getLeadingUtilityPinnedStyle('rowPinning')"
-                            :class="[
-                                densityGroupUtilityHeaderPadding,
-                                getLeadingUtilityPinnedClass('rowPinning', 'tbody-group'),
-                            ]"
-                        />
-                        <th
-                            v-if="selectionEnabled"
-                            :style="getLeadingUtilityPinnedStyle('selection')"
-                            :class="[
-                                densityGroupSelectionHeaderPadding,
-                                getLeadingUtilityPinnedClass('selection', 'tbody-group'),
-                            ]"
-                        />
-                        <th
-                            v-if="expandingEnabled"
-                            :style="getLeadingUtilityPinnedStyle('expanding')"
-                            :class="[
-                                densityGroupUtilityHeaderPadding,
-                                getLeadingUtilityPinnedClass('expanding', 'tbody-group'),
-                            ]"
-                        />
-                        <td
-                            v-for="(col, colIdx) in visibleLeafColumns"
-                            :key="`grp-${section.group.key}-${col.id}`"
-                            :data-tabula-pin-edge="getPinEdgeAttr(col)"
-                            :style="getLeafCellStyle(col)"
-                            class="align-middle"
-                            :class="[
-                                densityGroupHeaderPadding,
-                                alignmentClass(col.columnDef.meta?.align),
-                                getPinnedClass(col, 'tbody-group'),
-                            ]"
-                        >
-                            <div class="flex flex-wrap items-center justify-between gap-2">
-                                <button
-                                    v-if="colIdx === 0"
-                                    type="button"
-                                    :data-tabula-group-toggle="section.group.key"
-                                    :aria-expanded="!collapsedGroupKeys.has(section.group.key)"
-                                    class="inline-flex items-center gap-2 text-start font-semibold text-tabula-text hover:text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                                    @click="toggleGroupCollapsed(section.group.key)"
-                                >
-                                    <component
-                                        :is="
-                                            collapsedGroupKeys.has(section.group.key)
-                                                ? chevronRightIcon
-                                                : chevronDownIcon
-                                        "
-                                        class="h-3.5 w-3.5 shrink-0 rtl:rotate-180"
-                                    />
-                                    <span>{{ section.group.label }}</span>
-                                    <span
-                                        data-tabula-group-count
-                                        class="inline-flex items-center rounded-full bg-tabula-surface px-2 py-0.5 text-[11px] font-medium text-tabula-muted ring-1 ring-tabula-border"
-                                    >
-                                        {{ section.group.count }}
-                                    </span>
-                                </button>
-
-                                <div
-                                    v-if="getGroupColumnSubtotals(section.group, col.id).length > 0"
-                                    :data-tabula-group-subtotal="col.id"
-                                    class="ms-auto flex flex-wrap gap-2 font-mono text-[11px] tabular-nums text-tabula-muted"
-                                >
-                                    <span
-                                        v-for="item in getGroupColumnSubtotals(section.group, col.id)"
-                                        :key="item.key"
-                                    >
-                                        {{ item.label ? `${item.label}: ` : '' }}{{ renderSummaryValue(item, col) }}
-                                    </span>
-                                </div>
-                            </div>
-                        </td>
-                        <th
-                            v-if="rowActionsEnabled"
-                            :style="getRowActionsPinnedStyle()"
-                            :class="[
-                                densityGroupHeaderPadding,
-                                getRowActionsPinnedClass('tbody-group'),
-                            ]"
-                        />
-                    </tr>
-
-                    <template v-for="row in section.rows" :key="row.id">
+                <template v-else>
+                    <template v-for="block in displayBlocks" :key="block.id">
                         <tr
-                            :data-tabula-row="row.original._key"
-                            :data-tabula-loading-rows="isRefetchingRows ? 'true' : undefined"
-                            :data-tabula-row-pinned="
-                                section.sectionType === 'top' || section.sectionType === 'bottom'
-                                    ? section.sectionType
-                                    : undefined
-                            "
-                            :data-tabula-row-locked="
-                                tableController.isRowLockedByOther(row.original) ? 'true' : undefined
-                            "
-                            :data-tabula-highlighted="
-                                tableController.highlightedRowKey.value === row.original._key
-                                    ? 'true'
-                                    : undefined
-                            "
-                            :data-tabula-focused="
-                                tableController.focusedRowKey.value === row.original._key
-                                    ? 'true'
-                                    : undefined
-                            "
-                            :data-tabula-row-flash="getRowFlashType(row.original._key)"
-                            :draggable="reorderEnabled && tableController.canReorder.value"
-                            class="transition-colors hover:bg-tabula-surface-subtle/60"
-                            :class="[
-                                getRowToneClass(row.original),
-                                row.original._url ? 'cursor-pointer' : '',
-                                isSelectedAutoPinned(row.original, section.sectionType)
-                                    ? 'sticky top-0 z-10 bg-tabula-accent/5 shadow-[0_1px_0_0_var(--color-tabula-border)]'
-                                    : section.sectionType === 'top'
-                                      ? 'sticky top-0 z-10 bg-tabula-surface shadow-[0_1px_0_0_var(--color-tabula-border)]'
-                                      : section.sectionType === 'bottom'
-                                        ? 'sticky bottom-0 z-10 bg-tabula-surface shadow-[0_-1px_0_0_var(--color-tabula-border)]'
-                                        : '',
-                                tableController.highlightedRowKey.value === row.original._key
-                                    ? 'bg-tabula-accent/10 ring-2 ring-inset ring-tabula-accent animate-pulse motion-reduce:animate-none'
-                                    : '',
-                                tableController.focusedRowKey.value === row.original._key
-                                    ? 'bg-tabula-accent/5 ring-1 ring-inset ring-tabula-accent/40'
-                                    : '',
-                                getRowFlashType(row.original._key) === 'added'
-                                    ? 'bg-emerald-50/70 dark:bg-emerald-950/25'
-                                    : getRowFlashType(row.original._key) === 'updated'
-                                      ? 'bg-amber-50/60 dark:bg-amber-950/25'
-                                      : '',
-                                ui?.tr,
-                            ]"
-                            @click="onRowClick(row.original, $event)"
-                            @contextmenu="onRowContextMenu(row.original, $event)"
-                            @dragstart="reorderEnabled && onDragStartRow(row.original._key, $event)"
-                            @dragover="reorderEnabled && tableController.canReorder.value && $event.preventDefault()"
-                            @drop="reorderEnabled && onDropOnRow(row.original._key)"
-                            @dragend="draggedRowKey = null"
+                            v-if="block.kind === 'spacer'"
+                            :data-tabula-virtual-spacer="block.position"
+                            aria-hidden="true"
+                            class="border-0!"
+                            :style="{ height: `${block.height}px`, border: '0px' }"
                         >
                             <td
+                                :colspan="visibleColumnCount"
+                                class="border-0! p-0!"
+                                :style="{
+                                    height: `${block.height}px`,
+                                    padding: '0px',
+                                    border: '0px',
+                                    lineHeight: '0',
+                                }"
+                            />
+                        </tr>
+
+                        <tr
+                            v-else-if="block.kind === 'group-header'"
+                            :data-tabula-group-header="block.group.key"
+                            class="text-xs font-semibold text-tabula-text"
+                            :class="
+                                isMinimal
+                                    ? 'border-b border-tabula-border/50 bg-transparent'
+                                    : 'border-b border-tabula-border bg-tabula-surface-subtle/80'
+                            "
+                        >
+                            <th
                                 v-if="reorderEnabled"
-                                data-tabula-reorder-cell
-                                aria-roledescription="sortable"
                                 :style="getLeadingUtilityPinnedStyle('reorder')"
-                                class="text-center align-middle"
                                 :class="[
-                                    isMinimal ? 'w-14' : 'w-16',
-                                    densityUtilityCellPadding,
-                                    getLeadingUtilityPinnedClass('reorder', 'tbody'),
+                                    densityGroupUtilityHeaderPadding,
+                                    getLeadingUtilityPinnedClass('reorder', 'tbody-group'),
                                 ]"
-                                @click.stop
-                            >
-                                <div class="inline-flex items-center gap-0.5">
-                                    <span
-                                        :data-tabula-drag-handle="row.original._key"
-                                        :title="tableController.reorderDisabledReason.value ?? undefined"
-                                        class="inline-flex items-center justify-center rounded text-tabula-muted"
-                                        :class="[
-                                            densityDragHandleSize,
-                                            tableController.canReorder.value
-                                                ? 'cursor-grab hover:text-tabula-text active:cursor-grabbing'
-                                                : 'cursor-not-allowed opacity-40',
-                                        ]"
-                                    >
-                                        <component :is="gripIcon" class="h-3.5 w-3.5" />
-                                    </span>
-                                    <button
-                                        type="button"
-                                        data-tabula-stop-row-click
-                                        :data-tabula-move-up="row.original._key"
-                                        :disabled="!tableController.canReorder.value || isRowFirst(row.original._key)"
-                                        :title="tableController.reorderDisabledReason.value ?? undefined"
-                                        :aria-label="translate(tableController.schema.value, plugin.t, 'accessibility.move_up', { key: row.original._key })"
-                                        class="inline-flex min-h-6 min-w-6 items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text disabled:cursor-not-allowed disabled:opacity-40"
-                                        @click.stop="tableController.moveRow(row.original._key, 'up')"
-                                    >
-                                        <component :is="arrowUpIcon" class="h-3 w-3" />
-                                    </button>
-                                    <button
-                                        type="button"
-                                        data-tabula-stop-row-click
-                                        :data-tabula-move-down="row.original._key"
-                                        :disabled="!tableController.canReorder.value || isRowLast(row.original._key)"
-                                        :title="tableController.reorderDisabledReason.value ?? undefined"
-                                        :aria-label="translate(tableController.schema.value, plugin.t, 'accessibility.move_down', { key: row.original._key })"
-                                        class="inline-flex min-h-6 min-w-6 items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text disabled:cursor-not-allowed disabled:opacity-40"
-                                        @click.stop="tableController.moveRow(row.original._key, 'down')"
-                                    >
-                                        <component :is="arrowDownIcon" class="h-3 w-3" />
-                                    </button>
-                                </div>
-                            </td>
-
-                            <td
+                            />
+                            <th
                                 v-if="rowPinningEnabled"
-                                data-tabula-pin-cell
                                 :style="getLeadingUtilityPinnedStyle('rowPinning')"
-                                class="text-center align-middle"
                                 :class="[
-                                    isMinimal ? 'w-7' : 'w-9',
-                                    densityUtilityCellPadding,
-                                    getLeadingUtilityPinnedClass('rowPinning', 'tbody'),
+                                    densityGroupUtilityHeaderPadding,
+                                    getLeadingUtilityPinnedClass('rowPinning', 'tbody-group'),
                                 ]"
-                                @click.stop
-                            >
-                                <button
-                                    type="button"
-                                    data-tabula-stop-row-click
-                                    :data-tabula-pin-btn="row.original._key"
-                                    :aria-pressed="isRowPinned(row.original._key)"
-                                    :aria-label="
-                                        translate(
-                                            tableController.schema.value,
-                                            plugin.t,
-                                            isRowPinned(row.original._key) ? 'pin.unpin' : 'pin.top',
-                                        )
-                                    "
-                                    class="inline-flex items-center justify-center rounded transition-colors"
-                                    :class="[
-                                        densityUtilityButtonSize,
-                                        isRowPinned(row.original._key)
-                                            ? 'bg-tabula-accent/15 text-tabula-accent'
-                                            : 'text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text',
-                                    ]"
-                                    @click.stop="onTogglePinRow(row.original._key)"
-                                >
-                                    <component :is="pinIcon" class="h-3.5 w-3.5" />
-                                </button>
-                            </td>
-
-                            <td
+                            />
+                            <th
                                 v-if="selectionEnabled"
-                                data-tabula-select-cell
                                 :style="getLeadingUtilityPinnedStyle('selection')"
-                                class="text-center align-middle"
                                 :class="[
-                                    isMinimal ? 'w-8' : 'w-10',
-                                    densitySelectionCellPadding,
-                                    getLeadingUtilityPinnedClass('selection', 'tbody'),
+                                    densityGroupSelectionHeaderPadding,
+                                    getLeadingUtilityPinnedClass('selection', 'tbody-group'),
                                 ]"
-                            >
-                                <input
-                                    type="checkbox"
-                                    :checked="tableController.isRowSelected(row.original)"
-                                    :disabled="!tableController.isRowSelectable(row.original)"
-                                    :title="tableController.getRowDisabledReason(row.original) ?? undefined"
-                                    :aria-label="
-                                        translate(
-                                            tableController.schema.value,
-                                            plugin.t,
-                                            'accessibility.select_row',
-                                            { key: row.original._key },
-                                        )
-                                    "
-                                    data-tabula-stop-row-click
-                                    class="h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45"
-                                    @click.stop
-                                    @change="tableController.toggleRowSelection(row.original)"
-                                />
-                            </td>
-
-                            <td
+                            />
+                            <th
                                 v-if="expandingEnabled"
-                                data-tabula-expand-cell
                                 :style="getLeadingUtilityPinnedStyle('expanding')"
-                                class="text-center align-middle"
                                 :class="[
-                                    isMinimal ? 'w-8' : 'w-10',
-                                    densityUtilityCellPadding,
-                                    getLeadingUtilityPinnedClass('expanding', 'tbody'),
+                                    densityGroupUtilityHeaderPadding,
+                                    getLeadingUtilityPinnedClass('expanding', 'tbody-group'),
                                 ]"
-                            >
-                                <button
-                                    v-if="row.original._expandable !== false"
-                                    type="button"
-                                    data-tabula-stop-row-click
-                                    :data-tabula-expand-btn="row.original._key"
-                                    :aria-expanded="isRowDetailOpen(row.original)"
-                                    :aria-label="
-                                        isRowDetailOpen(row.original)
-                                            ? translate(
-                                                  tableController.schema.value,
-                                                  plugin.t,
-                                                  'accessibility.collapse_row',
-                                              )
-                                            : translate(
-                                                  tableController.schema.value,
-                                                  plugin.t,
-                                                  'accessibility.expand_row',
-                                              )
-                                    "
-                                    class="inline-flex items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                                    :class="densityUtilityButtonSize"
-                                    @click.stop="onToggleRowDetail(row.original)"
-                                    @mouseenter="onHoverRowDetail(row.original)"
-                                >
-                                    <component
-                                        :is="isRowDetailOpen(row.original) ? chevronDownIcon : chevronRightIcon"
-                                        class="h-4 w-4 rtl:rotate-180"
-                                    />
-                                </button>
-                            </td>
-
+                            />
                             <td
-                                v-for="(cell, cellIndex) in row.getVisibleCells()"
-                                :key="cell.id"
-                                :data-tabula-cell="cell.column.id"
-                                :data-tabula-pin-edge="getPinEdgeAttr(cell.column)"
-                                :title="row.original._cell_meta?.[cell.column.id]?.tooltip ?? undefined"
-                                :style="getLeafCellStyle(cell.column)"
+                                v-for="(col, colIdx) in visibleLeafColumns"
+                                :key="`grp-${block.group.key}-${col.id}`"
+                                :data-tabula-pin-edge="getPinEdgeAttr(col)"
+                                :style="getLeafCellStyle(col)"
                                 class="align-middle"
                                 :class="[
-                                    densityCellPadding,
-                                    cellWrapClass,
-                                    alignmentClass(cell.column.columnDef.meta?.align),
-                                    getPinnedClass(cell.column, 'tbody'),
-                                    getCellToneClass(row.original, cell.column.id),
-                                    ui?.td,
+                                    densityGroupHeaderPadding,
+                                    alignmentClass(col.columnDef.meta?.align),
+                                    getPinnedClass(col, 'tbody-group'),
                                 ]"
                             >
-                                <div class="relative flex items-center">
-                                    <div
-                                        class="flex min-w-0 flex-1 flex-wrap items-center"
-                                        :inert="isRefetchingRows"
-                                        :aria-hidden="isRefetchingRows ? 'true' : undefined"
-                                        :class="[
-                                            isMinimal ? 'gap-1' : 'gap-1.5',
-                                            isRefetchingRows
-                                                ? 'pointer-events-none select-none opacity-0'
-                                                : '',
-                                        ]"
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <button
+                                        v-if="colIdx === 0"
+                                        type="button"
+                                        :data-tabula-group-toggle="block.group.key"
+                                        :aria-expanded="!collapsedGroupKeys.has(block.group.key)"
+                                        class="inline-flex items-center gap-2 text-start font-semibold text-tabula-text hover:text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                        @click="toggleGroupCollapsed(block.group.key)"
                                     >
-                                        <div
-                                            class="min-w-0 flex-1"
-                                            :class="
-                                                tableController.isRowLockedByOther(row.original)
-                                                    ? 'pointer-events-none opacity-65'
-                                                    : ''
+                                        <component
+                                            :is="
+                                                collapsedGroupKeys.has(block.group.key)
+                                                    ? chevronRightIcon
+                                                    : chevronDownIcon
                                             "
-                                        >
-                                            <slot
-                                                v-if="getCellSlot(cell.column.id)"
-                                                :name="`cell-${cell.column.id}`"
-                                                :row="row.original"
-                                                :value="cell.getValue()"
-                                                :cell="cell"
-                                                :column="resolveColumnSchema(cell.column)"
-                                                :invoke="makeCellInvoker(tableController, row.original._key, cell.column.id)"
-                                            />
-                                            <component
-                                                :is="tableController.resolveCellComponent(resolveColumnSchema(cell.column))"
-                                                v-else
-                                                v-bind="buildCellProps(cell)"
-                                            />
-                                        </div>
-
+                                            class="h-3.5 w-3.5 shrink-0 rtl:rotate-180"
+                                        />
+                                        <span>{{ block.group.label }}</span>
                                         <span
-                                            v-if="
-                                                cellIndex === 0 &&
-                                                isSelectedAutoPinned(row.original, section.sectionType)
-                                            "
-                                            data-tabula-selected-pin-badge
-                                            class="inline-flex shrink-0 items-center rounded-full border border-tabula-accent/30 bg-tabula-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-tabula-accent"
+                                            data-tabula-group-count
+                                            class="inline-flex items-center rounded-full bg-tabula-surface px-2 py-0.5 text-[11px] font-medium text-tabula-muted ring-1 ring-tabula-border"
                                         >
-                                            {{
-                                                translate(
-                                                    tableController.schema.value,
-                                                    plugin.t,
-                                                    'pin.selected_badge',
-                                                )
-                                            }}
+                                            {{ block.group.count }}
                                         </span>
+                                    </button>
 
+                                    <div
+                                        v-if="getGroupColumnSubtotals(block.group, col.id).length > 0"
+                                        :data-tabula-group-subtotal="col.id"
+                                        class="ms-auto flex flex-wrap gap-2 font-mono text-[11px] tabular-nums text-tabula-muted"
+                                    >
                                         <span
-                                            v-if="cellIndex === 0 && getVisibleLockBadge(row.original) !== null"
-                                            :data-tabula-row-lock="row.original._key"
-                                            class="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-200"
+                                            v-for="item in getGroupColumnSubtotals(block.group, col.id)"
+                                            :key="item.key"
                                         >
-                                            <component :is="lockIcon" class="h-3 w-3 shrink-0" />
-                                            <span>{{ getVisibleLockBadge(row.original) }}</span>
+                                            {{ item.label ? `${item.label}: ` : '' }}{{ renderSummaryValue(item, col) }}
                                         </span>
                                     </div>
-                                    <div
-                                        v-if="isRefetchingRows"
-                                        data-tabula-cell-skeleton
-                                        aria-hidden="true"
-                                        class="pointer-events-none absolute inset-x-1 top-1/2 h-3.5 -translate-y-1/2 animate-pulse motion-reduce:animate-none rounded bg-slate-200/80 dark:bg-slate-700/70"
-                                    />
                                 </div>
                             </td>
-
-                            <td
+                            <th
                                 v-if="rowActionsEnabled"
-                                data-tabula-row-actions
                                 :style="getRowActionsPinnedStyle()"
-                                class="whitespace-nowrap text-end align-middle"
                                 :class="[
-                                    densityCellPadding,
-                                    getRowActionsPinnedClass(
-                                        'tbody',
-                                        isRowActionsMenuOpen(row.original._key),
-                                    ),
-                                    ui?.td,
+                                    densityGroupHeaderPadding,
+                                    getRowActionsPinnedClass('tbody-group'),
                                 ]"
+                            />
+                        </tr>
+
+                        <template v-else-if="block.kind === 'row'">
+                            <tr
+                                :data-tabula-row="block.row.original._key"
+                                :data-tabula-virtual-index="block.virtualIndex"
+                                :aria-rowindex="block.virtualIndex !== undefined ? block.virtualIndex + 1 : undefined"
+                                :style="
+                                    block.virtualIndex !== undefined
+                                        ? { height: `${effectiveRowHeight}px` }
+                                        : undefined
+                                "
+                                :data-tabula-loading-rows="isRefetchingRows ? 'true' : undefined"
+                                :data-tabula-row-pinned="
+                                    block.sectionType === 'top' || block.sectionType === 'bottom'
+                                        ? block.sectionType
+                                        : undefined
+                                "
+                                :data-tabula-row-locked="
+                                    tableController.isRowLockedByOther(block.row.original) ? 'true' : undefined
+                                "
+                                :data-tabula-highlighted="
+                                    tableController.highlightedRowKey.value === block.row.original._key
+                                        ? 'true'
+                                        : undefined
+                                "
+                                :data-tabula-focused="
+                                    tableController.focusedRowKey.value === block.row.original._key
+                                        ? 'true'
+                                        : undefined
+                                "
+                                :data-tabula-row-flash="getRowFlashType(block.row.original._key)"
+                                :draggable="reorderEnabled && tableController.canReorder.value"
+                                class="transition-colors hover:bg-tabula-surface-subtle/60"
+                                :class="[
+                                    getRowToneClass(block.row.original),
+                                    block.row.original._url ? 'cursor-pointer' : '',
+                                    isSelectedAutoPinned(block.row.original, block.sectionType)
+                                        ? 'sticky top-0 z-10 bg-tabula-accent/5 shadow-[0_1px_0_0_var(--color-tabula-border)]'
+                                        : block.sectionType === 'top'
+                                          ? 'sticky top-0 z-10 bg-tabula-surface shadow-[0_1px_0_0_var(--color-tabula-border)]'
+                                          : block.sectionType === 'bottom'
+                                            ? 'sticky bottom-0 z-10 bg-tabula-surface shadow-[0_-1px_0_0_var(--color-tabula-border)]'
+                                            : '',
+                                    tableController.highlightedRowKey.value === block.row.original._key
+                                        ? 'bg-tabula-accent/10 ring-2 ring-inset ring-tabula-accent animate-pulse motion-reduce:animate-none'
+                                        : '',
+                                    tableController.focusedRowKey.value === block.row.original._key
+                                        ? 'bg-tabula-accent/5 ring-1 ring-inset ring-tabula-accent/40'
+                                        : '',
+                                    getRowFlashType(block.row.original._key) === 'added'
+                                        ? 'bg-emerald-50/70 dark:bg-emerald-950/25'
+                                        : getRowFlashType(block.row.original._key) === 'updated'
+                                          ? 'bg-amber-50/60 dark:bg-amber-950/25'
+                                          : '',
+                                    ui?.tr,
+                                ]"
+                                @click="onRowClick(block.row.original, $event)"
+                                @contextmenu="onRowContextMenu(block.row.original, $event)"
+                                @dragstart="reorderEnabled && onDragStartRow(block.row.original._key, $event)"
+                                @dragover="reorderEnabled && tableController.canReorder.value && $event.preventDefault()"
+                                @drop="reorderEnabled && onDropOnRow(block.row.original._key)"
+                                @dragend="draggedRowKey = null"
                             >
-                                <slot
-                                    v-if="slots['row-actions']"
-                                    name="row-actions"
-                                    :row="row.original"
-                                    :actions="getVisibleRowActions(row.original)"
-                                    :trigger="triggerRowAction"
-                                />
-                                <div
-                                    v-else-if="rowActionsMenuEnabled"
-                                    class="inline-flex items-center justify-end"
+                                <td
+                                    v-if="reorderEnabled"
+                                    data-tabula-reorder-cell
+                                    aria-roledescription="sortable"
+                                    :style="getLeadingUtilityPinnedStyle('reorder')"
+                                    class="text-center align-middle"
+                                    :class="[
+                                        isMinimal ? 'w-14' : 'w-16',
+                                        densityUtilityCellPadding,
+                                        getLeadingUtilityPinnedClass('reorder', 'tbody'),
+                                    ]"
+                                    @click.stop
                                 >
-                                    <div
-                                        v-if="getFlattenedRowActions(row.original).length > 0"
-                                        data-tabula-row-action-group
-                                        class="relative inline-block"
-                                    >
+                                    <div class="inline-flex items-center gap-0.5">
+                                        <span
+                                            :data-tabula-drag-handle="block.row.original._key"
+                                            :title="tableController.reorderDisabledReason.value ?? undefined"
+                                            class="inline-flex items-center justify-center rounded text-tabula-muted"
+                                            :class="[
+                                                densityDragHandleSize,
+                                                tableController.canReorder.value
+                                                    ? 'cursor-grab hover:text-tabula-text active:cursor-grabbing'
+                                                    : 'cursor-not-allowed opacity-40',
+                                            ]"
+                                        >
+                                            <component :is="gripIcon" class="h-3.5 w-3.5" />
+                                        </span>
                                         <button
                                             type="button"
                                             data-tabula-stop-row-click
-                                            data-tabula-action-menu
-                                            :data-tabula-row-actions-menu="row.original._key"
-                                            :disabled="tableController.isRowLockedByOther(row.original)"
-                                            aria-haspopup="menu"
-                                            :aria-expanded="
-                                                openRowActionsMenuKey === row.original._key
-                                            "
-                                            :aria-label="rowActionsMenuLabel"
-                                            class="inline-flex items-center justify-center gap-1 rounded border border-tabula-border bg-tabula-surface font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45"
-                                            :class="densityRowActionButtonClasses"
-                                            @click.stop="toggleRowActionsMenu(row.original._key)"
-                                            @keydown="
-                                                handleMenuTriggerKeydown(
-                                                    $event,
-                                                    openRowActionsMenuKey === row.original._key,
-                                                    () => {
-                                                        openRowGroupKey = null
-                                                        openRowActionsMenuKey = row.original._key
-                                                    },
-                                                    () => {
-                                                        openRowActionsMenuKey = null
-                                                    },
-                                                )
-                                            "
+                                            :data-tabula-move-up="block.row.original._key"
+                                            :disabled="!tableController.canReorder.value || isRowFirst(block.row.original._key)"
+                                            :title="tableController.reorderDisabledReason.value ?? undefined"
+                                            :aria-label="translate(tableController.schema.value, plugin.t, 'accessibility.move_up', { key: block.row.original._key })"
+                                            class="inline-flex min-h-6 min-w-6 items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text disabled:cursor-not-allowed disabled:opacity-40"
+                                            @click.stop="tableController.moveRow(block.row.original._key, 'up')"
                                         >
-                                            <template
-                                                v-if="
-                                                    tableController.schema.value.row_actions_menu
-                                                        ?.trigger_style === 'button'
+                                            <component :is="arrowUpIcon" class="h-3 w-3" />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            data-tabula-stop-row-click
+                                            :data-tabula-move-down="block.row.original._key"
+                                            :disabled="!tableController.canReorder.value || isRowLast(block.row.original._key)"
+                                            :title="tableController.reorderDisabledReason.value ?? undefined"
+                                            :aria-label="translate(tableController.schema.value, plugin.t, 'accessibility.move_down', { key: block.row.original._key })"
+                                            class="inline-flex min-h-6 min-w-6 items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text disabled:cursor-not-allowed disabled:opacity-40"
+                                            @click.stop="tableController.moveRow(block.row.original._key, 'down')"
+                                        >
+                                            <component :is="arrowDownIcon" class="h-3 w-3" />
+                                        </button>
+                                    </div>
+                                </td>
+
+                                <td
+                                    v-if="rowPinningEnabled"
+                                    data-tabula-pin-cell
+                                    :style="getLeadingUtilityPinnedStyle('rowPinning')"
+                                    class="text-center align-middle"
+                                    :class="[
+                                        isMinimal ? 'w-7' : 'w-9',
+                                        densityUtilityCellPadding,
+                                        getLeadingUtilityPinnedClass('rowPinning', 'tbody'),
+                                    ]"
+                                    @click.stop
+                                >
+                                    <button
+                                        type="button"
+                                        data-tabula-stop-row-click
+                                        :data-tabula-pin-btn="block.row.original._key"
+                                        :aria-pressed="isRowPinned(block.row.original._key)"
+                                        :aria-label="
+                                            translate(
+                                                tableController.schema.value,
+                                                plugin.t,
+                                                isRowPinned(block.row.original._key) ? 'pin.unpin' : 'pin.top',
+                                            )
+                                        "
+                                        class="inline-flex items-center justify-center rounded transition-colors"
+                                        :class="[
+                                            densityUtilityButtonSize,
+                                            isRowPinned(block.row.original._key)
+                                                ? 'bg-tabula-accent/15 text-tabula-accent'
+                                                : 'text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text',
+                                        ]"
+                                        @click.stop="onTogglePinRow(block.row.original._key)"
+                                    >
+                                        <component :is="pinIcon" class="h-3.5 w-3.5" />
+                                    </button>
+                                </td>
+
+                                <td
+                                    v-if="selectionEnabled"
+                                    data-tabula-select-cell
+                                    :style="getLeadingUtilityPinnedStyle('selection')"
+                                    class="text-center align-middle"
+                                    :class="[
+                                        isMinimal ? 'w-8' : 'w-10',
+                                        densitySelectionCellPadding,
+                                        getLeadingUtilityPinnedClass('selection', 'tbody'),
+                                    ]"
+                                >
+                                    <input
+                                        type="checkbox"
+                                        :checked="tableController.isRowSelected(block.row.original)"
+                                        :disabled="!tableController.isRowSelectable(block.row.original)"
+                                        :title="tableController.getRowDisabledReason(block.row.original) ?? undefined"
+                                        :aria-label="
+                                            translate(
+                                                tableController.schema.value,
+                                                plugin.t,
+                                                'accessibility.select_row',
+                                                { key: block.row.original._key },
+                                            )
+                                        "
+                                        data-tabula-stop-row-click
+                                        class="h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45"
+                                        @click.stop
+                                        @change="tableController.toggleRowSelection(block.row.original)"
+                                    />
+                                </td>
+
+                                <td
+                                    v-if="expandingEnabled"
+                                    data-tabula-expand-cell
+                                    :style="getLeadingUtilityPinnedStyle('expanding')"
+                                    class="text-center align-middle"
+                                    :class="[
+                                        isMinimal ? 'w-8' : 'w-10',
+                                        densityUtilityCellPadding,
+                                        getLeadingUtilityPinnedClass('expanding', 'tbody'),
+                                    ]"
+                                >
+                                    <button
+                                        v-if="block.row.original._expandable !== false"
+                                        type="button"
+                                        data-tabula-stop-row-click
+                                        :data-tabula-expand-btn="block.row.original._key"
+                                        :aria-expanded="isRowDetailOpen(block.row.original)"
+                                        :aria-label="
+                                            isRowDetailOpen(block.row.original)
+                                                ? translate(
+                                                      tableController.schema.value,
+                                                      plugin.t,
+                                                      'accessibility.collapse_row',
+                                                  )
+                                                : translate(
+                                                      tableController.schema.value,
+                                                      plugin.t,
+                                                      'accessibility.expand_row',
+                                                  )
+                                        "
+                                        class="inline-flex items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                        :class="densityUtilityButtonSize"
+                                        @click.stop="onToggleRowDetail(block.row.original)"
+                                        @mouseenter="onHoverRowDetail(block.row.original)"
+                                    >
+                                        <component
+                                            :is="isRowDetailOpen(block.row.original) ? chevronDownIcon : chevronRightIcon"
+                                            class="h-4 w-4 rtl:rotate-180"
+                                        />
+                                    </button>
+                                </td>
+
+                                <td
+                                    v-for="(cell, cellIndex) in block.row.getVisibleCells()"
+                                    :key="cell.id"
+                                    :data-tabula-cell="cell.column.id"
+                                    :data-tabula-pin-edge="getPinEdgeAttr(cell.column)"
+                                    :title="block.row.original._cell_meta?.[cell.column.id]?.tooltip ?? undefined"
+                                    :style="getLeafCellStyle(cell.column)"
+                                    class="align-middle"
+                                    :class="[
+                                        densityCellPadding,
+                                        cellWrapClass,
+                                        alignmentClass(cell.column.columnDef.meta?.align),
+                                        getPinnedClass(cell.column, 'tbody'),
+                                        getCellToneClass(block.row.original, cell.column.id),
+                                        ui?.td,
+                                    ]"
+                                >
+                                    <div class="relative flex items-center">
+                                        <div
+                                            class="flex min-w-0 flex-1 flex-wrap items-center"
+                                            :inert="isRefetchingRows"
+                                            :aria-hidden="isRefetchingRows ? 'true' : undefined"
+                                            :class="[
+                                                isMinimal ? 'gap-1' : 'gap-1.5',
+                                                isRefetchingRows
+                                                    ? 'pointer-events-none select-none opacity-0'
+                                                    : '',
+                                            ]"
+                                        >
+                                            <div
+                                                class="min-w-0 flex-1"
+                                                :class="
+                                                    tableController.isRowLockedByOther(block.row.original)
+                                                        ? 'pointer-events-none opacity-65'
+                                                        : ''
                                                 "
                                             >
-                                                <span>{{ rowActionsMenuLabel }}</span>
-                                                <component
-                                                    :is="chevronDownIcon"
-                                                    class="h-3.5 w-3.5"
+                                                <slot
+                                                    v-if="getCellSlot(cell.column.id)"
+                                                    :name="`cell-${cell.column.id}`"
+                                                    :row="block.row.original"
+                                                    :value="cell.getValue()"
+                                                    :cell="cell"
+                                                    :column="resolveColumnSchema(cell.column)"
+                                                    :invoke="makeCellInvoker(tableController, block.row.original._key, cell.column.id)"
                                                 />
-                                            </template>
-                                            <template v-else>
                                                 <component
-                                                    :is="moreHorizontalIcon"
-                                                    class="h-4 w-4"
+                                                    :is="tableController.resolveCellComponent(resolveColumnSchema(cell.column))"
+                                                    v-else
+                                                    v-bind="buildCellProps(cell)"
                                                 />
-                                                <span class="sr-only">{{
-                                                    rowActionsMenuLabel
-                                                }}</span>
-                                            </template>
-                                        </button>
+                                            </div>
 
-                                        <div
-                                            v-if="openRowActionsMenuKey === row.original._key"
-                                            role="menu"
-                                            class="absolute end-0 z-30 mt-1 min-w-40 rounded-md border border-tabula-border bg-tabula-surface py-1 text-start shadow-lg"
-                                            @keydown="
-                                                handleMenuKeydown($event, () => {
-                                                    openRowActionsMenuKey = null
-                                                })
-                                            "
-                                        >
-                                            <button
-                                                v-for="child in getFlattenedRowActions(row.original)"
-                                                :key="child.key"
-                                                type="button"
-                                                role="menuitem"
-                                                data-tabula-stop-row-click
-                                                :data-tabula-action="child.key"
-                                                class="flex w-full items-center gap-2 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                                                :class="[
-                                                    child.variant === 'danger'
-                                                        ? 'text-tabula-danger'
-                                                        : '',
-                                                    densityRowActionMenuItemPadding,
-                                                ]"
-                                                @click.stop="triggerRowAction(child, row.original)"
+                                            <span
+                                                v-if="
+                                                    cellIndex === 0 &&
+                                                    isSelectedAutoPinned(block.row.original, block.sectionType)
+                                                "
+                                                data-tabula-selected-pin-badge
+                                                class="inline-flex shrink-0 items-center rounded-full border border-tabula-accent/30 bg-tabula-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-tabula-accent"
                                             >
-                                                <span>{{
-                                                    resolveRowActionLabel(child, row.original)
-                                                }}</span>
-                                            </button>
+                                                {{
+                                                    translate(
+                                                        tableController.schema.value,
+                                                        plugin.t,
+                                                        'pin.selected_badge',
+                                                    )
+                                                }}
+                                            </span>
+
+                                            <span
+                                                v-if="cellIndex === 0 && getVisibleLockBadge(block.row.original) !== null"
+                                                :data-tabula-row-lock="block.row.original._key"
+                                                class="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-200"
+                                            >
+                                                <component :is="lockIcon" class="h-3 w-3 shrink-0" />
+                                                <span>{{ getVisibleLockBadge(block.row.original) }}</span>
+                                            </span>
                                         </div>
+                                        <div
+                                            v-if="isRefetchingRows"
+                                            data-tabula-cell-skeleton
+                                            aria-hidden="true"
+                                            class="pointer-events-none absolute inset-x-1 top-1/2 h-3.5 -translate-y-1/2 animate-pulse motion-reduce:animate-none rounded bg-slate-200/80 dark:bg-slate-700/70"
+                                        />
                                     </div>
-                                </div>
-                                <div
-                                    v-else
-                                    class="inline-flex items-center justify-end"
-                                    :class="densityRowActionGroupGap"
+                                </td>
+
+                                <td
+                                    v-if="rowActionsEnabled"
+                                    data-tabula-row-actions
+                                    :style="getRowActionsPinnedStyle()"
+                                    class="whitespace-nowrap text-end align-middle"
+                                    :class="[
+                                        densityCellPadding,
+                                        getRowActionsPinnedClass(
+                                            'tbody',
+                                            isRowActionsMenuOpen(block.row.original._key),
+                                        ),
+                                        ui?.td,
+                                    ]"
                                 >
-                                    <template
-                                        v-for="action in getVisibleRowActions(row.original)"
-                                        :key="action.key"
+                                    <slot
+                                        v-if="slots['row-actions']"
+                                        name="row-actions"
+                                        :row="block.row.original"
+                                        :actions="getVisibleRowActions(block.row.original)"
+                                        :trigger="triggerRowAction"
+                                    />
+                                    <div
+                                        v-else-if="rowActionsMenuEnabled"
+                                        class="inline-flex items-center justify-end"
                                     >
                                         <div
-                                            v-if="action.type === 'group'"
+                                            v-if="getFlattenedRowActions(block.row.original).length > 0"
                                             data-tabula-row-action-group
                                             class="relative inline-block"
                                         >
@@ -3018,56 +3330,37 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                                 type="button"
                                                 data-tabula-stop-row-click
                                                 data-tabula-action-menu
-                                                :data-tabula-action="action.key"
-                                                :disabled="tableController.isRowLockedByOther(row.original)"
+                                                :data-tabula-row-actions-menu="block.row.original._key"
+                                                :disabled="tableController.isRowLockedByOther(block.row.original)"
                                                 aria-haspopup="menu"
                                                 :aria-expanded="
-                                                    openRowGroupKey ===
-                                                    rowGroupMenuId(row.original._key, action.key)
+                                                    openRowActionsMenuKey === block.row.original._key
                                                 "
-                                                :aria-label="action.label"
+                                                :aria-label="rowActionsMenuLabel"
                                                 class="inline-flex items-center justify-center gap-1 rounded border border-tabula-border bg-tabula-surface font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45"
                                                 :class="densityRowActionButtonClasses"
-                                                @click.stop="
-                                                    toggleRowActionGroup(row.original._key, action.key)
-                                                "
+                                                @click.stop="toggleRowActionsMenu(block.row.original._key)"
                                                 @keydown="
                                                     handleMenuTriggerKeydown(
                                                         $event,
-                                                        openRowGroupKey ===
-                                                            rowGroupMenuId(
-                                                                row.original._key,
-                                                                action.key,
-                                                            ),
-                                                        () => {
-                                                            openRowActionsMenuKey = null
-                                                            openRowGroupKey = rowGroupMenuId(
-                                                                row.original._key,
-                                                                action.key,
-                                                            )
-                                                        },
+                                                        openRowActionsMenuKey === block.row.original._key,
                                                         () => {
                                                             openRowGroupKey = null
+                                                            openRowActionsMenuKey = block.row.original._key
+                                                        },
+                                                        () => {
+                                                            openRowActionsMenuKey = null
                                                         },
                                                     )
                                                 "
                                             >
                                                 <template
                                                     v-if="
-                                                        action.trigger_style === 'ellipsis' ||
-                                                        action.icon_only === true
+                                                        tableController.schema.value.row_actions_menu
+                                                            ?.trigger_style === 'button'
                                                     "
                                                 >
-                                                    <component
-                                                        :is="moreHorizontalIcon"
-                                                        class="h-3.5 w-3.5"
-                                                    />
-                                                    <span class="sr-only">{{ action.label }}</span>
-                                                </template>
-                                                <template
-                                                    v-else-if="action.trigger_style === 'button'"
-                                                >
-                                                    <span>{{ action.label }}</span>
+                                                    <span>{{ rowActionsMenuLabel }}</span>
                                                     <component
                                                         :is="chevronDownIcon"
                                                         class="h-3.5 w-3.5"
@@ -3075,28 +3368,27 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                                 </template>
                                                 <template v-else>
                                                     <component
-                                                        :is="moreVerticalIcon"
-                                                        class="h-3.5 w-3.5"
+                                                        :is="moreHorizontalIcon"
+                                                        class="h-4 w-4"
                                                     />
-                                                    <span class="sr-only">{{ action.label }}</span>
+                                                    <span class="sr-only">{{
+                                                        rowActionsMenuLabel
+                                                    }}</span>
                                                 </template>
                                             </button>
 
                                             <div
-                                                v-if="
-                                                    openRowGroupKey ===
-                                                    rowGroupMenuId(row.original._key, action.key)
-                                                "
+                                                v-if="openRowActionsMenuKey === block.row.original._key"
                                                 role="menu"
                                                 class="absolute end-0 z-30 mt-1 min-w-40 rounded-md border border-tabula-border bg-tabula-surface py-1 text-start shadow-lg"
                                                 @keydown="
                                                     handleMenuKeydown($event, () => {
-                                                        openRowGroupKey = null
+                                                        openRowActionsMenuKey = null
                                                     })
                                                 "
                                             >
                                                 <button
-                                                    v-for="child in action.actions"
+                                                    v-for="child in getFlattenedRowActions(block.row.original)"
                                                     :key="child.key"
                                                     type="button"
                                                     role="menuitem"
@@ -3109,158 +3401,284 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                                             : '',
                                                         densityRowActionMenuItemPadding,
                                                     ]"
-                                                    @click.stop="triggerRowAction(child, row.original)"
+                                                    @click.stop="triggerRowAction(child, block.row.original)"
                                                 >
                                                     <span>{{
-                                                        resolveRowActionLabel(child, row.original)
+                                                        resolveRowActionLabel(child, block.row.original)
                                                     }}</span>
                                                 </button>
                                             </div>
                                         </div>
-
-                                        <button
-                                            v-else
-                                            type="button"
-                                            data-tabula-stop-row-click
-                                            :data-tabula-action="action.key"
-                                            :disabled="tableController.isRowLockedByOther(row.original)"
-                                            :aria-label="
-                                                action.icon_only
-                                                    ? resolveRowActionLabel(action, row.original)
-                                                    : undefined
-                                            "
-                                            :title="
-                                                action.icon_only
-                                                    ? resolveRowActionLabel(action, row.original)
-                                                    : undefined
-                                            "
-                                            class="inline-flex items-center justify-center gap-1 rounded border font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45"
-                                            :class="[
-                                                ACTION_VARIANT_CLASSES[action.variant],
-                                                densityRowActionButtonClasses,
-                                            ]"
-                                            @click.stop="triggerRowAction(action, row.original)"
+                                    </div>
+                                    <div
+                                        v-else
+                                        class="inline-flex items-center justify-end"
+                                        :class="densityRowActionGroupGap"
+                                    >
+                                        <template
+                                            v-for="action in getVisibleRowActions(block.row.original)"
+                                            :key="action.key"
                                         >
-                                            <component
-                                                :is="
-                                                    action.icon
-                                                        ? resolveIcon(action.icon, plugin.icons)
-                                                        : moreHorizontalIcon
+                                            <div
+                                                v-if="action.type === 'group'"
+                                                data-tabula-row-action-group
+                                                class="relative inline-block"
+                                            >
+                                                <button
+                                                    type="button"
+                                                    data-tabula-stop-row-click
+                                                    data-tabula-action-menu
+                                                    :data-tabula-action="action.key"
+                                                    :disabled="tableController.isRowLockedByOther(block.row.original)"
+                                                    aria-haspopup="menu"
+                                                    :aria-expanded="
+                                                        openRowGroupKey ===
+                                                        rowGroupMenuId(block.row.original._key, action.key)
+                                                    "
+                                                    :aria-label="action.label"
+                                                    class="inline-flex items-center justify-center gap-1 rounded border border-tabula-border bg-tabula-surface font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45"
+                                                    :class="densityRowActionButtonClasses"
+                                                    @click.stop="
+                                                        toggleRowActionGroup(block.row.original._key, action.key)
+                                                    "
+                                                    @keydown="
+                                                        handleMenuTriggerKeydown(
+                                                            $event,
+                                                            openRowGroupKey ===
+                                                                rowGroupMenuId(
+                                                                    block.row.original._key,
+                                                                    action.key,
+                                                                ),
+                                                            () => {
+                                                                openRowActionsMenuKey = null
+                                                                openRowGroupKey = rowGroupMenuId(
+                                                                    block.row.original._key,
+                                                                    action.key,
+                                                                )
+                                                            },
+                                                            () => {
+                                                                openRowGroupKey = null
+                                                            },
+                                                        )
+                                                    "
+                                                >
+                                                    <template
+                                                        v-if="
+                                                            action.trigger_style === 'ellipsis' ||
+                                                            action.icon_only === true
+                                                        "
+                                                    >
+                                                        <component
+                                                            :is="moreHorizontalIcon"
+                                                            class="h-3.5 w-3.5"
+                                                        />
+                                                        <span class="sr-only">{{ action.label }}</span>
+                                                    </template>
+                                                    <template
+                                                        v-else-if="action.trigger_style === 'button'"
+                                                    >
+                                                        <span>{{ action.label }}</span>
+                                                        <component
+                                                            :is="chevronDownIcon"
+                                                            class="h-3.5 w-3.5"
+                                                        />
+                                                    </template>
+                                                    <template v-else>
+                                                        <component
+                                                            :is="moreVerticalIcon"
+                                                            class="h-3.5 w-3.5"
+                                                        />
+                                                        <span class="sr-only">{{ action.label }}</span>
+                                                    </template>
+                                                </button>
+
+                                                <div
+                                                    v-if="
+                                                        openRowGroupKey ===
+                                                        rowGroupMenuId(block.row.original._key, action.key)
+                                                    "
+                                                    role="menu"
+                                                    class="absolute end-0 z-30 mt-1 min-w-40 rounded-md border border-tabula-border bg-tabula-surface py-1 text-start shadow-lg"
+                                                    @keydown="
+                                                        handleMenuKeydown($event, () => {
+                                                            openRowGroupKey = null
+                                                        })
+                                                    "
+                                                >
+                                                    <button
+                                                        v-for="child in action.actions"
+                                                        :key="child.key"
+                                                        type="button"
+                                                        role="menuitem"
+                                                        data-tabula-stop-row-click
+                                                        :data-tabula-action="child.key"
+                                                        class="flex w-full items-center gap-2 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                                        :class="[
+                                                            child.variant === 'danger'
+                                                                ? 'text-tabula-danger'
+                                                                : '',
+                                                            densityRowActionMenuItemPadding,
+                                                        ]"
+                                                        @click.stop="triggerRowAction(child, block.row.original)"
+                                                    >
+                                                        <span>{{
+                                                            resolveRowActionLabel(child, block.row.original)
+                                                        }}</span>
+                                                    </button>
+                                                </div>
+                                            </div>
+
+                                            <button
+                                                v-else
+                                                type="button"
+                                                data-tabula-stop-row-click
+                                                :data-tabula-action="action.key"
+                                                :disabled="tableController.isRowLockedByOther(block.row.original)"
+                                                :aria-label="
+                                                    action.icon_only
+                                                        ? resolveRowActionLabel(action, block.row.original)
+                                                        : undefined
                                                 "
-                                                v-if="action.icon || action.icon_only"
-                                                class="h-3.5 w-3.5"
-                                            />
-                                            <span :class="action.icon_only ? 'sr-only' : ''">{{
-                                                resolveRowActionLabel(action, row.original)
-                                            }}</span>
-                                        </button>
-                                    </template>
-                                </div>
-                            </td>
-                        </tr>
+                                                :title="
+                                                    action.icon_only
+                                                        ? resolveRowActionLabel(action, block.row.original)
+                                                        : undefined
+                                                "
+                                                class="inline-flex items-center justify-center gap-1 rounded border font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45"
+                                                :class="[
+                                                    ACTION_VARIANT_CLASSES[action.variant],
+                                                    densityRowActionButtonClasses,
+                                                ]"
+                                                @click.stop="triggerRowAction(action, block.row.original)"
+                                            >
+                                                <component
+                                                    :is="
+                                                        action.icon
+                                                            ? resolveIcon(action.icon, plugin.icons)
+                                                            : moreHorizontalIcon
+                                                    "
+                                                    v-if="action.icon || action.icon_only"
+                                                    class="h-3.5 w-3.5"
+                                                />
+                                                <span :class="action.icon_only ? 'sr-only' : ''">{{
+                                                    resolveRowActionLabel(action, block.row.original)
+                                                }}</span>
+                                            </button>
+                                        </template>
+                                    </div>
+                                </td>
+                            </tr>
+
+                            <tr
+                                v-if="
+                                    expandingEnabled &&
+                                    !isSlideOverDetail &&
+                                    tableController.expandedRowKeys.value.includes(block.row.original._key)
+                                "
+                                :data-tabula-expanded-row="block.row.original._key"
+                                class="bg-tabula-surface-subtle/50"
+                            >
+                                <td :colspan="visibleColumnCount" :class="densityExpandedRowPadding">
+                                    <TableExpandableRow
+                                        :table="tableController"
+                                        :row="block.row.original"
+                                        :components="components"
+                                        :ui="ui"
+                                    >
+                                        <template v-if="slots['row-detail']" #row-detail="slotProps">
+                                            <slot name="row-detail" v-bind="slotProps" />
+                                        </template>
+                                    </TableExpandableRow>
+                                </td>
+                            </tr>
+                        </template>
 
                         <tr
-                            v-if="
-                                expandingEnabled &&
-                                !isSlideOverDetail &&
-                                tableController.expandedRowKeys.value.includes(row.original._key)
+                            v-else-if="block.kind === 'skeleton'"
+                            aria-hidden="true"
+                            :data-tabula-skeleton-row="block.skeletonKind === 'empty' ? 'true' : undefined"
+                            :data-tabula-load-more-skeleton="block.skeletonKind === 'append' ? 'true' : undefined"
+                            :data-tabula-virtual-skeleton="block.skeletonKind === 'virtual' ? 'true' : undefined"
+                            :data-tabula-virtual-index="block.skeletonKind === 'virtual' ? block.index : undefined"
+                            :style="
+                                block.skeletonKind === 'virtual'
+                                    ? { height: `${effectiveRowHeight}px` }
+                                    : undefined
                             "
-                            :data-tabula-expanded-row="row.original._key"
-                            class="bg-tabula-surface-subtle/50"
                         >
-                            <td :colspan="visibleColumnCount" :class="densityExpandedRowPadding">
-                                <TableExpandableRow
-                                    :table="tableController"
-                                    :row="row.original"
-                                    :components="components"
-                                    :ui="ui"
-                                >
-                                    <template v-if="slots['row-detail']" #row-detail="slotProps">
-                                        <slot name="row-detail" v-bind="slotProps" />
-                                    </template>
-                                </TableExpandableRow>
+                            <td
+                                v-if="reorderEnabled"
+                                :style="getLeadingUtilityPinnedStyle('reorder')"
+                                :class="[
+                                    isMinimal ? 'w-14' : 'w-16',
+                                    densityUtilityCellPadding,
+                                    getLeadingUtilityPinnedClass('reorder', 'tbody'),
+                                ]"
+                            >
+                                <div class="mx-auto h-4 w-6 animate-pulse motion-reduce:animate-none rounded bg-slate-200/75 dark:bg-slate-700/60" />
+                            </td>
+                            <td
+                                v-if="rowPinningEnabled"
+                                :style="getLeadingUtilityPinnedStyle('rowPinning')"
+                                :class="[
+                                    isMinimal ? 'w-7' : 'w-9',
+                                    densityUtilityCellPadding,
+                                    getLeadingUtilityPinnedClass('rowPinning', 'tbody'),
+                                ]"
+                            >
+                                <div class="mx-auto h-4 w-4 animate-pulse motion-reduce:animate-none rounded bg-slate-200/75 dark:bg-slate-700/60" />
+                            </td>
+                            <td
+                                v-if="selectionEnabled"
+                                :style="getLeadingUtilityPinnedStyle('selection')"
+                                :class="[
+                                    isMinimal ? 'w-8' : 'w-10',
+                                    densitySelectionCellPadding,
+                                    getLeadingUtilityPinnedClass('selection', 'tbody'),
+                                ]"
+                            >
+                                <div class="mx-auto h-4 w-4 animate-pulse motion-reduce:animate-none rounded bg-slate-200/75 dark:bg-slate-700/60" />
+                            </td>
+                            <td
+                                v-if="expandingEnabled"
+                                :style="getLeadingUtilityPinnedStyle('expanding')"
+                                :class="[
+                                    isMinimal ? 'w-8' : 'w-10',
+                                    densityUtilityCellPadding,
+                                    getLeadingUtilityPinnedClass('expanding', 'tbody'),
+                                ]"
+                            >
+                                <div class="mx-auto h-4 w-4 animate-pulse motion-reduce:animate-none rounded bg-slate-200/75 dark:bg-slate-700/60" />
+                            </td>
+                            <td
+                                v-for="(col, colIdx) in visibleLeafColumns"
+                                :key="`${block.id}-${col.id}`"
+                                :data-tabula-pin-edge="getPinEdgeAttr(col)"
+                                :style="getLeafCellStyle(col)"
+                                class="align-middle"
+                                :class="[densityCellPadding, getPinnedClass(col, 'tbody'), ui?.td]"
+                            >
+                                <div
+                                    class="h-4 animate-pulse motion-reduce:animate-none rounded bg-slate-200/75 dark:bg-slate-700/60"
+                                    :class="getSkeletonBarWidthClass(block.index, colIdx)"
+                                />
+                            </td>
+                            <td
+                                v-if="rowActionsEnabled"
+                                :style="getRowActionsPinnedStyle()"
+                                class="whitespace-nowrap text-end align-middle"
+                                :class="[densityCellPadding, getRowActionsPinnedClass('tbody'), ui?.td]"
+                            >
+                                <div class="ms-auto h-4 w-14 animate-pulse motion-reduce:animate-none rounded bg-slate-200/75 dark:bg-slate-700/60" />
                             </td>
                         </tr>
                     </template>
                 </template>
-
-                <tr
-                    v-for="skRow in inlineSkeletonRows"
-                    :key="skRow.key"
-                    aria-hidden="true"
-                    :data-tabula-skeleton-row="skRow.kind === 'empty' ? 'true' : undefined"
-                    :data-tabula-load-more-skeleton="skRow.kind === 'append' ? 'true' : undefined"
-                >
-                    <td
-                        v-if="reorderEnabled"
-                        :style="getLeadingUtilityPinnedStyle('reorder')"
-                        :class="[
-                            isMinimal ? 'w-14' : 'w-16',
-                            densityUtilityCellPadding,
-                            getLeadingUtilityPinnedClass('reorder', 'tbody'),
-                        ]"
-                    >
-                        <div class="mx-auto h-4 w-6 animate-pulse motion-reduce:animate-none rounded bg-slate-200/75 dark:bg-slate-700/60" />
-                    </td>
-                    <td
-                        v-if="rowPinningEnabled"
-                        :style="getLeadingUtilityPinnedStyle('rowPinning')"
-                        :class="[
-                            isMinimal ? 'w-7' : 'w-9',
-                            densityUtilityCellPadding,
-                            getLeadingUtilityPinnedClass('rowPinning', 'tbody'),
-                        ]"
-                    >
-                        <div class="mx-auto h-4 w-4 animate-pulse motion-reduce:animate-none rounded bg-slate-200/75 dark:bg-slate-700/60" />
-                    </td>
-                    <td
-                        v-if="selectionEnabled"
-                        :style="getLeadingUtilityPinnedStyle('selection')"
-                        :class="[
-                            isMinimal ? 'w-8' : 'w-10',
-                            densitySelectionCellPadding,
-                            getLeadingUtilityPinnedClass('selection', 'tbody'),
-                        ]"
-                    >
-                        <div class="mx-auto h-4 w-4 animate-pulse motion-reduce:animate-none rounded bg-slate-200/75 dark:bg-slate-700/60" />
-                    </td>
-                    <td
-                        v-if="expandingEnabled"
-                        :style="getLeadingUtilityPinnedStyle('expanding')"
-                        :class="[
-                            isMinimal ? 'w-8' : 'w-10',
-                            densityUtilityCellPadding,
-                            getLeadingUtilityPinnedClass('expanding', 'tbody'),
-                        ]"
-                    >
-                        <div class="mx-auto h-4 w-4 animate-pulse motion-reduce:animate-none rounded bg-slate-200/75 dark:bg-slate-700/60" />
-                    </td>
-                    <td
-                        v-for="(col, colIdx) in visibleLeafColumns"
-                        :key="`${skRow.key}-${col.id}`"
-                        :data-tabula-pin-edge="getPinEdgeAttr(col)"
-                        :style="getLeafCellStyle(col)"
-                        class="align-middle"
-                        :class="[densityCellPadding, getPinnedClass(col, 'tbody'), ui?.td]"
-                    >
-                        <div
-                            class="h-4 animate-pulse motion-reduce:animate-none rounded bg-slate-200/75 dark:bg-slate-700/60"
-                            :class="getSkeletonBarWidthClass(skRow.index, colIdx)"
-                        />
-                    </td>
-                    <td
-                        v-if="rowActionsEnabled"
-                        :style="getRowActionsPinnedStyle()"
-                        class="whitespace-nowrap text-end align-middle"
-                        :class="[densityCellPadding, getRowActionsPinnedClass('tbody'), ui?.td]"
-                    >
-                        <div class="ms-auto h-4 w-14 animate-pulse motion-reduce:animate-none rounded bg-slate-200/75 dark:bg-slate-700/60" />
-                    </td>
-                </tr>
             </tbody>
 
             <tfoot
                 v-if="hasSummaries"
+                ref="tfootEl"
                 data-tabula-tfoot
                 class="text-xs font-semibold text-tabula-text"
                 :class="[

@@ -94,6 +94,39 @@ class CollectionDataSource implements DataSource
         $mode = $queryContext->config->getPaginationMode();
 
         if ($mode === PaginationMode::None) {
+            if ($queryContext->config->isVirtualized()) {
+                $offset = max(0, $queryContext->state->rangeOffset ?? 0);
+                $limit = max(1, $queryContext->state->rangeLimit ?? $queryContext->config->getVirtualChunkSize());
+                $total = $sorted->count();
+                /** @var Collection<int, TRow> $rows */
+                $rows = $offset < $total
+                    ? $sorted->slice($offset, $limit)->values()
+                    : new Collection;
+                $count = $rows->count();
+
+                return new DataSourceResult(
+                    rows: $rows,
+                    mode: PaginationMode::None,
+                    currentPage: 1,
+                    perPage: $limit,
+                    total: $total,
+                    totalIsEstimate: false,
+                    totalCapped: false,
+                    lastPage: 1,
+                    from: $count > 0 ? $offset + 1 : null,
+                    to: $count > 0 ? $offset + $count : null,
+                    nextCursor: null,
+                    prevCursor: null,
+                    hasMore: ($offset + $count) < $total,
+                    hasPrevious: $offset > 0 && $total > 0,
+                    virtual: [
+                        'offset' => $offset,
+                        'limit' => $limit,
+                        'total' => $total,
+                    ],
+                );
+            }
+
             /** @var Collection<int, TRow> $rows */
             $rows = $sorted->values();
             $count = $rows->count();

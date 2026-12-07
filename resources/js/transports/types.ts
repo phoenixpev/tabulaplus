@@ -18,11 +18,14 @@ import type {
     SetOperationPayload,
     TabulaErrorPayload,
     TableInitialPayload,
+    TableRefreshPayload,
     TableRow,
 } from '../types/wire'
 import type {
     TableHttpClient,
     TableTransport,
+    TransportConnection,
+    TransportContext,
     WriteRequestOptions,
 } from '../types/transport'
 
@@ -199,6 +202,8 @@ function appendQueryEntry(params: URLSearchParams, key: string, value: unknown):
 
 export interface BuildQueryParamsOptions {
     paginationMode?: PaginationMode | undefined
+    rangeOffset?: number | undefined
+    rangeLimit?: number | undefined
 }
 
 export function buildFlatQueryParams(
@@ -271,6 +276,14 @@ export function buildFlatQueryParams(
 
     if (state.date_period !== undefined && state.date_period !== null) {
         params.set('date_period', state.date_period)
+    }
+
+    if (options?.rangeOffset !== undefined && Number.isFinite(options.rangeOffset) && options.rangeOffset >= 0) {
+        params.set('range_offset', String(Math.floor(options.rangeOffset)))
+    }
+
+    if (options?.rangeLimit !== undefined && Number.isFinite(options.rangeLimit) && options.rangeLimit > 0) {
+        params.set('range_limit', String(Math.floor(options.rangeLimit)))
     }
 
     if (include !== undefined) {
@@ -380,19 +393,73 @@ export function insertRowIntoPayload<
                   total: payload.meta.total + 1,
               }
             : !alreadyPresent && payload.meta.mode === 'none'
-              ? {
-                    ...payload.meta,
-                    total: payload.meta.total + 1,
-                    per_page: payload.meta.total + 1,
-                    from: 1,
-                    to: payload.meta.total + 1,
-                }
+              ? payload.meta.virtual !== undefined && payload.meta.virtual !== null
+                  ? {
+                        ...payload.meta,
+                        total: payload.meta.total + 1,
+                        from: payload.meta.from ?? 1,
+                        to:
+                            payload.meta.to !== null
+                                ? Math.min(payload.meta.total + 1, payload.meta.to + 1)
+                                : 1,
+                        has_more: payload.meta.total + 1 > nextData.length,
+                        virtual: {
+                            ...payload.meta.virtual,
+                            total: payload.meta.virtual.total + 1,
+                        },
+                    }
+                  : payload.schema?.virtualization?.enabled === true
+                    ? {
+                          ...payload.meta,
+                          total: payload.meta.total + 1,
+                          from: payload.meta.from ?? 1,
+                          to:
+                              payload.meta.to !== null
+                                  ? Math.min(payload.meta.total + 1, payload.meta.to + 1)
+                                  : 1,
+                          has_more: payload.meta.total + 1 > nextData.length,
+                      }
+                    : {
+                          ...payload.meta,
+                          total: payload.meta.total + 1,
+                          per_page: payload.meta.total + 1,
+                          from: 1,
+                          to: payload.meta.total + 1,
+                      }
               : payload.meta
 
     return {
         ...payload,
         data: nextData,
         meta: nextMeta,
+    }
+}
+
+export function createConnectionFetchRange<TBoundRow extends TableRow = TableRow>(
+    context: TransportContext<TBoundRow>,
+): NonNullable<TransportConnection<TBoundRow>['fetchRange']> {
+    return async function fetchRange(range, rangeOptions) {
+        const url = buildTableGetUrl(
+            context.endpoints.value.get,
+            context.queryState.value,
+            rangeOptions?.include ?? ['rows'],
+            {
+                paginationMode: context.schema.value.pagination_mode,
+                rangeOffset: range.offset,
+                rangeLimit: range.limit,
+            },
+        )
+        const response = await context.httpClient.request<
+            TableRefreshPayload<TBoundRow['cells'], TBoundRow>
+        >({
+            url,
+            method: 'GET',
+            headers: {
+                'If-None-Match-Schema': context.schemaHash.value,
+            },
+            ...(rangeOptions?.signal !== undefined ? { signal: rangeOptions.signal } : {}),
+        })
+        return response.data
     }
 }
 

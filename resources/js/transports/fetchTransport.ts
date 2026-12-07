@@ -16,6 +16,7 @@ import { createDefaultHttpClient } from './httpClient'
 import {
     buildTableGetUrl,
     createBaseTransportWriteMethods,
+    createConnectionFetchRange,
     insertRowIntoPayload,
     serializeQueryStateKey,
 } from './types'
@@ -187,6 +188,7 @@ export function createFetchTransport(options: FetchTransportOptions = {}): Table
                     currentPayload.value = insertRowIntoPayload(currentPayload.value, row, position)
                 },
                 refresh,
+                fetchRange: createConnectionFetchRange(context),
                 dispose: cancelInFlight,
             }
         },

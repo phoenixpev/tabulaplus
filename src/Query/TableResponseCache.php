@@ -147,6 +147,8 @@ final class TableResponseCache
             'include_charts' => $request->query('include_charts'),
             'highlight' => $request->query('highlight'),
             'open' => $request->query('open'),
+            'range_offset' => $state->rangeOffset,
+            'range_limit' => $state->rangeLimit,
             'state' => $stateArr,
             'actor' => $actorPart,
             'tenant' => $this->resolveTenantScope($request),

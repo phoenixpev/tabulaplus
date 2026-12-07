@@ -44,6 +44,9 @@ return [
         'date_window_max_rows' => 500,
         'top_scrollbar' => false,
         'max_height' => null,
+        'virtualize' => false,
+        'virtual_chunk_size' => 200,
+        'virtual_row_height' => null,
     ],
 
     /*

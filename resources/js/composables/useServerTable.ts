@@ -57,11 +57,21 @@ import { resolveTransport } from '../transports/resolveTransport'
 import {
     buildFilterOptionsUrl,
     buildRowDetailsUrl,
+    buildTableGetUrl,
     generateIdempotencyKey,
 } from '../transports/types'
 import { formatRowsForClipboard } from '../utils/clipboard'
 import { resolveModePerPageConfig } from '../utils/gridPagination'
 import { sanitizeSafeUrl } from '../utils/url'
+import {
+    computeScrollTopForRow,
+    computeVirtualMetrics,
+    DEFAULT_VIRTUAL_OVERSCAN,
+    registerVirtualGridBridge,
+    VIRTUAL_ROW_HEIGHT_BY_DENSITY,
+    type VirtualGridScroller,
+    type VirtualRenderRange,
+} from '../utils/virtualScroll'
 import type {
     ClipboardFormat,
     ClipboardScope,
@@ -71,6 +81,8 @@ import type {
     UpdateViewInput,
     UseServerTableOptions,
     UseServerTableReturn,
+    VirtualChunkStats,
+    VirtualWindowState,
 } from '../types/components'
 import type {
     ActionSchema,
@@ -102,6 +114,7 @@ import type {
     SavedViewStateSchema,
     SaveViewResponse,
     TableInitialPayload,
+    TableRefreshPayload,
     TableRow,
 } from '../types/wire'
 import {
@@ -594,6 +607,7 @@ export function useServerTable<
         clearPollTimer()
         clearFlashTimer()
         clearHighlightTimer()
+        abortAllInflightChunks()
         for (const controller of detailControllers.values()) {
             controller.abort()
         }
@@ -607,6 +621,123 @@ export function useServerTable<
             hasPublishedLinkSelection = false
         }
     })
+
+    const MAX_VIRTUAL_CHUNKS = 60
+    const isVirtualized = computed<boolean>(
+        () =>
+            liveSchema.value.virtualization?.enabled === true &&
+            liveSchema.value.pagination_mode === 'none',
+    )
+    const virtualChunkSize = computed<number>(() => {
+        const raw = liveSchema.value.virtualization?.chunk_size ?? 200
+        return Math.max(50, Math.min(1000, Math.floor(raw)))
+    })
+
+    const chunkCache = new Map<number, readonly TableRow<TCells>[]>()
+    const chunkCacheVersion = shallowRef(0)
+    const inflightChunkControllers = new Map<number, AbortController>()
+    const inflightVersion = shallowRef(0)
+    let virtualQueryEpoch = 0
+    let awaitingChunk0Response = false
+    let registeredScroller: VirtualGridScroller | null = null
+    const headlessScrollTop = shallowRef(0)
+
+    function resolveHeadlessRowHeight(): number {
+        const configured = liveSchema.value.virtualization?.row_height
+        if (typeof configured === 'number' && Number.isFinite(configured) && configured > 0) {
+            return configured
+        }
+        return (
+            VIRTUAL_ROW_HEIGHT_BY_DENSITY[density.value] ??
+            VIRTUAL_ROW_HEIGHT_BY_DENSITY.comfortable
+        )
+    }
+
+    function resolveHeadlessViewportHeight(): number {
+        return parseNumericSize(liveSchema.value.max_height) ?? 600
+    }
+
+    const initialVirtEnabled =
+        initialSnapshot.schema.virtualization?.enabled === true &&
+        initialSnapshot.schema.pagination_mode === 'none'
+    const initialVirtTotal =
+        initialSnapshot.meta.mode === 'none'
+            ? (initialSnapshot.meta.virtual?.total ?? initialSnapshot.meta.total)
+            : initialSnapshot.data.length
+    const initialVirtMetrics = initialVirtEnabled
+        ? computeVirtualMetrics({
+              total: initialVirtTotal,
+              rowHeight: resolveHeadlessRowHeight(),
+              viewportHeight: resolveHeadlessViewportHeight(),
+              scrollTop: 0,
+              overscan: DEFAULT_VIRTUAL_OVERSCAN,
+          })
+        : null
+    const renderRange = shallowRef<VirtualRenderRange>({
+        visibleStart: initialVirtMetrics?.visibleStart ?? 0,
+        visibleEnd: initialVirtMetrics?.visibleEnd ?? 0,
+        renderStart: initialVirtMetrics?.renderStart ?? 0,
+        renderEnd: initialVirtMetrics?.renderEnd ?? 0,
+    })
+
+    if (initialVirtEnabled) {
+        chunkCache.set(0, initialSnapshot.data)
+        chunkCacheVersion.value = 1
+    }
+
+    function touchChunkInLru(chunkIndex: number): void {
+        const existing = chunkCache.get(chunkIndex)
+        if (existing === undefined) {
+            return
+        }
+        chunkCache.delete(chunkIndex)
+        chunkCache.set(chunkIndex, existing)
+    }
+
+    function setCachedChunk(chunkIndex: number, nextRows: readonly TableRow<TCells>[]): void {
+        if (chunkCache.has(chunkIndex)) {
+            chunkCache.delete(chunkIndex)
+        }
+        chunkCache.set(chunkIndex, nextRows)
+        while (chunkCache.size > MAX_VIRTUAL_CHUNKS) {
+            const oldestKey = chunkCache.keys().next().value
+            if (oldestKey === undefined) {
+                break
+            }
+            chunkCache.delete(oldestKey)
+        }
+        chunkCacheVersion.value++
+    }
+
+    function clearChunkCache(): void {
+        if (chunkCache.size === 0) {
+            return
+        }
+        chunkCache.clear()
+        chunkCacheVersion.value++
+    }
+
+    function abortAllInflightChunks(): void {
+        if (inflightChunkControllers.size === 0) {
+            return
+        }
+        for (const controller of inflightChunkControllers.values()) {
+            controller.abort()
+        }
+        inflightChunkControllers.clear()
+        inflightVersion.value++
+    }
+
+    function getLoadedVirtualRow(rowIndex: number): TableRow<TCells> | undefined {
+        const _v = chunkCacheVersion.value
+        void _v
+        const cSize = virtualChunkSize.value
+        if (rowIndex < 0 || cSize <= 0) {
+            return undefined
+        }
+        const chunkIdx = Math.floor(rowIndex / cSize)
+        return chunkCache.get(chunkIdx)?.[rowIndex - chunkIdx * cSize]
+    }
 
     const httpClient = options.httpClient ?? pluginContext.httpClient ?? createDefaultHttpClient()
     const resolvedTransport = resolveTransport<TableRow<TCells>>({
@@ -702,6 +833,17 @@ export function useServerTable<
         columnSizing.value = nextSizing
     }
 
+    watch(
+        () => toValue(initialSource),
+        () => {
+            if (isVirtualized.value) {
+                awaitingChunk0Response = true
+                virtualQueryEpoch++
+                abortAllInflightChunks()
+            }
+        },
+    )
+
     const rawConnection = resolvedTransport.connect<TableRow<TCells>>({
         initial: initialSource,
         queryState: readonlyQueryState,
@@ -720,13 +862,195 @@ export function useServerTable<
             liveEndpoints.value = payload.endpoints
             schemaHash.value = payload.schema_hash
             localServerViews.value = null
+            awaitingChunk0Response = false
+            if (
+                liveSchema.value.virtualization?.enabled === true &&
+                liveSchema.value.pagination_mode === 'none'
+            ) {
+                virtualQueryEpoch++
+                abortAllInflightChunks()
+                clearChunkCache()
+                setCachedChunk(0, payload.data)
+                if (renderRange.value.renderEnd > virtualChunkSize.value) {
+                    ensureChunksForRange(renderRange.value.renderStart, renderRange.value.renderEnd)
+                }
+            }
         },
     })
+
+    const virtualTotal = computed<number>(() => {
+        if (isLinkedEmpty.value) {
+            return 0
+        }
+        const currentMeta = rawConnection.meta.value
+        const virtTotal =
+            currentMeta.mode === 'none'
+                ? (currentMeta.virtual?.total ?? currentMeta.total)
+                : currentMeta.total
+        if (typeof virtTotal === 'number' && Number.isFinite(virtTotal) && virtTotal >= 0) {
+            return virtTotal
+        }
+        return rawConnection.rows.value.length
+    })
+
+    function resetVirtualScrollPosition(): void {
+        headlessScrollTop.value = 0
+        if (registeredScroller !== null) {
+            registeredScroller.resetScroll()
+            return
+        }
+        const metrics = computeVirtualMetrics({
+            total: virtualTotal.value,
+            rowHeight: resolveHeadlessRowHeight(),
+            viewportHeight: resolveHeadlessViewportHeight(),
+            scrollTop: 0,
+            overscan: DEFAULT_VIRTUAL_OVERSCAN,
+        })
+        renderRange.value = {
+            visibleStart: metrics.visibleStart,
+            visibleEnd: metrics.visibleEnd,
+            renderStart: metrics.renderStart,
+            renderEnd: metrics.renderEnd,
+        }
+    }
+
+    function resetVirtualQueryState(resetScroll = true): void {
+        virtualQueryEpoch++
+        abortAllInflightChunks()
+        clearChunkCache()
+        if (resetScroll) {
+            resetVirtualScrollPosition()
+        }
+    }
+
+    async function executeRangeFetch(
+        offset: number,
+        limit: number,
+        signal: AbortSignal,
+    ): Promise<TableRefreshPayload<TCells, TableRow<TCells>>> {
+        if (rawConnection.fetchRange) {
+            return await rawConnection.fetchRange(
+                { offset, limit },
+                { signal, include: ['rows'] },
+            )
+        }
+        const url = buildTableGetUrl(liveEndpoints.value.get, queryState.value, ['rows'], {
+            paginationMode: liveSchema.value.pagination_mode,
+            rangeOffset: offset,
+            rangeLimit: limit,
+        })
+        const response = await httpClient.request<
+            TableRefreshPayload<TCells, TableRow<TCells>>
+        >({
+            url,
+            method: 'GET',
+            headers: {
+                'If-None-Match-Schema': schemaHash.value,
+            },
+            signal,
+        })
+        return response.data
+    }
+
+    async function fetchVirtualChunk(chunkIndex: number, cSize: number): Promise<void> {
+        const epoch = virtualQueryEpoch
+        const controller = new AbortController()
+        inflightChunkControllers.set(chunkIndex, controller)
+        inflightVersion.value++
+
+        const offset = chunkIndex * cSize
+        try {
+            const payload = await executeRangeFetch(offset, cSize, controller.signal)
+            if (controller.signal.aborted || epoch !== virtualQueryEpoch) {
+                return
+            }
+            setCachedChunk(chunkIndex, payload.data)
+        } catch (err) {
+            if (controller.signal.aborted || isAbortError(err) || epoch !== virtualQueryEpoch) {
+                return
+            }
+            options.onError?.(err instanceof Error ? err : new Error(String(err)))
+        } finally {
+            if (inflightChunkControllers.get(chunkIndex) === controller) {
+                inflightChunkControllers.delete(chunkIndex)
+                inflightVersion.value++
+            }
+        }
+    }
+
+    function ensureChunksForRange(renderStart: number, renderEnd: number): void {
+        if (!isVirtualized.value || isLinkedEmpty.value || awaitingChunk0Response) {
+            return
+        }
+        const total = virtualTotal.value
+        if (total <= 0) {
+            return
+        }
+        const clampedStart = Math.max(0, Math.min(total - 1, Math.floor(renderStart)))
+        const clampedEnd = Math.max(clampedStart, Math.min(total, Math.ceil(renderEnd)))
+        if (clampedEnd <= clampedStart) {
+            return
+        }
+        const cSize = virtualChunkSize.value
+        const firstChunk = Math.floor(clampedStart / cSize)
+        const lastChunk = Math.floor((clampedEnd - 1) / cSize)
+
+        let abortedAny = false
+        for (const [inflightChunk, controller] of inflightChunkControllers.entries()) {
+            if (inflightChunk < firstChunk || inflightChunk > lastChunk) {
+                controller.abort()
+                inflightChunkControllers.delete(inflightChunk)
+                abortedAny = true
+            }
+        }
+        if (abortedAny) {
+            inflightVersion.value++
+        }
+
+        for (let chunkIndex = firstChunk; chunkIndex <= lastChunk; chunkIndex++) {
+            if (chunkCache.has(chunkIndex)) {
+                touchChunkInLru(chunkIndex)
+                continue
+            }
+            if (inflightChunkControllers.has(chunkIndex)) {
+                continue
+            }
+            void fetchVirtualChunk(chunkIndex, cSize)
+        }
+    }
+
+    function syncVirtualRange(nextRange: VirtualRenderRange): void {
+        const prev = renderRange.value
+        if (
+            prev.visibleStart !== nextRange.visibleStart ||
+            prev.visibleEnd !== nextRange.visibleEnd ||
+            prev.renderStart !== nextRange.renderStart ||
+            prev.renderEnd !== nextRange.renderEnd
+        ) {
+            renderRange.value = nextRange
+        }
+        ensureChunksForRange(nextRange.renderStart, nextRange.renderEnd)
+    }
 
     const connection: TransportConnection<TableRow<TCells>> = {
         ...rawConnection,
         patchRow(rowKey, nextRow) {
             rawConnection.patchRow(rowKey, nextRow)
+            if (isVirtualized.value) {
+                let patchedAny = false
+                for (const [chunkIdx, chunkRows] of chunkCache.entries()) {
+                    if (chunkRows.some((row) => row._key === rowKey)) {
+                        chunkCache.set(
+                            chunkIdx,
+                            chunkRows.map((row) => (row._key === rowKey ? nextRow : row)),
+                        )
+                        patchedAny = true
+                    }
+                }
+                if (patchedAny) {
+                    chunkCacheVersion.value++
+                }
+            }
             if (accumulatedRows.value.some((row) => row._key === rowKey)) {
                 accumulatedRows.value = accumulatedRows.value.map((row) =>
                     row._key === rowKey ? nextRow : row,
@@ -742,6 +1066,37 @@ export function useServerTable<
         },
         insertRow(row, position = 'top') {
             rawConnection.insertRow?.(row, position)
+            if (isVirtualized.value) {
+                let updatedExisting = false
+                for (const [chunkIdx, chunkRows] of chunkCache.entries()) {
+                    if (chunkRows.some((entry) => entry._key === row._key)) {
+                        chunkCache.set(
+                            chunkIdx,
+                            chunkRows.map((entry) => (entry._key === row._key ? row : entry)),
+                        )
+                        updatedExisting = true
+                    }
+                }
+                if (!updatedExisting) {
+                    if (position === 'top') {
+                        const existingChunk0 = chunkCache.get(0) ?? []
+                        for (const chunkIdx of Array.from(chunkCache.keys())) {
+                            if (chunkIdx > 0) {
+                                chunkCache.delete(chunkIdx)
+                            }
+                        }
+                        chunkCache.set(0, [row, ...existingChunk0])
+                    } else {
+                        const total = virtualTotal.value
+                        const lastChunkIdx = Math.floor(Math.max(0, total - 1) / virtualChunkSize.value)
+                        const existingLast = chunkCache.get(lastChunkIdx)
+                        if (existingLast !== undefined) {
+                            chunkCache.set(lastChunkIdx, [...existingLast, row])
+                        }
+                    }
+                }
+                chunkCacheVersion.value++
+            }
             if (liveSchema.value.pagination_mode === 'load_more') {
                 const exists = accumulatedRows.value.some((entry) => entry._key === row._key)
                 accumulatedRows.value = exists
@@ -751,6 +1106,13 @@ export function useServerTable<
                       : [row, ...accumulatedRows.value]
             }
             prevRowSnapshots.set(row._key, rowSignature(row))
+        },
+        async refresh(refreshOptions) {
+            if (isVirtualized.value) {
+                awaitingChunk0Response = true
+                resetVirtualQueryState(true)
+            }
+            await rawConnection.refresh(refreshOptions)
         },
     }
 
@@ -762,10 +1124,16 @@ export function useServerTable<
         clearPendingSearchTimer()
         searchInput.value = restored.search
         activeViewId.value = restored.view
-        prevResetKey = resetFingerprint(restored)
+        const nextResetKey = resetFingerprint(restored)
+        const didReset = nextResetKey !== prevResetKey
+        prevResetKey = nextResetKey
         lastAppendedCursor = restored.cursor ?? null
         isAppendingLoadMore.value = false
         queryState.value = restored
+        if (didReset && isVirtualized.value) {
+            awaitingChunk0Response = true
+            resetVirtualQueryState(true)
+        }
     })
 
     function mergeRowPinningWithRows(nextRows: readonly TableRow<TCells>[]): void {
@@ -816,6 +1184,15 @@ export function useServerTable<
         () => toValue(initialSource),
         (nextInitial) => {
             clearPendingSearchTimer()
+            const nextIsVirtualized =
+                nextInitial.schema.virtualization?.enabled === true &&
+                nextInitial.schema.pagination_mode === 'none'
+            if (isVirtualized.value || nextIsVirtualized) {
+                awaitingChunk0Response = true
+                virtualQueryEpoch++
+                abortAllInflightChunks()
+                clearChunkCache()
+            }
             const isSameTable = nextInitial.schema.name === currentTableName
             currentTableName = nextInitial.schema.name
             liveSchema.value = nextInitial.schema
@@ -841,6 +1218,16 @@ export function useServerTable<
             prevRowSnapshots = new Map(
                 nextInitial.data.map((row) => [row._key, rowSignature(row)]),
             )
+            if (nextIsVirtualized) {
+                setCachedChunk(0, nextInitial.data)
+                awaitingChunk0Response = false
+                resetVirtualScrollPosition()
+                if (renderRange.value.renderEnd > virtualChunkSize.value) {
+                    ensureChunksForRange(renderRange.value.renderStart, renderRange.value.renderEnd)
+                }
+            } else {
+                awaitingChunk0Response = false
+            }
         },
     )
 
@@ -855,7 +1242,8 @@ export function useServerTable<
         }
 
         const nextResetKey = resetFingerprint(next)
-        if (nextResetKey !== prevResetKey || next.cursor === null) {
+        const didResetQuery = nextResetKey !== prevResetKey
+        if (didResetQuery || next.cursor === null) {
             prevResetKey = nextResetKey
             lastAppendedCursor = null
             if (next.cursor === null) {
@@ -865,12 +1253,67 @@ export function useServerTable<
 
         queryState.value = next
 
+        if (didResetQuery && isVirtualized.value) {
+            awaitingChunk0Response = true
+            resetVirtualQueryState(true)
+        }
+
         if (options.syncUrl !== false && resolvedTransport.mode !== 'inertia') {
             urlCoordinator.sync(next, liveSchema.value, {
                 historyMode: resolvedHistoryMode.value,
             })
         }
     }
+
+    watch(
+        () =>
+            [
+                rawConnection.rows.value,
+                rawConnection.meta.value,
+                rawConnection.serverState.value,
+                rawConnection.isPlaceholderData.value,
+                rawConnection.isFetching.value,
+                rawConnection.isError.value,
+            ] as const,
+        ([nextRows, , , isPlaceholder, isFetchingNow, isErrorNow]) => {
+            if (!isVirtualized.value || isPlaceholder || isFetchingNow || isErrorNow) {
+                return
+            }
+            if (awaitingChunk0Response) {
+                awaitingChunk0Response = false
+                setCachedChunk(0, nextRows)
+                if (renderRange.value.renderEnd > virtualChunkSize.value) {
+                    ensureChunksForRange(
+                        renderRange.value.renderStart,
+                        renderRange.value.renderEnd,
+                    )
+                }
+            }
+        },
+    )
+
+    watch(
+        [isVirtualized, virtualTotal, virtualChunkSize],
+        ([virt, total]) => {
+            if (!virt || registeredScroller !== null) {
+                return
+            }
+            const metrics = computeVirtualMetrics({
+                total,
+                rowHeight: resolveHeadlessRowHeight(),
+                viewportHeight: resolveHeadlessViewportHeight(),
+                scrollTop: headlessScrollTop.value,
+                overscan: DEFAULT_VIRTUAL_OVERSCAN,
+            })
+            const nextRange: VirtualRenderRange = {
+                visibleStart: metrics.visibleStart,
+                visibleEnd: metrics.visibleEnd,
+                renderStart: metrics.renderStart,
+                renderEnd: metrics.renderEnd,
+            }
+            renderRange.value = nextRange
+        },
+    )
 
     watch(
         () => rawConnection.rows.value,
@@ -930,6 +1373,31 @@ export function useServerTable<
     const rows = computed<readonly TableRow<TCells>[]>(() => {
         if (isLinkedEmpty.value) {
             return []
+        }
+        if (isVirtualized.value) {
+            const _v = chunkCacheVersion.value
+            void _v
+            const total = virtualTotal.value
+            if (total === 0) {
+                return []
+            }
+            const range = renderRange.value
+            const cSize = virtualChunkSize.value
+            const firstChunk = Math.floor(Math.max(0, range.renderStart) / cSize)
+            const lastChunk = Math.floor(
+                Math.max(
+                    0,
+                    Math.min(total - 1, Math.max(range.renderStart, range.renderEnd - 1)),
+                ) / cSize,
+            )
+            const activeRows: TableRow<TCells>[] = []
+            for (let chunkIdx = firstChunk; chunkIdx <= lastChunk; chunkIdx++) {
+                const chunk = chunkCache.get(chunkIdx)
+                if (chunk !== undefined) {
+                    activeRows.push(...chunk)
+                }
+            }
+            return activeRows
         }
         const base =
             liveSchema.value.pagination_mode === 'load_more'
@@ -1341,7 +1809,30 @@ export function useServerTable<
     })
 
     const tableGridRows = computed<readonly TableRow<TCells>[]>(() => {
-        const currentRows = rows.value
+        if (isLinkedEmpty.value) {
+            return []
+        }
+        let currentRows: readonly TableRow<TCells>[]
+        if (isVirtualized.value) {
+            const _v = chunkCacheVersion.value
+            void _v
+            const total = virtualTotal.value
+            const range = renderRange.value
+            const cSize = virtualChunkSize.value
+            const boundedEnd = Math.min(total, range.renderEnd)
+            const windowRows: TableRow<TCells>[] = []
+            for (let idx = Math.max(0, range.renderStart); idx < boundedEnd; idx++) {
+                const chunkIdx = Math.floor(idx / cSize)
+                const row = chunkCache.get(chunkIdx)?.[idx - chunkIdx * cSize]
+                if (row !== undefined) {
+                    windowRows.push(row)
+                }
+            }
+            currentRows = windowRows
+        } else {
+            currentRows = rows.value
+        }
+
         const currentKeys = new Set(currentRows.map((row) => row._key))
         const extraRows: TableRow<TCells>[] = []
         const addedKeys = new Set<string>()
@@ -2949,6 +3440,84 @@ export function useServerTable<
             return
         }
 
+        if (isVirtualized.value) {
+            const total = virtualTotal.value
+            if (total === 0) {
+                return
+            }
+
+            const findAbsIndex = (rowKey: string): number => {
+                const cSize = virtualChunkSize.value
+                const firstChunk = Math.floor(Math.max(0, renderRange.value.renderStart) / cSize)
+                const lastChunk = Math.floor(
+                    Math.max(
+                        0,
+                        Math.min(
+                            total - 1,
+                            Math.max(renderRange.value.renderStart, renderRange.value.renderEnd - 1),
+                        ),
+                    ) / cSize,
+                )
+                for (let c = firstChunk; c <= lastChunk; c++) {
+                    const chunk = chunkCache.get(c)
+                    if (!chunk) {
+                        continue
+                    }
+                    const idx = chunk.findIndex((r) => r._key === rowKey)
+                    if (idx >= 0) {
+                        return c * cSize + idx
+                    }
+                }
+                for (const [c, chunk] of chunkCache.entries()) {
+                    const idx = chunk.findIndex((r) => r._key === rowKey)
+                    if (idx >= 0) {
+                        return c * cSize + idx
+                    }
+                }
+                return -1
+            }
+
+            if (event.key === 'ArrowDown' || event.key === 'j') {
+                event.preventDefault()
+                const currentIndex =
+                    focusedRowKey.value !== null ? findAbsIndex(focusedRowKey.value) : -1
+                const nextIndex =
+                    currentIndex >= 0
+                        ? currentIndex < total - 1
+                            ? currentIndex + 1
+                            : 0
+                        : Math.min(total - 1, Math.max(0, virtualWindow.value.start))
+                const nextRow = getLoadedVirtualRow(nextIndex)
+                if (nextRow) {
+                    focusedRowKey.value = nextRow._key
+                }
+                if (nextIndex < virtualWindow.value.start || nextIndex >= virtualWindow.value.end) {
+                    scrollToRow(nextIndex)
+                }
+                return
+            }
+
+            if (event.key === 'ArrowUp' || event.key === 'k') {
+                event.preventDefault()
+                const currentIndex =
+                    focusedRowKey.value !== null ? findAbsIndex(focusedRowKey.value) : -1
+                const prevIndex =
+                    currentIndex >= 0
+                        ? currentIndex > 0
+                            ? currentIndex - 1
+                            : total - 1
+                        : Math.max(0, Math.min(total - 1, virtualWindow.value.end - 1))
+                const prevRow = getLoadedVirtualRow(prevIndex)
+                if (prevRow) {
+                    focusedRowKey.value = prevRow._key
+                }
+                if (prevIndex < virtualWindow.value.start || prevIndex >= virtualWindow.value.end) {
+                    scrollToRow(prevIndex)
+                }
+                return
+            }
+        }
+
         const currentRows = rows.value
         if (currentRows.length === 0) {
             return
@@ -2984,10 +3553,19 @@ export function useServerTable<
             return
         }
 
-        const activeRow =
+        let activeRow =
             focusedRowKey.value !== null
                 ? currentRows.find((row) => row._key === focusedRowKey.value)
                 : undefined
+        if (!activeRow && isVirtualized.value && focusedRowKey.value !== null) {
+            for (const chunk of chunkCache.values()) {
+                const match = chunk.find((row) => row._key === focusedRowKey.value)
+                if (match) {
+                    activeRow = match
+                    break
+                }
+            }
+        }
         if (!activeRow) {
             return
         }
@@ -3544,11 +4122,90 @@ export function useServerTable<
         { immediate: true },
     )
 
+    const virtualWindow = computed<VirtualWindowState>(() => {
+        if (!isVirtualized.value) {
+            const total =
+                typeof meta.value.total === 'number' ? meta.value.total : rows.value.length
+            return {
+                start: 0,
+                end: rows.value.length,
+                total,
+            }
+        }
+        const total = virtualTotal.value
+        if (total === 0) {
+            return { start: 0, end: 0, total: 0 }
+        }
+        return {
+            start: Math.min(total - 1, Math.max(0, renderRange.value.visibleStart)),
+            end: Math.min(total, Math.max(0, renderRange.value.visibleEnd)),
+            total,
+        }
+    })
+
+    const virtualChunkStats = computed<VirtualChunkStats>(() => {
+        const _cacheV = chunkCacheVersion.value
+        const _inflightV = inflightVersion.value
+        void _cacheV
+        void _inflightV
+        if (!isVirtualized.value) {
+            return { loadedChunks: 0, inflight: 0, cachedRows: 0 }
+        }
+        let cachedRows = 0
+        for (const chunkRows of chunkCache.values()) {
+            cachedRows += chunkRows.length
+        }
+        return {
+            loadedChunks: chunkCache.size,
+            inflight: inflightChunkControllers.size,
+            cachedRows,
+        }
+    })
+
+    function scrollToRow(index: number): void {
+        if (!isVirtualized.value) {
+            return
+        }
+        const total = virtualTotal.value
+        if (total <= 0) {
+            return
+        }
+        const clampedIndex = Math.min(total - 1, Math.max(0, Math.floor(index)))
+        if (registeredScroller !== null) {
+            registeredScroller.scrollToRow(clampedIndex)
+            return
+        }
+        const rowHeight = resolveHeadlessRowHeight()
+        const viewportHeight = resolveHeadlessViewportHeight()
+        const nextTop = computeScrollTopForRow({
+            index: clampedIndex,
+            total,
+            rowHeight,
+            viewportHeight,
+        })
+        headlessScrollTop.value = nextTop
+        const metrics = computeVirtualMetrics({
+            total,
+            rowHeight,
+            viewportHeight,
+            scrollTop: nextTop,
+            overscan: DEFAULT_VIRTUAL_OVERSCAN,
+        })
+        const nextRange: VirtualRenderRange = {
+            visibleStart: metrics.visibleStart,
+            visibleEnd: metrics.visibleEnd,
+            renderStart: metrics.renderStart,
+            renderEnd: metrics.renderEnd,
+        }
+        renderRange.value = nextRange
+        ensureChunksForRange(nextRange.renderStart, nextRange.renderEnd)
+    }
+
     async function retry(): Promise<void> {
         await connection.refresh()
     }
 
-    return {
+    const result: UseServerTableReturn<TCells> = {
         table,
         schema,
         dynamic,
@@ -3771,5 +4428,28 @@ export function useServerTable<
         compareModalRows: tableActions.compareModalRows,
         openCompareModal: tableActions.openCompareModal,
         closeCompareModal: tableActions.closeCompareModal,
+        virtualWindow,
+        scrollToRow,
+        virtualChunkStats,
     }
+
+    registerVirtualGridBridge<TCells>(result, {
+        isVirtualized,
+        chunkSize: virtualChunkSize,
+        total: virtualTotal,
+        renderRange,
+        cacheVersion: chunkCacheVersion,
+        getLoadedRow: getLoadedVirtualRow,
+        syncRange: syncVirtualRange,
+        registerScroller(scroller) {
+            registeredScroller = scroller
+            return () => {
+                if (registeredScroller === scroller) {
+                    registeredScroller = null
+                }
+            }
+        },
+    })
+
+    return result
 }

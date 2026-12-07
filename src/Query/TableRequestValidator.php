@@ -101,7 +101,7 @@ final class TableRequestValidator
             allowedGroups: $groupConfig['allowed'],
             allowedPresets: $allowedPresets,
         );
-        $rawInput = $this->normalizeRawInput($rawInput, $visibleFilters);
+        $rawInput = $this->normalizeRawInput($rawInput, $visibleFilters, $config->isVirtualized());
 
         $targetMode = $this->resolveTargetViewMode($rawInput, $authorizedTabs, $modeConfig);
         $perPageConfig = TableViewMode::resolvePerPageConfig($config, $targetMode);
@@ -194,7 +194,7 @@ final class TableRequestValidator
         $modeConfig = TableViewMode::resolveModeConfig($builder, $request);
         $groupConfig = $this->resolveGroupConfig($builder, $request);
         $allowedPresets = $this->resolveAllowedFilterPresetKeys($builder, $request);
-        $rawInput = $this->normalizeRawInput($queryInput, $visibleFilters);
+        $rawInput = $this->normalizeRawInput($queryInput, $visibleFilters, $config->isVirtualized());
 
         $targetMode = $this->resolveTargetViewMode($rawInput, $authorizedTabs, $modeConfig);
         $perPageConfig = TableViewMode::resolvePerPageConfig($config, $targetMode);
@@ -276,6 +276,8 @@ final class TableRequestValidator
             dateStart: $state->dateStart,
             dateEnd: $state->dateEnd,
             datePeriod: $state->datePeriod,
+            rangeOffset: $state->rangeOffset,
+            rangeLimit: $state->rangeLimit,
         );
     }
 
@@ -535,7 +537,7 @@ final class TableRequestValidator
         array $baseState = [],
     ): array {
         $allowedModes = $modeConfig['allowed'];
-        $normalized = $this->normalizeRawInput($input, $visibleFilters);
+        $normalized = $this->normalizeRawInput($input, $visibleFilters, $config->isVirtualized());
         $sanitized = [];
 
         $prefillTargetMode = $this->resolveTargetViewMode(
@@ -906,7 +908,7 @@ final class TableRequestValidator
             }
         }
 
-        $normalized = $this->normalizeRawInput($sanitized, $visibleFilters);
+        $normalized = $this->normalizeRawInput($sanitized, $visibleFilters, $config->isVirtualized());
 
         if (isset($normalized['filters']) && is_array($normalized['filters'])) {
             $filterByKey = [];
@@ -1020,9 +1022,16 @@ final class TableRequestValidator
      * @param  list<Filter<Model>>  $visibleFilters
      * @return array<string, mixed>
      */
-    private function normalizeRawInput(array $input, array $visibleFilters): array
+    private function normalizeRawInput(array $input, array $visibleFilters, bool $isVirtualized = false): array
     {
-        foreach (['page', 'cursor', 'per_page', 'tab', 'group_by', 'view', 'mode', 'date_start', 'calendar_start', 'date_end', 'calendar_end', 'date_period'] as $scalarKey) {
+        $scalarKeys = ['page', 'cursor', 'per_page', 'tab', 'group_by', 'view', 'mode', 'date_start', 'calendar_start', 'date_end', 'calendar_end', 'date_period'];
+
+        if ($isVirtualized) {
+            $scalarKeys[] = 'range_offset';
+            $scalarKeys[] = 'range_limit';
+        }
+
+        foreach ($scalarKeys as $scalarKey) {
             if (array_key_exists($scalarKey, $input) && $input[$scalarKey] === '') {
                 $input[$scalarKey] = null;
             }
@@ -1233,6 +1242,12 @@ final class TableRequestValidator
             'date_start' => ['nullable', 'date'],
             'date_end' => ['nullable', 'date', 'after_or_equal:date_start'],
             'date_period' => ['nullable', 'string', Rule::in(DateWindowResolver::PERIODS)],
+            'range_offset' => $config->isVirtualized()
+                ? ['nullable', 'integer', 'min:0']
+                : ['prohibited'],
+            'range_limit' => $config->isVirtualized()
+                ? ['nullable', 'integer', 'min:1', 'max:'.($config->getVirtualChunkSize() * 5)]
+                : ['prohibited'],
         ];
 
         if ($searchConfig !== null) {
@@ -1297,9 +1312,27 @@ final class TableRequestValidator
         $validator = Validator::make($rawInput, $rules);
         $guardrails = $config?->resolveGuardrails();
         $isUnpaginated = $config?->getPaginationMode() === PaginationMode::None;
+        $isVirtualized = $config?->isVirtualized() ?? false;
+        $defaultChunkSize = $config?->getVirtualChunkSize() ?? 200;
+        $maxRangeLimit = $defaultChunkSize * 5;
+        $rawRangeLimit = $rawInput['range_limit'] ?? null;
+        $effectiveRangeLimit = $defaultChunkSize;
+
+        if (
+            (is_int($rawRangeLimit) || is_string($rawRangeLimit))
+            && filter_var($rawRangeLimit, FILTER_VALIDATE_INT) !== false
+        ) {
+            $parsedRangeLimit = (int) $rawRangeLimit;
+
+            if ($parsedRangeLimit >= 1 && $parsedRangeLimit <= $maxRangeLimit) {
+                $effectiveRangeLimit = $parsedRangeLimit;
+            }
+        }
+
+        $safeMaxOffset = PHP_INT_MAX - max(1, $effectiveRangeLimit);
         $safeMaxPage = intdiv(PHP_INT_MAX, max(1, $effectivePerPage));
 
-        $validator->after(static function (\Illuminate\Validation\Validator $v) use ($rawInput, $unknownFilterKeys, $guardrails, $isUnpaginated, $safeMaxPage): void {
+        $validator->after(static function (\Illuminate\Validation\Validator $v) use ($rawInput, $unknownFilterKeys, $guardrails, $isUnpaginated, $isVirtualized, $safeMaxOffset, $safeMaxPage): void {
             foreach ($unknownFilterKeys as $unknownKey) {
                 $v->errors()->add("filters.{$unknownKey}", "Unknown filter [{$unknownKey}].");
             }
@@ -1349,6 +1382,20 @@ final class TableRequestValidator
 
                 if ($page > $safeMaxPage && ! $v->errors()->has('page')) {
                     $v->errors()->add('page', "The page field must not be greater than {$safeMaxPage}.");
+                }
+            }
+
+            $rawRangeOffset = $rawInput['range_offset'] ?? null;
+
+            if (
+                $isVirtualized
+                && (is_int($rawRangeOffset) || is_string($rawRangeOffset))
+                && filter_var($rawRangeOffset, FILTER_VALIDATE_INT) !== false
+            ) {
+                $rangeOffset = (int) $rawRangeOffset;
+
+                if ($rangeOffset > $safeMaxOffset && ! $v->errors()->has('range_offset')) {
+                    $v->errors()->add('range_offset', "The range offset field must not be greater than {$safeMaxOffset}.");
                 }
             }
 
@@ -1729,6 +1776,13 @@ final class TableRequestValidator
         $datePeriod = isset($validated['date_period']) && is_string($validated['date_period']) && $validated['date_period'] !== ''
             ? strtolower(trim($validated['date_period']))
             : null;
+        $isVirtualized = $config->isVirtualized();
+        $rangeOffset = $isVirtualized && isset($validated['range_offset'])
+            ? (int) $validated['range_offset']
+            : null;
+        $rangeLimit = $isVirtualized && isset($validated['range_limit'])
+            ? (int) $validated['range_limit']
+            : null;
 
         return new TableQueryState(
             page: $page,
@@ -1747,6 +1801,8 @@ final class TableRequestValidator
             dateStart: $dateStart,
             dateEnd: $dateEnd,
             datePeriod: $datePeriod,
+            rangeOffset: $rangeOffset,
+            rangeLimit: $rangeLimit,
         );
     }
 

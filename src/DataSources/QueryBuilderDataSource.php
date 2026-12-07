@@ -6,6 +6,7 @@ namespace Tabula\DataSources;
 
 use Carbon\CarbonImmutable;
 use Closure;
+use Illuminate\Container\Container;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Pagination\Cursor;
 use Illuminate\Support\Collection;
@@ -20,6 +21,7 @@ use Tabula\Columns\Column;
 use Tabula\Contracts\DataSource;
 use Tabula\Contracts\DataSourceCapabilities;
 use Tabula\Contracts\DataSourceResult;
+use Tabula\Enums\CountStrategy;
 use Tabula\Enums\DatePreset;
 use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PaginationMode;
@@ -32,6 +34,7 @@ use Tabula\Filters\QueryBuilderFilter;
 use Tabula\Filters\SelectFilter;
 use Tabula\Grouping\GroupSummaryResolver;
 use Tabula\Grouping\RowGroup;
+use Tabula\Query\QueryCacheBuffer;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Search\SearchQueryApplier;
@@ -87,6 +90,10 @@ class QueryBuilderDataSource implements DataSource
         $mode = $queryContext->config->getPaginationMode();
 
         if ($mode === PaginationMode::None) {
+            if ($queryContext->config->isVirtualized()) {
+                return $this->paginateVirtualized($query, $queryContext);
+            }
+
             /** @var Collection<int, TRow> $rows */
             $rows = $query->get()->values();
             $count = $rows->count();
@@ -784,6 +791,225 @@ class QueryBuilderDataSource implements DataSource
         $type = $params[0]->getType();
 
         return ! ($type instanceof ReflectionNamedType && $type->getName() === \Illuminate\Database\Eloquent\Builder::class);
+    }
+
+    /**
+     * Execute virtualized range loading via a two-step deferred join (PK inner slice + outer WHERE IN).
+     *
+     * @return DataSourceResult<TRow>
+     */
+    private function paginateVirtualized(Builder $query, TableQueryContext $context): DataSourceResult
+    {
+        $config = $context->config;
+        $offset = max(0, $context->state->rangeOffset ?? 0);
+        $limit = max(1, $context->state->rangeLimit ?? $config->getVirtualChunkSize());
+        $total = $this->resolveVirtualizedTotal($query, $context);
+
+        if ($total === 0 || $offset >= $total) {
+            /** @var Collection<int, TRow> $emptyRows */
+            $emptyRows = new Collection;
+
+            return new DataSourceResult(
+                rows: $emptyRows,
+                mode: PaginationMode::None,
+                currentPage: 1,
+                perPage: $limit,
+                total: $total,
+                totalIsEstimate: false,
+                totalCapped: false,
+                lastPage: 1,
+                from: null,
+                to: null,
+                nextCursor: null,
+                prevCursor: null,
+                hasMore: false,
+                hasPrevious: $offset > 0 && $total > 0,
+                virtual: [
+                    'offset' => $offset,
+                    'limit' => $limit,
+                    'total' => $total,
+                ],
+            );
+        }
+
+        $rowKey = $this->qualifyKeyColumn($query, $context);
+        $plainKey = str_contains($rowKey, '.') ? substr($rowKey, strrpos($rowKey, '.') + 1) : $rowKey;
+        $qualifiedKey = $this->resolveQualifiedKeyForSql($query, $rowKey);
+
+        if (! $this->innerQueryNeedsListingSelects($query, $context)) {
+            $orderedIds = (clone $query)
+                ->cloneWithout(['columns'])
+                ->cloneWithoutBindings(['select'])
+                ->select([$qualifiedKey])
+                ->offset($offset)
+                ->limit($limit)
+                ->pluck($plainKey)
+                ->all();
+        } else {
+            $inner = clone $query;
+
+            if ($inner->columns === null) {
+                $inner->select([$qualifiedKey]);
+            } elseif (! in_array($qualifiedKey, $inner->columns, true)) {
+                $inner->addSelect([$qualifiedKey]);
+            }
+
+            $orderedIds = $inner
+                ->offset($offset)
+                ->limit($limit)
+                ->get()
+                ->pluck($plainKey)
+                ->all();
+        }
+
+        if ($orderedIds === []) {
+            /** @var Collection<int, TRow> $rows */
+            $rows = new Collection;
+        } else {
+            $outerBase = (clone $query)
+                ->cloneWithout(['orders', 'limit', 'offset'])
+                ->cloneWithoutBindings(['order']);
+
+            $fetched = [];
+
+            if (count($orderedIds) <= 500) {
+                $fetched = $outerBase->whereIn($qualifiedKey, $orderedIds)->get()->all();
+            } else {
+                foreach (array_chunk($orderedIds, 500) as $idChunk) {
+                    foreach ((clone $outerBase)->whereIn($qualifiedKey, $idChunk)->get() as $item) {
+                        $fetched[] = $item;
+                    }
+                }
+            }
+
+            $byId = [];
+
+            foreach ($fetched as $item) {
+                $byId[(string) data_get($item, $plainKey)] = $item;
+            }
+
+            $ordered = [];
+
+            foreach ($orderedIds as $id) {
+                $key = (string) $id;
+
+                if (isset($byId[$key])) {
+                    $ordered[] = $byId[$key];
+                }
+            }
+
+            /** @var Collection<int, TRow> $rows */
+            $rows = new Collection($ordered);
+        }
+
+        $count = $rows->count();
+
+        return new DataSourceResult(
+            rows: $rows,
+            mode: PaginationMode::None,
+            currentPage: 1,
+            perPage: $limit,
+            total: $total,
+            totalIsEstimate: false,
+            totalCapped: false,
+            lastPage: 1,
+            from: $count > 0 ? $offset + 1 : null,
+            to: $count > 0 ? $offset + $count : null,
+            nextCursor: null,
+            prevCursor: null,
+            hasMore: ($offset + $count) < $total,
+            hasPrevious: $offset > 0 && $total > 0,
+            virtual: [
+                'offset' => $offset,
+                'limit' => $limit,
+                'total' => $total,
+            ],
+        );
+    }
+
+    private function resolveVirtualizedTotal(Builder $query, TableQueryContext $context): int
+    {
+        $config = $context->config;
+        $countExact = static fn (): int => (int) (clone $query)->getCountForPagination();
+
+        if ($config->getCountStrategy() !== CountStrategy::Cached) {
+            return $countExact();
+        }
+
+        $container = Container::getInstance();
+
+        if (! $container->bound('cache')) {
+            return $countExact();
+        }
+
+        $cacheKey = QueryCacheBuffer::buildScopedKey($context, 'tabula:count:', 'rows', includeTab: true);
+        $ttl = max(1, $config->getCountCacheTtl());
+        $buffer = new QueryCacheBuffer($context->table->name(), $config->getCacheStore());
+
+        if (! TableQueryEngine::shouldBypassReadConnection($context->request, $context->table, $config)) {
+            $buffer->preload($cacheKey);
+        }
+
+        $total = (int) $buffer->resolveOrDefer($cacheKey, $ttl, $countExact);
+        $buffer->flushWrites();
+
+        return $total;
+    }
+
+    private function innerQueryNeedsListingSelects(Builder $query, TableQueryContext $context): bool
+    {
+        if (($query->groups !== null && $query->groups !== [])
+            || ($query->havings !== null && $query->havings !== [])
+            || (bool) $query->distinct) {
+            return true;
+        }
+
+        if ($context->state->sort !== []) {
+            $sortableByKey = [];
+
+            foreach ($context->visibleColumns as $column) {
+                if ($column->isSortable()) {
+                    $sortableByKey[$column->getKey()] = $column;
+                }
+            }
+
+            foreach ($context->state->sort as $clause) {
+                $column = $sortableByKey[$clause->column] ?? null;
+
+                if ($column !== null && ($column->isSubqueryAlias() || $column->getSortCallback() !== null)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private function resolveQualifiedKeyForSql(Builder $query, string $rowKey): string
+    {
+        if (str_contains($rowKey, '.') || $query->joins === null || $query->joins === []) {
+            return $rowKey;
+        }
+
+        if (! is_string($query->from)) {
+            return $rowKey;
+        }
+
+        $trimmed = trim($query->from);
+
+        if (preg_match('/\s+as\s+([A-Za-z_][A-Za-z0-9_]*)\s*$/i', $trimmed, $matches) === 1) {
+            return "{$matches[1]}.{$rowKey}";
+        }
+
+        if (preg_match('/^[A-Za-z_][A-Za-z0-9_.]*\s+([A-Za-z_][A-Za-z0-9_]*)$/', $trimmed, $matches) === 1) {
+            return "{$matches[1]}.{$rowKey}";
+        }
+
+        if (preg_match('/^[A-Za-z_][A-Za-z0-9_.]*$/', $trimmed) === 1) {
+            return "{$trimmed}.{$rowKey}";
+        }
+
+        return $rowKey;
     }
 
     private function assertQueryContext(object $context): TableQueryContext

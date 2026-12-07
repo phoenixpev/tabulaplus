@@ -9,6 +9,7 @@ import type {
     SelectionConfigSchema,
     TableCapabilities,
     TableSchema,
+    VirtualizationSchema,
 } from '../types/schema'
 import type { TableQueryState } from '../types/state'
 import type {
@@ -46,6 +47,7 @@ export type TableSchemaOverrides = Partial<
         | 'empty_state'
         | 'search'
         | 'mobile_layout'
+        | 'virtualization'
         | 'columns'
         | 'filters'
     >
@@ -55,6 +57,7 @@ export type TableSchemaOverrides = Partial<
     empty_state?: Partial<EmptyStateSchema> | undefined
     search?: Partial<SearchSchema> | null | undefined
     mobile_layout?: Partial<MobileLayoutSchema> | undefined
+    virtualization?: Partial<VirtualizationSchema> | null | undefined
     columns?: ColumnSchema[] | undefined
     filters?: FilterSchema[] | undefined
 }
@@ -249,6 +252,7 @@ function buildPaginationMeta(
     rowCount: number,
     perPage: number,
     currentPage: number,
+    virtualization?: VirtualizationSchema | null | undefined,
 ): PaginationMeta {
     if (mode === 'simple') {
         const simpleOverride = override?.mode === 'simple' ? override : undefined
@@ -326,6 +330,72 @@ function buildPaginationMeta(
         const noneOverride = override?.mode === 'none' ? override : undefined
         const rawTotal = noneOverride?.total ?? override?.total
         const resolvedTotal = typeof rawTotal === 'number' ? rawTotal : rowCount
+        const virtualMetaOverride = noneOverride?.virtual
+        const isVirtualized =
+            (virtualization?.enabled === true && virtualMetaOverride !== null) ||
+            (virtualMetaOverride !== undefined && virtualMetaOverride !== null)
+
+        if (isVirtualized) {
+            const chunkSize = virtualization?.chunk_size ?? 200
+            const vOffset = virtualMetaOverride?.offset ?? 0
+            const vLimit =
+                virtualMetaOverride?.limit ??
+                noneOverride?.per_page ??
+                override?.per_page ??
+                chunkSize
+            const vTotal = virtualMetaOverride?.total ?? resolvedTotal
+            const resolvedPerPage = noneOverride?.per_page ?? override?.per_page ?? vLimit
+            const defaultFrom = rowCount > 0 && resolvedTotal > 0 ? vOffset + 1 : null
+            const defaultTo =
+                rowCount > 0 && resolvedTotal > 0
+                    ? Math.min(resolvedTotal, vOffset + rowCount)
+                    : null
+
+            const meta: NonePaginationMeta = {
+                mode: 'none',
+                current_page: 1,
+                per_page: resolvedPerPage,
+                total: resolvedTotal,
+                total_is_estimate: false,
+                total_capped: false,
+                last_page: 1,
+                from:
+                    noneOverride?.from !== undefined
+                        ? noneOverride.from
+                        : override?.from !== undefined
+                          ? override.from
+                          : defaultFrom,
+                to:
+                    noneOverride?.to !== undefined
+                        ? noneOverride.to
+                        : override?.to !== undefined
+                          ? override.to
+                          : defaultTo,
+                next_cursor: null,
+                prev_cursor: null,
+                has_more:
+                    noneOverride?.has_more ??
+                    override?.has_more ??
+                    vOffset + rowCount < resolvedTotal,
+                has_previous:
+                    noneOverride?.has_previous ??
+                    override?.has_previous ??
+                    (vOffset > 0 && resolvedTotal > 0),
+                virtual: {
+                    offset: vOffset,
+                    limit: vLimit,
+                    total: vTotal,
+                },
+                ...(override?.date_window !== undefined
+                    ? { date_window: override.date_window }
+                    : {}),
+                ...(override?.grid_pagination !== undefined
+                    ? { grid_pagination: override.grid_pagination }
+                    : {}),
+            }
+            return meta
+        }
+
         const resolvedPerPage = noneOverride?.per_page ?? override?.per_page ?? resolvedTotal
         const defaultFrom = resolvedTotal > 0 ? 1 : null
         const defaultTo = resolvedTotal > 0 ? resolvedTotal : null
@@ -435,8 +505,31 @@ export function createTablePayload(
               ? { ...defaultSearch, ...schemaOverride.search }
               : defaultSearch
 
+    const rawVirtualization = schemaOverride?.virtualization
+    const resolvedVirtualization: VirtualizationSchema | null =
+        rawVirtualization === null
+            ? null
+            : {
+                  enabled: rawVirtualization?.enabled ?? false,
+                  chunk_size: Math.max(
+                      50,
+                      Math.min(1000, Math.floor(rawVirtualization?.chunk_size ?? 200)),
+                  ),
+                  row_height: rawVirtualization?.row_height ?? null,
+              }
+    const isVirtualized = resolvedVirtualization?.enabled === true
+
     const resolvedPaginationMode: PaginationMode =
-        overrides.meta?.mode ?? schemaOverride?.pagination_mode ?? 'offset'
+        overrides.meta?.mode ??
+        schemaOverride?.pagination_mode ??
+        (isVirtualized ? 'none' : 'offset')
+
+    const resolvedMaxHeight =
+        schemaOverride?.max_height !== undefined
+            ? schemaOverride.max_height
+            : isVirtualized
+              ? '600px'
+              : null
 
     const schema: TableSchema = {
         name: schemaOverride?.name ?? 'test-table',
@@ -448,7 +541,8 @@ export function createTablePayload(
         pagination_mode: resolvedPaginationMode,
         auto_load_on_scroll: schemaOverride?.auto_load_on_scroll ?? false,
         top_scrollbar: schemaOverride?.top_scrollbar ?? false,
-        max_height: schemaOverride?.max_height ?? null,
+        max_height: resolvedMaxHeight,
+        virtualization: resolvedVirtualization,
         ...(schemaOverride?.count_strategy !== undefined
             ? { count_strategy: schemaOverride.count_strategy }
             : {}),
@@ -618,6 +712,7 @@ export function createTablePayload(
         data.length,
         state.per_page,
         state.page,
+        resolvedVirtualization,
     )
 
     return {

@@ -38,6 +38,9 @@ export interface MockGetCall {
     state: TableQueryState
     forceWriteConnection: boolean
     include?: readonly IncludeSection[] | undefined
+    rangeOffset?: number | undefined
+    rangeLimit?: number | undefined
+    signal?: AbortSignal | undefined
 }
 
 export interface MockSetCall {
@@ -221,6 +224,32 @@ export interface MockTableTransport<TRow extends TableRow = TableRow> extends Ta
     enqueueImportPreviewResponse(response: ImportPreviewResponse | Error): void
     enqueueImportCommitResponse(response: ImportCommitResponse | Error): void
     enqueueImportStatusResponse(response: ImportStatusResponse | Error): void
+}
+
+function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!signal) {
+        return promise
+    }
+    if (signal.aborted) {
+        return Promise.reject(new DOMException('Aborted', 'AbortError'))
+    }
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = () => {
+            signal.removeEventListener('abort', onAbort)
+            reject(new DOMException('Aborted', 'AbortError'))
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+        promise.then(
+            (val) => {
+                signal.removeEventListener('abort', onAbort)
+                resolve(val)
+            },
+            (err) => {
+                signal.removeEventListener('abort', onAbort)
+                reject(err)
+            },
+        )
+    })
 }
 
 function cloneQueryState(state: TableQueryState): TableQueryState {
@@ -576,6 +605,66 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             activeRefresh = refresh
             activePrefetch = prefetchPage
 
+            async function fetchRange(
+                range: { offset: number; limit: number },
+                rangeOptions?: {
+                    signal?: AbortSignal | undefined
+                    include?: readonly IncludeSection[] | undefined
+                },
+            ): Promise<TableRefreshPayload<TBoundRow['cells'], TBoundRow>> {
+                const snapshotState = cloneQueryState(context.queryState.value)
+                const include = rangeOptions?.include ?? ['rows']
+                const url = buildTableGetUrl(context.endpoints.value.get, snapshotState, include, {
+                    paginationMode: context.schema.value.pagination_mode,
+                    rangeOffset: range.offset,
+                    rangeLimit: range.limit,
+                })
+                const call: MockGetCall = {
+                    url,
+                    state: snapshotState,
+                    forceWriteConnection: false,
+                    include,
+                    rangeOffset: range.offset,
+                    rangeLimit: range.limit,
+                    ...(rangeOptions?.signal !== undefined ? { signal: rangeOptions.signal } : {}),
+                }
+                getCalls.push(call)
+
+                if (rangeOptions?.signal?.aborted) {
+                    throw new DOMException('Aborted', 'AbortError')
+                }
+
+                let nextPayload: TableRefreshPayload
+                if (getQueue.length > 0) {
+                    const queued = getQueue.shift()
+                    if (queued instanceof Error) {
+                        throw queued
+                    }
+                    if (queued === undefined) {
+                        throw new Error('Unexpected empty mock response.')
+                    }
+                    nextPayload = queued
+                } else if (activeGetHandler !== undefined) {
+                    nextPayload = await awaitWithAbort(
+                        Promise.resolve(activeGetHandler(call)),
+                        rangeOptions?.signal,
+                    )
+                } else {
+                    nextPayload = {
+                        ...currentPayload.value,
+                        schema: null,
+                        data: [],
+                        state: snapshotState,
+                    }
+                }
+
+                if (disposed || rangeOptions?.signal?.aborted) {
+                    throw new DOMException('Aborted', 'AbortError')
+                }
+
+                return nextPayload as TableRefreshPayload<TBoundRow['cells'], TBoundRow>
+            }
+
             return {
                 rows: computed(() => currentPayload.value.data),
                 dynamic: computed(() => currentPayload.value.dynamic),
@@ -603,6 +692,7 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
                     currentPayload.value = insertRowIntoPayload(currentPayload.value, row, position)
                 },
                 refresh,
+                fetchRange,
                 prefetchPage,
                 dispose() {
                     disposed = true

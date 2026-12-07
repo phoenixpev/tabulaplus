@@ -833,7 +833,12 @@ final class TablePayloadSerializer
             'pagination_mode' => $config->getPaginationMode()->value,
             'auto_load_on_scroll' => $config->shouldAutoLoadOnScroll(),
             'top_scrollbar' => $config->hasTopScrollbar(),
-            'max_height' => $config->getMaxHeight(),
+            'max_height' => $config->getMaxHeight() ?? ($config->isVirtualized() ? '600px' : null),
+            'virtualization' => [
+                'enabled' => $config->isVirtualized(),
+                'chunk_size' => $config->getVirtualChunkSize(),
+                'row_height' => $config->getVirtualRowHeight(),
+            ],
             'per_page_options' => $config->getPerPageOptions(),
             'default_per_page' => $config->getDefaultPerPage(),
             'default_sort' => $this->resolveDefaultSortSchema($config, $visibleColumns),

@@ -11,7 +11,7 @@ import {
 } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
-import type { DataTableUiClasses } from '../types/components'
+import type { DataTableUiClasses, VirtualWindowState } from '../types/components'
 import type { DatePeriod, TableSchema } from '../types/schema'
 import type { TableQueryState } from '../types/state'
 import type { PaginationMeta } from '../types/wire'
@@ -26,6 +26,7 @@ const {
     isLoadingMore = false,
     datePaginated = false,
     queryState,
+    virtualWindow,
 } = defineProps<{
     meta: PaginationMeta
     perPage: number
@@ -34,6 +35,7 @@ const {
     isLoadingMore?: boolean | undefined
     datePaginated?: boolean | undefined
     queryState?: TableQueryState | undefined
+    virtualWindow?: VirtualWindowState | undefined
 }>()
 
 const emit = defineEmits<{
@@ -146,6 +148,33 @@ const summaryText = computed(() => {
     }
 
     return ''
+})
+
+const virtualPositionText = computed<string | null>(() => {
+    if (
+        meta.mode !== 'none' ||
+        schema.virtualization?.enabled !== true ||
+        meta.total === 0
+    ) {
+        return null
+    }
+
+    const total = virtualWindow?.total ?? meta.total
+    if (total <= 0) {
+        return null
+    }
+
+    const locale = schema.locale || 'en'
+    const rawStart = virtualWindow?.start ?? 0
+    const rawEnd = virtualWindow?.end ?? (meta.to ?? 0)
+    const from = Math.min(total, Math.max(1, rawStart + 1))
+    const to = Math.min(total, Math.max(from, rawEnd))
+
+    return translate(schema, plugin.t, 'pagination.virtual_position', {
+        from: formatNumber(from, { locale }, plugin.formatters),
+        to: formatNumber(to, { locale }, plugin.formatters),
+        total: formatNumber(total, { locale }, plugin.formatters),
+    })
 })
 
 const pageLabel = computed(() => {
@@ -294,9 +323,18 @@ function onPerPageChange(event: Event): void {
         </div>
 
         <template v-else>
-            <p :class="isMinimal ? 'text-xs text-tabula-muted' : 'text-sm text-tabula-muted'">
-                {{ summaryText }}
-            </p>
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <p :class="isMinimal ? 'text-xs text-tabula-muted' : 'text-sm text-tabula-muted'">
+                    {{ summaryText }}
+                </p>
+                <p
+                    v-if="virtualPositionText !== null"
+                    data-tabula-virtual-position
+                    class="text-xs tabular-nums text-tabula-muted"
+                >
+                    {{ virtualPositionText }}
+                </p>
+            </div>
 
             <div
                 v-if="meta.mode !== 'none'"
