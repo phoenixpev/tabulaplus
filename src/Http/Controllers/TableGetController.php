@@ -99,7 +99,10 @@ final class TableGetController
         $include = $request->query('include');
 
         if (is_array($include)) {
-            $items = array_map('strval', $include);
+            $items = array_values(array_map(
+                static fn (string|int|float|bool $v): string => (string) $v,
+                array_filter($include, static fn (mixed $v): bool => is_scalar($v)),
+            ));
 
             return in_array('schema', $items, true);
         }

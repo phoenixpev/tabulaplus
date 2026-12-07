@@ -207,6 +207,10 @@ class QueryBuilderFilter extends Filter
         int &$ruleCount,
         array $fieldsByKey,
     ): ?string {
+        if ($depth === 1 && self::hasPrototypePollutionKeys($node)) {
+            return 'Rule payload contains disallowed prototype keys.';
+        }
+
         if ($depth > $maxDepth) {
             return "Rule nesting depth exceeds maximum allowed depth of {$maxDepth}.";
         }
@@ -263,13 +267,17 @@ class QueryBuilderFilter extends Filter
         $operator = $leaf['operator'] ?? null;
 
         if (! is_string($fieldKey) || ! isset($fieldsByKey[$fieldKey])) {
-            return 'Unknown or disallowed rule field ['.((string) ($fieldKey ?? '')).'].';
+            $fieldLabel = is_scalar($fieldKey) ? (string) $fieldKey : 'invalid';
+
+            return "Unknown or disallowed rule field [{$fieldLabel}].";
         }
 
         $field = $fieldsByKey[$fieldKey];
 
         if (! is_string($operator) || ! in_array($operator, $field->getOperators(), true)) {
-            return "Unsupported operator [{$operator}] for field [{$fieldKey}].";
+            $operatorLabel = is_scalar($operator) ? (string) $operator : 'invalid';
+
+            return "Unsupported operator [{$operatorLabel}] for field [{$fieldKey}].";
         }
 
         if (in_array($operator, self::NO_VALUE_OPERATORS, true)) {
@@ -294,6 +302,10 @@ class QueryBuilderFilter extends Filter
                     return "Invalid numeric between bounds on [{$fieldKey}].";
                 }
             } elseif ($field->getType() === 'date') {
+                if ((! is_string($bounds[0]) && ! is_numeric($bounds[0])) || (! is_string($bounds[1]) && ! is_numeric($bounds[1]))) {
+                    return "Invalid date between bounds on [{$fieldKey}].";
+                }
+
                 try {
                     $a = CarbonImmutable::parse((string) $bounds[0]);
                     $b = CarbonImmutable::parse((string) $bounds[1]);
@@ -329,7 +341,7 @@ class QueryBuilderFilter extends Filter
             return null;
         }
 
-        if ($val === null || $val === '' || is_array($val)) {
+        if ($val === null || $val === '' || is_array($val) || is_object($val)) {
             return "Rule operator [{$operator}] on [{$fieldKey}] requires a scalar value.";
         }
 
@@ -935,5 +947,23 @@ class QueryBuilderFilter extends Filter
         }
 
         return null;
+    }
+
+    /**
+     * @param  array<mixed>  $data
+     */
+    private static function hasPrototypePollutionKeys(array $data): bool
+    {
+        foreach ($data as $key => $value) {
+            if (is_string($key) && in_array($key, ['__proto__', 'constructor', 'prototype'], true)) {
+                return true;
+            }
+
+            if (is_array($value) && self::hasPrototypePollutionKeys($value)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

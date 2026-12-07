@@ -11,6 +11,7 @@ import type {
 import type { TableTransport, TransportConnection } from '../types/transport'
 import type {
     BatchComponentInteractionItem,
+    BatchComponentInteractionResponse,
     ComponentInteractionError,
     ComponentInteractionResponse,
     TableEndpoints,
@@ -57,7 +58,7 @@ export interface UseComponentInteractionsReturn<
     ) => Promise<boolean>
     invokeBatchCellInteractions: (
         changes: BatchComponentInteractionItem[],
-    ) => Promise<{ ok: boolean; updated_rows: TableRow<TCells>[]; count: number }>
+    ) => Promise<BatchComponentInteractionResponse<TCells>>
 }
 
 export function useComponentInteractions<
@@ -320,7 +321,7 @@ export function useComponentInteractions<
 
     async function invokeBatchCellInteractions(
         changes: BatchComponentInteractionItem[],
-    ): Promise<{ ok: boolean; updated_rows: TableRow<TCells>[]; count: number }> {
+    ): Promise<BatchComponentInteractionResponse<TCells>> {
         if (changes.length === 0) {
             return { ok: true, updated_rows: [], count: 0 }
         }
@@ -336,11 +337,7 @@ export function useComponentInteractions<
         }
 
         try {
-            const response = await options.transport.mutateSet<{
-                ok: boolean
-                updated_rows: TableRow<TCells>[]
-                count: number
-            }>(
+            const response = await options.transport.mutateSet<BatchComponentInteractionResponse<TCells>>(
                 setEndpoint,
                 {
                     operation: 'batch_component_interaction',
@@ -352,6 +349,47 @@ export function useComponentInteractions<
             for (const updatedRow of response.updated_rows) {
                 options.connection.patchRow(updatedRow._key, updatedRow)
             }
+
+            const nextErrors = { ...cellErrors.value }
+            let hasNewErrors = false
+
+            if (Array.isArray(response.conflicts)) {
+                for (const conflict of response.conflicts) {
+                    options.connection.patchRow(
+                        conflict.row_key,
+                        conflict.row as TableRow<TCells>,
+                    )
+                    const conflictId = cellIdentity(conflict.row_key, conflict.column)
+                    if (!(conflictId in nextErrors)) {
+                        nextErrors[conflictId] = 'Version conflict'
+                        hasNewErrors = true
+                    }
+                }
+            }
+
+            if (response.cell_errors && Object.keys(response.cell_errors).length > 0) {
+                for (const [cellKey, messages] of Object.entries(response.cell_errors)) {
+                    if (Array.isArray(messages) && messages[0]) {
+                        nextErrors[cellKey] = messages[0]
+                        hasNewErrors = true
+                    }
+                }
+            } else if (response.errors) {
+                for (const [key, messages] of Object.entries(response.errors)) {
+                    const match = /^changes\.(\d+)\.payload\./.exec(key)
+                    const index = match?.[1] ? Number(match[1]) : -1
+                    const item = index >= 0 ? changes[index] : undefined
+                    if (item && Array.isArray(messages) && messages[0]) {
+                        nextErrors[cellIdentity(item.row_key, item.column)] = messages[0]
+                        hasNewErrors = true
+                    }
+                }
+            }
+
+            if (hasNewErrors) {
+                cellErrors.value = nextErrors
+            }
+
             return response
         } catch (err) {
             if (err instanceof TableHttpError) {

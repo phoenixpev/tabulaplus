@@ -19,6 +19,11 @@ use UnitEnum;
  */
 final class QueryCacheBuffer
 {
+    public function __construct(
+        private readonly ?string $tableName = null,
+        private readonly ?string $storeName = null,
+    ) {}
+
     /** @var array<string, mixed> */
     private array $hits = [];
 
@@ -142,14 +147,76 @@ final class QueryCacheBuffer
             return;
         }
 
+        $now = time();
+        $writtenKeys = [];
+
         foreach ($this->pendingWrites as $entry) {
-            $store->put($entry['key'], $entry['value'], $entry['ttl']);
+            $ttl = max(1, (int) $entry['ttl']);
+            $store->put($entry['key'], $entry['value'], $ttl);
+            $writtenKeys[$entry['key']] = $now + $ttl;
+        }
+
+        if ($this->tableName !== null && $this->tableName !== '') {
+            $indexKey = self::indexKey($this->tableName);
+            $existing = $store->get($indexKey);
+            $index = is_array($existing) ? $existing : [];
+
+            foreach ($index as $key => $expiresAt) {
+                if (! is_int($expiresAt) || $expiresAt < $now) {
+                    unset($index[$key]);
+                }
+            }
+
+            foreach ($writtenKeys as $key => $expiresAt) {
+                $index[$key] = $expiresAt;
+            }
+
+            if ($index !== []) {
+                $maxExpiry = max($index);
+                $store->put($indexKey, $index, max(60, $maxExpiry - $now));
+            }
         }
 
         $this->pendingWrites = [];
     }
 
+    public static function flushTable(string $tableName, ?string $storeName = null): void
+    {
+        if ($tableName === '') {
+            return;
+        }
+
+        $store = self::resolveCacheStore($storeName);
+
+        if ($store === null) {
+            return;
+        }
+
+        $indexKey = self::indexKey($tableName);
+        $index = $store->get($indexKey);
+
+        if (is_array($index)) {
+            foreach (array_keys($index) as $key) {
+                if (is_string($key) && $key !== '') {
+                    $store->forget($key);
+                }
+            }
+        }
+
+        $store->forget($indexKey);
+    }
+
+    private static function indexKey(string $tableName): string
+    {
+        return "tabula:query_cache_index:{$tableName}";
+    }
+
     private function resolveStore(): ?CacheRepository
+    {
+        return self::resolveCacheStore($this->storeName);
+    }
+
+    private static function resolveCacheStore(?string $storeName = null): ?CacheRepository
     {
         $container = Container::getInstance();
 
@@ -160,7 +227,19 @@ final class QueryCacheBuffer
         $factory = $container->make('cache');
 
         if ($factory instanceof CacheFactory) {
-            return $factory->store();
+            $effectiveStore = $storeName;
+
+            if (($effectiveStore === null || $effectiveStore === '') && $container->bound('config')) {
+                $configured = $container->make('config')->get('tabula.cache.store');
+
+                if (is_string($configured) && $configured !== '') {
+                    $effectiveStore = $configured;
+                }
+            }
+
+            return $effectiveStore !== null && $effectiveStore !== ''
+                ? $factory->store($effectiveStore)
+                : $factory->store();
         }
 
         return $factory instanceof CacheRepository ? $factory : null;

@@ -311,8 +311,12 @@ export interface BatchComponentInteractionResponse<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > {
     ok: boolean
+    partial?: boolean | undefined
     updated_rows: TableRow<TCells>[]
     count: number
+    errors?: Record<string, string[]> | undefined
+    cell_errors?: Record<string, string[]> | undefined
+    conflicts?: BatchVersionConflictItem<TCells>[] | undefined
 }
 
 export interface RowLockResponse {

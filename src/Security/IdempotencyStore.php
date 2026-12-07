@@ -12,14 +12,16 @@ use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Tabula\Drivers\Preferences\PreferenceManager;
 
 /**
- * Atomic Cache::lock()-backed Idempotency-Key deduplication store scoped by (actor_id, table_name, endpoint, key).
+ * Atomic Cache::lock()-backed Idempotency-Key deduplication store scoped by (actor_id, table_name, endpoint, path, tenant_scope, key).
  */
 final class IdempotencyStore
 {
     public function __construct(
         private readonly ActorResolver $actorResolver = new ActorResolver,
+        private readonly ?PreferenceManager $preferenceManager = null,
     ) {}
 
     /**
@@ -43,8 +45,9 @@ final class IdempotencyStore
 
         $key = trim($rawKey);
         $actorId = $this->actorResolver->resolve($request);
+        $tenantScope = $this->resolvePreferenceManager()->resolveTenantScope($request);
         $payloadHash = $this->hashPayload($request);
-        $scopeHash = hash('sha256', json_encode([$actorId, $tableName, $endpoint, $key], JSON_THROW_ON_ERROR));
+        $scopeHash = self::scopeHash($actorId, $tableName, $endpoint, $request->path(), $tenantScope, $key);
 
         $entryKey = "tabula:idempotency:{$scopeHash}";
         $lockKey = "tabula:idempotency:lock:{$scopeHash}";
@@ -126,6 +129,17 @@ final class IdempotencyStore
         return hash('sha256', json_encode($sorted, JSON_THROW_ON_ERROR));
     }
 
+    public static function scopeHash(
+        string $actorId,
+        string $tableName,
+        string $endpoint,
+        string $path,
+        ?string $tenantScope,
+        string $key,
+    ): string {
+        return hash('sha256', json_encode([$actorId, $tableName, $endpoint, $path, $tenantScope, $key], JSON_THROW_ON_ERROR));
+    }
+
     private function sortRecursive(mixed $value): mixed
     {
         if (! is_array($value)) {
@@ -159,6 +173,19 @@ final class IdempotencyStore
         $val = $this->resolveConfig()?->get($key, $default);
 
         return is_int($val) || is_numeric($val) ? (int) $val : $default;
+    }
+
+    private function resolvePreferenceManager(): PreferenceManager
+    {
+        if ($this->preferenceManager !== null) {
+            return $this->preferenceManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(PreferenceManager::class)
+            ? $container->make(PreferenceManager::class)
+            : new PreferenceManager;
     }
 
     private function resolveConfig(): ?ConfigRepository

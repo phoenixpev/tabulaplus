@@ -205,6 +205,7 @@ const hasOpenMenus = computed(
 )
 
 watch(hasOpenMenus, (active) => {
+    tableState.registerActiveOverlay('toolbar-menus', active)
     if (typeof document === 'undefined') {
         return
     }
@@ -218,6 +219,7 @@ watch(hasOpenMenus, (active) => {
 })
 
 onScopeDispose(() => {
+    tableState.registerActiveOverlay('toolbar-menus', false)
     if (typeof document !== 'undefined') {
         document.removeEventListener('click', handleDocumentClick)
         document.removeEventListener('keydown', handleDocumentKeydown)
@@ -261,7 +263,24 @@ function getFilterSlotNames(): Array<`filter-${string}`> {
     return Object.keys(slots).filter(isFilterSlotName)
 }
 
+let isSearchComposing = false
+
+function onSearchCompositionStart(): void {
+    isSearchComposing = true
+}
+
+function onSearchCompositionEnd(event: CompositionEvent): void {
+    isSearchComposing = false
+    const target = event.target
+    if (target instanceof HTMLInputElement) {
+        tableState.setSearch(target.value)
+    }
+}
+
 function onSearchInput(event: Event): void {
+    if (isSearchComposing || ('isComposing' in event && (event as InputEvent).isComposing)) {
+        return
+    }
     const target = event.target
     if (!(target instanceof HTMLInputElement)) {
         return
@@ -270,6 +289,7 @@ function onSearchInput(event: Event): void {
 }
 
 function clearSearchInput(): void {
+    isSearchComposing = false
     tableState.setSearch('')
     searchInputRef.value?.focus()
 }
@@ -336,6 +356,8 @@ defineExpose({
                     :placeholder="searchPlaceholder"
                     :aria-label="searchPlaceholder"
                     class="min-h-9 w-full rounded-md border border-tabula-border bg-tabula-surface ps-9 pe-9 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-0"
+                    @compositionstart="onSearchCompositionStart"
+                    @compositionend="onSearchCompositionEnd"
                     @input="onSearchInput"
                 />
                 <button

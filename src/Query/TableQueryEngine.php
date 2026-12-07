@@ -14,7 +14,9 @@ use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\Cursor;
 use Illuminate\Support\Collection;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Tabula\AbstractTable;
 use Tabula\Charts\ChartDataResolver;
@@ -196,7 +198,7 @@ final class TableQueryEngine
         $groups = [];
         $charts = [];
         $tabCounts = [];
-        $cacheBuffer = new QueryCacheBuffer;
+        $cacheBuffer = new QueryCacheBuffer($table->name(), $config->getCacheStore());
         $tabCountResolver = new TabCountResolver;
 
         if (
@@ -383,7 +385,10 @@ final class TableQueryEngine
 
         if (is_array($raw)) {
             $items = array_values(array_filter(
-                array_map('strval', $raw),
+                array_map(
+                    static fn (mixed $v): string => (string) $v,
+                    array_filter($raw, static fn (mixed $v): bool => is_scalar($v)),
+                ),
                 static fn (string $v): bool => $v !== '',
             ));
 
@@ -407,6 +412,8 @@ final class TableQueryEngine
         if ($config->usesResponseCache()) {
             TableResponseCache::flushIfConfigured($table, $config);
         }
+
+        QueryCacheBuffer::flushTable($table->name(), $config->getCacheStore());
 
         if ($config->getReadConnection() === null || ! $config->shouldForceWriteAfterMutation()) {
             return;
@@ -1195,6 +1202,20 @@ final class TableQueryEngine
         );
     }
 
+    public static function shouldFallbackInvalidCursor(string $endpoint): bool
+    {
+        if ($endpoint !== 'inertia') {
+            return false;
+        }
+
+        $container = Container::getInstance();
+        $behavior = $container->bound('config')
+            ? $container->make('config')->get('tabula.defaults.invalid_web_query_behavior', 'fallback')
+            : 'fallback';
+
+        return $behavior === 'fallback';
+    }
+
     /**
      * @param  Builder<Model>  $query
      * @return DataSourceResult<Model>
@@ -1205,7 +1226,28 @@ final class TableQueryEngine
         PaginationMode $mode,
     ): DataSourceResult {
         $perPage = max(1, $context->state->perPage);
-        $paginator = (clone $query)->cursorPaginate($perPage, ['*'], 'cursor', $context->state->cursor);
+
+        if ($context->state->cursor !== null) {
+            $decoded = Cursor::fromEncoded($context->state->cursor);
+
+            if ($decoded === null || ! is_bool($decoded->pointsToNextItems())) {
+                throw ValidationException::withMessages([
+                    'cursor' => ['Invalid cursor token.'],
+                ]);
+            }
+        }
+
+        try {
+            $paginator = (clone $query)->cursorPaginate($perPage, ['*'], 'cursor', $context->state->cursor ?? '');
+        } catch (\UnexpectedValueException) {
+            if (self::shouldFallbackInvalidCursor($context->endpoint)) {
+                $paginator = (clone $query)->cursorPaginate($perPage, ['*'], 'cursor', '');
+            } else {
+                throw ValidationException::withMessages([
+                    'cursor' => ['Invalid cursor token.'],
+                ]);
+            }
+        }
 
         /** @var Collection<int, Model> $rows */
         $rows = new Collection(array_values($paginator->items()));
@@ -1352,7 +1394,7 @@ final class TableQueryEngine
         $ttl = max(1, $context->config->getCountCacheTtl());
 
         if ($cacheBuffer === null) {
-            $buffer = new QueryCacheBuffer;
+            $buffer = new QueryCacheBuffer($context->table->name(), $context->config->getCacheStore());
             $buffer->preload($cacheKey);
             $count = (int) $buffer->resolveOrDefer($cacheKey, $ttl, fn (): int => $this->countExact($query));
             $buffer->flushWrites();

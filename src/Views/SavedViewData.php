@@ -182,7 +182,8 @@ final readonly class SavedViewData
                 }
 
                 $col = $clause['column'] ?? null;
-                $dir = strtolower((string) ($clause['direction'] ?? 'asc'));
+                $rawDir = $clause['direction'] ?? 'asc';
+                $dir = is_string($rawDir) ? strtolower($rawDir) : 'asc';
 
                 if (! is_string($col) || ! in_array($col, $sortableKeys, true) || isset($seen[$col])) {
                     continue;
@@ -216,7 +217,7 @@ final readonly class SavedViewData
         }
 
         if (isset($state['filter_presets']) && is_array($state['filter_presets'])) {
-            $sanitized['filter_presets'] = array_values(array_map('strval', $state['filter_presets']));
+            $sanitized['filter_presets'] = self::stringList($state['filter_presets']);
         }
 
         if (array_key_exists('group_by', $state) && (is_string($state['group_by']) || $state['group_by'] === null)) {
@@ -232,14 +233,14 @@ final readonly class SavedViewData
 
             if (isset($state['columns']['visible']) && is_array($state['columns']['visible'])) {
                 $cols['visible'] = array_values(array_filter(
-                    array_unique(array_map('strval', $state['columns']['visible'])),
+                    array_unique(self::stringList($state['columns']['visible'])),
                     static fn (string $k): bool => in_array($k, $allowedColumnKeys, true),
                 ));
             }
 
             if (isset($state['columns']['order']) && is_array($state['columns']['order'])) {
                 $cols['order'] = array_values(array_filter(
-                    array_unique(array_map('strval', $state['columns']['order'])),
+                    array_unique(self::stringList($state['columns']['order'])),
                     static fn (string $k): bool => in_array($k, $allowedColumnKeys, true),
                 ));
             }
@@ -247,13 +248,13 @@ final readonly class SavedViewData
             if (isset($state['columns']['pinned']) && is_array($state['columns']['pinned'])) {
                 $left = isset($state['columns']['pinned']['left']) && is_array($state['columns']['pinned']['left'])
                     ? array_values(array_filter(
-                        array_unique(array_map('strval', $state['columns']['pinned']['left'])),
+                        array_unique(self::stringList($state['columns']['pinned']['left'])),
                         static fn (string $k): bool => in_array($k, $pinnableKeys, true),
                     ))
                     : [];
                 $right = isset($state['columns']['pinned']['right']) && is_array($state['columns']['pinned']['right'])
                     ? array_values(array_filter(
-                        array_unique(array_map('strval', $state['columns']['pinned']['right'])),
+                        array_unique(self::stringList($state['columns']['pinned']['right'])),
                         static fn (string $k): bool => in_array($k, $pinnableKeys, true) && ! in_array($k, $left, true),
                     ))
                     : [];
@@ -340,5 +341,22 @@ final readonly class SavedViewData
             'can_edit' => $this->canEdit,
             'state' => $this->state,
         ];
+    }
+
+    /**
+     * @param  array<mixed>  $values
+     * @return list<string>
+     */
+    private static function stringList(array $values): array
+    {
+        $items = [];
+
+        foreach ($values as $value) {
+            if (is_string($value) || is_int($value) || is_float($value)) {
+                $items[] = (string) $value;
+            }
+        }
+
+        return $items;
     }
 }

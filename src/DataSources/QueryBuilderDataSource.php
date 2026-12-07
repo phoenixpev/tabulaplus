@@ -10,6 +10,7 @@ use Illuminate\Database\Query\Builder;
 use Illuminate\Pagination\Cursor;
 use Illuminate\Support\Collection;
 use Illuminate\Support\LazyCollection;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use ReflectionFunction;
 use ReflectionNamedType;
@@ -108,10 +109,29 @@ class QueryBuilderDataSource implements DataSource
         }
 
         if ($mode === PaginationMode::Cursor || $mode === PaginationMode::LoadMore) {
-            $cursor = $queryContext->state->cursor !== null
-                ? Cursor::fromEncoded($queryContext->state->cursor)
-                : null;
-            $paginator = $query->cursorPaginate(perPage: $perPage, cursor: $cursor);
+            $cursor = null;
+
+            if ($queryContext->state->cursor !== null) {
+                $cursor = Cursor::fromEncoded($queryContext->state->cursor);
+
+                if ($cursor === null || ! is_bool($cursor->pointsToNextItems())) {
+                    throw ValidationException::withMessages([
+                        'cursor' => ['Invalid cursor token.'],
+                    ]);
+                }
+            }
+
+            try {
+                $paginator = $query->cursorPaginate(perPage: $perPage, cursor: $cursor ?? '');
+            } catch (\UnexpectedValueException) {
+                if (TableQueryEngine::shouldFallbackInvalidCursor($queryContext->endpoint)) {
+                    $paginator = $query->cursorPaginate(perPage: $perPage, cursor: '');
+                } else {
+                    throw ValidationException::withMessages([
+                        'cursor' => ['Invalid cursor token.'],
+                    ]);
+                }
+            }
             /** @var Collection<int, TRow> $rows */
             $rows = collect($paginator->items());
             $nextCursor = $paginator->nextCursor()?->encode();

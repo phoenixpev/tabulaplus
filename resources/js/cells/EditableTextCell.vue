@@ -22,6 +22,7 @@ const draft = shallowRef('')
 const localError = shallowRef<string | null>(null)
 const copied = shallowRef(false)
 let copyTimer: ReturnType<typeof setTimeout> | undefined
+let isComposing = false
 
 const inputEl = useTemplateRef<HTMLInputElement>('inputEl')
 const textareaEl = useTemplateRef<HTMLTextAreaElement>('textareaEl')
@@ -58,6 +59,7 @@ async function startEditing(): Promise<void> {
     if (!canEdit.value || props.isBusy) {
         return
     }
+    isComposing = false
     localError.value = null
     draft.value = rawText.value
     isEditing.value = true
@@ -72,9 +74,46 @@ async function startEditing(): Promise<void> {
 }
 
 function cancelEditing(): void {
+    isComposing = false
     isEditing.value = false
     localError.value = null
     void nextTick(() => triggerEl.value?.focus())
+}
+
+function onCompositionStart(): void {
+    isComposing = true
+}
+
+function onCompositionEnd(event: CompositionEvent): void {
+    isComposing = false
+    const target = event.target
+    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+        draft.value = target.value
+    }
+}
+
+function onInputEnterKeydown(event: KeyboardEvent): void {
+    if (isComposing || event.isComposing) {
+        return
+    }
+    event.preventDefault()
+    void commitEditing()
+}
+
+function onEscapeKeydown(event: KeyboardEvent): void {
+    if (isComposing || event.isComposing) {
+        return
+    }
+    event.preventDefault()
+    cancelEditing()
+}
+
+function onTextareaModifierEnterKeydown(event: KeyboardEvent): void {
+    if (isComposing || event.isComposing) {
+        return
+    }
+    event.preventDefault()
+    void commitEditing()
 }
 
 function buildPayloadValue(): string | null {
@@ -140,6 +179,9 @@ async function commitEditing(): Promise<void> {
 }
 
 async function onTabKeydown(event: KeyboardEvent): Promise<void> {
+    if (isComposing || event.isComposing) {
+        return
+    }
     if (!env.isBatchEditMode.value || !env.stageCellChange) {
         return
     }
@@ -204,9 +246,11 @@ async function copyText(): Promise<void> {
                     displayError !== null ? 'border-tabula-danger' : 'border-tabula-border',
                     componentProps.monospace ? 'font-mono text-xs' : '',
                 ]"
-                @keydown.ctrl.enter.prevent="commitEditing"
-                @keydown.meta.enter.prevent="commitEditing"
-                @keydown.escape.prevent="cancelEditing"
+                @compositionstart="onCompositionStart"
+                @compositionend="onCompositionEnd"
+                @keydown.ctrl.enter="onTextareaModifierEnterKeydown"
+                @keydown.meta.enter="onTextareaModifierEnterKeydown"
+                @keydown.escape="onEscapeKeydown"
                 @keydown.tab="onTabKeydown"
                 @blur="onBlur"
             />
@@ -225,8 +269,10 @@ async function copyText(): Promise<void> {
                     displayError !== null ? 'border-tabula-danger' : 'border-tabula-border',
                     componentProps.monospace ? 'font-mono text-xs' : '',
                 ]"
-                @keydown.enter.prevent="commitEditing"
-                @keydown.escape.prevent="cancelEditing"
+                @compositionstart="onCompositionStart"
+                @compositionend="onCompositionEnd"
+                @keydown.enter="onInputEnterKeydown"
+                @keydown.escape="onEscapeKeydown"
                 @keydown.tab="onTabKeydown"
                 @blur="onBlur"
             />
