@@ -88,6 +88,9 @@ export function createFetchTransport(options: FetchTransportOptions = {}): Table
 
                 isFetching.value = true
                 error.value = null
+                // Only a successful response marks a state as loaded; until then reverting to the
+                // previous state must refetch (virtual caches may already have been cleared).
+                lastLoadedStateKey.value = ''
 
                 try {
                     const include =

@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, effectScope, nextTick, ref, type EffectScope } from 'vue'
 import DataTable from '../../resources/js/components/DataTable.vue'
+import TableGrid from '../../resources/js/components/TableGrid.vue'
 import TablePagination from '../../resources/js/components/TablePagination.vue'
 import { useServerTable } from '../../resources/js/composables/useServerTable'
 import {
@@ -145,6 +146,48 @@ describe('Row Virtualization and Chunked Range Loading', () => {
         vi.useRealTimers()
         vi.restoreAllMocks()
         vi.unstubAllGlobals()
+    })
+
+    it('keeps reported rows physically inside the viewport for every scrollTop in scaled mode', () => {
+        const total = 1_050_012
+        const rowHeight = 44
+        const viewportHeight = 600
+        const maxScroll = MAX_VIRTUAL_SCROLL_HEIGHT - viewportHeight
+
+        const assertAnchored = (scrollTop: number): void => {
+            const m = computeVirtualMetrics({ total, rowHeight, viewportHeight, scrollTop })
+            expect(m.topSpacerHeight + (m.renderEnd - m.renderStart) * rowHeight + m.bottomSpacerHeight)
+                .toBe(m.physicalHeight)
+            const rowTop = (index: number): number =>
+                m.topSpacerHeight + (index - m.renderStart) * rowHeight
+            // First reported-visible row must intersect the viewport and the rendered rows must cover it.
+            expect(rowTop(m.visibleStart) + rowHeight).toBeGreaterThan(scrollTop)
+            expect(rowTop(m.visibleStart)).toBeLessThanOrEqual(scrollTop + viewportHeight)
+            expect(rowTop(m.renderStart)).toBeLessThanOrEqual(Math.max(scrollTop, 0))
+            expect(rowTop(m.renderEnd)).toBeGreaterThanOrEqual(
+                Math.min(scrollTop + viewportHeight, m.physicalHeight) - 1,
+            )
+            expect(m.renderStart).toBeLessThanOrEqual(m.visibleStart)
+            expect(m.renderEnd).toBeGreaterThanOrEqual(m.visibleEnd)
+        }
+
+        for (let s = 0; s <= 1_000; s++) {
+            assertAnchored(s)
+            assertAnchored(maxScroll - s)
+        }
+        for (let s = 0; s <= maxScroll; s += 12_345.6) {
+            assertAnchored(s)
+        }
+
+        for (const index of [0, 1, total - 22, total - 2, total - 1]) {
+            const scrollTop = computeScrollTopForRow({ index, total, rowHeight, viewportHeight })
+            const m = computeVirtualMetrics({ total, rowHeight, viewportHeight, scrollTop })
+            expect(m.renderStart).toBeLessThanOrEqual(index)
+            expect(m.renderEnd).toBeGreaterThan(index)
+            const top = m.topSpacerHeight + (index - m.renderStart) * rowHeight
+            expect(top).toBeGreaterThanOrEqual(scrollTop - 1)
+            expect(top + rowHeight).toBeLessThanOrEqual(scrollTop + viewportHeight + 1)
+        }
     })
 
     it('computes scaled scroll metrics accurately for 1,050,012 rows and preserves unscaled math for small tables', () => {
@@ -1464,5 +1507,367 @@ describe('Row Virtualization and Chunked Range Loading', () => {
         expect(wrapper.find('tr[data-tabula-row="oob-1"]').exists()).toBe(true)
 
         wrapper.unmount()
+    })
+
+    function rangePayload(
+        base: TableRefreshPayload,
+        offset: number,
+        limit: number,
+        total: number,
+    ): TableRefreshPayload {
+        const count = Math.max(0, Math.min(limit, total - offset))
+        return {
+            ...base,
+            schema: null,
+            data: makeRowsSlice(offset, count),
+            meta: {
+                mode: 'none',
+                current_page: 1,
+                per_page: limit,
+                total,
+                total_is_estimate: false,
+                total_capped: false,
+                last_page: 1,
+                from: count > 0 ? offset + 1 : null,
+                to: count > 0 ? offset + count : null,
+                next_cursor: null,
+                prev_cursor: null,
+                has_more: offset + count < total,
+                has_previous: offset > 0,
+                virtual: { offset, limit, total },
+            },
+        } as TableRefreshPayload
+    }
+
+    /** Physical y of a rendered virtual row (top spacer + position among rendered rows), or null. */
+    function renderedRowTop(
+        wrapper: ReturnType<typeof mount>,
+        index: number,
+        rowHeight = 44,
+    ): number | null {
+        const indices = wrapper
+            .findAll('[data-tabula-virtual-index]')
+            .map((el) => Number(el.attributes('data-tabula-virtual-index')))
+        if (indices.length === 0) {
+            return null
+        }
+        const first = Math.min(...indices)
+        const last = Math.max(...indices)
+        if (index < first || index > last) {
+            return null
+        }
+        const topSpacer = Number.parseInt(
+            (wrapper.find('[data-tabula-virtual-spacer="top"]').element as HTMLElement).style.height,
+            10,
+        )
+        return topSpacer + (index - first) * rowHeight
+    }
+
+    function expectRowFullyVisible(
+        wrapper: ReturnType<typeof mount>,
+        scrollEl: HTMLElement,
+        index: number,
+    ): void {
+        const top = renderedRowTop(wrapper, index)
+        expect(top, `row ${index} must be rendered`).not.toBeNull()
+        expect(top!).toBeGreaterThanOrEqual(scrollEl.scrollTop - 1)
+        expect(top! + 44).toBeLessThanOrEqual(scrollEl.scrollTop + 600 + 1)
+    }
+
+    it('scrollToRow brings first/last rows of a 1,050,012-row grid fully into the mounted viewport', async () => {
+        const transport = createMockTransport()
+        const basePayload = createTablePayload({
+            schema: {
+                name: 'scroll_to_row_visible',
+                virtualization: { enabled: true, chunk_size: 200, row_height: 44 },
+            },
+            rows: makeRowsSlice(0, 200),
+            meta: { total: TOTAL_MILLION_ROWS },
+        })
+        transport.setGetHandler((call) =>
+            rangePayload(
+                basePayload as unknown as TableRefreshPayload,
+                call.rangeOffset ?? 0,
+                call.rangeLimit ?? 200,
+                TOTAL_MILLION_ROWS,
+            ),
+        )
+        const { table } = createScopedTable(basePayload, { transport, syncUrl: false })
+        const wrapper = mount(TableGrid, { props: { table } })
+        await flushPromises()
+        const scrollEl = wrapper.find('[data-tabula-scroll-container]').element as HTMLElement
+
+        for (const index of [
+            TOTAL_MILLION_ROWS - 22,
+            0,
+            1,
+            TOTAL_MILLION_ROWS - 2,
+            TOTAL_MILLION_ROWS - 1,
+        ]) {
+            table.scrollToRow(index)
+            await waitForRaf()
+            expectRowFullyVisible(wrapper, scrollEl, index)
+            expect(wrapper.find(`tr[data-tabula-row="row-${index + 1}"]`).exists()).toBe(true)
+        }
+
+        wrapper.unmount()
+    })
+
+    it('ArrowUp from the last row keeps every focused row inside the viewport and loads its chunk before moving focus', async () => {
+        const transport = createMockTransport()
+        const basePayload = createTablePayload({
+            schema: {
+                name: 'arrow_up_from_end',
+                virtualization: { enabled: true, chunk_size: 200, row_height: 44 },
+                capabilities: { keyboard_navigation: true },
+            },
+            rows: makeRowsSlice(0, 200),
+            meta: { total: TOTAL_MILLION_ROWS },
+        })
+        const deferredByOffset = new Map<number, ReturnType<typeof createDeferred<TableRefreshPayload>>>()
+        transport.setGetHandler((call) => {
+            const offset = call.rangeOffset ?? 0
+            const deferred = createDeferred<TableRefreshPayload>()
+            deferredByOffset.set(offset, deferred)
+            return deferred.promise
+        })
+        const resolveChunk = async (offset: number): Promise<void> => {
+            deferredByOffset
+                .get(offset)
+                ?.resolve(
+                    rangePayload(basePayload as unknown as TableRefreshPayload, offset, 200, TOTAL_MILLION_ROWS),
+                )
+            await flushPromises()
+            await nextTick()
+        }
+
+        const { table } = createScopedTable(basePayload, { transport, syncUrl: false })
+        const wrapper = mount(TableGrid, { props: { table } })
+        await flushPromises()
+        const scrollEl = wrapper.find('[data-tabula-scroll-container]').element as HTMLElement
+
+        table.scrollToRow(TOTAL_MILLION_ROWS - 1)
+        await waitForRaf()
+        const lastChunkOffset = Math.floor((TOTAL_MILLION_ROWS - 1) / 200) * 200
+        await resolveChunk(lastChunkOffset)
+        table.setFocusedRow(`row-${TOTAL_MILLION_ROWS}`)
+
+        // Walk upward across the chunk boundary: the previous chunk is still loading, focus must stay
+        // put until it arrives, then jump to the pending target row.
+        const rowsInLastChunk = TOTAL_MILLION_ROWS - lastChunkOffset
+        for (let step = 0; step < rowsInLastChunk - 1; step++) {
+            table.handleTableKeydown(new KeyboardEvent('keydown', { key: 'ArrowUp' }))
+            await waitForRaf()
+            const expectedIndex = TOTAL_MILLION_ROWS - 2 - step
+            expect(table.focusedRowKey.value).toBe(`row-${expectedIndex + 1}`)
+            expectRowFullyVisible(wrapper, scrollEl, expectedIndex)
+        }
+
+        table.handleTableKeydown(new KeyboardEvent('keydown', { key: 'ArrowUp' }))
+        await waitForRaf()
+        const targetIndex = lastChunkOffset - 1
+        // Target chunk has not arrived: focus must not have moved away from the old row.
+        expect(table.focusedRowKey.value).toBe(`row-${lastChunkOffset + 1}`)
+        await resolveChunk(lastChunkOffset - 200)
+        await waitForRaf()
+        expect(table.focusedRowKey.value).toBe(`row-${targetIndex + 1}`)
+        expectRowFullyVisible(wrapper, scrollEl, targetIndex)
+
+        wrapper.unmount()
+    })
+
+    it('does not request chunks beyond a shrunken total after a filter reduces the result set', async () => {
+        const requests: TableHttpRequest[] = []
+        const basePayload = createTablePayload({
+            schema: {
+                name: 'shrink_total',
+                virtualization: { enabled: true, chunk_size: 200, row_height: 44 },
+                filters: [
+                    createFilterSchema({
+                        key: 'status',
+                        label: 'Status',
+                        type: 'select',
+                        options: [{ value: 'active', label: 'Active' }],
+                    }),
+                ],
+            },
+            rows: makeRowsSlice(0, 200),
+            meta: { total: 100_000 },
+        })
+        const httpClient: TableHttpClient = {
+            async request<TResponse = unknown>(input: TableHttpRequest): Promise<TableHttpResponse<TResponse>> {
+                requests.push(input)
+                const offsetMatch = /range_offset=(\d+)/.exec(input.url)
+                if (offsetMatch?.[1]) {
+                    return {
+                        status: 200,
+                        headers: {},
+                        data: rangePayload(
+                            basePayload as unknown as TableRefreshPayload,
+                            Number(offsetMatch[1]),
+                            200,
+                            100_000,
+                        ) as TResponse,
+                    }
+                }
+                const filtered = input.url.includes('status')
+                return {
+                    status: 200,
+                    headers: {},
+                    data: rangePayload(
+                        basePayload as unknown as TableRefreshPayload,
+                        0,
+                        200,
+                        filtered ? 150 : 100_000,
+                    ) as TResponse,
+                }
+            },
+        }
+        const { table } = createScopedTable(basePayload, {
+            transport: createFetchTransport({ httpClient }),
+            httpClient,
+            syncUrl: false,
+        })
+        table.scrollToRow(50_000)
+        await waitForRaf()
+        requests.length = 0
+
+        table.setFilter('status', 'active')
+        await waitForRaf()
+
+        const offsets = requests
+            .map((r) => /range_offset=(\d+)/.exec(r.url)?.[1])
+            .filter((v): v is string => v !== undefined)
+            .map(Number)
+        expect(offsets.every((offset) => offset < 150)).toBe(true)
+        expect(table.virtualWindow.value.total).toBe(150)
+    })
+
+    it('makes the bounded virtual scroll container keyboard-focusable with a labelled region', async () => {
+        const payload = createTablePayload({
+            schema: {
+                name: 'focusable_scroll',
+                virtualization: { enabled: true, chunk_size: 200, row_height: 44 },
+            },
+            rows: makeRowsSlice(0, 200),
+            meta: { total: 5000 },
+        })
+        const wrapper = mount(DataTable, {
+            props: { initial: payload, transport: createMockTransport(), options: { syncUrl: false } },
+        })
+        await flushPromises()
+        const scroller = wrapper.find('[data-tabula-scroll-container]')
+        expect(scroller.attributes('tabindex')).toBe('0')
+        expect(scroller.attributes('role')).toBe('region')
+        expect(scroller.attributes('aria-label')).toBeTruthy()
+        expect(scroller.classes().join(' ')).toContain('focus-visible:outline-2')
+        wrapper.unmount()
+
+        const plain = createTablePayload({
+            schema: { name: 'plain_scroll', max_height: null },
+            rows: makeRowsSlice(0, 3),
+        })
+        const plainWrapper = mount(DataTable, {
+            props: { initial: plain, transport: createMockTransport(), options: { syncUrl: false } },
+        })
+        await flushPromises()
+        const plainScroller = plainWrapper.find('[data-tabula-scroll-container]')
+        expect(plainScroller.attributes('tabindex')).toBeUndefined()
+        expect(plainScroller.attributes('role')).toBeUndefined()
+        plainWrapper.unmount()
+    })
+
+    it('refetches visible chunks after a quick-create insert shifts row boundaries, keeping scroll position', async () => {
+        const transport = createMockTransport()
+        const basePayload = createTablePayload({
+            schema: {
+                name: 'insert_virtual',
+                virtualization: { enabled: true, chunk_size: 200, row_height: 44 },
+                quick_create: {
+                    position: 'top',
+                    trigger_label: 'Add',
+                    fields: [{ name: 'name', label: 'Name', type: 'text', default: 'New' }],
+                },
+            },
+            rows: makeRowsSlice(0, 200),
+            meta: { total: 100_000 },
+        })
+        let serverTotal = 100_000
+        transport.setGetHandler((call) =>
+            rangePayload(
+                basePayload as unknown as TableRefreshPayload,
+                call.rangeOffset ?? 0,
+                call.rangeLimit ?? 200,
+                serverTotal,
+            ),
+        )
+        const { table } = createScopedTable(basePayload, { transport, syncUrl: false })
+        table.scrollToRow(5000)
+        await waitForRaf()
+        expect(table.virtualChunkStats.value.loadedChunks).toBeGreaterThan(1)
+        transport.resetCalls()
+
+        serverTotal = 100_001
+        transport.enqueueSetResponse({
+            ok: true,
+            status: 'success',
+            message: 'Created',
+            refresh: 'row',
+            row: createTableRow({ _key: 'created', cells: { id: 0, name: 'Created' } }),
+            meta: {},
+        })
+        await table.submitQuickCreate()
+        await waitForRaf()
+
+        expect(table.virtualWindow.value.total).toBe(100_001)
+        const offsets = transport.getCalls.map((c) => c.rangeOffset ?? 0)
+        expect(offsets).toContain(5000)
+        expect(offsets).not.toContain(0)
+        expect(table.virtualWindow.value.start).toBeGreaterThan(4900)
+    })
+
+    it('refetches the previous state after a failed state change is reverted', async () => {
+        const requests: TableHttpRequest[] = []
+        const basePayload = createTablePayload({
+            schema: {
+                name: 'revert_after_failure',
+                virtualization: { enabled: true, chunk_size: 200, row_height: 44 },
+                tabs: [
+                    { key: 'all', label: 'All', badge_tone: 'neutral', defaults: null },
+                    { key: 'recent', label: 'Recent', badge_tone: 'info', defaults: null },
+                ],
+            },
+            rows: makeRowsSlice(0, 200),
+            meta: { total: 1000 },
+        })
+        const httpClient: TableHttpClient = {
+            async request<TResponse = unknown>(input: TableHttpRequest): Promise<TableHttpResponse<TResponse>> {
+                requests.push(input)
+                if (input.url.includes('tab=recent')) {
+                    throw new Error('Server error 500')
+                }
+                return {
+                    status: 200,
+                    headers: {},
+                    data: rangePayload(basePayload as unknown as TableRefreshPayload, 0, 200, 1000) as TResponse,
+                }
+            },
+        }
+        const { table } = createScopedTable(basePayload, {
+            transport: createFetchTransport({ httpClient }),
+            httpClient,
+            syncUrl: false,
+        })
+
+        table.setTab('recent')
+        await waitForRaf()
+        expect(table.isError.value).toBe(true)
+        requests.length = 0
+
+        table.setTab('all')
+        await waitForRaf()
+        expect(requests.length).toBeGreaterThan(0)
+        expect(table.isError.value).toBe(false)
+        expect(table.virtualChunkStats.value.loadedChunks).toBeGreaterThan(0)
     })
 })

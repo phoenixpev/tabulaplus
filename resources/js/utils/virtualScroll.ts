@@ -123,14 +123,45 @@ export function computeVirtualMetrics(input: ComputeVirtualMetricsInput): Virtua
         )
     }
 
-    const renderStart = Math.max(0, visibleStart - safeOverscan)
-    const renderEnd = Math.min(safeTotal, (visibleEnd > 0 ? visibleEnd : 0) + safeOverscan)
+    // Anchor row `anchorRow` (the logical first visible row) at physical y `anchorTop`, then clamp so
+    // that rows [anchorRow, logicalVisibleEnd) still fit inside [0, physicalHeight]. The rows reported as visible
+    // are re-derived from physical positions so they always match what is inside the viewport.
+    const anchorRow = visibleStart
+    const logicalVisibleEnd = Math.max(visibleEnd, anchorRow + 1)
+    const rawAnchorTop = safeScrollTop - (logicalScrollTop - anchorRow * safeRowHeight)
+    const anchorTop = Math.round(
+        Math.max(
+            0,
+            Math.min(rawAnchorTop, physicalHeight - (logicalVisibleEnd - anchorRow) * safeRowHeight),
+        ),
+    )
+    if (safeViewportHeight > 0) {
+        const skipped = Math.max(0, Math.floor((safeScrollTop - anchorTop + 1e-6) / safeRowHeight))
+        visibleStart = Math.min(safeTotal - 1, anchorRow + skipped)
+        visibleEnd = Math.min(
+            safeTotal,
+            Math.max(
+                visibleStart + 1,
+                anchorRow +
+                    Math.ceil((safeScrollTop + safeViewportHeight - anchorTop - 1e-6) / safeRowHeight),
+            ),
+        )
+    }
+    const visibleTop = anchorTop + (visibleStart - anchorRow) * safeRowHeight
+    const visibleBottom = anchorTop + (visibleEnd - anchorRow) * safeRowHeight
+
+    // Cap overscan to rows that physically fit in [0, visibleTop] and [visibleBottom, physicalHeight].
+    const fitsAbove = Math.max(0, Math.floor((visibleTop + 1e-6) / safeRowHeight))
+    const fitsBelow = Math.max(0, Math.floor((physicalHeight - visibleBottom + 1e-6) / safeRowHeight))
+    const overscanTop = Math.min(safeOverscan, visibleStart, fitsAbove)
+    const overscanBottom = Math.min(safeOverscan, Math.max(0, safeTotal - visibleEnd), fitsBelow)
+
+    const renderStart = visibleStart - overscanTop
+    const renderEnd = Math.min(safeTotal, (visibleEnd > 0 ? visibleEnd : 0) + overscanBottom)
     const renderedRowsHeight = Math.max(0, renderEnd - renderStart) * safeRowHeight
 
-    // Anchor rendered rows inside the physical viewport at [safeScrollTop, safeScrollTop + viewportHeight],
-    // while clamping spacers so topSpacer + renderedRows + bottomSpacer === physicalHeight.
+    const rawTopSpacer = visibleTop - overscanTop * safeRowHeight
     const maxTopSpacer = Math.max(0, physicalHeight - renderedRowsHeight)
-    const rawTopSpacer = safeScrollTop + (renderStart * safeRowHeight - logicalScrollTop)
     const topSpacerHeight = Math.min(maxTopSpacer, Math.max(0, Math.round(rawTopSpacer)))
     const bottomSpacerHeight = Math.max(0, physicalHeight - topSpacerHeight - renderedRowsHeight)
 
@@ -176,7 +207,53 @@ export function computeScrollTopForRow(input: ComputeScrollTopForRowInput): numb
         return targetLogicalTop
     }
 
-    return (targetLogicalTop / maxLogicalScrollTop) * maxPhysicalScrollTop
+    const proportional = (targetLogicalTop / maxLogicalScrollTop) * maxPhysicalScrollTop
+
+    // In scaled mode the proportional mapping can place rows near the ends outside the physical
+    // viewport; bisect on physical scrollTop until row `safeIndex` is fully visible.
+    const rowFullyVisibleAt = (scrollTop: number): -1 | 0 | 1 => {
+        const m = computeVirtualMetrics({
+            total: safeTotal,
+            rowHeight: safeRowHeight,
+            viewportHeight: safeViewportHeight,
+            scrollTop,
+            overscan: 0,
+        })
+        if (safeIndex < m.renderStart) {
+            return -1
+        }
+        if (safeIndex >= m.renderEnd) {
+            return 1
+        }
+        const top = m.topSpacerHeight + (safeIndex - m.renderStart) * safeRowHeight
+        if (top < scrollTop - 1) {
+            return -1
+        }
+        if (top + safeRowHeight > scrollTop + safeViewportHeight + 1) {
+            return 1
+        }
+        return 0
+    }
+
+    const initial = rowFullyVisibleAt(proportional)
+    if (initial === 0) {
+        return proportional
+    }
+    let low = initial === 1 ? proportional : 0
+    let high = initial === 1 ? maxPhysicalScrollTop : proportional
+    for (let step = 0; step < 64; step++) {
+        const mid = (low + high) / 2
+        const verdict = rowFullyVisibleAt(mid)
+        if (verdict === 0) {
+            return mid
+        }
+        if (verdict === 1) {
+            low = mid
+        } else {
+            high = mid
+        }
+    }
+    return initial === 1 ? maxPhysicalScrollTop : 0
 }
 
 export interface VirtualRenderRange {

@@ -104,27 +104,7 @@ class CollectionDataSource implements DataSource
                     : new Collection;
                 $count = $rows->count();
 
-                return new DataSourceResult(
-                    rows: $rows,
-                    mode: PaginationMode::None,
-                    currentPage: 1,
-                    perPage: $limit,
-                    total: $total,
-                    totalIsEstimate: false,
-                    totalCapped: false,
-                    lastPage: 1,
-                    from: $count > 0 ? $offset + 1 : null,
-                    to: $count > 0 ? $offset + $count : null,
-                    nextCursor: null,
-                    prevCursor: null,
-                    hasMore: ($offset + $count) < $total,
-                    hasPrevious: $offset > 0 && $total > 0,
-                    virtual: [
-                        'offset' => $offset,
-                        'limit' => $limit,
-                        'total' => $total,
-                    ],
-                );
+                return DataSourceResult::virtualRange($rows, $offset, $limit, $total);
             }
 
             /** @var Collection<int, TRow> $rows */

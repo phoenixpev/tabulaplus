@@ -2271,8 +2271,17 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
         ref="scrollContainerEl"
         data-tabula-scroll-container
         :data-tabula-max-height="effectiveMaxHeight ?? undefined"
+        :tabindex="effectiveMaxHeight ? 0 : undefined"
+        :role="effectiveMaxHeight ? 'region' : undefined"
+        :aria-label="
+            effectiveMaxHeight
+                ? translate(tableController.schema.value, plugin.t, 'accessibility.table_label')
+                : undefined
+        "
         :class="[
-            effectiveMaxHeight ? 'overflow-auto' : 'overflow-x-auto',
+            effectiveMaxHeight
+                ? 'overflow-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-tabula-accent'
+                : 'overflow-x-auto',
             ui?.tableWrapper,
         ]"
         :style="effectiveMaxHeight ? { maxHeight: effectiveMaxHeight, overflowY: 'auto' } : undefined"

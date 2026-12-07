@@ -174,7 +174,7 @@ class ScoutDataSource implements DataSource
                         /** @var Collection<int, TRow> $rows */
                         $rows = $this->hydrateIdsInOrder($queryContext, $sliceIds);
 
-                        return $this->virtualizedUnpaginatedResult($rows, $offset, $limit, $total);
+                        return DataSourceResult::virtualRange($rows, $offset, $limit, $total);
                     }
 
                     /** @var Collection<int, TRow> $rows */
@@ -216,7 +216,8 @@ class ScoutDataSource implements DataSource
                 $offset = max(0, $queryContext->state->rangeOffset ?? 0);
                 $limit = max(1, $queryContext->state->rangeLimit ?? $queryContext->config->getVirtualChunkSize());
 
-                if (method_exists($scoutBuilder, 'get')) {
+                if (! method_exists($scoutBuilder, 'paginate')) {
+                    // No paginator available: slice a full result set as a last resort.
                     /** @var Collection<int, TRow> $allRows */
                     $allRows = collect($scoutBuilder->get())->values();
                     $total = $allRows->count();
@@ -225,7 +226,7 @@ class ScoutDataSource implements DataSource
                         ? $allRows->slice($offset, $limit)->values()
                         : new Collection;
 
-                    return $this->virtualizedUnpaginatedResult($rows, $offset, $limit, $total);
+                    return DataSourceResult::virtualRange($rows, $offset, $limit, $total);
                 }
 
                 $firstPageIndex = intdiv($offset, $limit);
@@ -237,7 +238,7 @@ class ScoutDataSource implements DataSource
                     /** @var Collection<int, TRow> $emptyRows */
                     $emptyRows = new Collection;
 
-                    return $this->virtualizedUnpaginatedResult($emptyRows, $offset, $limit, $total);
+                    return DataSourceResult::virtualRange($emptyRows, $offset, $limit, $total);
                 }
 
                 $combined = collect($firstPaginator->items())->values()->all();
@@ -258,7 +259,7 @@ class ScoutDataSource implements DataSource
                 /** @var Collection<int, TRow> $rows */
                 $rows = collect(array_slice($combined, $localOffset, $limit))->values();
 
-                return $this->virtualizedUnpaginatedResult($rows, $offset, $limit, $total);
+                return DataSourceResult::virtualRange($rows, $offset, $limit, $total);
             }
 
             if (method_exists($scoutBuilder, 'get')) {
@@ -471,37 +472,6 @@ class ScoutDataSource implements DataSource
         }
 
         return new Collection($ordered);
-    }
-
-    /**
-     * @param  Collection<int, TRow>  $rows
-     * @return DataSourceResult<TRow>
-     */
-    private function virtualizedUnpaginatedResult(Collection $rows, int $offset, int $limit, int $total): DataSourceResult
-    {
-        $count = $rows->count();
-
-        return new DataSourceResult(
-            rows: $rows,
-            mode: PaginationMode::None,
-            currentPage: 1,
-            perPage: $limit,
-            total: $total,
-            totalIsEstimate: false,
-            totalCapped: false,
-            lastPage: 1,
-            from: $count > 0 ? $offset + 1 : null,
-            to: $count > 0 ? $offset + $count : null,
-            nextCursor: null,
-            prevCursor: null,
-            hasMore: ($offset + $count) < $total,
-            hasPrevious: $offset > 0 && $total > 0,
-            virtual: [
-                'offset' => $offset,
-                'limit' => $limit,
-                'total' => $total,
-            ],
-        );
     }
 
     /**
