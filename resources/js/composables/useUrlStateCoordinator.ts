@@ -154,15 +154,17 @@ export function serializeUrlQueryParams(
         }
     }
 
-    if (state.cursor !== null && state.cursor !== '') {
-        preserved.set(scopedKey(prefix, ['cursor']), state.cursor)
-    } else if (state.page > 1) {
-        preserved.set(scopedKey(prefix, ['page']), String(state.page))
-    }
+    if (schema.pagination_mode !== 'none') {
+        if (state.cursor !== null && state.cursor !== '') {
+            preserved.set(scopedKey(prefix, ['cursor']), state.cursor)
+        } else if (state.page > 1) {
+            preserved.set(scopedKey(prefix, ['page']), String(state.page))
+        }
 
-    const { defaultPerPage } = resolveModePerPageConfig(schema, state.mode)
-    if (state.per_page !== defaultPerPage) {
-        preserved.set(scopedKey(prefix, ['per_page']), String(state.per_page))
+        const { defaultPerPage } = resolveModePerPageConfig(schema, state.mode)
+        if (state.per_page !== defaultPerPage) {
+            preserved.set(scopedKey(prefix, ['per_page']), String(state.per_page))
+        }
     }
 
     if (state.search !== '') {
@@ -385,12 +387,21 @@ export function parseUrlQueryState(
         setNestedObjectValue(parsedBag, scopedSegments, value, isArrayAppend)
     }
 
+    const isUnpaginated = schema.pagination_mode === 'none'
+
     const rawPage = parsedBag['page']
-    const parsedPage =
-        typeof rawPage === 'string' && /^\d+$/.test(rawPage) ? Math.max(1, Number(rawPage)) : 1
+    const parsedPage = isUnpaginated
+        ? 1
+        : typeof rawPage === 'string' && /^\d+$/.test(rawPage)
+          ? Math.max(1, Number(rawPage))
+          : 1
 
     const rawCursor = parsedBag['cursor']
-    const parsedCursor = typeof rawCursor === 'string' && rawCursor !== '' ? rawCursor : null
+    const parsedCursor = isUnpaginated
+        ? null
+        : typeof rawCursor === 'string' && rawCursor !== ''
+          ? rawCursor
+          : null
 
     const rawTab = parsedBag['tab']
     const defaultTab = schema.tabs[0]?.key ?? null
@@ -419,10 +430,11 @@ export function parseUrlQueryState(
         typeof rawPerPage === 'string' && /^\d+$/.test(rawPerPage)
             ? Number(rawPerPage)
             : modePerPageConfig.defaultPerPage
-    const parsedPerPage =
-        modePerPageConfig.allowed.length === 0 || modePerPageConfig.allowed.includes(parsedPerPageNum)
-            ? parsedPerPageNum
-            : modePerPageConfig.defaultPerPage
+    const parsedPerPage = isUnpaginated
+        ? modePerPageConfig.defaultPerPage
+        : modePerPageConfig.allowed.length === 0 || modePerPageConfig.allowed.includes(parsedPerPageNum)
+          ? parsedPerPageNum
+          : modePerPageConfig.defaultPerPage
 
     const parsedSearch = typeof parsedBag['search'] === 'string' ? parsedBag['search'] : ''
 

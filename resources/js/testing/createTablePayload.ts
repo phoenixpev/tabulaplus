@@ -15,6 +15,7 @@ import type {
     ColumnPinningPreference,
     ColumnPreferencesState,
     CursorPaginationMeta,
+    NonePaginationMeta,
     OffsetPaginationMeta,
     PaginationMeta,
     SimplePaginationMeta,
@@ -311,6 +312,47 @@ function buildPaginationMeta(
                 cursorOverride?.has_more ?? override?.has_more ?? nextCursor !== null,
             has_previous:
                 cursorOverride?.has_previous ?? override?.has_previous ?? prevCursor !== null,
+            ...(override?.date_window !== undefined
+                ? { date_window: override.date_window }
+                : {}),
+            ...(override?.grid_pagination !== undefined
+                ? { grid_pagination: override.grid_pagination }
+                : {}),
+        }
+        return meta
+    }
+
+    if (mode === 'none') {
+        const noneOverride = override?.mode === 'none' ? override : undefined
+        const rawTotal = noneOverride?.total ?? override?.total
+        const resolvedTotal = typeof rawTotal === 'number' ? rawTotal : rowCount
+        const resolvedPerPage = noneOverride?.per_page ?? override?.per_page ?? resolvedTotal
+        const defaultFrom = resolvedTotal > 0 ? 1 : null
+        const defaultTo = resolvedTotal > 0 ? resolvedTotal : null
+        const meta: NonePaginationMeta = {
+            mode: 'none',
+            current_page: 1,
+            per_page: resolvedPerPage,
+            total: resolvedTotal,
+            total_is_estimate: false,
+            total_capped: false,
+            last_page: 1,
+            from:
+                noneOverride?.from !== undefined
+                    ? noneOverride.from
+                    : override?.from !== undefined
+                      ? override.from
+                      : defaultFrom,
+            to:
+                noneOverride?.to !== undefined
+                    ? noneOverride.to
+                    : override?.to !== undefined
+                      ? override.to
+                      : defaultTo,
+            next_cursor: null,
+            prev_cursor: null,
+            has_more: false,
+            has_previous: false,
             ...(override?.date_window !== undefined
                 ? { date_window: override.date_window }
                 : {}),

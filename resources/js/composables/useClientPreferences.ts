@@ -378,6 +378,7 @@ export function useClientPreferences(
             options.columnSizing.value = reconciled.sizing
             options.density.value = reconciled.density
             if (
+                options.schema.value.pagination_mode !== 'none' &&
                 !isGridPaginationMode() &&
                 reconciled.perPage !== null &&
                 reconciled.perPage !== options.perPage.value
@@ -539,6 +540,7 @@ export function useClientPreferences(
                             options.density.value = reconciled.density
                             options.wrapMode.value = reconciled.wrapMode
                             if (
+                                options.schema.value.pagination_mode !== 'none' &&
                                 !isGridPaginationMode() &&
                                 reconciled.perPage !== null &&
                                 reconciled.perPage !== options.perPage.value &&
@@ -675,7 +677,10 @@ export function useClientPreferences(
                 options.columnSizing.value = defaults.sizing
                 options.density.value = defaults.density
                 options.wrapMode.value = defaults.wrapMode
-                if (resetPerPageTarget !== options.perPage.value) {
+                if (
+                    options.schema.value.pagination_mode !== 'none' &&
+                    resetPerPageTarget !== options.perPage.value
+                ) {
                     options.onPerPageChange(resetPerPageTarget)
                 }
             } finally {

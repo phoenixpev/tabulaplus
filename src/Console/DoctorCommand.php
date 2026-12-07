@@ -147,7 +147,8 @@ final class DoctorCommand extends Command
         $short = class_basename($className);
 
         // 1. Check pagination & config basics
-        if (! in_array($config->getDefaultPerPage(), $config->getPerPageOptions(), true)) {
+        if ($config->getPaginationMode() !== PaginationMode::None
+            && ! in_array($config->getDefaultPerPage(), $config->getPerPageOptions(), true)) {
             $errors[] = "{$short}: defaultPerPage ({$config->getDefaultPerPage()}) is not included in perPageOptions.";
         }
 

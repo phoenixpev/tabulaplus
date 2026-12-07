@@ -10,4 +10,5 @@ enum PaginationMode: string
     case Simple = 'simple';
     case Cursor = 'cursor';
     case LoadMore = 'load_more';
+    case None = 'none';
 }

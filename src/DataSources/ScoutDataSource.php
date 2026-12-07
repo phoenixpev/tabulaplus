@@ -116,9 +116,11 @@ class ScoutDataSource implements DataSource
         $term = trim($queryContext->state->search);
         $perPage = max(1, $queryContext->state->perPage);
         $page = max(1, $queryContext->state->page);
-        $mode = $queryContext->config->getPaginationMode() === PaginationMode::Simple
-            ? PaginationMode::Simple
-            : PaginationMode::Offset;
+        $mode = match ($queryContext->config->getPaginationMode()) {
+            PaginationMode::Simple => PaginationMode::Simple,
+            PaginationMode::None => PaginationMode::None,
+            default => PaginationMode::Offset,
+        };
 
         $scoutBuilder = $this->createScoutBuilder($term, $queryContext);
 
@@ -152,14 +154,24 @@ class ScoutDataSource implements DataSource
 
         // Hydrate Eloquent models up to bounded max IDs while preserving Scout hit relevance ordering.
         if ($this->hydrateUpTo > 0 && $this->canHydrateEloquent($queryContext) && method_exists($scoutBuilder, 'keys')) {
-            if (method_exists($scoutBuilder, 'take')) {
-                $scoutBuilder = $scoutBuilder->take($this->hydrateUpTo + 1);
+            $keyProbeBuilder = clone $scoutBuilder;
+
+            if (method_exists($keyProbeBuilder, 'take')) {
+                $keyProbeBuilder = $keyProbeBuilder->take($this->hydrateUpTo + 1);
             }
 
-            $keysCollection = collect($scoutBuilder->keys())->values();
+            $keysCollection = collect($keyProbeBuilder->keys())->values();
 
             if ($keysCollection->count() <= $this->hydrateUpTo) {
                 $ids = $keysCollection->all();
+
+                if ($mode === PaginationMode::None) {
+                    /** @var Collection<int, TRow> $rows */
+                    $rows = $this->hydrateIdsInOrder($queryContext, $ids);
+
+                    return $this->unpaginatedResult($rows);
+                }
+
                 $total = count($ids);
                 $lastPage = max(1, (int) ceil($total / $perPage));
                 $effectivePage = $queryContext->config->shouldClampOutOfRangePage() && $page > $lastPage
@@ -186,6 +198,20 @@ class ScoutDataSource implements DataSource
                     hasPrevious: $effectivePage > 1,
                 );
             }
+        }
+
+        if ($mode === PaginationMode::None) {
+            if (method_exists($scoutBuilder, 'get')) {
+                /** @var Collection<int, TRow> $rows */
+                $rows = collect($scoutBuilder->get())->values();
+            } else {
+                $fallbackPerPage = $this->hydrateUpTo > 0 ? $this->hydrateUpTo : 1000;
+                $paginator = $scoutBuilder->paginate($fallbackPerPage, 'page', 1);
+                /** @var Collection<int, TRow> $rows */
+                $rows = collect($paginator->items())->values();
+            }
+
+            return $this->unpaginatedResult($rows);
         }
 
         // Direct Scout pagination when > hydrateEloquentUpTo or no Eloquent hydration.
@@ -373,6 +399,32 @@ class ScoutDataSource implements DataSource
         }
 
         return new Collection($ordered);
+    }
+
+    /**
+     * @param  Collection<int, TRow>  $rows
+     * @return DataSourceResult<TRow>
+     */
+    private function unpaginatedResult(Collection $rows): DataSourceResult
+    {
+        $count = $rows->count();
+
+        return new DataSourceResult(
+            rows: $rows,
+            mode: PaginationMode::None,
+            currentPage: 1,
+            perPage: $count,
+            total: $count,
+            totalIsEstimate: false,
+            totalCapped: false,
+            lastPage: 1,
+            from: $count > 0 ? 1 : null,
+            to: $count > 0 ? $count : null,
+            nextCursor: null,
+            prevCursor: null,
+            hasMore: false,
+            hasPrevious: false,
+        );
     }
 
     private function assertQueryContext(object $context): TableQueryContext

@@ -1,6 +1,6 @@
 import type { FilterValue, SortClause } from './state'
 
-export type PaginationMode = 'offset' | 'simple' | 'cursor' | 'load_more'
+export type PaginationMode = 'offset' | 'simple' | 'cursor' | 'load_more' | 'none'
 
 export type CountStrategy = 'exact' | 'estimated' | 'capped' | 'cached'
 

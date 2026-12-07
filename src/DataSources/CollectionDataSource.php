@@ -92,6 +92,30 @@ class CollectionDataSource implements DataSource
         $sorted = $this->applySorting($filtered, $queryContext);
 
         $mode = $queryContext->config->getPaginationMode();
+
+        if ($mode === PaginationMode::None) {
+            /** @var Collection<int, TRow> $rows */
+            $rows = $sorted->values();
+            $count = $rows->count();
+
+            return new DataSourceResult(
+                rows: $rows,
+                mode: PaginationMode::None,
+                currentPage: 1,
+                perPage: $count,
+                total: $count,
+                totalIsEstimate: false,
+                totalCapped: false,
+                lastPage: 1,
+                from: $count > 0 ? 1 : null,
+                to: $count > 0 ? $count : null,
+                nextCursor: null,
+                prevCursor: null,
+                hasMore: false,
+                hasPrevious: false,
+            );
+        }
+
         $perPage = max(1, $queryContext->state->perPage);
         $page = max(1, $queryContext->state->page);
 

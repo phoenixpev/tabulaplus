@@ -342,6 +342,11 @@ class TableConfig
         return $this;
     }
 
+    public function withoutPagination(): self
+    {
+        return $this->paginationMode(PaginationMode::None);
+    }
+
     public function getPaginationMode(): PaginationMode
     {
         return $this->paginationMode;

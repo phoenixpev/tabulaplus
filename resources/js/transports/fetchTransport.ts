@@ -95,7 +95,9 @@ export function createFetchTransport(options: FetchTransportOptions = {}): Table
                             : context.include
                               ? toValue(context.include)
                               : undefined
-                    const url = buildTableGetUrl(context.endpoints.value.get, state, include)
+                    const url = buildTableGetUrl(context.endpoints.value.get, state, include, {
+                        paginationMode: context.schema.value.pagination_mode,
+                    })
                     const response = await context.httpClient.request<
                         TableRefreshPayload<TBoundRow['cells'], TBoundRow>
                     >({

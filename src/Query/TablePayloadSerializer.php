@@ -34,6 +34,7 @@ use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Enums\ActionType;
 use Tabula\Enums\ActionVariant;
 use Tabula\Enums\ExpandMode;
+use Tabula\Enums\PaginationMode;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Filters\Filter;
 use Tabula\Filters\FilterPreset;
@@ -121,7 +122,7 @@ final class TablePayloadSerializer
             }
         }
 
-        if (! array_key_exists('grid_pagination', $meta)) {
+        if (! array_key_exists('grid_pagination', $meta) && $config->getPaginationMode() !== PaginationMode::None) {
             $gridPagination = TableQueryEngine::resolveGridPaginationMeta(
                 $context,
                 (int) ($meta['per_page'] ?? $state->perPage),
