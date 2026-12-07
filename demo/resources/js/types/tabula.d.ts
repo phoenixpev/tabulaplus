@@ -616,6 +616,52 @@ export interface ThemingShowcaseTableFilters {
 export type ThemingShowcaseTableRow = TableRow<ThemingShowcaseTableCells>;
 export type ThemingShowcaseTablePayload = TableInitialPayload<ThemingShowcaseTableCells, ThemingShowcaseTableRow>;
 
+export interface UnpaginatedOrdersTableCells {
+    order_number: string | null;
+    customer_name: string | null;
+    customer_email: string | null;
+    team_name: string | null;
+    category: string | null;
+    is_priority: boolean;
+    items_count: number | null;
+    amount_cents: number | null;
+    channel: string | null;
+    ordered_at: string | null;
+    notes: string | null;
+    status: string | null;
+}
+
+export interface UnpaginatedOrdersTableFilters {
+    status?: string | null | undefined;
+    category?: string | null | undefined;
+    is_priority?: boolean | null | undefined;
+}
+
+export type UnpaginatedOrdersTableRow = TableRow<UnpaginatedOrdersTableCells>;
+export type UnpaginatedOrdersTablePayload = TableInitialPayload<UnpaginatedOrdersTableCells, UnpaginatedOrdersTableRow>;
+
+export interface UnpaginatedStressSliceTableCells {
+    id: number | null;
+    reference_code: string | null;
+    organization_name: string | null;
+    region_code: string | null;
+    warehouse_code: string | null;
+    carrier_name: string | null;
+    priority: string | null;
+    declared_value_cents: number | null;
+    is_insured: boolean;
+    status: string | null;
+}
+
+export interface UnpaginatedStressSliceTableFilters {
+    status?: string | null | undefined;
+    priority?: string | null | undefined;
+    is_insured?: boolean | null | undefined;
+}
+
+export type UnpaginatedStressSliceTableRow = TableRow<UnpaginatedStressSliceTableCells>;
+export type UnpaginatedStressSliceTablePayload = TableInitialPayload<UnpaginatedStressSliceTableCells, UnpaginatedStressSliceTableRow>;
+
 export interface ViewModesShowcaseTableCells {
     order_number: string | null;
     customer_avatar: string | null;

@@ -35,6 +35,7 @@ import RelationshipsPage from '@/Pages/Demo/Relationships.vue'
 import StressTestPage from '@/Pages/Demo/StressTest.vue'
 import TeamOrdersPage from '@/Pages/Demo/TeamOrders.vue'
 import ThemingPage from '@/Pages/Demo/Theming.vue'
+import UnpaginatedPage from '@/Pages/Demo/Unpaginated.vue'
 import ViewModesPage from '@/Pages/Demo/ViewModes.vue'
 import ViewsAndIoPage from '@/Pages/Demo/ViewsAndIo.vue'
 import {
@@ -69,6 +70,7 @@ import type {
     StressShipmentsTableCells,
     TeamScopedOrdersTableCells,
     ThemingShowcaseTableCells,
+    UnpaginatedOrdersTableCells,
     ViewModesShowcaseTableCells,
     ViewsAndIoOrdersTableCells,
 } from '@/types/tabula'
@@ -154,6 +156,7 @@ const ALL_DEMO_PAGE_KEYS: readonly DemoPageKey[] = [
     'theming',
     'stressTest',
     'infiniteScroll',
+    'unpaginated',
 ]
 
 function createTestQueryClient(): QueryClient {
@@ -338,7 +341,7 @@ describe('DemoFeatureChecklist.vue', () => {
 })
 
 describe('DEMO_PAGE_FEATURES catalog and Headless isolation', () => {
-    it('defines non-empty verified feature groups for all 17 demo pages', () => {
+    it('defines non-empty verified feature groups for all 18 demo pages', () => {
         expect(Object.keys(DEMO_PAGE_FEATURES).sort()).toEqual([...ALL_DEMO_PAGE_KEYS].sort())
 
         for (const key of ALL_DEMO_PAGE_KEYS) {
@@ -381,7 +384,7 @@ describe('DEMO_PAGE_FEATURES catalog and Headless isolation', () => {
     })
 })
 
-describe('All 17 Demo pages render DemoFeatureChecklist', () => {
+describe('All 18 Demo pages render DemoFeatureChecklist', () => {
     beforeEach(() => {
         window.history.replaceState({}, '', '/demo/orders')
         resetPaginatedPagesShowcaseState()
@@ -833,6 +836,25 @@ describe('All 17 Demo pages render DemoFeatureChecklist', () => {
             wrapper,
             'infiniteScroll',
             '[data-tabula-table="infinite_scroll_orders"]',
+        )
+    })
+
+    it('renders retracted checklist on Unpaginated.vue', async () => {
+        type Cells = TabulaCellRecord<UnpaginatedOrdersTableCells>
+        const wrapper = mountWithPlugins(UnpaginatedPage, {
+            unpaginatedTable: makeSmokePayload<Cells>(
+                'unpaginated_orders',
+                'unpaginatedTable',
+                '/demo/unpaginated/orders',
+            ),
+            activeSlice: 500,
+            totalOrdersCount: 0,
+            transport: createMockTransport<TableRow<Cells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            wrapper,
+            'unpaginated',
+            '[data-tabula-table="unpaginated_orders"]',
         )
     })
 })

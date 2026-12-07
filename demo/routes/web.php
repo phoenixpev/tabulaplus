@@ -10,6 +10,7 @@ use App\Http\Controllers\DemoPersonaController;
 use App\Http\Controllers\DemoStressTestController;
 use App\Http\Controllers\OrderController;
 use App\Models\AuditLog;
+use App\Models\Order;
 use App\Models\Team;
 use App\Policies\OrderPolicy;
 use App\Tables\ActionsShowcaseTable;
@@ -36,6 +37,8 @@ use App\Tables\StressShipmentsTable;
 use App\Tables\StressWideMatrixTable;
 use App\Tables\TeamScopedOrdersTable;
 use App\Tables\ThemingShowcaseTable;
+use App\Tables\UnpaginatedOrdersTable;
+use App\Tables\UnpaginatedStressSliceTable;
 use App\Tables\ViewModesShowcaseTable;
 use App\Tables\ViewsAndIoOrdersTable;
 use Illuminate\Http\Request;
@@ -322,3 +325,16 @@ Route::get('/demo/infinite-scroll', static fn (Request $request) => Inertia::ren
     'infiniteTable' => app(InfiniteScrollOrdersTable::class)->toInertiaProp($request),
     'deferredSkeletonTable' => app(InfiniteScrollOrdersTable::class)->withUrlPrefix('inf_def')->toDeferredInertiaProp($request),
 ]))->name('demo.infinite-scroll');
+
+Route::table('/demo/unpaginated/orders', UnpaginatedOrdersTable::class)
+    ->name('demo.unpaginated.orders');
+
+Route::table('/demo/unpaginated/stress-slice', UnpaginatedStressSliceTable::class)
+    ->name('demo.unpaginated.stress-slice');
+
+Route::get('/demo/unpaginated', static fn (Request $request) => Inertia::render('Demo/Unpaginated', [
+    'unpaginatedTable' => app(UnpaginatedOrdersTable::class)->toInertiaProp($request),
+    'unpaginatedStressTable' => app(UnpaginatedStressSliceTable::class)->toDeferredInertiaProp($request),
+    'activeSlice' => UnpaginatedStressSliceTable::resolveSlice($request),
+    'totalOrdersCount' => Order::query()->count(),
+]))->name('demo.unpaginated');

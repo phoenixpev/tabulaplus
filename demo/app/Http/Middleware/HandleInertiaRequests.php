@@ -201,6 +201,13 @@ class HandleInertiaRequests extends Middleware
                 'milestone' => 'M11',
                 'description' => 'Auto-Load Scroll, Zero-Jump Skeletons & Multi-Pin',
             ],
+            [
+                'key' => 'unpaginated',
+                'label' => 'All Rows (No Pagination)',
+                'href' => '/demo/unpaginated',
+                'milestone' => 'M12',
+                'description' => 'PaginationMode::None, Zero LIMIT/OFFSET & Slice Scaling',
+            ],
         ];
 
         return array_map(

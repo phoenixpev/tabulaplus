@@ -64,7 +64,7 @@ class DemoStressTestShowcaseTest extends TestCase
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Demo/StressTest', shouldExist: $shouldExist)
-                ->has('demoNav', 16)
+                ->has('demoNav', 17)
                 ->where('demoNav.14', [
                     'key' => 'stress-test',
                     'label' => '1M+ Stress Test',
@@ -76,6 +76,8 @@ class DemoStressTestShowcaseTest extends TestCase
                 ])
                 ->where('demoNav.15.key', 'infinite-scroll')
                 ->where('demoNav.15.active', false)
+                ->where('demoNav.16.key', 'unpaginated')
+                ->where('demoNav.16.active', false)
                 ->where('stressTable', null)
                 ->where('datasetStats.ready', false)
                 ->where('datasetStats.seeded', false)
