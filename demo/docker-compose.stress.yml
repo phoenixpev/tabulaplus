@@ -1,0 +1,66 @@
+# Optional multi-engine parity compose stack for benchmarking Tabula across PostgreSQL 17 and MySQL 8.4.
+#
+# PostgreSQL 17 parity run:
+#   docker compose -f docker-compose.stress.yml up -d postgres
+#   STRESS_DB_URL=pgsql://tabula:tabula_stress_secret@127.0.0.1:54322/tabula_stress php artisan migrate --database=stress --path=database/migrations/stress --force
+#   STRESS_DB_URL=pgsql://tabula:tabula_stress_secret@127.0.0.1:54322/tabula_stress php artisan demo:seed-stress --rows=1050000 --adversarial
+#   STRESS_DB_URL=pgsql://tabula:tabula_stress_secret@127.0.0.1:54322/tabula_stress php artisan demo:stress-benchmark --format=table
+#
+# MySQL 8.4 parity run:
+#   docker compose -f docker-compose.stress.yml up -d mysql
+#   STRESS_DB_URL=mysql://tabula:tabula_stress_secret@127.0.0.1:33062/tabula_stress php artisan migrate --database=stress --path=database/migrations/stress --force
+#   STRESS_DB_URL=mysql://tabula:tabula_stress_secret@127.0.0.1:33062/tabula_stress php artisan demo:seed-stress --rows=1050000 --adversarial
+#   STRESS_DB_URL=mysql://tabula:tabula_stress_secret@127.0.0.1:33062/tabula_stress php artisan demo:stress-benchmark --format=table
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: tabula_stress_postgres
+    environment:
+      POSTGRES_DB: ${STRESS_PG_DATABASE:-tabula_stress}
+      POSTGRES_USER: ${STRESS_PG_USER:-tabula}
+      POSTGRES_PASSWORD: ${STRESS_PG_PASSWORD:-tabula_stress_secret}
+    ports:
+      - "${STRESS_PG_PORT:-54322}:5432"
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=512MB"
+      - "-c"
+      - "work_mem=32MB"
+      - "-c"
+      - "effective_cache_size=1536MB"
+    volumes:
+      - stress_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${STRESS_PG_USER:-tabula} -d ${STRESS_PG_DATABASE:-tabula_stress}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mysql:
+    image: mysql:8.4
+    container_name: tabula_stress_mysql
+    environment:
+      MYSQL_DATABASE: ${STRESS_MYSQL_DATABASE:-tabula_stress}
+      MYSQL_USER: ${STRESS_MYSQL_USER:-tabula}
+      MYSQL_PASSWORD: ${STRESS_MYSQL_PASSWORD:-tabula_stress_secret}
+      MYSQL_ROOT_PASSWORD: ${STRESS_MYSQL_ROOT_PASSWORD:-tabula_root_secret}
+    ports:
+      - "${STRESS_MYSQL_PORT:-33062}:3306"
+    command:
+      - "--character-set-server=utf8mb4"
+      - "--collation-server=utf8mb4_unicode_ci"
+      - "--innodb-buffer-pool-size=512M"
+      - "--cte-max-recursion-depth=1000"
+    volumes:
+      - stress_mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-u", "root", "-p${STRESS_MYSQL_ROOT_PASSWORD:-tabula_root_secret}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+volumes:
+  stress_pg_data:
+  stress_mysql_data:

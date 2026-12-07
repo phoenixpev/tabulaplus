@@ -5,13 +5,16 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Models\Stress\StressShipment;
+use App\Services\StressTelemetryService;
 use App\Tables\StressShipmentsTable;
+use App\Tables\StressWideMatrixTable;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -21,23 +24,28 @@ use Tabula\Enums\PaginationMode;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
+use Tabula\Query\TableRequestValidator;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Sorting\SortClause;
 use Throwable;
 
 /**
- * Serves the 1M+ Row Stress Test showcase page, runtime mode persistence, and live SQL benchmark suite.
+ * Serves the 1M+ Row Stress Test showcase page, runtime mode persistence, live EXPLAIN/drift/burst endpoints, and SQL benchmarks.
  */
 final class DemoStressTestController extends Controller
 {
     public const string SEED_COMMAND = 'php artisan demo:seed-stress --rows=1050000';
 
-    public function index(Request $request, StressShipmentsTable $table): Response
-    {
+    public function index(
+        Request $request,
+        StressShipmentsTable $table,
+        StressWideMatrixTable $wideTable,
+    ): Response {
         $datasetStats = $this->collectDatasetStats();
 
         return Inertia::render('Demo/StressTest', [
             'stressTable' => $datasetStats['ready'] ? $table->toInertiaProp($request) : null,
+            'wideMatrixTable' => $datasetStats['ready'] ? $wideTable->toDeferredInertiaProp($request) : null,
             'datasetStats' => $datasetStats,
             'stressConfig' => $table->showcaseOptions($request),
             'seedCommand' => self::SEED_COMMAND,
@@ -75,10 +83,7 @@ final class DemoStressTestController extends Controller
         $datasetStats = $this->collectDatasetStats();
 
         if (! $datasetStats['seeded']) {
-            return response()->json([
-                'message' => 'Stress dataset is not seeded yet. Run the seeder command before running benchmarks.',
-                'seed_command' => self::SEED_COMMAND,
-            ], 422);
+            return $this->unseededResponse('Stress dataset is not seeded yet. Run the seeder command before running benchmarks.');
         }
 
         $cursorConfig = $table->resolveConfig()
@@ -217,6 +222,371 @@ final class DemoStressTestController extends Controller
             'total_queries' => $totalQueries,
             'benchmarks' => $benchmarks,
         ]);
+    }
+
+    public function explain(
+        Request $request,
+        StressShipmentsTable $shipmentsTable,
+        StressWideMatrixTable $wideMatrixTable,
+        TableRequestValidator $validator,
+        StressTelemetryService $telemetry,
+    ): JsonResponse {
+        /** @var array{
+         *     table?: string|null,
+         *     pagination_mode?: string|null,
+         *     count_strategy?: string|null,
+         *     sort?: string|null,
+         *     direction?: string|null,
+         *     search?: string|null,
+         *     filters?: array<string, mixed>|null,
+         *     tab?: string|null,
+         *     page?: int|null,
+         *     per_page?: int|null,
+         *     cursor?: string|null,
+         * } $validated
+         */
+        $validated = $request->validate([
+            'table' => ['sometimes', 'nullable', 'string', Rule::in(['shipments', 'wide'])],
+            'pagination_mode' => ['sometimes', 'nullable', 'string', Rule::in(StressShipmentsTable::ALLOWED_PAGINATION_MODES)],
+            'count_strategy' => ['sometimes', 'nullable', 'string', Rule::in(StressShipmentsTable::ALLOWED_COUNT_STRATEGIES)],
+            'sort' => ['sometimes', 'nullable', 'string', 'max:64'],
+            'direction' => ['sometimes', 'nullable', 'string', Rule::in(['asc', 'desc'])],
+            'search' => ['sometimes', 'nullable', 'string', 'max:100'],
+            'filters' => ['sometimes', 'nullable', 'array', 'max:8'],
+            'tab' => ['sometimes', 'nullable', 'string', 'max:64'],
+            'page' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:1000000'],
+            'per_page' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:100'],
+            'cursor' => ['sometimes', 'nullable', 'string', 'max:512'],
+        ]);
+
+        $datasetStats = $this->collectDatasetStats();
+
+        if (! $datasetStats['seeded']) {
+            return $this->unseededResponse('Stress dataset is not seeded yet. Run the seeder command before profiling query plans.');
+        }
+
+        /** @var 'shipments'|'wide' $tableKey */
+        $tableKey = $validated['table'] ?? 'shipments';
+        $targetTable = $tableKey === 'wide' ? $wideMatrixTable : $shipmentsTable;
+        $config = $targetTable->resolveConfig();
+
+        if (isset($validated['pagination_mode']) && is_string($validated['pagination_mode'])) {
+            $config->paginationMode(PaginationMode::from($validated['pagination_mode']));
+        }
+
+        if (isset($validated['count_strategy']) && is_string($validated['count_strategy'])) {
+            $config->countStrategy(CountStrategy::from($validated['count_strategy']), cap: 50000, cacheTtl: 60);
+        }
+
+        $queryInput = [];
+
+        if (isset($validated['sort']) && is_string($validated['sort']) && trim($validated['sort']) !== '') {
+            $queryInput['sort'] = trim($validated['sort']);
+            $queryInput['direction'] = $validated['direction'] ?? 'asc';
+        }
+
+        if (isset($validated['search']) && is_string($validated['search']) && trim($validated['search']) !== '') {
+            $queryInput['search'] = trim($validated['search']);
+        }
+
+        if (isset($validated['filters']) && is_array($validated['filters']) && $validated['filters'] !== []) {
+            $queryInput['filters'] = $validated['filters'];
+        }
+
+        if (isset($validated['tab']) && is_string($validated['tab']) && trim($validated['tab']) !== '') {
+            $queryInput['tab'] = trim($validated['tab']);
+        }
+
+        if (isset($validated['page'])) {
+            $queryInput['page'] = (int) $validated['page'];
+        }
+
+        if (isset($validated['per_page'])) {
+            $queryInput['per_page'] = (int) $validated['per_page'];
+        }
+
+        if (isset($validated['cursor']) && is_string($validated['cursor']) && $validated['cursor'] !== '') {
+            $queryInput['cursor'] = $validated['cursor'];
+        }
+
+        $uri = $tableKey === 'wide' ? '/demo/stress-test/wide-matrix' : '/demo/stress-test/shipments';
+        $explainRequest = Request::create($uri, 'GET');
+        $explainRequest->setUserResolver(static fn (): mixed => $request->user());
+
+        $validateStartedAt = hrtime(true);
+        $state = $validator->validateQueryStateArray($targetTable, $config, $queryInput, $explainRequest);
+        $validateMs = (hrtime(true) - $validateStartedAt) / 1_000_000;
+
+        $profiled = $telemetry->profileTable(
+            table: $targetTable,
+            state: $state,
+            request: $explainRequest,
+            config: $config,
+            includeSchema: false,
+            validateMs: $validateMs,
+        );
+
+        return response()->json([
+            'ok' => true,
+            'table' => $tableKey,
+            'telemetry' => $profiled['telemetry'],
+            'meta' => $profiled['payload']['meta'] ?? [],
+            'row_count' => count($profiled['payload']['data'] ?? []),
+        ]);
+    }
+
+    public function streamMutations(Request $request): JsonResponse
+    {
+        /** @var array{action: 'insert'|'cleanup', count?: int} $validated */
+        $validated = $request->validate([
+            'action' => ['required', 'string', Rule::in(['insert', 'cleanup'])],
+            'count' => ['sometimes', 'integer', 'min:1', 'max:5'],
+        ]);
+
+        $datasetStats = $this->collectDatasetStats();
+
+        if (! $datasetStats['ready']) {
+            return $this->unseededResponse('Stress tables are not migrated yet. Run the seeder command first.');
+        }
+
+        $action = $validated['action'];
+        $insertedReferences = [];
+        $deletedCount = 0;
+
+        if ($action === 'insert') {
+            $conn = DB::connection('stress');
+            $orgId = $conn->table('stress_organizations')->orderBy('id')->value('id');
+            $warehouseId = $conn->table('stress_warehouses')->orderBy('id')->value('id');
+            $carrierId = $conn->table('stress_carriers')->orderBy('id')->value('id');
+
+            if ($orgId === null || $warehouseId === null || $carrierId === null) {
+                return $this->unseededResponse('Stress dimension tables are not seeded yet. Run the seeder command before inserting synthetic drift rows.');
+            }
+
+            $count = (int) ($validated['count'] ?? 1);
+            $now = CarbonImmutable::now('UTC');
+            $nowStr = $now->format('Y-m-d H:i:s');
+            $etaStr = $now->addHours(48)->format('Y-m-d H:i:s');
+            $metadataJson = json_encode([
+                'incoterms' => 'DDP',
+                'hs_code' => '8471.30',
+                'temperature_c' => 2,
+                'broker_code' => 'BRK-001',
+                'sla_breach_risk' => 'medium',
+                'drift_stream' => true,
+            ], JSON_THROW_ON_ERROR);
+
+            $conn->transaction(function () use ($conn, $count, $orgId, $warehouseId, $carrierId, $nowStr, $etaStr, $metadataJson, &$insertedReferences): void {
+                for ($i = 1; $i <= $count; $i++) {
+                    $reference = sprintf('SHP-DRIFT-%s%d', strtoupper(Str::random(6)), $i);
+                    $conn->table('stress_shipments')->insert([
+                        'reference_code' => $reference,
+                        'organization_id' => (int) $orgId,
+                        'warehouse_id' => (int) $warehouseId,
+                        'carrier_id' => (int) $carrierId,
+                        'status' => 'in_transit',
+                        'priority' => 'critical',
+                        'service_tier' => 'cold_chain',
+                        'declared_value_cents' => 125000 + ($i * 1000),
+                        'weight_grams' => 15000 + ($i * 250),
+                        'risk_score' => 75,
+                        'is_insured' => true,
+                        'requires_signature' => false,
+                        'metadata' => $metadataJson,
+                        'dispatched_at' => $nowStr,
+                        'eta_at' => $etaStr,
+                        'delivered_at' => null,
+                        'created_at' => $nowStr,
+                        'updated_at' => $nowStr,
+                        'deleted_at' => null,
+                    ]);
+                    $insertedReferences[] = $reference;
+                }
+            });
+        } else {
+            $deletedCount = DB::connection('stress')
+                ->table('stress_shipments')
+                ->where('reference_code', 'like', 'SHP-DRIFT-%')
+                ->delete();
+        }
+
+        $activeDriftCount = StressShipment::query()
+            ->where('reference_code', 'like', 'SHP-DRIFT-%')
+            ->count();
+
+        return response()->json([
+            'ok' => true,
+            'action' => $action,
+            'inserted_count' => count($insertedReferences),
+            'deleted_count' => $deletedCount,
+            'inserted_references' => $insertedReferences,
+            'active_drift_count' => $activeDriftCount,
+        ]);
+    }
+
+    public function chaosBurst(
+        Request $request,
+        StressShipmentsTable $shipmentsTable,
+        StressWideMatrixTable $wideMatrixTable,
+        StressTelemetryService $telemetry,
+    ): JsonResponse {
+        /** @var array{preset: 'cursor'|'fanout'|'search'|'offset_exact'|'wide', iterations?: int} $validated */
+        $validated = $request->validate([
+            'preset' => ['required', 'string', Rule::in(['cursor', 'fanout', 'search', 'offset_exact', 'wide'])],
+            'iterations' => ['sometimes', 'integer', 'min:3', 'max:12'],
+        ]);
+
+        $datasetStats = $this->collectDatasetStats();
+
+        if (! $datasetStats['seeded']) {
+            return $this->unseededResponse('Stress dataset is not seeded yet. Run the seeder command before running chaos bursts.');
+        }
+
+        $preset = $validated['preset'];
+        $iterations = (int) ($validated['iterations'] ?? 5);
+        $nowIso = CarbonImmutable::now('UTC')->toIso8601ZuluString();
+
+        $benchRequest = Request::create(
+            $preset === 'wide' ? '/demo/stress-test/wide-matrix' : '/demo/stress-test/shipments',
+            'GET',
+        );
+        $benchRequest->setUserResolver(static fn (): mixed => $request->user());
+
+        [$targetTable, $config, $state, $slaBudgetMs] = match ($preset) {
+            'fanout' => [
+                $shipmentsTable,
+                $shipmentsTable->resolveConfig()
+                    ->paginationMode(PaginationMode::Cursor)
+                    ->countStrategy(CountStrategy::Capped, cap: 50000, cacheTtl: 60),
+                new TableQueryState(
+                    perPage: 25,
+                    sort: [new SortClause('id', 'desc')],
+                    filters: [
+                        'status' => 'in_transit',
+                        'priority' => 'critical',
+                        'tags' => ['cold-chain'],
+                        'risk_score' => ['min' => 70],
+                    ],
+                    now: $nowIso,
+                    timezone: 'UTC',
+                ),
+                150.0,
+            ],
+            'search' => [
+                $shipmentsTable,
+                $shipmentsTable->resolveConfig()
+                    ->paginationMode(PaginationMode::Cursor)
+                    ->countStrategy(CountStrategy::Capped, cap: 50000, cacheTtl: 60),
+                new TableQueryState(
+                    perPage: 25,
+                    sort: [new SortClause('id', 'desc')],
+                    search: 'SHP-0999',
+                    now: $nowIso,
+                    timezone: 'UTC',
+                ),
+                100.0,
+            ],
+            'offset_exact' => [
+                $shipmentsTable,
+                $shipmentsTable->resolveConfig()
+                    ->paginationMode(PaginationMode::Offset)
+                    ->countStrategy(CountStrategy::Exact),
+                new TableQueryState(
+                    page: 1,
+                    perPage: 25,
+                    sort: [new SortClause('id', 'desc')],
+                    now: $nowIso,
+                    timezone: 'UTC',
+                ),
+                250.0,
+            ],
+            'wide' => [
+                $wideMatrixTable,
+                $wideMatrixTable->resolveConfig()
+                    ->paginationMode(PaginationMode::Cursor)
+                    ->countStrategy(CountStrategy::Capped, cap: 50000, cacheTtl: 60),
+                new TableQueryState(
+                    perPage: 20,
+                    sort: [new SortClause('id', 'desc')],
+                    now: $nowIso,
+                    timezone: 'UTC',
+                ),
+                180.0,
+            ],
+            default => [
+                $shipmentsTable,
+                $shipmentsTable->resolveConfig()
+                    ->paginationMode(PaginationMode::Cursor)
+                    ->countStrategy(CountStrategy::Capped, cap: 50000, cacheTtl: 60),
+                new TableQueryState(
+                    perPage: 25,
+                    sort: [new SortClause('id', 'desc')],
+                    now: $nowIso,
+                    timezone: 'UTC',
+                ),
+                120.0,
+            ],
+        };
+
+        $samples = [];
+        $runs = [];
+        $worstPlan = StressTelemetryService::PLAN_COVERING_INDEX;
+        $planOrder = [
+            StressTelemetryService::PLAN_COVERING_INDEX => 0,
+            StressTelemetryService::PLAN_INDEX_SEEK => 1,
+            StressTelemetryService::PLAN_TEMP_BTREE => 2,
+            StressTelemetryService::PLAN_FULL_SCAN => 3,
+        ];
+
+        for ($i = 1; $i <= $iterations; $i++) {
+            $profiled = $telemetry->profileTable(
+                table: $targetTable,
+                state: $state,
+                request: $benchRequest,
+                config: $config,
+                includeSchema: false,
+            );
+
+            $runTelemetry = $profiled['telemetry'];
+            $wallMs = (float) $runTelemetry['wall_ms'];
+            $runPlan = (string) $runTelemetry['worst_plan'];
+
+            $samples[] = $wallMs;
+            $runs[] = [
+                'iteration' => $i,
+                'wall_ms' => $wallMs,
+                'sql_total_ms' => (float) $runTelemetry['sql_total_ms'],
+                'query_count' => (int) $runTelemetry['query_count'],
+                'worst_plan' => $runPlan,
+            ];
+
+            if (($planOrder[$runPlan] ?? 1) > ($planOrder[$worstPlan] ?? 0)) {
+                $worstPlan = $runPlan;
+            }
+        }
+
+        $percentiles = $telemetry->percentiles($samples);
+
+        return response()->json([
+            'ok' => true,
+            'preset' => $preset,
+            'iterations' => $iterations,
+            'percentiles' => $percentiles,
+            'samples' => $samples,
+            'runs' => $runs,
+            'sla_budget_ms' => $slaBudgetMs,
+            'sla_passed' => $percentiles['p95'] <= $slaBudgetMs,
+            'worst_plan' => $worstPlan,
+        ]);
+    }
+
+    private function unseededResponse(string $message): JsonResponse
+    {
+        return response()->json([
+            'ok' => false,
+            'message' => $message,
+            'seed_command' => self::SEED_COMMAND,
+        ], 422);
     }
 
     /**

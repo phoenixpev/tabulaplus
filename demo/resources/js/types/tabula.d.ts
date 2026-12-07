@@ -508,6 +508,75 @@ export interface StressShipmentsTableFilters {
 export type StressShipmentsTableRow = TableRow<StressShipmentsTableCells>;
 export type StressShipmentsTablePayload = TableInitialPayload<StressShipmentsTableCells, StressShipmentsTableRow>;
 
+export interface StressWideMatrixTableCells {
+    reference_code: string | null;
+    organization_name: string | null;
+    id: number | null;
+    priority: string | null;
+    service_tier: string | null;
+    weight_grams: number | null;
+    risk_score: number | null;
+    is_insured: boolean;
+    requires_signature: boolean;
+    dispatched_at: string | null;
+    eta_at: string | null;
+    delivered_at: string | null;
+    created_at: string | null;
+    updated_at: string | null;
+    organization_code: string | null;
+    organization_tier: string | null;
+    organization_sla_hours: number | null;
+    region_code: string | null;
+    region_name: string | null;
+    region_timezone: string | null;
+    warehouse_code: string | null;
+    warehouse_name: string | null;
+    warehouse_city: string | null;
+    warehouse_country: string | null;
+    carrier_id: string | null;
+    carrier_code: string | null;
+    carrier_service_class: string | null;
+    carrier_on_time_pct: number | null;
+    customs_declaration_number: string | null;
+    customs_status: string | null;
+    customs_duty_cents: number | null;
+    customs_broker: string | null;
+    tags: string[];
+    tags_count: number | null;
+    legs_count: number | null;
+    audit_notes_count: number | null;
+    primary_leg_route: string | null;
+    primary_leg_mode: string | null;
+    total_distance_km: number | null;
+    incoterms: string | null;
+    hs_code: string | null;
+    temperature_c: number | null;
+    broker_code: string | null;
+    sla_breach_risk: string | null;
+    weight_kg: number | null;
+    value_per_kg_usd: number | null;
+    duty_ratio_pct: number | null;
+    transit_window_hours: number | null;
+    declared_value_cents: number | null;
+    status: string | null;
+}
+
+export interface StressWideMatrixTableFilters {
+    status?: string | null | undefined;
+    priority?: string | null | undefined;
+    service_tier?: string | null | undefined;
+    organization_id?: string | null | undefined;
+    warehouse_id?: string | null | undefined;
+    carrier_id?: string | null | undefined;
+    tags?: string[] | undefined;
+    risk_score?: { min?: number; max?: number } | null | undefined;
+    is_insured?: boolean | null | undefined;
+    trashed?: string | null | undefined;
+}
+
+export type StressWideMatrixTableRow = TableRow<StressWideMatrixTableCells>;
+export type StressWideMatrixTablePayload = TableInitialPayload<StressWideMatrixTableCells, StressWideMatrixTableRow>;
+
 export interface TeamScopedOrdersTableCells {
     order_number: string | null;
     customer_name: string | null;

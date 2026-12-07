@@ -33,6 +33,7 @@ use App\Tables\Relationships\RelationshipsNestedProductsTable;
 use App\Tables\Relationships\RelationshipsNotesTable;
 use App\Tables\Relationships\RelationshipsOrdersTable;
 use App\Tables\StressShipmentsTable;
+use App\Tables\StressWideMatrixTable;
 use App\Tables\TeamScopedOrdersTable;
 use App\Tables\ThemingShowcaseTable;
 use App\Tables\ViewModesShowcaseTable;
@@ -298,6 +299,21 @@ Route::post('/demo/stress-test/benchmark', [DemoStressTestController::class, 'be
 
 Route::table('/demo/stress-test/shipments', StressShipmentsTable::class)
     ->name('demo.stress-test.shipments');
+
+Route::table('/demo/stress-test/wide-matrix', StressWideMatrixTable::class)
+    ->name('demo.stress-test.wide-matrix');
+
+Route::post('/demo/stress-test/explain', [DemoStressTestController::class, 'explain'])
+    ->middleware('throttle:30,1')
+    ->name('demo.stress-test.explain');
+
+Route::post('/demo/stress-test/stream-mutations', [DemoStressTestController::class, 'streamMutations'])
+    ->middleware('throttle:30,1')
+    ->name('demo.stress-test.stream-mutations');
+
+Route::post('/demo/stress-test/chaos/burst', [DemoStressTestController::class, 'chaosBurst'])
+    ->middleware('throttle:30,1')
+    ->name('demo.stress-test.chaos.burst');
 
 Route::table('/demo/infinite-scroll/orders', InfiniteScrollOrdersTable::class)
     ->name('demo.infinite-scroll.orders');
