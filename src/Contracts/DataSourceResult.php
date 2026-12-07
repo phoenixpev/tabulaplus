@@ -41,6 +41,41 @@ final readonly class DataSourceResult
     ) {}
 
     /**
+     * Build the result for a virtualized (range-loaded) unpaginated table window.
+     *
+     * @template TWindowRow of mixed
+     *
+     * @param  Collection<int, TWindowRow>  $rows
+     * @return DataSourceResult<TWindowRow>
+     */
+    public static function virtualRange(Collection $rows, int $offset, int $limit, int $total): self
+    {
+        $count = $rows->count();
+
+        return new self(
+            rows: $rows,
+            mode: PaginationMode::None,
+            currentPage: 1,
+            perPage: $limit,
+            total: $total,
+            totalIsEstimate: false,
+            totalCapped: false,
+            lastPage: 1,
+            from: $count > 0 ? $offset + 1 : null,
+            to: $count > 0 ? $offset + $count : null,
+            nextCursor: null,
+            prevCursor: null,
+            hasMore: ($offset + $count) < $total,
+            hasPrevious: $offset > 0 && $total > 0,
+            virtual: [
+                'offset' => $offset,
+                'limit' => $limit,
+                'total' => $total,
+            ],
+        );
+    }
+
+    /**
      * Serialize pagination metadata into the canonical wire `meta` payload.
      *
      * @return array<string, mixed>

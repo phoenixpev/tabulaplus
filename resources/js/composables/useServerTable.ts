@@ -638,6 +638,8 @@ export function useServerTable<
     const inflightChunkControllers = new Map<number, AbortController>()
     const inflightVersion = shallowRef(0)
     let virtualQueryEpoch = 0
+    // Row index the keyboard focus is travelling to while its chunk is still loading.
+    let pendingFocusIndex: number | null = null
     let awaitingChunk0Response = false
     let registeredScroller: VirtualGridScroller | null = null
     const headlessScrollTop = shallowRef(0)
@@ -707,6 +709,18 @@ export function useServerTable<
             chunkCache.delete(oldestKey)
         }
         chunkCacheVersion.value++
+        applyPendingFocus()
+    }
+
+    function applyPendingFocus(): void {
+        if (pendingFocusIndex === null) {
+            return
+        }
+        const row = getLoadedVirtualRow(pendingFocusIndex)
+        if (row) {
+            focusedRowKey.value = row._key
+            pendingFocusIndex = null
+        }
     }
 
     function clearChunkCache(): void {
@@ -872,7 +886,18 @@ export function useServerTable<
                 clearChunkCache()
                 setCachedChunk(0, payload.data)
                 if (renderRange.value.renderEnd > virtualChunkSize.value) {
-                    ensureChunksForRange(renderRange.value.renderStart, renderRange.value.renderEnd)
+                    // rawConnection.meta has not updated yet; use the payload's own total.
+                    const payloadTotal =
+                        payload.meta.mode === 'none'
+                            ? (payload.meta.virtual?.total ?? payload.meta.total)
+                            : payload.meta.total
+                    ensureChunksForRange(
+                        renderRange.value.renderStart,
+                        renderRange.value.renderEnd,
+                        typeof payloadTotal === 'number' && Number.isFinite(payloadTotal)
+                            ? payloadTotal
+                            : undefined,
+                    )
                 }
             }
         },
@@ -915,6 +940,7 @@ export function useServerTable<
     }
 
     function resetVirtualQueryState(resetScroll = true): void {
+        pendingFocusIndex = null
         virtualQueryEpoch++
         abortAllInflightChunks()
         clearChunkCache()
@@ -978,11 +1004,15 @@ export function useServerTable<
         }
     }
 
-    function ensureChunksForRange(renderStart: number, renderEnd: number): void {
+    function ensureChunksForRange(
+        renderStart: number,
+        renderEnd: number,
+        totalOverride?: number,
+    ): void {
         if (!isVirtualized.value || isLinkedEmpty.value || awaitingChunk0Response) {
             return
         }
-        const total = virtualTotal.value
+        const total = Math.max(0, totalOverride ?? virtualTotal.value)
         if (total <= 0) {
             return
         }
@@ -1078,24 +1108,16 @@ export function useServerTable<
                     }
                 }
                 if (!updatedExisting) {
-                    if (position === 'top') {
-                        const existingChunk0 = chunkCache.get(0) ?? []
-                        for (const chunkIdx of Array.from(chunkCache.keys())) {
-                            if (chunkIdx > 0) {
-                                chunkCache.delete(chunkIdx)
-                            }
-                        }
-                        chunkCache.set(0, [row, ...existingChunk0])
-                    } else {
-                        const total = virtualTotal.value
-                        const lastChunkIdx = Math.floor(Math.max(0, total - 1) / virtualChunkSize.value)
-                        const existingLast = chunkCache.get(lastChunkIdx)
-                        if (existingLast !== undefined) {
-                            chunkCache.set(lastChunkIdx, [...existingLast, row])
-                        }
-                    }
+                    // Row boundaries shifted: drop every cached chunk and refetch the visible ones
+                    // (total already updated by rawConnection.insertRow), keeping scroll position.
+                    virtualQueryEpoch++
+                    abortAllInflightChunks()
+                    chunkCache.clear()
                 }
                 chunkCacheVersion.value++
+                if (!updatedExisting) {
+                    ensureChunksForRange(renderRange.value.renderStart, renderRange.value.renderEnd)
+                }
             }
             if (liveSchema.value.pagination_mode === 'load_more') {
                 const exists = accumulatedRows.value.some((entry) => entry._key === row._key)
@@ -3437,6 +3459,7 @@ export function useServerTable<
 
         if (event.key === 'Escape') {
             focusedRowKey.value = null
+            pendingFocusIndex = null
             return
         }
 
@@ -3480,7 +3503,8 @@ export function useServerTable<
             if (event.key === 'ArrowDown' || event.key === 'j') {
                 event.preventDefault()
                 const currentIndex =
-                    focusedRowKey.value !== null ? findAbsIndex(focusedRowKey.value) : -1
+                    pendingFocusIndex ??
+                    (focusedRowKey.value !== null ? findAbsIndex(focusedRowKey.value) : -1)
                 const nextIndex =
                     currentIndex >= 0
                         ? currentIndex < total - 1
@@ -3490,6 +3514,9 @@ export function useServerTable<
                 const nextRow = getLoadedVirtualRow(nextIndex)
                 if (nextRow) {
                     focusedRowKey.value = nextRow._key
+                    pendingFocusIndex = null
+                } else {
+                    pendingFocusIndex = nextIndex
                 }
                 if (nextIndex < virtualWindow.value.start || nextIndex >= virtualWindow.value.end) {
                     scrollToRow(nextIndex)
@@ -3500,7 +3527,8 @@ export function useServerTable<
             if (event.key === 'ArrowUp' || event.key === 'k') {
                 event.preventDefault()
                 const currentIndex =
-                    focusedRowKey.value !== null ? findAbsIndex(focusedRowKey.value) : -1
+                    pendingFocusIndex ??
+                    (focusedRowKey.value !== null ? findAbsIndex(focusedRowKey.value) : -1)
                 const prevIndex =
                     currentIndex >= 0
                         ? currentIndex > 0
@@ -3510,6 +3538,9 @@ export function useServerTable<
                 const prevRow = getLoadedVirtualRow(prevIndex)
                 if (prevRow) {
                     focusedRowKey.value = prevRow._key
+                    pendingFocusIndex = null
+                } else {
+                    pendingFocusIndex = prevIndex
                 }
                 if (prevIndex < virtualWindow.value.start || prevIndex >= virtualWindow.value.end) {
                     scrollToRow(prevIndex)

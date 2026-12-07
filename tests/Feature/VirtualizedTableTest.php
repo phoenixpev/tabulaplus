@@ -19,6 +19,7 @@ use Tabula\Columns\MoneyColumn;
 use Tabula\Columns\TextColumn;
 use Tabula\Components\Cells\EditableTextCell;
 use Tabula\Contracts\DataSource;
+use Tabula\Contracts\DataSourceResult;
 use Tabula\DataSources\CollectionDataSource;
 use Tabula\DataSources\QueryBuilderDataSource;
 use Tabula\DataSources\ScoutDataSource;
@@ -782,6 +783,135 @@ final class VirtualizedTableTest extends TestCase
             ->assertJsonPath('data.0.cells.order_number', 'ORD-0101');
     }
 
+    public function test_joined_query_builder_deferred_slice_qualifies_tiebreaker_and_selects_base_table_columns(): void
+    {
+        $this->seedOrders(60);
+        $customerId = DB::table('customers')->insertGetId([
+            'name' => 'Ada',
+            'email' => 'ada@example.test',
+            'country' => 'US',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::table('orders')->update(['customer_id' => $customerId]);
+        // Make customer ids differ from order ids so an unqualified `*`/`id` would be visibly wrong.
+        DB::table('customers')->where('id', $customerId)->update(['id' => 9001]);
+        DB::table('orders')->update(['customer_id' => 9001]);
+
+        Route::table('/virtual-joined', VirtualizedJoinedQueryBuilderTable::class)->name('virtual.joined');
+
+        $expected = DB::table('orders')
+            ->orderBy('status', 'desc')
+            ->orderBy('id', 'desc')
+            ->offset(5)
+            ->limit(10)
+            ->pluck('order_number')
+            ->all();
+
+        $response = $this->getJson('/virtual-joined?sort=status&direction=desc&range_offset=5&range_limit=10')
+            ->assertOk()
+            ->assertJsonCount(10, 'data')
+            ->assertJsonPath('meta.total', 60);
+
+        $this->assertSame($expected, $response->json('data.*.cells.order_number'));
+    }
+
+    public function test_distinct_queries_use_direct_window_reads_instead_of_key_only_deferred_slice(): void
+    {
+        $this->seedOrders(80);
+
+        Route::table('/virtual-distinct-qb', VirtualizedDistinctQueryBuilderTable::class)->name('virtual.distinct.qb');
+        Route::table('/virtual-distinct-eloquent', VirtualizedDistinctEloquentTable::class)->name('virtual.distinct.eloquent');
+
+        $expected = DB::table('orders')
+            ->orderBy('status', 'asc')
+            ->orderBy('id', 'asc')
+            ->offset(30)
+            ->limit(20)
+            ->pluck('order_number')
+            ->all();
+
+        foreach (['/virtual-distinct-qb', '/virtual-distinct-eloquent'] as $url) {
+            DB::enableQueryLog();
+            DB::flushQueryLog();
+
+            $res = $this->getJson($url.'?sort=status&direction=asc&range_offset=30&range_limit=20')
+                ->assertOk()
+                ->assertJsonCount(20, 'data')
+                ->assertJsonPath('meta.total', 80);
+
+            $queries = DB::getQueryLog();
+            DB::disableQueryLog();
+
+            $this->assertSame($expected, $res->json('data.*.cells.order_number'));
+
+            foreach ($queries as $entry) {
+                $this->assertStringNotContainsString('"id" in (', strtolower((string) ($entry['query'] ?? '')));
+            }
+        }
+    }
+
+    public function test_scout_virtualized_window_prefers_paginate_over_loading_every_result(): void
+    {
+        $this->seedOrders(10);
+        $orders = Order::query()->orderBy('id')->get()->all();
+
+        $scout = ScoutDataSource::make(static fn () => new class($orders)
+        {
+            /** @param list<Order> $models */
+            public function __construct(private readonly array $models) {}
+
+            public function get(): never
+            {
+                throw new \RuntimeException('get() must not be called when paginate() exists.');
+            }
+
+            public function paginate(int $perPage, string $pageName = 'page', int $page = 1): LengthAwarePaginator
+            {
+                $slice = array_slice($this->models, ($page - 1) * $perPage, $perPage);
+
+                return new LengthAwarePaginator($slice, count($this->models), $perPage, $page);
+            }
+        })->hydrateEloquentUpTo(0);
+
+        $table = new VirtualizedOrdersTable;
+        $ctx = new TableQueryContext(
+            table: $table,
+            config: $table->resolveConfig()->virtualize(true, 50),
+            state: new TableQueryState(search: 'ord', rangeOffset: 3, rangeLimit: 4),
+            request: Request::create('/scout'),
+            visibleColumns: [],
+            visibleFilters: [],
+            endpoint: 'get',
+        );
+
+        $result = $scout->execute($ctx);
+
+        $this->assertSame(10, $result->total);
+        $this->assertSame(
+            array_map(static fn (Order $o): int => $o->id, array_slice($orders, 3, 4)),
+            $result->rows->pluck('id')->all(),
+        );
+    }
+
+    public function test_virtual_range_factory_builds_canonical_window_meta(): void
+    {
+        $rows = new Collection(['a', 'b', 'c']);
+        $result = DataSourceResult::virtualRange($rows, 10, 5, 100);
+
+        $this->assertSame(PaginationMode::None, $result->mode);
+        $this->assertSame(11, $result->from);
+        $this->assertSame(13, $result->to);
+        $this->assertTrue($result->hasMore);
+        $this->assertTrue($result->hasPrevious);
+        $this->assertSame(['offset' => 10, 'limit' => 5, 'total' => 100], $result->virtual);
+
+        $empty = DataSourceResult::virtualRange(new Collection, 500, 50, 140);
+        $this->assertNull($empty->from);
+        $this->assertFalse($empty->hasMore);
+        $this->assertSame(['offset' => 500, 'limit' => 50, 'total' => 140], $empty->virtual);
+    }
+
     private function seedOrders(int $count): void
     {
         for ($i = 1; $i <= $count; $i++) {
@@ -1192,5 +1322,70 @@ final class VirtualizedPrecedenceTable extends AbstractTable
     public function defaultView(Request $request): ?string
     {
         return 'preset:paid_desc';
+    }
+}
+
+final class VirtualizedJoinedQueryBuilderTable extends AbstractTable
+{
+    public function dataSource(): ?DataSource
+    {
+        return QueryBuilderDataSource::make(
+            static fn () => DB::table('orders')->join('customers', 'customers.id', '=', 'orders.customer_id'),
+        );
+    }
+
+    public function configure(TableConfig $config): void
+    {
+        $config->virtualize(true, 50);
+    }
+
+    public function columns(): array
+    {
+        return [
+            TextColumn::make('order_number', 'Order #')->sortable(),
+            TextColumn::make('status', 'Status')->sortable(),
+        ];
+    }
+}
+
+final class VirtualizedDistinctQueryBuilderTable extends AbstractTable
+{
+    public function dataSource(): ?DataSource
+    {
+        return QueryBuilderDataSource::make(static fn () => DB::table('orders')->distinct());
+    }
+
+    public function configure(TableConfig $config): void
+    {
+        $config->virtualize(true, 50);
+    }
+
+    public function columns(): array
+    {
+        return [
+            TextColumn::make('order_number', 'Order #')->sortable(),
+            TextColumn::make('status', 'Status')->sortable(),
+        ];
+    }
+}
+
+final class VirtualizedDistinctEloquentTable extends AbstractTable
+{
+    public function query(): Builder
+    {
+        return Order::query()->distinct();
+    }
+
+    public function configure(TableConfig $config): void
+    {
+        $config->virtualize(true, 50);
+    }
+
+    public function columns(): array
+    {
+        return [
+            TextColumn::make('order_number', 'Order #')->sortable(),
+            TextColumn::make('status', 'Status')->sortable(),
+        ];
     }
 }

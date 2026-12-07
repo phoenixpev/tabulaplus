@@ -1113,31 +1113,19 @@ final class TableQueryEngine
         );
 
         if ($total === 0 || $offset >= $total) {
-            return new DataSourceResult(
-                rows: $query->getModel()->newCollection(),
-                mode: PaginationMode::None,
-                currentPage: 1,
-                perPage: $limit,
-                total: $total,
-                totalIsEstimate: false,
-                totalCapped: false,
-                lastPage: 1,
-                from: null,
-                to: null,
-                nextCursor: null,
-                prevCursor: null,
-                hasMore: false,
-                hasPrevious: $offset > 0 && $total > 0,
-                virtual: [
-                    'offset' => $offset,
-                    'limit' => $limit,
-                    'total' => $total,
-                ],
-            );
+            return DataSourceResult::virtualRange($query->getModel()->newCollection(), $offset, $limit, $total);
         }
 
         $rowKey = $config->getRowKey();
         $qualifiedKey = $query->getModel()->qualifyColumn($rowKey);
+
+        if ((bool) $query->getQuery()->distinct) {
+            // DISTINCT cannot be sliced by key alone (ORDER BY columns must stay selected on
+            // PostgreSQL/MySQL), so read the window directly instead of using a deferred join.
+            $windowRows = (clone $query)->offset($offset)->limit($limit)->get();
+
+            return DataSourceResult::virtualRange($windowRows, $offset, $limit, $total);
+        }
 
         if (! $this->innerQueryNeedsListingSelects($query, $context)) {
             $orderedIds = (clone $query)
@@ -1176,6 +1164,11 @@ final class TableQueryEngine
             $outerBase = $outerQuery->getQuery()
                 ->cloneWithout(['orders', 'limit', 'offset'])
                 ->cloneWithoutBindings(['order']);
+
+            if ($outerBase->columns === null && $outerBase->joins !== null && $outerBase->joins !== []) {
+                $outerBase->select([$query->getModel()->qualifyColumn('*')]);
+            }
+
             $outerQuery->setQuery($outerBase);
 
             $hydratedModels = $this->fetchModelsByOrderedKeys($outerQuery, $qualifiedKey, $orderedIds);
@@ -1184,27 +1177,7 @@ final class TableQueryEngine
 
         $count = $rows->count();
 
-        return new DataSourceResult(
-            rows: $rows,
-            mode: PaginationMode::None,
-            currentPage: 1,
-            perPage: $limit,
-            total: $total,
-            totalIsEstimate: false,
-            totalCapped: false,
-            lastPage: 1,
-            from: $count > 0 ? $offset + 1 : null,
-            to: $count > 0 ? $offset + $count : null,
-            nextCursor: null,
-            prevCursor: null,
-            hasMore: ($offset + $count) < $total,
-            hasPrevious: $offset > 0 && $total > 0,
-            virtual: [
-                'offset' => $offset,
-                'limit' => $limit,
-                'total' => $total,
-            ],
-        );
+        return DataSourceResult::virtualRange($rows, $offset, $limit, $total);
     }
 
     /**
@@ -1851,27 +1824,7 @@ final class TableQueryEngine
                     : new Collection;
                 $count = $rows->count();
 
-                return new DataSourceResult(
-                    rows: $rows,
-                    mode: PaginationMode::None,
-                    currentPage: 1,
-                    perPage: $limit,
-                    total: $total,
-                    totalIsEstimate: false,
-                    totalCapped: false,
-                    lastPage: 1,
-                    from: $count > 0 ? $offset + 1 : null,
-                    to: $count > 0 ? $offset + $count : null,
-                    nextCursor: null,
-                    prevCursor: null,
-                    hasMore: ($offset + $count) < $total,
-                    hasPrevious: $offset > 0 && $total > 0,
-                    virtual: [
-                        'offset' => $offset,
-                        'limit' => $limit,
-                        'total' => $total,
-                    ],
-                );
+                return DataSourceResult::virtualRange($rows, $offset, $limit, $total);
             }
 
             return $this->buildUnpaginatedResult($all, $rowsTotal);

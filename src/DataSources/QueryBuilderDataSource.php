@@ -723,8 +723,24 @@ class QueryBuilderDataSource implements DataSource
         $rowKey = $this->qualifyKeyColumn($query, $context);
 
         if ($lastCol === null || ($lastCol->getAttribute() !== $rowKey && $lastCol->getKey() !== $rowKey)) {
-            $query->orderBy($rowKey, $lastDirection ?? 'asc');
+            $query->orderBy($this->qualifyTiebreakerKey($query, $context, $rowKey), $lastDirection ?? 'asc');
         }
+    }
+
+    /**
+     * Qualify the deterministic row-key tiebreaker on joined queries, leaving subquery aliases
+     * and JSON-path columns untouched (they are not real table columns).
+     */
+    private function qualifyTiebreakerKey(Builder $query, TableQueryContext $context, string $rowKey): string
+    {
+        foreach ($context->visibleColumns as $column) {
+            if (($column->getKey() === $rowKey || $column->getAttribute() === $rowKey)
+                && ($column->isSubqueryAlias() || $column->hasJsonPath())) {
+                return $rowKey;
+            }
+        }
+
+        return $this->resolveQualifiedKeyForSql($query, $rowKey);
     }
 
     private function applyPortableRawSort(Builder $query, string $wrappedExpr, string $direction, ?NullsPosition $nulls): void
@@ -809,32 +825,21 @@ class QueryBuilderDataSource implements DataSource
             /** @var Collection<int, TRow> $emptyRows */
             $emptyRows = new Collection;
 
-            return new DataSourceResult(
-                rows: $emptyRows,
-                mode: PaginationMode::None,
-                currentPage: 1,
-                perPage: $limit,
-                total: $total,
-                totalIsEstimate: false,
-                totalCapped: false,
-                lastPage: 1,
-                from: null,
-                to: null,
-                nextCursor: null,
-                prevCursor: null,
-                hasMore: false,
-                hasPrevious: $offset > 0 && $total > 0,
-                virtual: [
-                    'offset' => $offset,
-                    'limit' => $limit,
-                    'total' => $total,
-                ],
-            );
+            return DataSourceResult::virtualRange($emptyRows, $offset, $limit, $total);
         }
 
         $rowKey = $this->qualifyKeyColumn($query, $context);
         $plainKey = str_contains($rowKey, '.') ? substr($rowKey, strrpos($rowKey, '.') + 1) : $rowKey;
         $qualifiedKey = $this->resolveQualifiedKeyForSql($query, $rowKey);
+
+        if ((bool) $query->distinct) {
+            // DISTINCT cannot be sliced by key alone (ORDER BY columns must stay selected on
+            // PostgreSQL/MySQL), so read the window directly instead of using a deferred join.
+            /** @var Collection<int, TRow> $windowRows */
+            $windowRows = (clone $query)->offset($offset)->limit($limit)->get()->values();
+
+            return DataSourceResult::virtualRange($windowRows, $offset, $limit, $total);
+        }
 
         if (! $this->innerQueryNeedsListingSelects($query, $context)) {
             $orderedIds = (clone $query)
@@ -870,6 +875,14 @@ class QueryBuilderDataSource implements DataSource
                 ->cloneWithout(['orders', 'limit', 'offset'])
                 ->cloneWithoutBindings(['order']);
 
+            if ($outerBase->columns === null && $outerBase->joins !== null && $outerBase->joins !== []) {
+                $fromQualifier = $this->resolveFromQualifier($outerBase);
+
+                if ($fromQualifier !== null) {
+                    $outerBase->select(["{$fromQualifier}.*"]);
+                }
+            }
+
             $fetched = [];
 
             if (count($orderedIds) <= 500) {
@@ -904,27 +917,7 @@ class QueryBuilderDataSource implements DataSource
 
         $count = $rows->count();
 
-        return new DataSourceResult(
-            rows: $rows,
-            mode: PaginationMode::None,
-            currentPage: 1,
-            perPage: $limit,
-            total: $total,
-            totalIsEstimate: false,
-            totalCapped: false,
-            lastPage: 1,
-            from: $count > 0 ? $offset + 1 : null,
-            to: $count > 0 ? $offset + $count : null,
-            nextCursor: null,
-            prevCursor: null,
-            hasMore: ($offset + $count) < $total,
-            hasPrevious: $offset > 0 && $total > 0,
-            virtual: [
-                'offset' => $offset,
-                'limit' => $limit,
-                'total' => $total,
-            ],
-        );
+        return DataSourceResult::virtualRange($rows, $offset, $limit, $total);
     }
 
     private function resolveVirtualizedTotal(Builder $query, TableQueryContext $context): int
@@ -991,25 +984,35 @@ class QueryBuilderDataSource implements DataSource
             return $rowKey;
         }
 
+        $qualifier = $this->resolveFromQualifier($query);
+
+        return $qualifier !== null ? "{$qualifier}.{$rowKey}" : $rowKey;
+    }
+
+    /**
+     * Table name or alias usable to qualify columns of the base FROM clause.
+     */
+    private function resolveFromQualifier(Builder $query): ?string
+    {
         if (! is_string($query->from)) {
-            return $rowKey;
+            return null;
         }
 
         $trimmed = trim($query->from);
 
         if (preg_match('/\s+as\s+([A-Za-z_][A-Za-z0-9_]*)\s*$/i', $trimmed, $matches) === 1) {
-            return "{$matches[1]}.{$rowKey}";
+            return $matches[1];
         }
 
         if (preg_match('/^[A-Za-z_][A-Za-z0-9_.]*\s+([A-Za-z_][A-Za-z0-9_]*)$/', $trimmed, $matches) === 1) {
-            return "{$matches[1]}.{$rowKey}";
+            return $matches[1];
         }
 
         if (preg_match('/^[A-Za-z_][A-Za-z0-9_.]*$/', $trimmed) === 1) {
-            return "{$trimmed}.{$rowKey}";
+            return $trimmed;
         }
 
-        return $rowKey;
+        return null;
     }
 
     private function assertQueryContext(object $context): TableQueryContext
