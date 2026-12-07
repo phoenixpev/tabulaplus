@@ -31,10 +31,12 @@ use App\Tables\Relationships\RelationshipsNestedProductsTable;
 use App\Tables\Relationships\RelationshipsNotesTable;
 use App\Tables\Relationships\RelationshipsOrdersTable;
 use App\Tables\TeamScopedOrdersTable;
+use App\Tables\ThemingShowcaseTable;
 use App\Tables\ViewModesShowcaseTable;
 use App\Tables\ViewsAndIoOrdersTable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
+use Inertia\Inertia;
 use Tabula\Query\TablePrefill;
 use Tabula\TabulaManager;
 
@@ -234,3 +236,50 @@ Route::post('/demo/enterprise/idempotency-test', [DemoEnterpriseController::clas
 
 Route::get('/demo/enterprise/observability', [DemoEnterpriseController::class, 'observability'])
     ->name('demo.enterprise.observability');
+
+Route::table('/demo/theming/table', ThemingShowcaseTable::class)
+    ->name('demo.theming.table');
+
+Route::get('/demo/theming', static fn (Request $request) => Inertia::render('Demo/Theming', [
+    'themingTable' => app(ThemingShowcaseTable::class)->toInertiaProp($request),
+    'composedTable' => app(ThemingShowcaseTable::class)->withUrlPrefix('composed')->toInertiaProp($request),
+    'ejectionReference' => [
+        'publishCommand' => 'php artisan vendor:publish --tag=tabula-components',
+        'diffCommand' => 'php artisan tabula:diff-components --stat',
+        'diffComponentExample' => 'php artisan tabula:diff-components --component=TableToolbar.vue',
+        'defaultEjectedDir' => 'resources/js/vendor/tabula/components',
+        'packageComponentsAlias' => '@tabula/components/*',
+        'viteConfigSnippet' => <<<'TS'
+import { defineConfig } from 'vite'
+import tabula from './vendor/resurgencebird/tabulaplus/resources/js/vite-plugin.mjs'
+
+export default defineConfig({
+    plugins: [
+        tabula({
+            ejectedDir: 'resources/js/vendor/tabula/components',
+        }),
+    ],
+})
+TS,
+        'steps' => [
+            [
+                'step' => 1,
+                'title' => 'Publish package Vue components',
+                'command' => 'php artisan vendor:publish --tag=tabula-components',
+                'description' => 'Copies upstream styled Vue components into resources/js/vendor/tabula/components so you can customize markup or Tailwind classes locally.',
+            ],
+            [
+                'step' => 2,
+                'title' => 'Resolve ejected overrides in Vite',
+                'command' => "tabula({ ejectedDir: 'resources/js/vendor/tabula/components' })",
+                'description' => 'The Vite plugin intercepts @tabula/components/* imports and resolves matching files from ejectedDir before falling back to vendor/resurgencebird/tabulaplus/resources/js/components.',
+            ],
+            [
+                'step' => 3,
+                'title' => 'Audit upstream diffs before upgrading',
+                'command' => 'php artisan tabula:diff-components --stat',
+                'description' => 'Compares locally ejected components against upstream package sources (--stat for summary or --component=TableToolbar.vue for line-by-line diff).',
+            ],
+        ],
+    ],
+]))->name('demo.theming');

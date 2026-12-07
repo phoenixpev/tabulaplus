@@ -86,13 +86,13 @@ describe('DemoLayout.vue', () => {
         document.body.innerHTML = ''
     })
 
-    it('renders all 13 showcase routes as live links with Live badges and Orders Directory back link', () => {
+    it('renders all 14 showcase routes as live links with Live badges and Orders Directory back link', () => {
         const wrapper = mountDemoLayout()
 
         try {
             const nav = wrapper.get('nav[aria-label="Showcase navigation"]')
             const items = nav.findAll('li')
-            expect(items).toHaveLength(13)
+            expect(items).toHaveLength(14)
 
             for (const expected of DEFAULT_DEMO_NAV) {
                 expect(expected.status).toBe('live')
@@ -102,13 +102,14 @@ describe('DemoLayout.vue', () => {
             }
 
             const liveLinks = nav.findAll('a')
-            expect(liveLinks).toHaveLength(13)
+            expect(liveLinks).toHaveLength(14)
             const hrefs = liveLinks.map((link) => link.attributes('href'))
             expect(hrefs).toEqual(DEFAULT_DEMO_NAV.map((item) => item.href))
             expect(hrefs).toContain('/demo/paginated-pages')
             expect(hrefs).toContain('/demo/extending')
             expect(hrefs).toContain('/demo/relationships')
             expect(hrefs).toContain('/demo/enterprise')
+            expect(hrefs).toContain('/demo/theming')
             for (const link of liveLinks) {
                 expect(link.text()).toContain('Live')
                 expect(link.text()).not.toContain('Upcoming')
@@ -190,7 +191,7 @@ describe('DemoLayout.vue', () => {
         }
     })
 
-    it('renders Inertia Link for all 13 showcase routes even if legacy upcoming status is passed', () => {
+    it('renders Inertia Link for all 14 showcase routes even if legacy upcoming status is passed', () => {
         inertiaMocks.page.url = '/demo/orders'
         inertiaMocks.page.props = {
             appName: 'Tabula Showcase',

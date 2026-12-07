@@ -32,6 +32,7 @@ import PaginatedPagesPage, {
 import PrefillPage from '@/Pages/Demo/Prefill.vue'
 import RelationshipsPage from '@/Pages/Demo/Relationships.vue'
 import TeamOrdersPage from '@/Pages/Demo/TeamOrders.vue'
+import ThemingPage from '@/Pages/Demo/Theming.vue'
 import ViewModesPage from '@/Pages/Demo/ViewModes.vue'
 import ViewsAndIoPage from '@/Pages/Demo/ViewsAndIo.vue'
 import {
@@ -61,6 +62,7 @@ import type {
     RelationshipsNotesTableCells,
     RelationshipsOrdersTableCells,
     TeamScopedOrdersTableCells,
+    ThemingShowcaseTableCells,
     ViewModesShowcaseTableCells,
     ViewsAndIoOrdersTableCells,
 } from '@/types/tabula'
@@ -143,6 +145,7 @@ const ALL_DEMO_PAGE_KEYS: readonly DemoPageKey[] = [
     'teamOrders',
     'relationships',
     'enterprise',
+    'theming',
 ]
 
 function createTestQueryClient(): QueryClient {
@@ -327,7 +330,7 @@ describe('DemoFeatureChecklist.vue', () => {
 })
 
 describe('DEMO_PAGE_FEATURES catalog and Headless isolation', () => {
-    it('defines non-empty verified feature groups for all 14 demo pages', () => {
+    it('defines non-empty verified feature groups for all 15 demo pages', () => {
         expect(Object.keys(DEMO_PAGE_FEATURES).sort()).toEqual([...ALL_DEMO_PAGE_KEYS].sort())
 
         for (const key of ALL_DEMO_PAGE_KEYS) {
@@ -370,7 +373,7 @@ describe('DEMO_PAGE_FEATURES catalog and Headless isolation', () => {
     })
 })
 
-describe('All 14 Demo pages render DemoFeatureChecklist', () => {
+describe('All 15 Demo pages render DemoFeatureChecklist', () => {
     beforeEach(() => {
         window.history.replaceState({}, '', '/demo/orders')
         resetPaginatedPagesShowcaseState()
@@ -727,6 +730,39 @@ describe('All 14 Demo pages render DemoFeatureChecklist', () => {
             wrapper,
             'enterprise',
             '[data-tabula-table="policy_orders"]',
+        )
+    })
+
+    it('renders retracted checklist on Theming.vue', async () => {
+        type Cells = TabulaCellRecord<ThemingShowcaseTableCells>
+        const wrapper = mountWithPlugins(ThemingPage, {
+            themingTable: makeSmokePayload<Cells>(
+                'theming_showcase',
+                'themingTable',
+                '/demo/theming/table',
+            ),
+            composedTable: {
+                ...makeSmokePayload<Cells>(
+                    'theming_showcase',
+                    'composedTable',
+                    '/demo/theming/table',
+                ),
+                schema: {
+                    ...makeSmokePayload<Cells>(
+                        'theming_showcase',
+                        'composedTable',
+                        '/demo/theming/table',
+                    ).schema,
+                    url_param_prefix: 'composed',
+                },
+            },
+            transport: createMockTransport<TableRow<Cells>>(),
+            composedTransport: createMockTransport<TableRow<Cells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            wrapper,
+            'theming',
+            '[data-tabula-table="theming_showcase"]',
         )
     })
 })

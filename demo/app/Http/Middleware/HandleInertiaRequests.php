@@ -180,6 +180,13 @@ class HandleInertiaRequests extends Middleware
                 'milestone' => 'M9',
                 'description' => 'Policies, Guardrails, AutoColumns, Observability & CLI',
             ],
+            [
+                'key' => 'theming',
+                'label' => 'Components & Theming',
+                'href' => '/demo/theming',
+                'milestone' => 'M10',
+                'description' => 'Design Tokens, TabulaPlugin, Primitives, Slots & Ejection',
+            ],
         ];
 
         return array_map(

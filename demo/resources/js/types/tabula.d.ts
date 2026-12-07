@@ -466,6 +466,26 @@ export interface TeamScopedOrdersTableFilters {
 export type TeamScopedOrdersTableRow = TableRow<TeamScopedOrdersTableCells>;
 export type TeamScopedOrdersTablePayload = TableInitialPayload<TeamScopedOrdersTableCells, TeamScopedOrdersTableRow>;
 
+export interface ThemingShowcaseTableCells {
+    order_number: string | null;
+    customer_name: string | null;
+    status: string | null;
+    category: string | null;
+    amount_cents: number | null;
+    items_count: number | null;
+    is_priority: boolean;
+    ordered_at: string | null;
+}
+
+export interface ThemingShowcaseTableFilters {
+    status?: string | null | undefined;
+    category?: string | null | undefined;
+    is_priority?: boolean | null | undefined;
+}
+
+export type ThemingShowcaseTableRow = TableRow<ThemingShowcaseTableCells>;
+export type ThemingShowcaseTablePayload = TableInitialPayload<ThemingShowcaseTableCells, ThemingShowcaseTableRow>;
+
 export interface ViewModesShowcaseTableCells {
     order_number: string | null;
     customer_avatar: string | null;
