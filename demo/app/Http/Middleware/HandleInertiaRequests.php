@@ -187,6 +187,13 @@ class HandleInertiaRequests extends Middleware
                 'milestone' => 'M10',
                 'description' => 'Design Tokens, TabulaPlugin, Primitives, Slots & Ejection',
             ],
+            [
+                'key' => 'stress-test',
+                'label' => '1M+ Stress Test',
+                'href' => '/demo/stress-test',
+                'milestone' => 'Scale',
+                'description' => '1.05M Shipments, 5.35M Total Rows & Cursor Telemetry',
+            ],
         ];
 
         return array_map(

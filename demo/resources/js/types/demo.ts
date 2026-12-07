@@ -133,6 +133,58 @@ export type DemoPageKey =
     | 'relationships'
     | 'enterprise'
     | 'theming'
+    | 'stressTest'
+
+export type StressPaginationMode = 'cursor' | 'simple' | 'offset'
+export type StressCountStrategy = 'capped' | 'estimated' | 'cached' | 'exact'
+
+export interface DemoStressDatasetStats {
+    ready: boolean
+    seeded: boolean
+    connection: 'stress'
+    total_rows: number
+    shipments_total: number
+    shipments_active: number
+    shipments_trashed: number
+    legs: number
+    tag_assignments: number
+    customs_declarations: number
+    audit_notes: number
+    organizations: number
+    warehouses: number
+    carriers: number
+    regions: number
+    tag_definitions: number
+    db_size_bytes: number | null
+}
+
+export interface DemoStressConfigState {
+    pagination_mode: StressPaginationMode
+    count_strategy: StressCountStrategy
+    allowed_pagination_modes: readonly StressPaginationMode[]
+    allowed_count_strategies: readonly StressCountStrategy[]
+}
+
+export interface DemoStressBenchmarkItem {
+    key:
+        | 'cursor_first_page'
+        | 'filtered_multi_column'
+        | 'prefix_reference_search'
+        | 'sorted_high_value'
+        | 'row_detail_hydration'
+    label: string
+    description: string
+    duration_ms: number
+    query_count: number
+    rows_returned: number
+}
+
+export interface DemoStressBenchmarkReport {
+    ran_at: string
+    total_duration_ms: number
+    total_queries: number
+    benchmarks: DemoStressBenchmarkItem[]
+}
 
 export interface DemoEjectionCommandRef {
     step: number
@@ -369,6 +421,15 @@ export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
         href: '/demo/theming',
         milestone: 'M10',
         description: 'Design Tokens, TabulaPlugin, Primitives, Slots & Ejection',
+        status: 'live',
+        active: false,
+    },
+    {
+        key: 'stress-test',
+        label: '1M+ Stress Test',
+        href: '/demo/stress-test',
+        milestone: 'Scale',
+        description: '1.05M Shipments, 5.35M Total Rows & Cursor Telemetry',
         status: 'live',
         active: false,
     },

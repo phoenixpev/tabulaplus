@@ -44,6 +44,18 @@ return [
             'transaction_mode' => 'DEFERRED',
         ],
 
+        'stress' => [
+            'driver' => 'sqlite',
+            'url' => env('STRESS_DB_URL'),
+            'database' => env('STRESS_DB_DATABASE', database_path('stress.sqlite')),
+            'prefix' => '',
+            'foreign_key_constraints' => env('STRESS_DB_FOREIGN_KEYS', true),
+            'busy_timeout' => 15000,
+            'journal_mode' => 'WAL',
+            'synchronous' => 'NORMAL',
+            'transaction_mode' => 'DEFERRED',
+        ],
+
         'mysql' => [
             'driver' => 'mysql',
             'url' => env('DB_URL'),
