@@ -3561,6 +3561,8 @@ export function useServerTable<
         undoToasts: tableActions.undoToasts,
         executeUndo: tableActions.executeUndo,
         dismissUndo: tableActions.dismissUndo,
+        actionToasts: tableActions.actionToasts,
+        dismissActionToast: tableActions.dismissActionToast,
         quickCreateValues: tableActions.quickCreateValues,
         quickCreateErrors: tableActions.quickCreateErrors,
         isCreatingRow: tableActions.isCreatingRow,

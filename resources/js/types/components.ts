@@ -472,6 +472,14 @@ export interface UndoToastItem {
     error: string | null
 }
 
+export type ActionToastTone = 'success' | 'info' | 'warning' | 'error'
+
+export interface ActionToastItem {
+    id: string
+    message: string
+    tone: ActionToastTone
+}
+
 export interface UseServerTableReturn<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > {
@@ -654,6 +662,8 @@ export interface UseServerTableReturn<
     undoToasts: Readonly<Ref<readonly UndoToastItem[]>>
     executeUndo: (token: string) => Promise<void>
     dismissUndo: (token: string) => void
+    actionToasts: Readonly<Ref<readonly ActionToastItem[]>>
+    dismissActionToast: (id: string) => void
     quickCreateValues: Ref<Record<string, unknown>>
     quickCreateErrors: Readonly<Ref<Record<string, string[]>>>
     isCreatingRow: ComputedRef<boolean>

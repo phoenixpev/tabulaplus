@@ -11,6 +11,8 @@ import {
 } from '../transports/types'
 import { isSameOriginSafeUrl, sanitizeSafeUrl } from '../utils/url'
 import type {
+    ActionToastItem,
+    ActionToastTone,
     FrontendActionEvent,
     ManagedModalState,
     PendingActionDialogState,
@@ -120,6 +122,8 @@ export interface UseTableActionsReturn<
     registerUndoToast: (undo: UndoTokenPayload) => void
     executeUndo: (token: string) => Promise<void>
     dismissUndo: (token: string) => void
+    actionToasts: Readonly<Ref<readonly ActionToastItem[]>>
+    dismissActionToast: (id: string) => void
     quickCreateValues: Ref<Record<string, unknown>>
     quickCreateErrors: Readonly<Ref<Record<string, string[]>>>
     isCreatingRow: ComputedRef<boolean>
@@ -297,6 +301,58 @@ function stripErrorKeyPrefix(key: string, prefixes: readonly string[]): string {
     return key
 }
 
+const DEFAULT_ACTION_TOAST_DURATION_MS = 3500
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+    if (
+        typeof navigator !== 'undefined' &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === 'function'
+    ) {
+        try {
+            await navigator.clipboard.writeText(text)
+            return true
+        } catch {
+            // Fall back to execCommand when Clipboard API is denied or unavailable.
+        }
+    }
+
+    if (
+        typeof document === 'undefined' ||
+        !document.body ||
+        typeof document.execCommand !== 'function'
+    ) {
+        return false
+    }
+
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.setAttribute('readonly', '')
+    textarea.setAttribute('aria-hidden', 'true')
+    textarea.style.position = 'fixed'
+    textarea.style.top = '0'
+    textarea.style.left = '-9999px'
+    textarea.style.opacity = '0'
+
+    const previousFocus =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null
+
+    document.body.appendChild(textarea)
+    try {
+        textarea.focus({ preventScroll: true })
+        textarea.select()
+        textarea.setSelectionRange?.(0, text.length)
+        return Boolean(document.execCommand('copy'))
+    } catch {
+        return false
+    } finally {
+        textarea.remove()
+        if (previousFocus?.isConnected) {
+            previousFocus.focus({ preventScroll: true })
+        }
+    }
+}
+
 export function useTableActions<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 >(
@@ -331,6 +387,10 @@ export function useTableActions<
     const undoToasts = shallowRef<readonly UndoToastItem[]>([])
     let undoTicker: ReturnType<typeof setInterval> | undefined
 
+    const actionToasts = shallowRef<readonly ActionToastItem[]>([])
+    const actionToastTimers = new Map<string, ReturnType<typeof setTimeout>>()
+    let actionToastSeq = 0
+
     const quickCreateValues = ref<Record<string, unknown>>(
         buildQuickCreateFieldValues(
             options.schema.value.quick_create?.fields ?? [],
@@ -364,9 +424,17 @@ export function useTableActions<
         }
     }
 
+    function clearActionToastTimers(): void {
+        for (const timer of actionToastTimers.values()) {
+            clearTimeout(timer)
+        }
+        actionToastTimers.clear()
+    }
+
     onScopeDispose(() => {
         clearBatchPollTimer()
         clearUndoTicker()
+        clearActionToastTimers()
         clearPrintIframes()
         batchPollSeq++
         summarySeq++
@@ -1029,6 +1097,29 @@ export function useTableActions<
         }
     }
 
+    function dismissActionToast(id: string): void {
+        const timer = actionToastTimers.get(id)
+        if (timer !== undefined) {
+            clearTimeout(timer)
+            actionToastTimers.delete(id)
+        }
+        actionToasts.value = actionToasts.value.filter((item) => item.id !== id)
+    }
+
+    function pushActionToast(
+        message: string,
+        tone: ActionToastTone = 'success',
+        durationMs = DEFAULT_ACTION_TOAST_DURATION_MS,
+    ): string {
+        const id = `action-toast-${++actionToastSeq}`
+        actionToasts.value = [...actionToasts.value, { id, message, tone }]
+        const timer = setTimeout(() => {
+            dismissActionToast(id)
+        }, durationMs)
+        actionToastTimers.set(id, timer)
+        return id
+    }
+
     async function handleActionResult(result: ActionResult, contextRowKey?: string): Promise<void> {
         if (result.clear_selection) {
             clearSelection()
@@ -1183,29 +1274,42 @@ export function useTableActions<
         event: FrontendActionEvent<TCells>,
         row?: TableRow<TCells>,
     ): Promise<void> {
-        if (eventName === 'tabula:clipboard' || eventName === 'clipboard') {
+        if (
+            eventName === 'tabula:copy-to-clipboard' ||
+            eventName === 'tabula:clipboard' ||
+            eventName === 'clipboard'
+        ) {
             const rowMeta = row?._action_meta?.[action.key]
             const colKey =
                 typeof event.data['column'] === 'string' ? event.data['column'] : null
             const rawCopy =
                 rowMeta?.copy ??
                 event.data['copy'] ??
-                event.data['text'] ??
                 event.data['value'] ??
+                event.data['text'] ??
                 (colKey !== null && row ? row.cells[colKey] : undefined)
 
             if (rawCopy !== undefined && rawCopy !== null) {
-                const text = String(rawCopy)
-                if (
-                    typeof navigator !== 'undefined' &&
-                    navigator.clipboard &&
-                    typeof navigator.clipboard.writeText === 'function'
-                ) {
-                    try {
-                        await navigator.clipboard.writeText(text)
-                    } catch {
-                        // Ignore clipboard permission errors cleanly.
-                    }
+                const copied = await copyTextToClipboard(String(rawCopy))
+                if (copied) {
+                    const message =
+                        typeof event.data['message'] === 'string' &&
+                        event.data['message'].trim() !== ''
+                            ? event.data['message']
+                            : 'Copied to clipboard.'
+                    pushActionToast(message, 'success')
+                    options.onActionResult?.({
+                        ok: true,
+                        status: 'success',
+                        message,
+                        refresh: 'none',
+                        clear_selection: false,
+                        redirect: null,
+                        download: null,
+                        undo: null,
+                        row: null,
+                        meta: {},
+                    })
                 }
             }
             return
@@ -2041,6 +2145,8 @@ export function useTableActions<
         registerUndoToast,
         executeUndo,
         dismissUndo,
+        actionToasts: actionToasts as Readonly<Ref<readonly ActionToastItem[]>>,
+        dismissActionToast,
         quickCreateValues,
         quickCreateErrors: quickCreateErrors as Readonly<Ref<Record<string, string[]>>>,
         isCreatingRow: computed(() => isCreatingRow.value),

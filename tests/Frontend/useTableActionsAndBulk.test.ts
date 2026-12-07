@@ -1,7 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, nextTick } from 'vue'
+import { defineComponent, h, nextTick, ref } from 'vue'
 import DataTable from '../../resources/js/components/DataTable.vue'
+import TableUndoToast from '../../resources/js/components/TableUndoToast.vue'
 import {
     TableHttpError,
     createColumnSchema,
@@ -9,6 +10,7 @@ import {
     createTablePayload,
     createTableRow,
 } from '../../resources/js/testing'
+import type { UndoToastItem, UseServerTableReturn } from '../../resources/js/types/components'
 import type { ActionSchema } from '../../resources/js/types/schema'
 import type { TableHttpClient, TableHttpRequest, TableHttpResponse } from '../../resources/js/types/transport'
 
@@ -1476,5 +1478,503 @@ describe('useTableActions, TableBulkBar, TableActionModal, TableManagedModal, Ta
         expect(nestedWrap.find('[data-tabula-managed-modal]').exists()).toBe(false)
 
         nestedWrap.unmount()
+    })
+
+    it('handles ClipboardAction (tabula:copy-to-clipboard) via TableRowContextMenu, emits onActionResult, and shows auto-dismissing action toast', async () => {
+        const originalClipboard = Object.getOwnPropertyDescriptor(window.navigator, 'clipboard')
+        const writeText = vi.fn().mockResolvedValue(undefined)
+        Object.defineProperty(window.navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText },
+        })
+
+        const transport = createMockTransport()
+        const onActionResult = vi.fn()
+        const payload = createTablePayload({
+            schema: {
+                name: 'orders_clipboard',
+                capabilities: { context_menu: true },
+                row_actions: [
+                    createSampleAction({
+                        key: 'copy_order_ref',
+                        label: 'Copy Order Ref',
+                        icon: 'clipboard',
+                        type: 'frontend',
+                        frontend: { event: 'tabula:copy-to-clipboard', data: {} },
+                    }),
+                ],
+            },
+            columns: [createColumnSchema({ key: 'reference', label: 'Order Ref' })],
+            rows: [
+                createTableRow({
+                    _key: 'ord_1',
+                    cells: { reference: 'ORD-2026-0001' },
+                    _action_meta: {
+                        copy_order_ref: {
+                            data: {
+                                value: 'ORD-2026-0001',
+                                message: 'Order reference copied.',
+                            },
+                        },
+                    },
+                }),
+            ],
+        })
+
+        const wrapper = mount(DataTable, {
+            attachTo: document.body,
+            props: {
+                initial: payload,
+                transport,
+                options: { syncUrl: false, onActionResult },
+            },
+        })
+
+        try {
+            await wrapper.find('[data-tabula-row="ord_1"]').trigger('contextmenu', { clientX: 40, clientY: 50 })
+            await vi.dynamicImportSettled()
+            await flushPromises()
+
+            vi.useFakeTimers()
+
+            await wrapper.find('[data-tabula-context-item="copy_order_ref"]').trigger('click')
+            await flushPromises()
+
+            expect(writeText).toHaveBeenCalledTimes(1)
+            expect(writeText).toHaveBeenCalledWith('ORD-2026-0001')
+            expect(onActionResult).toHaveBeenCalledWith({
+                ok: true,
+                status: 'success',
+                message: 'Order reference copied.',
+                refresh: 'none',
+                clear_selection: false,
+                redirect: null,
+                download: null,
+                undo: null,
+                row: null,
+                meta: {},
+            })
+
+            const toast = wrapper.find('[data-tabula-action-toast]')
+            expect(toast.exists()).toBe(true)
+            expect(toast.attributes('role')).toBe('status')
+            expect(toast.attributes('aria-live')).toBe('polite')
+            expect(toast.attributes('data-tabula-toast-tone')).toBe('success')
+            expect(toast.text()).toContain('Order reference copied.')
+
+            // Auto-dismisses after 3500ms
+            vi.advanceTimersByTime(3499)
+            await nextTick()
+            expect(wrapper.find('[data-tabula-action-toast]').exists()).toBe(true)
+
+            vi.advanceTimersByTime(1)
+            await nextTick()
+            expect(wrapper.find('[data-tabula-action-toast]').exists()).toBe(false)
+
+            // Re-trigger and test manual dismiss button
+            await wrapper.find('[data-tabula-row="ord_1"]').trigger('contextmenu', { clientX: 40, clientY: 50 })
+            await flushPromises()
+            await wrapper.find('[data-tabula-context-item="copy_order_ref"]').trigger('click')
+            await flushPromises()
+
+            const secondToast = wrapper.find('[data-tabula-action-toast]')
+            expect(secondToast.exists()).toBe(true)
+            await secondToast.find('[data-tabula-action-toast-dismiss]').trigger('click')
+            await nextTick()
+            expect(wrapper.find('[data-tabula-action-toast]').exists()).toBe(false)
+        } finally {
+            wrapper.unmount()
+            if (originalClipboard) {
+                Object.defineProperty(window.navigator, 'clipboard', originalClipboard)
+            } else {
+                Reflect.deleteProperty(window.navigator, 'clipboard')
+            }
+        }
+    })
+
+    it('falls back to readonly offscreen textarea + document.execCommand(copy), cleans up on throw, restores focus, and suppresses toast on failure', async () => {
+        const originalClipboard = Object.getOwnPropertyDescriptor(window.navigator, 'clipboard')
+        const originalExecCommand = Object.getOwnPropertyDescriptor(document, 'execCommand')
+
+        const makeClipboardPayload = () =>
+            createTablePayload({
+                schema: {
+                    name: 'orders_fallback',
+                    row_actions: [
+                        createSampleAction({
+                            key: 'copy_order_ref',
+                            label: 'Copy Order Ref',
+                            type: 'frontend',
+                            frontend: { event: 'tabula:copy-to-clipboard', data: {} },
+                        }),
+                        createSampleAction({
+                            key: 'copy_col_default',
+                            label: 'Copy Col Default',
+                            type: 'frontend',
+                            frontend: {
+                                event: 'tabula:copy-to-clipboard',
+                                data: { column: 'reference', text: 'FROM-TEXT' },
+                            },
+                        }),
+                    ],
+                },
+                columns: [createColumnSchema({ key: 'reference', label: 'Order Ref' })],
+                rows: [
+                    createTableRow({
+                        _key: 'ord_1',
+                        cells: { reference: 'ORD-2026-0001' },
+                        _action_meta: {
+                            copy_order_ref: {
+                                data: {
+                                    value: 'ORD-2026-0001',
+                                    text: 'FALLBACK-TEXT',
+                                    message: 'Order reference copied.',
+                                },
+                            },
+                            copy_col_default: {
+                                data: {
+                                    message: '   ',
+                                },
+                            },
+                        },
+                    }),
+                ],
+            })
+
+        try {
+            // 1) navigator.clipboard is undefined -> execCommand('copy') succeeds, restores connected focus, removes textarea
+            Object.defineProperty(window.navigator, 'clipboard', {
+                configurable: true,
+                value: undefined,
+            })
+
+            const observedSnapshots: Array<{
+                value: string
+                readonlyAttr: boolean
+                ariaHidden: string | null
+                position: string
+                left: string
+                activeDuringExec: boolean
+            }> = []
+            const execCommandSpy = vi.fn((command: string) => {
+                const textarea = document.body.querySelector('textarea')
+                if (textarea) {
+                    observedSnapshots.push({
+                        value: textarea.value,
+                        readonlyAttr: textarea.hasAttribute('readonly'),
+                        ariaHidden: textarea.getAttribute('aria-hidden'),
+                        position: textarea.style.position,
+                        left: textarea.style.left,
+                        activeDuringExec: document.activeElement === textarea,
+                    })
+                }
+                return command === 'copy'
+            })
+            Object.defineProperty(document, 'execCommand', {
+                configurable: true,
+                value: execCommandSpy,
+            })
+
+            const onActionResult = vi.fn()
+            const wrapper = mount(DataTable, {
+                attachTo: document.body,
+                props: {
+                    initial: makeClipboardPayload(),
+                    transport: createMockTransport(),
+                    options: { syncUrl: false, onActionResult },
+                },
+            })
+
+            const rowCopyBtn = wrapper.find('[data-tabula-row="ord_1"] [data-tabula-action="copy_order_ref"]')
+            ;(rowCopyBtn.element as HTMLElement).focus()
+            expect(document.activeElement).toBe(rowCopyBtn.element)
+
+            await rowCopyBtn.trigger('click')
+            await flushPromises()
+
+            expect(execCommandSpy).toHaveBeenCalledWith('copy')
+            expect(observedSnapshots).toHaveLength(1)
+            expect(observedSnapshots[0]).toEqual({
+                value: 'ORD-2026-0001',
+                readonlyAttr: true,
+                ariaHidden: 'true',
+                position: 'fixed',
+                left: '-9999px',
+                activeDuringExec: true,
+            })
+            expect(document.body.querySelector('textarea')).toBeNull()
+            expect(document.activeElement).toBe(rowCopyBtn.element)
+            expect(wrapper.find('[data-tabula-action-toast]').text()).toContain('Order reference copied.')
+            expect(onActionResult).toHaveBeenCalledTimes(1)
+
+            // Blank message falls back to default 'Copied to clipboard.' and event.data['text'] resolves when value/copy absent
+            await wrapper.find('[data-tabula-row="ord_1"] [data-tabula-action="copy_col_default"]').trigger('click')
+            await flushPromises()
+            const toasts = wrapper.findAll('[data-tabula-action-toast]')
+            expect(toasts).toHaveLength(2)
+            expect(toasts[1]?.text()).toContain('Copied to clipboard.')
+            expect(observedSnapshots[1]?.value).toBe('FROM-TEXT')
+            expect(execCommandSpy).toHaveBeenCalledTimes(2)
+            wrapper.unmount()
+
+            // 2) navigator.clipboard.writeText rejects -> falls back to execCommand('copy') and succeeds
+            const rejectingWrite = vi.fn().mockRejectedValue(new Error('NotAllowedError'))
+            Object.defineProperty(window.navigator, 'clipboard', {
+                configurable: true,
+                value: { writeText: rejectingWrite },
+            })
+            execCommandSpy.mockClear()
+
+            const rejectFallbackResult = vi.fn()
+            const rejectWrapper = mount(DataTable, {
+                attachTo: document.body,
+                props: {
+                    initial: makeClipboardPayload(),
+                    transport: createMockTransport(),
+                    options: { syncUrl: false, onActionResult: rejectFallbackResult },
+                },
+            })
+
+            await rejectWrapper.find('[data-tabula-row="ord_1"] [data-tabula-action="copy_order_ref"]').trigger('click')
+            await flushPromises()
+
+            expect(rejectingWrite).toHaveBeenCalledWith('ORD-2026-0001')
+            expect(execCommandSpy).toHaveBeenCalledWith('copy')
+            expect(document.body.querySelector('textarea')).toBeNull()
+            expect(rejectWrapper.find('[data-tabula-action-toast]').text()).toContain('Order reference copied.')
+            expect(rejectFallbackResult).toHaveBeenCalledTimes(1)
+            rejectWrapper.unmount()
+
+            // 3) execCommand throws -> textarea cleaned up in finally, no toast, no onActionResult
+            Object.defineProperty(document, 'execCommand', {
+                configurable: true,
+                value: vi.fn(() => {
+                    throw new Error('Copy blocked')
+                }),
+            })
+            const throwResult = vi.fn()
+            const throwWrapper = mount(DataTable, {
+                attachTo: document.body,
+                props: {
+                    initial: makeClipboardPayload(),
+                    transport: createMockTransport(),
+                    options: { syncUrl: false, onActionResult: throwResult },
+                },
+            })
+
+            await throwWrapper.find('[data-tabula-row="ord_1"] [data-tabula-action="copy_order_ref"]').trigger('click')
+            await flushPromises()
+
+            expect(document.body.querySelector('textarea')).toBeNull()
+            expect(throwWrapper.find('[data-tabula-action-toast]').exists()).toBe(false)
+            expect(throwResult).not.toHaveBeenCalled()
+            throwWrapper.unmount()
+
+            // 4) execCommand returns false -> no toast, no onActionResult
+            Object.defineProperty(document, 'execCommand', {
+                configurable: true,
+                value: vi.fn(() => false),
+            })
+            const falseResult = vi.fn()
+            const falseWrapper = mount(DataTable, {
+                attachTo: document.body,
+                props: {
+                    initial: makeClipboardPayload(),
+                    transport: createMockTransport(),
+                    options: { syncUrl: false, onActionResult: falseResult },
+                },
+            })
+
+            await falseWrapper.find('[data-tabula-row="ord_1"] [data-tabula-action="copy_order_ref"]').trigger('click')
+            await flushPromises()
+
+            expect(document.body.querySelector('textarea')).toBeNull()
+            expect(falseWrapper.find('[data-tabula-action-toast]').exists()).toBe(false)
+            expect(falseResult).not.toHaveBeenCalled()
+            falseWrapper.unmount()
+
+            // 5) navigator.clipboard undefined AND execCommand unavailable -> no toast, no onActionResult
+            Object.defineProperty(window.navigator, 'clipboard', {
+                configurable: true,
+                value: undefined,
+            })
+            Object.defineProperty(document, 'execCommand', {
+                configurable: true,
+                value: undefined,
+            })
+            const unavailResult = vi.fn()
+            const unavailWrapper = mount(DataTable, {
+                attachTo: document.body,
+                props: {
+                    initial: makeClipboardPayload(),
+                    transport: createMockTransport(),
+                    options: { syncUrl: false, onActionResult: unavailResult },
+                },
+            })
+
+            await unavailWrapper.find('[data-tabula-row="ord_1"] [data-tabula-action="copy_order_ref"]').trigger('click')
+            await flushPromises()
+
+            expect(unavailWrapper.find('[data-tabula-action-toast]').exists()).toBe(false)
+            expect(unavailResult).not.toHaveBeenCalled()
+            unavailWrapper.unmount()
+        } finally {
+            if (originalClipboard) {
+                Object.defineProperty(window.navigator, 'clipboard', originalClipboard)
+            } else {
+                Reflect.deleteProperty(window.navigator, 'clipboard')
+            }
+            if (originalExecCommand) {
+                Object.defineProperty(document, 'execCommand', originalExecCommand)
+            } else {
+                Reflect.deleteProperty(document, 'execCommand')
+            }
+        }
+    })
+
+    it('renders undo and action toasts together and keeps TableUndoToast compatible with partial mocks', async () => {
+        const executeUndo = vi.fn().mockResolvedValue(undefined)
+        const dismissUndo = vi.fn()
+        const undoToasts = ref<readonly UndoToastItem[]>([
+            {
+                token: 'undo_partial_1',
+                label: 'Archived item',
+                expiresAt: new Date(Date.now() + 30_000).toISOString(),
+                expiresAtMs: Date.now() + 30_000,
+                remainingSeconds: 30,
+                isExecuting: false,
+                error: null,
+            },
+        ])
+
+        const partialMock = {
+            undoToasts,
+            executeUndo,
+            dismissUndo,
+        } as unknown as UseServerTableReturn
+
+        const partialWrapper = mount(TableUndoToast, {
+            props: { table: partialMock },
+        })
+
+        const undoCard = partialWrapper.find('[data-tabula-undo-toast] [data-tabula-undo-token="undo_partial_1"]')
+        expect(undoCard.exists()).toBe(true)
+        expect(undoCard.text()).toContain('Archived item')
+        expect(partialWrapper.find('[data-tabula-action-toast]').exists()).toBe(false)
+
+        await undoCard.find('button[aria-label="Close"]').trigger('click')
+        expect(dismissUndo).toHaveBeenCalledWith('undo_partial_1')
+        partialWrapper.unmount()
+
+        // Full mock with both undoToasts and actionToasts simultaneously
+        const dismissActionToast = vi.fn()
+        const fullMock = {
+            undoToasts,
+            executeUndo,
+            dismissUndo,
+            actionToasts: ref([
+                { id: 'action-toast-1', message: 'Order reference copied.', tone: 'success' as const },
+            ]),
+            dismissActionToast,
+        } as unknown as UseServerTableReturn
+
+        const bothWrapper = mount(TableUndoToast, {
+            props: { table: fullMock },
+        })
+        expect(bothWrapper.find('[data-tabula-undo-toast] [data-tabula-undo-token="undo_partial_1"]').exists()).toBe(true)
+        const actionToast = bothWrapper.find('[data-tabula-action-toast][data-tabula-action-toast-id="action-toast-1"]')
+        expect(actionToast.exists()).toBe(true)
+        expect(actionToast.text()).toContain('Order reference copied.')
+        await actionToast.find('[data-tabula-action-toast-dismiss]').trigger('click')
+        expect(dismissActionToast).toHaveBeenCalledWith('action-toast-1')
+        bothWrapper.unmount()
+    })
+
+    it('resolves rawCopy in priority order across clipboard event aliases and clears toast timers on unmount', async () => {
+        const originalClipboard = Object.getOwnPropertyDescriptor(window.navigator, 'clipboard')
+        const writeText = vi.fn().mockResolvedValue(undefined)
+        Object.defineProperty(window.navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText },
+        })
+
+        const payload = createTablePayload({
+            schema: {
+                name: 'orders_priority',
+                row_actions: [
+                    createSampleAction({
+                        key: 'copy_meta',
+                        label: 'Copy Meta',
+                        type: 'frontend',
+                        frontend: {
+                            event: 'tabula:copy-to-clipboard',
+                            data: { copy: 'FROM-DATA-COPY', value: 'FROM-DATA-VALUE', text: 'FROM-DATA-TEXT' },
+                        },
+                    }),
+                    createSampleAction({
+                        key: 'copy_data_copy',
+                        label: 'Copy Data Copy',
+                        type: 'frontend',
+                        frontend: {
+                            event: 'tabula:clipboard',
+                            data: { copy: 'FROM-DATA-COPY', value: 'FROM-DATA-VALUE', text: 'FROM-DATA-TEXT' },
+                        },
+                    }),
+                    createSampleAction({
+                        key: 'copy_col_only',
+                        label: 'Copy Col Only',
+                        type: 'frontend',
+                        frontend: {
+                            event: 'clipboard',
+                            data: { column: 'reference' },
+                        },
+                    }),
+                ],
+            },
+            columns: [createColumnSchema({ key: 'reference', label: 'Order Ref' })],
+            rows: [
+                createTableRow({
+                    _key: 'ord_1',
+                    cells: { reference: 'CELL-REF-1' },
+                    _action_meta: {
+                        copy_meta: { copy: 'META-COPY-1' },
+                    },
+                }),
+            ],
+        })
+
+        vi.useFakeTimers()
+        const wrapper = mount(DataTable, {
+            attachTo: document.body,
+            props: {
+                initial: payload,
+                transport: createMockTransport(),
+                options: { syncUrl: false },
+            },
+        })
+
+        try {
+            await wrapper.find('[data-tabula-row="ord_1"] [data-tabula-action="copy_meta"]').trigger('click')
+            await flushPromises()
+            expect(writeText).toHaveBeenNthCalledWith(1, 'META-COPY-1')
+
+            await wrapper.find('[data-tabula-row="ord_1"] [data-tabula-action="copy_data_copy"]').trigger('click')
+            await flushPromises()
+            expect(writeText).toHaveBeenNthCalledWith(2, 'FROM-DATA-COPY')
+
+            await wrapper.find('[data-tabula-row="ord_1"] [data-tabula-action="copy_col_only"]').trigger('click')
+            await flushPromises()
+            expect(writeText).toHaveBeenNthCalledWith(3, 'CELL-REF-1')
+
+            expect(vi.getTimerCount()).toBeGreaterThanOrEqual(3)
+            wrapper.unmount()
+            expect(vi.getTimerCount()).toBe(0)
+        } finally {
+            if (originalClipboard) {
+                Object.defineProperty(window.navigator, 'clipboard', originalClipboard)
+            } else {
+                Reflect.deleteProperty(window.navigator, 'clipboard')
+            }
+        }
     })
 })
