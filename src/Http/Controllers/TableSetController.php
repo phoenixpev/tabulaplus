@@ -1951,6 +1951,16 @@ final class TableSetController
             }
         }
 
+        if (array_key_exists('page', $filtered)) {
+            $sanitizedPage = $this->sanitizePageNumber($filtered['page'], $config, $filtered['per_page'] ?? null);
+
+            if ($sanitizedPage !== null) {
+                $filtered['page'] = $sanitizedPage;
+            } else {
+                unset($filtered['page']);
+            }
+        }
+
         $this->resolveStateManager()->resolveForTable($config)->put($request, $table->name(), $filtered);
 
         return response()->json([
@@ -1994,9 +2004,12 @@ final class TableSetController
 
         $sanitized = SavedViewData::sanitizeState($validated['state'], $config, $visibleColumns, $visibleFilters, $table, $request, $builder);
 
-        if (isset($validated['state']['page']) && is_numeric($validated['state']['page'])) {
-            $page = max(1, min($config->getMaxPage(), (int) $validated['state']['page']));
-            $sanitized['page'] = $page;
+        if (array_key_exists('page', $validated['state'])) {
+            $page = $this->sanitizePageNumber($validated['state']['page'], $config, $sanitized['per_page'] ?? null);
+
+            if ($page !== null) {
+                $sanitized['page'] = $page;
+            }
         }
 
         if (isset($validated['state']['cursor']) && is_string($validated['state']['cursor']) && $validated['state']['cursor'] !== '') {
@@ -2013,6 +2026,29 @@ final class TableSetController
             'snapshot_id' => $snapshotId,
             'url' => $url,
         ], 201);
+    }
+
+    /**
+     * Validate and clamp persisted/snapshot page integers to prevent 64-bit offset multiplication overflow.
+     */
+    private function sanitizePageNumber(mixed $rawPage, TableConfig $config, mixed $rawPerPage = null): ?int
+    {
+        if ((! is_int($rawPage) && ! is_string($rawPage)) || filter_var($rawPage, FILTER_VALIDATE_INT) === false) {
+            return null;
+        }
+
+        $perPage = (is_int($rawPerPage) || is_string($rawPerPage)) && filter_var($rawPerPage, FILTER_VALIDATE_INT) !== false
+            ? max(1, (int) $rawPerPage)
+            : 1;
+
+        $safeMaxPage = intdiv(PHP_INT_MAX, max(1, $perPage, $config->getMaxPerPage()));
+        $page = min($safeMaxPage, max(1, (int) $rawPage));
+
+        if ($config->getMaxPage() !== null) {
+            $page = min($config->getMaxPage(), $page);
+        }
+
+        return $page;
     }
 
     /**

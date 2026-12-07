@@ -784,6 +784,13 @@ export interface FilterSlotProps {
     setValue: (value: FilterValue) => void
 }
 
+export interface TableSkeletonProps {
+    rows?: number | undefined
+    columns?: number | undefined
+    maxHeight?: string | number | null | undefined
+    ui?: DataTableUiClasses | undefined
+}
+
 export interface DataTableProps<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > {
@@ -794,6 +801,10 @@ export interface DataTableProps<
     views?: Record<string, TableComponentEntry> | undefined
     ui?: DataTableUiClasses | undefined
     variant?: 'default' | 'embedded' | undefined
+    skeletonRows?: number | undefined
+    skeletonColumns?: number | undefined
+    topScrollbar?: boolean | undefined
+    maxHeight?: string | number | null | undefined
 }
 
 export interface DataTableEmits<

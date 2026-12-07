@@ -951,6 +951,7 @@ final class TablePrefillTest extends TestCase
             {
                 $config->perPageOptions([10, 25, 50])
                     ->defaultPerPage(10)
+                    ->maxPage(10000)
                     ->allowMultiSort(false)
                     ->allowSavedViews(true)
                     ->guardrails(static fn ($g) => $g->maxFilterCount(2)->maxSearchTerms(2));

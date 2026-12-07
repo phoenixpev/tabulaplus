@@ -17,11 +17,13 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
+use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionContext;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\ActionResult;
 use Tabula\Actions\BulkEditAction;
+use Tabula\DataSources\EloquentDataSource;
 use Tabula\Events\TableActionExecuted;
 use Tabula\Filters\Filter;
 use Tabula\Query\TableExecutionContext;
@@ -133,6 +135,7 @@ final class RunBulkActionJob implements ShouldQueue
             $processed = 0;
             $affectedKeys = [];
             $lastResult = ActionResult::success();
+            $connectionName = $this->resolveTransactionConnectionName($table);
 
             $query->chunkById(max(1, $this->chunkSize), function (EloquentCollection $chunk) use (
                 $table,
@@ -143,6 +146,7 @@ final class RunBulkActionJob implements ShouldQueue
                 $action,
                 $actionContext,
                 $executor,
+                $connectionName,
                 &$processed,
                 &$affectedKeys,
                 &$lastResult,
@@ -173,7 +177,7 @@ final class RunBulkActionJob implements ShouldQueue
                 };
 
                 if ($action->isTransactional()) {
-                    DB::transaction($executeChunk);
+                    ($connectionName !== null ? DB::connection($connectionName) : DB::connection())->transaction($executeChunk);
                 } else {
                     $executeChunk();
                 }
@@ -370,5 +374,20 @@ final class RunBulkActionJob implements ShouldQueue
         $ttl = $config->get('tabula.exports.queue.ttl_minutes', 60);
 
         return is_int($ttl) || is_numeric($ttl) ? max(1, (int) $ttl) : 60;
+    }
+
+    private function resolveTransactionConnectionName(AbstractTable $table): ?string
+    {
+        $dataSource = $table->dataSource();
+
+        if ($dataSource !== null && ! $dataSource instanceof EloquentDataSource) {
+            return null;
+        }
+
+        try {
+            return $table->query()->getConnection()->getName();
+        } catch (Throwable) {
+            return null;
+        }
     }
 }

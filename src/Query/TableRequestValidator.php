@@ -134,7 +134,8 @@ final class TableRequestValidator
             $unknownFilterKeys = [];
         }
 
-        $validator = $this->makeValidator($rawInput, $rules, $unknownFilterKeys, $config);
+        $effectivePerPage = $this->resolveEffectivePerPage($rawInput, $perPageConfig['options'], $perPageConfig['default']);
+        $validator = $this->makeValidator($rawInput, $rules, $unknownFilterKeys, $config, $effectivePerPage);
 
         if ($validator->fails()) {
             if (! $isWebPageVisit) {
@@ -150,6 +151,7 @@ final class TableRequestValidator
                 $request,
                 $targetMode,
                 $perPageConfig['options'],
+                $perPageConfig['default'],
             );
         } else {
             /** @var array<string, mixed> $validated */
@@ -206,7 +208,8 @@ final class TableRequestValidator
             $unknownFilterKeys = [];
         }
 
-        $validator = $this->makeValidator($rawInput, $rules, $unknownFilterKeys, $config);
+        $effectivePerPage = $this->resolveEffectivePerPage($rawInput, $perPageConfig['options'], $perPageConfig['default']);
+        $validator = $this->makeValidator($rawInput, $rules, $unknownFilterKeys, $config, $effectivePerPage);
 
         if ($validator->fails()) {
             throw new ValidationException($validator);
@@ -517,32 +520,36 @@ final class TableRequestValidator
         $normalized = $this->normalizeRawInput($input, $visibleFilters);
         $sanitized = [];
 
-        if (array_key_exists('page', $normalized) && $normalized['page'] !== null) {
-            $rawPage = $normalized['page'];
-
-            if (is_int($rawPage) || (is_string($rawPage) && ctype_digit($rawPage))) {
-                $page = (int) $rawPage;
-
-                if ($page >= 1 && $page <= $config->getMaxPage()) {
-                    $sanitized['page'] = $page;
-                }
-            }
-        }
+        $prefillTargetMode = $this->resolveTargetViewMode(
+            array_merge($baseState, $normalized),
+            $authorizedTabs,
+            $modeConfig,
+        );
+        $perPageConfig = TableViewMode::resolvePerPageConfig($config, $prefillTargetMode);
 
         if (array_key_exists('per_page', $normalized) && $normalized['per_page'] !== null) {
             $rawPerPage = $normalized['per_page'];
 
-            if (is_int($rawPerPage) || (is_string($rawPerPage) && ctype_digit($rawPerPage))) {
+            if ((is_int($rawPerPage) || is_string($rawPerPage)) && filter_var($rawPerPage, FILTER_VALIDATE_INT) !== false) {
                 $perPage = (int) $rawPerPage;
-                $prefillTargetMode = $this->resolveTargetViewMode(
-                    array_merge($baseState, $normalized),
-                    $authorizedTabs,
-                    $modeConfig,
-                );
-                $perPageConfig = TableViewMode::resolvePerPageConfig($config, $prefillTargetMode);
 
                 if (in_array($perPage, $perPageConfig['options'], true)) {
                     $sanitized['per_page'] = $perPage;
+                }
+            }
+        }
+
+        if (array_key_exists('page', $normalized) && $normalized['page'] !== null) {
+            $rawPage = $normalized['page'];
+
+            if ((is_int($rawPage) || is_string($rawPage)) && filter_var($rawPage, FILTER_VALIDATE_INT) !== false) {
+                $page = (int) $rawPage;
+                $effectivePerPage = max(1, (int) ($sanitized['per_page'] ?? $baseState['per_page'] ?? $perPageConfig['default']));
+                $safeMaxPage = intdiv(PHP_INT_MAX, $effectivePerPage);
+                $maxPage = $config->getMaxPage();
+
+                if ($page >= 1 && $page <= $safeMaxPage && ($maxPage === null || $page <= $maxPage)) {
+                    $sanitized['page'] = $page;
                 }
             }
         }
@@ -1161,8 +1168,15 @@ final class TableRequestValidator
             $authorizedTabs,
         );
 
+        $pageRules = ['nullable', 'integer', 'min:1'];
+        $maxPage = $config->getMaxPage();
+
+        if ($maxPage !== null) {
+            $pageRules[] = 'max:'.$maxPage;
+        }
+
         $rules = [
-            'page' => ['nullable', 'integer', 'min:1', 'max:'.$config->getMaxPage()],
+            'page' => $pageRules,
             'cursor' => ['nullable', 'string', 'max:512'],
             'per_page' => ['nullable', 'integer', Rule::in($perPageOptions ?? $config->getPerPageOptions())],
             'sort' => ['nullable', 'array', 'max:'.$maxSort],
@@ -1241,14 +1255,30 @@ final class TableRequestValidator
         array $rules,
         array $unknownFilterKeys,
         ?TableConfig $config = null,
+        int $effectivePerPage = 1,
     ): \Illuminate\Validation\Validator {
         $validator = Validator::make($rawInput, $rules);
         $guardrails = $config?->resolveGuardrails();
 
-        if ($unknownFilterKeys !== [] || $guardrails !== null) {
-            $validator->after(static function (\Illuminate\Validation\Validator $v) use ($rawInput, $unknownFilterKeys, $guardrails): void {
+        if ($unknownFilterKeys !== [] || $guardrails !== null || array_key_exists('page', $rawInput)) {
+            $safeMaxPage = intdiv(PHP_INT_MAX, max(1, $effectivePerPage));
+
+            $validator->after(static function (\Illuminate\Validation\Validator $v) use ($rawInput, $unknownFilterKeys, $guardrails, $safeMaxPage): void {
                 foreach ($unknownFilterKeys as $unknownKey) {
                     $v->errors()->add("filters.{$unknownKey}", "Unknown filter [{$unknownKey}].");
+                }
+
+                $rawPage = $rawInput['page'] ?? null;
+
+                if (
+                    (is_int($rawPage) || is_string($rawPage))
+                    && filter_var($rawPage, FILTER_VALIDATE_INT) !== false
+                ) {
+                    $page = (int) $rawPage;
+
+                    if ($page > $safeMaxPage && ! $v->errors()->has('page')) {
+                        $v->errors()->add('page', "The page field must not be greater than {$safeMaxPage}.");
+                    }
                 }
 
                 if ($guardrails === null) {
@@ -1307,6 +1337,7 @@ final class TableRequestValidator
         Request $request,
         ?TableViewMode $targetMode = null,
         array $allowedPerPageOptions = [],
+        ?int $defaultPerPage = null,
     ): array {
         $behavior = $this->resolveInvalidWebQueryBehavior();
 
@@ -1339,11 +1370,24 @@ final class TableRequestValidator
             unset($cleaned['filters'][$unknownKey]);
         }
 
-        $retry = Validator::make($cleaned, $rules);
+        $resolvedDefaultPerPage = max(1, $defaultPerPage ?? TableViewMode::resolvePerPageConfig($config, $targetMode)['default']);
+        $retry = $this->makeValidator(
+            $cleaned,
+            $rules,
+            [],
+            $config,
+            $this->resolveEffectivePerPage($cleaned, $allowedPerPageOptions, $resolvedDefaultPerPage),
+        );
 
         if ($retry->fails()) {
             $cleaned = $this->stripFailedKeys($cleaned, $retry->errors()->keys(), collapseFilters: true);
-            $retry = Validator::make($cleaned, $rules);
+            $retry = $this->makeValidator(
+                $cleaned,
+                $rules,
+                [],
+                $config,
+                $this->resolveEffectivePerPage($cleaned, $allowedPerPageOptions, $resolvedDefaultPerPage),
+            );
         }
 
         if ($retry->fails()) {
@@ -1354,6 +1398,27 @@ final class TableRequestValidator
         $validated = $retry->validated();
 
         return $validated;
+    }
+
+    /**
+     * Resolve the effective per-page divisor used to compute the integer-overflow ceiling for `page`.
+     *
+     * @param  array<string, mixed>  $input
+     * @param  list<int>  $perPageOptions
+     */
+    private function resolveEffectivePerPage(array $input, array $perPageOptions, int $defaultPerPage): int
+    {
+        $rawPerPage = $input['per_page'] ?? null;
+
+        if ((is_int($rawPerPage) || is_string($rawPerPage)) && filter_var($rawPerPage, FILTER_VALIDATE_INT) !== false) {
+            $perPage = (int) $rawPerPage;
+
+            if (in_array($perPage, $perPageOptions, true)) {
+                return max(1, $perPage);
+            }
+        }
+
+        return max(1, $defaultPerPage);
     }
 
     /**
