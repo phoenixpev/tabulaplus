@@ -166,6 +166,17 @@ class ScoutDataSource implements DataSource
                 $ids = $keysCollection->all();
 
                 if ($mode === PaginationMode::None) {
+                    if ($queryContext->config->isVirtualized()) {
+                        $offset = max(0, $queryContext->state->rangeOffset ?? 0);
+                        $limit = max(1, $queryContext->state->rangeLimit ?? $queryContext->config->getVirtualChunkSize());
+                        $total = count($ids);
+                        $sliceIds = $offset < $total ? array_slice($ids, $offset, $limit) : [];
+                        /** @var Collection<int, TRow> $rows */
+                        $rows = $this->hydrateIdsInOrder($queryContext, $sliceIds);
+
+                        return $this->virtualizedUnpaginatedResult($rows, $offset, $limit, $total);
+                    }
+
                     /** @var Collection<int, TRow> $rows */
                     $rows = $this->hydrateIdsInOrder($queryContext, $ids);
 
@@ -201,6 +212,55 @@ class ScoutDataSource implements DataSource
         }
 
         if ($mode === PaginationMode::None) {
+            if ($queryContext->config->isVirtualized()) {
+                $offset = max(0, $queryContext->state->rangeOffset ?? 0);
+                $limit = max(1, $queryContext->state->rangeLimit ?? $queryContext->config->getVirtualChunkSize());
+
+                if (method_exists($scoutBuilder, 'get')) {
+                    /** @var Collection<int, TRow> $allRows */
+                    $allRows = collect($scoutBuilder->get())->values();
+                    $total = $allRows->count();
+                    /** @var Collection<int, TRow> $rows */
+                    $rows = $offset < $total
+                        ? $allRows->slice($offset, $limit)->values()
+                        : new Collection;
+
+                    return $this->virtualizedUnpaginatedResult($rows, $offset, $limit, $total);
+                }
+
+                $firstPageIndex = intdiv($offset, $limit);
+                $lastPageIndex = intdiv($offset + $limit - 1, $limit);
+                $firstPaginator = $scoutBuilder->paginate($limit, 'page', $firstPageIndex + 1);
+                $total = method_exists($firstPaginator, 'total') ? (int) $firstPaginator->total() : 0;
+
+                if ($offset >= $total && method_exists($firstPaginator, 'total')) {
+                    /** @var Collection<int, TRow> $emptyRows */
+                    $emptyRows = new Collection;
+
+                    return $this->virtualizedUnpaginatedResult($emptyRows, $offset, $limit, $total);
+                }
+
+                $combined = collect($firstPaginator->items())->values()->all();
+
+                if ($lastPageIndex > $firstPageIndex) {
+                    $secondPaginator = $scoutBuilder->paginate($limit, 'page', $lastPageIndex + 1);
+
+                    foreach ($secondPaginator->items() as $item) {
+                        $combined[] = $item;
+                    }
+                }
+
+                if (! method_exists($firstPaginator, 'total')) {
+                    $total = count($combined);
+                }
+
+                $localOffset = $offset - ($firstPageIndex * $limit);
+                /** @var Collection<int, TRow> $rows */
+                $rows = collect(array_slice($combined, $localOffset, $limit))->values();
+
+                return $this->virtualizedUnpaginatedResult($rows, $offset, $limit, $total);
+            }
+
             if (method_exists($scoutBuilder, 'get')) {
                 /** @var Collection<int, TRow> $rows */
                 $rows = collect($scoutBuilder->get())->values();
@@ -383,7 +443,19 @@ class ScoutDataSource implements DataSource
         }
 
         $keyCol = $this->keyColumn !== '' ? $this->keyColumn : $context->config->getRowKey();
-        $models = $eloquent->whereIn($eloquent->getModel()->qualifyColumn($keyCol), $orderedIds)->get();
+        $qualifiedKey = $eloquent->getModel()->qualifyColumn($keyCol);
+        $models = [];
+
+        if (count($orderedIds) <= 500) {
+            $models = $eloquent->whereIn($qualifiedKey, $orderedIds)->get()->all();
+        } else {
+            foreach (array_chunk($orderedIds, 500) as $idChunk) {
+                foreach ((clone $eloquent)->whereIn($qualifiedKey, $idChunk)->get() as $model) {
+                    $models[] = $model;
+                }
+            }
+        }
+
         $byId = [];
 
         foreach ($models as $model) {
@@ -399,6 +471,37 @@ class ScoutDataSource implements DataSource
         }
 
         return new Collection($ordered);
+    }
+
+    /**
+     * @param  Collection<int, TRow>  $rows
+     * @return DataSourceResult<TRow>
+     */
+    private function virtualizedUnpaginatedResult(Collection $rows, int $offset, int $limit, int $total): DataSourceResult
+    {
+        $count = $rows->count();
+
+        return new DataSourceResult(
+            rows: $rows,
+            mode: PaginationMode::None,
+            currentPage: 1,
+            perPage: $limit,
+            total: $total,
+            totalIsEstimate: false,
+            totalCapped: false,
+            lastPage: 1,
+            from: $count > 0 ? $offset + 1 : null,
+            to: $count > 0 ? $offset + $count : null,
+            nextCursor: null,
+            prevCursor: null,
+            hasMore: ($offset + $count) < $total,
+            hasPrevious: $offset > 0 && $total > 0,
+            virtual: [
+                'offset' => $offset,
+                'limit' => $limit,
+                'total' => $total,
+            ],
+        );
     }
 
     /**

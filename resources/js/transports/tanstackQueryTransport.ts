@@ -18,6 +18,7 @@ import { createDefaultHttpClient } from './httpClient'
 import {
     buildTableGetUrl,
     createBaseTransportWriteMethods,
+    createConnectionFetchRange,
     insertRowIntoPayload,
 } from './types'
 
@@ -280,6 +281,7 @@ export function createTanStackQueryTransport(
                     )
                 },
                 refresh,
+                fetchRange: createConnectionFetchRange(context),
                 prefetchPage,
             }
         },

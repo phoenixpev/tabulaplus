@@ -480,6 +480,18 @@ export interface ActionToastItem {
     tone: ActionToastTone
 }
 
+export interface VirtualWindowState {
+    start: number
+    end: number
+    total: number
+}
+
+export interface VirtualChunkStats {
+    loadedChunks: number
+    inflight: number
+    cachedRows: number
+}
+
 export interface UseServerTableReturn<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > {
@@ -737,6 +749,9 @@ export interface UseServerTableReturn<
     compareModalRows: Readonly<Ref<readonly TableRow<TCells>[] | null>>
     openCompareModal: (rows?: readonly TableRow<TCells>[]) => void
     closeCompareModal: () => void
+    virtualWindow: ComputedRef<VirtualWindowState>
+    scrollToRow: (index: number) => void
+    virtualChunkStats: ComputedRef<VirtualChunkStats>
 }
 
 export interface ViewModeComponentProps<

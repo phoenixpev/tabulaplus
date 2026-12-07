@@ -208,7 +208,13 @@ export interface ColumnComponentSchema {
     interactions: ColumnComponentInteractionSchema[]
 }
 
-export type IncludeSection = 'schema' | 'counts' | 'summaries' | 'groups' | 'charts'
+export type IncludeSection = 'schema' | 'counts' | 'summaries' | 'groups' | 'charts' | 'rows'
+
+export interface VirtualizationSchema {
+    enabled: boolean
+    chunk_size: number
+    row_height: number | null
+}
 
 export interface ColumnSchema {
     key: string
@@ -463,6 +469,7 @@ export interface TableSchema {
     auto_load_on_scroll?: boolean | undefined
     top_scrollbar?: boolean | undefined
     max_height?: string | null | undefined
+    virtualization?: VirtualizationSchema | null | undefined
     count_strategy?: CountStrategy | undefined
     per_page_options: number[]
     default_per_page: number

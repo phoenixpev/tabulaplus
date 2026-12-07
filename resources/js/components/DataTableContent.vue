@@ -347,10 +347,17 @@ const useBuiltInTableGrid = computed<boolean>(
     () => tableState.viewMode.value === 'table' && !hasCustomTableViewOverride.value,
 )
 
-const effectiveMaxHeight = computed<string | null>(() =>
-    normalizeMaxHeight(
-        props.maxHeight !== undefined ? props.maxHeight : tableState.schema.value.max_height,
-    ),
+const isVirtualized = computed<boolean>(
+    () =>
+        tableState.schema.value.virtualization?.enabled === true &&
+        tableState.schema.value.pagination_mode === 'none',
+)
+
+const effectiveMaxHeight = computed<string | null>(
+    () =>
+        normalizeMaxHeight(
+            props.maxHeight !== undefined ? props.maxHeight : tableState.schema.value.max_height,
+        ) ?? (isVirtualized.value ? '600px' : null),
 )
 
 const isInfiniteScrollEnabled = computed<boolean>(
@@ -750,6 +757,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             :is-loading-more="tableState.isLoadingMore.value"
             :date-paginated="tableState.isDatePaginated.value"
             :query-state="tableState.queryState.value"
+            :virtual-window="tableState.virtualWindow.value"
             :ui="effectiveUi"
             @first-page="tableState.firstPage()"
             @previous-page="tableState.previousPage()"

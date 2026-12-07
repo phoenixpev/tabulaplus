@@ -33,6 +33,8 @@ final readonly class TableQueryState
         public ?string $dateStart = null,
         public ?string $dateEnd = null,
         public ?string $datePeriod = null,
+        public ?int $rangeOffset = null,
+        public ?int $rangeLimit = null,
     ) {}
 
     /**

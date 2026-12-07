@@ -1,0 +1,1468 @@
+import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, effectScope, nextTick, ref, type EffectScope } from 'vue'
+import DataTable from '../../resources/js/components/DataTable.vue'
+import TablePagination from '../../resources/js/components/TablePagination.vue'
+import { useServerTable } from '../../resources/js/composables/useServerTable'
+import {
+    createColumnSchema,
+    createFilterSchema,
+    createMockTransport,
+    createTablePayload,
+    createTableRow,
+} from '../../resources/js/testing'
+import { createFetchTransport } from '../../resources/js/transports/fetchTransport'
+import { createDefaultHttpClient } from '../../resources/js/transports/httpClient'
+import { createInertiaTransport } from '../../resources/js/transports/inertiaTransport'
+import { createTanStackQueryTransport } from '../../resources/js/transports/tanstackQueryTransport'
+import { buildFlatQueryParams, insertRowIntoPayload } from '../../resources/js/transports/types'
+import {
+    computeScrollTopForRow,
+    computeVirtualMetrics,
+    DEFAULT_VIRTUAL_OVERSCAN,
+    MAX_VIRTUAL_SCROLL_HEIGHT,
+    VIRTUAL_ROW_HEIGHT_BY_DENSITY,
+} from '../../resources/js/utils/virtualScroll'
+import type { ActionSchema, ColumnComponentInteractionSchema } from '../../resources/js/types/schema'
+import type {
+    TableHttpClient,
+    TableHttpRequest,
+    TableHttpResponse,
+} from '../../resources/js/types/transport'
+import type { TableRefreshPayload, TableRow } from '../../resources/js/types/wire'
+
+const { mockRouter } = vi.hoisted(() => ({
+    mockRouter: {
+        get: vi.fn(),
+        reload: vi.fn(),
+        prefetch: vi.fn(),
+        visit: vi.fn(),
+    },
+}))
+
+vi.mock('@inertiajs/vue3', async () => {
+    const vue = await import('vue')
+    return {
+        router: mockRouter,
+        Link: vue.defineComponent({
+            name: 'InertiaLinkStub',
+            props: { href: { type: String, required: true } },
+            setup(props, { attrs, slots }) {
+                return () => vue.h('a', { ...attrs, href: props.href }, slots['default']?.())
+            },
+        }),
+    }
+})
+
+vi.mock('virtual:tabula-env', () => ({
+    hasTanStackQuery: false,
+    createTanStackQueryTransport: undefined,
+}))
+
+const TOTAL_MILLION_ROWS = 1_050_012
+
+function makeRowsSlice(start: number, count: number): TableRow<{ id: number; name: string }>[] {
+    return Array.from({ length: count }, (_, idx) => {
+        const rowNum = start + idx + 1
+        return createTableRow({
+            _key: `row-${rowNum}`,
+            cells: {
+                id: rowNum,
+                name: `User ${rowNum}`,
+            },
+        })
+    })
+}
+
+function createDeferred<T>() {
+    let resolve!: (value: T | PromiseLike<T>) => void
+    let reject!: (reason?: unknown) => void
+    const promise = new Promise<T>((res, rej) => {
+        resolve = res
+        reject = rej
+    })
+    return { promise, resolve, reject }
+}
+
+function makeEditAction(): Extract<ActionSchema, { type: 'function' }> {
+    return {
+        key: 'mark_reviewed',
+        label: 'Mark Reviewed',
+        icon: null,
+        type: 'function',
+        variant: 'secondary',
+        confirm: null,
+        fields: [],
+        route: null,
+        frontend: null,
+        modal: null,
+    }
+}
+
+async function waitForRaf(): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 35))
+    await flushPromises()
+    await nextTick()
+}
+
+describe('Row Virtualization and Chunked Range Loading', () => {
+    const activeScopes: EffectScope[] = []
+
+    function createScopedTable(
+        ...args: Parameters<typeof useServerTable>
+    ): {
+        scope: EffectScope
+        table: ReturnType<typeof useServerTable>
+    } {
+        const scope = effectScope()
+        activeScopes.push(scope)
+        let instance: ReturnType<typeof useServerTable> | undefined
+        scope.run(() => {
+            instance = useServerTable(...args)
+        })
+        if (!instance) {
+            throw new Error('Failed to create scoped table.')
+        }
+        return { scope, table: instance }
+    }
+
+    beforeEach(() => {
+        window.history.replaceState(null, '', '/')
+        localStorage.clear()
+        sessionStorage.clear()
+        document.body.innerHTML = ''
+        mockRouter.get.mockReset()
+        mockRouter.reload.mockReset()
+        mockRouter.prefetch.mockReset()
+        mockRouter.visit.mockReset()
+    })
+
+    afterEach(() => {
+        while (activeScopes.length > 0) {
+            activeScopes.pop()?.stop()
+        }
+        vi.useRealTimers()
+        vi.restoreAllMocks()
+        vi.unstubAllGlobals()
+    })
+
+    it('computes scaled scroll metrics accurately for 1,050,012 rows and preserves unscaled math for small tables', () => {
+        expect(MAX_VIRTUAL_SCROLL_HEIGHT).toBe(10_000_000)
+        expect(DEFAULT_VIRTUAL_OVERSCAN).toBe(10)
+        expect(VIRTUAL_ROW_HEIGHT_BY_DENSITY).toEqual({
+            compact: 36,
+            comfortable: 44,
+            spacious: 56,
+        })
+
+        // Unscaled table (100 rows x 44px = 4,400px <= 10M)
+        const unscaledMid = computeVirtualMetrics({
+            total: 100,
+            rowHeight: 44,
+            viewportHeight: 440,
+            scrollTop: 880,
+            overscan: 10,
+        })
+        expect(unscaledMid.physicalHeight).toBe(4400)
+        expect(unscaledMid.visibleStart).toBe(20)
+        expect(unscaledMid.visibleEnd).toBe(30)
+        expect(unscaledMid.renderStart).toBe(10)
+        expect(unscaledMid.renderEnd).toBe(40)
+        expect(unscaledMid.topSpacerHeight).toBe(440)
+        expect(unscaledMid.bottomSpacerHeight).toBe(2640)
+
+        // Scaled table: 1,050,012 rows x 44px = 46,200,528px -> capped at 10,000,000px
+        const viewportHeight = 600
+        const rowHeight = 44
+        const topMetrics = computeVirtualMetrics({
+            total: TOTAL_MILLION_ROWS,
+            rowHeight,
+            viewportHeight,
+            scrollTop: 0,
+        })
+        expect(topMetrics.totalLogicalHeight).toBe(TOTAL_MILLION_ROWS * rowHeight)
+        expect(topMetrics.physicalHeight).toBe(MAX_VIRTUAL_SCROLL_HEIGHT)
+        expect(topMetrics.visibleStart).toBe(0)
+        expect(topMetrics.renderStart).toBe(0)
+        expect(topMetrics.topSpacerHeight).toBe(0)
+        expect(
+            topMetrics.topSpacerHeight +
+                (topMetrics.renderEnd - topMetrics.renderStart) * rowHeight +
+                topMetrics.bottomSpacerHeight,
+        ).toBe(MAX_VIRTUAL_SCROLL_HEIGHT)
+
+        // Bottom scroll maps directly to the last row (index TOTAL_MILLION_ROWS - 1)
+        const bottomScrollTop = computeScrollTopForRow({
+            index: TOTAL_MILLION_ROWS - 1,
+            total: TOTAL_MILLION_ROWS,
+            rowHeight,
+            viewportHeight,
+        })
+        expect(bottomScrollTop).toBe(MAX_VIRTUAL_SCROLL_HEIGHT - viewportHeight)
+
+        const bottomMetrics = computeVirtualMetrics({
+            total: TOTAL_MILLION_ROWS,
+            rowHeight,
+            viewportHeight,
+            scrollTop: bottomScrollTop,
+        })
+        expect(bottomMetrics.visibleEnd).toBe(TOTAL_MILLION_ROWS)
+        expect(bottomMetrics.renderEnd).toBe(TOTAL_MILLION_ROWS)
+        expect(bottomMetrics.bottomSpacerHeight).toBe(0)
+        expect(
+            bottomMetrics.topSpacerHeight +
+                (bottomMetrics.renderEnd - bottomMetrics.renderStart) * rowHeight +
+                bottomMetrics.bottomSpacerHeight,
+        ).toBe(MAX_VIRTUAL_SCROLL_HEIGHT)
+
+        // Middle target row round-trips cleanly
+        const midRowTop = computeScrollTopForRow({
+            index: 450_200,
+            total: TOTAL_MILLION_ROWS,
+            rowHeight,
+            viewportHeight,
+        })
+        const midMetrics = computeVirtualMetrics({
+            total: TOTAL_MILLION_ROWS,
+            rowHeight,
+            viewportHeight,
+            scrollTop: midRowTop,
+        })
+        expect(midMetrics.visibleStart).toBe(450_200)
+        expect(
+            midMetrics.topSpacerHeight +
+                (midMetrics.renderEnd - midMetrics.renderStart) * rowHeight +
+                midMetrics.bottomSpacerHeight,
+        ).toBe(MAX_VIRTUAL_SCROLL_HEIGHT)
+    })
+
+    it('builds virtualized payloads, range query params, and insertRow meta cleanly without altering non-virtualized none mode', () => {
+        const nonVirtualized = createTablePayload({
+            schema: { pagination_mode: 'none' },
+            rows: makeRowsSlice(0, 3),
+        })
+        expect(nonVirtualized.schema.virtualization).toEqual({
+            enabled: false,
+            chunk_size: 200,
+            row_height: null,
+        })
+        expect(nonVirtualized.schema.max_height).toBeNull()
+        expect(nonVirtualized.meta).not.toHaveProperty('virtual')
+
+        const virtualized = createTablePayload({
+            schema: { virtualization: { enabled: true, chunk_size: 200 } },
+            rows: makeRowsSlice(0, 200),
+            meta: { total: TOTAL_MILLION_ROWS },
+        })
+        expect(virtualized.schema.pagination_mode).toBe('none')
+        expect(virtualized.schema.max_height).toBe('600px')
+        expect(virtualized.schema.virtualization).toEqual({
+            enabled: true,
+            chunk_size: 200,
+            row_height: null,
+        })
+        expect(virtualized.meta).toMatchObject({
+            mode: 'none',
+            per_page: 200,
+            total: TOTAL_MILLION_ROWS,
+            from: 1,
+            to: 200,
+            has_more: true,
+            has_previous: false,
+            virtual: {
+                offset: 0,
+                limit: 200,
+                total: TOTAL_MILLION_ROWS,
+            },
+        })
+
+        const params = buildFlatQueryParams(virtualized.state, ['rows'], {
+            paginationMode: 'none',
+            rangeOffset: 400,
+            rangeLimit: 200,
+        })
+        expect(params.get('range_offset')).toBe('400')
+        expect(params.get('range_limit')).toBe('200')
+        expect(params.getAll('include[]')).toEqual(['rows'])
+        expect(params.has('page')).toBe(false)
+        expect(params.has('per_page')).toBe(false)
+
+        const inserted = insertRowIntoPayload(
+            virtualized,
+            createTableRow({ _key: 'new-row', cells: { id: 9999999, name: 'New' } }),
+        )
+        expect(inserted.meta.mode).toBe('none')
+        if (inserted.meta.mode === 'none') {
+            expect(inserted.meta.total).toBe(TOTAL_MILLION_ROWS + 1)
+            expect(inserted.meta.per_page).toBe(200)
+            expect(inserted.meta.virtual?.total).toBe(TOTAL_MILLION_ROWS + 1)
+        }
+    })
+
+    it('renders only visible + overscan rows in DOM with fixed height, scaled spacers, and virtual position indicator for 1,050,012 rows', async () => {
+        const transport = createMockTransport()
+        const payload = createTablePayload({
+            schema: {
+                name: 'million_users',
+                locale: 'en-US',
+                virtualization: { enabled: true, chunk_size: 200, row_height: 44 },
+                max_height: null,
+            },
+            rows: makeRowsSlice(0, 200),
+            meta: { total: TOTAL_MILLION_ROWS },
+        })
+
+        const wrapper = mount(DataTable, {
+            props: { initial: payload, transport, options: { syncUrl: false } },
+        })
+        await flushPromises()
+
+        // Default maxHeight '600px' is enforced on scroll container
+        const scrollContainer = wrapper.find('[data-tabula-scroll-container]')
+        expect(scrollContainer.exists()).toBe(true)
+        expect(scrollContainer.attributes('data-tabula-max-height')).toBe('600px')
+        expect((scrollContainer.element as HTMLElement).style.maxHeight).toBe('600px')
+
+        // Viewport 600px / 44px = 14 visible rows + 10 overscan below = 24 rendered rows
+        const renderedRows = wrapper.findAll('tr[data-tabula-row]')
+        expect(renderedRows.length).toBeLessThan(40)
+        expect(renderedRows).toHaveLength(24)
+        expect((renderedRows[0]!.element as HTMLElement).style.height).toBe('44px')
+        expect(renderedRows[0]!.attributes('data-tabula-virtual-index')).toBe('0')
+
+        const topSpacer = wrapper.find('[data-tabula-virtual-spacer="top"]')
+        const bottomSpacer = wrapper.find('[data-tabula-virtual-spacer="bottom"]')
+        expect(topSpacer.exists()).toBe(true)
+        expect(bottomSpacer.exists()).toBe(true)
+        expect((topSpacer.element as HTMLElement).style.height).toBe('0px')
+        const bottomHeight = Number.parseInt(
+            (bottomSpacer.element as HTMLElement).style.height,
+            10,
+        )
+        expect(bottomHeight + 24 * 44).toBe(MAX_VIRTUAL_SCROLL_HEIGHT)
+
+        // Pagination shows both total count and virtual window position
+        const pagination = wrapper.find('[data-tabula-pagination]')
+        expect(pagination.text()).toContain('Showing all 1,050,012 results')
+        const virtualPos = pagination.find('[data-tabula-virtual-position]')
+        expect(virtualPos.exists()).toBe(true)
+        expect(virtualPos.text()).toBe('Rows 1–14 of 1,050,012')
+
+        // Respects density row height fallbacks when row_height is null
+        wrapper.unmount()
+
+        for (const [density, expectedPx] of Object.entries(VIRTUAL_ROW_HEIGHT_BY_DENSITY)) {
+            const densityPayload = createTablePayload({
+                schema: {
+                    name: `density_${density}`,
+                    default_density: density as 'compact' | 'comfortable' | 'spacious',
+                    virtualization: { enabled: true, chunk_size: 200, row_height: null },
+                },
+                rows: makeRowsSlice(0, 200),
+                meta: { total: 500 },
+            })
+            const dWrapper = mount(DataTable, {
+                props: { initial: densityPayload, transport: createMockTransport(), options: { syncUrl: false } },
+            })
+            await flushPromises()
+            const firstRow = dWrapper.find('tr[data-tabula-row]')
+            expect((firstRow.element as HTMLElement).style.height).toBe(`${expectedPx}px`)
+            dWrapper.unmount()
+        }
+
+        // Direct TablePagination position check
+        const customPosPagination = mount(TablePagination, {
+            props: {
+                schema: payload.schema,
+                perPage: 200,
+                meta: payload.meta,
+                virtualWindow: { start: 450_200, end: 450_230, total: TOTAL_MILLION_ROWS },
+            },
+        })
+        expect(customPosPagination.find('[data-tabula-virtual-position]').text()).toBe(
+            'Rows 450,201–450,230 of 1,050,012',
+        )
+        customPosPagination.unmount()
+    })
+
+    it('fetches chunks on rAF-throttled scroll, maps bottom scroll to last row, renders skeletons for unloaded ranges, deduplicates, and aborts out-of-range flings', async () => {
+        const transport = createMockTransport()
+        const deferredByOffset = new Map<number, ReturnType<typeof createDeferred<TableRefreshPayload>>>()
+
+        const basePayload = createTablePayload({
+            schema: {
+                name: 'scroll_virtual',
+                locale: 'en-US',
+                virtualization: { enabled: true, chunk_size: 200, row_height: 44 },
+                capabilities: { row_selection: true, column_pinning: true },
+                row_actions: [makeEditAction()],
+            },
+            columns: [
+                createColumnSchema({ key: 'id', label: 'ID', width: '80px', pinnable: true, default_pin: 'left' }),
+                createColumnSchema({ key: 'name', label: 'Name', width: '200px' }),
+            ],
+            rows: makeRowsSlice(0, 200),
+            meta: { total: TOTAL_MILLION_ROWS },
+        })
+
+        transport.setGetHandler((call) => {
+            const offset = call.rangeOffset ?? 0
+            const deferred = createDeferred<TableRefreshPayload>()
+            deferredByOffset.set(offset, deferred)
+            return deferred.promise
+        })
+
+        const wrapper = mount(DataTable, {
+            props: { initial: basePayload, transport, options: { syncUrl: false } },
+        })
+        await flushPromises()
+
+        const scrollContainer = wrapper.find('[data-tabula-scroll-container]')
+        const scrollEl = scrollContainer.element as HTMLElement
+
+        // 1) Rapid multiple scroll events coalesce into a single rAF fetch for chunk 1 (offset 200)
+        // Row 205 -> logicalTop = 205 * 44 = 9020 -> scrollTop scaled
+        const row205Top = computeScrollTopForRow({
+            index: 205,
+            total: TOTAL_MILLION_ROWS,
+            rowHeight: 44,
+            viewportHeight: 600,
+        })
+        scrollEl.scrollTop = row205Top - 44
+        await scrollContainer.trigger('scroll')
+        scrollEl.scrollTop = row205Top
+        await scrollContainer.trigger('scroll')
+        await waitForRaf()
+
+        // Only 1 request for chunk 1 (offset 200, limit 200)
+        const offset200Calls = transport.getCalls.filter((c) => c.rangeOffset === 200)
+        expect(offset200Calls).toHaveLength(1)
+        expect(offset200Calls[0]?.rangeLimit).toBe(200)
+        expect(offset200Calls[0]?.include).toEqual(['rows'])
+        expect(offset200Calls[0]?.url).toContain('range_offset=200')
+        expect(offset200Calls[0]?.url).toContain('range_limit=200')
+        expect(offset200Calls[0]?.url).toContain('include%5B%5D=rows')
+
+        // While chunk 1 is still loading, unloaded slots render fixed-height skeletons with pinned columns & selection, never empty state
+        expect(wrapper.text()).not.toContain('No records found')
+        const skRows = wrapper.findAll('tr[data-tabula-virtual-skeleton]')
+        expect(skRows.length).toBeGreaterThan(0)
+        expect(skRows[0]!.attributes('aria-hidden')).toBe('true')
+        expect((skRows[0]!.element as HTMLElement).style.height).toBe('44px')
+        const skTds = skRows[0]!.findAll('td')
+        expect(skTds).toHaveLength(4)
+        expect((skTds[0]!.element as HTMLElement).style.insetInlineStart).toBe('0px')
+        expect(skTds[1]!.attributes('data-tabula-pin-edge')).toBe('start')
+        expect((skTds[1]!.element as HTMLElement).style.insetInlineStart).toBe('40px')
+
+        // Trigger another scroll within the same unloaded chunk -> deduplicated (no duplicate fetch)
+        scrollEl.scrollTop = row205Top + 20
+        await scrollContainer.trigger('scroll')
+        await waitForRaf()
+        expect(transport.getCalls.filter((c) => c.rangeOffset === 200)).toHaveLength(1)
+
+        // 2) Fling to the very bottom (last row index TOTAL_MILLION_ROWS - 1) while chunk 1 is still pending!
+        const bottomScrollTop = computeScrollTopForRow({
+            index: TOTAL_MILLION_ROWS - 1,
+            total: TOTAL_MILLION_ROWS,
+            rowHeight: 44,
+            viewportHeight: 600,
+        })
+        scrollEl.scrollTop = bottomScrollTop
+        await scrollContainer.trigger('scroll')
+        await waitForRaf()
+
+        // Chunk 1's AbortSignal must be aborted on fling!
+        expect(offset200Calls[0]?.signal?.aborted).toBe(true)
+
+        // Last chunk (Math.floor((1_050_012 - 1) / 200) = 5250 -> offset 1,050,000) is requested!
+        const lastChunkOffset = Math.floor((TOTAL_MILLION_ROWS - 1) / 200) * 200
+        expect(lastChunkOffset).toBe(1_050_000)
+        const lastChunkCall = transport.getCalls.find((c) => c.rangeOffset === lastChunkOffset)
+        expect(lastChunkCall).toBeDefined()
+
+        // Resolve last chunk -> last row (id 1,050,012) is rendered in DOM!
+        const lastChunkDeferred = deferredByOffset.get(lastChunkOffset)
+        expect(lastChunkDeferred).toBeDefined()
+        lastChunkDeferred!.resolve({
+            ...basePayload,
+            schema: null,
+            data: makeRowsSlice(lastChunkOffset, 12),
+            meta: {
+                mode: 'none',
+                current_page: 1,
+                per_page: 200,
+                total: TOTAL_MILLION_ROWS,
+                total_is_estimate: false,
+                total_capped: false,
+                last_page: 1,
+                from: lastChunkOffset + 1,
+                to: TOTAL_MILLION_ROWS,
+                next_cursor: null,
+                prev_cursor: null,
+                has_more: false,
+                has_previous: true,
+                virtual: {
+                    offset: lastChunkOffset,
+                    limit: 200,
+                    total: TOTAL_MILLION_ROWS,
+                },
+            },
+        })
+        await flushPromises()
+        await nextTick()
+
+        const lastRowEl = wrapper.find(`tr[data-tabula-row="row-${TOTAL_MILLION_ROWS}"]`)
+        expect(lastRowEl.exists()).toBe(true)
+        expect(lastRowEl.attributes('data-tabula-virtual-index')).toBe(
+            String(TOTAL_MILLION_ROWS - 1),
+        )
+        expect(wrapper.find('[data-tabula-virtual-spacer="bottom"]').attributes('style')).toContain(
+            'height: 0px',
+        )
+
+        // Pinned columns + selection + row actions work on rendered virtualized rows
+        expect(lastRowEl.find('[data-tabula-select-cell] input[type="checkbox"]').exists()).toBe(true)
+        expect(lastRowEl.find('[data-tabula-cell="id"]').attributes('data-tabula-pin-edge')).toBe('start')
+        expect(lastRowEl.find('[data-tabula-action="mark_reviewed"]').exists()).toBe(true)
+
+        // Selection persists across scrolling away and back
+        const lastCheckbox = lastRowEl.find('[data-tabula-select-cell] input[type="checkbox"]')
+        await lastCheckbox.setValue(true)
+        await nextTick()
+        expect((lastCheckbox.element as HTMLInputElement).checked).toBe(true)
+
+        scrollEl.scrollTop = 0
+        await scrollContainer.trigger('scroll')
+        await waitForRaf()
+        expect(wrapper.find('tr[data-tabula-row="row-1"]').exists()).toBe(true)
+
+        scrollEl.scrollTop = bottomScrollTop
+        await scrollContainer.trigger('scroll')
+        await waitForRaf()
+        const revisitedCheckbox = wrapper.find(
+            `tr[data-tabula-row="row-${TOTAL_MILLION_ROWS}"] [data-tabula-select-cell] input[type="checkbox"]`,
+        )
+        expect((revisitedCheckbox.element as HTMLInputElement).checked).toBe(true)
+
+        wrapper.unmount()
+    })
+
+    it('caps chunk cache at 60 chunks with LRU eviction, resets on filter/search/sort/tab/refresh/initialSource, and patches rows in place', async () => {
+        const transport = createMockTransport()
+        transport.setGetHandler((call) => {
+            const offset = call.rangeOffset ?? 0
+            const limit = call.rangeLimit ?? 200
+            const count = Math.min(limit, Math.max(0, 100_000 - offset))
+            return {
+                ...initialPayload,
+                schema: null,
+                data: makeRowsSlice(offset, count),
+                meta: {
+                    mode: 'none',
+                    current_page: 1,
+                    per_page: 200,
+                    total: 100_000,
+                    total_is_estimate: false,
+                    total_capped: false,
+                    last_page: 1,
+                    from: offset + 1,
+                    to: offset + count,
+                    next_cursor: null,
+                    prev_cursor: null,
+                    has_more: offset + count < 100_000,
+                    has_previous: offset > 0,
+                    virtual: {
+                        offset,
+                        limit: 200,
+                        total: 100_000,
+                    },
+                },
+            }
+        })
+
+        const initialPayload = createTablePayload({
+            schema: {
+                name: 'lru_virtual',
+                virtualization: { enabled: true, chunk_size: 200, row_height: 44 },
+                capabilities: {
+                    search: true,
+                    row_selection: true,
+                    component_interactions: true,
+                    keyboard_navigation: true,
+                },
+                tabs: [
+                    { key: 'all', label: 'All', badge_tone: 'neutral', defaults: null },
+                    { key: 'active', label: 'Active', badge_tone: 'success', defaults: null },
+                ],
+                row_actions: [makeEditAction()],
+            },
+            columns: [
+                createColumnSchema({ key: 'id', label: 'ID', sortable: true }),
+                createColumnSchema({
+                    key: 'name',
+                    label: 'Name',
+                    sortable: true,
+                    searchable: true,
+                    component: {
+                        name: 'tabula:text',
+                        props: {},
+                        interactions: [{ name: 'rename' } satisfies ColumnComponentInteractionSchema],
+                    },
+                }),
+            ],
+            filters: [
+                createFilterSchema({
+                    key: 'status',
+                    label: 'Status',
+                    type: 'select',
+                    options: [{ value: 'active', label: 'Active' }],
+                }),
+            ],
+            rows: makeRowsSlice(0, 200),
+            meta: { total: 100_000 },
+        })
+
+        const initialRef = ref(initialPayload)
+        const { table } = createScopedTable(() => initialRef.value, {
+            transport,
+            syncUrl: false,
+        })
+
+        expect(table.virtualChunkStats.value).toEqual({
+            loadedChunks: 1,
+            inflight: 0,
+            cachedRows: 200,
+        })
+
+        // Scroll through 65 distinct chunks -> LRU caps at 60 chunks
+        for (let c = 1; c <= 65; c++) {
+            table.scrollToRow(c * 200 + 5)
+            await flushPromises()
+        }
+        expect(table.virtualChunkStats.value.loadedChunks).toBe(60)
+        expect(table.virtualChunkStats.value.cachedRows).toBe(60 * 200)
+
+        // Inline interaction patches row in chunk 65 in place without clearing cache
+        const targetRowKey = 'row-13001' // index 13000 (chunk 65)
+        const patchedRow = createTableRow({
+            _key: targetRowKey,
+            cells: { id: 13001, name: 'Renamed User 13001' },
+        })
+        transport.enqueueSetResponse({
+            ok: true,
+            status: 'success',
+            refresh: 'row',
+            row: patchedRow,
+            meta: {},
+        })
+        await table.invokeCellInteraction(targetRowKey, 'name', 'rename', { value: 'Renamed User 13001' })
+        expect(table.rows.value.find((r) => r._key === targetRowKey)?.cells['name']).toBe(
+            'Renamed User 13001',
+        )
+        expect(table.virtualChunkStats.value.loadedChunks).toBe(60)
+
+        // Keyboard navigation moves through loaded rows and scrolls window across bounds
+        table.setFocusedRow('row-13006')
+        for (let i = 0; i < 20; i++) {
+            table.handleTableKeydown(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
+        }
+        expect(table.virtualWindow.value.start).toBeGreaterThan(65 * 200)
+        table.handleTableKeydown(new KeyboardEvent('keydown', { key: 'ArrowUp' }))
+        expect(table.focusedRowKey.value).toBeTruthy()
+
+        // Scroll then retry() resets chunk cache & window back to 0
+        table.scrollToRow(405)
+        await flushPromises()
+        expect(table.virtualWindow.value.start).toBe(405)
+        await table.retry()
+        await flushPromises()
+        expect(table.virtualWindow.value).toEqual({ start: 0, end: 14, total: 100_000 })
+        expect(table.virtualChunkStats.value).toEqual({
+            loadedChunks: 1,
+            inflight: 0,
+            cachedRows: 200,
+        })
+
+        // Filter change resets chunk cache, resets scroll/window to 0, and reloads chunk 0 with new total
+        transport.setGetHandler(() => ({
+            ...initialPayload,
+            schema: null,
+            data: makeRowsSlice(0, 5),
+            meta: {
+                mode: 'none',
+                current_page: 1,
+                per_page: 200,
+                total: 5,
+                total_is_estimate: false,
+                total_capped: false,
+                last_page: 1,
+                from: 1,
+                to: 5,
+                next_cursor: null,
+                prev_cursor: null,
+                has_more: false,
+                has_previous: false,
+                virtual: { offset: 0, limit: 200, total: 5 },
+            },
+        }))
+        table.setFilter('status', 'active')
+        await flushPromises()
+
+        expect(table.virtualWindow.value).toEqual({ start: 0, end: 5, total: 5 })
+        expect(table.virtualChunkStats.value).toEqual({
+            loadedChunks: 1,
+            inflight: 0,
+            cachedRows: 5,
+        })
+
+        // Reactive initialSource replacement also resets cache & seeds new chunk 0
+        initialRef.value = createTablePayload({
+            schema: initialPayload.schema,
+            rows: makeRowsSlice(0, 12),
+            meta: { total: 12 },
+        })
+        await flushPromises()
+        expect(table.virtualWindow.value.total).toBe(12)
+        expect(table.virtualChunkStats.value).toEqual({
+            loadedChunks: 1,
+            inflight: 0,
+            cachedRows: 12,
+        })
+    })
+
+    it('supports fetchRange across fetch, tanstack-query, and inertia transports and ignores TanStack placeholderData on filter changes', async () => {
+        const basePayload = createTablePayload({
+            schema: {
+                name: 'transport_virtual',
+                virtualization: { enabled: true, chunk_size: 200, row_height: 44 },
+                url_param_prefix: 'users',
+            },
+            rows: makeRowsSlice(0, 200),
+            meta: { total: 1000 },
+            endpoints: {
+                page: '/users',
+                get: '/tabula/users/data',
+            },
+        })
+
+        // 1) FetchTransport
+        const fetchRequests: TableHttpRequest[] = []
+        const fetchClient: TableHttpClient = {
+            async request<TResponse = unknown>(
+                input: TableHttpRequest,
+            ): Promise<TableHttpResponse<TResponse>> {
+                fetchRequests.push(input)
+                const res: TableRefreshPayload = {
+                    ...basePayload,
+                    schema: null,
+                    data: makeRowsSlice(200, 200),
+                }
+                return { status: 200, headers: {}, data: res as TResponse }
+            },
+        }
+        const fetchTransport = createFetchTransport({ httpClient: fetchClient })
+        const { table: fetchTable } = createScopedTable(basePayload, {
+            transport: fetchTransport,
+            httpClient: fetchClient,
+            syncUrl: false,
+        })
+        fetchTable.scrollToRow(205)
+        await flushPromises()
+        expect(fetchRequests).toHaveLength(1)
+        expect(fetchRequests[0]?.url).toContain('range_offset=200')
+        expect(fetchRequests[0]?.url).toContain('range_limit=200')
+        expect(fetchRequests[0]?.url).toContain('include%5B%5D=rows')
+        expect(fetchRequests[0]?.headers?.['If-None-Match-Schema']).toBe(basePayload.schema_hash)
+        expect(fetchTable.virtualChunkStats.value.loadedChunks).toBe(2)
+
+        // 2) TanStackQueryTransport + isPlaceholderData guard on filter change
+        const tqRequests: TableHttpRequest[] = []
+        const filterDeferred = createDeferred<TableHttpResponse<TableRefreshPayload>>()
+        const tqClient: TableHttpClient = {
+            async request<TResponse = unknown>(
+                input: TableHttpRequest,
+            ): Promise<TableHttpResponse<TResponse>> {
+                tqRequests.push(input)
+                if (input.url.includes('range_offset=200')) {
+                    return {
+                        status: 200,
+                        headers: {},
+                        data: { ...basePayload, schema: null, data: makeRowsSlice(200, 200) } as TResponse,
+                    }
+                }
+                return (await filterDeferred.promise) as TableHttpResponse<TResponse>
+            },
+        }
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        const tqPayload = {
+            ...basePayload,
+            schema: { ...basePayload.schema, transport: 'tanstack-query' as const },
+        }
+        const tqTransport = createTanStackQueryTransport({ httpClient: tqClient, staleTime: 60_000 })
+        let tqTable!: ReturnType<typeof useServerTable>
+        const TqHost = defineComponent({
+            setup() {
+                tqTable = useServerTable(tqPayload, {
+                    transport: tqTransport,
+                    httpClient: tqClient,
+                    staleTime: 60_000,
+                    syncUrl: false,
+                })
+                return () => null
+            },
+        })
+        const tqWrapper = mount(TqHost, {
+            global: { plugins: [[VueQueryPlugin, { queryClient }]] },
+        })
+        await flushPromises()
+
+        tqTable.scrollToRow(205)
+        await flushPromises()
+        expect(tqRequests.some((r) => r.url.includes('range_offset=200'))).toBe(true)
+        expect(tqTable.virtualChunkStats.value.loadedChunks).toBe(2)
+
+        // Trigger search -> while placeholderData is true, chunk cache stays cleared (does NOT re-seed stale chunk 0!)
+        tqTable.setFilter('status', 'active')
+        await flushPromises()
+        expect(tqTable.isPlaceholderData.value).toBe(true)
+        expect(tqTable.virtualChunkStats.value.loadedChunks).toBe(0)
+
+        filterDeferred.resolve({
+            status: 200,
+            headers: {},
+            data: {
+                ...tqPayload,
+                schema: null,
+                data: makeRowsSlice(0, 3),
+                meta: {
+                    mode: 'none',
+                    current_page: 1,
+                    per_page: 200,
+                    total: 3,
+                    total_is_estimate: false,
+                    total_capped: false,
+                    last_page: 1,
+                    from: 1,
+                    to: 3,
+                    next_cursor: null,
+                    prev_cursor: null,
+                    has_more: false,
+                    has_previous: false,
+                    virtual: { offset: 0, limit: 200, total: 3 },
+                },
+            },
+        })
+        await flushPromises()
+        expect(tqTable.isPlaceholderData.value).toBe(false)
+        expect(tqTable.virtualChunkStats.value).toEqual({
+            loadedChunks: 1,
+            inflight: 0,
+            cachedRows: 3,
+        })
+        expect(tqTable.virtualWindow.value).toEqual({ start: 0, end: 3, total: 3 })
+        tqWrapper.unmount()
+        queryClient.clear()
+
+        // 3) InertiaTransport falls back to httpClient for range fetches
+        const inertiaRequests: TableHttpRequest[] = []
+        const inertiaClient: TableHttpClient = {
+            async request<TResponse = unknown>(
+                input: TableHttpRequest,
+            ): Promise<TableHttpResponse<TResponse>> {
+                inertiaRequests.push(input)
+                return {
+                    status: 200,
+                    headers: {},
+                    data: { ...basePayload, schema: null, data: makeRowsSlice(200, 200) } as TResponse,
+                }
+            },
+        }
+        const inertiaPayload = {
+            ...basePayload,
+            schema: { ...basePayload.schema, transport: 'inertia' as const },
+        }
+        const inertiaTransport = createInertiaTransport({ httpClient: inertiaClient })
+        const { table: inertiaTable } = createScopedTable(inertiaPayload, {
+            transport: inertiaTransport,
+            httpClient: inertiaClient,
+            syncUrl: false,
+        })
+        inertiaTable.scrollToRow(205)
+        await flushPromises()
+        expect(inertiaRequests).toHaveLength(1)
+        expect(inertiaRequests[0]?.url).toContain('range_offset=200')
+        expect(inertiaRequests[0]?.url).toContain('range_limit=200')
+        expect(inertiaTable.virtualChunkStats.value.loadedChunks).toBe(2)
+        // Unused default client helper check
+        expect(typeof createDefaultHttpClient).toBe('function')
+    })
+
+    it('resets scroll container scrollTop to 0 on filter change in DataTable', async () => {
+        const transport = createMockTransport()
+        const payload = createTablePayload({
+            schema: {
+                name: 'scroll_reset_table',
+                virtualization: { enabled: true, chunk_size: 200, row_height: 44 },
+                capabilities: { search: true },
+            },
+            rows: makeRowsSlice(0, 200),
+            meta: { total: 5000 },
+        })
+        transport.setGetHandler((call) => {
+            if (call.rangeOffset !== undefined) {
+                return {
+                    ...payload,
+                    schema: null,
+                    data: makeRowsSlice(call.rangeOffset, 200),
+                }
+            }
+            return {
+                ...payload,
+                schema: null,
+                data: makeRowsSlice(0, 10),
+                meta: {
+                    mode: 'none',
+                    current_page: 1,
+                    per_page: 200,
+                    total: 10,
+                    total_is_estimate: false,
+                    total_capped: false,
+                    last_page: 1,
+                    from: 1,
+                    to: 10,
+                    next_cursor: null,
+                    prev_cursor: null,
+                    has_more: false,
+                    has_previous: false,
+                    virtual: { offset: 0, limit: 200, total: 10 },
+                },
+            }
+        })
+
+        const wrapper = mount(DataTable, {
+            props: { initial: payload, transport, options: { syncUrl: false } },
+        })
+        await flushPromises()
+
+        const scrollContainer = wrapper.find('[data-tabula-scroll-container]')
+        const scrollEl = scrollContainer.element as HTMLElement
+        scrollEl.scrollTop = computeScrollTopForRow({
+            index: 300,
+            total: 5000,
+            rowHeight: 44,
+            viewportHeight: 600,
+        })
+        await scrollContainer.trigger('scroll')
+        await waitForRaf()
+        expect(scrollEl.scrollTop).toBeGreaterThan(0)
+        expect(wrapper.find('tr[data-tabula-row="row-301"]').exists()).toBe(true)
+
+        await wrapper.find('[data-tabula-toolbar] input[type="search"]').setValue('alice')
+        await new Promise((resolve) => setTimeout(resolve, 300))
+        await flushPromises()
+        await nextTick()
+
+        expect(scrollEl.scrollTop).toBe(0)
+        expect(wrapper.findAll('tr[data-tabula-row]')).toHaveLength(10)
+        wrapper.unmount()
+    })
+
+    it('measures first row height via ResizeObserver when row_height is null, renders empty state only when total is 0, and supports DataTable keyboard navigation + retry/sort/tab resets', async () => {
+        const resizeCallbacks: ResizeObserverCallback[] = []
+        class MockResizeObserver implements ResizeObserver {
+            constructor(cb: ResizeObserverCallback) {
+                resizeCallbacks.push(cb)
+            }
+            observe(): void {}
+            unobserve(): void {}
+            disconnect(): void {}
+        }
+        vi.stubGlobal('ResizeObserver', MockResizeObserver)
+
+        // 1) Empty virtualized table (total = 0) renders empty state
+        const emptyPayload = createTablePayload({
+            schema: {
+                name: 'empty_virtual',
+                virtualization: { enabled: true, chunk_size: 200, row_height: null },
+            },
+            rows: [],
+            meta: { total: 0 },
+        })
+        const emptyWrapper = mount(DataTable, {
+            props: { initial: emptyPayload, transport: createMockTransport(), options: { syncUrl: false } },
+        })
+        await flushPromises()
+        expect(emptyWrapper.text()).toContain('No records found')
+        expect(emptyWrapper.find('[data-tabula-virtual-spacer]').exists()).toBe(false)
+        emptyWrapper.unmount()
+
+        // 2) Measured first row height (52px) + mounted DataTable keyboard navigation + sort/tab/retry resets
+        const transport = createMockTransport()
+        const payload = createTablePayload({
+            schema: {
+                name: 'kbd_measured_virtual',
+                virtualization: { enabled: true, chunk_size: 200, row_height: null },
+                capabilities: { keyboard_navigation: true, row_selection: true },
+                tabs: [
+                    { key: 'all', label: 'All', badge_tone: 'neutral', defaults: null },
+                    { key: 'recent', label: 'Recent', badge_tone: 'info', defaults: null },
+                ],
+            },
+            columns: [
+                createColumnSchema({ key: 'id', label: 'ID', sortable: true }),
+                createColumnSchema({ key: 'name', label: 'Name', sortable: true }),
+            ],
+            rows: makeRowsSlice(0, 200),
+            meta: { total: 1000 },
+        })
+
+        const wrapper = mount(DataTable, {
+            props: { initial: payload, transport, options: { syncUrl: false } },
+        })
+        await flushPromises()
+
+        // Measure first row at 52px via ResizeObserver
+        const firstRowEl = wrapper.find('tr[data-tabula-row="row-1"]').element as HTMLElement
+        vi.spyOn(firstRowEl, 'getBoundingClientRect').mockReturnValue({ height: 52 } as DOMRect)
+        for (const cb of resizeCallbacks) {
+            cb([], {} as ResizeObserver)
+        }
+        await nextTick()
+        expect(firstRowEl.style.height).toBe('52px')
+
+        // Keyboard navigation through loaded rows scrolls virtual container when leaving window
+        const sectionEl = wrapper.find('[data-tabula-table="kbd_measured_virtual"]')
+        const scrollEl = wrapper.find('[data-tabula-scroll-container]').element as HTMLElement
+        expect(scrollEl.scrollTop).toBe(0)
+
+        for (let i = 0; i < 15; i++) {
+            await sectionEl.trigger('keydown', { key: 'ArrowDown' })
+        }
+        await nextTick()
+        expect(scrollEl.scrollTop).toBeGreaterThan(0)
+        expect(wrapper.find('tr[data-tabula-row][data-tabula-focused="true"]').exists()).toBe(true)
+
+        await sectionEl.trigger('keydown', { key: 'k' })
+        await nextTick()
+        expect(wrapper.find('tr[data-tabula-row="row-14"]').attributes('data-tabula-focused')).toBe('true')
+
+        // Toggle sort resets scrollTop back to 0
+        await wrapper.find('thead button').trigger('click')
+        await flushPromises()
+        expect(scrollEl.scrollTop).toBe(0)
+
+        // Scroll again, then switch tab -> resets scrollTop back to 0
+        scrollEl.scrollTop = 1000
+        await wrapper.find('[data-tabula-scroll-container]').trigger('scroll')
+        await waitForRaf()
+        expect(scrollEl.scrollTop).toBe(1000)
+
+        await wrapper.find('[data-tabula-tab="recent"]').trigger('click')
+        await flushPromises()
+        expect(scrollEl.scrollTop).toBe(0)
+
+        wrapper.unmount()
+    })
+
+    it('does not fire spurious range_offset=0 requests during scrolled resets or re-seed stale rows when fetchTransport errors', async () => {
+        const requests: TableHttpRequest[] = []
+        let failNextPrimary = false
+        let deferredPrimary: ReturnType<typeof createDeferred<TableHttpResponse<TableRefreshPayload>>> | null =
+            null
+
+        const basePayload = createTablePayload({
+            schema: {
+                name: 'no_spurious_chunk0',
+                transport: 'fetch',
+                virtualization: { enabled: true, chunk_size: 200, row_height: 44 },
+                tabs: [
+                    { key: 'all', label: 'All', badge_tone: 'neutral', defaults: null },
+                    { key: 'recent', label: 'Recent', badge_tone: 'info', defaults: null },
+                ],
+            },
+            rows: makeRowsSlice(0, 200),
+            meta: { total: 1000 },
+        })
+
+        const httpClient: TableHttpClient = {
+            async request<TResponse = unknown>(
+                input: TableHttpRequest,
+            ): Promise<TableHttpResponse<TResponse>> {
+                requests.push(input)
+                if (input.url.includes('range_offset=')) {
+                    const offsetMatch = /range_offset=(\d+)/.exec(input.url)
+                    const offset = offsetMatch?.[1] ? Number(offsetMatch[1]) : 0
+                    return {
+                        status: 200,
+                        headers: {},
+                        data: {
+                            ...basePayload,
+                            schema: null,
+                            data: makeRowsSlice(offset, 200),
+                        } as TResponse,
+                    }
+                }
+                if (deferredPrimary !== null) {
+                    const pending = deferredPrimary
+                    deferredPrimary = null
+                    return (await pending.promise) as TableHttpResponse<TResponse>
+                }
+                if (failNextPrimary) {
+                    throw new Error('Server error 500')
+                }
+                const nextRows = Array.from({ length: 5 }, (_, idx) =>
+                    createTableRow({
+                        _key: `recent-${idx + 1}`,
+                        cells: { id: idx + 1, name: `Recent ${idx + 1}` },
+                    }),
+                )
+                return {
+                    status: 200,
+                    headers: {},
+                    data: {
+                        ...basePayload,
+                        schema: null,
+                        data: nextRows,
+                        state: { ...basePayload.state, tab: 'recent' },
+                        meta: {
+                            mode: 'none',
+                            current_page: 1,
+                            per_page: 200,
+                            total: 5,
+                            total_is_estimate: false,
+                            total_capped: false,
+                            last_page: 1,
+                            from: 1,
+                            to: 5,
+                            next_cursor: null,
+                            prev_cursor: null,
+                            has_more: false,
+                            has_previous: false,
+                            virtual: { offset: 0, limit: 200, total: 5 },
+                        },
+                    } as TResponse,
+                }
+            },
+        }
+
+        const fetchTransport = createFetchTransport({ httpClient })
+        const wrapper = mount(DataTable, {
+            props: {
+                initial: basePayload,
+                transport: fetchTransport,
+                options: { httpClient, syncUrl: false },
+            },
+        })
+        await flushPromises()
+
+        const scrollContainer = wrapper.find('[data-tabula-scroll-container]')
+        const scrollEl = scrollContainer.element as HTMLElement
+        scrollEl.scrollTop = computeScrollTopForRow({
+            index: 300,
+            total: 1000,
+            rowHeight: 44,
+            viewportHeight: 600,
+        })
+        await scrollContainer.trigger('scroll')
+        await waitForRaf()
+        expect(wrapper.find('tr[data-tabula-row="row-301"]').exists()).toBe(true)
+
+        requests.length = 0
+        const pendingPrimary = createDeferred<TableHttpResponse<TableRefreshPayload>>()
+        deferredPrimary = pendingPrimary
+        failNextPrimary = true
+
+        // Switch tab while scrolled down -> must NOT fire range_offset=0!
+        await wrapper.find('[data-tabula-tab="recent"]').trigger('click')
+        await flushPromises()
+        expect(scrollEl.scrollTop).toBe(0)
+        expect(requests.filter((r) => r.url.includes('range_offset='))).toHaveLength(0)
+        expect(requests).toHaveLength(1)
+
+        // Fail the primary fetch -> isPlaceholderData transitions true -> false with isError: true;
+        // stale chunk 0 rows must NOT be re-seeded!
+        pendingPrimary.reject(new Error('Network down'))
+        await flushPromises()
+        await nextTick()
+        expect(wrapper.find('[data-tabula-error], [role="alert"]').exists() || wrapper.text().includes('Network down')).toBe(true)
+        expect(wrapper.findAll('tr[data-tabula-row]')).toHaveLength(0)
+        expect(requests.filter((r) => r.url.includes('range_offset='))).toHaveLength(0)
+
+        // Retry succeeds without spurious range_offset=0 fetches
+        failNextPrimary = false
+        requests.length = 0
+        const retryBtn = wrapper.find('[role="alert"] button')
+        expect(retryBtn.exists()).toBe(true)
+        await retryBtn.trigger('click')
+        await flushPromises()
+        await nextTick()
+
+        expect(requests.filter((r) => r.url.includes('range_offset='))).toHaveLength(0)
+        expect(wrapper.find('tr[data-tabula-row="recent-1"]').exists()).toBe(true)
+        wrapper.unmount()
+    })
+
+    it('handles scrolled TanStackQueryTransport cache-hit tab switches cleanly in mounted DataTable without spurious range_offset=0 fetches', async () => {
+        const tqRequests: TableHttpRequest[] = []
+
+        const makeNamedSlice = (prefix: string, start: number, count: number) =>
+            Array.from({ length: count }, (_, idx) => {
+                const n = start + idx + 1
+                return createTableRow({
+                    _key: `${prefix}-${n}`,
+                    cells: { id: n, name: `${prefix} ${n}` },
+                })
+            })
+
+        const basePayload = createTablePayload({
+            schema: {
+                name: 'tq_mounted_cache_hit',
+                transport: 'tanstack-query',
+                locale: 'en-US',
+                virtualization: { enabled: true, chunk_size: 200, row_height: 44 },
+                tabs: [
+                    { key: 'all', label: 'All', badge_tone: 'neutral', defaults: null },
+                    { key: 'active', label: 'Active', badge_tone: 'success', defaults: null },
+                ],
+            },
+            rows: makeNamedSlice('All', 0, 200),
+            meta: { total: 1000 },
+        })
+
+        const tqClient: TableHttpClient = {
+            async request<TResponse = unknown>(
+                input: TableHttpRequest,
+            ): Promise<TableHttpResponse<TResponse>> {
+                tqRequests.push(input)
+                const isActiveTab = input.url.includes('tab=active')
+                const prefix = isActiveTab ? 'Active' : 'All'
+                const total = isActiveTab ? 500 : 1000
+                const offsetMatch = /range_offset=(\d+)/.exec(input.url)
+                const offset = offsetMatch?.[1] ? Number(offsetMatch[1]) : 0
+                const data = makeNamedSlice(prefix, offset, 200)
+                return {
+                    status: 200,
+                    headers: {},
+                    data: {
+                        ...basePayload,
+                        schema: null,
+                        data,
+                        state: {
+                            ...basePayload.state,
+                            tab: isActiveTab ? 'active' : 'all',
+                        },
+                        meta: {
+                            mode: 'none',
+                            current_page: 1,
+                            per_page: 200,
+                            total,
+                            total_is_estimate: false,
+                            total_capped: false,
+                            last_page: 1,
+                            from: offset + 1,
+                            to: offset + data.length,
+                            next_cursor: null,
+                            prev_cursor: null,
+                            has_more: offset + data.length < total,
+                            has_previous: offset > 0,
+                            virtual: { offset, limit: 200, total },
+                        },
+                    } as TResponse,
+                }
+            },
+        }
+
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        const tqTransport = createTanStackQueryTransport({
+            httpClient: tqClient,
+            staleTime: 60_000,
+        })
+
+        const wrapper = mount(DataTable, {
+            props: {
+                initial: basePayload,
+                transport: tqTransport,
+                options: {
+                    httpClient: tqClient,
+                    staleTime: 60_000,
+                    syncUrl: false,
+                },
+            },
+            global: { plugins: [[VueQueryPlugin, { queryClient }]] },
+        })
+        await flushPromises()
+        expect(wrapper.find('tr[data-tabula-row="All-1"]').exists()).toBe(true)
+
+        // Switch to 'active' tab -> fetches and caches chunk 0 for 'active'
+        await wrapper.find('[data-tabula-tab="active"]').trigger('click')
+        await flushPromises()
+        await nextTick()
+        expect(wrapper.find('tr[data-tabula-row="Active-1"]').exists()).toBe(true)
+        expect(wrapper.find('[data-tabula-virtual-position]').text()).toBe('Rows 1–14 of 500')
+
+        // Scroll down on 'active' tab to row 300 -> fetches chunk 1 for 'active'
+        const scrollContainer = wrapper.find('[data-tabula-scroll-container]')
+        const scrollEl = scrollContainer.element as HTMLElement
+        scrollEl.scrollTop = computeScrollTopForRow({
+            index: 300,
+            total: 500,
+            rowHeight: 44,
+            viewportHeight: 600,
+        })
+        await scrollContainer.trigger('scroll')
+        await waitForRaf()
+        expect(wrapper.find('tr[data-tabula-row="Active-301"]').exists()).toBe(true)
+        expect(tqRequests.some((r) => r.url.includes('tab=active') && r.url.includes('range_offset=200'))).toBe(true)
+
+        // Switch back to 'all' while scrolled down ('all' is a FRESH cache hit in QueryClient!)
+        const countBeforeCacheHit = tqRequests.length
+        await wrapper.find('[data-tabula-tab="all"]').trigger('click')
+        await flushPromises()
+        await nextTick()
+
+        // Zero network requests fired on cache hit (no primary GET and no spurious range_offset=0)!
+        expect(tqRequests.length).toBe(countBeforeCacheHit)
+        expect(scrollEl.scrollTop).toBe(0)
+        expect(wrapper.find('tr[data-tabula-row="All-1"]').exists()).toBe(true)
+        expect(wrapper.find('tr[data-tabula-row="Active-1"]').exists()).toBe(false)
+        expect(wrapper.find('[data-tabula-virtual-position]').text()).toBe('Rows 1–14 of 1,000')
+
+        // Subsequent scroll down on cached 'all' tab fetches chunk 1 with tab=all
+        scrollEl.scrollTop = computeScrollTopForRow({
+            index: 250,
+            total: 1000,
+            rowHeight: 44,
+            viewportHeight: 600,
+        })
+        await scrollContainer.trigger('scroll')
+        await waitForRaf()
+        const allRangeCalls = tqRequests
+            .slice(countBeforeCacheHit)
+            .filter((r) => r.url.includes('range_offset=200'))
+        expect(allRangeCalls).toHaveLength(1)
+        expect(allRangeCalls[0]?.url).toContain('tab=all')
+        expect(wrapper.find('tr[data-tabula-row="All-251"]').exists()).toBe(true)
+
+        wrapper.unmount()
+        queryClient.clear()
+    })
+
+    it('seeds chunk 0 before resetting scroll on Inertia initialSource updates without firing range_offset=0', async () => {
+        const inertiaRequests: TableHttpRequest[] = []
+        const initialPayload = createTablePayload({
+            schema: {
+                name: 'inertia_virtual_initial_swap',
+                transport: 'inertia',
+                virtualization: { enabled: true, chunk_size: 200, row_height: 44 },
+                tabs: [
+                    { key: 'all', label: 'All', badge_tone: 'neutral', defaults: null },
+                    { key: 'recent', label: 'Recent', badge_tone: 'info', defaults: null },
+                ],
+            },
+            rows: makeRowsSlice(0, 200),
+            meta: { total: 1000 },
+        })
+        const inertiaClient: TableHttpClient = {
+            async request<TResponse = unknown>(
+                input: TableHttpRequest,
+            ): Promise<TableHttpResponse<TResponse>> {
+                inertiaRequests.push(input)
+                const offsetMatch = /range_offset=(\d+)/.exec(input.url)
+                const offset = offsetMatch?.[1] ? Number(offsetMatch[1]) : 0
+                return {
+                    status: 200,
+                    headers: {},
+                    data: {
+                        ...initialPayload,
+                        schema: null,
+                        data: makeRowsSlice(offset, 200),
+                    } as TResponse,
+                }
+            },
+        }
+        const inertiaTransport = createInertiaTransport({ httpClient: inertiaClient })
+        const wrapper = mount(DataTable, {
+            props: {
+                initial: initialPayload,
+                transport: inertiaTransport,
+                options: { httpClient: inertiaClient, syncUrl: false },
+            },
+        })
+        await flushPromises()
+
+        const scrollContainer = wrapper.find('[data-tabula-scroll-container]')
+        const scrollEl = scrollContainer.element as HTMLElement
+        scrollEl.scrollTop = computeScrollTopForRow({
+            index: 300,
+            total: 1000,
+            rowHeight: 44,
+            viewportHeight: 600,
+        })
+        await scrollContainer.trigger('scroll')
+        await waitForRaf()
+        expect(wrapper.find('tr[data-tabula-row="row-301"]').exists()).toBe(true)
+
+        // 1) Tab click while scrolled down triggers Inertia router.get without firing range_offset=0
+        inertiaRequests.length = 0
+        await wrapper.find('[data-tabula-tab="recent"]').trigger('click')
+        await flushPromises()
+        expect(mockRouter.get).toHaveBeenCalledTimes(1)
+        expect(inertiaRequests).toHaveLength(0)
+        expect(scrollEl.scrollTop).toBe(0)
+
+        // Completing Inertia visit via initial prop update renders chunk 0 with zero range_offset=0 fetches
+        const nextInitial = createTablePayload({
+            schema: initialPayload.schema,
+            rows: Array.from({ length: 200 }, (_, idx) =>
+                createTableRow({
+                    _key: `next-${idx + 1}`,
+                    cells: { id: idx + 1, name: `Next ${idx + 1}` },
+                }),
+            ),
+            meta: { total: 800 },
+            state: { ...initialPayload.state, tab: 'recent' },
+        })
+        await wrapper.setProps({ initial: nextInitial })
+        await flushPromises()
+        await nextTick()
+
+        expect(inertiaRequests).toHaveLength(0)
+        expect(scrollEl.scrollTop).toBe(0)
+        expect(wrapper.find('tr[data-tabula-row="next-1"]').exists()).toBe(true)
+
+        // 2) Out-of-band initial prop replacement while scrolled down must ALSO not fire range_offset=0
+        scrollEl.scrollTop = computeScrollTopForRow({
+            index: 300,
+            total: 800,
+            rowHeight: 44,
+            viewportHeight: 600,
+        })
+        await scrollContainer.trigger('scroll')
+        await waitForRaf()
+        expect(inertiaRequests.some((r) => r.url.includes('range_offset=200'))).toBe(true)
+
+        inertiaRequests.length = 0
+        const outOfBandInitial = createTablePayload({
+            schema: initialPayload.schema,
+            rows: Array.from({ length: 200 }, (_, idx) =>
+                createTableRow({
+                    _key: `oob-${idx + 1}`,
+                    cells: { id: idx + 1, name: `OOB ${idx + 1}` },
+                }),
+            ),
+            meta: { total: 600 },
+            state: { ...initialPayload.state, tab: 'all' },
+        })
+        await wrapper.setProps({ initial: outOfBandInitial })
+        await flushPromises()
+        await nextTick()
+
+        expect(inertiaRequests).toHaveLength(0)
+        expect(scrollEl.scrollTop).toBe(0)
+        expect(wrapper.find('tr[data-tabula-row="oob-1"]').exists()).toBe(true)
+
+        wrapper.unmount()
+    })
+})

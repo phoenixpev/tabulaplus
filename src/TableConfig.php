@@ -169,6 +169,12 @@ class TableConfig
 
     private ?string $maxHeight;
 
+    private bool $virtualized = false;
+
+    private int $virtualChunkSize = 200;
+
+    private ?int $virtualRowHeight = null;
+
     private bool $rowUrlExternal = false;
 
     private bool $allowGuestMutations = false;
@@ -286,6 +292,13 @@ class TableConfig
         $this->urlHistoryMode = in_array($historyMode, ['replace', 'push'], true) ? $historyMode : 'replace';
         $this->topScrollbar = $this->configBool($config, 'tabula.defaults.top_scrollbar', false);
         $this->maxHeight = $this->configNullableCssLength($config, 'tabula.defaults.max_height');
+        $this->virtualized = $this->configBool($config, 'tabula.defaults.virtualize', false);
+        $this->virtualChunkSize = max(50, min(1000, $this->configInt($config, 'tabula.defaults.virtual_chunk_size', 200)));
+        $this->virtualRowHeight = $this->configNullablePositiveInt($config, 'tabula.defaults.virtual_row_height');
+
+        if ($this->virtualized) {
+            $this->paginationMode = PaginationMode::None;
+        }
     }
 
     public static function make(): self
@@ -339,6 +352,10 @@ class TableConfig
     {
         $this->paginationMode = $mode;
 
+        if ($mode !== PaginationMode::None) {
+            $this->virtualized = false;
+        }
+
         return $this;
     }
 
@@ -350,6 +367,38 @@ class TableConfig
     public function getPaginationMode(): PaginationMode
     {
         return $this->paginationMode;
+    }
+
+    public function virtualize(bool $enabled = true, int $chunkSize = 200, ?int $rowHeight = null): self
+    {
+        if ($rowHeight !== null && $rowHeight <= 0) {
+            throw new InvalidArgumentException('Table virtualize rowHeight must be greater than zero.');
+        }
+
+        $this->virtualized = $enabled;
+        $this->virtualChunkSize = max(50, min(1000, $chunkSize));
+        $this->virtualRowHeight = $rowHeight;
+
+        if ($enabled) {
+            $this->paginationMode = PaginationMode::None;
+        }
+
+        return $this;
+    }
+
+    public function isVirtualized(): bool
+    {
+        return $this->virtualized && $this->paginationMode === PaginationMode::None;
+    }
+
+    public function getVirtualChunkSize(): int
+    {
+        return $this->virtualChunkSize;
+    }
+
+    public function getVirtualRowHeight(): ?int
+    {
+        return $this->virtualRowHeight;
     }
 
     public function countStrategy(CountStrategy $strategy, ?int $cap = null, ?int $cacheTtl = null): self

@@ -87,6 +87,12 @@ export interface CursorPaginationMeta {
     grid_pagination?: GridPaginationMeta | null | undefined
 }
 
+export interface VirtualRangeMeta {
+    offset: number
+    limit: number
+    total: number
+}
+
 export interface NonePaginationMeta {
     mode: 'none'
     current_page: 1
@@ -99,8 +105,9 @@ export interface NonePaginationMeta {
     to: number | null
     next_cursor: null
     prev_cursor: null
-    has_more: false
-    has_previous: false
+    has_more: boolean
+    has_previous: boolean
+    virtual?: VirtualRangeMeta | null | undefined
     date_window?: DateWindowMeta | null | undefined
     grid_pagination?: GridPaginationMeta | null | undefined
 }

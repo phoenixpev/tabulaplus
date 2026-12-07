@@ -109,6 +109,15 @@ export interface TransportConnection<TRow extends TableRow = TableRow> {
         forceWriteConnection?: boolean | undefined
         include?: readonly IncludeSection[] | undefined
     }) => Promise<void>
+    fetchRange?:
+        | ((
+              range: { offset: number; limit: number },
+              options?: {
+                  signal?: AbortSignal | undefined
+                  include?: readonly IncludeSection[] | undefined
+              },
+          ) => Promise<TableRefreshPayload<TRow['cells'], TRow>>)
+        | undefined
     prefetchPage?: ((state: TableQueryState) => void) | undefined
     dispose?: (() => void) | undefined
 }

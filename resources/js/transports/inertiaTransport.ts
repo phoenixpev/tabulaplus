@@ -11,7 +11,11 @@ import type {
 import type { IncludeSection, TableInitialPayload, TableRow } from '../types/wire'
 import { resolveDefaultViewModeKey, resolveModePerPageConfig } from '../utils/gridPagination'
 import { createDefaultHttpClient } from './httpClient'
-import { createBaseTransportWriteMethods, serializeQueryStateKey } from './types'
+import {
+    createBaseTransportWriteMethods,
+    createConnectionFetchRange,
+    serializeQueryStateKey,
+} from './types'
 
 type CancelHandle = { cancel: () => void }
 
@@ -356,6 +360,7 @@ export function createInertiaTransport(
                     void refresh({ forceWriteConnection: true })
                 },
                 refresh,
+                fetchRange: createConnectionFetchRange(context),
                 prefetchPage,
                 dispose: cancelCurrentVisit,
             }
