@@ -1153,6 +1153,12 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
                     description:
                         'Hydrates 50 relational, JSON, and computed columns asynchronously with an 8×8 <TableSkeleton> fallback, L1/L2 + R1/R2 default pins, topScrollbar(true), and maxHeight(520px).',
                 },
+                {
+                    name: 'All-Rows Virtualized Table with Quick Jump & Live Window Telemetry',
+                    api: 'StressVirtualizedShipmentsTable / virtualize(true, chunkSize: 200, rowHeight: 44) / scrollToRow() / virtualWindow / virtualChunkStats',
+                    description:
+                        'Scrolls all 1.05M shipments in one unpaginated 600px viewport using chunked range_offset/range_limit loads and fixed-height scaled windowing, with Top/25%/Middle/90%/Last/row-number jumps and a live strip of window range, chunk cache stats, and rendered <tr> count.',
+                },
             ],
         },
         {

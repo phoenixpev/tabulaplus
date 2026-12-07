@@ -966,6 +966,56 @@ class DemoStressTestShowcaseTest extends TestCase
         return array_map(static fn (object $row): string => $row->name, $rows);
     }
 
+    public function test_virtualized_stress_table_serves_unpaginated_chunks_with_exact_total_and_rejects_invalid_ranges(): void
+    {
+        $this->seedStressRows(120);
+
+        $total = StressShipment::query()->count();
+        $this->assertSame(118, $total);
+
+        $first = $this->getJson('/demo/stress-test/virtualized')
+            ->assertOk()
+            ->assertJsonPath('schema.virtualization.enabled', true)
+            ->assertJsonPath('schema.url_param_prefix', 'stress_virt')
+            ->assertJsonPath('meta.mode', 'none')
+            ->assertJsonPath('meta.total', $total)
+            ->assertJsonPath('meta.virtual.offset', 0)
+            ->assertJsonPath('meta.virtual.total', $total);
+
+        $expectedFirst = StressShipment::query()->orderByDesc('id')->limit(200)->pluck('reference_code')->all();
+        $this->assertSame($expectedFirst, array_map(
+            static fn (array $row): mixed => $row['cells']['reference_code'],
+            $first->json('data'),
+        ));
+
+        $slice = $this->getJson('/demo/stress-test/virtualized?range_offset=50&range_limit=25')
+            ->assertOk()
+            ->assertJsonCount(25, 'data')
+            ->assertJsonPath('meta.virtual.offset', 50)
+            ->assertJsonPath('meta.virtual.limit', 25)
+            ->assertJsonPath('meta.from', 51)
+            ->assertJsonPath('meta.to', 75);
+
+        $expectedSlice = StressShipment::query()->orderByDesc('id')->skip(50)->limit(25)->pluck('reference_code')->all();
+        $this->assertSame($expectedSlice, array_map(
+            static fn (array $row): mixed => $row['cells']['reference_code'],
+            $slice->json('data'),
+        ));
+
+        $this->getJson('/demo/stress-test/virtualized?range_offset=-1')->assertStatus(422);
+    }
+
+    public function test_explain_endpoint_profiles_the_virtualized_table(): void
+    {
+        $this->seedStressRows(120);
+
+        $this->postJson('/demo/stress-test/explain', ['table' => 'virtualized'])
+            ->assertOk()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('table', 'virtualized')
+            ->assertJsonPath('meta.mode', 'none');
+    }
+
     private function seedStressRows(int $rows): void
     {
         Artisan::call('demo:seed-stress', [

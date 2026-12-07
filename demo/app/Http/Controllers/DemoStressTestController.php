@@ -7,6 +7,7 @@ namespace App\Http\Controllers;
 use App\Models\Stress\StressShipment;
 use App\Services\StressTelemetryService;
 use App\Tables\StressShipmentsTable;
+use App\Tables\StressVirtualizedShipmentsTable;
 use App\Tables\StressWideMatrixTable;
 use Carbon\CarbonImmutable;
 use Closure;
@@ -41,12 +42,14 @@ final class DemoStressTestController extends Controller
         Request $request,
         StressShipmentsTable $table,
         StressWideMatrixTable $wideTable,
+        StressVirtualizedShipmentsTable $virtualizedTable,
     ): Response {
         $datasetStats = $this->collectDatasetStats();
 
         return Inertia::render('Demo/StressTest', [
             'stressTable' => $datasetStats['ready'] ? $table->toInertiaProp($request) : null,
             'wideMatrixTable' => $datasetStats['ready'] ? $wideTable->toDeferredInertiaProp($request) : null,
+            'virtualizedTable' => $datasetStats['ready'] ? $virtualizedTable->toDeferredInertiaProp($request) : null,
             'datasetStats' => $datasetStats,
             'stressConfig' => $table->showcaseOptions($request),
             'seedCommand' => self::SEED_COMMAND,
@@ -229,6 +232,7 @@ final class DemoStressTestController extends Controller
         Request $request,
         StressShipmentsTable $shipmentsTable,
         StressWideMatrixTable $wideMatrixTable,
+        StressVirtualizedShipmentsTable $virtualizedTable,
         TableRequestValidator $validator,
         StressTelemetryService $telemetry,
     ): JsonResponse {
@@ -247,7 +251,7 @@ final class DemoStressTestController extends Controller
          * } $validated
          */
         $validated = $request->validate([
-            'table' => ['sometimes', 'nullable', 'string', Rule::in(['shipments', 'wide'])],
+            'table' => ['sometimes', 'nullable', 'string', Rule::in(['shipments', 'wide', 'virtualized'])],
             'pagination_mode' => ['sometimes', 'nullable', 'string', Rule::in(StressShipmentsTable::ALLOWED_PAGINATION_MODES)],
             'count_strategy' => ['sometimes', 'nullable', 'string', Rule::in(StressShipmentsTable::ALLOWED_COUNT_STRATEGIES)],
             'sort' => ['sometimes', 'nullable', 'string', 'max:64'],
@@ -280,16 +284,20 @@ final class DemoStressTestController extends Controller
             return $this->unseededResponse('Stress dataset is not seeded yet. Run the seeder command before profiling query plans.');
         }
 
-        /** @var 'shipments'|'wide' $tableKey */
+        /** @var 'shipments'|'wide'|'virtualized' $tableKey */
         $tableKey = $validated['table'] ?? 'shipments';
-        $targetTable = $tableKey === 'wide' ? $wideMatrixTable : $shipmentsTable;
+        $targetTable = match ($tableKey) {
+            'wide' => $wideMatrixTable,
+            'virtualized' => $virtualizedTable,
+            default => $shipmentsTable,
+        };
         $config = $targetTable->resolveConfig();
 
-        if (isset($validated['pagination_mode']) && is_string($validated['pagination_mode'])) {
+        if ($tableKey !== 'virtualized' && isset($validated['pagination_mode']) && is_string($validated['pagination_mode'])) {
             $config->paginationMode(PaginationMode::from($validated['pagination_mode']));
         }
 
-        if (isset($validated['count_strategy']) && is_string($validated['count_strategy'])) {
+        if ($tableKey !== 'virtualized' && isset($validated['count_strategy']) && is_string($validated['count_strategy'])) {
             $config->countStrategy(CountStrategy::from($validated['count_strategy']), cap: 50000, cacheTtl: 60);
         }
 
@@ -328,7 +336,11 @@ final class DemoStressTestController extends Controller
             $queryInput['cursor'] = $validated['cursor'];
         }
 
-        $uri = $tableKey === 'wide' ? '/demo/stress-test/wide-matrix' : '/demo/stress-test/shipments';
+        $uri = match ($tableKey) {
+            'wide' => '/demo/stress-test/wide-matrix',
+            'virtualized' => '/demo/stress-test/virtualized',
+            default => '/demo/stress-test/shipments',
+        };
         $explainRequest = Request::create($uri, 'GET');
         $explainRequest->setUserResolver(static fn (): mixed => $request->user());
 
