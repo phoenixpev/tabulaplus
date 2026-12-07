@@ -187,6 +187,195 @@ export interface DemoStressBenchmarkReport {
     benchmarks: DemoStressBenchmarkItem[]
 }
 
+export type StressLabTabKey = 'shipments' | 'wide' | 'chaos'
+
+export type StressPlanBadge = 'COVERING_INDEX' | 'INDEX_SEEK' | 'TEMP_BTREE' | 'FULL_SCAN'
+
+export type StressPlanScope = 'primary' | 'relational' | 'catalog'
+
+export interface StressTelemetryWaterfall {
+    validate_ms: number
+    query_ms: number
+    count_ms: number
+    hydrate_ms: number
+    serialize_ms: number
+    total_ms: number
+}
+
+export type StressExplainBinding = string | number | boolean | null
+
+export interface StressExplainQueryEntry {
+    sql: string
+    bindings: StressExplainBinding[]
+    time_ms: number
+    plan_badge: StressPlanBadge
+    plan_lines: string[]
+    plan_scope: StressPlanScope
+    uses_index: boolean
+}
+
+export interface StressTelemetrySnapshot {
+    wall_ms: number
+    sql_total_ms: number
+    query_count: number
+    memory_peak_mb: number
+    worst_plan: StressPlanBadge
+    primary_plan: StressPlanBadge
+    waterfall: StressTelemetryWaterfall
+    queries: StressExplainQueryEntry[]
+}
+
+export interface DemoStressExplainRequest {
+    table?: 'shipments' | 'wide' | null | undefined
+    pagination_mode?: StressPaginationMode | null | undefined
+    count_strategy?: StressCountStrategy | null | undefined
+    sort?: string | null | undefined
+    direction?: 'asc' | 'desc' | null | undefined
+    search?: string | null | undefined
+    filters?: Record<string, unknown> | null | undefined
+    tab?: string | null | undefined
+    page?: number | null | undefined
+    per_page?: number | null | undefined
+    cursor?: string | null | undefined
+}
+
+export interface DemoStressExplainResponse {
+    ok: true
+    table: 'shipments' | 'wide'
+    telemetry: StressTelemetrySnapshot
+    meta: Record<string, unknown>
+    row_count: number
+}
+
+export interface DemoStressStreamMutationsRequest {
+    action: 'insert' | 'cleanup'
+    count?: number | undefined
+}
+
+export interface DemoStressStreamMutationsResponse {
+    ok: true
+    action: 'insert' | 'cleanup'
+    inserted_count: number
+    deleted_count: number
+    inserted_references: string[]
+    active_drift_count: number
+}
+
+export type StressBurstPreset = 'cursor' | 'fanout' | 'search' | 'offset_exact' | 'wide'
+
+export interface DemoStressChaosBurstRequest {
+    preset: StressBurstPreset
+    iterations?: number | undefined
+}
+
+export interface StressBurstPercentiles {
+    p50: number
+    p90: number
+    p95: number
+    p99: number
+    min: number
+    max: number
+}
+
+export interface StressBurstRunEntry {
+    iteration: number
+    wall_ms: number
+    sql_total_ms: number
+    query_count: number
+    worst_plan: StressPlanBadge
+}
+
+export interface DemoStressChaosBurstResponse {
+    ok: true
+    preset: StressBurstPreset
+    iterations: number
+    percentiles: StressBurstPercentiles
+    samples: number[]
+    runs: StressBurstRunEntry[]
+    sla_budget_ms: number
+    sla_passed: boolean
+    worst_plan: StressPlanBadge
+    memory_peak_mb?: number | undefined
+}
+
+export interface StressBrowserMetrics {
+    dom_nodes: number
+    fps: number | null
+    cls: number
+    cls_supported: boolean
+}
+
+export type StressTorturePresetKey =
+    | 'tuned_scale'
+    | 'deep_offset'
+    | 'deep_offset_68k'
+    | 'relation_fanout'
+    | 'adversarial_rows'
+
+export interface StressDriftCheckRow {
+    id: number
+    reference_code: string
+}
+
+export interface StressDriftCheckResult {
+    ran_at: string
+    inserted_references: string[]
+    active_drift_count: number
+    offset_page1: StressDriftCheckRow[]
+    offset_page2: StressDriftCheckRow[]
+    offset_duplicate_ids: number[]
+    cursor_page1: StressDriftCheckRow[]
+    cursor_page2: StressDriftCheckRow[]
+    cursor_duplicate_ids: number[]
+}
+
+export type StressRaceRequestStatus =
+    | 'pending'
+    | 'aborted'
+    | 'applied'
+    | 'stale_ignored'
+    | 'error'
+
+export interface StressRaceRequestEntry {
+    sequence: number
+    search_term: string
+    status: StressRaceRequestStatus
+    duration_ms: number | null
+    rows_returned: number | null
+    message: string
+}
+
+export interface StressRaceTestResult {
+    ran_at: string
+    total_requests: number
+    aborted_count: number
+    applied_count: number
+    applied_sequence: number | null
+    in_order: boolean
+    entries: StressRaceRequestEntry[]
+}
+
+export interface StressSlaScorecardCheck {
+    key: string
+    label: string
+    status: 'pass' | 'fail' | 'pending'
+    measured: string
+    target: string
+}
+
+export interface StressSlaScorecard {
+    generated_at: string
+    overall_status: 'pass' | 'fail' | 'partial'
+    passed_count: number
+    failed_count: number
+    pending_count: number
+    checks: StressSlaScorecardCheck[]
+    browser_metrics: StressBrowserMetrics
+    latest_benchmark_ms: number | null
+    latest_burst_p95_ms: number | null
+    worst_plan: StressPlanBadge | null
+}
+
 export interface DemoEjectionCommandRef {
     step: number
     title: string

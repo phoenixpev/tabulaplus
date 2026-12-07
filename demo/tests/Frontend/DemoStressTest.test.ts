@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, nextTick } from 'vue'
 import {
     TabulaPlugin,
-    type TableDebugTelemetry,
+    type FilterValue,
     type TableInitialPayload,
     type TableRow,
 } from '@tabula'
@@ -14,17 +14,25 @@ import {
     createTablePayload,
     createTableRow,
 } from '@tabula/testing'
+import { cleanActiveFilters, isEmptyFilterValue } from '@/components/stress/stressGuards'
 import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import StressTestPage from '@/Pages/Demo/StressTest.vue'
 import type {
     DemoStressBenchmarkReport,
+    DemoStressChaosBurstResponse,
     DemoStressConfigState,
     DemoStressDatasetStats,
+    DemoStressExplainResponse,
+    DemoStressStreamMutationsResponse,
     TabulaCellRecord,
 } from '@/types/demo'
-import type { StressShipmentsTableCells } from '@/types/tabula'
+import type {
+    StressShipmentsTableCells,
+    StressWideMatrixTableCells,
+} from '@/types/tabula'
 
 type StressCells = TabulaCellRecord<StressShipmentsTableCells>
+type WideCells = TabulaCellRecord<StressWideMatrixTableCells>
 
 const inertiaMocks = vi.hoisted(() => ({
     post: vi.fn(),
@@ -199,6 +207,7 @@ function makeStressPayload(
             per_page_options: [15, 25, 50, 100],
             default_per_page: 25,
             default_sort: [{ column: 'id', direction: 'desc' }],
+            top_scrollbar: true,
             capabilities: {
                 multi_sort: true,
                 max_sort_columns: 3,
@@ -265,6 +274,234 @@ function makeStressPayload(
             sql: ['SELECT * FROM "stress_shipments" ORDER BY "id" DESC LIMIT 26'],
         },
     })
+}
+
+function makeWideRow(
+    id: number,
+    overrides: Partial<WideCells> = {},
+): TableRow<WideCells> {
+    return createTableRow<WideCells>(
+        {
+            _key: `tb1_wide_${id}`,
+            cells: {
+                reference_code: `SHP-${String(id).padStart(7, '0')}`,
+                organization_name: `Global Freight ${id}`,
+                id,
+                priority: 'express',
+                service_tier: 'cold_chain',
+                weight_grams: 12000,
+                risk_score: 72,
+                is_insured: true,
+                requires_signature: false,
+                dispatched_at: '2026-12-06T14:30:00Z',
+                eta_at: '2026-12-08T14:30:00Z',
+                delivered_at: null,
+                created_at: '2026-12-06T10:00:00Z',
+                updated_at: '2026-12-06T14:30:00Z',
+                organization_code: `ORG-${id}`,
+                organization_tier: 'enterprise',
+                organization_sla_hours: 24,
+                region_code: 'NA-EAST',
+                region_name: 'North America East',
+                region_timezone: 'America/New_York',
+                warehouse_code: 'WH-JFK',
+                warehouse_name: 'JFK Hub',
+                warehouse_city: 'New York',
+                warehouse_country: 'US',
+                carrier_id: '1',
+                carrier_code: 'AIR-01',
+                carrier_service_class: 'air',
+                carrier_on_time_pct: 98.5,
+                customs_declaration_number: `CD-${id}`,
+                customs_status: 'cleared',
+                customs_duty_cents: 15000,
+                customs_broker: 'Apex Customs',
+                tags: ['cold-chain', 'vip-sla'],
+                tags_count: 2,
+                legs_count: 2,
+                audit_notes_count: 1,
+                primary_leg_route: 'JFK -> LHR',
+                primary_leg_mode: 'air',
+                total_distance_km: 5540,
+                incoterms: 'CIF',
+                hs_code: '8471.30',
+                temperature_c: 2.5,
+                broker_code: 'BRK-01',
+                sla_breach_risk: 'low',
+                weight_kg: 12,
+                value_per_kg_usd: 375,
+                duty_ratio_pct: 3.33,
+                transit_window_hours: 48,
+                declared_value_cents: 450_000,
+                status: 'in_transit',
+                ...overrides,
+            },
+        },
+        id - 1,
+    )
+}
+
+function makeWidePayload(rows: TableRow<WideCells>[]): TableInitialPayload<WideCells> {
+    const sampleKeys: Array<keyof WideCells> = [
+        'reference_code',
+        'organization_name',
+        'id',
+        'priority',
+        'service_tier',
+        'weight_grams',
+        'risk_score',
+        'is_insured',
+        'requires_signature',
+        'dispatched_at',
+        'eta_at',
+        'delivered_at',
+        'created_at',
+        'updated_at',
+        'organization_code',
+        'organization_tier',
+        'organization_sla_hours',
+        'region_code',
+        'region_name',
+        'region_timezone',
+        'warehouse_code',
+        'warehouse_name',
+        'warehouse_city',
+        'warehouse_country',
+        'carrier_id',
+        'carrier_code',
+        'carrier_service_class',
+        'carrier_on_time_pct',
+        'customs_declaration_number',
+        'customs_status',
+        'customs_duty_cents',
+        'customs_broker',
+        'tags',
+        'tags_count',
+        'legs_count',
+        'audit_notes_count',
+        'primary_leg_route',
+        'primary_leg_mode',
+        'total_distance_km',
+        'incoterms',
+        'hs_code',
+        'temperature_c',
+        'broker_code',
+        'sla_breach_risk',
+        'weight_kg',
+        'value_per_kg_usd',
+        'duty_ratio_pct',
+        'transit_window_hours',
+        'declared_value_cents',
+        'status',
+    ]
+
+    return createTablePayload<WideCells>({
+        schema: {
+            name: 'stress_wide_matrix',
+            inertia_prop: 'wideMatrixTable',
+            url_param_prefix: 'stress_wide',
+            transport: 'tanstack-query',
+            pagination_mode: 'cursor',
+            count_strategy: 'capped',
+            per_page_options: [15, 20, 25, 50],
+            default_per_page: 20,
+            default_sort: [{ column: 'id', direction: 'desc' }],
+            top_scrollbar: true,
+            max_height: '520px',
+            capabilities: {
+                column_pinning: true,
+                column_ordering: true,
+                column_visibility: true,
+                column_resizing: true,
+            },
+        },
+        columns: sampleKeys.map((key) =>
+            createColumnSchema({
+                key: String(key),
+                label: String(key),
+                pinnable: true,
+                default_pin:
+                    key === 'reference_code' || key === 'organization_name'
+                        ? 'left'
+                        : key === 'declared_value_cents' || key === 'status'
+                          ? 'right'
+                          : null,
+            }),
+        ),
+        data: rows,
+        state: {
+            per_page: 20,
+            sort: [{ column: 'id', direction: 'desc' }],
+        },
+        meta: {
+            mode: 'cursor',
+            per_page: 20,
+            total: null,
+            next_cursor: null,
+            prev_cursor: null,
+            has_more: false,
+            has_previous: false,
+        },
+        endpoints: {
+            page: '/demo/stress-test',
+            get: '/demo/stress-test/wide-matrix',
+            set: null,
+            action: null,
+        },
+        debug: {
+            query_count: 9,
+            duration_ms: 9.12,
+            sql: ['SELECT * FROM "stress_shipments" ORDER BY "id" DESC LIMIT 21'],
+        },
+    })
+}
+
+function makeExplainResponse(
+    overrides: Partial<DemoStressExplainResponse> = {},
+): DemoStressExplainResponse {
+    return {
+        ok: true,
+        table: 'shipments',
+        telemetry: {
+            wall_ms: 8.4,
+            sql_total_ms: 5.2,
+            query_count: 7,
+            memory_peak_mb: 24.5,
+            worst_plan: 'INDEX_SEEK',
+            primary_plan: 'COVERING_INDEX',
+            waterfall: {
+                validate_ms: 0.4,
+                query_ms: 4.1,
+                count_ms: 1.1,
+                hydrate_ms: 1.9,
+                serialize_ms: 0.9,
+                total_ms: 8.4,
+            },
+            queries: [
+                {
+                    sql: 'select * from "stress_shipments" where "deleted_at" is null order by "id" desc limit 26',
+                    bindings: ['active', 26],
+                    time_ms: 2.35,
+                    plan_badge: 'INDEX_SEEK',
+                    plan_lines: [
+                        'SEARCH stress_shipments USING INDEX stress_shipments_deleted_id_idx (deleted_at=?)',
+                    ],
+                    plan_scope: 'primary',
+                    uses_index: true,
+                },
+            ],
+        },
+        meta: { mode: 'cursor', per_page: 25 },
+        row_count: 25,
+        ...overrides,
+    }
+}
+
+function withRawDebug(
+    payload: TableInitialPayload<StressCells>,
+    rawDebug: unknown,
+): TableInitialPayload<StressCells> {
+    return JSON.parse(JSON.stringify({ ...payload, debug: rawDebug }))
 }
 
 function createTestQueryClient(): QueryClient {
@@ -699,13 +936,10 @@ describe('Demo/StressTest.vue', () => {
 
     it('guards live telemetry rendering against malformed debug payloads in initial and refreshed responses', async () => {
         const queryClient = createTestQueryClient()
-        const initialInvalidPayload: TableInitialPayload<StressCells> = {
-            ...makeStressPayload([makeShipmentRow(1_050_000)]),
-            debug: {
-                duration_ms: null,
-                query_count: 'bad',
-            } as unknown as TableDebugTelemetry,
-        }
+        const initialInvalidPayload = withRawDebug(makeStressPayload([makeShipmentRow(1_050_000)]), {
+            duration_ms: null,
+            query_count: 'bad',
+        })
 
         const wrapper = mount(StressTestPage, {
             props: {
@@ -725,13 +959,13 @@ describe('Demo/StressTest.vue', () => {
             expect(wrapper.find('[data-testid="stress-live-telemetry"]').exists()).toBe(false)
 
             // Updated initial prop with non-numeric duration_ms and valid query_count preserves SQL count only
-            const partialInvalidPayload: TableInitialPayload<StressCells> = {
-                ...makeStressPayload([makeShipmentRow(1_049_999)]),
-                debug: {
+            const partialInvalidPayload = withRawDebug(
+                makeStressPayload([makeShipmentRow(1_049_999)]),
+                {
                     duration_ms: 'NaN',
                     query_count: 5,
-                } as unknown as TableDebugTelemetry,
-            }
+                },
+            )
 
             await wrapper.setProps({ stressTable: partialInvalidPayload })
             await flushPromises()
@@ -819,6 +1053,830 @@ describe('Demo/StressTest.vue', () => {
             expect(refreshWrapper.find('[data-testid="stress-live-telemetry"]').exists()).toBe(false)
         } finally {
             refreshWrapper.unmount()
+        }
+    })
+
+    it('switches Stress Lab tabs cleanly and handles deferred Wide 50-Column Matrix skeleton, hydration, and null fallback', async () => {
+        const queryClient = createTestQueryClient()
+        const wrapper = mount(StressTestPage, {
+            props: {
+                stressTable: makeStressPayload([makeShipmentRow(1_050_000)]),
+                wideMatrixTable: undefined,
+                datasetStats: MILLION_SCALE_STATS,
+                stressConfig: DEFAULT_CONFIG,
+                seedCommand: 'php artisan demo:seed-stress --rows=1050000',
+                transport: createMockTransport<TableRow<StressCells>>(),
+                wideTransport: createMockTransport<TableRow<WideCells>>(),
+            },
+            global: {
+                plugins: [[VueQueryPlugin, { queryClient }], TabulaPlugin],
+            },
+        })
+        await flushPromises()
+
+        try {
+            const tabShipments = wrapper.get('[data-stress-tab="shipments"]')
+            const tabWide = wrapper.get('[data-stress-tab="wide"]')
+            const tabChaos = wrapper.get('[data-stress-tab="chaos"]')
+
+            expect(tabShipments.attributes('aria-selected')).toBe('true')
+            expect(tabWide.attributes('aria-selected')).toBe('false')
+            expect(tabChaos.attributes('aria-selected')).toBe('false')
+
+            // Keyboard arrow navigation switches tabs
+            await tabShipments.trigger('keydown', { key: 'ArrowRight' })
+            await flushPromises()
+            expect(wrapper.get('[data-stress-tab="wide"]').attributes('aria-selected')).toBe('true')
+
+            // Undefined deferred prop renders <TableSkeleton>
+            expect(wrapper.get('[data-testid="wide-matrix-deferred-status"]').text()).toContain(
+                'Streaming Deferred Prop',
+            )
+            expect(wrapper.findAll('[data-tabula-skeleton-row]')).toHaveLength(8)
+
+            // Hydrate wideMatrixTable prop -> renders 50-column DataTable
+            await wrapper.setProps({
+                wideMatrixTable: makeWidePayload([makeWideRow(1_050_000)]),
+            })
+            await flushPromises()
+
+            expect(wrapper.get('[data-testid="wide-matrix-deferred-status"]').text()).toContain(
+                '50 Columns Hydrated',
+            )
+            const wideTable = wrapper.get('[data-tabula-table="stress_wide_matrix"]')
+            expect(wideTable.text()).toContain('SHP-1050000')
+            expect(wideTable.findAll('thead th').length).toBeGreaterThanOrEqual(50)
+            expect(wrapper.get('[data-testid="stress-live-telemetry"]').text()).toContain('9.12 ms')
+
+            // Null wideMatrixTable renders fallback card
+            await wrapper.setProps({ wideMatrixTable: null })
+            await flushPromises()
+            expect(wrapper.find('[data-testid="wide-matrix-not-ready"]').exists()).toBe(true)
+
+            // Switch to Chaos Lab tab via keyboard Home/End
+            await wrapper.get('[data-stress-tab="wide"]').trigger('keydown', { key: 'End' })
+            await flushPromises()
+            expect(wrapper.get('[data-stress-tab="chaos"]').attributes('aria-selected')).toBe('true')
+            expect(wrapper.find('[data-testid="stress-chaos-lab"]').exists()).toBe(true)
+        } finally {
+            wrapper.unmount()
+        }
+    })
+
+    it('renders Telemetry HUD pulse/waterfall and opens/closes StressExplainDrawer on Inspect SQL & EXPLAIN', async () => {
+        const queryClient = createTestQueryClient()
+        const explainPayload = makeExplainResponse()
+        const fetchSpy = vi.fn<typeof fetch>().mockResolvedValueOnce(
+            new Response(JSON.stringify(explainPayload), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+            }),
+        )
+        vi.stubGlobal('fetch', fetchSpy)
+
+        const wrapper = mount(StressTestPage, {
+            props: {
+                stressTable: makeStressPayload([makeShipmentRow(1_050_000)]),
+                datasetStats: MILLION_SCALE_STATS,
+                stressConfig: DEFAULT_CONFIG,
+                seedCommand: 'php artisan demo:seed-stress --rows=1050000',
+                transport: createMockTransport<TableRow<StressCells>>(),
+            },
+            global: {
+                plugins: [[VueQueryPlugin, { queryClient }], TabulaPlugin],
+            },
+        })
+        await flushPromises()
+
+        try {
+            const hud = wrapper.get('[data-testid="stress-telemetry-hud"]')
+            const domCountText = hud.get('[data-testid="stress-pulse-dom"]').text()
+            expect(domCountText).toMatch(/DOM:\s*[1-9]\d*/)
+            expect(hud.get('[data-testid="stress-pulse-cls"]').text()).toContain('0.000')
+
+            await hud.get('[data-testid="inspect-sql-explain-btn"]').trigger('click')
+            await flushPromises()
+
+            expect(fetchSpy).toHaveBeenCalledWith(
+                '/demo/stress-test/explain',
+                expect.objectContaining({
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: expect.objectContaining({
+                        Accept: 'application/json',
+                        'X-XSRF-TOKEN': 'stress-xsrf-token',
+                    }),
+                }),
+            )
+
+            expect(hud.get('[data-testid="stress-hud-sql-ms"]').text()).toContain('5.20 ms')
+            expect(hud.get('[data-testid="stress-hud-query-count"]').text()).toContain('7')
+            expect(hud.get('[data-testid="stress-hud-memory"]').text()).toContain('24.50 MB')
+            expect(hud.get('[data-testid="stress-hud-explain-badge"]').text()).toContain(
+                'INDEX_SEEK',
+            )
+            expect(hud.find('[data-testid="stress-stage-waterfall"]').exists()).toBe(true)
+
+            const drawer = wrapper.get('[data-testid="stress-explain-drawer"]')
+            expect(drawer.attributes('role')).toBe('dialog')
+            expect(drawer.attributes('aria-modal')).toBe('true')
+            expect(drawer.text()).toContain('stress_shipments_deleted_id_idx')
+            expect(drawer.text()).toContain('SELECT'.toLowerCase())
+
+            // Escape key closes drawer cleanly
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+            await flushPromises()
+            expect(wrapper.find('[data-testid="stress-explain-drawer"]').exists()).toBe(false)
+        } finally {
+            wrapper.unmount()
+        }
+    })
+
+    it('applies 1-Click Torture Presets across modes, toggles maxHeight/topScrollbar, and sends EXPLAIN profiles', async () => {
+        vi.useFakeTimers()
+        const queryClient = createTestQueryClient()
+        const page1Payload = makeStressPayload([makeShipmentRow(1_050_000)], DEFAULT_CONFIG)
+
+        const explainRequests: Array<Record<string, unknown>> = []
+        const tableGetUrls: string[] = []
+
+        const fetchSpy = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+            const url = String(input)
+            if (url === '/demo/stress-test/explain') {
+                const parsed: unknown = JSON.parse(String(init?.body ?? '{}'))
+                if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+                    explainRequests.push(Object.fromEntries(Object.entries(parsed)))
+                }
+                return new Response(JSON.stringify(makeExplainResponse()), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+
+            tableGetUrls.push(url)
+            const nextPayload = makeStressPayload(
+                [makeShipmentRow(1_049_500, { reference_code: 'SHP-ADV-0001' })],
+                url.includes('pagination_mode=offset')
+                    ? { ...DEFAULT_CONFIG, pagination_mode: 'offset', count_strategy: 'exact' }
+                    : DEFAULT_CONFIG,
+            )
+            return new Response(JSON.stringify({ ...nextPayload, schema: null }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+            })
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+
+        const wrapper = mount(StressTestPage, {
+            props: {
+                stressTable: page1Payload,
+                datasetStats: MILLION_SCALE_STATS,
+                stressConfig: DEFAULT_CONFIG,
+                seedCommand: 'php artisan demo:seed-stress --rows=1050000',
+            },
+            global: {
+                plugins: [[VueQueryPlugin, { queryClient }], TabulaPlugin],
+            },
+        })
+        await flushPromises()
+
+        try {
+            // Layout toggles
+            const topScrollbarBtn = wrapper.get('[data-testid="stress-top-scrollbar-toggle"]')
+            expect(topScrollbarBtn.attributes('aria-checked')).toBe('true')
+            await topScrollbarBtn.trigger('click')
+            expect(topScrollbarBtn.attributes('aria-checked')).toBe('false')
+
+            const unboundedBtn = wrapper.get('[data-stress-max-height="null"]')
+            await unboundedBtn.trigger('click')
+            expect(unboundedBtn.attributes('aria-pressed')).toBe('true')
+
+            // 5-Relation Fan-Out preset
+            await wrapper.get('[data-torture-preset="relation_fanout"]').trigger('click')
+            await flushPromises()
+
+            expect(explainRequests[0]).toMatchObject({
+                table: 'shipments',
+                pagination_mode: 'cursor',
+                count_strategy: 'capped',
+                filters: {
+                    status: 'in_transit',
+                    priority: 'critical',
+                    tags: ['cold-chain'],
+                    risk_score: { min: 70 },
+                },
+            })
+            expect(tableGetUrls.some((url) => url.includes('filters[status]=in_transit'))).toBe(true)
+
+            // Adversarial Edge Rows preset
+            await wrapper.get('[data-torture-preset="adversarial_rows"]').trigger('click')
+            vi.advanceTimersByTime(300)
+            await flushPromises()
+
+            expect(explainRequests[1]).toMatchObject({
+                search: 'SHP-ADV-',
+                filters: { trashed: 'with' },
+            })
+            expect(
+                tableGetUrls.some(
+                    (url) =>
+                        url.includes('search=SHP-ADV-') && url.includes('filters[trashed]=with'),
+                ),
+            ).toBe(true)
+
+            // Deep Offset Torture triggers mode switch & applies pending page=40000 after props update
+            await wrapper.get('[data-torture-preset="deep_offset"]').trigger('click')
+            await flushPromises()
+
+            expect(inertiaMocks.post).toHaveBeenCalledWith(
+                '/demo/stress-test/mode',
+                {
+                    pagination_mode: 'offset',
+                    count_strategy: 'exact',
+                },
+                expect.objectContaining({ preserveScroll: true }),
+            )
+            expect(explainRequests[2]).toMatchObject({
+                pagination_mode: 'offset',
+                count_strategy: 'exact',
+                page: 40000,
+                per_page: 25,
+            })
+
+            const offsetConfig: DemoStressConfigState = {
+                ...DEFAULT_CONFIG,
+                pagination_mode: 'offset',
+                count_strategy: 'exact',
+            }
+            await wrapper.setProps({
+                stressConfig: offsetConfig,
+                stressTable: makeStressPayload([makeShipmentRow(50_000)], offsetConfig),
+            })
+            await flushPromises()
+
+            expect(
+                tableGetUrls.some(
+                    (url) => url.includes('pagination_mode=offset') && url.includes('page=40000'),
+                ),
+            ).toBe(true)
+        } finally {
+            vi.useRealTimers()
+            wrapper.unmount()
+        }
+    })
+
+    it('runs Slow-vs-Tuned Race, Offset Drift Visualizer, Chaos Burst, Stale-Request Race, and SLA Scorecard Export on Tab 3', async () => {
+        const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+        const writeText = vi.fn().mockResolvedValue(undefined)
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText },
+        })
+
+        const createObjectUrlSpy = vi.fn().mockReturnValue('blob:mock-scorecard-url')
+        const revokeObjectUrlSpy = vi.fn()
+        const originalCreateObjectUrl = Object.getOwnPropertyDescriptor(URL, 'createObjectURL')
+        const originalRevokeObjectUrl = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL')
+        Object.defineProperty(URL, 'createObjectURL', {
+            configurable: true,
+            value: createObjectUrlSpy,
+        })
+        Object.defineProperty(URL, 'revokeObjectURL', {
+            configurable: true,
+            value: revokeObjectUrlSpy,
+        })
+
+        const queryClient = createTestQueryClient()
+        let activeDriftCount = 0
+        let streamInsertRound = 0
+
+        const burstResponse: DemoStressChaosBurstResponse = {
+            ok: true,
+            preset: 'fanout',
+            iterations: 8,
+            percentiles: {
+                p50: 11.2,
+                p90: 16.8,
+                p95: 19.4,
+                p99: 21.1,
+                min: 9.8,
+                max: 22.0,
+            },
+            samples: [10, 11, 11.2, 12, 14, 16.8, 19.4, 22],
+            runs: [
+                {
+                    iteration: 1,
+                    wall_ms: 10,
+                    sql_total_ms: 6,
+                    query_count: 8,
+                    worst_plan: 'INDEX_SEEK',
+                },
+            ],
+            sla_budget_ms: 150,
+            sla_passed: true,
+            worst_plan: 'INDEX_SEEK',
+            memory_peak_mb: 28.75,
+        }
+
+        const fetchSpy = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+            const url = String(input)
+            if (url === '/demo/stress-test/benchmark') {
+                return new Response(JSON.stringify(SAMPLE_BENCHMARK_REPORT), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+
+            if (url === '/demo/stress-test/explain') {
+                const raw: unknown = JSON.parse(String(init?.body ?? '{}'))
+                const isOffset =
+                    typeof raw === 'object' &&
+                    raw !== null &&
+                    !Array.isArray(raw) &&
+                    Reflect.get(raw, 'pagination_mode') === 'offset'
+
+                const payload = makeExplainResponse({
+                    telemetry: {
+                        ...makeExplainResponse().telemetry,
+                        wall_ms: isOffset ? 36.0 : 9.0,
+                        sql_total_ms: isOffset ? 30.0 : 5.0,
+                        query_count: isOffset ? 9 : 7,
+                        worst_plan: isOffset ? 'TEMP_BTREE' : 'COVERING_INDEX',
+                    },
+                })
+                return new Response(JSON.stringify(payload), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+
+            if (url === '/demo/stress-test/stream-mutations') {
+                const raw: unknown = JSON.parse(String(init?.body ?? '{}'))
+                const action =
+                    typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+                        ? Reflect.get(raw, 'action')
+                        : 'insert'
+
+                if (action === 'cleanup') {
+                    const deleted = activeDriftCount
+                    activeDriftCount = 0
+                    const res: DemoStressStreamMutationsResponse = {
+                        ok: true,
+                        action: 'cleanup',
+                        inserted_count: 0,
+                        deleted_count: deleted,
+                        inserted_references: [],
+                        active_drift_count: 0,
+                    }
+                    return new Response(JSON.stringify(res), {
+                        status: 200,
+                        headers: { 'Content-Type': 'application/json' },
+                    })
+                }
+
+                streamInsertRound += 1
+                activeDriftCount += 3
+                const res: DemoStressStreamMutationsResponse = {
+                    ok: true,
+                    action: 'insert',
+                    inserted_count: 3,
+                    deleted_count: 0,
+                    inserted_references: [
+                        `SHP-DRIFT-${streamInsertRound}A`,
+                        `SHP-DRIFT-${streamInsertRound}B`,
+                        `SHP-DRIFT-${streamInsertRound}C`,
+                    ],
+                    active_drift_count: activeDriftCount,
+                }
+                return new Response(JSON.stringify(res), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+
+            if (url === '/demo/stress-test/chaos/burst') {
+                return new Response(JSON.stringify(burstResponse), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+
+            // Drift check & stale-race GET /demo/stress-test/shipments
+            if (url.includes('pagination_mode=offset') && url.includes('stress[page]=1')) {
+                const rows = Array.from({ length: 15 }, (_, idx) => makeShipmentRow(100 - idx))
+                return new Response(
+                    JSON.stringify(
+                        makeStressPayload(rows, {
+                            ...DEFAULT_CONFIG,
+                            pagination_mode: 'offset',
+                        }),
+                    ),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } },
+                )
+            }
+
+            if (url.includes('pagination_mode=offset') && url.includes('stress[page]=2')) {
+                // Shifted down by 3 inserted top rows -> overlaps IDs 88, 87, 86 from page 1!
+                const rows = Array.from({ length: 15 }, (_, idx) => makeShipmentRow(88 - idx))
+                return new Response(
+                    JSON.stringify(
+                        makeStressPayload(rows, {
+                            ...DEFAULT_CONFIG,
+                            pagination_mode: 'offset',
+                        }),
+                    ),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } },
+                )
+            }
+
+            if (url.includes('pagination_mode=cursor') && url.includes('stress[cursor]=')) {
+                // Keyset seeks cleanly past ID 86 -> 0 overlap!
+                const rows = Array.from({ length: 15 }, (_, idx) => makeShipmentRow(85 - idx))
+                return new Response(JSON.stringify(makeStressPayload(rows, DEFAULT_CONFIG)), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+
+            const rows = Array.from({ length: 15 }, (_, idx) => makeShipmentRow(100 - idx))
+            return new Response(
+                JSON.stringify({
+                    ...makeStressPayload(rows, DEFAULT_CONFIG),
+                    meta: {
+                        mode: 'cursor',
+                        per_page: 15,
+                        total: null,
+                        next_cursor: 'cursor-after-86',
+                        prev_cursor: null,
+                        has_more: true,
+                        has_previous: false,
+                    },
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } },
+            )
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+
+        const wrapper = mount(StressTestPage, {
+            props: {
+                stressTable: makeStressPayload([makeShipmentRow(1_050_000)]),
+                datasetStats: MILLION_SCALE_STATS,
+                stressConfig: DEFAULT_CONFIG,
+                seedCommand: 'php artisan demo:seed-stress --rows=1050000',
+                transport: createMockTransport<TableRow<StressCells>>(),
+            },
+            global: {
+                plugins: [[VueQueryPlugin, { queryClient }], TabulaPlugin],
+            },
+        })
+        await flushPromises()
+
+        try {
+            // Run benchmark on Tab 1 first so Scorecard sees benchmark_suite pass
+            await wrapper.get('[data-testid="run-stress-benchmark"]').trigger('click')
+            await flushPromises()
+
+            // Switch to Tab 3: Chaos, Drift & Race Lab
+            await wrapper.get('[data-stress-tab="chaos"]').trigger('click')
+            await flushPromises()
+
+            // 1. Live Race
+            await wrapper.get('[data-testid="run-live-race"]').trigger('click')
+            await flushPromises()
+            expect(wrapper.get('[data-testid="stress-race-speedup"]').text()).toContain(
+                '4.0× faster',
+            )
+            expect(wrapper.get('[data-race-lane="untuned"]').text()).toContain('TEMP_BTREE')
+            expect(wrapper.get('[data-race-lane="tuned"]').text()).toContain('COVERING_INDEX')
+
+            // 2. Insert & Cleanup Drift Rows + Page 1 -> Page 2 Drift Check
+            await wrapper.get('[data-testid="drift-insert-btn"]').trigger('click')
+            await flushPromises()
+            expect(wrapper.get('[data-testid="drift-active-count"]').text()).toContain('3')
+
+            await wrapper.get('[data-testid="drift-cleanup-btn"]').trigger('click')
+            await flushPromises()
+            expect(wrapper.get('[data-testid="drift-active-count"]').text()).toContain('0')
+
+            await wrapper.get('[data-testid="drift-check-btn"]').trigger('click')
+            await flushPromises()
+            expect(wrapper.get('[data-testid="drift-offset-summary"]').text()).toContain(
+                'Offset: 3 duplicates',
+            )
+            expect(wrapper.get('[data-testid="drift-cursor-summary"]').text()).toContain(
+                'Cursor: 0 duplicates',
+            )
+
+            // 3. Concurrent Burst & Percentiles
+            await wrapper.get('[data-testid="burst-preset-select"]').setValue('fanout')
+            await wrapper.get('[data-testid="burst-iterations-slider"]').setValue('8')
+            await wrapper.get('[data-testid="run-chaos-burst"]').trigger('click')
+            await flushPromises()
+
+            const burstResults = wrapper.get('[data-testid="stress-burst-results"]')
+            expect(burstResults.get('[data-testid="burst-sla-status"]').text()).toContain(
+                'SLA Passed',
+            )
+            expect(burstResults.get('[data-testid="burst-memory-peak"]').text()).toContain(
+                '28.75 MB',
+            )
+            expect(burstResults.get('[data-percentile-bar="p95"]').text()).toContain('19.40 ms')
+
+            // 4. Stale-Request Race Test
+            await wrapper.get('[data-testid="run-stale-race-test"]').trigger('click')
+            await flushPromises()
+            expect(wrapper.get('[data-testid="stress-stale-race-results"]').text()).toContain(
+                '4 aborted / 1 applied in order',
+            )
+
+            // 5. SLA Scorecard + Copy Markdown + Download JSON
+            const scorecard = wrapper.get('[data-testid="stress-sla-scorecard"]')
+            expect(
+                scorecard.get('[data-scorecard-check="benchmark_suite"]').text().toLowerCase(),
+            ).toContain('pass')
+            expect(
+                scorecard.get('[data-scorecard-check="burst_sla"]').text().toLowerCase(),
+            ).toContain('pass')
+            expect(
+                scorecard.get('[data-scorecard-check="drift_stability"]').text().toLowerCase(),
+            ).toContain('pass')
+            expect(
+                scorecard.get('[data-scorecard-check="stale_race"]').text().toLowerCase(),
+            ).toContain('pass')
+
+            await wrapper.get('[data-testid="copy-scorecard-markdown"]').trigger('click')
+            await flushPromises()
+            expect(writeText).toHaveBeenCalledTimes(1)
+            expect(String(writeText.mock.calls[0]?.[0])).toContain(
+                'Tabula Stress-Testing Lab SLA Scorecard',
+            )
+
+            await wrapper.get('[data-testid="download-scorecard-json"]').trigger('click')
+            expect(createObjectUrlSpy).toHaveBeenCalledTimes(1)
+            expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:mock-scorecard-url')
+        } finally {
+            if (originalClipboard) {
+                Object.defineProperty(navigator, 'clipboard', originalClipboard)
+            } else {
+                Reflect.deleteProperty(navigator, 'clipboard')
+            }
+            if (originalCreateObjectUrl) {
+                Object.defineProperty(URL, 'createObjectURL', originalCreateObjectUrl)
+            }
+            if (originalRevokeObjectUrl) {
+                Object.defineProperty(URL, 'revokeObjectURL', originalRevokeObjectUrl)
+            }
+            wrapper.unmount()
+        }
+    })
+
+    it('rejects malformed HTTP 200 payloads on explain, stream-mutations, and chaos/burst without throwing', async () => {
+        const queryClient = createTestQueryClient()
+        const fetchSpy = vi
+            .fn<typeof fetch>()
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ ok: true, table: 'shipments' }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                }),
+            )
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ ok: true, action: 'insert' }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                }),
+            )
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ ok: true, preset: 'cursor' }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                }),
+            )
+        vi.stubGlobal('fetch', fetchSpy)
+
+        const wrapper = mount(StressTestPage, {
+            props: {
+                stressTable: makeStressPayload([makeShipmentRow(1_050_000)]),
+                datasetStats: MILLION_SCALE_STATS,
+                stressConfig: DEFAULT_CONFIG,
+                seedCommand: 'php artisan demo:seed-stress --rows=1050000',
+                transport: createMockTransport<TableRow<StressCells>>(),
+            },
+            global: {
+                plugins: [[VueQueryPlugin, { queryClient }], TabulaPlugin],
+            },
+        })
+        await flushPromises()
+
+        try {
+            await wrapper.get('[data-testid="inspect-sql-explain-btn"]').trigger('click')
+            await flushPromises()
+            expect(wrapper.get('[data-testid="stress-explain-error"]').text()).toContain(
+                'Invalid SQL EXPLAIN response payload.',
+            )
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+            await flushPromises()
+
+            await wrapper.get('[data-stress-tab="chaos"]').trigger('click')
+            await flushPromises()
+
+            await wrapper.get('[data-testid="drift-insert-btn"]').trigger('click')
+            await flushPromises()
+            expect(wrapper.get('[data-testid="stress-drift-error"]').text()).toContain(
+                'Invalid stream mutation response payload.',
+            )
+
+            await wrapper.get('[data-testid="run-chaos-burst"]').trigger('click')
+            await flushPromises()
+            expect(wrapper.get('[data-testid="stress-burst-error"]').text()).toContain(
+                'Invalid chaos burst response payload.',
+            )
+        } finally {
+            wrapper.unmount()
+        }
+    })
+
+    it('strips empty entries from serialized 10-key state.filters on Tab 1 and Tab 2 explain requests while preserving active and falsy filters', async () => {
+        expect(isEmptyFilterValue(null)).toBe(true)
+        expect(isEmptyFilterValue(undefined)).toBe(true)
+        expect(isEmptyFilterValue('')).toBe(true)
+        expect(isEmptyFilterValue([])).toBe(true)
+        expect(isEmptyFilterValue([''])).toBe(true)
+        expect(isEmptyFilterValue({ min: null, max: null })).toBe(true)
+        expect(isEmptyFilterValue({ combinator: 'and', rules: [] })).toBe(true)
+        expect(isEmptyFilterValue(false)).toBe(false)
+        expect(isEmptyFilterValue(0)).toBe(false)
+        expect(isEmptyFilterValue({ min: 0 })).toBe(false)
+        expect(cleanActiveFilters(null)).toBeNull()
+
+        const serializedTenFilters: Record<string, FilterValue> = {
+            status: null,
+            priority: null,
+            service_tier: null,
+            organization_id: null,
+            warehouse_id: null,
+            carrier_id: null,
+            tags: [],
+            risk_score: { min: null, max: null },
+            is_insured: null,
+            trashed: null,
+        }
+
+        const queryClient = createTestQueryClient()
+        const shipmentsInitial: TableInitialPayload<StressCells> = {
+            ...makeStressPayload([makeShipmentRow(1_050_000)]),
+            state: {
+                ...makeStressPayload([makeShipmentRow(1_050_000)]).state,
+                filters: serializedTenFilters,
+            },
+        }
+        const wideInitial: TableInitialPayload<WideCells> = {
+            ...makeWidePayload([makeWideRow(1_050_000)]),
+            state: {
+                ...makeWidePayload([makeWideRow(1_050_000)]).state,
+                filters: serializedTenFilters,
+            },
+        }
+
+        const longBinding = 'X'.repeat(120)
+        const explainBodies: Array<Record<string, unknown>> = []
+
+        const fetchSpy = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+            const url = String(input)
+            if (url === '/demo/stress-test/explain') {
+                const parsed: unknown = JSON.parse(String(init?.body ?? '{}'))
+                if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+                    explainBodies.push(Object.fromEntries(Object.entries(parsed)))
+                }
+                const requestedTable =
+                    typeof parsed === 'object' &&
+                    parsed !== null &&
+                    !Array.isArray(parsed) &&
+                    Reflect.get(parsed, 'table') === 'wide'
+                        ? 'wide'
+                        : 'shipments'
+
+                const baseExplain = makeExplainResponse({ table: requestedTable })
+                return new Response(
+                    JSON.stringify({
+                        ...baseExplain,
+                        telemetry: {
+                            ...baseExplain.telemetry,
+                            queries: [
+                                {
+                                    ...baseExplain.telemetry.queries[0]!,
+                                    bindings: [longBinding, 25],
+                                },
+                            ],
+                        },
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } },
+                )
+            }
+            return new Response(
+                JSON.stringify({ ...shipmentsInitial, schema: null }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } },
+            )
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+
+        const wrapper = mount(StressTestPage, {
+            props: {
+                stressTable: shipmentsInitial,
+                wideMatrixTable: wideInitial,
+                datasetStats: MILLION_SCALE_STATS,
+                stressConfig: DEFAULT_CONFIG,
+                seedCommand: 'php artisan demo:seed-stress --rows=1050000',
+                transport: createMockTransport<TableRow<StressCells>>(),
+                wideTransport: createMockTransport<TableRow<WideCells>>(),
+            },
+            global: {
+                plugins: [[VueQueryPlugin, { queryClient }], TabulaPlugin],
+            },
+        })
+        await flushPromises()
+
+        try {
+            // 1. Tab 1 initial load with 10-key serialized empty filters -> sends filters: null
+            await wrapper.get('[data-testid="inspect-sql-explain-btn"]').trigger('click')
+            await flushPromises()
+
+            expect(explainBodies[0]).toMatchObject({
+                table: 'shipments',
+                filters: null,
+            })
+
+            // Drawer truncates oversized string bindings cleanly
+            const drawerText = wrapper.get('[data-testid="stress-explain-drawer"]').text()
+            expect(drawerText).toContain('(120 chars)')
+            expect(drawerText).not.toContain(longBinding)
+
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+            await flushPromises()
+
+            // 2. Tab 2 Wide 50-Column Matrix with 10-key serialized empty filters -> sends filters: null
+            await wrapper.get('[data-stress-tab="wide"]').trigger('click')
+            await flushPromises()
+            await wrapper.get('[data-testid="inspect-sql-explain-btn"]').trigger('click')
+            await flushPromises()
+
+            expect(explainBodies[1]).toMatchObject({
+                table: 'wide',
+                per_page: 20,
+                filters: null,
+            })
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+            await flushPromises()
+
+            // Tab 2 explain snapshot carries over into Tab 3 SLA Scorecard
+            await wrapper.get('[data-stress-tab="chaos"]').trigger('click')
+            await flushPromises()
+            expect(
+                wrapper
+                    .get('[data-testid="stress-sla-scorecard"] [data-scorecard-check="explain_plan"]')
+                    .text()
+                    .toLowerCase(),
+            ).toContain('pass')
+
+            // 3. Active + falsy filters merged into 10-key state.filters -> sends only active keys
+            const falsyAndFanoutFilters: Record<string, FilterValue> = {
+                ...serializedTenFilters,
+                status: 'in_transit',
+                priority: 'critical',
+                tags: ['cold-chain'],
+                risk_score: { min: 0 },
+                is_insured: false,
+            }
+            const mixedShipmentsInitial: TableInitialPayload<StressCells> = {
+                ...shipmentsInitial,
+                state: {
+                    ...shipmentsInitial.state,
+                    filters: falsyAndFanoutFilters,
+                },
+            }
+
+            await wrapper.get('[data-stress-tab="shipments"]').trigger('click')
+            await wrapper.setProps({
+                stressTable: mixedShipmentsInitial,
+                stressConfig: {
+                    ...DEFAULT_CONFIG,
+                    pagination_mode: 'simple',
+                },
+            })
+            await flushPromises()
+
+            await wrapper.get('[data-testid="inspect-sql-explain-btn"]').trigger('click')
+            await flushPromises()
+
+            expect(explainBodies[2]?.filters).toEqual({
+                status: 'in_transit',
+                priority: 'critical',
+                tags: ['cold-chain'],
+                risk_score: { min: 0 },
+                is_insured: false,
+            })
+        } finally {
+            wrapper.unmount()
         }
     })
 })

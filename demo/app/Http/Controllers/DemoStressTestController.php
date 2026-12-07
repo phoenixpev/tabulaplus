@@ -9,6 +9,7 @@ use App\Services\StressTelemetryService;
 use App\Tables\StressShipmentsTable;
 use App\Tables\StressWideMatrixTable;
 use Carbon\CarbonImmutable;
+use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -252,7 +253,21 @@ final class DemoStressTestController extends Controller
             'sort' => ['sometimes', 'nullable', 'string', 'max:64'],
             'direction' => ['sometimes', 'nullable', 'string', Rule::in(['asc', 'desc'])],
             'search' => ['sometimes', 'nullable', 'string', 'max:100'],
-            'filters' => ['sometimes', 'nullable', 'array', 'max:8'],
+            'filters' => [
+                'sometimes',
+                'nullable',
+                'array',
+                'max:32',
+                static function (string $attribute, mixed $value, Closure $fail): void {
+                    if (! is_array($value)) {
+                        return;
+                    }
+
+                    if (count(self::stripEmptyFilters($value)) > 8) {
+                        $fail('The filters field must not have more than 8 active items.');
+                    }
+                },
+            ],
             'tab' => ['sometimes', 'nullable', 'string', 'max:64'],
             'page' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:1000000'],
             'per_page' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:100'],
@@ -289,8 +304,12 @@ final class DemoStressTestController extends Controller
             $queryInput['search'] = trim($validated['search']);
         }
 
-        if (isset($validated['filters']) && is_array($validated['filters']) && $validated['filters'] !== []) {
-            $queryInput['filters'] = $validated['filters'];
+        $activeFilters = isset($validated['filters']) && is_array($validated['filters'])
+            ? self::stripEmptyFilters($validated['filters'])
+            : [];
+
+        if ($activeFilters !== []) {
+            $queryInput['filters'] = $activeFilters;
         }
 
         if (isset($validated['tab']) && is_string($validated['tab']) && trim($validated['tab']) !== '') {
@@ -530,6 +549,7 @@ final class DemoStressTestController extends Controller
 
         $samples = [];
         $runs = [];
+        $peakMemoryMb = 0.0;
         $worstPlan = StressTelemetryService::PLAN_COVERING_INDEX;
         $planOrder = [
             StressTelemetryService::PLAN_COVERING_INDEX => 0,
@@ -550,6 +570,7 @@ final class DemoStressTestController extends Controller
             $runTelemetry = $profiled['telemetry'];
             $wallMs = (float) $runTelemetry['wall_ms'];
             $runPlan = (string) $runTelemetry['worst_plan'];
+            $peakMemoryMb = max($peakMemoryMb, (float) $runTelemetry['memory_peak_mb']);
 
             $samples[] = $wallMs;
             $runs[] = [
@@ -577,7 +598,54 @@ final class DemoStressTestController extends Controller
             'sla_budget_ms' => $slaBudgetMs,
             'sla_passed' => $percentiles['p95'] <= $slaBudgetMs,
             'worst_plan' => $worstPlan,
+            'memory_peak_mb' => $peakMemoryMb,
         ]);
+    }
+
+    /**
+     * Drop empty/inactive filter entries (null, '', [], empty maps) while keeping active falsy values (false, 0).
+     *
+     * @param  array<array-key, mixed>  $filters
+     * @return array<string, mixed>
+     */
+    private static function stripEmptyFilters(array $filters): array
+    {
+        $active = [];
+
+        foreach ($filters as $key => $value) {
+            if (! self::isEmptyFilterValue($value)) {
+                $active[(string) $key] = $value;
+            }
+        }
+
+        return $active;
+    }
+
+    private static function isEmptyFilterValue(mixed $value): bool
+    {
+        if ($value === null || $value === '') {
+            return true;
+        }
+
+        if (! is_array($value)) {
+            return false;
+        }
+
+        if ($value === []) {
+            return true;
+        }
+
+        if (array_key_exists('combinator', $value) && array_key_exists('rules', $value) && is_array($value['rules'])) {
+            return $value['rules'] === [];
+        }
+
+        foreach ($value as $entry) {
+            if (! self::isEmptyFilterValue($entry)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function unseededResponse(string $message): JsonResponse

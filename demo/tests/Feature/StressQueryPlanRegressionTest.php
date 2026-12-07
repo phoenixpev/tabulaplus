@@ -696,9 +696,130 @@ class StressQueryPlanRegressionTest extends TestCase
                     'sla_budget_ms',
                     'sla_passed',
                     'worst_plan',
+                    'memory_peak_mb',
                 ]);
             $this->assertCount(3, $burstRes->json('samples'));
+            $this->assertGreaterThan(0.0, (float) $burstRes->json('memory_peak_mb'));
         }
+    }
+
+    public function test_explain_accepts_serialized_ten_key_filters_and_active_fanout_while_enforcing_active_limit(): void
+    {
+        $this->seedStressRows(600);
+
+        /** @var array<string, mixed> $shipmentsStateFilters */
+        $shipmentsStateFilters = $this->getJson('/demo/stress-test/shipments')
+            ->assertOk()
+            ->json('state.filters');
+        $this->assertCount(10, $shipmentsStateFilters);
+
+        /** @var array<string, mixed> $wideStateFilters */
+        $wideStateFilters = $this->getJson('/demo/stress-test/wide-matrix')
+            ->assertOk()
+            ->json('state.filters');
+        $this->assertCount(10, $wideStateFilters);
+
+        // Initial 10-key state.filters (including null / [] / empty range objects) succeeds for both tables.
+        $shipmentsInitialWithEmptyRange = $shipmentsStateFilters;
+        $shipmentsInitialWithEmptyRange['risk_score'] = ['min' => null, 'max' => null];
+        $shipmentsInitialWithEmptyRange['trashed'] = '';
+
+        $this->postJson('/demo/stress-test/explain', [
+            'table' => 'shipments',
+            'pagination_mode' => 'cursor',
+            'count_strategy' => 'capped',
+            'filters' => $shipmentsInitialWithEmptyRange,
+        ])->assertOk()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('table', 'shipments')
+            ->assertJsonPath('row_count', 25);
+
+        $this->postJson('/demo/stress-test/explain', [
+            'table' => 'wide',
+            'pagination_mode' => 'cursor',
+            'count_strategy' => 'capped',
+            'per_page' => 20,
+            'filters' => $wideStateFilters,
+        ])->assertOk()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('table', 'wide')
+            ->assertJsonPath('row_count', 20);
+
+        // 5-relation fan-out filters (both standalone and merged into 10-key state.filters).
+        $fanoutFilters = [
+            'status' => 'in_transit',
+            'priority' => 'critical',
+            'tags' => ['cold-chain'],
+            'risk_score' => ['min' => 70],
+        ];
+        $expectedFanoutCount = StressShipment::query()
+            ->where('status', 'in_transit')
+            ->where('priority', 'critical')
+            ->where('risk_score', '>=', 70)
+            ->whereHas('tags', static fn ($q) => $q->whereIn('stress_tags.slug', ['cold-chain']))
+            ->count();
+
+        $mergedFanoutFilters = array_merge($shipmentsStateFilters, $fanoutFilters);
+        $this->assertCount(10, $mergedFanoutFilters);
+
+        $fanoutRes = $this->postJson('/demo/stress-test/explain', [
+            'table' => 'shipments',
+            'pagination_mode' => 'cursor',
+            'count_strategy' => 'capped',
+            'filters' => $mergedFanoutFilters,
+        ])->assertOk()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('row_count', min(25, $expectedFanoutCount));
+
+        $this->assertNotSame(
+            StressTelemetryService::PLAN_FULL_SCAN,
+            $fanoutRes->json('telemetry.worst_plan'),
+        );
+
+        // Falsy active filter values (false, 0) must not be stripped as empty.
+        $expectedUninsuredCount = StressShipment::query()
+            ->where('is_insured', false)
+            ->where('risk_score', '>=', 0)
+            ->count();
+        $this->assertGreaterThan(0, $expectedUninsuredCount);
+
+        $falsyFilters = $shipmentsStateFilters;
+        $falsyFilters['is_insured'] = false;
+        $falsyFilters['risk_score'] = ['min' => 0];
+
+        $this->postJson('/demo/stress-test/explain', [
+            'table' => 'shipments',
+            'pagination_mode' => 'cursor',
+            'count_strategy' => 'capped',
+            'filters' => $falsyFilters,
+        ])->assertOk()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('row_count', min(25, $expectedUninsuredCount));
+
+        // Exceeding 8 active filters (> maxFilterCount(8)) must still fail with 422.
+        $nineActiveFilters = [
+            'status' => 'in_transit',
+            'priority' => 'critical',
+            'service_tier' => 'cold_chain',
+            'organization_id' => 1,
+            'warehouse_id' => 1,
+            'carrier_id' => 1,
+            'tags' => ['cold-chain'],
+            'risk_score' => ['min' => 10],
+            'is_insured' => true,
+        ];
+
+        $this->postJson('/demo/stress-test/explain', [
+            'table' => 'shipments',
+            'filters' => $nineActiveFilters,
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors('filters');
+
+        // Invalid filter value rejected with 422 by TableRequestValidator.
+        $this->postJson('/demo/stress-test/explain', [
+            'table' => 'shipments',
+            'filters' => ['status' => 'nonexistent_status'],
+        ])->assertUnprocessable();
     }
 
     private function seedStressRows(int $rows): void
