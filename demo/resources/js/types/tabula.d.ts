@@ -508,6 +508,32 @@ export interface StressShipmentsTableFilters {
 export type StressShipmentsTableRow = TableRow<StressShipmentsTableCells>;
 export type StressShipmentsTablePayload = TableInitialPayload<StressShipmentsTableCells, StressShipmentsTableRow>;
 
+export interface StressVirtualizedShipmentsTableCells {
+    id: number | null;
+    reference_code: string | null;
+    organization_name: string | null;
+    region_name: string | null;
+    warehouse_code: string | null;
+    carrier_id: string | null;
+    status: string | null;
+    priority: string | null;
+    tags: string[];
+    declared_value_cents: number | null;
+    risk_score: number | null;
+    dispatched_at: string | null;
+}
+
+export interface StressVirtualizedShipmentsTableFilters {
+    status?: string | null | undefined;
+    priority?: string | null | undefined;
+    service_tier?: string | null | undefined;
+    tags?: string[] | undefined;
+    risk_score?: { min?: number; max?: number } | null | undefined;
+}
+
+export type StressVirtualizedShipmentsTableRow = TableRow<StressVirtualizedShipmentsTableCells>;
+export type StressVirtualizedShipmentsTablePayload = TableInitialPayload<StressVirtualizedShipmentsTableCells, StressVirtualizedShipmentsTableRow>;
+
 export interface StressWideMatrixTableCells {
     reference_code: string | null;
     organization_name: string | null;

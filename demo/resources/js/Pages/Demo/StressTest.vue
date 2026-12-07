@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Head, router } from '@inertiajs/vue3'
 import { VUE_QUERY_CLIENT, useQueryClient, type QueryClient } from '@tanstack/vue-query'
-import { computed, inject, onScopeDispose, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, onScopeDispose, shallowRef, watch } from 'vue'
 import {
     DataTable,
     createDefaultHttpClient,
@@ -49,6 +49,7 @@ import type {
 } from '@/types/demo'
 import type {
     StressShipmentsTableCells,
+    StressVirtualizedShipmentsTableCells,
     StressWideMatrixTableCells,
 } from '@/types/tabula'
 
@@ -58,6 +59,7 @@ defineOptions({
 
 type StressCells = TabulaCellRecord<StressShipmentsTableCells>
 type WideCells = TabulaCellRecord<StressWideMatrixTableCells>
+type VirtualizedCells = TabulaCellRecord<StressVirtualizedShipmentsTableCells>
 
 interface TorturePresetSpec {
     key: StressTorturePresetKey
@@ -75,11 +77,13 @@ interface TorturePresetSpec {
 const props = defineProps<{
     stressTable: TableInitialPayload<StressCells> | null
     wideMatrixTable?: TableInitialPayload<WideCells> | null | undefined
+    virtualizedTable?: TableInitialPayload<VirtualizedCells> | null | undefined
     datasetStats: DemoStressDatasetStats
     stressConfig: DemoStressConfigState
     seedCommand: string
     transport?: TableTransport<TableRow<StressCells>> | undefined
     wideTransport?: TableTransport<TableRow<WideCells>> | undefined
+    virtualizedTransport?: TableTransport<TableRow<VirtualizedCells>> | undefined
 }>()
 
 const STRESS_LAB_TABS: ReadonlyArray<{
@@ -90,6 +94,20 @@ const STRESS_LAB_TABS: ReadonlyArray<{
     { key: 'shipments', label: '1.05M Shipments', badge: '17 cols' },
     { key: 'wide', label: 'Wide 50-Column Matrix', badge: '50 cols · Deferred' },
     { key: 'chaos', label: 'Chaos, Drift & Race Lab', badge: 'Race · Drift · SLA' },
+    { key: 'virtualized', label: 'All Rows (Virtualized)', badge: '12 cols · 44px rows' },
+]
+
+const VIRTUAL_MAX_HEIGHT = '600px'
+const VIRTUAL_JUMP_TARGETS: ReadonlyArray<{
+    key: string
+    label: string
+    resolve: (total: number) => number
+}> = [
+    { key: 'top', label: 'Top', resolve: () => 0 },
+    { key: 'quarter', label: '25%', resolve: (total) => Math.floor(total * 0.25) },
+    { key: 'middle', label: 'Middle', resolve: (total) => Math.floor(total / 2) },
+    { key: 'ninety', label: '90%', resolve: (total) => Math.floor(total * 0.9) },
+    { key: 'last', label: 'Last Row', resolve: (total) => total - 1 },
 ]
 
 const TORTURE_PRESETS: readonly TorturePresetSpec[] = [
@@ -212,6 +230,10 @@ const activePresetKey = shallowRef<StressTorturePresetKey | null>(null)
 const pendingPreset = shallowRef<TorturePresetSpec | null>(null)
 
 const shipmentsTableHandle = shallowRef<UseServerTableReturn<StressCells> | null>(null)
+const virtualizedTableHandle = shallowRef<UseServerTableReturn<VirtualizedCells> | null>(null)
+const virtualizedPanelEl = shallowRef<HTMLElement | null>(null)
+const virtualizedRenderedRows = shallowRef(0)
+const virtualJumpInput = shallowRef('')
 const wideTableHandle = shallowRef<UseServerTableReturn<WideCells> | null>(null)
 
 const browserMetrics = shallowRef<StressBrowserMetrics>({
@@ -571,6 +593,62 @@ function onWideTableReady(table: UseServerTableReturn<WideCells>): void {
 
 function onWideTableDispose(): void {
     wideTableHandle.value = null
+}
+
+const virtualWindow = computed(() => virtualizedTableHandle.value?.virtualWindow.value ?? null)
+const virtualChunkStats = computed(
+    () => virtualizedTableHandle.value?.virtualChunkStats.value ?? null,
+)
+
+function refreshVirtualRenderedRows(): void {
+    virtualizedRenderedRows.value =
+        virtualizedPanelEl.value?.querySelectorAll('tbody tr').length ?? 0
+}
+
+watch(
+    [
+        virtualizedTableHandle,
+        () => virtualWindow.value?.start,
+        () => virtualWindow.value?.end,
+        () => virtualChunkStats.value?.cachedRows,
+    ],
+    () => {
+        void nextTick(refreshVirtualRenderedRows)
+    },
+    { flush: 'post' },
+)
+
+function onVirtualizedTableReady(table: UseServerTableReturn<VirtualizedCells>): void {
+    virtualizedTableHandle.value = table
+}
+
+function onVirtualizedTableDispose(): void {
+    virtualizedTableHandle.value = null
+    virtualizedRenderedRows.value = 0
+}
+
+function jumpToVirtualRow(index: number): void {
+    const handle = virtualizedTableHandle.value
+    if (handle === null || !Number.isFinite(index)) {
+        return
+    }
+    handle.scrollToRow(Math.max(0, Math.trunc(index)))
+}
+
+function jumpToVirtualTarget(resolve: (total: number) => number): void {
+    const total = virtualWindow.value?.total ?? 0
+    if (total <= 0) {
+        return
+    }
+    jumpToVirtualRow(resolve(total))
+}
+
+function submitVirtualJump(): void {
+    const parsed = Number.parseInt(virtualJumpInput.value, 10)
+    if (!Number.isFinite(parsed) || parsed < 1) {
+        return
+    }
+    jumpToVirtualRow(parsed - 1)
 }
 
 function switchStressMode(
@@ -1382,6 +1460,126 @@ function getPresetButtonClasses(preset: TorturePresetSpec): string {
                         :table="table"
                         @ready="onWideTableReady"
                         @dispose="onWideTableDispose"
+                    />
+                </template>
+            </DataTable>
+        </div>
+
+        <!-- Tab 4: All Rows (Virtualized) -->
+        <div
+            v-else-if="activeTab === 'virtualized'"
+            id="stress-tabpanel-virtualized"
+            ref="virtualizedPanelEl"
+            data-testid="stress-tabpanel-virtualized"
+            role="tabpanel"
+            aria-labelledby="stress-tab-virtualized"
+            class="space-y-4"
+        >
+            <section class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:px-5">
+                <h2 class="text-sm font-semibold text-slate-900">
+                    All Rows, Virtualized (<code class="font-mono text-xs text-slate-800">StressVirtualizedShipmentsTable</code>)
+                </h2>
+                <p class="text-xs text-slate-600">
+                    Unpaginated <code class="font-mono">virtualize(true, chunkSize: 200, rowHeight: 44)</code>: the scrollbar spans every row while only the visible window is rendered and chunks load on demand via <code class="font-mono">range_offset</code>/<code class="font-mono">range_limit</code>.
+                </p>
+
+                <div
+                    data-testid="virtual-quick-jump"
+                    class="mt-3 flex flex-wrap items-center gap-2"
+                >
+                    <span class="text-xs font-semibold text-slate-700">Quick Jump</span>
+                    <button
+                        v-for="target in VIRTUAL_JUMP_TARGETS"
+                        :key="target.key"
+                        type="button"
+                        :data-virtual-jump="target.key"
+                        :disabled="virtualizedTableHandle === null"
+                        class="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                        @click="jumpToVirtualTarget(target.resolve)"
+                    >
+                        {{ target.label }}
+                    </button>
+                    <form class="flex items-center gap-1.5" @submit.prevent="submitVirtualJump">
+                        <label for="virtual-jump-row" class="text-xs text-slate-600">Jump to Row #</label>
+                        <input
+                            id="virtual-jump-row"
+                            v-model="virtualJumpInput"
+                            data-testid="virtual-jump-input"
+                            type="number"
+                            min="1"
+                            inputmode="numeric"
+                            class="w-28 rounded-md border border-slate-300 px-2 py-1 font-mono text-xs tabular-nums"
+                        />
+                        <button
+                            type="submit"
+                            data-testid="virtual-jump-go"
+                            :disabled="virtualizedTableHandle === null"
+                            class="rounded-md bg-slate-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                            Go
+                        </button>
+                    </form>
+                </div>
+
+                <dl
+                    data-testid="virtual-telemetry"
+                    aria-live="off"
+                    class="mt-3 grid grid-cols-2 gap-2 font-mono text-[11px] text-slate-700 sm:grid-cols-5"
+                >
+                    <div class="rounded-md bg-slate-50 px-2.5 py-1.5">
+                        <dt class="text-slate-500">Window</dt>
+                        <dd data-testid="virtual-telemetry-window" class="tabular-nums">
+                            {{ formatNumber(virtualWindow?.start ?? 0) }}–{{ formatNumber(virtualWindow?.end ?? 0) }}
+                            of {{ formatNumber(virtualWindow?.total ?? 0) }}
+                        </dd>
+                    </div>
+                    <div class="rounded-md bg-slate-50 px-2.5 py-1.5">
+                        <dt class="text-slate-500">Chunks</dt>
+                        <dd data-testid="virtual-telemetry-chunks" class="tabular-nums">
+                            {{ virtualChunkStats?.loadedChunks ?? 0 }} loaded · {{ virtualChunkStats?.inflight ?? 0 }} inflight
+                        </dd>
+                    </div>
+                    <div class="rounded-md bg-slate-50 px-2.5 py-1.5">
+                        <dt class="text-slate-500">Cached Rows</dt>
+                        <dd data-testid="virtual-telemetry-cached" class="tabular-nums">
+                            {{ formatNumber(virtualChunkStats?.cachedRows ?? 0) }}
+                        </dd>
+                    </div>
+                    <div class="rounded-md bg-slate-50 px-2.5 py-1.5">
+                        <dt class="text-slate-500">Rendered &lt;tr&gt;</dt>
+                        <dd data-testid="virtual-telemetry-dom-rows" class="tabular-nums">
+                            {{ virtualizedRenderedRows }}
+                        </dd>
+                    </div>
+                    <div class="rounded-md bg-slate-50 px-2.5 py-1.5">
+                        <dt class="text-slate-500">maxHeight</dt>
+                        <dd data-testid="virtual-telemetry-max-height">{{ VIRTUAL_MAX_HEIGHT }}</dd>
+                    </div>
+                </dl>
+            </section>
+
+            <div
+                v-if="props.virtualizedTable === null"
+                data-testid="virtualized-not-ready"
+                class="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center shadow-2xs"
+            >
+                <p class="text-xs text-slate-600">
+                    Run <code class="font-mono text-slate-800">{{ props.seedCommand }}</code> inside <code class="font-mono text-slate-800">demo/</code> and reload to hydrate the virtualized table.
+                </p>
+            </div>
+
+            <DataTable
+                v-else
+                :initial="props.virtualizedTable"
+                :transport="props.virtualizedTransport"
+                :skeleton-rows="10"
+                :skeleton-columns="8"
+            >
+                <template #toolbar-actions="{ table }">
+                    <StressTableBridge
+                        :table="table"
+                        @ready="onVirtualizedTableReady"
+                        @dispose="onVirtualizedTableDispose"
                     />
                 </template>
             </DataTable>

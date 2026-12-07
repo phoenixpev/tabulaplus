@@ -191,7 +191,7 @@ export interface DemoStressBenchmarkReport {
     benchmarks: DemoStressBenchmarkItem[]
 }
 
-export type StressLabTabKey = 'shipments' | 'wide' | 'chaos'
+export type StressLabTabKey = 'shipments' | 'wide' | 'chaos' | 'virtualized'
 
 export type StressPlanBadge = 'COVERING_INDEX' | 'INDEX_SEEK' | 'TEMP_BTREE' | 'FULL_SCAN'
 

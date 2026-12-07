@@ -28,11 +28,13 @@ import type {
 } from '@/types/demo'
 import type {
     StressShipmentsTableCells,
+    StressVirtualizedShipmentsTableCells,
     StressWideMatrixTableCells,
 } from '@/types/tabula'
 
 type StressCells = TabulaCellRecord<StressShipmentsTableCells>
 type WideCells = TabulaCellRecord<StressWideMatrixTableCells>
+type VirtualizedCells = TabulaCellRecord<StressVirtualizedShipmentsTableCells>
 
 const inertiaMocks = vi.hoisted(() => ({
     post: vi.fn(),
@@ -1113,11 +1115,117 @@ describe('Demo/StressTest.vue', () => {
             await flushPromises()
             expect(wrapper.find('[data-testid="wide-matrix-not-ready"]').exists()).toBe(true)
 
-            // Switch to Chaos Lab tab via keyboard Home/End
+            // End jumps to the 4th (Virtualized) tab; ArrowLeft returns to the Chaos Lab tab
             await wrapper.get('[data-stress-tab="wide"]').trigger('keydown', { key: 'End' })
+            await flushPromises()
+            expect(wrapper.get('[data-stress-tab="virtualized"]').attributes('aria-selected')).toBe('true')
+            await wrapper.get('[data-stress-tab="virtualized"]').trigger('keydown', { key: 'ArrowLeft' })
             await flushPromises()
             expect(wrapper.get('[data-stress-tab="chaos"]').attributes('aria-selected')).toBe('true')
             expect(wrapper.find('[data-testid="stress-chaos-lab"]').exists()).toBe(true)
+        } finally {
+            wrapper.unmount()
+        }
+    })
+
+    it('renders the 4th All Rows (Virtualized) tab with Quick Jump buttons, row-number jump, and live telemetry', async () => {
+        const queryClient = createTestQueryClient()
+        const total = 1_050_012
+        const rows = [
+            makeShipmentRow(total),
+            makeShipmentRow(total - 1),
+            makeShipmentRow(total - 2),
+        ] as unknown as TableRow<VirtualizedCells>[]
+        const virtualPayload = createTablePayload<VirtualizedCells>({
+            schema: {
+                name: 'stress_virtualized_shipments',
+                inertia_prop: 'virtualizedTable',
+                url_param_prefix: 'stress_virt',
+                transport: 'tanstack-query',
+                pagination_mode: 'none',
+                max_height: '600px',
+                virtualization: { enabled: true, chunk_size: 200, row_height: 44 },
+            },
+            columns: [
+                createColumnSchema({ key: 'id', label: 'ID', sortable: true }),
+                createColumnSchema({ key: 'reference_code', label: 'Reference', sortable: true }),
+            ],
+            data: rows,
+            meta: {
+                mode: 'none',
+                total,
+                per_page: 200,
+                virtual: { offset: 0, limit: 200, total },
+            },
+        })
+
+        const wrapper = mount(StressTestPage, {
+            props: {
+                stressTable: makeStressPayload([makeShipmentRow(1_050_000)]),
+                wideMatrixTable: undefined,
+                virtualizedTable: undefined,
+                datasetStats: MILLION_SCALE_STATS,
+                stressConfig: DEFAULT_CONFIG,
+                seedCommand: 'php artisan demo:seed-stress --rows=1050000',
+                transport: createMockTransport<TableRow<StressCells>>(),
+            },
+            global: {
+                plugins: [[VueQueryPlugin, { queryClient }], TabulaPlugin],
+            },
+        })
+        await flushPromises()
+
+        try {
+            const tabs = wrapper.findAll('[data-stress-tab]')
+            expect(tabs.map((tab) => tab.attributes('data-stress-tab'))).toEqual([
+                'shipments',
+                'wide',
+                'chaos',
+                'virtualized',
+            ])
+
+            // Keyboard Right from the Chaos tab reaches the 4th tab; Right again wraps to the first.
+            await wrapper.get('[data-stress-tab="chaos"]').trigger('keydown', { key: 'ArrowRight' })
+            await flushPromises()
+            expect(wrapper.get('[data-stress-tab="virtualized"]').attributes('aria-selected')).toBe('true')
+            expect(wrapper.find('[data-testid="stress-tabpanel-virtualized"]').exists()).toBe(true)
+
+            // Undefined deferred prop renders the 10-row skeleton and disabled jump controls.
+            expect(wrapper.findAll('[data-tabula-skeleton-row]')).toHaveLength(10)
+            expect(wrapper.get('[data-virtual-jump="top"]').attributes('disabled')).toBeDefined()
+            expect(wrapper.get('[data-testid="virtual-telemetry-max-height"]').text()).toBe('600px')
+
+            await wrapper.setProps({ virtualizedTable: virtualPayload })
+            await flushPromises()
+
+            const handle = wrapper
+                .findAllComponents({ name: 'StressTableBridge' })
+                .map((bridge) => bridge.props('table') as { scrollToRow: (index: number) => void })
+                .find((table) => typeof table.scrollToRow === 'function')
+            expect(handle).toBeDefined()
+            const scrollToRow = vi.spyOn(handle!, 'scrollToRow').mockImplementation(() => undefined)
+
+            const telemetry = wrapper.get('[data-testid="virtual-telemetry"]')
+            expect(telemetry.text()).toContain('1,050,012')
+            expect(wrapper.get('[data-testid="virtual-telemetry-chunks"]').text()).toContain('loaded')
+            expect(wrapper.find('[data-testid="virtual-telemetry-dom-rows"]').exists()).toBe(true)
+
+            const expectations: Array<[string, number]> = [
+                ['top', 0],
+                ['quarter', Math.floor(total * 0.25)],
+                ['middle', Math.floor(total / 2)],
+                ['ninety', Math.floor(total * 0.9)],
+                ['last', total - 1],
+            ]
+            for (const [key, index] of expectations) {
+                await wrapper.get(`[data-virtual-jump="${key}"]`).trigger('click')
+                expect(scrollToRow).toHaveBeenLastCalledWith(index)
+            }
+
+            await wrapper.get('[data-testid="virtual-jump-input"]').setValue('500000')
+            await wrapper.get('[data-testid="virtual-jump-go"]').trigger('click')
+            await wrapper.get('form').trigger('submit')
+            expect(scrollToRow).toHaveBeenLastCalledWith(499_999)
         } finally {
             wrapper.unmount()
         }

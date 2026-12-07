@@ -34,6 +34,7 @@ use App\Tables\Relationships\RelationshipsNestedProductsTable;
 use App\Tables\Relationships\RelationshipsNotesTable;
 use App\Tables\Relationships\RelationshipsOrdersTable;
 use App\Tables\StressShipmentsTable;
+use App\Tables\StressVirtualizedShipmentsTable;
 use App\Tables\StressWideMatrixTable;
 use App\Tables\TeamScopedOrdersTable;
 use App\Tables\ThemingShowcaseTable;
@@ -305,6 +306,9 @@ Route::table('/demo/stress-test/shipments', StressShipmentsTable::class)
 
 Route::table('/demo/stress-test/wide-matrix', StressWideMatrixTable::class)
     ->name('demo.stress-test.wide-matrix');
+
+Route::table('/demo/stress-test/virtualized', StressVirtualizedShipmentsTable::class)
+    ->name('demo.stress-test.virtualized');
 
 Route::post('/demo/stress-test/explain', [DemoStressTestController::class, 'explain'])
     ->middleware('throttle:30,1')
