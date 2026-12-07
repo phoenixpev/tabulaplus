@@ -165,7 +165,10 @@ final class TabulaServiceProvider extends ServiceProvider
 
         $this->app->singleton(
             IdempotencyStore::class,
-            static fn (Container $app): IdempotencyStore => new IdempotencyStore($app->make(ActorResolver::class)),
+            static fn (Container $app): IdempotencyStore => new IdempotencyStore(
+                $app->make(ActorResolver::class),
+                $app->make(PreferenceManager::class),
+            ),
         );
         $this->app->singleton(
             RowLockManager::class,
@@ -173,7 +176,10 @@ final class TabulaServiceProvider extends ServiceProvider
         );
         $this->app->singleton(
             TableResponseCache::class,
-            static fn (Container $app): TableResponseCache => new TableResponseCache($app->make(ActorResolver::class)),
+            static fn (Container $app): TableResponseCache => new TableResponseCache(
+                $app->make(ActorResolver::class),
+                $app->make(PreferenceManager::class),
+            ),
         );
         $this->app->singleton(UndoTokenStore::class);
 

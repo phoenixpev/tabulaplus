@@ -551,12 +551,15 @@ describe('M4: details & sub-tables, tabs, async/cascading filters, ColumnGroups,
         await flushPromises()
         expect(transport.getCalls).toHaveLength(1)
 
-        // Restore visibility -> resumes polling
+        // Restore visibility -> immediate catch-up fetch, then resumes interval polling
         hiddenSpy.mockReturnValue(false)
         document.dispatchEvent(new Event('visibilitychange'))
-        vi.advanceTimersByTime(1050)
         await flushPromises()
         expect(transport.getCalls).toHaveLength(2)
+
+        vi.advanceTimersByTime(1050)
+        await flushPromises()
+        expect(transport.getCalls).toHaveLength(3)
 
         wrapper.unmount()
     })

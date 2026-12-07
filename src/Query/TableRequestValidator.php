@@ -11,6 +11,7 @@ use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\Cursor;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
@@ -127,11 +128,19 @@ final class TableRequestValidator
         $unknownFilterKeys = $this->findUnknownFilterKeys($rawInput, $visibleFilterKeys);
 
         if (! $config->usesStrictApiValidation() && $unknownFilterKeys !== []) {
+            $remainingUnknown = [];
+
             foreach ($unknownFilterKeys as $unknownKey) {
+                if (self::isPrototypePollutionKey($unknownKey)) {
+                    $remainingUnknown[] = $unknownKey;
+
+                    continue;
+                }
+
                 unset($rawInput['filters'][$unknownKey]);
             }
 
-            $unknownFilterKeys = [];
+            $unknownFilterKeys = $remainingUnknown;
         }
 
         $effectivePerPage = $this->resolveEffectivePerPage($rawInput, $perPageConfig['options'], $perPageConfig['default']);
@@ -201,11 +210,19 @@ final class TableRequestValidator
         $unknownFilterKeys = $this->findUnknownFilterKeys($rawInput, $visibleFilterKeys);
 
         if (! $config->usesStrictApiValidation() && $unknownFilterKeys !== []) {
+            $remainingUnknown = [];
+
             foreach ($unknownFilterKeys as $unknownKey) {
+                if (self::isPrototypePollutionKey($unknownKey)) {
+                    $remainingUnknown[] = $unknownKey;
+
+                    continue;
+                }
+
                 unset($rawInput['filters'][$unknownKey]);
             }
 
-            $unknownFilterKeys = [];
+            $unknownFilterKeys = $remainingUnknown;
         }
 
         $effectivePerPage = $this->resolveEffectivePerPage($rawInput, $perPageConfig['options'], $perPageConfig['default']);
@@ -1051,8 +1068,16 @@ final class TableRequestValidator
             } elseif (is_array($input['sort'])) {
                 $normalizedSorts = [];
 
-                foreach ($input['sort'] as $entry) {
+                foreach ($input['sort'] as $sortKey => $entry) {
+                    if (self::isPrototypePollutionKey($sortKey) || (is_array($entry) && self::hasPrototypePollutionKeys($entry))) {
+                        $normalizedSorts[$sortKey] = $entry;
+
+                        continue;
+                    }
+
                     if (! is_array($entry)) {
+                        $normalizedSorts[] = $entry;
+
                         continue;
                     }
 
@@ -1259,66 +1284,120 @@ final class TableRequestValidator
     ): \Illuminate\Validation\Validator {
         $validator = Validator::make($rawInput, $rules);
         $guardrails = $config?->resolveGuardrails();
+        $safeMaxPage = intdiv(PHP_INT_MAX, max(1, $effectivePerPage));
 
-        if ($unknownFilterKeys !== [] || $guardrails !== null || array_key_exists('page', $rawInput)) {
-            $safeMaxPage = intdiv(PHP_INT_MAX, max(1, $effectivePerPage));
+        $validator->after(static function (\Illuminate\Validation\Validator $v) use ($rawInput, $unknownFilterKeys, $guardrails, $safeMaxPage): void {
+            foreach ($unknownFilterKeys as $unknownKey) {
+                $v->errors()->add("filters.{$unknownKey}", "Unknown filter [{$unknownKey}].");
+            }
 
-            $validator->after(static function (\Illuminate\Validation\Validator $v) use ($rawInput, $unknownFilterKeys, $guardrails, $safeMaxPage): void {
-                foreach ($unknownFilterKeys as $unknownKey) {
-                    $v->errors()->add("filters.{$unknownKey}", "Unknown filter [{$unknownKey}].");
-                }
+            $rawCursor = $rawInput['cursor'] ?? null;
 
-                $rawPage = $rawInput['page'] ?? null;
+            if (is_string($rawCursor) && $rawCursor !== '') {
+                $decoded = Cursor::fromEncoded($rawCursor);
+                $validCursor = $decoded !== null && is_bool($decoded->pointsToNextItems());
 
-                if (
-                    (is_int($rawPage) || is_string($rawPage))
-                    && filter_var($rawPage, FILTER_VALIDATE_INT) !== false
-                ) {
-                    $page = (int) $rawPage;
+                if ($validCursor) {
+                    $params = $decoded->toArray();
+                    unset($params['_pointsToNextItems']);
 
-                    if ($page > $safeMaxPage && ! $v->errors()->has('page')) {
-                        $v->errors()->add('page', "The page field must not be greater than {$safeMaxPage}.");
-                    }
-                }
+                    if (self::hasPrototypePollutionKeys($params)) {
+                        $validCursor = false;
+                    } else {
+                        foreach ($params as $paramVal) {
+                            if (! is_scalar($paramVal) && $paramVal !== null) {
+                                $validCursor = false;
 
-                if ($guardrails === null) {
-                    return;
-                }
-
-                $maxFilters = $guardrails->getMaxFilterCount();
-
-                if ($maxFilters !== null && isset($rawInput['filters']) && is_array($rawInput['filters'])) {
-                    $activeCount = 0;
-
-                    foreach ($rawInput['filters'] as $val) {
-                        if ($val !== null && $val !== '' && $val !== []) {
-                            $activeCount++;
-                        }
-                    }
-
-                    if ($activeCount > $maxFilters) {
-                        $v->errors()->add('filters', "Too many filters applied (maximum {$maxFilters}).");
-                    }
-                }
-
-                $maxSearchTerms = $guardrails->getMaxSearchTerms();
-
-                if ($maxSearchTerms !== null && isset($rawInput['search']) && is_string($rawInput['search'])) {
-                    $trimmed = trim($rawInput['search']);
-
-                    if ($trimmed !== '') {
-                        $parts = preg_split('/\s+/', $trimmed);
-                        $terms = is_array($parts) ? array_filter($parts, static fn (string $t): bool => $t !== '') : [];
-
-                        if (count($terms) > $maxSearchTerms) {
-                            $v->errors()->add('search', "Too many search terms (maximum {$maxSearchTerms}).");
+                                break;
+                            }
                         }
                     }
                 }
-            });
-        }
+
+                if (! $validCursor && ! $v->errors()->has('cursor')) {
+                    $v->errors()->add('cursor', 'Invalid cursor token.');
+                }
+            }
+
+            foreach (['filters', 'sort', 'filter_presets'] as $targetKey) {
+                if (isset($rawInput[$targetKey]) && is_array($rawInput[$targetKey]) && self::hasPrototypePollutionKeys($rawInput[$targetKey])) {
+                    $v->errors()->add($targetKey, 'Invalid prototype key in request payload.');
+                }
+            }
+
+            $rawPage = $rawInput['page'] ?? null;
+
+            if (
+                (is_int($rawPage) || is_string($rawPage))
+                && filter_var($rawPage, FILTER_VALIDATE_INT) !== false
+            ) {
+                $page = (int) $rawPage;
+
+                if ($page > $safeMaxPage && ! $v->errors()->has('page')) {
+                    $v->errors()->add('page', "The page field must not be greater than {$safeMaxPage}.");
+                }
+            }
+
+            if ($guardrails === null) {
+                return;
+            }
+
+            $maxFilters = $guardrails->getMaxFilterCount();
+
+            if ($maxFilters !== null && isset($rawInput['filters']) && is_array($rawInput['filters'])) {
+                $activeCount = 0;
+
+                foreach ($rawInput['filters'] as $val) {
+                    if ($val !== null && $val !== '' && $val !== []) {
+                        $activeCount++;
+                    }
+                }
+
+                if ($activeCount > $maxFilters) {
+                    $v->errors()->add('filters', "Too many filters applied (maximum {$maxFilters}).");
+                }
+            }
+
+            $maxSearchTerms = $guardrails->getMaxSearchTerms();
+
+            if ($maxSearchTerms !== null && isset($rawInput['search']) && is_string($rawInput['search'])) {
+                $trimmed = trim($rawInput['search']);
+
+                if ($trimmed !== '') {
+                    $parts = preg_split('/\s+/', $trimmed);
+                    $terms = is_array($parts) ? array_filter($parts, static fn (string $t): bool => $t !== '') : [];
+
+                    if (count($terms) > $maxSearchTerms) {
+                        $v->errors()->add('search', "Too many search terms (maximum {$maxSearchTerms}).");
+                    }
+                }
+            }
+        });
 
         return $validator;
+    }
+
+    private static function isPrototypePollutionKey(mixed $key): bool
+    {
+        return is_string($key) && in_array($key, ['__proto__', 'constructor', 'prototype'], true);
+    }
+
+    /**
+     * @param  array<mixed>  $data
+     */
+    private static function hasPrototypePollutionKeys(array $data): bool
+    {
+        foreach ($data as $key => $value) {
+            if (self::isPrototypePollutionKey($key)) {
+                return true;
+            }
+
+            if (is_array($value) && self::hasPrototypePollutionKeys($value)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -1471,9 +1550,17 @@ final class TableRequestValidator
      */
     private function stripFailedKeys(array $input, array $failedKeys, bool $collapseFilters = false): array
     {
+        $sortIndexesToRemove = [];
+
         foreach ($failedKeys as $failedKey) {
-            if (str_starts_with($failedKey, 'sort')) {
+            if ($failedKey === 'sort' || $failedKey === 'direction') {
                 unset($input['sort'], $input['direction']);
+
+                continue;
+            }
+
+            if (preg_match('/^sort\.(\d+)(?:\.|$)/', $failedKey, $sortMatch) === 1) {
+                $sortIndexesToRemove[(int) $sortMatch[1]] = true;
 
                 continue;
             }
@@ -1485,6 +1572,18 @@ final class TableRequestValidator
             }
 
             Arr::forget($input, $failedKey);
+        }
+
+        if ($sortIndexesToRemove !== [] && isset($input['sort']) && is_array($input['sort'])) {
+            foreach (array_keys($sortIndexesToRemove) as $index) {
+                unset($input['sort'][$index]);
+            }
+
+            $input['sort'] = array_values($input['sort']);
+
+            if ($input['sort'] === []) {
+                unset($input['sort']);
+            }
         }
 
         return $input;

@@ -75,19 +75,19 @@ final readonly class ColumnPreferences
         $columns = isset($data['columns']) && is_array($data['columns']) ? $data['columns'] : $data;
 
         $visible = isset($columns['visible']) && is_array($columns['visible'])
-            ? array_values(array_unique(array_map('strval', $columns['visible'])))
+            ? array_values(array_unique(self::stringList($columns['visible'])))
             : [];
 
         $order = isset($columns['order']) && is_array($columns['order'])
-            ? array_values(array_unique(array_map('strval', $columns['order'])))
+            ? array_values(array_unique(self::stringList($columns['order'])))
             : [];
 
         $rawPinned = isset($columns['pinned']) && is_array($columns['pinned']) ? $columns['pinned'] : [];
         $left = isset($rawPinned['left']) && is_array($rawPinned['left'])
-            ? array_values(array_unique(array_map('strval', $rawPinned['left'])))
+            ? array_values(array_unique(self::stringList($rawPinned['left'])))
             : [];
         $right = isset($rawPinned['right']) && is_array($rawPinned['right'])
-            ? array_values(array_unique(array_map('strval', $rawPinned['right'])))
+            ? array_values(array_unique(self::stringList($rawPinned['right'])))
             : [];
 
         $widths = [];
@@ -280,5 +280,22 @@ final readonly class ColumnPreferences
                 'widths' => $this->widths,
             ],
         ];
+    }
+
+    /**
+     * @param  array<mixed>  $values
+     * @return list<string>
+     */
+    private static function stringList(array $values): array
+    {
+        $items = [];
+
+        foreach ($values as $value) {
+            if (is_string($value) || is_int($value) || is_float($value)) {
+                $items[] = (string) $value;
+            }
+        }
+
+        return $items;
     }
 }

@@ -253,9 +253,70 @@ export function useBatchCellEditing<
 
         try {
             const response = await options.invokeBatchCellInteractions(changes)
-            dirtyCells.value = new Map()
+            const failedKeys = new Set<string>()
+            const conflictVersions = new Map<string, string | null>()
+
+            for (const key of Object.keys(response.cell_errors ?? {})) {
+                failedKeys.add(key)
+            }
+
+            for (const conflict of response.conflicts ?? []) {
+                const key = `${conflict.row_key}:${conflict.column ?? '_row'}`
+                failedKeys.add(key)
+                conflictVersions.set(key, conflict.row._version ?? null)
+            }
+
+            if (response.errors) {
+                for (const errorKey of Object.keys(response.errors)) {
+                    const match = /^changes\.(\d+)\.payload\./.exec(errorKey)
+                    const index = match?.[1] ? Number(match[1]) : -1
+                    const item = index >= 0 ? changes[index] : undefined
+                    if (item) {
+                        failedKeys.add(`${item.row_key}:${item.column ?? '_row'}`)
+                    }
+                }
+            }
+
             isOffline.value = false
-            batchCommitError.value = null
+
+            if (response.ok === true && failedKeys.size === 0 && response.partial !== true) {
+                dirtyCells.value = new Map()
+                batchCommitError.value = null
+                return response
+            }
+
+            const submittedKeys = new Set(
+                changes.map((c) => `${c.row_key}:${c.column ?? '_row'}`),
+            )
+            const updatedRowKeys = new Set(response.updated_rows.map((row) => row._key))
+            const nextMap = new Map<string, DirtyCellChange>()
+            for (const [key, entry] of dirtyCells.value.entries()) {
+                if (!submittedKeys.has(key)) {
+                    nextMap.set(key, entry)
+                    continue
+                }
+                if (failedKeys.has(key)) {
+                    nextMap.set(
+                        key,
+                        conflictVersions.has(key)
+                            ? { ...entry, version: conflictVersions.get(key) ?? null }
+                            : entry,
+                    )
+                } else if (failedKeys.size === 0 && !updatedRowKeys.has(entry.rowKey)) {
+                    nextMap.set(key, entry)
+                }
+            }
+            dirtyCells.value = nextMap
+
+            const firstCellError = Object.values(response.cell_errors ?? {})
+                .flat()
+                .find((msg) => typeof msg === 'string' && msg !== '')
+            const firstFieldError = Object.values(response.errors ?? {})
+                .flat()
+                .find((msg) => typeof msg === 'string' && msg !== '')
+            batchCommitError.value =
+                firstCellError ?? firstFieldError ?? 'Some changes failed validation.'
+
             return response
         } catch (err) {
             if (err instanceof TableHttpError) {

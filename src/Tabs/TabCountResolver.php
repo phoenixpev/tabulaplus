@@ -112,7 +112,7 @@ final class TabCountResolver
         [$groupedByColumn, $individualTabs] = $this->partitionTabs($authorizedTabs, $mode);
 
         $ownBuffer = $cacheBuffer === null;
-        $buffer = $cacheBuffer ?? new QueryCacheBuffer;
+        $buffer = $cacheBuffer ?? new QueryCacheBuffer($context->table->name(), $context->config->getCacheStore());
 
         if ($ownBuffer) {
             $this->preloadCache($baseContext, $authorizedTabs, $buffer);
@@ -330,7 +330,7 @@ final class TabCountResolver
         $cacheKey = QueryCacheBuffer::buildScopedKey($context, 'tabula:tab_count:', $segment, includeTab: false);
 
         if ($cacheBuffer === null) {
-            $buffer = new QueryCacheBuffer;
+            $buffer = new QueryCacheBuffer($context->table->name(), $context->config->getCacheStore());
             $buffer->preload($cacheKey);
             $value = $buffer->resolveOrDefer($cacheKey, $ttlSeconds, $resolver);
             $buffer->flushWrites();

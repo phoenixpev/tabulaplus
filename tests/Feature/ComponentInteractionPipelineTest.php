@@ -23,6 +23,7 @@ use Tabula\Components\ComponentInteractionResult;
 use Tabula\Events\TableComponentInteracted;
 use Tabula\Events\TableSensitiveValueRevealed;
 use Tabula\Exceptions\InvalidEditableColumnException;
+use Tabula\Security\IdempotencyStore;
 use Tabula\Security\ResolvesTableRowKeys;
 use Tabula\TableConfig;
 use Tabula\Tests\Fixtures\Models\Order;
@@ -251,7 +252,14 @@ final class ComponentInteractionPipelineTest extends TestCase
             ->assertJsonPath('code', 'idempotency_key_reused');
 
         // Lock contention -> 409 idempotency_in_flight.
-        $scopeHash = hash('sha256', json_encode(['user:42', 'scoped_interaction_orders', 'set', 'busy-key'], JSON_THROW_ON_ERROR));
+        $scopeHash = IdempotencyStore::scopeHash(
+            'user:42',
+            'scoped_interaction_orders',
+            'set',
+            'teams/acme/orders/set',
+            null,
+            'busy-key',
+        );
         $lock = Cache::store()->lock("tabula:idempotency:lock:{$scopeHash}", 30);
         $this->assertTrue($lock->get());
 

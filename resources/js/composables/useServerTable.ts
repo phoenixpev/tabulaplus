@@ -444,6 +444,13 @@ function formatFilterChipValue(
     return String(value)
 }
 
+function readDocumentHidden(): boolean {
+    if (typeof document === 'undefined') {
+        return false
+    }
+    return document.hidden === true || document.visibilityState === 'hidden'
+}
+
 export function useServerTable<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 >(
@@ -506,9 +513,7 @@ export function useServerTable<
     let prevResetKey = resetFingerprint(initialSnapshot.state)
 
     const manualPollingPaused = shallowRef(false)
-    const isDocumentHidden = shallowRef(
-        typeof document !== 'undefined' ? document.hidden : false,
-    )
+    const isDocumentHidden = shallowRef(readDocumentHidden())
     const activeOverlays = shallowRef<ReadonlySet<string>>(new Set())
 
     const recentlyUpdatedKeys = shallowRef<ReadonlySet<string>>(new Set())
@@ -584,24 +589,11 @@ export function useServerTable<
         }, 2000)
     }
 
-    function handleVisibilityChange(): void {
-        if (typeof document !== 'undefined') {
-            isDocumentHidden.value = document.hidden
-        }
-    }
-
-    if (typeof document !== 'undefined') {
-        document.addEventListener('visibilitychange', handleVisibilityChange)
-    }
-
     onScopeDispose(() => {
         clearPendingSearchTimer()
         clearPollTimer()
         clearFlashTimer()
         clearHighlightTimer()
-        if (typeof document !== 'undefined') {
-            document.removeEventListener('visibilitychange', handleVisibilityChange)
-        }
         for (const controller of detailControllers.values()) {
             controller.abort()
         }
@@ -2378,18 +2370,36 @@ export function useServerTable<
         }
     }
 
+    const isLinkedCycle = shallowRef(false)
+
+    watch(
+        () => [liveSchema.value.name, liveSchema.value.linked_from?.source_table ?? null] as const,
+        ([tableName, sourceTable], _prev, onCleanup) => {
+            if (!sourceTable) {
+                isLinkedCycle.value = false
+                return
+            }
+            const registration = tableLinkBus.registerLink(tableName, sourceTable)
+            isLinkedCycle.value = !registration.accepted
+            onCleanup(() => {
+                registration.unregister()
+            })
+        },
+        { immediate: true, flush: 'sync' },
+    )
+
     const linkedSourceState = computed(() => {
         const linkedFrom = liveSchema.value.linked_from
-        if (!linkedFrom) {
+        if (!linkedFrom || isLinkedCycle.value) {
             return null
         }
         return tableLinkBus.getSelection(linkedFrom.source_table).value
     })
 
     watch(
-        () => [liveSchema.value.linked_from, linkedSourceState.value] as const,
-        ([linkedFrom, sourceSelection]) => {
-            if (!linkedFrom) {
+        () => [liveSchema.value.linked_from, linkedSourceState.value, isLinkedCycle.value] as const,
+        ([linkedFrom, sourceSelection, hasCycle]) => {
+            if (!linkedFrom || hasCycle) {
                 isLinkedEmpty.value = false
                 return
             }
@@ -2730,6 +2740,43 @@ export function useServerTable<
         },
         { immediate: true, flush: 'sync' },
     )
+
+    let pausedByVisibilityWhilePolling = false
+
+    function handleVisibilityChange(): void {
+        const nextHidden = readDocumentHidden()
+        const wasHidden = isDocumentHidden.value
+        isDocumentHidden.value = nextHidden
+
+        if (!wasHidden && nextHidden) {
+            if ((liveSchema.value.poll_interval_ms ?? 0) > 0) {
+                pausedByVisibilityWhilePolling = true
+            }
+            return
+        }
+
+        if (wasHidden && !nextHidden) {
+            const shouldCatchUp = pausedByVisibilityWhilePolling
+            pausedByVisibilityWhilePolling = false
+            if (
+                shouldCatchUp &&
+                (liveSchema.value.poll_interval_ms ?? 0) > 0 &&
+                !isPollingPaused.value &&
+                !isFetching.value
+            ) {
+                void connection.refresh({
+                    include: liveSchema.value.poll_include ?? [],
+                })
+            }
+        }
+    }
+
+    if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', handleVisibilityChange)
+        onScopeDispose(() => {
+            document.removeEventListener('visibilitychange', handleVisibilityChange)
+        })
+    }
 
     function setFocusedRow(rowKey: string | null): void {
         focusedRowKey.value = rowKey

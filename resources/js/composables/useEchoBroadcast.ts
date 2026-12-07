@@ -162,6 +162,10 @@ export function useEchoBroadcast<
             }
 
             if (matched || eventType === 'created' || eventType === 'deleted') {
+                if (options.isPollingPaused.value || options.hasUnsavedChanges.value) {
+                    deferredAutoRefresh = true
+                    return
+                }
                 void options.connection.refresh().then(() => {
                     if (matched && eventType !== 'deleted') {
                         options.onFlashRows?.([matched._key], [])

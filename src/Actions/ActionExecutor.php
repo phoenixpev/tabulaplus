@@ -57,7 +57,13 @@ final class ActionExecutor
 
     public function executeRequest(AbstractTable $table, TableConfig $config, Request $request): Response
     {
-        $scope = (string) $request->input('scope', '');
+        $scope = $request->input('scope');
+
+        if (! is_string($scope) || $scope === '') {
+            throw ValidationException::withMessages([
+                'scope' => ['Please choose a valid action scope.'],
+            ]);
+        }
 
         return match ($scope) {
             'table' => $this->executeTableAction($table, $config, $request),
@@ -117,7 +123,14 @@ final class ActionExecutor
 
     private function executeTableAction(AbstractTable $table, TableConfig $config, Request $request): Response
     {
-        $actionKey = (string) $request->input('action', '');
+        $actionKey = $request->input('action');
+
+        if (! is_string($actionKey) || $actionKey === '') {
+            throw ValidationException::withMessages([
+                'action' => ['Please choose a valid action.'],
+            ]);
+        }
+
         $action = $this->findAction($table, $actionKey, 'table', $request);
 
         if ($action === null) {
@@ -158,7 +171,14 @@ final class ActionExecutor
 
     private function executeRowAction(AbstractTable $table, TableConfig $config, Request $request, string $scope): Response
     {
-        $actionKey = (string) $request->input('action', '');
+        $actionKey = $request->input('action');
+
+        if (! is_string($actionKey) || $actionKey === '') {
+            throw ValidationException::withMessages([
+                'action' => ['Please choose a valid action.'],
+            ]);
+        }
+
         $rowKey = $request->input('row_key');
 
         if (! is_string($rowKey) || $rowKey === '') {
@@ -261,7 +281,14 @@ final class ActionExecutor
 
     private function executeBulkAction(AbstractTable $table, TableConfig $config, Request $request): Response
     {
-        $actionKey = (string) $request->input('action', '');
+        $actionKey = $request->input('action');
+
+        if (! is_string($actionKey) || $actionKey === '') {
+            throw ValidationException::withMessages([
+                'action' => ['Please choose a valid action.'],
+            ]);
+        }
+
         $action = $this->findAction($table, $actionKey, 'bulk', $request);
 
         if ($action === null) {
@@ -308,7 +335,18 @@ final class ActionExecutor
             ]);
         }
 
-        $tokens = array_values(array_map('strval', $rawKeys));
+        $tokens = [];
+
+        foreach ($rawKeys as $index => $rawToken) {
+            if (! is_string($rawToken) || $rawToken === '') {
+                throw ValidationException::withMessages([
+                    "keys.{$index}" => ['Each selected row key must be a non-empty string.'],
+                ]);
+            }
+
+            $tokens[] = $rawToken;
+        }
+
         $decodedIds = [];
 
         foreach ($tokens as $token) {
@@ -508,10 +546,22 @@ final class ActionExecutor
         $excludedRaw = $request->input('excluded_keys', []);
         $excludedIds = [];
 
+        if ($excludedRaw !== null && ! is_array($excludedRaw)) {
+            throw ValidationException::withMessages([
+                'excluded_keys' => ['Excluded row keys must be an array.'],
+            ]);
+        }
+
         if (is_array($excludedRaw)) {
-            foreach ($excludedRaw as $token) {
+            foreach ($excludedRaw as $index => $token) {
+                if (! is_string($token) || $token === '') {
+                    throw ValidationException::withMessages([
+                        "excluded_keys.{$index}" => ['Each excluded row key must be a non-empty string.'],
+                    ]);
+                }
+
                 try {
-                    $excludedIds[] = $this->decodeRowKey($table, $config, $request, (string) $token);
+                    $excludedIds[] = $this->decodeRowKey($table, $config, $request, $token);
                 } catch (InvalidRowKeyException) {
                     return $this->unauthorizedResponse();
                 }
@@ -583,7 +633,15 @@ final class ActionExecutor
         }
 
         if ($request->has('expected_count') && $request->input('expected_count') !== null) {
-            $expectedCount = (int) $request->input('expected_count');
+            $rawExpected = $request->input('expected_count');
+
+            if (! is_int($rawExpected) && (! is_string($rawExpected) || filter_var($rawExpected, FILTER_VALIDATE_INT) === false)) {
+                throw ValidationException::withMessages([
+                    'expected_count' => ['The expected count must be an integer.'],
+                ]);
+            }
+
+            $expectedCount = (int) $rawExpected;
 
             if ($expectedCount !== $actualCount) {
                 return response()->json([

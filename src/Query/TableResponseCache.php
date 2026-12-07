@@ -12,9 +12,9 @@ use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Tabula\AbstractTable;
+use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Security\ActorResolver;
 use Tabula\TableConfig;
-use Throwable;
 
 /**
  * Full-payload GET/hydration cache with schema/state/actor keys, tag support, and universal epoch invalidation.
@@ -23,6 +23,7 @@ final class TableResponseCache
 {
     public function __construct(
         private readonly ActorResolver $actorResolver,
+        private readonly ?PreferenceManager $preferenceManager = null,
     ) {}
 
     public static function flushIfConfigured(AbstractTable $table, TableConfig $config): void
@@ -35,7 +36,10 @@ final class TableResponseCache
 
         $instance = $container->bound(self::class)
             ? $container->make(self::class)
-            : new self($container->make(ActorResolver::class));
+            : new self(
+                $container->make(ActorResolver::class),
+                $container->bound(PreferenceManager::class) ? $container->make(PreferenceManager::class) : null,
+            );
 
         $instance->flush($table->name(), $config->getCacheTags(), $config->getCacheStore());
     }
@@ -94,6 +98,8 @@ final class TableResponseCache
         if ($tags !== [] && $repo->getStore() instanceof TaggableStore) {
             $repo->tags($tags)->flush();
         }
+
+        QueryCacheBuffer::flushTable($tableName, $store);
     }
 
     /**
@@ -143,7 +149,7 @@ final class TableResponseCache
             'open' => $request->query('open'),
             'state' => $stateArr,
             'actor' => $actorPart,
-            'tenant' => $this->resolveTenantScope(),
+            'tenant' => $this->resolveTenantScope($request),
             'scope' => $table->context()->scopeToken(),
             'route_params' => $table->context()->routeParameters(),
             'prefill' => $table->resolvePrefill($request)?->cacheFingerprint(),
@@ -208,26 +214,21 @@ final class TableResponseCache
         return is_string($configured) && $configured !== '' ? $configured : 'tabula:cache';
     }
 
-    private function resolveTenantScope(): mixed
+    private function resolveTenantScope(Request $request): ?string
     {
+        return $this->resolvePreferenceManager()->resolveTenantScope($request);
+    }
+
+    private function resolvePreferenceManager(): PreferenceManager
+    {
+        if ($this->preferenceManager !== null) {
+            return $this->preferenceManager;
+        }
+
         $container = Container::getInstance();
 
-        if (! $container->bound('config')) {
-            return null;
-        }
-
-        /** @var ConfigRepository $cfg */
-        $cfg = $container->make('config');
-        $resolver = $cfg->get('tabula.preferences.drivers.database.scope_resolver');
-
-        if (! is_callable($resolver)) {
-            return null;
-        }
-
-        try {
-            return $resolver();
-        } catch (Throwable) {
-            return null;
-        }
+        return $container->bound(PreferenceManager::class)
+            ? $container->make(PreferenceManager::class)
+            : new PreferenceManager;
     }
 }

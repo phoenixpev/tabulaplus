@@ -39,6 +39,7 @@ use Tabula\Filters\Filter;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableRequestValidator;
+use Tabula\Query\TableResponseCache;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\IdempotencyStore;
@@ -784,6 +785,18 @@ final class TableSetController
         $excludedRaw = $request->input('excluded_keys', []);
         $cohort = $request->input('cohort');
 
+        if ($rawKeys !== null && ! is_array($rawKeys)) {
+            throw ValidationException::withMessages([
+                'keys' => ['The selected keys must be an array.'],
+            ]);
+        }
+
+        if ($excludedRaw !== null && ! is_array($excludedRaw)) {
+            throw ValidationException::withMessages([
+                'excluded_keys' => ['The excluded keys must be an array.'],
+            ]);
+        }
+
         if ($cohort !== null && ! is_array($cohort)) {
             throw ValidationException::withMessages([
                 'cohort' => ['The cohort must be an object.'],
@@ -796,9 +809,15 @@ final class TableSetController
         $excludedIds = [];
 
         if (is_array($excludedRaw)) {
-            foreach ($excludedRaw as $token) {
+            foreach ($excludedRaw as $index => $token) {
+                if (! is_string($token) || $token === '') {
+                    throw ValidationException::withMessages([
+                        "excluded_keys.{$index}" => ['Each excluded row key must be a non-empty string.'],
+                    ]);
+                }
+
                 try {
-                    $excludedIds[] = $this->decodeRowKey($table, $config, $request, (string) $token);
+                    $excludedIds[] = $this->decodeRowKey($table, $config, $request, $token);
                 } catch (InvalidRowKeyException) {
                     return $this->unauthorizedResponse();
                 }
@@ -808,9 +827,15 @@ final class TableSetController
         $rawIds = [];
 
         if (! $selectAllMatching && is_array($rawKeys)) {
-            foreach ($rawKeys as $token) {
+            foreach ($rawKeys as $index => $token) {
+                if (! is_string($token) || $token === '') {
+                    throw ValidationException::withMessages([
+                        "keys.{$index}" => ['Each selected row key must be a non-empty string.'],
+                    ]);
+                }
+
                 try {
-                    $rawIds[] = $this->decodeRowKey($table, $config, $request, (string) $token);
+                    $rawIds[] = $this->decodeRowKey($table, $config, $request, $token);
                 } catch (InvalidRowKeyException) {
                     return $this->unauthorizedResponse();
                 }
@@ -818,6 +843,12 @@ final class TableSetController
         }
 
         $queryInput = $request->input('query', []);
+
+        if ($queryInput !== null && ! is_array($queryInput)) {
+            throw ValidationException::withMessages([
+                'query' => ['The query payload must be an object.'],
+            ]);
+        }
         $state = $this->validator->validateQueryStateArray($table, $config, is_array($queryInput) ? $queryInput : [], $request);
         $queryContext = $this->actionExecutor->buildActionQueryContext($table, $config, $state, $request);
 
@@ -1512,6 +1543,12 @@ final class TableSetController
             'per_page' => 'rows per page',
         ]);
 
+        if (self::hasPrototypePollutionKeys($request->all())) {
+            throw ValidationException::withMessages([
+                'columns' => ['Invalid prototype key in preferences payload.'],
+            ]);
+        }
+
         $visibleColumns = $this->visibleColumns($builder, $request);
 
         $prefs = ColumnPreferences::fromArray($validated, $table->schemaVersion())
@@ -1519,6 +1556,10 @@ final class TableSetController
 
         $store = $this->resolvePreferenceManager()->resolveForTable($config);
         $store->savePreferences($request, $table->name(), $prefs);
+
+        if ($config->usesResponseCache()) {
+            TableResponseCache::flushIfConfigured($table, $config);
+        }
 
         $dynamic = $prefs->toDynamicArray($config, $config->getDefaultPerPage());
 
@@ -1545,6 +1586,10 @@ final class TableSetController
 
         $store = $this->resolvePreferenceManager()->resolveForTable($config);
         $store->resetPreferences($request, $table->name());
+
+        if ($config->usesResponseCache()) {
+            TableResponseCache::flushIfConfigured($table, $config);
+        }
 
         $visibleColumns = $this->visibleColumns($builder, $request);
         $defaults = ColumnPreferences::defaults($visibleColumns, $config, $table->schemaVersion());
@@ -1600,6 +1645,14 @@ final class TableSetController
             'state' => 'view state',
         ]);
 
+        $this->validateViewStateNestedFields($request->all());
+
+        if (self::hasPrototypePollutionKeys($validated['state']) || self::hasPrototypePollutionKeys($request->all())) {
+            throw ValidationException::withMessages([
+                'state' => ['Invalid prototype key in view state payload.'],
+            ]);
+        }
+
         $isShared = (bool) ($validated['is_shared'] ?? false);
         $isLocked = (bool) ($validated['is_locked'] ?? false);
 
@@ -1644,6 +1697,10 @@ final class TableSetController
 
         $created = $store->createView($request, $table->name(), $view);
         $created = $created->withCanEdit($preferenceManager->canEditView($created, $request, $config));
+
+        if ($config->usesResponseCache()) {
+            TableResponseCache::flushIfConfigured($table, $config);
+        }
 
         return response()->json([
             'ok' => true,
@@ -1694,6 +1751,14 @@ final class TableSetController
             'group' => 'view group',
             'state' => 'view state',
         ]);
+
+        $this->validateViewStateNestedFields($request->all());
+
+        if ((array_key_exists('state', $validated) && self::hasPrototypePollutionKeys($validated['state'])) || self::hasPrototypePollutionKeys($request->all())) {
+            throw ValidationException::withMessages([
+                'state' => ['Invalid prototype key in view state payload.'],
+            ]);
+        }
 
         $viewId = (string) $validated['view_id'];
 
@@ -1764,6 +1829,10 @@ final class TableSetController
         $updated = $store->updateView($request, $table->name(), $viewId, $updatedData);
         $updated = $updated->withCanEdit($preferenceManager->canEditView($updated, $request, $config));
 
+        if ($config->usesResponseCache()) {
+            TableResponseCache::flushIfConfigured($table, $config);
+        }
+
         return response()->json([
             'ok' => true,
             'view' => $updated->toWireArray(),
@@ -1817,6 +1886,10 @@ final class TableSetController
         }
 
         $store->deleteView($request, $table->name(), $viewId);
+
+        if ($config->usesResponseCache()) {
+            TableResponseCache::flushIfConfigured($table, $config);
+        }
 
         return response()->json([
             'ok' => true,
@@ -1912,6 +1985,10 @@ final class TableSetController
 
         $created = $store->createView($request, $table->name(), $clone)->withCanEdit(true);
 
+        if ($config->usesResponseCache()) {
+            TableResponseCache::flushIfConfigured($table, $config);
+        }
+
         return response()->json([
             'ok' => true,
             'view' => $created->toWireArray(),
@@ -1928,6 +2005,14 @@ final class TableSetController
         ], attributes: [
             'state' => 'table state',
         ]);
+
+        $this->validateViewStateNestedFields($request->all());
+
+        if (self::hasPrototypePollutionKeys($validated['state']) || self::hasPrototypePollutionKeys($request->all())) {
+            throw ValidationException::withMessages([
+                'state' => ['Invalid prototype key in state payload.'],
+            ]);
+        }
 
         $allowedKeys = [
             'page',
@@ -1963,6 +2048,10 @@ final class TableSetController
 
         $this->resolveStateManager()->resolveForTable($config)->put($request, $table->name(), $filtered);
 
+        if ($config->usesResponseCache()) {
+            TableResponseCache::flushIfConfigured($table, $config);
+        }
+
         return response()->json([
             'ok' => true,
         ]);
@@ -1974,6 +2063,10 @@ final class TableSetController
     private function handleResetState(AbstractTable $table, TableConfig $config, Request $request): Response
     {
         $this->resolveStateManager()->resolveForTable($config)->forget($request, $table->name());
+
+        if ($config->usesResponseCache()) {
+            TableResponseCache::flushIfConfigured($table, $config);
+        }
 
         return response()->json([
             'ok' => true,
@@ -1998,6 +2091,14 @@ final class TableSetController
         ], attributes: [
             'state' => 'table state',
         ]);
+
+        $this->validateViewStateNestedFields($request->all());
+
+        if (self::hasPrototypePollutionKeys($validated['state']) || self::hasPrototypePollutionKeys($request->all())) {
+            throw ValidationException::withMessages([
+                'state' => ['Invalid prototype key in snapshot state payload.'],
+            ]);
+        }
 
         $visibleColumns = $this->visibleColumns($builder, $request);
         $visibleFilters = $this->visibleFilters($builder, $request);
@@ -2137,12 +2238,39 @@ final class TableSetController
             return null;
         }
 
-        $clean = array_values(array_unique(array_filter(
-            array_map('strval', $values),
-            static fn (string $v): bool => $v !== '',
-        )));
+        $clean = [];
+
+        foreach ($values as $value) {
+            if (is_string($value) || is_int($value) || is_float($value)) {
+                $str = (string) $value;
+
+                if ($str !== '') {
+                    $clean[] = $str;
+                }
+            }
+        }
+
+        $clean = array_values(array_unique($clean));
 
         return $clean !== [] ? $clean : null;
+    }
+
+    /**
+     * @param  array<mixed>  $data
+     */
+    private static function hasPrototypePollutionKeys(array $data): bool
+    {
+        foreach ($data as $key => $value) {
+            if (is_string($key) && in_array($key, ['__proto__', 'constructor', 'prototype'], true)) {
+                return true;
+            }
+
+            if (is_array($value) && self::hasPrototypePollutionKeys($value)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -2590,6 +2718,36 @@ final class TableSetController
         }
 
         return false;
+    }
+
+    /**
+     * Validate nested state list/column keys separately so Validator::validated() does not strip
+     * arbitrary top-level state properties such as filters, sort, search, or page.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function validateViewStateNestedFields(array $data): void
+    {
+        if (! is_array($data['state'] ?? null)) {
+            return;
+        }
+
+        $this->validateRequestData($data, [
+            'state.filter_presets' => ['nullable', 'array'],
+            'state.filter_presets.*' => ['string', 'max:128'],
+            'state.columns' => ['nullable', 'array'],
+            'state.columns.visible' => ['nullable', 'array'],
+            'state.columns.visible.*' => ['string', 'max:128'],
+            'state.columns.order' => ['nullable', 'array'],
+            'state.columns.order.*' => ['string', 'max:128'],
+            'state.columns.pinned' => ['nullable', 'array'],
+            'state.columns.pinned.left' => ['nullable', 'array'],
+            'state.columns.pinned.left.*' => ['string', 'max:128'],
+            'state.columns.pinned.right' => ['nullable', 'array'],
+            'state.columns.pinned.right.*' => ['string', 'max:128'],
+            'state.columns.widths' => ['nullable', 'array'],
+            'state.columns.widths.*' => ['numeric', 'min:1'],
+        ]);
     }
 
     /**
