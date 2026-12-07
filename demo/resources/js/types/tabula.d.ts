@@ -219,6 +219,31 @@ export interface HeadlessOrdersTableFilters {
 export type HeadlessOrdersTableRow = TableRow<HeadlessOrdersTableCells>;
 export type HeadlessOrdersTablePayload = TableInitialPayload<HeadlessOrdersTableCells, HeadlessOrdersTableRow>;
 
+export interface InfiniteScrollOrdersTableCells {
+    order_number: string | null;
+    customer_name: string | null;
+    team_name: string | null;
+    category: string | null;
+    items_count: number | null;
+    is_priority: boolean;
+    currency: string | null;
+    channel: string | null;
+    region: string | null;
+    ordered_at: string | null;
+    shipped_at: string | null;
+    notes: string | null;
+    amount_cents: number | null;
+    status: string | null;
+}
+
+export interface InfiniteScrollOrdersTableFilters {
+    status?: string | null | undefined;
+    category?: string | null | undefined;
+}
+
+export type InfiniteScrollOrdersTableRow = TableRow<InfiniteScrollOrdersTableCells>;
+export type InfiniteScrollOrdersTablePayload = TableInitialPayload<InfiniteScrollOrdersTableCells, InfiniteScrollOrdersTableRow>;
+
 export interface InvoicesDashboardTableCells {
     invoice_number: string | null;
     customer_name: string | null;

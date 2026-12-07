@@ -25,6 +25,7 @@ import EnterprisePage from '@/Pages/Demo/Enterprise.vue'
 import ExtendingPage from '@/Pages/Demo/Extending.vue'
 import ExtensionsPage from '@/Pages/Demo/Extensions.vue'
 import HeadlessPage from '@/Pages/Demo/Headless.vue'
+import InfiniteScrollPage from '@/Pages/Demo/InfiniteScroll.vue'
 import OrdersPage from '@/Pages/Demo/Orders.vue'
 import PaginatedPagesPage, {
     resetPaginatedPagesShowcaseState,
@@ -54,6 +55,7 @@ import type {
     DetailsAndQueryingTableCells,
     ExtendingShowcaseTableCells,
     ExtensionsShowcaseTableCells,
+    InfiniteScrollOrdersTableCells,
     InvoicesDashboardTableCells,
     PaginatedPagesOrdersTableCells,
     PolicyOrdersTableCells,
@@ -151,6 +153,7 @@ const ALL_DEMO_PAGE_KEYS: readonly DemoPageKey[] = [
     'enterprise',
     'theming',
     'stressTest',
+    'infiniteScroll',
 ]
 
 function createTestQueryClient(): QueryClient {
@@ -335,7 +338,7 @@ describe('DemoFeatureChecklist.vue', () => {
 })
 
 describe('DEMO_PAGE_FEATURES catalog and Headless isolation', () => {
-    it('defines non-empty verified feature groups for all 16 demo pages', () => {
+    it('defines non-empty verified feature groups for all 17 demo pages', () => {
         expect(Object.keys(DEMO_PAGE_FEATURES).sort()).toEqual([...ALL_DEMO_PAGE_KEYS].sort())
 
         for (const key of ALL_DEMO_PAGE_KEYS) {
@@ -378,7 +381,7 @@ describe('DEMO_PAGE_FEATURES catalog and Headless isolation', () => {
     })
 })
 
-describe('All 16 Demo pages render DemoFeatureChecklist', () => {
+describe('All 17 Demo pages render DemoFeatureChecklist', () => {
     beforeEach(() => {
         window.history.replaceState({}, '', '/demo/orders')
         resetPaginatedPagesShowcaseState()
@@ -813,6 +816,23 @@ describe('All 16 Demo pages render DemoFeatureChecklist', () => {
             wrapper,
             'stressTest',
             '[data-tabula-table="stress_shipments"]',
+        )
+    })
+
+    it('renders retracted checklist on InfiniteScroll.vue', async () => {
+        type Cells = TabulaCellRecord<InfiniteScrollOrdersTableCells>
+        const wrapper = mountWithPlugins(InfiniteScrollPage, {
+            infiniteTable: makeSmokePayload<Cells>(
+                'infinite_scroll_orders',
+                'infiniteTable',
+                '/demo/infinite-scroll/orders',
+            ),
+            transport: createMockTransport<TableRow<Cells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            wrapper,
+            'infiniteScroll',
+            '[data-tabula-table="infinite_scroll_orders"]',
         )
     })
 })

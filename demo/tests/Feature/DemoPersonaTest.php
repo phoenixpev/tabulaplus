@@ -32,7 +32,7 @@ class DemoPersonaTest extends TestCase
                     'name' => 'Guest Visitor',
                     'email' => null,
                 ])
-                ->has('demoNav', 15)
+                ->has('demoNav', 16)
                 ->where('demoNav.0', [
                     'key' => 'orders',
                     'label' => 'Core Orders',
@@ -117,6 +117,15 @@ class DemoPersonaTest extends TestCase
                     'href' => '/demo/stress-test',
                     'milestone' => 'Scale',
                     'description' => '1.05M Shipments, 5.35M Total Rows & Cursor Telemetry',
+                    'status' => 'live',
+                    'active' => false,
+                ])
+                ->where('demoNav.15', [
+                    'key' => 'infinite-scroll',
+                    'label' => 'Infinite Scroll & Pinning',
+                    'href' => '/demo/infinite-scroll',
+                    'milestone' => 'M11',
+                    'description' => 'Auto-Load Scroll, Zero-Jump Skeletons & Multi-Pin',
                     'status' => 'live',
                     'active' => false,
                 ])
@@ -318,6 +327,18 @@ class DemoPersonaTest extends TestCase
                 ->where('demoNav.13.active', false)
                 ->where('demoNav.14.status', 'live')
                 ->where('demoNav.14.active', true)
+                ->where('demoNav.15.status', 'live')
+                ->where('demoNav.15.active', false)
+            );
+
+        $this->get('/demo/infinite-scroll')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/InfiniteScroll', shouldExist: is_file(resource_path('js/Pages/Demo/InfiniteScroll.vue')))
+                ->where('demoNav.14.status', 'live')
+                ->where('demoNav.14.active', false)
+                ->where('demoNav.15.status', 'live')
+                ->where('demoNav.15.active', true)
             );
     }
 }

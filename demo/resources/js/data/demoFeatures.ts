@@ -1219,4 +1219,76 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
             ],
         },
     ],
+
+    infiniteScroll: [
+        {
+            category: 'Infinite Scroll & Zero-Jump Skeletons',
+            items: [
+                {
+                    name: 'Auto-Load Cursor Infinite Scroll',
+                    api: 'PaginationMode::LoadMore / autoLoadOnScroll(true)',
+                    description:
+                        'Appends cursor pages seamlessly via an IntersectionObserver sentinel inside the scrollable table viewport, with manual Load more fallback and 15/25/50 page sizes.',
+                },
+                {
+                    name: 'Zero-Jump Inline & Append Skeletons',
+                    api: 'data-tabula-cell-skeleton / data-tabula-load-more-skeleton',
+                    description:
+                        'Maintains exact row heights during sort/filter refetches with inline cell skeletons and renders 4 pinned-aware skeleton rows at the bottom while appending cursor pages.',
+                },
+                {
+                    name: 'Deferred Inertia <TableSkeleton> Hydration',
+                    api: 'toDeferredInertiaProp() / <DataTable :initial="undefined" :skeleton-rows="6" :skeleton-columns="7">',
+                    description:
+                        'Streams Section 2 asynchronously via Inertia::defer() (inf_def prefix) with an automatic <TableSkeleton> to hydrated <DataTable> handoff, plus a 1.2s Replay Initial Skeleton button.',
+                },
+            ],
+        },
+        {
+            category: 'Multi-Column Pinning & Scroll Chrome',
+            items: [
+                {
+                    name: 'Multi-Column Left & Right Pinning',
+                    api: 'allowColumnPinning(true) / defaultPin(PinPosition::Left | Right)',
+                    description:
+                        'Pins order_number (L1) and customer_name (L2) on the left and amount_cents (R1) and status (R2) on the right alongside sticky row actions; pin any of the 14 columns via Columns (L3/R3).',
+                },
+                {
+                    name: 'Synchronized Top Horizontal Scrollbar',
+                    api: 'topScrollbar(true) / :top-scrollbar',
+                    description:
+                        'Mirrors horizontal scroll position directly beneath <thead> across 14 wide columns (~2120px total width) and toggles live without reloading.',
+                },
+                {
+                    name: 'Live Container Max-Height Switching',
+                    api: "maxHeight('460px') / :max-height=\"'360px' | '460px' | '600px' | null\"",
+                    description:
+                        'Switch between height-bounded sticky-header scroll containers and unbounded (null) document scrolling live.',
+                },
+            ],
+        },
+        {
+            category: 'Filters, Row Actions & Latency Simulator',
+            items: [
+                {
+                    name: 'Status, Category Filters & Auto Search',
+                    api: 'SelectFilter / SearchConfig::auto()',
+                    description:
+                        'Filter across status and category or search order # and customer names over TanStack Query while preserving pinned columns and container bounds.',
+                },
+                {
+                    name: 'Sticky Row Actions & Context Menu',
+                    api: 'ClipboardAction / FilterByRowAction / contextMenu(true)',
+                    description:
+                        'Copy order numbers, run More Like This to filter matching status + category rows, or right-click any row for the context menu.',
+                },
+                {
+                    name: 'Simulated Fetch Latency (?delay_ms)',
+                    api: 'httpClient / ?delay_ms=0|400|1200',
+                    description:
+                        'Append safe server-clamped ?delay_ms (0–1500 ms, bypassed in PHPUnit) to GET fetches so inline refetch and append skeletons can be inspected clearly.',
+                },
+            ],
+        },
+    ],
 }

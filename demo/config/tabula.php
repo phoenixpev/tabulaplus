@@ -27,7 +27,7 @@ return [
         'force_write_after_mutation' => true,
         'per_page' => 10,
         'per_page_options' => [10, 25, 50],
-        'max_page' => 10000,
+        'max_page' => null,
         'clamp_out_of_range_page' => false,
         'multi_sort' => false,
         'max_sort_columns' => 3,
