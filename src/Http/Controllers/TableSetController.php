@@ -30,6 +30,7 @@ use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ComponentInteractionResult;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Drivers\State\StateManager;
+use Tabula\Enums\PaginationMode;
 use Tabula\Enums\TableDensity;
 use Tabula\Events\TableComponentInteracted;
 use Tabula\Events\TableSensitiveValueRevealed;
@@ -1532,7 +1533,9 @@ final class TableSetController
             'columns.widths' => ['nullable', 'array'],
             'columns.widths.*' => ['numeric', 'min:1'],
             'density' => ['nullable', 'string', Rule::in($densities)],
-            'per_page' => ['nullable', 'integer', Rule::in($config->getPerPageOptions())],
+            'per_page' => $config->getPaginationMode() === PaginationMode::None
+                ? ['nullable', 'integer', 'min:1']
+                : ['nullable', 'integer', Rule::in($config->getPerPageOptions())],
         ], attributes: [
             'columns' => 'columns',
             'columns.visible' => 'visible columns',

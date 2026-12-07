@@ -87,10 +87,29 @@ export interface CursorPaginationMeta {
     grid_pagination?: GridPaginationMeta | null | undefined
 }
 
+export interface NonePaginationMeta {
+    mode: 'none'
+    current_page: 1
+    per_page: number
+    total: number
+    total_is_estimate: false
+    total_capped: false
+    last_page: 1
+    from: number | null
+    to: number | null
+    next_cursor: null
+    prev_cursor: null
+    has_more: false
+    has_previous: false
+    date_window?: DateWindowMeta | null | undefined
+    grid_pagination?: GridPaginationMeta | null | undefined
+}
+
 export type PaginationMeta =
     | OffsetPaginationMeta
     | SimplePaginationMeta
     | CursorPaginationMeta
+    | NonePaginationMeta
 
 export type TablePaginationMeta = PaginationMeta
 

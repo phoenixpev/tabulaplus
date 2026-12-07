@@ -1,4 +1,5 @@
 import { sanitizeSafeUrl } from '../utils/url'
+import type { PaginationMode } from '../types/schema'
 import type { TableQueryState } from '../types/state'
 import type {
     ActionExecutionPayload,
@@ -196,19 +197,26 @@ function appendQueryEntry(params: URLSearchParams, key: string, value: unknown):
     params.set(key, String(value))
 }
 
+export interface BuildQueryParamsOptions {
+    paginationMode?: PaginationMode | undefined
+}
+
 export function buildFlatQueryParams(
     state: TableQueryState,
     include?: readonly IncludeSection[] | undefined,
+    options?: BuildQueryParamsOptions | undefined,
 ): URLSearchParams {
     const params = new URLSearchParams()
 
-    if (state.cursor !== null && state.cursor !== '') {
-        params.set('cursor', state.cursor)
-    } else {
-        params.set('page', String(state.page))
-    }
+    if (options?.paginationMode !== 'none') {
+        if (state.cursor !== null && state.cursor !== '') {
+            params.set('cursor', state.cursor)
+        } else {
+            params.set('page', String(state.page))
+        }
 
-    params.set('per_page', String(state.per_page))
+        params.set('per_page', String(state.per_page))
+    }
 
     if (state.search !== '') {
         params.set('search', state.search)
@@ -283,8 +291,9 @@ export function buildTableGetUrl(
     baseUrl: string,
     state: TableQueryState,
     include?: readonly IncludeSection[] | undefined,
+    options?: BuildQueryParamsOptions | undefined,
 ): string {
-    const query = buildFlatQueryParams(state, include).toString()
+    const query = buildFlatQueryParams(state, include, options).toString()
     if (query === '') {
         return baseUrl
     }
@@ -370,7 +379,15 @@ export function insertRowIntoPayload<
                   ...payload.meta,
                   total: payload.meta.total + 1,
               }
-            : payload.meta
+            : !alreadyPresent && payload.meta.mode === 'none'
+              ? {
+                    ...payload.meta,
+                    total: payload.meta.total + 1,
+                    per_page: payload.meta.total + 1,
+                    from: 1,
+                    to: payload.meta.total + 1,
+                }
+              : payload.meta
 
     return {
         ...payload,

@@ -139,7 +139,9 @@ export function createTanStackQueryTransport(
                         : context.include
                           ? toValue(context.include)
                           : undefined
-                const url = buildTableGetUrl(context.endpoints.value.get, state, include)
+                const url = buildTableGetUrl(context.endpoints.value.get, state, include, {
+                    paginationMode: context.schema.value.pagination_mode,
+                })
                 const forceWrite = forceNextWriteConnection
                 forceNextWriteConnection = false
 
@@ -202,6 +204,9 @@ export function createTanStackQueryTransport(
             }
 
             function prefetchPage(state: TableQueryState): void {
+                if (context.schema.value.pagination_mode === 'none') {
+                    return
+                }
                 void queryClient.prefetchQuery({
                     queryKey: makeKey(state),
                     queryFn: ({ signal }) => fetchStatePayload(state, signal),

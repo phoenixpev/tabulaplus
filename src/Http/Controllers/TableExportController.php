@@ -26,6 +26,7 @@ use Tabula\Columns\ExistsColumn;
 use Tabula\Columns\SumColumn;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Enums\ExecutionMode;
+use Tabula\Enums\PaginationMode;
 use Tabula\Events\TableExportDownloaded;
 use Tabula\Events\TableExportRequested;
 use Tabula\Exceptions\InvalidRowKeyException;
@@ -211,7 +212,7 @@ final class TableExportController
                 );
             } else {
                 $query = $this->buildExportQuery($table, $config, $scope, $rawIds, $excludedIds, $exportColumns, $queryContext);
-                $actualCount = $this->countExportRows($query, $scope, $state);
+                $actualCount = $this->countExportRows($query, $scope, $state, $config);
             }
 
             if ($request->has('expected_count') && $request->input('expected_count') !== null) {
@@ -650,9 +651,9 @@ final class TableExportController
     /**
      * @param  Builder<Model>  $query
      */
-    private function countExportRows(Builder $query, string $scope, TableQueryState $state): int
+    private function countExportRows(Builder $query, string $scope, TableQueryState $state, TableConfig $config): int
     {
-        if ($scope === 'page') {
+        if ($scope === 'page' && $config->getPaginationMode() !== PaginationMode::None) {
             return (clone $query)
                 ->forPage(max(1, $state->page), max(1, $state->perPage))
                 ->get()
@@ -680,9 +681,13 @@ final class TableExportController
         int $chunkSize,
     ): Generator {
         if ($scope === 'page') {
-            $pageModels = (clone $query)
-                ->forPage(max(1, $state->page), max(1, $state->perPage))
-                ->get();
+            $pageQuery = clone $query;
+
+            if ($config->getPaginationMode() !== PaginationMode::None) {
+                $pageQuery->forPage(max(1, $state->page), max(1, $state->perPage));
+            }
+
+            $pageModels = $pageQuery->get();
 
             if ($pageModels->isEmpty()) {
                 return;

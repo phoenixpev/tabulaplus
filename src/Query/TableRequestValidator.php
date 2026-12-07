@@ -20,6 +20,7 @@ use Tabula\AbstractTable;
 use Tabula\Columns\Column;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Drivers\State\StateManager;
+use Tabula\Enums\PaginationMode;
 use Tabula\Filters\BooleanFilter;
 use Tabula\Filters\Filter;
 use Tabula\Filters\FilterPreset;
@@ -1201,17 +1202,20 @@ final class TableRequestValidator
             $authorizedTabs,
         );
 
+        $isUnpaginated = $config->getPaginationMode() === PaginationMode::None;
         $pageRules = ['nullable', 'integer', 'min:1'];
         $maxPage = $config->getMaxPage();
 
-        if ($maxPage !== null) {
+        if (! $isUnpaginated && $maxPage !== null) {
             $pageRules[] = 'max:'.$maxPage;
         }
 
         $rules = [
             'page' => $pageRules,
             'cursor' => ['nullable', 'string', 'max:512'],
-            'per_page' => ['nullable', 'integer', Rule::in($perPageOptions ?? $config->getPerPageOptions())],
+            'per_page' => $isUnpaginated
+                ? ['nullable', 'integer', 'min:1']
+                : ['nullable', 'integer', Rule::in($perPageOptions ?? $config->getPerPageOptions())],
             'sort' => ['nullable', 'array', 'max:'.$maxSort],
             'sort.*.column' => ['required', 'string', Rule::in($sortableKeys)],
             'sort.*.direction' => ['required', 'string', Rule::in(['asc', 'desc'])],
@@ -1292,9 +1296,10 @@ final class TableRequestValidator
     ): \Illuminate\Validation\Validator {
         $validator = Validator::make($rawInput, $rules);
         $guardrails = $config?->resolveGuardrails();
+        $isUnpaginated = $config?->getPaginationMode() === PaginationMode::None;
         $safeMaxPage = intdiv(PHP_INT_MAX, max(1, $effectivePerPage));
 
-        $validator->after(static function (\Illuminate\Validation\Validator $v) use ($rawInput, $unknownFilterKeys, $guardrails, $safeMaxPage): void {
+        $validator->after(static function (\Illuminate\Validation\Validator $v) use ($rawInput, $unknownFilterKeys, $guardrails, $isUnpaginated, $safeMaxPage): void {
             foreach ($unknownFilterKeys as $unknownKey) {
                 $v->errors()->add("filters.{$unknownKey}", "Unknown filter [{$unknownKey}].");
             }
@@ -1336,7 +1341,8 @@ final class TableRequestValidator
             $rawPage = $rawInput['page'] ?? null;
 
             if (
-                (is_int($rawPage) || is_string($rawPage))
+                ! $isUnpaginated
+                && (is_int($rawPage) || is_string($rawPage))
                 && filter_var($rawPage, FILTER_VALIDATE_INT) !== false
             ) {
                 $page = (int) $rawPage;
@@ -1635,10 +1641,15 @@ final class TableRequestValidator
         ?array $groupConfig = null,
         array $rawInput = [],
     ): TableQueryState {
-        $page = isset($validated['page']) ? max(1, (int) $validated['page']) : 1;
-        $cursor = isset($validated['cursor']) && is_string($validated['cursor']) && $validated['cursor'] !== ''
-            ? $validated['cursor']
-            : null;
+        $isUnpaginated = $config->getPaginationMode() === PaginationMode::None;
+        $page = $isUnpaginated
+            ? 1
+            : (isset($validated['page']) ? max(1, (int) $validated['page']) : 1);
+        $cursor = $isUnpaginated
+            ? null
+            : (isset($validated['cursor']) && is_string($validated['cursor']) && $validated['cursor'] !== ''
+                ? $validated['cursor']
+                : null);
 
         $tab = isset($validated['tab']) && is_string($validated['tab']) && $validated['tab'] !== ''
             ? $validated['tab']
@@ -1678,7 +1689,9 @@ final class TableRequestValidator
 
         $activeViewMode = $modeConfig['modes'][$mode] ?? null;
         $defaultPerPage = TableViewMode::resolvePerPageConfig($config, $activeViewMode)['default'];
-        $perPage = isset($validated['per_page']) ? (int) $validated['per_page'] : $defaultPerPage;
+        $perPage = $isUnpaginated
+            ? $defaultPerPage
+            : (isset($validated['per_page']) ? (int) $validated['per_page'] : $defaultPerPage);
 
         $isDatePaginated = (bool) ($modeConfig['date_paginated'][$mode] ?? false);
         $sorts = $this->resolveSortClauses($config, $visibleColumns, $validated, $activeTab, skipDefaultSort: $isDatePaginated);

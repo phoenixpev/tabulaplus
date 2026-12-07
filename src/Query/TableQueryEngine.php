@@ -521,6 +521,7 @@ final class TableQueryEngine
             PaginationMode::Offset => $this->paginateOffset($query, $context, $collector, $cacheBuffer),
             PaginationMode::Simple => $this->paginateSimple($query, $context),
             PaginationMode::Cursor, PaginationMode::LoadMore => $this->paginateCursor($query, $context, $mode),
+            PaginationMode::None => $this->paginateNone($query),
         };
     }
 
@@ -1085,6 +1086,46 @@ final class TableQueryEngine
      * @param  Builder<Model>  $query
      * @return DataSourceResult<Model>
      */
+    private function paginateNone(Builder $query): DataSourceResult
+    {
+        /** @var Collection<int, Model> $rows */
+        $rows = (clone $query)->get()->values();
+
+        return $this->buildUnpaginatedResult($rows);
+    }
+
+    /**
+     * @template TRow of mixed
+     *
+     * @param  Collection<int, TRow>  $rows
+     * @return DataSourceResult<TRow>
+     */
+    private function buildUnpaginatedResult(Collection $rows, ?int $rowsTotal = null): DataSourceResult
+    {
+        $count = $rows->count();
+
+        return new DataSourceResult(
+            rows: $rows,
+            mode: PaginationMode::None,
+            currentPage: 1,
+            perPage: $count,
+            total: $rowsTotal !== null ? max(0, $rowsTotal) : $count,
+            totalIsEstimate: false,
+            totalCapped: false,
+            lastPage: 1,
+            from: $count > 0 ? 1 : null,
+            to: $count > 0 ? $count : null,
+            nextCursor: null,
+            prevCursor: null,
+            hasMore: false,
+            hasPrevious: false,
+        );
+    }
+
+    /**
+     * @param  Builder<Model>  $query
+     * @return DataSourceResult<Model>
+     */
     private function paginateOffset(
         Builder $query,
         TableQueryContext $context,
@@ -1093,6 +1134,7 @@ final class TableQueryEngine
     ): DataSourceResult {
         $config = $context->config;
         $state = $context->state;
+
         $page = max(1, $state->page);
         $perPage = max(1, $state->perPage);
         $strategy = $config->getCountStrategy();
@@ -1589,6 +1631,10 @@ final class TableQueryEngine
             }
 
             $all = new Collection($collected);
+        }
+
+        if ($config->getPaginationMode() === PaginationMode::None) {
+            return $this->buildUnpaginatedResult($all, $rowsTotal);
         }
 
         $page = max(1, $state->page);

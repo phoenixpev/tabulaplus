@@ -1307,6 +1307,9 @@ export function useServerTable<
 
     const pageCount = computed<number>(() => {
         const currentMeta = meta.value
+        if (currentMeta.mode === 'none') {
+            return 1
+        }
         if (currentMeta.mode === 'offset') {
             return Math.max(1, currentMeta.last_page)
         }
@@ -1403,6 +1406,9 @@ export function useServerTable<
             rowSelection: rowSelection.value,
         })),
         onPaginationChange: (updater) => {
+            if (liveSchema.value.pagination_mode === 'none' || meta.value.mode === 'none') {
+                return
+            }
             const next = functionalUpdate(updater, paginationState.value)
             const { allowed: allowedPerPage } = resolveModePerPageConfig(
                 liveSchema.value,
@@ -1686,7 +1692,14 @@ export function useServerTable<
         column.toggleSorting(undefined, allowMulti)
     }
 
+    function isUnpaginated(): boolean {
+        return liveSchema.value.pagination_mode === 'none' || meta.value.mode === 'none'
+    }
+
     function setPage(page: number): void {
+        if (isUnpaginated()) {
+            return
+        }
         const safePage = Math.max(1, Math.floor(page))
         commitQueryState({
             page: safePage,
@@ -1695,6 +1708,9 @@ export function useServerTable<
     }
 
     function setCursor(cursor: string | null): void {
+        if (isUnpaginated()) {
+            return
+        }
         commitQueryState({
             page: 1,
             cursor,
@@ -1702,6 +1718,9 @@ export function useServerTable<
     }
 
     function nextPage(): void {
+        if (isUnpaginated()) {
+            return
+        }
         const currentMeta = meta.value
         if (!currentMeta.has_more) {
             return
@@ -1723,6 +1742,9 @@ export function useServerTable<
     }
 
     function previousPage(): void {
+        if (isUnpaginated()) {
+            return
+        }
         const currentMeta = meta.value
         if (!currentMeta.has_previous) {
             return
@@ -1741,6 +1763,9 @@ export function useServerTable<
     }
 
     function firstPage(): void {
+        if (isUnpaginated()) {
+            return
+        }
         const currentMeta = meta.value
         if (currentMeta.mode === 'cursor' || currentMeta.mode === 'load_more') {
             setCursor(null)
@@ -1751,6 +1776,9 @@ export function useServerTable<
     }
 
     function lastPage(): void {
+        if (isUnpaginated()) {
+            return
+        }
         const currentMeta = meta.value
         if (currentMeta.mode === 'offset' && currentMeta.last_page >= 1) {
             setPage(currentMeta.last_page)
@@ -1758,6 +1786,9 @@ export function useServerTable<
     }
 
     function setPerPage(size: number): void {
+        if (isUnpaginated()) {
+            return
+        }
         const { allowed } = resolveModePerPageConfig(
             liveSchema.value,
             queryState.value.mode,
@@ -1798,6 +1829,9 @@ export function useServerTable<
     }
 
     function prefetchNextPage(): void {
+        if (isUnpaginated()) {
+            return
+        }
         const currentMeta = meta.value
         if (!currentMeta.has_more) {
             return
@@ -2109,7 +2143,9 @@ export function useServerTable<
             typeof vs.mode === 'string' && vs.mode !== '' ? vs.mode : undefined
         const resolvedMode = explicitMode ?? tabViewMode
         const targetMode = resolvedMode ?? queryState.value.mode
-        const resolvedPerPage = resolveModeTransitionPerPage(targetMode, vs.per_page)
+        const resolvedPerPage = isUnpaginated()
+            ? liveSchema.value.default_per_page
+            : resolveModeTransitionPerPage(targetMode, vs.per_page)
 
         commitQueryState({
             view: view.id,

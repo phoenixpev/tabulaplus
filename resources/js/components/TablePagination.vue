@@ -130,6 +130,16 @@ const summaryText = computed(() => {
         })
     }
 
+    if (meta.mode === 'none') {
+        if (meta.total === 0) {
+            return translate(schema, plugin.t, 'pagination.no_results')
+        }
+
+        return translate(schema, plugin.t, 'pagination.showing_all', {
+            total: formatNumber(meta.total, { locale }, plugin.formatters),
+        })
+    }
+
     if (meta.total !== null) {
         const totalFormatted = formatNumber(meta.total, { locale }, plugin.formatters)
         return meta.total_capped ? `${totalFormatted}+` : `${totalFormatted} results`
@@ -289,6 +299,7 @@ function onPerPageChange(event: Event): void {
             </p>
 
             <div
+                v-if="meta.mode !== 'none'"
                 class="flex flex-wrap items-center justify-between sm:justify-end"
                 :class="isMinimal ? 'gap-1' : 'gap-4'"
             >

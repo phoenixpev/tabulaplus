@@ -44,6 +44,7 @@ const DEFAULT_I18N: Record<string, string> = {
     'pagination.showing_estimated': 'Showing :from to :to of ~:total results',
     'pagination.showing_capped': 'Showing :from to :to of :total+ results',
     'pagination.showing_simple': 'Showing :from to :to',
+    'pagination.showing_all': 'Showing all :total results',
     'pagination.page_of': 'Page :page of :last_page',
     'pagination.page': 'Page :page',
     'pagination.rows_per_page': 'Rows per page',

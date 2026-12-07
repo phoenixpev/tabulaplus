@@ -27,6 +27,7 @@ use Tabula\Columns\CountColumn;
 use Tabula\Columns\ExistsColumn;
 use Tabula\Columns\SumColumn;
 use Tabula\Components\Cells\MaskedTextCell;
+use Tabula\Enums\PaginationMode;
 use Tabula\Events\TableExportCompleted;
 use Tabula\Events\TableExportFailed;
 use Tabula\Exports\DataSourceExportHelper;
@@ -404,9 +405,13 @@ final class GenerateTableExportJob implements ShouldQueue
         callable $onChunkProcessed,
     ): Generator {
         if ($this->scope === 'page') {
-            $pageModels = (clone $query)
-                ->forPage(max(1, $state->page), max(1, $state->perPage))
-                ->get();
+            $pageQuery = clone $query;
+
+            if ($config->getPaginationMode() !== PaginationMode::None) {
+                $pageQuery->forPage(max(1, $state->page), max(1, $state->perPage));
+            }
+
+            $pageModels = $pageQuery->get();
 
             if ($pageModels->isEmpty()) {
                 return;

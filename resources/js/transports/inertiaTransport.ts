@@ -66,15 +66,17 @@ function buildInertiaVisitParams(
 ): Record<string, QueryParamValue> {
     const inner: Record<string, QueryParamValue> = {}
 
-    if (state.cursor !== null && state.cursor !== '') {
-        inner['cursor'] = state.cursor
-    } else if (state.page > 1) {
-        inner['page'] = state.page
-    }
+    if (schema.pagination_mode !== 'none') {
+        if (state.cursor !== null && state.cursor !== '') {
+            inner['cursor'] = state.cursor
+        } else if (state.page > 1) {
+            inner['page'] = state.page
+        }
 
-    const { defaultPerPage } = resolveModePerPageConfig(schema, state.mode)
-    if (state.per_page !== defaultPerPage) {
-        inner['per_page'] = state.per_page
+        const { defaultPerPage } = resolveModePerPageConfig(schema, state.mode)
+        if (state.per_page !== defaultPerPage) {
+            inner['per_page'] = state.per_page
+        }
     }
 
     if (state.search !== '') {
@@ -311,6 +313,9 @@ export function createInertiaTransport(
             }
 
             function prefetchPage(state: TableQueryState): void {
+                if (context.schema.value.pagination_mode === 'none') {
+                    return
+                }
                 const params = buildInertiaVisitParams(state, context.schema.value)
                 router.prefetch?.(resolvePageUrl(), {
                     method: 'get',

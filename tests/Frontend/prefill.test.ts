@@ -616,6 +616,10 @@ describe('Pre-filled tables (dynamic.prefill & Vue option overrides)', () => {
         expect(bulkBar.text()).toContain('1 selected')
         expect(bulkBar.text()).toContain('1,000')
 
+        if (baseInvoices.meta.mode !== 'offset') {
+            throw new Error('Expected offset pagination meta.')
+        }
+
         transport.enqueueGetResponse({
             ...baseInvoices,
             schema: null,

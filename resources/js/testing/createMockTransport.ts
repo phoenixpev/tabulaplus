@@ -468,7 +468,9 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
                         : context.include
                           ? toValue(context.include)
                           : undefined
-                const url = buildTableGetUrl(context.endpoints.value.get, snapshotState, include)
+                const url = buildTableGetUrl(context.endpoints.value.get, snapshotState, include, {
+                    paginationMode: context.schema.value.pagination_mode,
+                })
                 const call: MockGetCall = {
                     url,
                     state: snapshotState,
@@ -560,9 +562,14 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             }
 
             function prefetchPage(state: TableQueryState): void {
+                if (context.schema.value.pagination_mode === 'none') {
+                    return
+                }
                 const snapshotState = cloneQueryState(state)
                 const include = context.include ? toValue(context.include) : undefined
-                const url = buildTableGetUrl(context.endpoints.value.get, snapshotState, include)
+                const url = buildTableGetUrl(context.endpoints.value.get, snapshotState, include, {
+                    paginationMode: context.schema.value.pagination_mode,
+                })
                 prefetchCalls.push({ state: snapshotState, url })
             }
 
