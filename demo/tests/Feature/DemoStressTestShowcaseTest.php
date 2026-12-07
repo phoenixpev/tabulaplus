@@ -64,7 +64,7 @@ class DemoStressTestShowcaseTest extends TestCase
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Demo/StressTest', shouldExist: $shouldExist)
-                ->has('demoNav', 15)
+                ->has('demoNav', 16)
                 ->where('demoNav.14', [
                     'key' => 'stress-test',
                     'label' => '1M+ Stress Test',
@@ -74,6 +74,8 @@ class DemoStressTestShowcaseTest extends TestCase
                     'status' => 'live',
                     'active' => true,
                 ])
+                ->where('demoNav.15.key', 'infinite-scroll')
+                ->where('demoNav.15.active', false)
                 ->where('stressTable', null)
                 ->where('datasetStats.ready', false)
                 ->where('datasetStats.seeded', false)
@@ -191,7 +193,9 @@ class DemoStressTestShowcaseTest extends TestCase
                 ->where('stressTable.schema.capabilities.multi_sort', true)
                 ->where('stressTable.schema.capabilities.column_visibility', true)
                 ->where('stressTable.schema.capabilities.column_ordering', true)
+                ->where('stressTable.schema.capabilities.column_pinning', true)
                 ->where('stressTable.schema.capabilities.column_resizing', true)
+                ->where('stressTable.schema.top_scrollbar', true)
                 ->where('stressTable.schema.capabilities.context_menu', true)
                 ->where('stressTable.schema.capabilities.keyboard_navigation', true)
                 ->where('stressTable.schema.capabilities.row_selection', true)
@@ -310,6 +314,23 @@ class DemoStressTestShowcaseTest extends TestCase
             ->assertOk()
             ->assertJsonPath('meta.mode', 'offset')
             ->assertJsonPath('meta.total', 118);
+    }
+
+    public function test_offset_pagination_allows_pages_above_fifty_thousand_while_guarding_integer_overflow(): void
+    {
+        $this->seedStressRows(120);
+
+        $this->getJson('/demo/stress-test/shipments?pagination_mode=offset&page=68600')
+            ->assertOk()
+            ->assertJsonPath('meta.mode', 'offset');
+
+        $this->getJson('/demo/stress-test/shipments?pagination_mode=offset&page=100000')
+            ->assertOk()
+            ->assertJsonPath('meta.mode', 'offset');
+
+        $this->getJson('/demo/stress-test/shipments?pagination_mode=offset&page=9223372036854775807')
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['page']);
     }
 
     public function test_prefix_search_multi_relation_filters_tabs_presets_and_cursor_safe_sorting(): void

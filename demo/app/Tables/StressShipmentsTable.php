@@ -191,8 +191,9 @@ final class StressShipmentsTable extends AbstractTable
             ->tabCounts(TabCountMode::None)
             ->perPageOptions([15, 25, 50, 100])
             ->defaultPerPage(25)
-            ->maxPage(50000)
+            ->maxPage(null)
             ->clampOutOfRangePage(true)
+            ->topScrollbar(true)
             ->transport(TransportMode::TanStackQuery)
             ->urlParamPrefix('stress')
             ->routeNamePrefix('demo.stress-test.shipments')
@@ -201,6 +202,7 @@ final class StressShipmentsTable extends AbstractTable
             ->allowMultiSort(true, maxColumns: 3)
             ->allowColumnVisibility(true)
             ->allowColumnOrdering(true)
+            ->allowColumnPinning(true)
             ->allowColumnResizing(true)
             ->contextMenu(true)
             ->keyboardNavigation(true)
@@ -256,27 +258,33 @@ final class StressShipmentsTable extends AbstractTable
                 ->sortable()
                 ->defaultSort('desc')
                 ->decimals(0)
+                ->pinnable()
                 ->width('96px'),
 
             TextColumn::make('reference_code', 'Reference')
                 ->sortable()
                 ->searchable()
+                ->pinnable()
                 ->defaultPin(PinPosition::Left)
                 ->component(CodeCell::make()->copyable(true)),
 
             TextColumn::make('organization_name', 'Organization')
-                ->attribute('organization.name'),
+                ->attribute('organization.name')
+                ->pinnable(),
 
             TextColumn::make('region_code', 'Region')
                 ->attribute('organization.region.code')
+                ->pinnable()
                 ->component(BadgeCell::make()->defaultTone('info')),
 
             TextColumn::make('warehouse_code', 'Warehouse')
                 ->attribute('warehouse.code')
+                ->pinnable()
                 ->component(CodeCell::make()->copyable(false)),
 
             TextColumn::make('carrier_id', 'Carrier')
                 ->attribute('carrier_id')
+                ->pinnable()
                 ->component(
                     SelectCell::make()
                         ->saveForeignKey('carrier')
@@ -286,6 +294,7 @@ final class StressShipmentsTable extends AbstractTable
 
             BadgeColumn::make('status', 'Status')
                 ->sortable()
+                ->pinnable()
                 ->component(
                     SelectCell::make()
                         ->options(self::STATUS_LABELS)
@@ -295,6 +304,7 @@ final class StressShipmentsTable extends AbstractTable
 
             BadgeColumn::make('priority', 'Priority')
                 ->sortable()
+                ->pinnable()
                 ->component(
                     SelectCell::make()
                         ->options(self::PRIORITY_LABELS)
@@ -305,11 +315,13 @@ final class StressShipmentsTable extends AbstractTable
             MoneyColumn::make('declared_value_cents', 'Declared Value')
                 ->currency('USD')
                 ->inCents(true)
+                ->pinnable()
                 ->sortable(),
 
             NumberColumn::make('risk_score', 'Risk')
                 ->sortable()
                 ->decimals(0)
+                ->pinnable()
                 ->component(
                     EditableNumberCell::make()
                         ->min(0)
@@ -358,6 +370,7 @@ final class StressShipmentsTable extends AbstractTable
 
             DateColumn::make('dispatched_at', 'Dispatched')
                 ->sortable()
+                ->pinnable()
                 ->nulls(NullsPosition::Last)
                 ->coalesce('9999-12-31 23:59:59')
                 ->format('datetime'),

@@ -194,6 +194,13 @@ class HandleInertiaRequests extends Middleware
                 'milestone' => 'Scale',
                 'description' => '1.05M Shipments, 5.35M Total Rows & Cursor Telemetry',
             ],
+            [
+                'key' => 'infinite-scroll',
+                'label' => 'Infinite Scroll & Pinning',
+                'href' => '/demo/infinite-scroll',
+                'milestone' => 'M11',
+                'description' => 'Auto-Load Scroll, Zero-Jump Skeletons & Multi-Pin',
+            ],
         ];
 
         return array_map(

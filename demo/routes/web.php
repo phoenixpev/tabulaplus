@@ -21,6 +21,7 @@ use App\Tables\Enterprise\PolicyOrdersTable;
 use App\Tables\ExtendingShowcaseTable;
 use App\Tables\ExtensionsShowcaseTable;
 use App\Tables\HeadlessOrdersTable;
+use App\Tables\InfiniteScrollOrdersTable;
 use App\Tables\InvoicesDashboardTable;
 use App\Tables\OrdersTable;
 use App\Tables\PaginatedPagesOrdersTable;
@@ -297,3 +298,11 @@ Route::post('/demo/stress-test/benchmark', [DemoStressTestController::class, 'be
 
 Route::table('/demo/stress-test/shipments', StressShipmentsTable::class)
     ->name('demo.stress-test.shipments');
+
+Route::table('/demo/infinite-scroll/orders', InfiniteScrollOrdersTable::class)
+    ->name('demo.infinite-scroll.orders');
+
+Route::get('/demo/infinite-scroll', static fn (Request $request) => Inertia::render('Demo/InfiniteScroll', [
+    'infiniteTable' => app(InfiniteScrollOrdersTable::class)->toInertiaProp($request),
+    'deferredSkeletonTable' => app(InfiniteScrollOrdersTable::class)->withUrlPrefix('inf_def')->toDeferredInertiaProp($request),
+]))->name('demo.infinite-scroll');

@@ -134,6 +134,7 @@ export type DemoPageKey =
     | 'enterprise'
     | 'theming'
     | 'stressTest'
+    | 'infiniteScroll'
 
 export type StressPaginationMode = 'cursor' | 'simple' | 'offset'
 export type StressCountStrategy = 'capped' | 'estimated' | 'cached' | 'exact'
@@ -430,6 +431,15 @@ export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
         href: '/demo/stress-test',
         milestone: 'Scale',
         description: '1.05M Shipments, 5.35M Total Rows & Cursor Telemetry',
+        status: 'live',
+        active: false,
+    },
+    {
+        key: 'infinite-scroll',
+        label: 'Infinite Scroll & Pinning',
+        href: '/demo/infinite-scroll',
+        milestone: 'M11',
+        description: 'Auto-Load Scroll, Zero-Jump Skeletons & Multi-Pin',
         status: 'live',
         active: false,
     },
