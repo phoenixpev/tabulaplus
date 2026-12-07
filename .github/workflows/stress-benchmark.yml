@@ -1,0 +1,165 @@
+name: Stress Benchmark & Regression Gate
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      rows:
+        description: 'Number of shipment rows to seed for the stress benchmark'
+        required: false
+        default: '1050000'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  stress-benchmark:
+    name: Stress Benchmark & Regression Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup PHP 8.4
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_sqlite, sqlite3, mbstring, xml, zip, intl, bcmath
+          tools: composer:v2
+          coverage: none
+          ini-values: memory_limit=512M
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: demo/package-lock.json
+
+      - name: Resolve benchmark configuration
+        id: config
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_ROWS: ${{ inputs.rows }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            ROWS="${INPUT_ROWS:-1050000}"
+            if [[ ! "$ROWS" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::Invalid rows input '${ROWS}'. Must be a positive integer."
+              exit 1
+            fi
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            ROWS="100000"
+          else
+            ROWS="1050000"
+          fi
+          echo "rows=${ROWS}" >> "$GITHUB_OUTPUT"
+          echo "Resolved stress benchmark row target: ${ROWS} (event=${EVENT_NAME})"
+
+      - name: Install root Composer and npm dependencies
+        run: |
+          set -euo pipefail
+          composer install --no-interaction --prefer-dist --no-progress
+          npm install --no-audit --no-fund
+
+      - name: Run root package checks
+        run: |
+          set -euo pipefail
+          ./vendor/bin/pint --test
+          ./vendor/bin/phpunit
+          npm run typecheck
+          npm run test
+
+      - name: Install demo dependencies and bind workspace package
+        run: |
+          set -euo pipefail
+          composer install --working-dir=demo --no-interaction --prefer-dist --no-progress
+          rm -rf demo/vendor/resurgencebird/tabulaplus
+          mkdir -p demo/vendor/resurgencebird/tabulaplus
+          tar --exclude='./demo' --exclude='./node_modules' --exclude='./vendor' --exclude='./.git' --exclude='./.worktrees' --exclude='./.agents' --exclude='./AGENTS.md' -cf - . | tar -xf - -C demo/vendor/resurgencebird/tabulaplus
+          composer --working-dir=demo dump-autoload --optimize --no-interaction
+          npm --prefix demo ci --no-audit --no-fund
+          cp -n demo/.env.example demo/.env || true
+          touch demo/database/database.sqlite
+          php demo/artisan key:generate --force --no-interaction
+          php demo/artisan migrate --force --no-interaction
+          php demo/artisan config:clear --no-interaction
+
+      - name: Run demo regression and frontend checks
+        working-directory: demo
+        run: |
+          set -euo pipefail
+          php artisan test --filter="StressQueryPlanRegressionTest|DemoStressTestShowcaseTest"
+          npm run typecheck
+          npm run test
+          npm run build
+
+      - name: Seed stress database and run benchmark gate
+        id: stress_benchmark
+        working-directory: demo
+        env:
+          BENCH_ROWS: ${{ steps.config.outputs.rows }}
+        run: |
+          set -euo pipefail
+          php artisan demo:seed-stress --rows="$BENCH_ROWS" --adversarial --fresh
+
+          set +e
+          php artisan demo:stress-benchmark --iterations=3 --format=json --fail-on-sla > stress-scorecard.json
+          BENCH_EXIT=$?
+          set -e
+
+          if [ -s stress-scorecard.json ]; then
+            php -r '
+              $path = "stress-scorecard.json";
+              $raw = file_get_contents($path);
+              if ($raw === false || trim($raw) === "") {
+                  fwrite(STDERR, "stress-scorecard.json is empty.\n");
+                  exit(1);
+              }
+              $data = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+              if (! is_array($data)) {
+                  fwrite(STDERR, "stress-scorecard.json must decode to an object.\n");
+                  exit(1);
+              }
+              $commitSha = (string) (getenv("GITHUB_SHA") ?: "");
+              $timestamp = gmdate("Y-m-d\TH:i:s\Z");
+              $data["commit_sha"] = $commitSha;
+              $data["timestamp"] = $timestamp;
+              $data["metadata"] = [
+                  "commit_sha" => $commitSha,
+                  "ref" => (string) (getenv("GITHUB_REF") ?: ""),
+                  "event_name" => (string) (getenv("GITHUB_EVENT_NAME") ?: ""),
+                  "run_id" => (string) (getenv("GITHUB_RUN_ID") ?: ""),
+                  "run_attempt" => (string) (getenv("GITHUB_RUN_ATTEMPT") ?: ""),
+                  "target_rows" => (int) (getenv("BENCH_ROWS") ?: 0),
+                  "timestamp" => $timestamp,
+              ];
+              file_put_contents($path, json_encode($data, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL);
+            '
+          fi
+
+          php artisan demo:stress-benchmark --iterations=1 --format=markdown >> "$GITHUB_STEP_SUMMARY" || true
+
+          exit "$BENCH_EXIT"
+
+      - name: Upload stress scorecard artifact
+        if: always() && (steps.stress_benchmark.outcome == 'success' || steps.stress_benchmark.outcome == 'failure')
+        uses: actions/upload-artifact@v4
+        with:
+          name: stress-scorecard
+          path: demo/stress-scorecard.json
+          if-no-files-found: error
+          retention-days: 90
