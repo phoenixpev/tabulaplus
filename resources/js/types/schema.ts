@@ -460,6 +460,9 @@ export interface TableSchema {
     transport: TransportMode
     row_key: string
     pagination_mode: PaginationMode
+    auto_load_on_scroll?: boolean | undefined
+    top_scrollbar?: boolean | undefined
+    max_height?: string | null | undefined
     count_strategy?: CountStrategy | undefined
     per_page_options: number[]
     default_per_page: number

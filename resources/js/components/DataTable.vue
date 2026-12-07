@@ -7,7 +7,9 @@ import type {
 import DataTableContent from '@tabula/components/DataTableContent.vue'
 import TableSkeleton from '@tabula/components/TableSkeleton.vue'
 
-const props = defineProps<DataTableProps<TCells>>()
+const props = withDefaults(defineProps<DataTableProps<TCells>>(), {
+    topScrollbar: undefined,
+})
 const emit = defineEmits<DataTableEmits<TCells>>()
 const slots = defineSlots<DataTableSlots<TCells>>()
 
@@ -55,7 +57,13 @@ function getChartSlotNames(): Array<`chart-${string}`> {
 <template>
     <template v-if="props.initial === undefined">
         <slot v-if="slots.loading" name="loading" />
-        <TableSkeleton v-else :ui="props.ui" />
+        <TableSkeleton
+            v-else
+            :rows="props.skeletonRows"
+            :columns="props.skeletonColumns"
+            :max-height="props.maxHeight"
+            :ui="props.ui"
+        />
     </template>
 
     <DataTableContent
@@ -67,6 +75,8 @@ function getChartSlotNames(): Array<`chart-${string}`> {
         :views="props.views"
         :ui="props.ui"
         :variant="props.variant ?? 'default'"
+        :top-scrollbar="props.topScrollbar"
+        :max-height="props.maxHeight"
         @row-click="(row, event) => emit('row-click', row, event)"
         @action="(event) => emit('action', event)"
         @error="(error) => emit('error', error)"

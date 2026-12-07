@@ -63,7 +63,7 @@ class TableConfig
 
     private ?int $maxPerPage = null;
 
-    private int $maxPage;
+    private ?int $maxPage;
 
     private bool $clampOutOfRangePage;
 
@@ -165,6 +165,10 @@ class TableConfig
 
     private bool $autoLoadOnScroll = false;
 
+    private bool $topScrollbar;
+
+    private ?string $maxHeight;
+
     private bool $rowUrlExternal = false;
 
     private bool $allowGuestMutations = false;
@@ -258,7 +262,7 @@ class TableConfig
         $this->forceWriteAfterMutation = $this->configBool($config, 'tabula.defaults.force_write_after_mutation', true);
         $this->perPageOptions = $this->configIntList($config, 'tabula.defaults.per_page_options', [10, 25, 50]);
         $this->defaultPerPage = $this->configInt($config, 'tabula.defaults.per_page', 10);
-        $this->maxPage = $this->configInt($config, 'tabula.defaults.max_page', 10000);
+        $this->maxPage = $this->configNullablePositiveInt($config, 'tabula.defaults.max_page');
         $this->clampOutOfRangePage = $this->configBool($config, 'tabula.defaults.clamp_out_of_range_page', false);
         $this->multiSort = $this->configBool($config, 'tabula.defaults.multi_sort', false);
         $this->maxSortColumns = $this->configInt($config, 'tabula.defaults.max_sort_columns', 3);
@@ -280,6 +284,8 @@ class TableConfig
         $this->shareableSnapshotTtlDays = max(1, $this->configInt($config, 'tabula.snapshots.default_ttl_days', 30));
         $historyMode = strtolower(trim($this->configString($config, 'tabula.defaults.url_history_mode', 'replace')));
         $this->urlHistoryMode = in_array($historyMode, ['replace', 'push'], true) ? $historyMode : 'replace';
+        $this->topScrollbar = $this->configBool($config, 'tabula.defaults.top_scrollbar', false);
+        $this->maxHeight = $this->configNullableCssLength($config, 'tabula.defaults.max_height');
     }
 
     public static function make(): self
@@ -453,14 +459,14 @@ class TableConfig
         return max(1, $this->defaultPerPage);
     }
 
-    public function maxPage(int $maxPage): self
+    public function maxPage(?int $maxPage): self
     {
-        $this->maxPage = $maxPage;
+        $this->maxPage = $maxPage !== null ? max(1, $maxPage) : null;
 
         return $this;
     }
 
-    public function getMaxPage(): int
+    public function getMaxPage(): ?int
     {
         return $this->maxPage;
     }
@@ -1091,6 +1097,30 @@ class TableConfig
         return $this->autoLoadOnScroll;
     }
 
+    public function topScrollbar(bool $enabled = true): self
+    {
+        $this->topScrollbar = $enabled;
+
+        return $this;
+    }
+
+    public function hasTopScrollbar(): bool
+    {
+        return $this->topScrollbar;
+    }
+
+    public function maxHeight(string|int|null $height): self
+    {
+        $this->maxHeight = $this->normalizeMaxHeight($height);
+
+        return $this;
+    }
+
+    public function getMaxHeight(): ?string
+    {
+        return $this->maxHeight;
+    }
+
     public function rowUrlExternal(bool $external = true): self
     {
         $this->rowUrlExternal = $external;
@@ -1486,11 +1516,70 @@ class TableConfig
         return is_string($value) && $value !== '' ? $value : null;
     }
 
+    private function configNullableCssLength(?ConfigRepository $config, string $key): ?string
+    {
+        $value = $config?->get($key);
+
+        if (! is_int($value) && ! is_string($value)) {
+            return null;
+        }
+
+        try {
+            return $this->normalizeMaxHeight($value);
+        } catch (InvalidArgumentException) {
+            return null;
+        }
+    }
+
+    private function normalizeMaxHeight(string|int|null $height): ?string
+    {
+        if ($height === null) {
+            return null;
+        }
+
+        if (is_int($height)) {
+            if ($height <= 0) {
+                throw new InvalidArgumentException('Table maxHeight integer value must be greater than zero.');
+            }
+
+            return "{$height}px";
+        }
+
+        $trimmed = trim($height);
+
+        if ($trimmed === '') {
+            return null;
+        }
+
+        if (preg_match('/^\d+(?:\.\d+)?(px|rem|em|vh|dvh|svh|lvh|%|ch)$/', $trimmed) !== 1) {
+            throw new InvalidArgumentException("Invalid maxHeight CSS length [{$height}].");
+        }
+
+        return $trimmed;
+    }
+
     private function configInt(?ConfigRepository $config, string $key, int $default): int
     {
         $value = $config?->get($key, $default);
 
         return is_int($value) || is_numeric($value) ? (int) $value : $default;
+    }
+
+    private function configNullablePositiveInt(?ConfigRepository $config, string $key): ?int
+    {
+        $value = $config?->get($key);
+
+        if ($value === null || is_bool($value)) {
+            return null;
+        }
+
+        if (! is_int($value) && ! is_numeric($value)) {
+            return null;
+        }
+
+        $intValue = (int) $value;
+
+        return $intValue >= 1 ? $intValue : null;
     }
 
     private function configBool(?ConfigRepository $config, string $key, bool $default): bool

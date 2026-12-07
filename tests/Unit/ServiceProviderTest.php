@@ -189,7 +189,7 @@ final class ServiceProviderTest extends TestCase
         $this->assertTrue($config->shouldForceWriteAfterMutation());
         $this->assertSame([10, 25, 50], $config->getPerPageOptions());
         $this->assertSame(25, $config->getDefaultPerPage());
-        $this->assertSame(10000, $config->getMaxPage());
+        $this->assertNull($config->getMaxPage());
         $this->assertFalse($config->shouldClampOutOfRangePage());
         $this->assertFalse($config->allowsMultiSort());
         $this->assertSame(3, $config->getMaxSortColumns());
@@ -269,6 +269,20 @@ final class ServiceProviderTest extends TestCase
         $this->assertSame([20, 40], $config->getPerPageOptions());
         $this->assertSame(20, $config->getDefaultPerPage());
         $this->assertSame(500, $config->getMaxPage());
+
+        $config->maxPage(null);
+        $this->assertNull($config->getMaxPage());
+
+        $config->maxPage(0);
+        $this->assertSame(1, $config->getMaxPage());
+
+        config()->set('tabula.defaults.max_page', 2500);
+        $this->assertSame(2500, TableConfig::make()->getMaxPage());
+
+        foreach ([0, -1, 'invalid', false, null] as $invalidMaxPage) {
+            config()->set('tabula.defaults.max_page', $invalidMaxPage);
+            $this->assertNull(TableConfig::make()->getMaxPage());
+        }
         $this->assertTrue($config->shouldClampOutOfRangePage());
         $this->assertTrue($config->allowsMultiSort());
         $this->assertSame(5, $config->getMaxSortColumns());

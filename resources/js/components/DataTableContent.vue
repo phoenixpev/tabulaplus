@@ -17,6 +17,7 @@ import {
     translate,
 } from '../formatters'
 import { useTabulaContext } from '../plugin'
+import { normalizeMaxHeight } from '../utils/layout'
 import type {
     DataTableEmits,
     DataTableSlots,
@@ -73,15 +74,22 @@ function resolveMobileBreakpointMaxPx(breakpoint: string | undefined): number {
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 767
 }
 
-const props = defineProps<{
-    initial: TableInitialPayload<TCells>
-    options?: UseServerTableOptions<TCells> | undefined
-    transport?: TableTransport<TableRow<TCells>> | TransportMode | undefined
-    components?: UseServerTableOptions<TCells>['components'] | undefined
-    views?: UseServerTableOptions<TCells>['views'] | undefined
-    ui?: DataTableUiClasses | undefined
-    variant?: 'default' | 'embedded' | undefined
-}>()
+const props = withDefaults(
+    defineProps<{
+        initial: TableInitialPayload<TCells>
+        options?: UseServerTableOptions<TCells> | undefined
+        transport?: TableTransport<TableRow<TCells>> | TransportMode | undefined
+        components?: UseServerTableOptions<TCells>['components'] | undefined
+        views?: UseServerTableOptions<TCells>['views'] | undefined
+        ui?: DataTableUiClasses | undefined
+        variant?: 'default' | 'embedded' | undefined
+        topScrollbar?: boolean | undefined
+        maxHeight?: string | number | null | undefined
+    }>(),
+    {
+        topScrollbar: undefined,
+    },
+)
 
 const emit = defineEmits<DataTableEmits<TCells>>()
 const slots = defineSlots<DataTableSlots<TCells>>()
@@ -118,6 +126,8 @@ provideTabulaCellEnv({
 })
 
 const toolbarRef = useTemplateRef<{ focusSearch: () => void }>('toolbarEl')
+const tableGridRef = useTemplateRef<{ scrollContainerEl: HTMLDivElement | null }>('tableGridEl')
+const infiniteSentinelRef = useTemplateRef<HTMLDivElement>('infiniteSentinelEl')
 const isExportModalOpen = shallowRef(false)
 const isImportModalOpen = shallowRef(false)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
@@ -244,6 +254,7 @@ watch(
 )
 
 onScopeDispose(() => {
+    disconnectInfiniteObserver()
     mediaQueryCleanup?.()
     mediaQueryCleanup = null
     mediaQueryList = null
@@ -334,6 +345,70 @@ const hasCustomTableViewOverride = computed<boolean>(() => {
 
 const useBuiltInTableGrid = computed<boolean>(
     () => tableState.viewMode.value === 'table' && !hasCustomTableViewOverride.value,
+)
+
+const effectiveMaxHeight = computed<string | null>(() =>
+    normalizeMaxHeight(
+        props.maxHeight !== undefined ? props.maxHeight : tableState.schema.value.max_height,
+    ),
+)
+
+const isInfiniteScrollEnabled = computed<boolean>(
+    () =>
+        tableState.schema.value.pagination_mode === 'load_more' &&
+        tableState.schema.value.auto_load_on_scroll === true,
+)
+
+const useTableGridScrollRoot = computed<boolean>(
+    () =>
+        useBuiltInTableGrid.value &&
+        !useMobileCards.value &&
+        effectiveMaxHeight.value !== null,
+)
+
+let infiniteObserver: IntersectionObserver | null = null
+
+function disconnectInfiniteObserver(): void {
+    infiniteObserver?.disconnect()
+    infiniteObserver = null
+}
+
+watch(
+    [
+        isInfiniteScrollEnabled,
+        useTableGridScrollRoot,
+        infiniteSentinelRef,
+        () => tableGridRef.value?.scrollContainerEl ?? null,
+    ],
+    ([enabled, useGridRoot, sentinelEl, scrollRoot]) => {
+        disconnectInfiniteObserver()
+        if (!enabled || !sentinelEl || typeof IntersectionObserver === 'undefined') {
+            return
+        }
+        if (useGridRoot && !scrollRoot) {
+            return
+        }
+        infiniteObserver = new IntersectionObserver(
+            (entries) => {
+                const hasIntersecting = entries.some((entry) => entry.isIntersecting)
+                if (
+                    hasIntersecting &&
+                    tableState.canLoadMore.value &&
+                    !tableState.isLoadingMore.value &&
+                    !tableState.isFetching.value
+                ) {
+                    void tableState.loadMore()
+                }
+            },
+            {
+                root: useGridRoot ? scrollRoot : null,
+                rootMargin: '200px 0px',
+                threshold: 0,
+            },
+        )
+        infiniteObserver.observe(sentinelEl)
+    },
+    { flush: 'post', immediate: true },
 )
 
 function isChartSlotName(name: string): name is `chart-${string}` {
@@ -564,9 +639,12 @@ function onRootKeydown(event: KeyboardEvent): void {
 
                 <TableGrid
                     v-else-if="useBuiltInTableGrid"
+                    ref="tableGridEl"
                     :table="tableState"
                     :components="resolvedOptions.components"
                     :ui="effectiveUi"
+                    :top-scrollbar="props.topScrollbar"
+                    :max-height="props.maxHeight"
                     @row-click="(row, event) => emit('row-click', row, event)"
                     @row-contextmenu="onRowContextMenu"
                 >
@@ -591,6 +669,14 @@ function onRootKeydown(event: KeyboardEvent): void {
                     <template v-if="slots.empty" #empty="slotProps">
                         <slot name="empty" v-bind="slotProps" />
                     </template>
+                    <template v-if="isInfiniteScrollEnabled && useTableGridScrollRoot" #scroll-footer>
+                        <div
+                            ref="infiniteSentinelEl"
+                            data-tabula-infinite-sentinel
+                            aria-hidden="true"
+                            class="sticky start-0 h-px w-full"
+                        />
+                    </template>
                 </TableGrid>
 
                 <component
@@ -606,6 +692,14 @@ function onRootKeydown(event: KeyboardEvent): void {
                     :resolve-cell-component="tableState.resolveCellComponent"
                     :invoke-cell-interaction="tableState.invokeCellInteraction"
                     :trigger-row-action="tableState.triggerRowAction"
+                />
+
+                <div
+                    v-if="isInfiniteScrollEnabled && !useTableGridScrollRoot"
+                    ref="infiniteSentinelEl"
+                    data-tabula-infinite-sentinel
+                    aria-hidden="true"
+                    class="h-px w-full"
                 />
             </div>
         </div>

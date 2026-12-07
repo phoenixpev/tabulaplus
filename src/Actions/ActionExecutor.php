@@ -18,6 +18,7 @@ use Symfony\Component\HttpFoundation\Response;
 use Tabula\AbstractTable;
 use Tabula\Components\ComponentInteractionResult;
 use Tabula\Components\ExpandableRow;
+use Tabula\DataSources\EloquentDataSource;
 use Tabula\Enums\ActionType;
 use Tabula\Enums\ExecutionMode;
 use Tabula\Events\TableActionExecuted;
@@ -37,6 +38,7 @@ use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
+use Throwable;
 
 /**
  * Orchestrates validation, authorization, cohort/TOCTOU enforcement, sync/queued execution, downloads, and undo for actions.
@@ -134,7 +136,11 @@ final class ActionExecutor
         }
 
         $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
-        $outcome = $this->runTransactional($action->isTransactional(), static fn (): mixed => $action->execute(null, $validatedInput, $request, $context));
+        $outcome = $this->runTransactional(
+            $action->isTransactional(),
+            static fn (): mixed => $action->execute(null, $validatedInput, $request, $context),
+            $this->resolveTransactionConnectionName($table),
+        );
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
 
@@ -233,7 +239,11 @@ final class ActionExecutor
         }
 
         $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
-        $outcome = $this->runTransactional($action->isTransactional(), static fn (): mixed => $action->execute($model, $validatedInput, $request, $context));
+        $outcome = $this->runTransactional(
+            $action->isTransactional(),
+            static fn (): mixed => $action->execute($model, $validatedInput, $request, $context),
+            $query->getConnection()->getName(),
+        );
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
 
@@ -437,8 +447,14 @@ final class ActionExecutor
             $affectedKeys[] = $context->encodeRowKey($model);
         }
 
+        $connectionName = $query->getConnection()->getName();
+
         if ($action->getType() === ActionType::Download) {
-            $outcome = $this->runTransactional($action->isTransactional(), static fn (): mixed => $action->execute($models, $validatedInput, $request, $context));
+            $outcome = $this->runTransactional(
+                $action->isTransactional(),
+                static fn (): mixed => $action->execute($models, $validatedInput, $request, $context),
+                $connectionName,
+            );
 
             if ($outcome instanceof Response) {
                 $this->dispatchActionExecuted($table, $action->getKey(), 'bulk', $totalRows, $affectedKeys, $changedFields, $request);
@@ -447,7 +463,11 @@ final class ActionExecutor
             }
         }
 
-        $outcome = $this->runTransactional($action->isTransactional(), static fn (): mixed => $action->execute($models, $validatedInput, $request, $context));
+        $outcome = $this->runTransactional(
+            $action->isTransactional(),
+            static fn (): mixed => $action->execute($models, $validatedInput, $request, $context),
+            $connectionName,
+        );
         $result = $outcome instanceof ActionResult ? $outcome : ActionResult::success();
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
@@ -620,13 +640,19 @@ final class ActionExecutor
                 : $this->buildBulkTargetQuery($table, $config, $queryContext, $this->engine, $action, false, $eligibleIds, [], null))
             : $query;
 
+        $connectionName = $this->resolveTransactionConnectionName($table);
+
         if ($action->getType() === ActionType::Download) {
             /** @var EloquentCollection<int, Model> $allModels */
             $allModels = $eligibleIds === [] ? new EloquentCollection : (clone $executionQuery)->get();
 
             $this->authorizeBulkModels($table, $config, $queryContext, $action, $allModels, $request);
 
-            $outcome = $this->runTransactional($action->isTransactional(), static fn (): mixed => $action->execute($allModels, $validatedInput, $request, $context));
+            $outcome = $this->runTransactional(
+                $action->isTransactional(),
+                static fn (): mixed => $action->execute($allModels, $validatedInput, $request, $context),
+                $connectionName,
+            );
 
             if ($outcome instanceof Response) {
                 $keys = $allModels->map(static fn (Model $m): string => $context->encodeRowKey($m))->values()->all();
@@ -648,13 +674,18 @@ final class ActionExecutor
             $action,
             $validatedInput,
             $context,
+            $connectionName,
             &$processed,
             &$affectedKeys,
             &$lastResult,
         ): void {
             $this->authorizeBulkModels($table, $config, $queryContext, $action, $chunk, $request);
 
-            $outcome = $this->runTransactional($action->isTransactional(), static fn (): mixed => $action->execute($chunk, $validatedInput, $request, $context));
+            $outcome = $this->runTransactional(
+                $action->isTransactional(),
+                static fn (): mixed => $action->execute($chunk, $validatedInput, $request, $context),
+                $connectionName,
+            );
 
             if ($outcome instanceof ActionResult) {
                 $lastResult = $outcome;
@@ -702,7 +733,11 @@ final class ActionExecutor
         }
 
         $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
-        $outcome = DB::transaction(static fn (): mixed => $handler($entry['payload'], $request, $context));
+        $outcome = $this->runTransactional(
+            true,
+            static fn (): mixed => $handler($entry['payload'], $request, $context),
+            $this->resolveTransactionConnectionName($table),
+        );
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
 
@@ -1123,9 +1158,32 @@ final class ActionExecutor
         };
     }
 
-    private function runTransactional(bool $transactional, callable $callback): mixed
+    private function runTransactional(bool $transactional, callable $callback, ?string $connectionName = null): mixed
     {
-        return $transactional ? DB::transaction($callback) : $callback();
+        if (! $transactional) {
+            return $callback();
+        }
+
+        $connection = $connectionName !== null ? DB::connection($connectionName) : DB::connection();
+
+        return $connection->transaction(
+            $callback instanceof \Closure ? $callback : \Closure::fromCallable($callback),
+        );
+    }
+
+    private function resolveTransactionConnectionName(AbstractTable $table): ?string
+    {
+        $dataSource = $table->dataSource();
+
+        if ($dataSource !== null && ! $dataSource instanceof EloquentDataSource) {
+            return null;
+        }
+
+        try {
+            return $table->query()->getConnection()->getName();
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     /**

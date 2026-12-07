@@ -86,6 +86,21 @@ function toggleColumnVisibility(col: ColumnSchema): void {
     persistIfNeeded()
 }
 
+function swapPinnedPair(side: 'start' | 'end', aKey: string, bKey: string): void {
+    const list = [...tableState.columnPinning.value[side]]
+    const idxA = list.indexOf(aKey)
+    const idxB = list.indexOf(bKey)
+    if (idxA < 0 || idxB < 0) {
+        return
+    }
+    list[idxA] = bKey
+    list[idxB] = aKey
+    tableState.columnPinning.value = {
+        ...tableState.columnPinning.value,
+        [side]: list,
+    }
+}
+
 function moveColumn(key: string, delta: -1 | 1): void {
     const current = orderedColumns.value.map((col) => col.key)
     const idx = current.indexOf(key)
@@ -102,6 +117,13 @@ function moveColumn(key: string, delta: -1 | 1): void {
     next[idx] = displaced
     next[targetIdx] = moving
     tableState.reorderColumns(next)
+    const movingPin = getPinPosition(moving)
+    const displacedPin = getPinPosition(displaced)
+    if (movingPin === 'left' && displacedPin === 'left') {
+        swapPinnedPair('start', moving, displaced)
+    } else if (movingPin === 'right' && displacedPin === 'right') {
+        swapPinnedPair('end', moving, displaced)
+    }
     persistIfNeeded()
 }
 
@@ -113,6 +135,16 @@ function getPinPosition(key: string): PinPosition | false {
         return 'right'
     }
     return false
+}
+
+function getPinBadgeLabel(key: string, side: PinPosition): string {
+    const list =
+        side === 'left'
+            ? tableState.columnPinning.value.start
+            : tableState.columnPinning.value.end
+    const prefix = side === 'left' ? 'L' : 'R'
+    const idx = list.indexOf(key)
+    return idx >= 0 && list.length > 1 ? `${prefix}${idx + 1}` : prefix
 }
 
 function togglePin(key: string, side: PinPosition): void {
@@ -269,8 +301,9 @@ onScopeDispose(() => {
                                 type="button"
                                 :data-tabula-col-pin-left="col.key"
                                 :aria-pressed="getPinPosition(col.key) === 'left'"
+                                :aria-label="`${translate(tableState.schema.value, plugin.t, 'columns.pin_left')}: ${col.label}`"
                                 :title="translate(tableState.schema.value, plugin.t, 'columns.pin_left')"
-                                class="inline-flex min-h-7 items-center rounded border px-1.5 text-[10px] font-semibold focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                class="inline-flex min-h-7 min-w-7 items-center justify-center rounded border px-1.5 text-[10px] font-semibold focus-visible:outline-2 focus-visible:outline-tabula-accent"
                                 :class="
                                     getPinPosition(col.key) === 'left'
                                         ? 'border-tabula-accent bg-tabula-accent/10 text-tabula-accent'
@@ -278,14 +311,15 @@ onScopeDispose(() => {
                                 "
                                 @click="togglePin(col.key, 'left')"
                             >
-                                L
+                                {{ getPinBadgeLabel(col.key, 'left') }}
                             </button>
                             <button
                                 type="button"
                                 :data-tabula-col-pin-right="col.key"
                                 :aria-pressed="getPinPosition(col.key) === 'right'"
+                                :aria-label="`${translate(tableState.schema.value, plugin.t, 'columns.pin_right')}: ${col.label}`"
                                 :title="translate(tableState.schema.value, plugin.t, 'columns.pin_right')"
-                                class="inline-flex min-h-7 items-center rounded border px-1.5 text-[10px] font-semibold focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                class="inline-flex min-h-7 min-w-7 items-center justify-center rounded border px-1.5 text-[10px] font-semibold focus-visible:outline-2 focus-visible:outline-tabula-accent"
                                 :class="
                                     getPinPosition(col.key) === 'right'
                                         ? 'border-tabula-accent bg-tabula-accent/10 text-tabula-accent'
@@ -293,7 +327,7 @@ onScopeDispose(() => {
                                 "
                                 @click="togglePin(col.key, 'right')"
                             >
-                                R
+                                {{ getPinBadgeLabel(col.key, 'right') }}
                             </button>
                         </template>
                     </div>

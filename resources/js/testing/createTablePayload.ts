@@ -404,6 +404,9 @@ export function createTablePayload(
         transport: schemaOverride?.transport ?? 'fetch',
         row_key: schemaOverride?.row_key ?? 'id',
         pagination_mode: resolvedPaginationMode,
+        auto_load_on_scroll: schemaOverride?.auto_load_on_scroll ?? false,
+        top_scrollbar: schemaOverride?.top_scrollbar ?? false,
+        max_height: schemaOverride?.max_height ?? null,
         ...(schemaOverride?.count_strategy !== undefined
             ? { count_strategy: schemaOverride.count_strategy }
             : {}),

@@ -27,7 +27,7 @@ return [
         'force_write_after_mutation' => true,
         'per_page' => 10,
         'per_page_options' => [10, 25, 50],
-        'max_page' => 10000,
+        'max_page' => null, // null = unlimited pages, or integer >= 1 to cap maximum offset page
         'clamp_out_of_range_page' => false,
         'multi_sort' => false,
         'max_sort_columns' => 3,
@@ -42,6 +42,8 @@ return [
         'url_history_mode' => 'replace',
         'pin_selected_rows' => true,
         'date_window_max_rows' => 500,
+        'top_scrollbar' => false,
+        'max_height' => null,
     ],
 
     /*
