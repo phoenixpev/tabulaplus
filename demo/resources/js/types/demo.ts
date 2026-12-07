@@ -132,6 +132,24 @@ export type DemoPageKey =
     | 'teamOrders'
     | 'relationships'
     | 'enterprise'
+    | 'theming'
+
+export interface DemoEjectionCommandRef {
+    step: number
+    title: string
+    command: string
+    description: string
+}
+
+export interface DemoEjectionReference {
+    publishCommand: string
+    diffCommand: string
+    diffComponentExample: string
+    defaultEjectedDir: string
+    packageComponentsAlias: string
+    viteConfigSnippet: string
+    steps: DemoEjectionCommandRef[]
+}
 
 export type DemoEnterpriseEncoderMode = 'encrypted' | 'plain'
 
@@ -342,6 +360,15 @@ export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
         href: '/demo/enterprise',
         milestone: 'M9',
         description: 'Policies, Guardrails, AutoColumns, Observability & CLI',
+        status: 'live',
+        active: false,
+    },
+    {
+        key: 'theming',
+        label: 'Components & Theming',
+        href: '/demo/theming',
+        milestone: 'M10',
+        description: 'Design Tokens, TabulaPlugin, Primitives, Slots & Ejection',
         status: 'live',
         active: false,
     },

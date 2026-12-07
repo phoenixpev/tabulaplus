@@ -1058,4 +1058,76 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
             ],
         },
     ],
+
+    theming: [
+        {
+            category: 'CSS Design Tokens, Dark Mode & Theme Presets',
+            items: [
+                {
+                    name: '8 Live CSS Custom Properties & 5 Presets',
+                    api: '--color-tabula-* / --radius-tabula',
+                    description:
+                        'Tune surface, subtle surface, border, text, muted, accent, danger, and radius tokens interactively or switch between 5 presets with a live copyable @theme CSS snippet.',
+                },
+                {
+                    name: 'Dark Mode Token Overrides',
+                    api: '.dark / @custom-variant dark',
+                    description:
+                        'Toggle .dark class and dark-surface CSS custom properties on the Theme Lab preview container without affecting surrounding page chrome.',
+                },
+                {
+                    name: 'Server Themes, Presets & :ui Overrides',
+                    api: 'DEMO_THEME_PRESETS / DataTableUiClasses (:ui)',
+                    description:
+                        'Switch between default, minimal, bordered, striped, and compact-ops themes and layer custom :ui slot class overrides live.',
+                },
+            ],
+        },
+        {
+            category: 'Scoped Slots, Cell Composition & Local Registry',
+            items: [
+                {
+                    name: 'Typed Scoped Slots',
+                    api: '#toolbar-actions / #header-amount_cents / #cell-order_number / #empty',
+                    description:
+                        'Customize toolbar actions, column headers, individual cells with row.meta metadata, and empty-state rendering using typed DataTable scoped slots.',
+                },
+                {
+                    name: 'Composite Cell Over Built-in Cells',
+                    api: 'BrandedOrderCell (BadgeCell + StatusDotCell + MoneyCell)',
+                    description:
+                        'Import and compose Tabula built-in cells directly from @tabula inside custom Tailwind markup instead of rebuilding formatting from scratch.',
+                },
+                {
+                    name: 'Local :components Cell Registration',
+                    api: '<DataTable :components="{ \'tabula:status-dot\': BrandedOrderCell }">',
+                    description:
+                        'Override built-in or custom component keys on a single DataTable instance without altering global TabulaPlugin registration.',
+                },
+            ],
+        },
+        {
+            category: 'TabulaPlugin Customization, Primitives & Ejection',
+            items: [
+                {
+                    name: 'Scoped TabulaPlugin Provider',
+                    api: 'TABULA_INJECTION_KEY (icons, formatters.money, t)',
+                    description:
+                        'Override UI icons, money formatting, and translated i18n strings inside ScopedPluginThemeProvider without mutating global plugin state.',
+                },
+                {
+                    name: 'Assembling Exported @tabula Primitives',
+                    api: 'useServerTable + TableToolbar + TableFilters + TableGrid + TablePagination',
+                    description:
+                        'Compose a custom table shell with KPI header strip, quick-status pills, collapsible filter sidebar, TableSkeleton, TableErrorBanner, and live state inspector.',
+                },
+                {
+                    name: 'Component Ejection & Upgrade Diffing',
+                    api: 'vendor:publish --tag=tabula-components / tabula:diff-components --stat',
+                    description:
+                        'Publish styled package components to resources/js/vendor/tabula/components, resolve overrides via Vite ejectedDir, and audit upstream diffs before upgrades.',
+                },
+            ],
+        },
+    ],
 }

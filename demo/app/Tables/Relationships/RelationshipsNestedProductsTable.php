@@ -223,7 +223,7 @@ final class RelationshipsNestedProductsTable extends AbstractTable
                         parentLookup: 'name',
                         childLookup: 'name',
                         createIfMissing: false,
-                        detach: true,
+                        detach: false,
                     )
                     ->example('Electronics > Phones'),
             ])
@@ -248,7 +248,21 @@ final class RelationshipsNestedProductsTable extends AbstractTable
                     'sort_order' => ((int) Product::query()->max('sort_order')) + 1,
                 ]);
             })
-            ->afterRow(static function (Product $product, array $validatedRow): void {
+            ->afterRow(static function (Product $product, array $validatedRow, Request $request): void {
+                if (! array_key_exists('category_subcategories', $validatedRow)) {
+                    return;
+                }
+
+                $mapping = $request->input('mapping');
+
+                if (is_array($mapping)) {
+                    $mappedHeader = $mapping['category_subcategories'] ?? null;
+
+                    if (! is_string($mappedHeader) || trim($mappedHeader) === '') {
+                        return;
+                    }
+                }
+
                 $product->load('categories.subcategories');
                 $raw = $validatedRow['category_subcategories'] ?? null;
 

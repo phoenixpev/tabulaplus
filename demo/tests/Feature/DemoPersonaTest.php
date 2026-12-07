@@ -32,7 +32,7 @@ class DemoPersonaTest extends TestCase
                     'name' => 'Guest Visitor',
                     'email' => null,
                 ])
-                ->has('demoNav', 13)
+                ->has('demoNav', 14)
                 ->where('demoNav.0', [
                     'key' => 'orders',
                     'label' => 'Core Orders',
@@ -99,6 +99,15 @@ class DemoPersonaTest extends TestCase
                     'href' => '/demo/enterprise',
                     'milestone' => 'M9',
                     'description' => 'Policies, Guardrails, AutoColumns, Observability & CLI',
+                    'status' => 'live',
+                    'active' => false,
+                ])
+                ->where('demoNav.13', [
+                    'key' => 'theming',
+                    'label' => 'Components & Theming',
+                    'href' => '/demo/theming',
+                    'milestone' => 'M10',
+                    'description' => 'Design Tokens, TabulaPlugin, Primitives, Slots & Ejection',
                     'status' => 'live',
                     'active' => false,
                 ])
@@ -276,6 +285,18 @@ class DemoPersonaTest extends TestCase
                 ->where('demoNav.11.active', false)
                 ->where('demoNav.12.status', 'live')
                 ->where('demoNav.12.active', true)
+                ->where('demoNav.13.status', 'live')
+                ->where('demoNav.13.active', false)
+            );
+
+        $this->get('/demo/theming')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Theming', shouldExist: is_file(resource_path('js/Pages/Demo/Theming.vue')))
+                ->where('demoNav.12.status', 'live')
+                ->where('demoNav.12.active', false)
+                ->where('demoNav.13.status', 'live')
+                ->where('demoNav.13.active', true)
             );
     }
 }

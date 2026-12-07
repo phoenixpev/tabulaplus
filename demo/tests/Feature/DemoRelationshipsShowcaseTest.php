@@ -74,7 +74,7 @@ class DemoRelationshipsShowcaseTest extends TestCase
             ->assertOk()
             ->assertInertia(function (Assert $page) use ($shouldExist): void {
                 $page->component('Demo/Relationships', shouldExist: $shouldExist)
-                    ->has('demoNav', 13)
+                    ->has('demoNav', 14)
                     ->where('demoNav.11', [
                         'key' => 'relationships',
                         'label' => 'Relationships',
@@ -86,6 +86,8 @@ class DemoRelationshipsShowcaseTest extends TestCase
                     ])
                     ->where('demoNav.12.key', 'enterprise')
                     ->where('demoNav.12.active', false)
+                    ->where('demoNav.13.key', 'theming')
+                    ->where('demoNav.13.active', false)
                     ->where('relationshipsOrdersTable.schema.inertia_prop', 'relationshipsOrdersTable')
                     ->where('relationshipsOrdersTable.schema.url_param_prefix', 'rel_orders')
                     ->has('relationshipsOrdersTable.schema.columns', 28)
@@ -919,7 +921,7 @@ class DemoRelationshipsShowcaseTest extends TestCase
 
         $importedNested = Product::query()->where('sku', 'SKU-NESTED-901')->firstOrFail();
         $this->assertSame(
-            ['Electronics', 'Office'],
+            ['Electronics', 'Home', 'Office'],
             $importedNested->categories()->orderBy('name')->pluck('name')->all(),
         );
         $this->assertSame(
@@ -954,6 +956,71 @@ class DemoRelationshipsShowcaseTest extends TestCase
         $clearedNested = Product::query()->where('sku', 'SKU-NESTED-902')->firstOrFail();
         $this->assertSame(['Home'], $clearedNested->categories()->orderBy('name')->pluck('name')->all());
         $this->assertSame([], $clearedNested->subcategories()->pluck('name')->all());
+    }
+
+    public function test_nested_products_import_preserves_categories_without_subcategories_and_unmapped_columns(): void
+    {
+        $this->seed(DemoShowcaseSeeder::class);
+
+        $manager = User::query()->where('role', UserRole::Manager)->firstOrFail();
+        $this->actingAs($manager);
+
+        $initialCsv = UploadedFile::fake()->createWithContent('nested-preserve.csv', implode("\n", [
+            'sku,name,categories,category_subcategories',
+            'SKU-NESTED-PRESERVE-1,Multi Category Preserve,"Electronics, Home",Electronics > Phones',
+        ]));
+
+        $preview = $this->postJson('/demo/relationships/nested-products/import/preview', ['file' => $initialCsv])
+            ->assertOk()
+            ->assertJsonPath('valid_rows', 1)
+            ->assertJsonPath('invalid_rows', 0);
+
+        $this->postJson('/demo/relationships/nested-products/import', [
+            'import_token' => (string) $preview->json('import_token'),
+            'mapping' => (array) $preview->json('detected_mapping'),
+            'skip_invalid_rows' => false,
+        ])->assertOk()->assertJsonPath('imported', 1);
+
+        $product = Product::query()->where('sku', 'SKU-NESTED-PRESERVE-1')->firstOrFail();
+        $this->assertSame(
+            ['Electronics', 'Home'],
+            $product->categories()->orderBy('name')->pluck('name')->all(),
+        );
+        $this->assertSame(
+            ['Phones'],
+            $product->subcategories()->orderBy('name')->pluck('name')->all(),
+        );
+
+        // Re-import without category_subcategories mapped: existing subcategories must stay intact
+        $partialCsv = UploadedFile::fake()->createWithContent('nested-partial.csv', implode("\n", [
+            'sku,name,categories',
+            'SKU-NESTED-PRESERVE-1,Multi Category Updated,"Electronics, Home"',
+        ]));
+
+        $partialPreview = $this->postJson('/demo/relationships/nested-products/import/preview', ['file' => $partialCsv])
+            ->assertOk()
+            ->assertJsonPath('valid_rows', 1)
+            ->assertJsonPath('invalid_rows', 0);
+
+        $partialMapping = (array) $partialPreview->json('detected_mapping');
+        $this->assertArrayNotHasKey('category_subcategories', $partialMapping);
+
+        $this->postJson('/demo/relationships/nested-products/import', [
+            'import_token' => (string) $partialPreview->json('import_token'),
+            'mapping' => $partialMapping,
+            'skip_invalid_rows' => false,
+        ])->assertOk()->assertJsonPath('updated', 1);
+
+        $product->refresh();
+        $this->assertSame('Multi Category Updated', $product->name);
+        $this->assertSame(
+            ['Electronics', 'Home'],
+            $product->categories()->orderBy('name')->pluck('name')->all(),
+        );
+        $this->assertSame(
+            ['Phones'],
+            $product->subcategories()->orderBy('name')->pluck('name')->all(),
+        );
     }
 
     /**

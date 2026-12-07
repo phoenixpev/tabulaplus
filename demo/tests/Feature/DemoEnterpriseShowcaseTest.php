@@ -60,7 +60,7 @@ class DemoEnterpriseShowcaseTest extends TestCase
             ->assertOk()
             ->assertInertia(function (Assert $page) use ($shouldExist, &$props): void {
                 $page->component('Demo/Enterprise', shouldExist: $shouldExist)
-                    ->has('demoNav', 13)
+                    ->has('demoNav', 14)
                     ->where('demoNav.12', [
                         'key' => 'enterprise',
                         'label' => 'Enterprise & Policy',
@@ -70,6 +70,8 @@ class DemoEnterpriseShowcaseTest extends TestCase
                         'status' => 'live',
                         'active' => true,
                     ])
+                    ->where('demoNav.13.key', 'theming')
+                    ->where('demoNav.13.active', false)
                     ->where('encoderMode', 'encrypted')
                     ->where('guardrailsConfig', [
                         'max_execution_ms' => 5000,
@@ -438,6 +440,26 @@ class DemoEnterpriseShowcaseTest extends TestCase
 
         $templateRes = $this->getJson('/demo/enterprise/auto-columns/import/template');
         $this->assertContains($templateRes->getStatusCode(), [404, 405]);
+    }
+
+    public function test_auto_columns_orders_table_supports_flat_page_pagination_query_parameter(): void
+    {
+        $this->seed(DemoShowcaseSeeder::class);
+
+        $page1 = $this->getJson('/demo/enterprise/auto-columns?page=1')->assertOk();
+        $page2 = $this->getJson('/demo/enterprise/auto-columns?page=2')->assertOk();
+
+        $this->assertSame(1, $page1->json('meta.current_page'));
+        $this->assertSame(2, $page2->json('meta.current_page'));
+        $this->assertCount(10, $page1->json('data'));
+        $this->assertCount(10, $page2->json('data'));
+
+        $page1Keys = array_column($page1->json('data'), '_key');
+        $page2Keys = array_column($page2->json('data'), '_key');
+
+        $this->assertCount(10, $page1Keys);
+        $this->assertCount(10, $page2Keys);
+        $this->assertSame([], array_intersect($page1Keys, $page2Keys));
     }
 
     public function test_idempotency_endpoint_replays_identical_requests_and_rejects_payload_mismatch(): void
