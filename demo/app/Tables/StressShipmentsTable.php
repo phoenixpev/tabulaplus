@@ -233,19 +233,19 @@ final class StressShipmentsTable extends AbstractTable
             ->mode(SearchMode::StartsWith)
             ->placeholder('Prefix search reference (e.g. SHP-0999)...')
             ->query(static function (Builder $query, string $term): void {
-                $escaped = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $term);
+                $escaped = strtr($term, ['!' => '!!', '%' => '!%', '_' => '!_']);
                 $qualified = $query->getModel()->qualifyColumn('reference_code');
                 $wrapped = $query->getQuery()->getGrammar()->wrap($qualified);
                 $driver = $query->getConnection()->getDriverName();
 
                 if ($driver === 'pgsql') {
-                    $query->whereRaw("{$wrapped} ILIKE ? ESCAPE '\\'", ["{$escaped}%"]);
+                    $query->whereRaw("LOWER({$wrapped}) LIKE LOWER(?) ESCAPE '!'", ["{$escaped}%"]);
 
                     return;
                 }
 
-                // Uses stress_shipments_ref_nocase_idx (reference_code COLLATE NOCASE, id) on SQLite.
-                $query->whereRaw("{$wrapped} LIKE ? ESCAPE '\\'", ["{$escaped}%"]);
+                // Uses stress_shipments_ref_nocase_idx on SQLite and stress_shipments_active_ref_id_idx on MySQL.
+                $query->whereRaw("{$wrapped} LIKE ? ESCAPE '!'", ["{$escaped}%"]);
             });
     }
 
