@@ -872,9 +872,17 @@ final class TableRequestValidator
 
         $resolvedBuilder = $builder ?? TableBuilder::resolve($table, $config, $request);
         $sanitized = SavedViewData::sanitizeState($state, $config, $visibleColumns, $visibleFilters, $table, $request, $resolvedBuilder);
+        $tabKeys = array_map(
+            static fn (TableTab $tab): string => $tab->getKey(),
+            $this->resolveAuthorizedTabs($resolvedBuilder, $request),
+        );
         $modeKeys = TableViewMode::resolveModeConfig($resolvedBuilder, $request)['allowed'];
         $groupKeys = $this->resolveGroupConfig($resolvedBuilder, $request)['allowed'];
         $presetKeys = $this->resolveAllowedFilterPresetKeys($resolvedBuilder, $request);
+
+        if (isset($sanitized['tab']) && (! is_string($sanitized['tab']) || ! in_array($sanitized['tab'], $tabKeys, true))) {
+            unset($sanitized['tab']);
+        }
 
         if (isset($sanitized['mode']) && ! in_array($sanitized['mode'], $modeKeys, true)) {
             unset($sanitized['mode']);

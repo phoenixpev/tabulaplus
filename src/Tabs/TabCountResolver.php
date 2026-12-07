@@ -33,6 +33,10 @@ final class TabCountResolver
         array $tabs,
         QueryCacheBuffer $cacheBuffer,
     ): void {
+        if (TableQueryEngine::shouldBypassReadConnection($context->request, $context->table, $context->config)) {
+            return;
+        }
+
         $mode = $context->config->getTabCountsMode();
 
         if ($mode === TabCountMode::None || $tabs === []) {
@@ -331,7 +335,11 @@ final class TabCountResolver
 
         if ($cacheBuffer === null) {
             $buffer = new QueryCacheBuffer($context->table->name(), $context->config->getCacheStore());
-            $buffer->preload($cacheKey);
+
+            if (! TableQueryEngine::shouldBypassReadConnection($context->request, $context->table, $context->config)) {
+                $buffer->preload($cacheKey);
+            }
+
             $value = $buffer->resolveOrDefer($cacheKey, $ttlSeconds, $resolver);
             $buffer->flushWrites();
 

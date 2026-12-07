@@ -263,33 +263,49 @@ function getFilterSlotNames(): Array<`filter-${string}`> {
     return Object.keys(slots).filter(isFilterSlotName)
 }
 
-let isSearchComposing = false
+const isSearchComposing = shallowRef(false)
+const localSearchText = shallowRef(tableState.searchInput.value)
+
+watch(
+    () => tableState.searchInput.value,
+    (nextValue) => {
+        if (!isSearchComposing.value) {
+            localSearchText.value = nextValue
+        }
+    },
+    { flush: 'sync' },
+)
 
 function onSearchCompositionStart(): void {
-    isSearchComposing = true
+    isSearchComposing.value = true
 }
 
 function onSearchCompositionEnd(event: CompositionEvent): void {
-    isSearchComposing = false
+    isSearchComposing.value = false
     const target = event.target
     if (target instanceof HTMLInputElement) {
+        localSearchText.value = target.value
         tableState.setSearch(target.value)
     }
 }
 
 function onSearchInput(event: Event): void {
-    if (isSearchComposing || ('isComposing' in event && (event as InputEvent).isComposing)) {
-        return
-    }
     const target = event.target
     if (!(target instanceof HTMLInputElement)) {
+        return
+    }
+    localSearchText.value = target.value
+    const isImeEvent =
+        typeof InputEvent !== 'undefined' && event instanceof InputEvent && event.isComposing
+    if (isSearchComposing.value || isImeEvent) {
         return
     }
     tableState.setSearch(target.value)
 }
 
 function clearSearchInput(): void {
-    isSearchComposing = false
+    isSearchComposing.value = false
+    localSearchText.value = ''
     tableState.setSearch('')
     searchInputRef.value?.focus()
 }
@@ -352,7 +368,7 @@ defineExpose({
                 <input
                     ref="searchInputEl"
                     type="search"
-                    :value="tableState.searchInput.value"
+                    :value="localSearchText"
                     :placeholder="searchPlaceholder"
                     :aria-label="searchPlaceholder"
                     class="min-h-9 w-full rounded-md border border-tabula-border bg-tabula-surface ps-9 pe-9 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-0"

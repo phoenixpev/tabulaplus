@@ -6,6 +6,7 @@ namespace Tabula\Tests\Feature;
 
 use Illuminate\Auth\GenericUser;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
@@ -15,8 +16,16 @@ use Tabula\Actions\BulkAction;
 use Tabula\Columns\Column;
 use Tabula\Columns\TextColumn;
 use Tabula\Components\Cells\EditableTextCell;
+use Tabula\DataSources\EloquentDataSource;
+use Tabula\Enums\CountStrategy;
 use Tabula\Filters\SelectFilter;
+use Tabula\Query\TableQueryContext;
+use Tabula\Query\TableQueryEngine;
+use Tabula\Query\TableRequestValidator;
+use Tabula\Query\TableResponseCache;
 use Tabula\TableConfig;
+use Tabula\Tabs\TabCountResolver;
+use Tabula\Tabs\TableTab;
 use Tabula\Tests\Fixtures\Models\Order;
 use Tabula\Tests\Fixtures\Models\Team;
 use Tabula\Tests\Fixtures\TestSchema;
@@ -372,6 +381,179 @@ final class StressConcurrencyTest extends TestCase
             ->assertJsonPath('data.0.cells.order_number', 'PRIMARY-FRESH')
             ->assertJsonPath('data.0.cells.notes', 'Updated primary row');
     }
+
+    public function test_x_tabula_fresh_and_sticky_write_session_bypass_cached_row_and_tab_counts(): void
+    {
+        $this->replicaFile = sys_get_temp_dir().'/tabula_conc_replica_'.uniqid('', true).'.sqlite';
+        touch($this->replicaFile);
+
+        config()->set('database.connections.concurrency_read_replica', [
+            'driver' => 'sqlite',
+            'database' => $this->replicaFile,
+            'prefix' => '',
+        ]);
+
+        // Primary has 3 orders (2 pending, 1 completed).
+        $p1 = Order::create([
+            'order_number' => 'PRIMARY-1',
+            'status' => 'pending',
+            'notes' => 'Primary 1',
+            'amount_cents' => 500,
+        ]);
+        Order::create([
+            'order_number' => 'PRIMARY-2',
+            'status' => 'pending',
+            'notes' => 'Primary 2',
+            'amount_cents' => 600,
+        ]);
+        Order::create([
+            'order_number' => 'PRIMARY-3',
+            'status' => 'completed',
+            'notes' => 'Primary 3',
+            'amount_cents' => 700,
+        ]);
+
+        // Lagging replica only has 1 pending order (0 completed).
+        DB::connection('concurrency_read_replica')->statement(
+            'CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, team_id INTEGER NULL, customer_id INTEGER NULL, order_number TEXT, status TEXT, amount_cents INTEGER DEFAULT 0, currency TEXT DEFAULT "USD", is_priority INTEGER DEFAULT 0, ordered_at TEXT NULL, shipped_at TEXT NULL, due_at TEXT NULL, notes TEXT NULL, internal_secret TEXT NULL, metadata TEXT NULL, deleted_at TEXT NULL, created_at TEXT NULL, updated_at TEXT NULL)'
+        );
+        DB::connection('concurrency_read_replica')->table('orders')->insert([
+            'id' => $p1->id,
+            'order_number' => 'REPLICA-1',
+            'status' => 'pending',
+            'notes' => 'Stale replica row',
+            'amount_cents' => 500,
+            'currency' => 'USD',
+        ]);
+
+        Route::table('/replica-cached-counts/orders', CachedReplicatedCountsOrdersTable::class)
+            ->name('replica.cached.orders');
+
+        $actorA = new GenericUser(['id' => 101, 'name' => 'Actor A']);
+
+        // 1. Normal GET hits lagging replica and populates QueryCacheBuffer with stale counts (1 total, 1 pending, 0 completed).
+        $replicaRes = $this->actingAs($actorA)
+            ->getJson('/replica-cached-counts/orders')
+            ->assertOk();
+
+        $replicaRes->assertJsonPath('meta.total', 1)
+            ->assertJsonPath('dynamic.tab_counts.all', 1)
+            ->assertJsonPath('dynamic.tab_counts.pending', 1)
+            ->assertJsonPath('dynamic.tab_counts.completed', 0);
+
+        // (a) X-Tabula-Fresh: 1 bypasses TableResponseCache, read replica, AND QueryCacheBuffer cached row/tab counts.
+        $freshRes = $this->actingAs($actorA)
+            ->getJson('/replica-cached-counts/orders', ['X-Tabula-Fresh' => '1'])
+            ->assertOk();
+
+        $freshRes->assertJsonPath('meta.total', 3)
+            ->assertJsonPath('dynamic.tab_counts.all', 3)
+            ->assertJsonPath('dynamic.tab_counts.pending', 2)
+            ->assertJsonPath('dynamic.tab_counts.completed', 1)
+            ->assertJsonPath('data.0.cells.order_number', 'PRIMARY-1');
+
+        // Direct EloquentDataSource & TabCountResolver calls ($cacheBuffer = null) also bypass cached preload on X-Tabula-Fresh: 1.
+        $table = new CachedReplicatedCountsOrdersTable;
+        $config = new TableConfig;
+        $table->configure($config);
+        $staleReq = Request::create('/replica-cached-counts/orders', 'GET');
+        $staleReq->setUserResolver(static fn () => $actorA);
+        $state = (new TableRequestValidator)->validate($table, $config, $staleReq);
+        $staleContext = new TableQueryContext(
+            table: $table,
+            config: $config,
+            state: $state,
+            request: $staleReq,
+            visibleColumns: $table->columns(),
+            visibleFilters: $table->filters(),
+            endpoint: 'get',
+        );
+
+        // Re-seed stale counts into QueryCacheBuffer from replica using direct resolver/data source.
+        TableResponseCache::flushIfConfigured($table, $config);
+        $ds = new EloquentDataSource($table);
+        $staleDsResult = $ds->execute($staleContext);
+        $staleTabCounts = (new TabCountResolver)->resolve(new TableQueryEngine, $staleContext, $table->tabs());
+        $this->assertSame(1, $staleDsResult->total);
+        $this->assertSame(['pending' => 1, 'completed' => 0, 'all' => 1], $staleTabCounts);
+
+        $freshReq = Request::create('/replica-cached-counts/orders', 'GET', server: ['HTTP_X_TABULA_FRESH' => '1']);
+        $freshReq->setUserResolver(static fn () => $actorA);
+        $freshContext = new TableQueryContext(
+            table: $table,
+            config: $config,
+            state: $state,
+            request: $freshReq,
+            visibleColumns: $table->columns(),
+            visibleFilters: $table->filters(),
+            endpoint: 'get',
+        );
+        $freshDsResult = $ds->execute($freshContext);
+        $freshTabCounts = (new TabCountResolver)->resolve(new TableQueryEngine, $freshContext, $table->tabs());
+        $this->assertSame(3, $freshDsResult->total);
+        $this->assertSame(['pending' => 2, 'completed' => 1, 'all' => 3], $freshTabCounts);
+
+        // Non-fresh direct call sees the refreshed cache values written by the fresh read above.
+        $refreshedDsResult = $ds->execute($staleContext);
+        $refreshedTabCounts = (new TabCountResolver)->resolve(new TableQueryEngine, $staleContext, $table->tabs());
+        $this->assertSame(3, $refreshedDsResult->total);
+        $this->assertSame(['pending' => 2, 'completed' => 1, 'all' => 3], $refreshedTabCounts);
+
+        // (b) Mutation sets Actor A's sticky write session ('tabula.fresh.{table}').
+        $rowKey = (string) $freshRes->json('data.0._key');
+
+        $this->actingAs($actorA)->postJson('/replica-cached-counts/orders/set', [
+            'operation' => 'component_interaction',
+            'row_key' => $rowKey,
+            'column' => 'notes',
+            'interaction' => 'update',
+            'payload' => ['value' => 'Updated primary row'],
+        ])->assertOk()
+            ->assertJsonPath('row.cells.notes', 'Updated primary row');
+
+        // Add a 4th pending order on primary while replica still has only 1 order.
+        Order::create([
+            'order_number' => 'PRIMARY-4',
+            'status' => 'pending',
+            'notes' => 'Primary 4',
+            'amount_cents' => 800,
+        ]);
+
+        // Preserve Actor A's sticky session timestamp, then simulate a second session without sticky flag re-populating stale replica counts.
+        $freshSessionKey = 'tabula.fresh.'.$table->name();
+        $stickyExpiresAt = $this->app['session.store']->get($freshSessionKey);
+        $this->assertNotNull($stickyExpiresAt);
+
+        $this->app['session.store']->forget($freshSessionKey);
+        $nonStickyRes = $this->actingAs($actorA)
+            ->getJson('/replica-cached-counts/orders')
+            ->assertOk();
+        $nonStickyRes->assertJsonPath('meta.total', 1)
+            ->assertJsonPath('dynamic.tab_counts.all', 1)
+            ->assertJsonPath('dynamic.tab_counts.pending', 1)
+            ->assertJsonPath('dynamic.tab_counts.completed', 0);
+
+        // Restore Actor A's sticky session; next GET (without X-Tabula-Fresh) must bypass QueryCacheBuffer & see fresh primary counts.
+        $this->app['session.store']->put($freshSessionKey, $stickyExpiresAt);
+        $stickyRes = $this->actingAs($actorA)
+            ->getJson('/replica-cached-counts/orders')
+            ->assertOk();
+        $stickyRes->assertJsonPath('meta.total', 4)
+            ->assertJsonPath('dynamic.tab_counts.all', 4)
+            ->assertJsonPath('dynamic.tab_counts.pending', 3)
+            ->assertJsonPath('dynamic.tab_counts.completed', 1)
+            ->assertJsonPath('data.0.cells.notes', 'Updated primary row');
+
+        // Subsequent non-fresh read (sticky session expired) sees the refreshed cache values flushed by the sticky read.
+        $this->app['session.store']->forget($freshSessionKey);
+        $afterRefreshRes = $this->actingAs($actorA)
+            ->getJson('/replica-cached-counts/orders')
+            ->assertOk();
+        $afterRefreshRes->assertJsonPath('meta.total', 4)
+            ->assertJsonPath('dynamic.tab_counts.all', 4)
+            ->assertJsonPath('dynamic.tab_counts.pending', 3)
+            ->assertJsonPath('dynamic.tab_counts.completed', 1);
+    }
 }
 
 class ConcurrencyOrdersTable extends AbstractTable
@@ -456,6 +638,48 @@ final class ReplicatedConcurrencyOrdersTable extends AbstractTable
         return [
             TextColumn::make('order_number'),
             Column::make('notes')->component(EditableTextCell::make()),
+        ];
+    }
+}
+
+final class CachedReplicatedCountsOrdersTable extends AbstractTable
+{
+    public function configure(TableConfig $config): void
+    {
+        $config
+            ->cache(ttlSeconds: 60, varyByUser: false)
+            ->countStrategy(CountStrategy::Cached, cacheTtl: 60)
+            ->connection('concurrency_read_replica', forceWriteAfterMutation: true);
+    }
+
+    public function query(): Builder
+    {
+        return Order::query()->orderBy('id');
+    }
+
+    public function columns(): array
+    {
+        return [
+            TextColumn::make('order_number'),
+            TextColumn::make('status'),
+            Column::make('notes')->component(EditableTextCell::make()),
+        ];
+    }
+
+    public function tabs(): array
+    {
+        return [
+            TableTab::make('all')
+                ->default()
+                ->query(static fn (Builder $query): Builder => $query)
+                ->withCounts(true)
+                ->cacheCountsSeconds(60),
+            TableTab::make('pending')
+                ->matchesValue('status', 'pending')
+                ->cacheCountsSeconds(60),
+            TableTab::make('completed')
+                ->matchesValue('status', 'completed')
+                ->cacheCountsSeconds(60),
         ];
     }
 }
