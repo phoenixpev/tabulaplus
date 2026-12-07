@@ -32,7 +32,7 @@ class DemoPersonaTest extends TestCase
                     'name' => 'Guest Visitor',
                     'email' => null,
                 ])
-                ->has('demoNav', 14)
+                ->has('demoNav', 15)
                 ->where('demoNav.0', [
                     'key' => 'orders',
                     'label' => 'Core Orders',
@@ -108,6 +108,15 @@ class DemoPersonaTest extends TestCase
                     'href' => '/demo/theming',
                     'milestone' => 'M10',
                     'description' => 'Design Tokens, TabulaPlugin, Primitives, Slots & Ejection',
+                    'status' => 'live',
+                    'active' => false,
+                ])
+                ->where('demoNav.14', [
+                    'key' => 'stress-test',
+                    'label' => '1M+ Stress Test',
+                    'href' => '/demo/stress-test',
+                    'milestone' => 'Scale',
+                    'description' => '1.05M Shipments, 5.35M Total Rows & Cursor Telemetry',
                     'status' => 'live',
                     'active' => false,
                 ])
@@ -297,6 +306,18 @@ class DemoPersonaTest extends TestCase
                 ->where('demoNav.12.active', false)
                 ->where('demoNav.13.status', 'live')
                 ->where('demoNav.13.active', true)
+                ->where('demoNav.14.status', 'live')
+                ->where('demoNav.14.active', false)
+            );
+
+        $this->get('/demo/stress-test')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/StressTest', shouldExist: is_file(resource_path('js/Pages/Demo/StressTest.vue')))
+                ->where('demoNav.13.status', 'live')
+                ->where('demoNav.13.active', false)
+                ->where('demoNav.14.status', 'live')
+                ->where('demoNav.14.active', true)
             );
     }
 }

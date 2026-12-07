@@ -31,6 +31,7 @@ import PaginatedPagesPage, {
 } from '@/Pages/Demo/PaginatedPages.vue'
 import PrefillPage from '@/Pages/Demo/Prefill.vue'
 import RelationshipsPage from '@/Pages/Demo/Relationships.vue'
+import StressTestPage from '@/Pages/Demo/StressTest.vue'
 import TeamOrdersPage from '@/Pages/Demo/TeamOrders.vue'
 import ThemingPage from '@/Pages/Demo/Theming.vue'
 import ViewModesPage from '@/Pages/Demo/ViewModes.vue'
@@ -39,6 +40,8 @@ import {
     DEMO_THEME_PRESETS,
     type DemoOrderCells,
     type DemoPageKey,
+    type DemoStressConfigState,
+    type DemoStressDatasetStats,
     type DemoTeamSummary,
     type HeadlessOrderCells,
     type TabulaCellRecord,
@@ -61,6 +64,7 @@ import type {
     RelationshipsNestedProductsTableCells,
     RelationshipsNotesTableCells,
     RelationshipsOrdersTableCells,
+    StressShipmentsTableCells,
     TeamScopedOrdersTableCells,
     ThemingShowcaseTableCells,
     ViewModesShowcaseTableCells,
@@ -146,6 +150,7 @@ const ALL_DEMO_PAGE_KEYS: readonly DemoPageKey[] = [
     'relationships',
     'enterprise',
     'theming',
+    'stressTest',
 ]
 
 function createTestQueryClient(): QueryClient {
@@ -330,7 +335,7 @@ describe('DemoFeatureChecklist.vue', () => {
 })
 
 describe('DEMO_PAGE_FEATURES catalog and Headless isolation', () => {
-    it('defines non-empty verified feature groups for all 15 demo pages', () => {
+    it('defines non-empty verified feature groups for all 16 demo pages', () => {
         expect(Object.keys(DEMO_PAGE_FEATURES).sort()).toEqual([...ALL_DEMO_PAGE_KEYS].sort())
 
         for (const key of ALL_DEMO_PAGE_KEYS) {
@@ -373,7 +378,7 @@ describe('DEMO_PAGE_FEATURES catalog and Headless isolation', () => {
     })
 })
 
-describe('All 15 Demo pages render DemoFeatureChecklist', () => {
+describe('All 16 Demo pages render DemoFeatureChecklist', () => {
     beforeEach(() => {
         window.history.replaceState({}, '', '/demo/orders')
         resetPaginatedPagesShowcaseState()
@@ -763,6 +768,51 @@ describe('All 15 Demo pages render DemoFeatureChecklist', () => {
             wrapper,
             'theming',
             '[data-tabula-table="theming_showcase"]',
+        )
+    })
+
+    it('renders retracted checklist on StressTest.vue', async () => {
+        type Cells = TabulaCellRecord<StressShipmentsTableCells>
+        const datasetStats: DemoStressDatasetStats = {
+            ready: true,
+            seeded: true,
+            connection: 'stress',
+            total_rows: 1018,
+            shipments_total: 120,
+            shipments_active: 118,
+            shipments_trashed: 2,
+            legs: 240,
+            tag_assignments: 180,
+            customs_declarations: 42,
+            audit_notes: 30,
+            organizations: 250,
+            warehouses: 80,
+            carriers: 40,
+            regions: 12,
+            tag_definitions: 24,
+            db_size_bytes: null,
+        }
+        const stressConfig: DemoStressConfigState = {
+            pagination_mode: 'cursor',
+            count_strategy: 'capped',
+            allowed_pagination_modes: ['cursor', 'simple', 'offset'],
+            allowed_count_strategies: ['capped', 'estimated', 'cached', 'exact'],
+        }
+        const wrapper = mountWithPlugins(StressTestPage, {
+            stressTable: makeSmokePayload<Cells>(
+                'stress_shipments',
+                'stressTable',
+                '/demo/stress-test/shipments',
+            ),
+            datasetStats,
+            stressConfig,
+            seedCommand: 'php artisan demo:seed-stress --rows=1050000',
+            transport: createMockTransport<TableRow<Cells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            wrapper,
+            'stressTest',
+            '[data-tabula-table="stress_shipments"]',
         )
     })
 })

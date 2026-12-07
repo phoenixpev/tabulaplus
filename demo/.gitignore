@@ -2,6 +2,10 @@
 /node_modules
 /public/build
 /database/*.sqlite
+/database/stress.sqlite
+/database/stress.sqlite-wal
+/database/stress.sqlite-shm
+/database/stress.sqlite-journal
 .env
 .env.backup
 .env.production

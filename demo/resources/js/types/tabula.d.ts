@@ -447,6 +447,42 @@ export interface RelationshipsOrdersTableFilters {
 export type RelationshipsOrdersTableRow = TableRow<RelationshipsOrdersTableCells>;
 export type RelationshipsOrdersTablePayload = TableInitialPayload<RelationshipsOrdersTableCells, RelationshipsOrdersTableRow>;
 
+export interface StressShipmentsTableCells {
+    id: number | null;
+    reference_code: string | null;
+    organization_name: string | null;
+    region_code: string | null;
+    warehouse_code: string | null;
+    carrier_id: string | null;
+    status: string | null;
+    priority: string | null;
+    declared_value_cents: number | null;
+    risk_score: number | null;
+    tags: string[];
+    is_insured: boolean;
+    customs_status: string | null;
+    legs_count: number | null;
+    audit_notes_count: number | null;
+    dispatched_at: string | null;
+    incoterms: string | null;
+}
+
+export interface StressShipmentsTableFilters {
+    status?: string | null | undefined;
+    priority?: string | null | undefined;
+    service_tier?: string | null | undefined;
+    organization_id?: string | null | undefined;
+    warehouse_id?: string | null | undefined;
+    carrier_id?: string | null | undefined;
+    tags?: string[] | undefined;
+    risk_score?: { min?: number; max?: number } | null | undefined;
+    is_insured?: boolean | null | undefined;
+    trashed?: string | null | undefined;
+}
+
+export type StressShipmentsTableRow = TableRow<StressShipmentsTableCells>;
+export type StressShipmentsTablePayload = TableInitialPayload<StressShipmentsTableCells, StressShipmentsTableRow>;
+
 export interface TeamScopedOrdersTableCells {
     order_number: string | null;
     customer_name: string | null;

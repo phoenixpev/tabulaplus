@@ -7,6 +7,7 @@ use App\Http\Controllers\DemoExtensionsController;
 use App\Http\Controllers\DemoOrdersShowcaseController;
 use App\Http\Controllers\DemoPaginatedPagesController;
 use App\Http\Controllers\DemoPersonaController;
+use App\Http\Controllers\DemoStressTestController;
 use App\Http\Controllers\OrderController;
 use App\Models\AuditLog;
 use App\Models\Team;
@@ -30,6 +31,7 @@ use App\Tables\Relationships\RelationshipsLabelsTable;
 use App\Tables\Relationships\RelationshipsNestedProductsTable;
 use App\Tables\Relationships\RelationshipsNotesTable;
 use App\Tables\Relationships\RelationshipsOrdersTable;
+use App\Tables\StressShipmentsTable;
 use App\Tables\TeamScopedOrdersTable;
 use App\Tables\ThemingShowcaseTable;
 use App\Tables\ViewModesShowcaseTable;
@@ -283,3 +285,15 @@ TS,
         ],
     ],
 ]))->name('demo.theming');
+
+Route::get('/demo/stress-test', [DemoStressTestController::class, 'index'])
+    ->name('demo.stress-test');
+
+Route::post('/demo/stress-test/mode', [DemoStressTestController::class, 'storeMode'])
+    ->name('demo.stress-test.mode');
+
+Route::post('/demo/stress-test/benchmark', [DemoStressTestController::class, 'benchmark'])
+    ->name('demo.stress-test.benchmark');
+
+Route::table('/demo/stress-test/shipments', StressShipmentsTable::class)
+    ->name('demo.stress-test.shipments');

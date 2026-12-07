@@ -1130,4 +1130,93 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
             ],
         },
     ],
+
+    stressTest: [
+        {
+            category: 'Dedicated SQLite Stress Connection & CTE Seeder',
+            items: [
+                {
+                    name: 'Isolated Stress Connection',
+                    api: 'connection(\'stress\') / WAL / busy_timeout=15000',
+                    description:
+                        'Isolates 1.05M+ primary shipments in demo/database/stress.sqlite locally and :memory: under PHPUnit without touching the root app database.',
+                },
+                {
+                    name: 'Base-10 Digit-CTE Batch Seeder',
+                    api: 'php artisan demo:seed-stress --rows=1050000',
+                    description:
+                        'Cross-joins depth-10 recursive digit CTEs inside chunked transactions, drops/rebuilds 14 secondary indexes, and runs ANALYZE across ~5.35M relational rows.',
+                },
+                {
+                    name: '10-Table Relational Logistics Domain',
+                    api: 'regions / orgs / warehouses / carriers / tags / customs / legs / notes',
+                    description:
+                        'Models 1.05M StressShipments alongside 2.1M legs, ~1.57M tag pivots, ~367k customs declarations, ~262k morphMany audit notes, and soft deletes.',
+                },
+            ],
+        },
+        {
+            category: 'Cursor Pagination, Count Strategies & Guardrails',
+            items: [
+                {
+                    name: 'O(log N) Cursor Keyset & Coalesced Nulls',
+                    api: 'PaginationMode::Cursor | Simple | Offset / coalesce(\'9999-12-31 23:59:59\')',
+                    description:
+                        'Defaults to keyset cursor pagination with TabCountMode::None and coalesced nullable dispatched_at sorting, while allowing live comparison against Simple and Offset modes.',
+                },
+                {
+                    name: 'Runtime Count Strategy Switching',
+                    api: 'CountStrategy::Capped (50k) | Estimated | Cached (60s) | Exact',
+                    description:
+                        'Switch count strategies live via POST /demo/stress-test/mode to compare capped/estimated/cached latency against full-table exact COUNT(*) scans.',
+                },
+                {
+                    name: 'Indexed Prefix Search & Guardrails',
+                    api: 'SearchMode::StartsWith / TableGuardrails::maxFilterCount(8)->maxSearchTerms(4)',
+                    description:
+                        'Executes index-backed prefix searches on reference_code (SHP-*) and enforces 5s timeouts, max 8 filters, and max 4 search terms.',
+                },
+            ],
+        },
+        {
+            category: 'Multi-Relation Hydration, Inline Edits & Actions',
+            items: [
+                {
+                    name: '17 Columns Across 7 Relations & JSON',
+                    api: 'with([organization.region, warehouse, carrier, customsDeclaration, tags]) + withCount',
+                    description:
+                        'Hydrates nested belongsTo, hasOne, hasMany/morphMany counts, belongsToMany TagListCell pills, and metadata->incoterms strictly for the current page slice.',
+                },
+                {
+                    name: 'Inline Cell Edits & Async Filters',
+                    api: 'SelectCell / EditableNumberCell / ToggleCell / asyncOptions() / MultiSelectFilter',
+                    description:
+                        'Edit carrier, status, priority, risk_score, and is_insured inline (Manager/Admin) and filter via async organization/warehouse pickers, tags, risk range, and archive state.',
+                },
+                {
+                    name: 'Row/Bulk Actions, SlideOver Drawer & Queued Export',
+                    api: 'TransitionAction / RowAction(morphMany) / BulkAction / ExpandableRow::SlideOver / Queued Export',
+                    description:
+                        'Run status transitions, add compliance notes, archive/restore rows, dispatch/tag in bulk, inspect 3-tab lazy SlideOver drawers, and queue CSV/XLSX exports.',
+                },
+            ],
+        },
+        {
+            category: 'Live SQL Telemetry & 5-Workload Benchmark Suite',
+            items: [
+                {
+                    name: 'Per-Query SQL Debug Telemetry',
+                    api: 'TableConfig::debug(true) / <TableDebugFooter>',
+                    description:
+                        'Surfaces live execution duration, SQL query count, and expandable SQL statements beneath the grid on every table fetch and interaction.',
+                },
+                {
+                    name: '5-Workload Server Benchmark Runner',
+                    api: 'POST /demo/stress-test/benchmark',
+                    description:
+                        'Measures real server latency and SQL query counts for cursor first-page, multi-column composite filter, prefix search, high-value sort, and SlideOver detail hydration.',
+                },
+            ],
+        },
+    ],
 }
