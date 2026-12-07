@@ -434,6 +434,25 @@ final class TableSecurityFuzzTest extends TestCase
             [422],
         );
 
+        // 8b. Non-string array params on async SelectFilter must reject cleanly with 422 (never 500).
+        $this->assertSafeRejection(
+            $this->getJson('/fuzz/alpha/orders?filters[async_col][]=evil'),
+            [422],
+        );
+        $this->assertSafeRejection(
+            $this->getJson('/fuzz/alpha/orders?'.http_build_query([
+                'filters' => ['async_col' => ['nested' => ['evil']]],
+            ])),
+            [422],
+        );
+        $this->getJson('/fuzz/alpha/orders?filters[async_col]=FUZZ-1')
+            ->assertOk()
+            ->assertJsonCount(1, 'data');
+        $this->assertSafeRejection(
+            $this->getJson('/fuzz/alpha/orders?filters[async_col]=NONEXISTENT'),
+            [422],
+        );
+
         // 9. Database integrity verification after full adversarial storm.
         $this->assertSame(3, Order::count());
         $this->assertSame('FUZZ-1', $o1->fresh()->order_number);
@@ -536,6 +555,7 @@ final class SecurityFuzzOrdersTable extends AbstractTable
         return [
             SelectFilter::make('status')->options(['pending' => 'Pending', 'completed' => 'Completed']),
             SelectFilter::make('currency')->options(['USD' => 'USD', 'EUR' => 'EUR']),
+            SelectFilter::make('async_col')->column('order_number')->optionsFromQuery(),
             BooleanFilter::make('is_priority'),
             QueryBuilderFilter::make('rules', 'Rules')
                 ->maxDepth(2)

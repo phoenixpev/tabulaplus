@@ -1,7 +1,8 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { effectScope, nextTick, shallowRef, type EffectScope } from 'vue'
 import DataTable from '../../resources/js/components/DataTable.vue'
+import { useServerTable } from '../../resources/js/composables/useServerTable'
 import { tableLinkBus } from '../../resources/js/composables/useTableLinkBus'
 import {
     createColumnSchema,
@@ -87,10 +88,16 @@ function createListenerRegistry(): ListenerRegistry {
 
 describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak', () => {
     const mountedWrappers: VueWrapper[] = []
+    const activeScopes: EffectScope[] = []
 
     function trackWrapper(wrapper: VueWrapper): VueWrapper {
         mountedWrappers.push(wrapper)
         return wrapper
+    }
+
+    function trackScope(scope: EffectScope): EffectScope {
+        activeScopes.push(scope)
+        return scope
     }
 
     beforeEach(() => {
@@ -106,6 +113,9 @@ describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak'
     afterEach(() => {
         while (mountedWrappers.length > 0) {
             mountedWrappers.pop()?.unmount()
+        }
+        while (activeScopes.length > 0) {
+            activeScopes.pop()?.stop()
         }
         tableLinkBus.reset()
         vi.useRealTimers()
@@ -737,6 +747,88 @@ describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak'
         })
     })
 
+    it('preserves active CJK IME search text in TableToolbar across reactive isFetching re-renders', async () => {
+        vi.useFakeTimers()
+        let resolveFilterFetch!: (payload: TableRefreshPayload) => void
+        const transport = createMockTransport({
+            getHandler: () =>
+                new Promise<TableRefreshPayload>((resolve) => {
+                    resolveFilterFetch = resolve
+                }),
+        })
+        const payload = createTablePayload({
+            schema: {
+                name: 'ime_rerender_orders',
+                capabilities: { search: true },
+                search: { placeholder: 'Search...', debounce_ms: 150, min_length: 1, max_length: 100 },
+            },
+            columns: [createColumnSchema({ key: 'name', label: 'Name', sortable: true })],
+            filters: [
+                createFilterSchema({
+                    key: 'status',
+                    label: 'Status',
+                    type: 'select',
+                    options: [{ value: 'open', label: 'Open' }],
+                }),
+            ],
+            rows: [createTableRow({ _key: 'r1', cells: { name: 'Alpha' } })],
+        })
+
+        const wrapper = trackWrapper(
+            mount(DataTable, {
+                props: { initial: payload, transport, options: { syncUrl: false } },
+                attachTo: document.body,
+            }),
+        )
+
+        const searchWrapper = wrapper.find<HTMLInputElement>('input[type="search"]')
+        searchWrapper.element.focus()
+        searchWrapper.element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+        searchWrapper.element.value = 'にほん'
+        searchWrapper.element.dispatchEvent(
+            new InputEvent('input', { bubbles: true, data: 'にほん', isComposing: true }),
+        )
+
+        vi.advanceTimersByTime(300)
+        await flushPromises()
+        expect(transport.getCalls).toHaveLength(0)
+        expect(searchWrapper.element.value).toBe('にほん')
+
+        // Flip tableState.isFetching -> true via filter trigger while IME composition is active
+        await wrapper.find('[data-tabula-filter="status"] select').setValue('open')
+        await nextTick()
+
+        expect(wrapper.find('[data-tabula-toolbar]').text()).toContain('Updating…')
+        expect(transport.getCalls).toHaveLength(1)
+        expect(transport.getCalls[0]?.state.search).toBe('')
+        expect(searchWrapper.element.value).toBe('にほん')
+
+        // Flip tableState.isFetching -> false while IME composition is still active
+        transport.setGetHandler(undefined)
+        resolveFilterFetch({
+            ...payload,
+            schema: null,
+            state: { ...payload.state, filters: { status: 'open' } },
+        })
+        await flushPromises()
+
+        expect(wrapper.find('[data-tabula-toolbar]').text()).not.toContain('Updating…')
+        expect(transport.getCalls).toHaveLength(1)
+        expect(searchWrapper.element.value).toBe('にほん')
+
+        // Commit IME composition -> triggers search fetch with committed text
+        searchWrapper.element.value = '日本語'
+        searchWrapper.element.dispatchEvent(
+            new CompositionEvent('compositionend', { bubbles: true, data: '日本語' }),
+        )
+        vi.advanceTimersByTime(200)
+        await flushPromises()
+
+        expect(transport.getCalls).toHaveLength(2)
+        expect(transport.getCalls[1]?.state.search).toBe('日本語')
+        expect(searchWrapper.element.value).toBe('日本語')
+    })
+
     it('pauses smart polling on visibilityState=hidden and open overlays, issuing a single catch-up fetch on visible', async () => {
         vi.useFakeTimers()
         const visSpy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
@@ -1315,5 +1407,142 @@ describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak'
         })
         expect(wrapper.findAll('[data-tabula-cell-dirty="true"]')).toHaveLength(0)
         expect(wrapper.find('[data-tabula-row="row-2"]').text()).toContain('Retry After Conflict')
+    })
+
+    it('reconciles columnVisibility, columnOrder, columnPinning, and columnSizing on mid-session schema drift', async () => {
+        const transport = createMockTransport()
+        const initialPayload = createTablePayload({
+            schema: { name: 'drift_orders' },
+            columns: [
+                createColumnSchema({ key: 'id', label: 'ID', pinnable: true, sortable: true }),
+                createColumnSchema({ key: 'legacy_col', label: 'Legacy', pinnable: true }),
+                createColumnSchema({ key: 'status', label: 'Status', pinnable: false, toggleable: true }),
+            ],
+            rows: [
+                createTableRow({
+                    _key: '1',
+                    cells: { id: 1, legacy_col: 'old', status: 'open' },
+                }),
+            ],
+        })
+
+        const initialSource = shallowRef(initialPayload)
+        const scope = trackScope(effectScope())
+        let table!: ReturnType<typeof useServerTable>
+        scope.run(() => {
+            table = useServerTable(() => initialSource.value, { transport, syncUrl: false })
+        })
+
+        table.setColumnVisible('status', false)
+        table.pinColumn('legacy_col', 'left')
+        table.pinColumn('id', 'left')
+        table.reorderColumns(['legacy_col', 'status', 'id'])
+        table.autoFitColumn('legacy_col', 180)
+        table.autoFitColumn('id', 140)
+
+        expect(table.columnVisibility.value).toEqual({
+            id: true,
+            legacy_col: true,
+            status: false,
+        })
+        expect(table.columnOrder.value).toEqual(['legacy_col', 'status', 'id'])
+        expect(table.columnPinning.value).toEqual({
+            start: ['legacy_col', 'id'],
+            end: [],
+        })
+        expect(table.columnSizing.value).toEqual({
+            legacy_col: 180,
+            id: 140,
+        })
+
+        const driftedSchema = {
+            ...initialPayload.schema,
+            schema_version: 2,
+            columns: [
+                createColumnSchema({ key: 'id', label: 'ID', pinnable: false, sortable: true }),
+                createColumnSchema({ key: 'status', label: 'Status', pinnable: false, toggleable: true }),
+                createColumnSchema({
+                    key: 'visible_added',
+                    label: 'Visible Added',
+                    pinnable: true,
+                    hidden_by_default: false,
+                }),
+                createColumnSchema({
+                    key: 'hidden_added',
+                    label: 'Hidden Added',
+                    hidden_by_default: true,
+                }),
+            ],
+        }
+
+        transport.enqueueGetResponse({
+            ...initialPayload,
+            schema_hash: 'drifted-hash-v2',
+            schema: driftedSchema,
+            data: [
+                createTableRow({
+                    _key: '1',
+                    cells: { id: 1, status: 'open', visible_added: 'new', hidden_added: 'secret' },
+                }),
+            ],
+            state: { ...initialPayload.state, page: 2 },
+        })
+
+        table.setPage(2)
+        await flushPromises()
+
+        expect(table.columnVisibility.value).toEqual({
+            id: true,
+            status: false,
+            visible_added: true,
+            hidden_added: false,
+        })
+        expect(Object.keys(table.columnVisibility.value)).not.toContain('legacy_col')
+        expect(table.columnOrder.value).toEqual(['status', 'id', 'visible_added', 'hidden_added'])
+        expect(table.columnPinning.value).toEqual({ start: [], end: [] })
+        expect(table.columnSizing.value).toEqual({ id: 140 })
+        expect(Object.keys(table.columnSizing.value)).not.toContain('legacy_col')
+
+        // Same-table initial prop drift also reconciles pinning survival, non-toggleable visibility, and sizing bounds
+        table.pinColumn('visible_added', 'right')
+        initialSource.value = {
+            ...initialPayload,
+            schema_hash: 'drifted-hash-v3',
+            schema: {
+                ...driftedSchema,
+                schema_version: 3,
+                columns: [
+                    createColumnSchema({
+                        key: 'id',
+                        label: 'ID',
+                        pinnable: false,
+                        min_width: '160px',
+                    }),
+                    createColumnSchema({
+                        key: 'status',
+                        label: 'Status',
+                        pinnable: false,
+                        toggleable: false,
+                        hidden_by_default: false,
+                    }),
+                    createColumnSchema({
+                        key: 'visible_added',
+                        label: 'Visible Added',
+                        pinnable: true,
+                        hidden_by_default: false,
+                    }),
+                ],
+            },
+        }
+        await nextTick()
+
+        expect(table.columnVisibility.value).toEqual({
+            id: true,
+            status: true,
+            visible_added: true,
+        })
+        expect(table.columnOrder.value).toEqual(['status', 'id', 'visible_added'])
+        expect(table.columnPinning.value).toEqual({ start: [], end: ['visible_added'] })
+        expect(table.columnSizing.value).toEqual({ id: 160 })
     })
 })

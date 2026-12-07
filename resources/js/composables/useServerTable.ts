@@ -639,6 +639,69 @@ export function useServerTable<
         () => options.urlHistoryMode ?? liveSchema.value.url_history_mode ?? 'replace',
     )
 
+    function reconcileColumnState(nextSchema: TableSchema): void {
+        const colMap = new Map(nextSchema.columns.map((col) => [col.key, col]))
+        const schemaKeys = nextSchema.columns.map((col) => col.key)
+        const schemaSet = new Set(schemaKeys)
+
+        const prevVisibility = columnVisibility.value
+        const nextVisibility: ColumnVisibilityState = {}
+        for (const col of nextSchema.columns) {
+            if (Object.prototype.hasOwnProperty.call(prevVisibility, col.key)) {
+                nextVisibility[col.key] =
+                    !col.toggleable && !col.hidden_by_default
+                        ? true
+                        : Boolean(prevVisibility[col.key])
+            } else {
+                nextVisibility[col.key] = !col.hidden_by_default
+            }
+        }
+        columnVisibility.value = nextVisibility
+
+        const nextOrder: string[] = []
+        const seenOrder = new Set<string>()
+        const appendOrderKeys = (keys: readonly string[]): void => {
+            for (const key of keys) {
+                if (schemaSet.has(key) && !seenOrder.has(key)) {
+                    seenOrder.add(key)
+                    nextOrder.push(key)
+                }
+            }
+        }
+        appendOrderKeys(columnOrder.value)
+        appendOrderKeys(schemaKeys)
+        columnOrder.value = nextOrder
+
+        const seenPinned = new Set<string>()
+        const filterPinnedKeys = (keys: readonly string[]): string[] => {
+            const result: string[] = []
+            for (const key of keys) {
+                const col = colMap.get(key)
+                if (col?.pinnable === true && !seenPinned.has(key)) {
+                    seenPinned.add(key)
+                    result.push(key)
+                }
+            }
+            return result
+        }
+        columnPinning.value = {
+            start: filterPinnedKeys(columnPinning.value.start),
+            end: filterPinnedKeys(columnPinning.value.end),
+        }
+
+        const nextSizing: ColumnSizingState = {}
+        for (const [key, width] of Object.entries(columnSizing.value)) {
+            const col = colMap.get(key)
+            if (!col || !Number.isFinite(width) || width <= 0) {
+                continue
+            }
+            const minPx = parseNumericSize(col.min_width) ?? 40
+            const maxPx = parseNumericSize(col.max_width) ?? 2000
+            nextSizing[key] = Math.min(Math.max(width, minPx), Math.max(minPx, maxPx))
+        }
+        columnSizing.value = nextSizing
+    }
+
     const rawConnection = resolvedTransport.connect<TableRow<TCells>>({
         initial: initialSource,
         queryState: readonlyQueryState,
@@ -652,6 +715,7 @@ export function useServerTable<
         onPayload(payload) {
             if (payload.schema !== null) {
                 liveSchema.value = payload.schema
+                reconcileColumnState(payload.schema)
             }
             liveEndpoints.value = payload.endpoints
             schemaHash.value = payload.schema_hash
@@ -767,6 +831,7 @@ export function useServerTable<
             localOrderedKeys.value = null
             accumulatedRows.value = nextInitial.data
             if (isSameTable) {
+                reconcileColumnState(nextInitial.schema)
                 mergeRowPinningWithRows(nextInitial.data)
             } else {
                 manuallyUnpinnedKeys.clear()

@@ -200,9 +200,11 @@ final class TableQueryEngine
         $tabCounts = [];
         $cacheBuffer = new QueryCacheBuffer($table->name(), $config->getCacheStore());
         $tabCountResolver = new TabCountResolver;
+        $bypassCacheReads = self::shouldBypassReadConnection($request, $table, $config);
 
         if (
-            ! $usingPrefilledRows
+            ! $bypassCacheReads
+            && ! $usingPrefilledRows
             && $customDataSource === null
             && $config->getPaginationMode() === PaginationMode::Offset
             && $config->getCountStrategy() === CountStrategy::Cached
@@ -210,7 +212,7 @@ final class TableQueryEngine
             $cacheBuffer->preload(QueryCacheBuffer::buildScopedKey($context, 'tabula:count:', 'rows', includeTab: true));
         }
 
-        if (! $usingPrefilledRows && $includeCounts && $tabs !== []) {
+        if (! $bypassCacheReads && ! $usingPrefilledRows && $includeCounts && $tabs !== []) {
             $tabCountResolver->preloadCache($context, $tabs, $cacheBuffer);
         }
 
@@ -1395,7 +1397,11 @@ final class TableQueryEngine
 
         if ($cacheBuffer === null) {
             $buffer = new QueryCacheBuffer($context->table->name(), $context->config->getCacheStore());
-            $buffer->preload($cacheKey);
+
+            if (! self::shouldBypassReadConnection($context->request, $context->table, $context->config)) {
+                $buffer->preload($cacheKey);
+            }
+
             $count = (int) $buffer->resolveOrDefer($cacheKey, $ttl, fn (): int => $this->countExact($query));
             $buffer->flushWrites();
 

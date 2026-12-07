@@ -208,15 +208,16 @@ class SelectFilter extends Filter
 
         return [
             '' => [
+                'bail',
                 'nullable',
                 'string',
                 'max:255',
                 function (string $attribute, mixed $value, Closure $fail) use ($table, $request, $allFilterValues): void {
-                    if ($value === null || $value === '') {
+                    if (! is_string($value) || $value === '') {
                         return;
                     }
 
-                    $resolved = $this->resolveSelected([(string) $value], $request, $table, $allFilterValues);
+                    $resolved = $this->resolveSelected([$value], $request, $table, $allFilterValues);
 
                     if ($resolved === []) {
                         $fail("The selected {$this->key} is invalid.");

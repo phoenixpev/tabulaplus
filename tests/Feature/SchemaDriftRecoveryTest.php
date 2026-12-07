@@ -11,6 +11,7 @@ use Tabula\AbstractTable;
 use Tabula\Columns\TextColumn;
 use Tabula\Filters\SelectFilter;
 use Tabula\TableConfig;
+use Tabula\Tabs\TableTab;
 use Tabula\Tests\Fixtures\Models\Order;
 use Tabula\Tests\Fixtures\TestSchema;
 use Tabula\Tests\TestCase;
@@ -97,6 +98,7 @@ final class SchemaDriftRecoveryTest extends TestCase
             'name' => 'Legacy v1 View',
             'is_default' => false,
             'state' => [
+                'tab' => 'legacy_tab',
                 'sort' => [
                     ['column' => 'legacy_code', 'direction' => 'desc'],
                     ['column' => 'order_number', 'direction' => 'asc'],
@@ -117,6 +119,7 @@ final class SchemaDriftRecoveryTest extends TestCase
         $this->postJson('/drift-orders/set', [
             'operation' => 'persist_state',
             'state' => [
+                'tab' => 'legacy_tab',
                 'sort' => [['column' => 'legacy_code', 'direction' => 'asc']],
                 'filters' => ['legacy_filter' => 'a', 'status' => 'pending'],
             ],
@@ -125,6 +128,7 @@ final class SchemaDriftRecoveryTest extends TestCase
         $snapRes = $this->postJson('/drift-orders/set', [
             'operation' => 'create_snapshot',
             'state' => [
+                'tab' => 'legacy_tab',
                 'sort' => [
                     ['column' => 'legacy_code', 'direction' => 'desc'],
                     ['column' => 'status', 'direction' => 'desc'],
@@ -159,8 +163,9 @@ final class SchemaDriftRecoveryTest extends TestCase
             ->assertOk()
             ->assertJsonPath('schema', null);
 
-        // Persisted state pruned removed sort & filter while keeping surviving 'status' filter.
-        $v2Response->assertJsonPath('state.sort', [])
+        // Persisted state pruned removed tab, sort & filter while keeping surviving 'status' filter and falling back to default 'all' tab.
+        $v2Response->assertJsonPath('state.tab', 'all')
+            ->assertJsonPath('state.sort', [])
             ->assertJsonPath('state.filters', ['status' => 'pending'])
             ->assertJsonCount(1, 'data')
             ->assertJsonPath('data.0.cells.order_number', 'DRIFT-1')
@@ -179,22 +184,25 @@ final class SchemaDriftRecoveryTest extends TestCase
             ->assertJsonPath('dynamic.views.0.state.columns.visible', ['order_number'])
             ->assertJsonPath('dynamic.views.0.state.columns.widths', ['order_number' => 210]);
 
-        // B. Loading the v1 saved view via ?view={id} merges surviving clauses cleanly without 500.
+        // B. Loading the v1 saved view via ?view={id} prunes deleted tab ('legacy_tab' -> 'all') & merges surviving clauses cleanly without 422/500.
         $this->getJson('/drift-orders/data?view='.rawurlencode($viewId))
             ->assertOk()
+            ->assertJsonPath('state.tab', 'all')
             ->assertJsonPath('state.sort', [['column' => 'order_number', 'direction' => 'asc']])
             ->assertJsonPath('state.filters', ['status' => 'pending'])
             ->assertJsonCount(1, 'data');
 
-        // C. Visiting the v1 shareable snapshot under v2 prunes removed column/filter safely.
+        // C. Visiting the v1 shareable snapshot under v2 prunes deleted tab ('legacy_tab' -> 'all') & removed column/filter safely.
         $this->getJson('/drift-orders/data?snapshot='.rawurlencode($snapshotId))
             ->assertOk()
+            ->assertJsonPath('state.tab', 'all')
             ->assertJsonPath('state.sort', [['column' => 'status', 'direction' => 'desc']])
             ->assertJsonPath('state.filters', ['status' => 'pending'])
             ->assertJsonCount(1, 'data');
 
         // D. Explicit stale URL params recover cleanly on Inertia web visit (200) and reject deterministically on strict API (422).
         $staleQuery = http_build_query([
+            'tab' => 'legacy_tab',
             'sort' => [
                 ['column' => 'legacy_code', 'direction' => 'asc'],
                 ['column' => 'order_number', 'direction' => 'desc'],
@@ -208,12 +216,83 @@ final class SchemaDriftRecoveryTest extends TestCase
         $webRecovery = $this->get('/drift-orders?'.$staleQuery, ['X-Inertia' => 'true']);
         $webRecovery->assertOk()
             ->assertJsonPath('props.drift_ordersTable.schema.schema_version', 2)
+            ->assertJsonPath('props.drift_ordersTable.state.tab', 'all')
             ->assertJsonPath('props.drift_ordersTable.state.sort', [['column' => 'order_number', 'direction' => 'desc']])
             ->assertJsonPath('props.drift_ordersTable.state.filters', ['status' => 'pending'])
             ->assertJsonCount(1, 'props.drift_ordersTable.data');
 
         $apiStrict = $this->getJson('/drift-orders/data?'.$staleQuery);
         $this->assertSame(422, $apiStrict->getStatusCode());
+
+        // Strict API explicit ?tab=deleted_tab alone still returns 422.
+        $this->assertSame(422, $this->getJson('/drift-orders/data?tab=legacy_tab')->getStatusCode());
+
+        // Strict API explicit unauthorized tab returns 422.
+        $this->assertSame(422, $this->getJson('/drift-orders/data?tab=restricted_tab')->getStatusCode());
+    }
+
+    public function test_schema_drift_prunes_inherited_tab_to_null_when_all_tabs_are_removed_or_unauthorized(): void
+    {
+        Order::create([
+            'order_number' => 'DRIFT-TAB-1',
+            'status' => 'pending',
+            'amount_cents' => 1000,
+        ]);
+
+        Route::table('/drift-orders', DriftOrdersTable::class)
+            ->name('drift.orders')
+            ->withPage('Orders/Drift');
+
+        $user = new GenericUser(['id' => 72, 'name' => 'Tab Drift User']);
+        $this->actingAs($user);
+
+        $v1Hash = (string) $this->getJson('/drift-orders/data')->assertOk()->json('schema_hash');
+
+        $viewId = (string) $this->postJson('/drift-orders/set', [
+            'operation' => 'save_view',
+            'name' => 'Legacy Tab View',
+            'state' => ['tab' => 'legacy_tab'],
+        ])->assertStatus(201)->json('view.id');
+
+        $this->postJson('/drift-orders/set', [
+            'operation' => 'persist_state',
+            'state' => ['tab' => 'legacy_tab'],
+        ])->assertOk();
+
+        $snapshotId = (string) $this->postJson('/drift-orders/set', [
+            'operation' => 'create_snapshot',
+            'state' => ['tab' => 'legacy_tab'],
+        ])->assertStatus(201)->json('snapshot_id');
+
+        // Also verify unauthorized tab in persisted state under v2 prunes back to 'all'.
+        $this->postJson('/drift-orders/set', [
+            'operation' => 'persist_state',
+            'state' => ['tab' => 'restricted_tab'],
+        ])->assertOk();
+        DriftOrdersTable::$version = 2;
+        $this->getJson('/drift-orders/data', ['If-None-Match-Schema' => $v1Hash])
+            ->assertOk()
+            ->assertJsonPath('state.tab', 'all');
+
+        // Switch to v3 where ALL tabs are removed: persisted state, saved view, and snapshot all resolve state.tab === null.
+        $this->postJson('/drift-orders/set', [
+            'operation' => 'persist_state',
+            'state' => ['tab' => 'completed'],
+        ])->assertOk();
+
+        DriftOrdersTable::$version = 3;
+
+        $this->getJson('/drift-orders/data', ['If-None-Match-Schema' => $v1Hash])
+            ->assertOk()
+            ->assertJsonPath('state.tab', null);
+
+        $this->getJson('/drift-orders/data?view='.rawurlencode($viewId))
+            ->assertOk()
+            ->assertJsonPath('state.tab', null);
+
+        $this->getJson('/drift-orders/data?snapshot='.rawurlencode($snapshotId))
+            ->assertOk()
+            ->assertJsonPath('state.tab', null);
     }
 }
 
@@ -275,5 +354,25 @@ final class DriftOrdersTable extends AbstractTable
         }
 
         return $filters;
+    }
+
+    public function tabs(): array
+    {
+        if (self::$version === 3) {
+            return [];
+        }
+
+        if (self::$version === 1) {
+            return [
+                TableTab::make('all')->default(),
+                TableTab::make('legacy_tab')->matchesValue('status', 'pending'),
+            ];
+        }
+
+        return [
+            TableTab::make('all')->default(),
+            TableTab::make('completed')->matchesValue('status', 'completed'),
+            TableTab::make('restricted_tab')->matchesValue('status', 'pending')->authorize(false),
+        ];
     }
 }
