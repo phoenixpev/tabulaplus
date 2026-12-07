@@ -1133,88 +1133,82 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
 
     stressTest: [
         {
-            category: 'Dedicated SQLite Stress Connection & CTE Seeder',
+            category: 'Dedicated SQLite Stress Connection & Adversarial Seeder',
             items: [
                 {
-                    name: 'Isolated Stress Connection',
+                    name: 'Isolated Stress Connection & 14 B-Tree Indexes',
                     api: 'connection(\'stress\') / WAL / busy_timeout=15000',
                     description:
-                        'Isolates 1.05M+ primary shipments in demo/database/stress.sqlite locally and :memory: under PHPUnit without touching the root app database.',
+                        'Isolates 1.05M+ primary shipments in demo/database/stress.sqlite locally and :memory: under PHPUnit across 10 relational tables without touching the root app database.',
                 },
                 {
-                    name: 'Base-10 Digit-CTE Batch Seeder',
-                    api: 'php artisan demo:seed-stress --rows=1050000',
+                    name: 'Base-10 Digit-CTE Batch & Skew Seeder',
+                    api: 'php artisan demo:seed-stress --rows=1050000 --adversarial --skew',
                     description:
-                        'Cross-joins depth-10 recursive digit CTEs inside chunked transactions, drops/rebuilds 14 secondary indexes, and runs ANALYZE across ~5.35M relational rows.',
+                        'Cross-joins depth-10 recursive digit CTEs in chunked transactions, rebuilds 14 composite/NOCASE indexes, runs ANALYZE, and seeds 12 SHP-ADV-* adversarial rows.',
                 },
                 {
-                    name: '10-Table Relational Logistics Domain',
-                    api: 'regions / orgs / warehouses / carriers / tags / customs / legs / notes',
+                    name: '50-Column Wide Matrix via Deferred Inertia',
+                    api: 'StressWideMatrixTable / Inertia::defer() / 2L+2R Pinning',
                     description:
-                        'Models 1.05M StressShipments alongside 2.1M legs, ~1.57M tag pivots, ~367k customs declarations, ~262k morphMany audit notes, and soft deletes.',
+                        'Hydrates 50 relational, JSON, and computed columns asynchronously with an 8×8 <TableSkeleton> fallback, L1/L2 + R1/R2 default pins, topScrollbar(true), and maxHeight(520px).',
                 },
             ],
         },
         {
-            category: 'Cursor Pagination, Count Strategies & Guardrails',
+            category: '1-Click Torture Presets, Cursor Modes & Guardrails',
             items: [
                 {
-                    name: 'O(log N) Cursor Keyset & Coalesced Nulls',
-                    api: 'PaginationMode::Cursor | Simple | Offset / coalesce(\'9999-12-31 23:59:59\')',
+                    name: '1-Click Torture Presets Strip',
+                    api: 'Tuned Scale | Deep Offset (40k / 68.6k) | 5-Relation Fan-Out | Adversarial Edge Rows',
                     description:
-                        'Defaults to keyset cursor pagination with TabCountMode::None and coalesced nullable dispatched_at sorting, while allowing live comparison against Simple and Offset modes.',
+                        'Switches pagination/count modes, jumps directly to deep offset pages 40,000 / 68,600, filters 5 relations, or reveals all 12 SHP-ADV-* fixtures including soft-deleted rows.',
                 },
                 {
-                    name: 'Runtime Count Strategy Switching',
-                    api: 'CountStrategy::Capped (50k) | Estimated | Cached (60s) | Exact',
+                    name: 'O(log N) Cursor Keyset & Runtime Count Strategies',
+                    api: 'PaginationMode::Cursor | Simple | Offset · CountStrategy::Capped | Estimated | Cached | Exact',
                     description:
-                        'Switch count strategies live via POST /demo/stress-test/mode to compare capped/estimated/cached latency against full-table exact COUNT(*) scans.',
+                        'Compares sub-10ms keyset cursor pagination and capped/estimated/cached counts against full-table exact COUNT(*) scans and deep OFFSET skips live.',
                 },
                 {
                     name: 'Indexed Prefix Search & Guardrails',
                     api: 'SearchMode::StartsWith / TableGuardrails::maxFilterCount(8)->maxSearchTerms(4)',
                     description:
-                        'Executes index-backed prefix searches on reference_code (SHP-*) and enforces 5s timeouts, max 8 filters, and max 4 search terms.',
+                        'Uses stress_shipments_ref_nocase_idx for SHP-* prefix searches (escaping !, %, _) while enforcing 5s execution ceilings and filter/search limits.',
                 },
             ],
         },
         {
-            category: 'Multi-Relation Hydration, Inline Edits & Actions',
+            category: 'Telemetry HUD, Waterfall & EXPLAIN QUERY PLAN Inspector',
             items: [
                 {
-                    name: '17 Columns Across 7 Relations & JSON',
-                    api: 'with([organization.region, warehouse, carrier, customsDeclaration, tags]) + withCount',
+                    name: 'Live Server Waterfall & Browser Pulse HUD',
+                    api: 'StressTelemetryHud / Validate → Query → Count → Hydrate → Serialize',
                     description:
-                        'Hydrates nested belongsTo, hasOne, hasMany/morphMany counts, belongsToMany TagListCell pills, and metadata->incoterms strictly for the current page slice.',
+                        'Tracks proportional request stage waterfalls, SQL durations, PHP peak RAM MB, DOM node count, live RAF FPS, and PerformanceObserver CLS.',
                 },
                 {
-                    name: 'Inline Cell Edits & Async Filters',
-                    api: 'SelectCell / EditableNumberCell / ToggleCell / asyncOptions() / MultiSelectFilter',
+                    name: 'SQL & EXPLAIN QUERY PLAN Inspector Drawer',
+                    api: 'POST /demo/stress-test/explain / StressExplainDrawer',
                     description:
-                        'Edit carrier, status, priority, risk_score, and is_insured inline (Manager/Admin) and filter via async organization/warehouse pickers, tags, risk range, and archive state.',
-                },
-                {
-                    name: 'Row/Bulk Actions, SlideOver Drawer & Queued Export',
-                    api: 'TransitionAction / RowAction(morphMany) / BulkAction / ExpandableRow::SlideOver / Queued Export',
-                    description:
-                        'Run status transitions, add compliance notes, archive/restore rows, dispatch/tag in bulk, inspect 3-tab lazy SlideOver drawers, and queue CSV/XLSX exports.',
+                        'Profiles active table state with COVERING_INDEX / INDEX_SEEK / TEMP_BTREE / FULL_SCAN badges, SQL bindings, and full SQLite EXPLAIN QUERY PLAN lines.',
                 },
             ],
         },
         {
-            category: 'Live SQL Telemetry & 5-Workload Benchmark Suite',
+            category: 'Chaos, Drift, Burst Percentiles & SLA Scorecard',
             items: [
                 {
-                    name: 'Per-Query SQL Debug Telemetry',
-                    api: 'TableConfig::debug(true) / <TableDebugFooter>',
+                    name: 'Slow vs. Tuned Race & Offset Drift Visualizer',
+                    api: 'POST /demo/stress-test/stream-mutations / Step Page 1 → Page 2 Drift Check',
                     description:
-                        'Surfaces live execution duration, SQL query count, and expandable SQL statements beneath the grid on every table fetch and interaction.',
+                        'Races Offset + Exact against Cursor + Capped in parallel and inserts top SHP-DRIFT-* rows to prove Offset repeats rows while Cursor maintains 0 duplicates.',
                 },
                 {
-                    name: '5-Workload Server Benchmark Runner',
-                    api: 'POST /demo/stress-test/benchmark',
+                    name: 'Concurrent Burst Percentiles, Stale-Request Race & SLA Export',
+                    api: 'POST /demo/stress-test/chaos/burst (p50..p99) / POST /demo/stress-test/benchmark',
                     description:
-                        'Measures real server latency and SQL query counts for cursor first-page, multi-column composite filter, prefix search, high-value sort, and SlideOver detail hydration.',
+                        'Runs 3–12 burst iterations for p50/p90/p95/p99 SLAs, fires 5 AbortController race calls (4 aborted / 1 applied), executes 5-workload benchmarks, and exports Markdown/JSON scorecards.',
                 },
             ],
         },
