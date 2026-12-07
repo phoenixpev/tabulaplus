@@ -1285,4 +1285,76 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
             ],
         },
     ],
+
+    unpaginated: [
+        {
+            category: 'PaginationMode::None & Zero LIMIT/OFFSET',
+            items: [
+                {
+                    name: 'Full-Result Unpaginated Querying',
+                    api: 'TableConfig::withoutPagination() / PaginationMode::None',
+                    description:
+                        'Executes matching queries without LIMIT, OFFSET, or COUNT(*) overhead, returning all active rows with meta.mode = "none" and meta.has_more = false.',
+                },
+                {
+                    name: 'Clean Unpaginated Footer Summary',
+                    api: 'TablePagination / "Showing all N results"',
+                    description:
+                        'Displays "Showing all N results" (or "0 results" when empty) while omitting per-page <select> dropdowns and Previous/Next/First/Last navigation buttons.',
+                },
+                {
+                    name: 'Select All Loaded Rows Without Cohort Banner',
+                    api: 'allowRowSelection(true, allowSelectAllMatching: false) / SelectionConfig::allowSelectAllMatching(false)',
+                    description:
+                        'Enables selecting rows across the entire loaded dataset while suppressing the redundant "Select all matching" banner.',
+                },
+            ],
+        },
+        {
+            category: 'Scroll Chrome, Multi-Pinning & Inline Mutations',
+            items: [
+                {
+                    name: 'Top Horizontal Scrollbar & Live Container Height',
+                    api: "topScrollbar(true) / maxHeight('540px') / :max-height=\"'540px' | '720px' | null\"",
+                    description:
+                        'Toggles the synchronized top horizontal scrollbar and switches between 540px, 720px, and Unbounded (null) sticky scroll bounds live.',
+                },
+                {
+                    name: '12 Pinnable Columns (2 Left + 1 Right Default)',
+                    api: 'allowColumnPinning(true) / defaultPin(PinPosition::Left | Right)',
+                    description:
+                        'Pins order_number and customer_name on the left and status on the right by default while supporting visibility, ordering, resizing, and 3-column multi-sort.',
+                },
+                {
+                    name: 'Inline Edits, Filters & Row Actions',
+                    api: 'SelectCell / ToggleCell / SelectFilter / BooleanFilter / ClipboardAction / FilterByRowAction',
+                    description:
+                        'Updates status and VIP priority inline (Admin/Manager) under Model::preventLazyLoading(true), filters via SearchConfig::auto(), and triggers Copy Ref / More Like This.',
+                },
+            ],
+        },
+        {
+            category: 'Deferred Slice Scaling & Telemetry',
+            items: [
+                {
+                    name: 'Primary-Key Bounded Stress Slice Table',
+                    api: "UnpaginatedStressSliceTable / Inertia::defer() / where('id', '<=', $slice)",
+                    description:
+                        'Streams UnpaginatedStressSliceTable asynchronously via toDeferredInertiaProp() with a 10×7 <TableSkeleton> fallback and graceful 0-row degradation.',
+                },
+                {
+                    name: 'Whitelisted ?slice=500|1000|2500|5000 Selector',
+                    api: 'UnpaginatedStressSliceTable::resolveSlice() / httpClient',
+                    description:
+                        'Tests browser scaling from 500 to 5,000 unpaginated rows in a single response while safely whitelisting slice bounds server-side.',
+                },
+                {
+                    name: 'Live DOM Node Count & SQL Duration Metrics',
+                    api: "TableConfig::debug(true) / document.querySelectorAll('*').length",
+                    description:
+                        'Tracks live Loaded Rows coverage, pagination mode ("none"), DOM node count, and server SQL duration_ms across every fetch.',
+                },
+            ],
+        },
+    ],
 }

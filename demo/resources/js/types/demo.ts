@@ -135,6 +135,10 @@ export type DemoPageKey =
     | 'theming'
     | 'stressTest'
     | 'infiniteScroll'
+    | 'unpaginated'
+
+export type UnpaginatedTabKey = 'orders' | 'stress'
+export type UnpaginatedSliceSize = 500 | 1000 | 2500 | 5000
 
 export type StressPaginationMode = 'cursor' | 'simple' | 'offset'
 export type StressCountStrategy = 'capped' | 'estimated' | 'cached' | 'exact'
@@ -629,6 +633,15 @@ export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
         href: '/demo/infinite-scroll',
         milestone: 'M11',
         description: 'Auto-Load Scroll, Zero-Jump Skeletons & Multi-Pin',
+        status: 'live',
+        active: false,
+    },
+    {
+        key: 'unpaginated',
+        label: 'All Rows (No Pagination)',
+        href: '/demo/unpaginated',
+        milestone: 'M12',
+        description: 'PaginationMode::None, Zero LIMIT/OFFSET & Slice Scaling',
         status: 'live',
         active: false,
     },

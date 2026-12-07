@@ -32,7 +32,7 @@ class DemoPersonaTest extends TestCase
                     'name' => 'Guest Visitor',
                     'email' => null,
                 ])
-                ->has('demoNav', 16)
+                ->has('demoNav', 17)
                 ->where('demoNav.0', [
                     'key' => 'orders',
                     'label' => 'Core Orders',
@@ -126,6 +126,15 @@ class DemoPersonaTest extends TestCase
                     'href' => '/demo/infinite-scroll',
                     'milestone' => 'M11',
                     'description' => 'Auto-Load Scroll, Zero-Jump Skeletons & Multi-Pin',
+                    'status' => 'live',
+                    'active' => false,
+                ])
+                ->where('demoNav.16', [
+                    'key' => 'unpaginated',
+                    'label' => 'All Rows (No Pagination)',
+                    'href' => '/demo/unpaginated',
+                    'milestone' => 'M12',
+                    'description' => 'PaginationMode::None, Zero LIMIT/OFFSET & Slice Scaling',
                     'status' => 'live',
                     'active' => false,
                 ])
@@ -339,6 +348,18 @@ class DemoPersonaTest extends TestCase
                 ->where('demoNav.14.active', false)
                 ->where('demoNav.15.status', 'live')
                 ->where('demoNav.15.active', true)
+                ->where('demoNav.16.status', 'live')
+                ->where('demoNav.16.active', false)
+            );
+
+        $this->get('/demo/unpaginated')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Unpaginated', shouldExist: is_file(resource_path('js/Pages/Demo/Unpaginated.vue')))
+                ->where('demoNav.15.status', 'live')
+                ->where('demoNav.15.active', false)
+                ->where('demoNav.16.status', 'live')
+                ->where('demoNav.16.active', true)
             );
     }
 }
