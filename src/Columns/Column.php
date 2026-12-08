@@ -58,6 +58,14 @@ class Column
 
     protected ?string $jsonPath = null;
 
+    protected ?string $dotJsonPath = null;
+
+    /** @var array<string, int>|null */
+    private static ?array $softDeleteMethods = null;
+
+    /** @var array<string, bool> */
+    private static array $safeRelationReflectionCache = [];
+
     /** @var CellComponent<TRow> */
     protected CellComponent $component;
 
@@ -188,6 +196,7 @@ class Column
     {
         $normalized = JsonPathSql::toEloquentAttribute($path);
         $this->jsonPath = $normalized;
+        $this->dotJsonPath = str_replace('->', '.', $normalized);
         $this->attribute = $normalized;
 
         return $this;
@@ -945,11 +954,17 @@ class Column
             return true;
         }
 
+        return self::$safeRelationReflectionCache[$model::class.'::'.$segment]
+            ??= self::isSafeRelationMethodByReflection($model, $segment);
+    }
+
+    private static function isSafeRelationMethodByReflection(Model $model, string $segment): bool
+    {
         if (! method_exists($model, $segment) || method_exists(Model::class, $segment)) {
             return false;
         }
 
-        if (in_array($segment, get_class_methods(SoftDeletes::class) ?: [], true)) {
+        if (isset(self::softDeleteMethodSet()[$segment])) {
             return false;
         }
 
@@ -982,6 +997,14 @@ class Column
         }
 
         return true;
+    }
+
+    /**
+     * @return array<string, int>
+     */
+    private static function softDeleteMethodSet(): array
+    {
+        return self::$softDeleteMethods ??= array_flip(get_class_methods(SoftDeletes::class) ?: []);
     }
 
     public static function isValidRelationPath(Model $root, string $relationPath): bool
@@ -1042,7 +1065,7 @@ class Column
                     return true;
                 }
 
-                $softDeleteMethods = get_class_methods(SoftDeletes::class) ?: [];
+                $softDeleteMethods = self::softDeleteMethodSet();
 
                 for ($remainingIndex = $index + 1; $remainingIndex <= $lastIndex; $remainingIndex++) {
                     $remainingSegment = $segments[$remainingIndex];
@@ -1050,7 +1073,7 @@ class Column
                     if (
                         preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $remainingSegment) !== 1
                         || method_exists(Model::class, $remainingSegment)
-                        || in_array($remainingSegment, $softDeleteMethods, true)
+                        || isset($softDeleteMethods[$remainingSegment])
                     ) {
                         return false;
                     }
@@ -1130,7 +1153,7 @@ class Column
         }
 
         if ($this->jsonPath !== null) {
-            return data_get($row, str_replace('->', '.', $this->jsonPath));
+            return data_get($row, $this->dotJsonPath ?? str_replace('->', '.', $this->jsonPath));
         }
 
         return ExportValueExtractor::extract($row, $this->attribute);
@@ -1146,15 +1169,21 @@ class Column
         mixed $row,
         mixed $rawValue,
         string $timezone = 'UTC',
-        ?string $nowIso = null,
+        CarbonImmutable|string|null $nowIso = null,
     ): array {
         $tone = null;
         $tooltip = null;
 
         if ($this->highlightRules !== []) {
-            $now = $nowIso !== null && $nowIso !== ''
-                ? CarbonImmutable::parse($nowIso)->setTimezone($timezone)
-                : CarbonImmutable::now($timezone);
+            if ($nowIso instanceof CarbonImmutable) {
+                $now = $nowIso->timezoneName === $timezone
+                    ? $nowIso
+                    : $nowIso->setTimezone($timezone);
+            } elseif ($nowIso !== null && $nowIso !== '') {
+                $now = CarbonImmutable::parse($nowIso)->setTimezone($timezone);
+            } else {
+                $now = CarbonImmutable::now($timezone);
+            }
 
             foreach ($this->highlightRules as $rule) {
                 if ($this->matchesHighlightRule($rule, $rawValue, $timezone, $now)) {

@@ -8,6 +8,8 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Tabula\AbstractTable;
+use Tabula\Broadcasting\TableBroadcastHelper;
+use Tabula\Columns\DateColumn;
 use Tabula\Columns\MoneyColumn;
 use Tabula\Columns\TextColumn;
 use Tabula\Contracts\DataSourceResult;
@@ -255,5 +257,71 @@ final class TablePayloadSerializerTest extends TestCase
                 $this->assertSame('The provided row key token is malformed.', $e->getMessage());
             }
         }
+    }
+
+    public function test_serialize_invokes_broadcast_closure_once_per_50_row_page_and_serialize_row_models_preserves_order(): void
+    {
+        for ($i = 1; $i <= 50; $i++) {
+            Order::create([
+                'order_number' => sprintf('ORD-%03d', $i),
+                'amount_cents' => 100 * $i,
+                'ordered_at' => '2026-12-01 10:00:00',
+            ]);
+        }
+
+        $broadcastCalls = 0;
+
+        $table = new class($broadcastCalls) extends AbstractTable
+        {
+            public function __construct(public int &$broadcastCalls) {}
+
+            public function query(): Builder
+            {
+                return Order::query()->orderBy('id');
+            }
+
+            public function columns(): array
+            {
+                return [
+                    TextColumn::make('order_number'),
+                    DateColumn::make('ordered_at')->highlightWhenPast('warning', 'Past due'),
+                ];
+            }
+
+            public function configure(TableConfig $config): void
+            {
+                $config
+                    ->perPageOptions([50])
+                    ->defaultPerPage(50)
+                    ->listen(function (): string {
+                        $this->broadcastCalls++;
+
+                        return 'orders.channel';
+                    });
+            }
+        };
+
+        $config = $table->resolveConfig();
+        $state = new TableQueryState(perPage: 50, now: '2026-12-05T00:00:00Z', timezone: 'UTC');
+        $request = Request::create('/orders');
+
+        $engine = $this->app->make(TableQueryEngine::class);
+        $serializer = $this->app->make(TablePayloadSerializer::class);
+
+        $execution = $engine->execute($table, $config, $state, $request);
+        $payload = $serializer->serialize($table, $config, $state, $execution, $request);
+
+        $this->assertSame(1, $broadcastCalls);
+        $this->assertCount(50, $payload['data']);
+        $firstOrder = $execution->result->rows->first();
+        $this->assertSame(
+            TableBroadcastHelper::encodeRef($table->name(), $firstOrder->id),
+            $payload['data'][0]['_ref'],
+        );
+
+        $reversedModels = $execution->result->rows->reverse()->values();
+        $batchRows = $serializer->serializeRowModels($table, $config, $state, $reversedModels, $request);
+        $this->assertSame(array_reverse($payload['data']), $batchRows);
+        $this->assertSame([], $serializer->serializeRowModels($table, $config, $state, [], $request));
     }
 }

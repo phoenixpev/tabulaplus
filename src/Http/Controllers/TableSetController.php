@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tabula\Http\Controllers;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Builder;
@@ -39,6 +40,7 @@ use Tabula\Exports\ExportValueExtractor;
 use Tabula\Filters\Filter;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
+use Tabula\Query\TableQueryState;
 use Tabula\Query\TableRequestValidator;
 use Tabula\Query\TableResponseCache;
 use Tabula\Routing\TableRouteRegistry;
@@ -578,14 +580,7 @@ final class TableSetController
             ));
         }
 
-        $freshModels = $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request, $builder);
-        $updatedRows = [];
-
-        foreach ($touchedIds as $idKey => $_) {
-            if (isset($freshModels[$idKey])) {
-                $updatedRows[] = $this->serializer->serializeRow($table, $config, $freshModels[$idKey], $request);
-            }
-        }
+        $updatedRows = $this->serializeTouchedRows($table, $config, $touchedIds, $request, $builder);
 
         return response()->json([
             'ok' => true,
@@ -732,14 +727,7 @@ final class TableSetController
             TableQueryEngine::markFreshWriteSession($request, $table, $config);
         }
 
-        $freshModels = $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request, $builder);
-        $updatedRows = [];
-
-        foreach ($touchedIds as $idKey => $_) {
-            if (isset($freshModels[$idKey])) {
-                $updatedRows[] = $this->serializer->serializeRow($table, $config, $freshModels[$idKey], $request);
-            }
-        }
+        $updatedRows = $this->serializeTouchedRows($table, $config, $touchedIds, $request, $builder);
 
         if ($updatedRows === [] && $conflicts !== [] && $validationErrors === []) {
             return response()->json([
@@ -774,6 +762,42 @@ final class TableSetController
             'cell_errors' => $cellErrors,
             'conflicts' => $conflicts,
         ]);
+    }
+
+    /**
+     * @param  array<string, string|int>  $touchedIds
+     * @return list<array<string, mixed>>
+     */
+    private function serializeTouchedRows(
+        AbstractTable $table,
+        TableConfig $config,
+        array $touchedIds,
+        Request $request,
+        ?TableBuilder $builder = null,
+    ): array {
+        if ($touchedIds === []) {
+            return [];
+        }
+
+        $freshModels = $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request, $builder);
+        $orderedModels = [];
+
+        foreach ($touchedIds as $idKey => $_) {
+            if (isset($freshModels[$idKey])) {
+                $orderedModels[] = $freshModels[$idKey];
+            }
+        }
+
+        if ($orderedModels === []) {
+            return [];
+        }
+
+        $state = new TableQueryState(
+            now: CarbonImmutable::now('UTC')->toIso8601ZuluString(),
+            timezone: $config->resolveTimezone($request),
+        );
+
+        return $this->serializer->serializeRowModels($table, $config, $state, $orderedModels, $request, $builder);
     }
 
     private function handleSelectionSummary(AbstractTable $table, TableConfig $config, Request $request): Response
