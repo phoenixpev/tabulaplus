@@ -17,7 +17,8 @@ import {
     translate,
 } from '../formatters'
 import { useTabulaContext } from '../plugin'
-import { normalizeMaxHeight } from '../utils/layout'
+import { normalizeMaxHeight, resolveMobileBreakpointMaxPx } from '../utils/layout'
+import { getFilterSlotNames, getPrefixedSlotNames } from '../utils/slots'
 import type {
     DataTableEmits,
     DataTableSlots,
@@ -53,26 +54,6 @@ const TableCommandPalette = defineAsyncComponent(() => import('./TableCommandPal
 const TableRealtimeBanner = defineAsyncComponent(() => import('./TableRealtimeBanner.vue'))
 const TableRowContextMenu = defineAsyncComponent(() => import('./TableRowContextMenu.vue'))
 const TableCompareRowsModal = defineAsyncComponent(() => import('./TableCompareRowsModal.vue'))
-
-const BREAKPOINT_MAX_WIDTH: Record<string, number> = {
-    sm: 639,
-    md: 767,
-    lg: 1023,
-    xl: 1279,
-    '2xl': 1535,
-}
-
-function resolveMobileBreakpointMaxPx(breakpoint: string | undefined): number {
-    if (!breakpoint) {
-        return 767
-    }
-    const mapped = BREAKPOINT_MAX_WIDTH[breakpoint]
-    if (mapped !== undefined) {
-        return mapped
-    }
-    const parsed = Number.parseInt(breakpoint, 10)
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 767
-}
 
 const props = withDefaults(
     defineProps<{
@@ -318,18 +299,6 @@ const liveStatusText = computed(() => {
         : `${total} total results`
 })
 
-function isCellSlotName(name: string): name is `cell-${string}` {
-    return name.startsWith('cell-')
-}
-
-function isHeaderSlotName(name: string): name is `header-${string}` {
-    return name.startsWith('header-')
-}
-
-function isFilterSlotName(name: string): name is `filter-${string}` {
-    return name.startsWith('filter-') && name !== 'filter-chips'
-}
-
 const hasCustomTableViewOverride = computed<boolean>(() => {
     if (tableState.viewMode.value !== 'table') {
         return false
@@ -418,32 +387,20 @@ watch(
     { flush: 'post', immediate: true },
 )
 
-function isChartSlotName(name: string): name is `chart-${string}` {
-    return name.startsWith('chart-')
-}
-
 function getChartSlotNames(): Array<`chart-${string}`> {
-    return Object.keys(slots).filter(isChartSlotName)
+    return getPrefixedSlotNames(slots, 'chart-')
 }
 
 function getCellSlotNames(): Array<`cell-${string}`> {
-    return Object.keys(slots).filter(isCellSlotName)
+    return getPrefixedSlotNames(slots, 'cell-')
 }
 
 function getHeaderSlotNames(): Array<`header-${string}`> {
-    return Object.keys(slots).filter(isHeaderSlotName)
-}
-
-function getFilterSlotNames(): Array<`filter-${string}`> {
-    return Object.keys(slots).filter(isFilterSlotName)
+    return getPrefixedSlotNames(slots, 'header-')
 }
 
 function getSummarySlotNames(): Array<`summary-${string}`> {
-    return Object.keys(slots).filter(isSummarySlotName)
-}
-
-function isSummarySlotName(name: string): name is `summary-${string}` {
-    return name.startsWith('summary-')
+    return getPrefixedSlotNames(slots, 'summary-')
 }
 
 function onSidebarFilterUpdate(key: string, value: FilterValue): void {
@@ -507,7 +464,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             <template v-if="slots['toolbar-actions']" #toolbar-actions="slotProps">
                 <slot name="toolbar-actions" v-bind="slotProps" />
             </template>
-            <template v-for="slotName in getFilterSlotNames()" #[slotName]="slotProps">
+            <template v-for="slotName in getFilterSlotNames(slots)" #[slotName]="slotProps">
                 <slot :name="slotName" v-bind="slotProps" />
             </template>
         </TableToolbar>
@@ -616,7 +573,7 @@ function onRootKeydown(event: KeyboardEvent): void {
                     :options-error="tableState.filterOptionsError.value"
                     @update:filter="onSidebarFilterUpdate"
                 >
-                    <template v-for="slotName in getFilterSlotNames()" #[slotName]="slotProps">
+                    <template v-for="slotName in getFilterSlotNames(slots)" #[slotName]="slotProps">
                         <slot :name="slotName" v-bind="slotProps" />
                     </template>
                 </TableFilters>
@@ -661,7 +618,7 @@ function onRootKeydown(event: KeyboardEvent): void {
                     <template v-for="slotName in getHeaderSlotNames()" #[slotName]="slotProps">
                         <slot :name="slotName" v-bind="slotProps" />
                     </template>
-                    <template v-for="slotName in getFilterSlotNames()" #[slotName]="slotProps">
+                    <template v-for="slotName in getFilterSlotNames(slots)" #[slotName]="slotProps">
                         <slot :name="slotName" v-bind="slotProps" />
                     </template>
                     <template v-for="slotName in getSummarySlotNames()" #[slotName]="slotProps">

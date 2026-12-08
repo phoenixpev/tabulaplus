@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { resolveIcon } from '../icons'
 import type { CellComponentProps } from '../types/components'
 import type { ActionVariant } from '../types/schema'
+import { SOLID_ACTION_VARIANT_CLASSES } from '../utils/styles'
 import { useTabulaCellEnv } from './cellEnv'
 
 interface ActionButtonCellProps {
@@ -13,24 +14,15 @@ interface ActionButtonCellProps {
     hidden?: boolean | undefined
 }
 
-const VARIANT_CLASSES: Record<ActionVariant, string> = {
-    default:
-        'border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle',
-    secondary:
-        'border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle',
-    primary:
-        'border-transparent bg-tabula-accent text-white hover:opacity-90',
-    danger:
-        'border-transparent bg-tabula-danger text-white hover:opacity-90',
-}
-
 const props = defineProps<CellComponentProps<unknown, ActionButtonCellProps>>()
 const env = useTabulaCellEnv()
 
 const canTrigger = computed(() => props.allowedInteractions.includes('trigger'))
 const isHidden = computed(() => props.componentProps.hidden === true || !canTrigger.value)
 const buttonLabel = computed(() => props.componentProps.label || props.column.label)
-const variantClass = computed(() => VARIANT_CLASSES[props.componentProps.variant ?? 'secondary'])
+const variantClass = computed(
+    () => SOLID_ACTION_VARIANT_CLASSES[props.componentProps.variant ?? 'secondary'],
+)
 const iconComponent = computed(() =>
     props.componentProps.icon ? resolveIcon(props.componentProps.icon, env.icons) : null,
 )

@@ -1,0 +1,180 @@
+import type {
+    FilterValue,
+    NonPaginatedTableQueryState,
+    SortClause,
+    TableQueryState,
+} from '../types/state'
+
+/**
+ * Recursively checks whether a filter/query value is logically empty.
+ * Handles scalars, nested arrays, Query Builder `{ combinator, rules }` AST nodes,
+ * and nested plain objects.
+ */
+export function isEmptyFilterValue(value: unknown): boolean {
+    if (value === null || value === undefined || value === '') {
+        return true
+    }
+
+    if (Array.isArray(value)) {
+        return value.length === 0 || value.every(isEmptyFilterValue)
+    }
+
+    if (typeof value === 'object') {
+        if (
+            'combinator' in value &&
+            'rules' in value &&
+            Array.isArray((value as { rules: unknown }).rules)
+        ) {
+            const rules = (value as { rules: unknown[] }).rules
+            return rules.length === 0 || rules.every(isEmptyFilterValue)
+        }
+        return Object.values(value).every(isEmptyFilterValue)
+    }
+
+    return false
+}
+
+/**
+ * Returns a new filter map omitting all logically empty entries.
+ */
+export function cleanFilterMap(
+    filters: Record<string, FilterValue>,
+): Record<string, FilterValue> {
+    const cleaned: Record<string, FilterValue> = {}
+    for (const [key, val] of Object.entries(filters)) {
+        if (!isEmptyFilterValue(val)) {
+            cleaned[key] = val
+        }
+    }
+    return cleaned
+}
+
+/**
+ * Creates a shallow-isolated copy of a `TableQueryState` (cloning sort clauses,
+ * filter map, and filter presets).
+ */
+export function cloneQueryState(state: TableQueryState): TableQueryState {
+    return {
+        page: state.page,
+        cursor: state.cursor,
+        per_page: state.per_page,
+        sort: state.sort.map((clause) => ({ ...clause })),
+        search: state.search,
+        filters: { ...state.filters },
+        tab: state.tab,
+        filter_presets: [...state.filter_presets],
+        group_by: state.group_by,
+        view: state.view,
+        mode: state.mode,
+        now: state.now,
+        timezone: state.timezone,
+        ...(state.date_start !== undefined ? { date_start: state.date_start } : {}),
+        ...(state.date_end !== undefined ? { date_end: state.date_end } : {}),
+        ...(state.date_period !== undefined ? { date_period: state.date_period } : {}),
+    }
+}
+
+/**
+ * Strips pagination fields (`page`, `cursor`, `per_page`) from a `TableQueryState`
+ * for action/export payloads operating across filtered cohorts.
+ */
+export function toNonPaginatedQueryState(state: TableQueryState): NonPaginatedTableQueryState {
+    return {
+        sort: state.sort.map((clause) => ({ ...clause })),
+        search: state.search,
+        filters: { ...state.filters },
+        tab: state.tab,
+        filter_presets: [...state.filter_presets],
+        group_by: state.group_by,
+        view: state.view,
+        mode: state.mode,
+        now: state.now,
+        timezone: state.timezone,
+        ...(state.date_start ? { date_start: state.date_start } : {}),
+        ...(state.date_end ? { date_end: state.date_end } : {}),
+        ...(state.date_period ? { date_period: state.date_period } : {}),
+    }
+}
+
+/**
+ * Compares two sort clause lists by ordered column and direction.
+ */
+export function areSortsEqual(
+    a: readonly SortClause[],
+    b: readonly SortClause[],
+): boolean {
+    if (a.length !== b.length) {
+        return false
+    }
+    return a.every(
+        (entry, index) =>
+            entry.column === b[index]?.column && entry.direction === b[index]?.direction,
+    )
+}
+
+/**
+ * Appends a filter or nested query parameter entry into `URLSearchParams`
+ * using Laravel bracket notation (`key[]`, `key[index][subKey]`, `1`/`0` booleans),
+ * skipping logically empty values.
+ */
+export function appendSerializedQueryEntry(
+    params: URLSearchParams,
+    key: string,
+    value: unknown,
+): void {
+    if (isEmptyFilterValue(value)) {
+        return
+    }
+
+    if (Array.isArray(value)) {
+        const nonEmpty = value.filter((item) => !isEmptyFilterValue(item))
+        if (nonEmpty.length === 0) {
+            return
+        }
+        if (nonEmpty.some((item) => item !== null && typeof item === 'object')) {
+            nonEmpty.forEach((item, index) => {
+                appendSerializedQueryEntry(params, `${key}[${index}]`, item)
+            })
+            return
+        }
+        for (const item of nonEmpty) {
+            params.append(`${key}[]`, String(item))
+        }
+        return
+    }
+
+    if (typeof value === 'object' && value !== null) {
+        for (const [nestedKey, nestedVal] of Object.entries(value)) {
+            appendSerializedQueryEntry(params, `${key}[${nestedKey}]`, nestedVal)
+        }
+        return
+    }
+
+    if (typeof value === 'boolean') {
+        params.set(key, value ? '1' : '0')
+        return
+    }
+
+    params.set(key, String(value))
+}
+
+/**
+ * Builds a deterministic fingerprint of the non-pagination fields in `TableQueryState`
+ * to detect when selection/expansion resets are needed.
+ */
+export function resetFingerprint(state: TableQueryState): string {
+    return JSON.stringify({
+        per_page: state.per_page,
+        sort: state.sort,
+        search: state.search,
+        filters: state.filters,
+        tab: state.tab,
+        filter_presets: state.filter_presets,
+        group_by: state.group_by,
+        view: state.view,
+        mode: state.mode,
+        date_start: state.date_start ?? null,
+        date_end: state.date_end ?? null,
+        date_period: state.date_period ?? null,
+    })
+}

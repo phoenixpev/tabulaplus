@@ -23,6 +23,20 @@ import type {
     TableEndpoints,
 } from '../types/wire'
 import { resolveModePerPageConfig } from '../utils/gridPagination'
+import { isPlainRecord } from '../utils/guards'
+import {
+    buildSchemaDefaultColumnState,
+    parseStoredPreferences,
+    reconcileColumnPreferences,
+    resolveDefaultWrapMode,
+    type StoredPreferencesEnvelope,
+} from '../utils/columnPreferences'
+
+export {
+    buildSchemaDefaultColumnState,
+    reconcileColumnPreferences,
+    resolveDefaultWrapMode,
+}
 
 export interface UseClientPreferencesOptions {
     schema: ComputedRef<TableSchema>
@@ -54,102 +68,6 @@ export interface UseClientPreferencesReturn {
     saveClientViews: (views: readonly SavedViewSchema[]) => void
 }
 
-interface StoredPreferencesEnvelope {
-    density?: TableDensity | undefined
-    per_page?: number | undefined
-    wrap_mode?: WrapMode | undefined
-    columns?: {
-        visible?: string[] | undefined
-        order?: string[] | undefined
-        pinned?: {
-            left?: string[] | undefined
-            right?: string[] | undefined
-        } | undefined
-        widths?: Record<string, number> | undefined
-    } | undefined
-}
-
-const VALID_DENSITIES = new Set<string>(['compact', 'comfortable', 'spacious'])
-const VALID_WRAP_MODES = new Set<string>(['truncate', 'wrap', 'nowrap'])
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function parseNumericSize(value: string | null | undefined): number | undefined {
-    if (!value) {
-        return undefined
-    }
-    const match = /^(\d+(?:\.\d+)?)(?:px)?$/.exec(value.trim())
-    if (!match?.[1]) {
-        return undefined
-    }
-    const parsed = Number(match[1])
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
-}
-
-function toStringArray(value: unknown): string[] {
-    if (!Array.isArray(value)) {
-        return []
-    }
-    const result: string[] = []
-    for (const entry of value) {
-        if (typeof entry === 'string' && entry !== '' && !result.includes(entry)) {
-            result.push(entry)
-        }
-    }
-    return result
-}
-
-function parseStoredPreferences(raw: string): StoredPreferencesEnvelope | null {
-    try {
-        const parsed: unknown = JSON.parse(raw)
-        if (!isRecord(parsed)) {
-            return null
-        }
-
-        const columnsRaw = isRecord(parsed['columns']) ? parsed['columns'] : parsed
-        const pinnedRaw = isRecord(columnsRaw['pinned']) ? columnsRaw['pinned'] : undefined
-        const widthsRaw = isRecord(columnsRaw['widths']) ? columnsRaw['widths'] : undefined
-
-        const widths: Record<string, number> = {}
-        if (widthsRaw) {
-            for (const [k, v] of Object.entries(widthsRaw)) {
-                if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
-                    widths[k] = v
-                }
-            }
-        }
-
-        const rawDensity = parsed['density']
-        const rawWrap = parsed['wrap_mode'] ?? columnsRaw['wrap_mode']
-        const rawPerPage = parsed['per_page']
-
-        return {
-            ...(typeof rawDensity === 'string' && VALID_DENSITIES.has(rawDensity)
-                ? { density: rawDensity as TableDensity }
-                : {}),
-            ...(typeof rawWrap === 'string' && VALID_WRAP_MODES.has(rawWrap)
-                ? { wrap_mode: rawWrap as WrapMode }
-                : {}),
-            ...(typeof rawPerPage === 'number' && Number.isInteger(rawPerPage) && rawPerPage > 0
-                ? { per_page: rawPerPage }
-                : {}),
-            columns: {
-                visible: toStringArray(columnsRaw['visible']),
-                order: toStringArray(columnsRaw['order']),
-                pinned: {
-                    left: pinnedRaw ? toStringArray(pinnedRaw['left']) : [],
-                    right: pinnedRaw ? toStringArray(pinnedRaw['right']) : [],
-                },
-                widths,
-            },
-        }
-    } catch {
-        return null
-    }
-}
-
 function getSafeLocalStorage(): Storage | null {
     if (typeof window === 'undefined') {
         return null
@@ -158,141 +76,6 @@ function getSafeLocalStorage(): Storage | null {
         return window.localStorage
     } catch {
         return null
-    }
-}
-
-export function resolveDefaultWrapMode(schema: TableSchema): WrapMode {
-    for (const col of schema.columns) {
-        if (col.wrap && VALID_WRAP_MODES.has(col.wrap)) {
-            return col.wrap
-        }
-    }
-    return 'truncate'
-}
-
-export function buildSchemaDefaultColumnState(schema: TableSchema): {
-    visibility: ColumnVisibilityState
-    order: ColumnOrderState
-    pinning: ColumnPinningState
-    sizing: ColumnSizingState
-    density: TableDensity
-    wrapMode: WrapMode
-    perPage: number
-} {
-    const visibility: ColumnVisibilityState = {}
-    const order: ColumnOrderState = []
-    const start: string[] = []
-    const end: string[] = []
-
-    for (const col of schema.columns) {
-        order.push(col.key)
-        visibility[col.key] = !col.hidden_by_default
-        if (col.pinnable) {
-            if (col.default_pin === 'left') {
-                start.push(col.key)
-            } else if (col.default_pin === 'right') {
-                end.push(col.key)
-            }
-        }
-    }
-
-    return {
-        visibility,
-        order,
-        pinning: { start, end },
-        sizing: {},
-        density: schema.default_density,
-        wrapMode: resolveDefaultWrapMode(schema),
-        perPage: schema.default_per_page,
-    }
-}
-
-export function reconcileColumnPreferences(
-    stored: StoredPreferencesEnvelope,
-    schema: TableSchema,
-): {
-    visibility: ColumnVisibilityState
-    order: ColumnOrderState
-    pinning: ColumnPinningState
-    sizing: ColumnSizingState
-    density: TableDensity
-    wrapMode: WrapMode
-    perPage: number | null
-} {
-    const colMap = new Map(schema.columns.map((col) => [col.key, col]))
-    const allowedKeys = schema.columns.map((col) => col.key)
-    const allowedSet = new Set(allowedKeys)
-
-    const storedVisible = stored.columns?.visible ?? []
-    const storedOrder = stored.columns?.order ?? []
-    const hasStoredOrder = storedOrder.length > 0
-    const knownStored = new Set([...storedOrder, ...storedVisible])
-
-    const order: string[] = storedOrder.filter((key) => allowedSet.has(key))
-    const visibleSet = new Set(storedVisible.filter((key) => allowedSet.has(key)))
-
-    for (const key of allowedKeys) {
-        const col = colMap.get(key)
-        if (!col) {
-            continue
-        }
-        if (!order.includes(key)) {
-            order.push(key)
-        }
-        const isNewlyAdded = !hasStoredOrder || !knownStored.has(key)
-        if (isNewlyAdded && !col.hidden_by_default) {
-            visibleSet.add(key)
-        } else if (!col.toggleable && !col.hidden_by_default) {
-            visibleSet.add(key)
-        }
-    }
-
-    const visibility: ColumnVisibilityState = {}
-    for (const key of allowedKeys) {
-        visibility[key] = visibleSet.has(key)
-    }
-
-    const start: string[] = []
-    const end: string[] = []
-    for (const key of stored.columns?.pinned?.left ?? []) {
-        const col = colMap.get(key)
-        if (col?.pinnable && !start.includes(key)) {
-            start.push(key)
-        }
-    }
-    for (const key of stored.columns?.pinned?.right ?? []) {
-        const col = colMap.get(key)
-        if (col?.pinnable && !start.includes(key) && !end.includes(key)) {
-            end.push(key)
-        }
-    }
-
-    const sizing: ColumnSizingState = {}
-    for (const [key, width] of Object.entries(stored.columns?.widths ?? {})) {
-        const col = colMap.get(key)
-        if (!col || !Number.isFinite(width) || width <= 0) {
-            continue
-        }
-        const minPx = parseNumericSize(col.min_width) ?? 40
-        const maxPx = parseNumericSize(col.max_width) ?? 2000
-        sizing[key] = Math.min(Math.max(width, minPx), Math.max(minPx, maxPx))
-    }
-
-    const perPage =
-        stored.per_page !== undefined &&
-        (schema.per_page_options.length === 0 ||
-            schema.per_page_options.includes(stored.per_page))
-            ? stored.per_page
-            : null
-
-    return {
-        visibility,
-        order,
-        pinning: { start, end },
-        sizing,
-        density: stored.density ?? schema.default_density,
-        wrapMode: stored.wrap_mode ?? resolveDefaultWrapMode(schema),
-        perPage,
     }
 }
 
@@ -476,10 +259,10 @@ export function useClientPreferences(
             const valid: SavedViewSchema[] = []
             for (const entry of parsed) {
                 if (
-                    isRecord(entry) &&
+                    isPlainRecord(entry) &&
                     typeof entry['id'] === 'string' &&
                     typeof entry['name'] === 'string' &&
-                    isRecord(entry['state'])
+                    isPlainRecord(entry['state'])
                 ) {
                     valid.push({
                         id: entry['id'],

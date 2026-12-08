@@ -14,6 +14,7 @@ import type {
     TableRefreshPayload,
     TableRow,
 } from '../types/wire'
+import { isEmptyFilterValue } from '../utils/queryState'
 import { createDefaultHttpClient } from './httpClient'
 import {
     buildTableGetUrl,
@@ -21,19 +22,6 @@ import {
     createConnectionFetchRange,
     insertRowIntoPayload,
 } from './types'
-
-function isEmptyFilterValue(value: unknown): boolean {
-    if (value === null || value === undefined || value === '') {
-        return true
-    }
-    if (Array.isArray(value)) {
-        return value.length === 0
-    }
-    if (typeof value === 'object') {
-        return Object.values(value).every((entry) => entry === null || entry === undefined || entry === '')
-    }
-    return false
-}
 
 export function normalizeQueryStateForKey(state: TableQueryState): TableQueryState {
     const sortedFilters: TableQueryState['filters'] = {}

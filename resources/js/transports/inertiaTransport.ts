@@ -10,6 +10,7 @@ import type {
 } from '../types/transport'
 import type { IncludeSection, TableInitialPayload, TableRow } from '../types/wire'
 import { resolveDefaultViewModeKey, resolveModePerPageConfig } from '../utils/gridPagination'
+import { areSortsEqual, isEmptyFilterValue } from '../utils/queryState'
 import { createDefaultHttpClient } from './httpClient'
 import {
     createBaseTransportWriteMethods,
@@ -54,16 +55,6 @@ function toFormDataValue(value: unknown): QueryParamValue {
     return String(value)
 }
 
-function areSortsEqual(
-    a: readonly { column: string; direction: string }[],
-    b: readonly { column: string; direction: string }[],
-): boolean {
-    if (a.length !== b.length) {
-        return false
-    }
-    return a.every((entry, idx) => entry.column === b[idx]?.column && entry.direction === b[idx]?.direction)
-}
-
 function buildInertiaVisitParams(
     state: TableQueryState,
     schema: TableSchema,
@@ -96,10 +87,7 @@ function buildInertiaVisitParams(
 
     const activeFilters: Record<string, QueryParamValue> = {}
     for (const [key, val] of Object.entries(state.filters)) {
-        if (val === null || val === undefined || val === '') {
-            continue
-        }
-        if (Array.isArray(val) && val.length === 0) {
+        if (isEmptyFilterValue(val)) {
             continue
         }
         activeFilters[key] = toFormDataValue(val)

@@ -1,16 +1,21 @@
 <script setup lang="ts">
-import { computed, nextTick, onScopeDispose, shallowRef, useId, useTemplateRef, watch } from 'vue'
-import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
+import { computed, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import { useCellBatchState } from '../composables/useCellBatchState'
+import { useOutsideDismiss } from '../composables/useOutsideDismiss'
 import { resolveIcon } from '../icons'
 import type { CellComponentProps } from '../types/components'
 import type { SemanticTone } from '../types/schema'
+import {
+    normalizeSelectOptions,
+    resolveOptionLabel,
+    resolveOptionTone,
+    type SelectCellOption,
+    type SelectedDisplayItem,
+} from '../utils/cellOptions'
+import { handleMenuKeydown, handleMenuTriggerKeydown } from '../utils/menuKeyboard'
+import { BADGE_TONE_CLASSES } from '../utils/styles'
+import SelectCellOverflowModal from './SelectCellOverflowModal.vue'
 import { useTabulaCellEnv } from './cellEnv'
-
-interface SelectCellOption {
-    value: string
-    label: string
-    tone?: SemanticTone | undefined
-}
 
 interface SelectCellProps {
     colors?: Record<string, SemanticTone> | undefined
@@ -24,89 +29,6 @@ interface SelectCellProps {
     modal_title?: string | null | undefined
 }
 
-interface SelectedDisplayItem {
-    value: string
-    label: string
-    toneClass: string
-}
-
-const TONE_CLASSES: Record<SemanticTone, string> = {
-    neutral:
-        'bg-slate-100 text-slate-800 ring-slate-300/80 dark:bg-slate-800 dark:text-slate-200 dark:ring-slate-600/70',
-    info:
-        'bg-sky-50 text-sky-800 ring-sky-200 dark:bg-sky-950/60 dark:text-sky-200 dark:ring-sky-700/60',
-    success:
-        'bg-emerald-50 text-emerald-800 ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-200 dark:ring-emerald-700/60',
-    warning:
-        'bg-amber-50 text-amber-800 ring-amber-200 dark:bg-amber-950/60 dark:text-amber-200 dark:ring-amber-700/60',
-    danger:
-        'bg-rose-50 text-rose-800 ring-rose-200 dark:bg-rose-950/60 dark:text-rose-200 dark:ring-rose-700/60',
-    muted:
-        'bg-slate-100/70 text-slate-700 ring-slate-200 dark:bg-slate-800/70 dark:text-slate-300 dark:ring-slate-700',
-}
-
-const VALID_TONES = new Set<SemanticTone>([
-    'neutral',
-    'info',
-    'success',
-    'warning',
-    'danger',
-    'muted',
-])
-
-function isSemanticTone(value: unknown): value is SemanticTone {
-    return typeof value === 'string' && VALID_TONES.has(value as SemanticTone)
-}
-
-function normalizeOptions(raw: unknown): SelectCellOption[] {
-    if (raw === null || raw === undefined) {
-        return []
-    }
-
-    if (Array.isArray(raw)) {
-        const items: SelectCellOption[] = []
-        for (const entry of raw) {
-            if (typeof entry === 'string' || typeof entry === 'number') {
-                const str = String(entry)
-                items.push({ value: str, label: str })
-                continue
-            }
-            if (entry !== null && typeof entry === 'object' && !Array.isArray(entry)) {
-                const record = entry as Record<string, unknown>
-                const rawValue = record['value']
-                if (typeof rawValue !== 'string' && typeof rawValue !== 'number') {
-                    continue
-                }
-                const value = String(rawValue)
-                const rawLabel = record['label']
-                const label =
-                    typeof rawLabel === 'string' || typeof rawLabel === 'number'
-                        ? String(rawLabel)
-                        : value
-                const rawTone = record['tone']
-                items.push(
-                    isSemanticTone(rawTone)
-                        ? { value, label, tone: rawTone }
-                        : { value, label },
-                )
-            }
-        }
-        return items
-    }
-
-    if (typeof raw === 'object') {
-        const items: SelectCellOption[] = []
-        for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
-            if (typeof val === 'string' || typeof val === 'number') {
-                items.push({ value: key, label: String(val) })
-            }
-        }
-        return items
-    }
-
-    return []
-}
-
 const props = defineProps<
     CellComponentProps<string | number | readonly (string | number)[] | null, SelectCellProps>
 >()
@@ -114,25 +36,20 @@ const env = useTabulaCellEnv()
 
 const isOpen = shallowRef(false)
 const isModalOpen = shallowRef(false)
-const modalSearch = shallowRef('')
 const rootRef = useTemplateRef<HTMLElement>('selectRootEl')
 const triggerEl = useTemplateRef<HTMLButtonElement>('triggerEl')
 const overflowTriggerEl = useTemplateRef<HTMLButtonElement>('overflowTriggerEl')
 const listboxEl = useTemplateRef<HTMLElement>('listboxEl')
-const modalDialogRef = useTemplateRef<HTMLElement>('modalDialogEl')
+const overflowModalRef = useTemplateRef<InstanceType<typeof SelectCellOverflowModal>>('overflowModalEl')
 const listboxId = useId()
-const modalTitleId = useId()
 
-useDialogFocusTrap(isModalOpen, modalDialogRef, closeModal)
-
-const canUpdate = computed(() => props.allowedInteractions.includes('update'))
 const isMultiple = computed(() => props.componentProps.multiple === true)
-const cellDirtyKey = computed(() => `${props.row._key}:${props.column.key}`)
-const stagedEntry = computed(() => env.dirtyCells.value.get(cellDirtyKey.value))
-const isDirty = computed(() => stagedEntry.value !== undefined)
-const effectiveValue = computed(() =>
-    stagedEntry.value !== undefined ? stagedEntry.value.value : props.value,
-)
+const {
+    canInteract: canUpdate,
+    isDirty,
+    effectiveValue,
+    commitOrStage,
+} = useCellBatchState(props, env, 'update')
 
 const rawKey = computed(() => {
     if (
@@ -156,8 +73,8 @@ const hasRowOptions = computed(() => rawRowOptions.value !== undefined)
 
 const optionsList = computed<readonly SelectCellOption[]>(() =>
     hasRowOptions.value
-        ? normalizeOptions(rawRowOptions.value)
-        : normalizeOptions(props.componentProps.options),
+        ? normalizeSelectOptions(rawRowOptions.value)
+        : normalizeSelectOptions(props.componentProps.options),
 )
 
 const optionMap = computed(() => {
@@ -168,36 +85,33 @@ const optionMap = computed(() => {
     return map
 })
 
-function resolveOptionLabel(value: string): string {
-    const option = optionMap.value.get(value)
-    if (hasRowOptions.value) {
-        return option?.label ?? props.componentProps.labels?.[value] ?? value
-    }
-    return props.componentProps.labels?.[value] ?? option?.label ?? value
+function resolveLabel(value: string): string {
+    return resolveOptionLabel(value, optionMap.value, hasRowOptions.value, props.componentProps.labels)
 }
 
-function resolveOptionTone(value: string): SemanticTone {
-    const option = optionMap.value.get(value)
-    const defaultTone = props.componentProps.default_tone ?? 'neutral'
-    if (hasRowOptions.value) {
-        return option?.tone ?? props.componentProps.colors?.[value] ?? defaultTone
-    }
-    return props.componentProps.colors?.[value] ?? option?.tone ?? defaultTone
+function resolveTone(value: string): SemanticTone {
+    return resolveOptionTone(
+        value,
+        optionMap.value,
+        hasRowOptions.value,
+        props.componentProps.colors,
+        props.componentProps.default_tone ?? 'neutral',
+    )
 }
 
 const displayLabel = computed(() => {
     if (rawKey.value === '') {
         return props.componentProps.placeholder ?? '—'
     }
-    return resolveOptionLabel(rawKey.value)
+    return resolveLabel(rawKey.value)
 })
 
 const fallbackToneClass = computed(() => {
     if (rawKey.value === '') {
-        return TONE_CLASSES.muted
+        return BADGE_TONE_CLASSES.muted
     }
-    const tone = resolveOptionTone(rawKey.value)
-    return TONE_CLASSES[tone] ?? TONE_CLASSES.neutral
+    const tone = resolveTone(rawKey.value)
+    return BADGE_TONE_CLASSES[tone] ?? BADGE_TONE_CLASSES.neutral
 })
 
 const selectedValues = computed<readonly string[]>(() => {
@@ -229,9 +143,9 @@ const selectedSet = computed(() => new Set(selectedValues.value))
 
 const selectedItems = computed<readonly SelectedDisplayItem[]>(() =>
     selectedValues.value.map((val) => {
-        const label = resolveOptionLabel(val)
-        const tone = resolveOptionTone(val)
-        const toneClass = TONE_CLASSES[tone] ?? TONE_CLASSES.neutral
+        const label = resolveLabel(val)
+        const tone = resolveTone(val)
+        const toneClass = BADGE_TONE_CLASSES[tone] ?? BADGE_TONE_CLASSES.neutral
         return { value: val, label, toneClass }
     }),
 )
@@ -266,39 +180,8 @@ const overflowCount = computed<number>(() => {
 
 const modalTitle = computed(() => props.componentProps.modal_title?.trim() || props.column.label)
 
-const showModalSearch = computed(
-    () => optionsList.value.length > 6 || selectedItems.value.length > 6,
-)
-
-const normalizedModalSearch = computed(() => modalSearch.value.trim().toLowerCase())
-
-const filteredSelectedItems = computed<readonly SelectedDisplayItem[]>(() => {
-    const query = normalizedModalSearch.value
-    if (query === '') {
-        return selectedItems.value
-    }
-    return selectedItems.value.filter(
-        (item) =>
-            item.label.toLowerCase().includes(query) ||
-            item.value.toLowerCase().includes(query),
-    )
-})
-
-const filteredModalOptions = computed<readonly SelectCellOption[]>(() => {
-    const query = normalizedModalSearch.value
-    if (query === '') {
-        return optionsList.value
-    }
-    return optionsList.value.filter(
-        (option) =>
-            option.label.toLowerCase().includes(query) ||
-            option.value.toLowerCase().includes(query),
-    )
-})
-
 const chevronDownIcon = computed(() => resolveIcon('chevronDown', env.icons))
 const checkIcon = computed(() => resolveIcon('check', env.icons))
-const closeIcon = computed(() => resolveIcon('x', env.icons))
 
 function isSelected(value: string): boolean {
     return selectedSet.value.has(value)
@@ -307,24 +190,6 @@ function isSelected(value: string): boolean {
 function closeAndFocusTrigger(): void {
     isOpen.value = false
     triggerEl.value?.focus()
-}
-
-function handleDocumentClick(event: MouseEvent): void {
-    if (!isOpen.value) {
-        return
-    }
-    const target = event.target
-    if (target instanceof Node && rootRef.value?.contains(target)) {
-        return
-    }
-    isOpen.value = false
-}
-
-function handleDocumentKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape' && isOpen.value) {
-        event.preventDefault()
-        closeAndFocusTrigger()
-    }
 }
 
 function handleRootFocusOut(event: FocusEvent): void {
@@ -337,80 +202,27 @@ function handleRootFocusOut(event: FocusEvent): void {
     }
 }
 
-function handleDocumentFocusIn(event: FocusEvent): void {
-    if (!isOpen.value) {
-        return
-    }
-    const target = event.target
-    if (target instanceof Node && !rootRef.value?.contains(target)) {
+useOutsideDismiss(isOpen, {
+    capture: true,
+    listenFocusIn: true,
+    isInside: (target) => target instanceof Node && (rootRef.value?.contains(target) ?? false),
+    onDismiss: (reason, event) => {
+        if (reason === 'escape') {
+            event.preventDefault()
+            closeAndFocusTrigger()
+            return
+        }
         isOpen.value = false
-    }
-}
-
-watch(isOpen, (open) => {
-    if (typeof document === 'undefined') {
-        return
-    }
-    if (open) {
-        document.addEventListener('click', handleDocumentClick, true)
-        document.addEventListener('keydown', handleDocumentKeydown)
-        document.addEventListener('focusin', handleDocumentFocusIn, true)
-    } else {
-        document.removeEventListener('click', handleDocumentClick, true)
-        document.removeEventListener('keydown', handleDocumentKeydown)
-        document.removeEventListener('focusin', handleDocumentFocusIn, true)
-    }
+    },
 })
-
-watch(showModalSearch, (visible) => {
-    if (!visible) {
-        modalSearch.value = ''
-    }
-})
-
-function ensureFocusInsideOpenModal(): void {
-    if (
-        !isModalOpen.value ||
-        !modalDialogRef.value ||
-        typeof document === 'undefined' ||
-        modalDialogRef.value.contains(document.activeElement)
-    ) {
-        return
-    }
-    const fallbackFocus =
-        modalDialogRef.value.querySelector<HTMLElement>(
-            'button:not([disabled]), input:not([disabled])',
-        ) ?? modalDialogRef.value
-    fallbackFocus.focus()
-}
-
-watch(selectedValues, ensureFocusInsideOpenModal, { flush: 'post' })
 
 watch(
     () => [props.row._key, canUpdate.value, isMultiple.value] as const,
     () => {
         isOpen.value = false
         isModalOpen.value = false
-        modalSearch.value = ''
     },
 )
-
-onScopeDispose(() => {
-    if (typeof document !== 'undefined') {
-        document.removeEventListener('click', handleDocumentClick, true)
-        document.removeEventListener('keydown', handleDocumentKeydown)
-        document.removeEventListener('focusin', handleDocumentFocusIn, true)
-    }
-})
-
-function getEnabledOptions(): HTMLButtonElement[] {
-    if (!listboxEl.value) {
-        return []
-    }
-    return Array.from(
-        listboxEl.value.querySelectorAll<HTMLButtonElement>('[role="option"]:not(:disabled)'),
-    )
-}
 
 function toggleOpen(): void {
     if (!canUpdate.value || props.isBusy || !isMultiple.value) {
@@ -420,100 +232,47 @@ function toggleOpen(): void {
 }
 
 async function onTriggerKeydown(event: KeyboardEvent): Promise<void> {
-    if (event.key === 'Escape' && isOpen.value) {
-        event.preventDefault()
-        event.stopPropagation()
-        closeAndFocusTrigger()
+    if (
+        (event.key === 'ArrowDown' || event.key === 'ArrowUp') &&
+        (!canUpdate.value || props.isBusy)
+    ) {
         return
     }
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') {
-        return
-    }
-    if (!canUpdate.value || props.isBusy) {
-        return
-    }
-    event.preventDefault()
-    event.stopPropagation()
-    if (!isOpen.value) {
-        isOpen.value = true
-        await nextTick()
-    }
-    const options = getEnabledOptions()
-    if (options.length === 0) {
-        return
-    }
-    const targetIndex = event.key === 'ArrowDown' ? 0 : options.length - 1
-    options[targetIndex]?.focus()
+    await handleMenuTriggerKeydown(event, {
+        isOpen: isOpen.value,
+        open: () => {
+            isOpen.value = true
+        },
+        close: closeAndFocusTrigger,
+        waitForRender: nextTick,
+        resolveMenu: () => listboxEl.value,
+        itemSelector: '[role="option"]:not(:disabled)',
+        stopPropagationOnNav: true,
+    })
 }
 
 function onOptionKeydown(event: KeyboardEvent, index: number): void {
-    if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        closeAndFocusTrigger()
-        return
-    }
-
-    const options = getEnabledOptions()
-    if (options.length === 0) {
-        return
-    }
-
-    const activeIndex =
-        typeof document !== 'undefined'
-            ? options.findIndex((el) => el === document.activeElement)
-            : -1
-    const resolvedIndex = activeIndex >= 0 ? activeIndex : index
-
-    let targetIndex: number | null = null
-    switch (event.key) {
-        case 'ArrowDown':
-            targetIndex = (resolvedIndex + 1) % options.length
-            break
-        case 'ArrowUp':
-            targetIndex = (resolvedIndex - 1 + options.length) % options.length
-            break
-        case 'Home':
-            targetIndex = 0
-            break
-        case 'End':
-            targetIndex = options.length - 1
-            break
-        default:
-            return
-    }
-
-    event.preventDefault()
-    event.stopPropagation()
-    options[targetIndex]?.focus()
+    handleMenuKeydown(event, {
+        closeMenu: closeAndFocusTrigger,
+        container: listboxEl.value,
+        itemSelector: '[role="option"]:not(:disabled)',
+        fallbackIndex: index,
+        stopPropagationOnNav: true,
+        closeOnTab: false,
+        focusTriggerOnEscape: false,
+    })
 }
 
 async function commitUpdate(
     nextValue: string | string[] | null,
     onRevert?: () => void,
 ): Promise<void> {
-    if (!canUpdate.value || props.isBusy) {
-        return
-    }
-    if (env.isBatchEditMode.value && env.stageCellChange) {
-        env.stageCellChange(props.row._key, props.column.key, nextValue, {
-            interaction: 'update',
-            payload: { value: nextValue },
-        })
-        return
-    }
-    try {
-        const res = await props.invoke(
-            'update',
-            { value: nextValue },
-            { optimisticValue: nextValue },
-        )
-        if (!res.ok && res.meta['cancelled'] === true) {
+    await commitOrStage(nextValue, {
+        onCancelled: onRevert,
+        onError: () => {
             onRevert?.()
-        }
-    } catch {
-        onRevert?.()
-    }
+        },
+    })
 }
 
 async function onToggleOption(optionValue: string): Promise<void> {
@@ -529,7 +288,6 @@ async function onToggleOption(optionValue: string): Promise<void> {
 
 function openModal(): void {
     isOpen.value = false
-    modalSearch.value = ''
     isModalOpen.value = true
 }
 
@@ -538,7 +296,6 @@ async function closeModal(): Promise<void> {
         return
     }
     isModalOpen.value = false
-    modalSearch.value = ''
     await nextTick()
     if (overflowTriggerEl.value?.isConnected) {
         overflowTriggerEl.value.focus()
@@ -557,7 +314,7 @@ async function removeSelectedValue(value: string, restoreInlineTriggerFocus = tr
         triggerEl.value?.focus()
         return
     }
-    ensureFocusInsideOpenModal()
+    overflowModalRef.value?.ensureFocusInside()
 }
 
 async function onChange(event: Event): Promise<void> {
@@ -792,151 +549,20 @@ async function onChange(event: Event): Promise<void> {
             {{ error }}
         </p>
 
-        <Teleport to="body">
-            <div
-                v-if="isModalOpen"
-                data-tabula-stop-row-click
-                class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-                @click.self.stop="closeModal"
-                @keydown.escape.prevent.stop="closeModal"
-            >
-                <div
-                    ref="modalDialogEl"
-                    role="dialog"
-                    aria-modal="true"
-                    :aria-labelledby="modalTitleId"
-                    data-tabula-multiselect-modal
-                    data-tabula-stop-row-click
-                    class="flex max-h-[85vh] w-full max-w-lg flex-col rounded-tabula border border-tabula-border bg-tabula-surface p-5 text-start text-tabula-text shadow-xl"
-                    @click.stop
-                >
-                    <div class="flex items-start justify-between gap-3 border-b border-tabula-border pb-3">
-                        <div class="flex min-w-0 items-center gap-2">
-                            <h3 :id="modalTitleId" class="truncate text-sm font-semibold text-tabula-text">
-                                {{ modalTitle }}
-                            </h3>
-                            <span
-                                class="inline-flex shrink-0 items-center rounded-full bg-tabula-surface-subtle px-2 py-0.5 text-xs font-medium tabular-nums text-tabula-muted ring-1 ring-inset ring-tabula-border"
-                            >
-                                {{ selectedItems.length }} selected
-                            </span>
-                        </div>
-                        <button
-                            type="button"
-                            data-tabula-stop-row-click
-                            data-tabula-multiselect-modal-close
-                            aria-label="Close"
-                            class="inline-flex min-h-7 min-w-7 shrink-0 items-center justify-center rounded border border-tabula-border text-tabula-muted transition-colors hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                            @click.stop="closeModal"
-                        >
-                            <component :is="closeIcon" class="h-4 w-4" />
-                        </button>
-                    </div>
-
-                    <div v-if="showModalSearch" class="mt-3">
-                        <input
-                            v-model="modalSearch"
-                            type="search"
-                            data-tabula-multiselect-modal-search
-                            data-tabula-stop-row-click
-                            :aria-label="`Filter ${modalTitle}`"
-                            placeholder="Filter items…"
-                            class="min-h-8 w-full rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs text-tabula-text placeholder:text-tabula-muted focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                            @click.stop
-                        />
-                    </div>
-
-                    <div class="mt-3 flex-1 space-y-4 overflow-y-auto pe-0.5">
-                        <div class="space-y-1.5">
-                            <p class="text-xs font-medium text-tabula-muted">
-                                Selected ({{ selectedItems.length }})
-                            </p>
-                            <div
-                                v-if="filteredSelectedItems.length > 0"
-                                class="flex flex-wrap items-center gap-1.5"
-                            >
-                                <span
-                                    v-for="item in filteredSelectedItems"
-                                    :key="item.value"
-                                    class="inline-flex items-center gap-1 rounded-full py-0.5 text-xs font-medium ring-1 ring-inset"
-                                    :class="[item.toneClass, canUpdate ? 'ps-2.5 pe-1' : 'px-2.5']"
-                                >
-                                    <span>{{ item.label }}</span>
-                                    <button
-                                        v-if="canUpdate"
-                                        type="button"
-                                        data-tabula-stop-row-click
-                                        :disabled="isBusy"
-                                        :aria-label="`Remove ${item.label}`"
-                                        class="inline-flex min-h-6 min-w-6 items-center justify-center rounded-full opacity-75 transition-opacity hover:bg-black/10 hover:opacity-100 focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-white/15"
-                                        @click.stop="removeSelectedValue(item.value, false)"
-                                    >
-                                        ×
-                                    </button>
-                                </span>
-                            </div>
-                            <p v-else class="text-xs text-tabula-muted">
-                                {{
-                                    selectedItems.length === 0
-                                        ? (componentProps.placeholder ?? 'No items selected.')
-                                        : 'No matching selected items.'
-                                }}
-                            </p>
-                        </div>
-
-                        <div
-                            v-if="canUpdate && optionsList.length > 0"
-                            class="space-y-1.5 border-t border-tabula-border pt-3"
-                        >
-                            <p class="text-xs font-medium text-tabula-muted">
-                                Available options
-                            </p>
-                            <div
-                                v-if="filteredModalOptions.length > 0"
-                                class="flex max-h-56 flex-col gap-0.5 overflow-y-auto"
-                            >
-                                <button
-                                    v-for="option in filteredModalOptions"
-                                    :key="option.value"
-                                    type="button"
-                                    data-tabula-multiselect-modal-option
-                                    :data-option-value="option.value"
-                                    :aria-pressed="isSelected(option.value) ? 'true' : 'false'"
-                                    :disabled="isBusy"
-                                    data-tabula-stop-row-click
-                                    class="flex min-h-8 w-full cursor-pointer items-center gap-2 rounded px-2 py-1 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-60"
-                                    :class="isSelected(option.value) ? 'bg-tabula-accent/10 font-medium' : ''"
-                                    @click.stop="onToggleOption(option.value)"
-                                >
-                                    <span
-                                        aria-hidden="true"
-                                        class="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border transition-colors"
-                                        :class="
-                                            isSelected(option.value)
-                                                ? 'border-tabula-accent bg-tabula-accent text-white'
-                                                : 'border-tabula-border bg-tabula-surface'
-                                        "
-                                    >
-                                        <component
-                                            :is="checkIcon"
-                                            v-if="isSelected(option.value)"
-                                            class="h-3 w-3"
-                                        />
-                                    </span>
-                                    <span class="truncate">{{ option.label }}</span>
-                                </button>
-                            </div>
-                            <p v-else class="text-xs text-tabula-muted">
-                                No matching options.
-                            </p>
-                        </div>
-                    </div>
-
-                    <p v-if="error !== null" role="alert" class="mt-3 text-xs text-tabula-danger">
-                        {{ error }}
-                    </p>
-                </div>
-            </div>
-        </Teleport>
+        <SelectCellOverflowModal
+            ref="overflowModalEl"
+            :open="isModalOpen"
+            :modal-title="modalTitle"
+            :placeholder="componentProps.placeholder"
+            :can-update="canUpdate"
+            :is-busy="isBusy"
+            :error="error"
+            :options-list="optionsList"
+            :selected-items="selectedItems"
+            :selected-set="selectedSet"
+            @close="closeModal"
+            @remove-selected="removeSelectedValue($event, false)"
+            @toggle-option="onToggleOption"
+        />
     </div>
 </template>

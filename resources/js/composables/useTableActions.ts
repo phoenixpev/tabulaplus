@@ -9,7 +9,19 @@ import {
     triggerBlobDownload,
     triggerUrlDownload,
 } from '../transports/types'
+import {
+    buildInitialFieldValues,
+    buildQuickCreateFieldValues,
+    cohortsMatch,
+    flattenActions,
+    isActionFieldVisible,
+    isBulkEditAction,
+    stripErrorKeyPrefix,
+} from '../utils/actionFields'
+import { copyTextToClipboard } from '../utils/clipboard'
+import { toNonPaginatedQueryState } from '../utils/queryState'
 import { isSameOriginSafeUrl, sanitizeSafeUrl } from '../utils/url'
+import { useStatusPoller } from './useStatusPoller'
 import type {
     ActionToastItem,
     ActionToastTone,
@@ -20,15 +32,11 @@ import type {
     UndoToastItem,
 } from '../types/components'
 import type {
-    ActionFieldCondition,
-    ActionFieldOption,
-    ActionFieldSchema,
     ActionSchema,
     ModalActionSchema,
     TableSchema,
 } from '../types/schema'
-import type { NonPaginatedTableQueryState, TableQueryState } from '../types/state'
-import type { FilterValue } from '../types/state'
+import type { FilterValue, TableQueryState } from '../types/state'
 import type { TableHttpClient, TableTransport, TransportConnection } from '../types/transport'
 import type {
     ActionDownloadResponse,
@@ -135,135 +143,12 @@ export interface UseTableActionsReturn<
     closeCompareModal: () => void
 }
 
-export function evaluateActionFieldCondition(
-    condition: ActionFieldCondition | null | undefined,
-    values: Record<string, unknown>,
-): boolean {
-    if (!condition) {
-        return true
-    }
-
-    const actual = values[condition.field] ?? null
-    const expected = condition.value
-
-    switch (condition.operator) {
-        case '=':
-            // Intentional loose equality to match PHP ActionField::evaluateCondition ($actual == $expected).
-            return actual == expected
-        case '!=':
-            return actual != expected
-        case 'in':
-            return Array.isArray(expected) && expected.some((item) => item == actual)
-        case 'not_in':
-            return Array.isArray(expected) && !expected.some((item) => item == actual)
-        case 'truthy':
-            return Boolean(actual)
-        case 'falsy':
-            return !Boolean(actual)
-        default:
-            return false
-    }
-}
-
-export function isActionFieldVisible(
-    field: ActionFieldSchema,
-    values: Record<string, unknown>,
-): boolean {
-    return evaluateActionFieldCondition(field.visible_when, values)
-}
-
-export function isActionFieldRequired(
-    field: ActionFieldSchema,
-    values: Record<string, unknown>,
-): boolean {
-    if (field.required === true) {
-        return true
-    }
-    return field.required_when
-        ? evaluateActionFieldCondition(field.required_when, values)
-        : false
-}
-
-export function resolveActionFieldOptions(
-    field: ActionFieldSchema,
-    values: Record<string, unknown>,
-): readonly ActionFieldOption[] {
-    if (field.options_map) {
-        const parentVal = values[field.options_map.field]
-        const parentKey =
-            parentVal !== null && parentVal !== undefined ? String(parentVal) : ''
-        return field.options_map.options[parentKey] ?? []
-    }
-    return field.options ?? []
-}
-
-function isBulkEditAction(action: ActionSchema): boolean {
-    return (
-        action.bulk_edit === true ||
-        action.key === 'bulk_edit' ||
-        action.fields.some((field) => field.bulk_edit === true)
-    )
-}
-
-function toNonPaginatedQueryState(state: TableQueryState): NonPaginatedTableQueryState {
-    return {
-        sort: state.sort.map((clause) => ({ ...clause })),
-        search: state.search,
-        filters: { ...state.filters },
-        tab: state.tab,
-        filter_presets: [...state.filter_presets],
-        group_by: state.group_by,
-        view: state.view,
-        mode: state.mode,
-        now: state.now,
-        timezone: state.timezone,
-        ...(state.date_start ? { date_start: state.date_start } : {}),
-        ...(state.date_end ? { date_end: state.date_end } : {}),
-        ...(state.date_period ? { date_period: state.date_period } : {}),
-    }
-}
-
-function flattenBulkActionSchemas(items: readonly ActionSchema[]): ActionSchema[] {
-    const flat: ActionSchema[] = []
-    for (const item of items) {
-        if (item.type === 'group') {
-            flat.push(...item.actions)
-        } else {
-            flat.push(item)
-        }
-    }
-    return flat
-}
-
-function buildInitialFieldValues(fields: readonly ActionFieldSchema[]): Record<string, unknown> {
-    const values: Record<string, unknown> = {}
-    for (const field of fields) {
-        if (field.default !== undefined) {
-            values[field.name] = field.default
-        } else if (field.type === 'checkbox') {
-            values[field.name] = false
-        } else {
-            values[field.name] = ''
-        }
-    }
-    return values
-}
-
-function buildQuickCreateFieldValues(
-    fields: readonly ActionFieldSchema[],
-    prefillValues?: Record<string, unknown> | undefined,
-): Record<string, unknown> {
-    const values = buildInitialFieldValues(fields)
-    if (!prefillValues) {
-        return values
-    }
-    for (const field of fields) {
-        if (Object.hasOwn(prefillValues, field.name) && prefillValues[field.name] !== undefined) {
-            values[field.name] = prefillValues[field.name]
-        }
-    }
-    return values
-}
+export {
+    evaluateActionFieldCondition,
+    isActionFieldRequired,
+    isActionFieldVisible,
+    resolveActionFieldOptions,
+} from '../utils/actionFields'
 
 function isQueuedResponse(res: ActionExecutionResponse): res is BulkActionQueuedResponse {
     return 'mode' in res && res.mode === 'queued'
@@ -273,85 +158,7 @@ function isDownloadResponse(res: ActionExecutionResponse): res is ActionDownload
     return 'mode' in res && res.mode === 'download'
 }
 
-function cohortsMatch(
-    rowCohort: Record<string, unknown> | undefined,
-    activeCohort: Record<string, unknown>,
-): boolean {
-    const keys = Object.keys(activeCohort)
-    if (keys.length === 0) {
-        return true
-    }
-    if (!rowCohort) {
-        return false
-    }
-    for (const key of keys) {
-        if (rowCohort[key] !== activeCohort[key]) {
-            return false
-        }
-    }
-    return true
-}
-
-function stripErrorKeyPrefix(key: string, prefixes: readonly string[]): string {
-    for (const prefix of prefixes) {
-        if (key.startsWith(prefix)) {
-            return key.slice(prefix.length)
-        }
-    }
-    return key
-}
-
 const DEFAULT_ACTION_TOAST_DURATION_MS = 3500
-
-async function copyTextToClipboard(text: string): Promise<boolean> {
-    if (
-        typeof navigator !== 'undefined' &&
-        navigator.clipboard &&
-        typeof navigator.clipboard.writeText === 'function'
-    ) {
-        try {
-            await navigator.clipboard.writeText(text)
-            return true
-        } catch {
-            // Fall back to execCommand when Clipboard API is denied or unavailable.
-        }
-    }
-
-    if (
-        typeof document === 'undefined' ||
-        !document.body ||
-        typeof document.execCommand !== 'function'
-    ) {
-        return false
-    }
-
-    const textarea = document.createElement('textarea')
-    textarea.value = text
-    textarea.setAttribute('readonly', '')
-    textarea.setAttribute('aria-hidden', 'true')
-    textarea.style.position = 'fixed'
-    textarea.style.top = '0'
-    textarea.style.left = '-9999px'
-    textarea.style.opacity = '0'
-
-    const previousFocus =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null
-
-    document.body.appendChild(textarea)
-    try {
-        textarea.focus({ preventScroll: true })
-        textarea.select()
-        textarea.setSelectionRange?.(0, text.length)
-        return Boolean(document.execCommand('copy'))
-    } catch {
-        return false
-    } finally {
-        textarea.remove()
-        if (previousFocus?.isConnected) {
-            previousFocus.focus({ preventScroll: true })
-        }
-    }
-}
 
 export function useTableActions<
     TCells extends Record<string, unknown> = Record<string, unknown>,
@@ -381,8 +188,6 @@ export function useTableActions<
     let managedModalSeq = 0
 
     const bulkActionBatch = shallowRef<BulkActionBatchStatus | null>(null)
-    let batchPollTimer: ReturnType<typeof setTimeout> | undefined
-    let batchPollSeq = 0
 
     const undoToasts = shallowRef<readonly UndoToastItem[]>([])
     let undoTicker: ReturnType<typeof setInterval> | undefined
@@ -410,13 +215,6 @@ export function useTableActions<
         printIframes.clear()
     }
 
-    function clearBatchPollTimer(): void {
-        if (batchPollTimer !== undefined) {
-            clearTimeout(batchPollTimer)
-            batchPollTimer = undefined
-        }
-    }
-
     function clearUndoTicker(): void {
         if (undoTicker !== undefined) {
             clearInterval(undoTicker)
@@ -432,18 +230,16 @@ export function useTableActions<
     }
 
     onScopeDispose(() => {
-        clearBatchPollTimer()
         clearUndoTicker()
         clearActionToastTimers()
         clearPrintIframes()
-        batchPollSeq++
         summarySeq++
         actionPropsSeq++
         managedModalSeq++
     })
 
     const flatBulkActions = computed(() =>
-        flattenBulkActionSchemas(options.schema.value.bulk_actions),
+        flattenActions(options.schema.value.bulk_actions),
     )
 
     const bulkActionsWithMatchColumns = computed(() =>
@@ -1190,55 +986,36 @@ export function useTableActions<
         }
     }
 
-    function scheduleNextBatchPoll(statusUrl: string, pollIntervalMs: number, seq: number): void {
-        clearBatchPollTimer()
-        const delay = Math.max(50, pollIntervalMs)
-        batchPollTimer = setTimeout(async () => {
-            if (seq !== batchPollSeq) {
-                return
+    const batchPoller = useStatusPoller<BulkActionBatchStatus>({
+        fetchStatus: (statusUrl) => options.transport.pollActionStatus(statusUrl),
+        isTerminal: (status) => status.status === 'completed' || status.status === 'failed',
+        onProgress: (status) => {
+            bulkActionBatch.value = status
+        },
+        onTerminal: async (status) => {
+            bulkActionBatch.value = status
+            if (status.status === 'completed') {
+                if (status.result) {
+                    await handleActionResult(status.result)
+                } else {
+                    clearSelection()
+                    await options.connection.refresh({ forceWriteConnection: true })
+                }
             }
-            try {
-                const status = await options.transport.pollActionStatus(statusUrl)
-                if (seq !== batchPollSeq) {
-                    return
+        },
+        onError: (errObj) => {
+            if (bulkActionBatch.value) {
+                bulkActionBatch.value = {
+                    ...bulkActionBatch.value,
+                    status: 'failed',
+                    error: errObj.message,
                 }
-                bulkActionBatch.value = status
-                if (status.status === 'completed') {
-                    clearBatchPollTimer()
-                    if (status.result) {
-                        await handleActionResult(status.result)
-                    } else {
-                        clearSelection()
-                        await options.connection.refresh({ forceWriteConnection: true })
-                    }
-                    return
-                }
-                if (status.status === 'failed') {
-                    clearBatchPollTimer()
-                    return
-                }
-                scheduleNextBatchPoll(statusUrl, pollIntervalMs, seq)
-            } catch (err) {
-                if (seq !== batchPollSeq) {
-                    return
-                }
-                clearBatchPollTimer()
-                const msg = err instanceof Error ? err.message : String(err)
-                if (bulkActionBatch.value) {
-                    bulkActionBatch.value = {
-                        ...bulkActionBatch.value,
-                        status: 'failed',
-                        error: msg,
-                    }
-                }
-                options.onError?.(err instanceof Error ? err : new Error(msg))
             }
-        }, delay)
-    }
+            options.onError?.(errObj)
+        },
+    })
 
     function startBatchPolling(queued: BulkActionQueuedResponse): void {
-        clearBatchPollTimer()
-        const seq = ++batchPollSeq
         bulkActionBatch.value = {
             batch_id: queued.batch_id,
             status: queued.status,
@@ -1247,12 +1024,11 @@ export function useTableActions<
             message: null,
             error: null,
         }
-        scheduleNextBatchPoll(queued.status_url, queued.poll_interval_ms, seq)
+        batchPoller.startPolling(queued.status_url, queued.poll_interval_ms)
     }
 
     function dismissBulkActionBatch(): void {
-        clearBatchPollTimer()
-        batchPollSeq++
+        batchPoller.cancelPolling()
         bulkActionBatch.value = null
     }
 

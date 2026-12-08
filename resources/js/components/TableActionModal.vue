@@ -1,14 +1,11 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
+import ActionFieldControl from '@tabula/components/ActionFieldControl.vue'
 import { computed, useTemplateRef } from 'vue'
 import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
-import {
-    isActionFieldRequired,
-    isActionFieldVisible,
-    resolveActionFieldOptions,
-} from '../composables/useTableActions'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
+import { isActionFieldRequired, isActionFieldVisible } from '../utils/actionFields'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { ActionFieldSchema } from '../types/schema'
 
@@ -68,38 +65,10 @@ function setFieldChecked(fieldName: string, event: Event): void {
     }
 }
 
-function getFieldString(fieldName: string): string {
-    const val = tableState.actionModalValues.value[fieldName]
-    if (val === null || val === undefined) {
-        return ''
-    }
-    return String(val)
-}
-
-function getFieldBoolean(fieldName: string): boolean {
-    const val = tableState.actionModalValues.value[fieldName]
-    return val === true || val === 1 || val === '1' || val === 'true'
-}
-
 function updateFieldValue(fieldName: string, value: unknown): void {
     tableState.actionModalValues.value = {
         ...tableState.actionModalValues.value,
         [fieldName]: value,
-    }
-}
-
-function onInputChange(field: ActionFieldSchema, event: Event): void {
-    const target = event.target
-    if (target instanceof HTMLInputElement && target.type === 'checkbox') {
-        updateFieldValue(field.name, target.checked)
-        return
-    }
-    if (
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        target instanceof HTMLSelectElement
-    ) {
-        updateFieldValue(field.name, target.value)
     }
 }
 
@@ -278,84 +247,16 @@ async function onFieldBlur(fieldName: string): Promise<void> {
                         </label>
                     </div>
 
-                    <textarea
-                        v-if="field.type === 'textarea'"
-                        :id="`tabula-action-field-${field.name}`"
-                        :value="getFieldString(field.name)"
-                        :placeholder="field.placeholder ?? undefined"
+                    <ActionFieldControl
+                        :control-id="`tabula-action-field-${field.name}`"
+                        :field="field"
+                        :values="tableState.actionModalValues.value"
                         :disabled="tableState.pendingActionDialog.value.isBulkEdit && !isFieldChecked(field.name)"
-                        :required="isActionFieldRequired(field, tableState.actionModalValues.value)"
-                        :aria-invalid="Boolean(tableState.actionModalErrors.value[field.name]?.length) ? 'true' : undefined"
-                        rows="3"
-                        class="w-full rounded-md border border-tabula-border bg-tabula-surface px-3 py-2 text-sm text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-55"
-                        @input="onInputChange(field, $event)"
+                        :error="tableState.actionModalErrors.value[field.name]?.[0]"
+                        variant="modal"
+                        @update:value="updateFieldValue(field.name, $event)"
                         @blur="onFieldBlur(field.name)"
                     />
-
-                    <select
-                        v-else-if="field.type === 'select'"
-                        :id="`tabula-action-field-${field.name}`"
-                        :value="getFieldString(field.name)"
-                        :disabled="tableState.pendingActionDialog.value.isBulkEdit && !isFieldChecked(field.name)"
-                        :required="isActionFieldRequired(field, tableState.actionModalValues.value)"
-                        :aria-invalid="Boolean(tableState.actionModalErrors.value[field.name]?.length) ? 'true' : undefined"
-                        class="min-h-9 w-full rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-sm text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-55"
-                        @change="onInputChange(field, $event); onFieldBlur(field.name)"
-                    >
-                        <option value="">
-                            {{ field.placeholder ?? 'Select...' }}
-                        </option>
-                        <option
-                            v-for="option in resolveActionFieldOptions(field, tableState.actionModalValues.value)"
-                            :key="option.value"
-                            :value="option.value"
-                        >
-                            {{ option.label }}
-                        </option>
-                    </select>
-
-                    <label
-                        v-else-if="field.type === 'checkbox'"
-                        class="inline-flex min-h-8 cursor-pointer items-center gap-2 text-sm text-tabula-text"
-                    >
-                        <input
-                            :id="`tabula-action-field-${field.name}`"
-                            type="checkbox"
-                            :checked="getFieldBoolean(field.name)"
-                            :disabled="tableState.pendingActionDialog.value.isBulkEdit && !isFieldChecked(field.name)"
-                            class="h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-55"
-                            @change="onInputChange(field, $event); onFieldBlur(field.name)"
-                        />
-                        <span>{{ field.placeholder ?? field.label }}</span>
-                    </label>
-
-                    <input
-                        v-else
-                        :id="`tabula-action-field-${field.name}`"
-                        :type="
-                            field.type === 'number'
-                                ? 'number'
-                                : field.type === 'date'
-                                  ? 'date'
-                                  : 'text'
-                        "
-                        :value="getFieldString(field.name)"
-                        :placeholder="field.placeholder ?? undefined"
-                        :disabled="tableState.pendingActionDialog.value.isBulkEdit && !isFieldChecked(field.name)"
-                        :required="isActionFieldRequired(field, tableState.actionModalValues.value)"
-                        :aria-invalid="Boolean(tableState.actionModalErrors.value[field.name]?.length) ? 'true' : undefined"
-                        class="min-h-9 w-full rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-sm text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-55"
-                        @input="onInputChange(field, $event)"
-                        @blur="onFieldBlur(field.name)"
-                    />
-
-                    <p
-                        v-if="tableState.actionModalErrors.value[field.name]?.[0]"
-                        role="alert"
-                        class="text-xs text-tabula-danger"
-                    >
-                        {{ tableState.actionModalErrors.value[field.name]?.[0] }}
-                    </p>
                 </div>
 
                 <div class="flex items-center justify-end gap-2 pt-2">

@@ -5,6 +5,7 @@ import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
+import { computeProgressPercent } from '../utils/progress'
 
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
@@ -55,10 +56,7 @@ const importColumns = computed(() => props.table.schema.value.imports?.columns ?
 
 const progressPercent = computed(() => {
     const state = props.table.importState.value
-    if (!state.totalRows || state.totalRows <= 0) {
-        return 0
-    }
-    return Math.min(100, Math.round((state.processedRows / state.totalRows) * 100))
+    return computeProgressPercent(state.processedRows, state.totalRows)
 })
 
 function onFileChange(event: Event): void {

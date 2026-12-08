@@ -4,8 +4,8 @@ import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
+import { flattenActions } from '../utils/actionFields'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
-import type { ActionSchema } from '../types/schema'
 
 interface CommandItem {
     id: string
@@ -57,18 +57,6 @@ watch(
 onScopeDispose(() => {
     props.table.registerActiveOverlay('command-palette', false)
 })
-
-function flattenActions(actions: readonly ActionSchema[]): ActionSchema[] {
-    const out: ActionSchema[] = []
-    for (const action of actions) {
-        if (action.type === 'group') {
-            out.push(...flattenActions(action.actions))
-        } else {
-            out.push(action)
-        }
-    }
-    return out
-}
 
 const allCommands = computed<CommandItem[]>(() => {
     const schema = props.table.schema.value

@@ -4,6 +4,7 @@ import {
     insertRowIntoPayload,
     serializeQueryStateKey,
 } from '../transports/types'
+import { cloneQueryState } from '../utils/queryState'
 import type { TransportMode } from '../types/schema'
 import type { TableQueryState } from '../types/state'
 import type {
@@ -250,27 +251,6 @@ function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T
             },
         )
     })
-}
-
-function cloneQueryState(state: TableQueryState): TableQueryState {
-    return {
-        page: state.page,
-        cursor: state.cursor,
-        per_page: state.per_page,
-        sort: state.sort.map((clause) => ({ ...clause })),
-        search: state.search,
-        filters: { ...state.filters },
-        tab: state.tab,
-        filter_presets: [...state.filter_presets],
-        group_by: state.group_by,
-        view: state.view,
-        mode: state.mode,
-        now: state.now,
-        timezone: state.timezone,
-        ...(state.date_start !== undefined ? { date_start: state.date_start } : {}),
-        ...(state.date_end !== undefined ? { date_end: state.date_end } : {}),
-        ...(state.date_period !== undefined ? { date_period: state.date_period } : {}),
-    }
 }
 
 export function createMockTransport<TRow extends TableRow = TableRow>(

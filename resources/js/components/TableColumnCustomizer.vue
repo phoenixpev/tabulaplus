@@ -1,10 +1,12 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, onScopeDispose, shallowRef, watch } from 'vue'
+import { computed, shallowRef } from 'vue'
+import { useOutsideDismiss } from '../composables/useOutsideDismiss'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { ColumnSchema, PinPosition, TableDensity, WrapMode } from '../types/schema'
+import { resolveOrderedSchemaColumns } from '../utils/viewColumns'
 
 const {
     table: tableState,
@@ -44,28 +46,9 @@ const isServerBacked = computed(() => {
     return driver === 'session' || driver === 'database'
 })
 
-const orderedColumns = computed<readonly ColumnSchema[]>(() => {
-    const byKey = new Map<string, ColumnSchema>()
-    for (const col of tableState.schema.value.columns) {
-        byKey.set(col.key, col)
-    }
-
-    const result: ColumnSchema[] = []
-    const seen = new Set<string>()
-    for (const key of tableState.columnOrder.value) {
-        const col = byKey.get(key)
-        if (col) {
-            result.push(col)
-            seen.add(key)
-        }
-    }
-    for (const col of tableState.schema.value.columns) {
-        if (!seen.has(col.key)) {
-            result.push(col)
-        }
-    }
-    return result
-})
+const orderedColumns = computed<readonly ColumnSchema[]>(() =>
+    resolveOrderedSchemaColumns(tableState.schema.value.columns, tableState.columnOrder.value),
+)
 
 function persistIfNeeded(): void {
     if (isServerBacked.value) {
@@ -171,41 +154,12 @@ async function onReset(): Promise<void> {
     await tableState.resetPreferences()
 }
 
-function handleDocumentClick(event: MouseEvent): void {
-    if (!isOpen.value) {
-        return
-    }
-    const target = event.target
-    if (target instanceof Element && target.closest('[data-tabula-column-customizer-root]')) {
-        return
-    }
-    isOpen.value = false
-}
-
-function handleDocumentKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape' && isOpen.value) {
+useOutsideDismiss(isOpen, {
+    isInside: (target) =>
+        target instanceof Element && target.closest('[data-tabula-column-customizer-root]') !== null,
+    onDismiss: () => {
         isOpen.value = false
-    }
-}
-
-watch(isOpen, (open) => {
-    if (typeof document === 'undefined') {
-        return
-    }
-    if (open) {
-        document.addEventListener('click', handleDocumentClick)
-        document.addEventListener('keydown', handleDocumentKeydown)
-    } else {
-        document.removeEventListener('click', handleDocumentClick)
-        document.removeEventListener('keydown', handleDocumentKeydown)
-    }
-})
-
-onScopeDispose(() => {
-    if (typeof document !== 'undefined') {
-        document.removeEventListener('click', handleDocumentClick)
-        document.removeEventListener('keydown', handleDocumentKeydown)
-    }
+    },
 })
 </script>
 
