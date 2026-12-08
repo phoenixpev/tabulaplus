@@ -123,6 +123,37 @@ final class TableBuilder
             return $bucket[$cacheKey];
         }
 
+        $builder = self::buildResolved($table, $config, $request);
+
+        foreach ($builder->columns() as $column) {
+            $column->assertValidEditableConfiguration();
+        }
+
+        $bucket = self::$requestCache[$request] ?? [];
+        $bucket[$cacheKey] = $builder;
+        self::$requestCache[$request] = $bucket;
+
+        return $builder;
+    }
+
+    /**
+     * Resolve columns, filters, actions, preset views, and column sets for diagnostic inspection
+     * without enforcing editable configuration validation or populating the request cache.
+     *
+     * @internal
+     *
+     * @param  AbstractTable<mixed>  $table
+     */
+    public static function resolveForDiagnostics(AbstractTable $table, TableConfig $config, Request $request): self
+    {
+        return self::buildResolved($table, $config, $request);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private static function buildResolved(AbstractTable $table, TableConfig $config, Request $request): self
+    {
         $builder = new self($table, $config, $request);
 
         $plugins = array_merge(
@@ -133,14 +164,6 @@ final class TableBuilder
         foreach ($plugins as $plugin) {
             $plugin->apply($builder, $table, $request);
         }
-
-        foreach ($builder->columns() as $column) {
-            $column->assertValidEditableConfiguration();
-        }
-
-        $bucket = self::$requestCache[$request] ?? [];
-        $bucket[$cacheKey] = $builder;
-        self::$requestCache[$request] = $bucket;
 
         return $builder;
     }
