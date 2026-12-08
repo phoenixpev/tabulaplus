@@ -799,9 +799,9 @@ export const MINIMAL_THEME_UI: DataTableUiClasses = {
     tabsBar: 'px-1 py-1 gap-1 border-b border-tabula-border/50 bg-transparent',
     viewsBar: 'px-1 py-1 gap-1 border-b border-tabula-border/50 bg-transparent',
     bulkBar: 'px-1 py-1 gap-1',
-    thead: 'border-b border-tabula-border/50 bg-transparent text-[11px] font-semibold uppercase tracking-wide text-tabula-muted',
+    thead: 'bg-transparent text-[11px] font-semibold uppercase tracking-wide text-tabula-muted',
     th: 'px-1.5 py-1 text-[11px]',
-    tbody: 'divide-y divide-tabula-border/50 bg-transparent',
+    tbody: 'bg-transparent',
     td: 'px-1.5 py-0.5 text-xs leading-tight',
     pagination: 'flex flex-col gap-1 border-t border-tabula-border/50 bg-transparent px-1 py-1 text-xs sm:flex-row sm:items-center sm:justify-between',
 }

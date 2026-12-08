@@ -16,12 +16,14 @@ import { useTabulaContext } from '../plugin'
 import { normalizeMaxHeight } from '../utils/layout'
 import { useVirtualMeasurement } from '../composables/useVirtualMeasurement'
 import {
+    computeScaledWheelStep,
     computeScrollTopForIndexFloat,
     computeScrollTopForRow,
     computeVirtualLayout,
     computeVirtualMetrics,
     getVirtualGridBridge,
     MAX_VIRTUAL_SCROLL_HEIGHT,
+    normalizeWheelDeltaY,
     VIRTUAL_ROW_HEIGHT_BY_DENSITY,
     type VirtualAnchor,
     type VirtualLayout,
@@ -790,11 +792,23 @@ function getColumnWidthStyle(
         return { width: `${sized}px`, minWidth: `${sized}px` }
     }
     const schema = column.columnDef.meta?.schema
+    if (shouldPreserveColumnWidths.value) {
+        const locked = lockedColumnWidths.value[column.id]
+        if (typeof locked === 'number' && locked > 0) {
+            const schemaMinPx = parseNumericPx(schema?.min_width)
+            const effectiveWidth =
+                schemaMinPx !== null && schemaMinPx > locked ? schemaMinPx : locked
+            return { width: `${effectiveWidth}px`, minWidth: `${effectiveWidth}px` }
+        }
+    }
     if (schema?.width) {
         return {
             width: schema.width,
             ...(schema.min_width ? { minWidth: schema.min_width } : {}),
         }
+    }
+    if (schema?.min_width) {
+        return { minWidth: schema.min_width }
     }
     return undefined
 }
@@ -1152,6 +1166,8 @@ const virtualScrollTop = shallowRef(0)
 const tableScrollWidth = shallowRef(0)
 const measuredUtilWidths = shallowRef<Record<string, number>>({})
 const measuredColumnWidths = shallowRef<Record<string, number>>({})
+const lockedUtilWidths = shallowRef<Record<string, number>>({})
+const lockedColumnWidths = shallowRef<Record<string, number>>({})
 
 /**
  * Rows may have different, user-changeable heights (density, wrap mode, multi-tag cells, expanded
@@ -1185,6 +1201,7 @@ const effectiveViewportHeight = computed<number>(() => {
 const EMPTY_VIRTUAL_METRICS: VirtualLayout = {
     physicalHeight: 0,
     scaleFactor: 1,
+    scrollScale: 1,
     logicalScrollTop: 0,
     visibleStart: 0,
     visibleEnd: 0,
@@ -1201,6 +1218,15 @@ const EMPTY_VIRTUAL_METRICS: VirtualLayout = {
 let stickyAnchor: VirtualAnchor | null = null
 let preservedAnchorFloat: number | null = null
 let lastProgrammaticScrollTop: number | null = null
+let wheelSubpixelRemainder = 0
+let lastWheelAppliedScrollTop: number | null = null
+let lastWheelDirection: -1 | 0 | 1 = 0
+
+function resetWheelTracking(): void {
+    wheelSubpixelRemainder = 0
+    lastWheelAppliedScrollTop = null
+    lastWheelDirection = 0
+}
 let scrollSyncGen = 0
 let pinCorrectionPasses = 0
 const virtualPin = shallowRef<{ index: number; scrollTop: number } | null>(null)
@@ -1404,6 +1430,258 @@ const centerRowByKey = computed(() => {
     return map
 })
 
+const isInitialEmptyFetching = computed<boolean>(() =>
+    isVirtualMode.value
+        ? virtualTotalCount.value === 0 &&
+          tableController.isFetching.value &&
+          !tableController.isLoadingMore.value
+        : tableController.isFetching.value &&
+          !tableController.isLoadingMore.value &&
+          bodyRows.value.length === 0,
+)
+
+const showEmptyState = computed<boolean>(() =>
+    isVirtualMode.value
+        ? virtualTotalCount.value === 0 && !tableController.isFetching.value
+        : bodyRows.value.length === 0 && !isInitialEmptyFetching.value,
+)
+
+const isRefetchingRows = computed<boolean>(
+    () =>
+        tableController.isFetching.value &&
+        !tableController.isLoadingMore.value &&
+        bodyRows.value.length > 0,
+)
+
+const inlineSkeletonRows = computed<
+    Array<{ key: string; kind: 'empty' | 'append'; index: number }>
+>(() => {
+    if (isInitialEmptyFetching.value) {
+        const count = Math.min(
+            Math.max(tableController.queryState.value.per_page || 10, 5),
+            15,
+        )
+        return Array.from({ length: count }, (_, index) => ({
+            key: `empty-sk-${index}`,
+            kind: 'empty' as const,
+            index,
+        }))
+    }
+    if (tableController.isLoadingMore.value) {
+        return Array.from({ length: 4 }, (_, index) => ({
+            key: `append-sk-${index}`,
+            kind: 'append' as const,
+            index,
+        }))
+    }
+    return []
+})
+
+type DisplayBlock =
+    | {
+          id: string
+          kind: 'spacer'
+          position: 'top' | 'bottom'
+          height: number
+      }
+    | {
+          id: string
+          kind: 'group-header'
+          group: TableGroupItem
+      }
+    | {
+          id: string
+          kind: 'row'
+          sectionType: 'top' | 'center' | 'bottom' | 'group'
+          row: Row<ServerTableFeatures, TableRow<TCells>>
+          virtualIndex?: number | undefined
+      }
+    | {
+          id: string
+          kind: 'skeleton'
+          skeletonKind: 'empty' | 'append' | 'virtual'
+          index: number
+      }
+
+const displayBlocks = computed<readonly DisplayBlock[]>(() => {
+    const blocks: DisplayBlock[] = []
+
+    if (isVirtualMode.value && virtualBridge) {
+        const total = virtualTotalCount.value
+        if (total === 0) {
+            for (const skRow of inlineSkeletonRows.value) {
+                blocks.push({
+                    id: skRow.key,
+                    kind: 'skeleton',
+                    skeletonKind: skRow.kind,
+                    index: skRow.index,
+                })
+            }
+            return blocks
+        }
+
+        const _v = virtualBridge.cacheVersion.value
+        void _v
+
+        for (const row of topPinnedRows.value) {
+            blocks.push({
+                id: row.id,
+                kind: 'row',
+                sectionType: 'top',
+                row,
+            })
+        }
+
+        const metrics = virtualMetrics.value
+        blocks.push({
+            id: '_vspacer_top',
+            kind: 'spacer',
+            position: 'top',
+            height: metrics.topSpacerHeight,
+        })
+
+        const rowMap = centerRowByKey.value
+        const pinnedKeys = pinnedRowKeySet.value
+        const boundedEnd = Math.min(total, metrics.renderEnd)
+
+        for (let index = metrics.renderStart; index < boundedEnd; index++) {
+            const loaded = virtualBridge.getLoadedRow(index)
+            if (loaded !== undefined) {
+                if (pinnedKeys.has(loaded._key)) {
+                    continue
+                }
+                const tanstackRow = rowMap.get(loaded._key)
+                if (tanstackRow !== undefined) {
+                    blocks.push({
+                        id: tanstackRow.id,
+                        kind: 'row',
+                        sectionType: 'center',
+                        row: tanstackRow,
+                        virtualIndex: index,
+                    })
+                    continue
+                }
+            }
+            blocks.push({
+                id: `vsk-${index}`,
+                kind: 'skeleton',
+                skeletonKind: 'virtual',
+                index,
+            })
+        }
+
+        blocks.push({
+            id: '_vspacer_bottom',
+            kind: 'spacer',
+            position: 'bottom',
+            height: metrics.bottomSpacerHeight,
+        })
+
+        for (const row of bottomPinnedRows.value) {
+            blocks.push({
+                id: row.id,
+                kind: 'row',
+                sectionType: 'bottom',
+                row,
+            })
+        }
+
+        return blocks
+    }
+
+    for (const section of renderedSections.value) {
+        if (section.group) {
+            blocks.push({
+                id: `grp-${section.group.key}`,
+                kind: 'group-header',
+                group: section.group,
+            })
+        }
+        for (const row of section.rows) {
+            blocks.push({
+                id: row.id,
+                kind: 'row',
+                sectionType: section.sectionType,
+                row,
+            })
+        }
+    }
+
+    for (const skRow of inlineSkeletonRows.value) {
+        blocks.push({
+            id: skRow.key,
+            kind: 'skeleton',
+            skeletonKind: skRow.kind,
+            index: skRow.index,
+        })
+    }
+
+    return blocks
+})
+
+const hasVisibleVirtualSkeletons = computed<boolean>(() =>
+    displayBlocks.value.some((block) => block.kind === 'skeleton' && block.skeletonKind === 'virtual'),
+)
+
+const shouldPreserveColumnWidths = computed<boolean>(
+    () =>
+        isInitialEmptyFetching.value ||
+        isRefetchingRows.value ||
+        tableController.isLoadingMore.value ||
+        hasVisibleVirtualSkeletons.value ||
+        (isVirtualMode.value &&
+            (Object.keys(lockedColumnWidths.value).length > 0 ||
+                Object.keys(lockedUtilWidths.value).length > 0)),
+)
+
+watch(
+    [
+        () => tableController.schema.value.name,
+        () => tableController.schema.value.schema_version,
+        () => visibleLeafColumns.value.map((c) => c.id).join(','),
+        () => tableController.density.value,
+        () => tableController.wrapMode.value,
+        isMinimal,
+    ],
+    () => {
+        if (Object.keys(lockedColumnWidths.value).length > 0) {
+            lockedColumnWidths.value = {}
+        }
+        if (Object.keys(lockedUtilWidths.value).length > 0) {
+            lockedUtilWidths.value = {}
+        }
+    },
+    { flush: 'sync' },
+)
+
+let prevTrackedColumnSizing: Record<string, number> = { ...tableController.columnSizing.value }
+watch(
+    () => tableController.columnSizing.value,
+    (nextSizing) => {
+        const currentLocked = lockedColumnWidths.value
+        if (Object.keys(currentLocked).length === 0) {
+            prevTrackedColumnSizing = { ...nextSizing }
+            return
+        }
+        let nextLocked: Record<string, number> | null = null
+        const allKeys = new Set([
+            ...Object.keys(prevTrackedColumnSizing),
+            ...Object.keys(nextSizing),
+        ])
+        for (const key of allKeys) {
+            if (prevTrackedColumnSizing[key] !== nextSizing[key] && key in currentLocked) {
+                nextLocked ??= { ...currentLocked }
+                delete nextLocked[key]
+            }
+        }
+        if (nextLocked !== null) {
+            lockedColumnWidths.value = nextLocked
+        }
+        prevTrackedColumnSizing = { ...nextSizing }
+    },
+    { deep: true, flush: 'sync' },
+)
+
 const hasHorizontalOverflow = computed<boolean>(
     () =>
         effectiveTopScrollbar.value &&
@@ -1429,9 +1707,35 @@ function measureLayoutMetrics(): void {
     const theadEl = theadRef.value
     const tfootEl = tfootRef.value
 
+    const hasRealDataRows = Boolean(tableEl?.querySelector('tbody tr[data-tabula-row]'))
+    const isStableLoadedState =
+        hasRealDataRows && !isRefetchingRows.value && !isInitialEmptyFetching.value
+
+    let didResetForViewportResize = false
     if (containerEl) {
-        containerClientWidth.value = containerEl.clientWidth
+        const prevContainerClientWidth = containerClientWidth.value
+        const nextContainerClientWidth = containerEl.clientWidth
+        containerClientWidth.value = nextContainerClientWidth
         containerClientHeight.value = containerEl.clientHeight
+
+        if (
+            prevContainerClientWidth > 0 &&
+            nextContainerClientWidth > 0 &&
+            Math.abs(nextContainerClientWidth - prevContainerClientWidth) > 1 &&
+            isStableLoadedState &&
+            !tableController.isLoadingMore.value &&
+            !hasVisibleVirtualSkeletons.value
+        ) {
+            if (
+                Object.keys(lockedColumnWidths.value).length > 0 ||
+                Object.keys(lockedUtilWidths.value).length > 0
+            ) {
+                lockedColumnWidths.value = {}
+                lockedUtilWidths.value = {}
+                didResetForViewportResize = true
+                void nextTick(measureLayoutMetrics)
+            }
+        }
     }
     if (tableEl || containerEl) {
         tableScrollWidth.value = Math.max(
@@ -1473,6 +1777,43 @@ function measureLayoutMetrics(): void {
         if (!shallowEqualNumberRecords(measuredColumnWidths.value, nextCols)) {
             measuredColumnWidths.value = nextCols
         }
+
+        if (isStableLoadedState && !didResetForViewportResize) {
+            const nextLockedUtils: Record<string, number> = isVirtualMode.value
+                ? { ...lockedUtilWidths.value }
+                : {}
+            for (const [key, w] of Object.entries(nextUtils)) {
+                const ceiled = Math.ceil(w)
+                nextLockedUtils[key] = isVirtualMode.value
+                    ? Math.max(nextLockedUtils[key] ?? 0, ceiled)
+                    : ceiled
+            }
+            if (!shallowEqualNumberRecords(lockedUtilWidths.value, nextLockedUtils)) {
+                lockedUtilWidths.value = nextLockedUtils
+            }
+
+            const sizing = tableController.columnSizing.value
+            const nextLockedCols: Record<string, number> = isVirtualMode.value
+                ? { ...lockedColumnWidths.value }
+                : {}
+            for (const key of Object.keys(nextLockedCols)) {
+                if (sizing[key] !== undefined) {
+                    delete nextLockedCols[key]
+                }
+            }
+            for (const [key, w] of Object.entries(nextCols)) {
+                if (sizing[key] !== undefined) {
+                    continue
+                }
+                const ceiled = Math.ceil(w)
+                nextLockedCols[key] = isVirtualMode.value
+                    ? Math.max(nextLockedCols[key] ?? 0, ceiled)
+                    : ceiled
+            }
+            if (!shallowEqualNumberRecords(lockedColumnWidths.value, nextLockedCols)) {
+                lockedColumnWidths.value = nextLockedCols
+            }
+        }
     } else {
         theadHeight.value = 0
     }
@@ -1502,6 +1843,8 @@ watch(
         theadRef,
         tfootRef,
         visibleLeafColumns,
+        () => tableController.schema.value.name,
+        () => tableController.schema.value.schema_version,
         () => tableController.columnPinning.value,
         () => tableController.columnSizing.value,
         () => tableController.density.value,
@@ -1545,6 +1888,20 @@ watch(
         }
     },
     { flush: 'post', immediate: true },
+)
+
+watch(
+    [
+        isInitialEmptyFetching,
+        isRefetchingRows,
+        hasVisibleVirtualSkeletons,
+        () => tableController.isLoadingMore.value,
+        () => bodyRows.value.length,
+    ],
+    () => {
+        measureLayoutMetrics()
+    },
+    { flush: 'post' },
 )
 
 // Measure rendered virtual rows after every render (a pass that changes heights re-renders the
@@ -1730,6 +2087,7 @@ function flushVirtualScroll(): void {
         return
     }
     lastProgrammaticScrollTop = null
+    resetWheelTracking()
     preservedAnchorFloat = null
     const pin = virtualPin.value
     if (pin !== null && Math.abs(nextTop - pin.scrollTop) > 2) {
@@ -1744,6 +2102,7 @@ function applyVirtualScrollTop(
     nextScrollTop: number,
     options: { clampToDomMaxScroll?: boolean } = {},
 ): void {
+    resetWheelTracking()
     const clamped = Math.max(0, nextScrollTop)
     lastProgrammaticScrollTop = clamped
     virtualScrollTop.value = clamped
@@ -1773,6 +2132,7 @@ function scrollToVirtualRow(index: number): void {
     if (!virtualBridge) {
         return
     }
+    resetWheelTracking()
     const nextTop = computeScrollTopForRow({
         index,
         total: virtualBridge.total.value,
@@ -1799,6 +2159,7 @@ function revealVirtualRow(index: number): void {
     if (!virtualBridge) {
         return
     }
+    resetWheelTracking()
     if (isVirtualRowFullyVisible(index)) {
         return
     }
@@ -1838,6 +2199,7 @@ function revealVirtualRow(index: number): void {
 
 function resetVirtualScroll(): void {
     cancelVirtualScrollRaf()
+    resetWheelTracking()
     stickyAnchor = null
     virtualPin.value = null
     preservedAnchorFloat = null
@@ -1884,6 +2246,138 @@ function onTopScrollbarScroll(): void {
         containerEl.scrollLeft = nextLeft
     }
     scheduleSyncReset()
+}
+
+function canElementConsumeVerticalWheel(el: HTMLElement, deltaY: number): boolean {
+    const maxScroll = el.scrollHeight - el.clientHeight
+    if (!Number.isFinite(maxScroll) || maxScroll <= 0.5) {
+        return false
+    }
+    const computedOverflowY =
+        typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+            ? window.getComputedStyle(el).overflowY
+            : ''
+    const overflowY = computedOverflowY || el.style.overflowY
+    const isVerticallyScrollable =
+        overflowY === 'auto' ||
+        overflowY === 'scroll' ||
+        overflowY === 'overlay' ||
+        (el.tagName === 'TEXTAREA' && overflowY !== 'hidden' && overflowY !== 'clip')
+    if (!isVerticallyScrollable) {
+        return false
+    }
+    return (
+        (deltaY < 0 && el.scrollTop > 0.5) ||
+        (deltaY > 0 && el.scrollTop < maxScroll - 0.5)
+    )
+}
+
+function hasScrollableVerticalDescendant(
+    target: EventTarget | null,
+    containerEl: HTMLElement,
+    deltaY: number,
+): boolean {
+    let node: Element | null =
+        target instanceof Element
+            ? target
+            : target instanceof Node
+              ? target.parentElement
+              : null
+
+    while (node && node !== containerEl) {
+        if (node instanceof HTMLElement && canElementConsumeVerticalWheel(node, deltaY)) {
+            return true
+        }
+        node = node.parentElement
+    }
+    return false
+}
+
+function onScrollContainerWheel(event: WheelEvent): void {
+    if (!isVirtualMode.value || !virtualBridge?.isVirtualized.value) {
+        return
+    }
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey) {
+        return
+    }
+    if (
+        !Number.isFinite(event.deltaY) ||
+        event.deltaY === 0 ||
+        (Number.isFinite(event.deltaX) && Math.abs(event.deltaY) < Math.abs(event.deltaX))
+    ) {
+        return
+    }
+    const containerEl = scrollContainerRef.value
+    if (!containerEl) {
+        return
+    }
+    const layout = virtualMetrics.value
+    if (layout.scrollScale <= 1) {
+        return
+    }
+    if (hasScrollableVerticalDescendant(event.target, containerEl, event.deltaY)) {
+        return
+    }
+
+    const logicalDeltaY = normalizeWheelDeltaY(
+        event.deltaY,
+        event.deltaMode,
+        effectiveViewportHeight.value,
+    )
+    if (logicalDeltaY === 0) {
+        return
+    }
+
+    const currentScrollTop = Math.max(0, containerEl.scrollTop)
+    if (
+        lastWheelAppliedScrollTop !== null &&
+        Math.abs(currentScrollTop - lastWheelAppliedScrollTop) > 1
+    ) {
+        resetWheelTracking()
+    }
+
+    const direction: -1 | 1 = logicalDeltaY > 0 ? 1 : -1
+    const directionReversed = lastWheelDirection !== 0 && direction !== lastWheelDirection
+    if (directionReversed) {
+        wheelSubpixelRemainder = 0
+    }
+
+    const domMaxScroll = containerEl.scrollHeight - containerEl.clientHeight
+    const maxPhysical =
+        domMaxScroll > 0
+            ? domMaxScroll
+            : Math.max(0, layout.physicalHeight - effectiveViewportHeight.value)
+
+    const step = computeScaledWheelStep({
+        currentScrollTop,
+        maxPhysicalScrollTop: maxPhysical,
+        logicalDeltaY,
+        scaleFactor: layout.scrollScale,
+        remainder: wheelSubpixelRemainder,
+        directionReversed,
+    })
+
+    if (!step.handled) {
+        wheelSubpixelRemainder = 0
+        lastWheelDirection = 0
+        return
+    }
+
+    event.preventDefault()
+    virtualPin.value = null
+    preservedAnchorFloat = null
+    cancelVirtualScrollRaf()
+    scrollSyncGen++
+    lastProgrammaticScrollTop = step.nextScrollTop
+    virtualScrollTop.value = step.nextScrollTop
+    containerEl.scrollTop = step.nextScrollTop
+    const appliedTop = Math.max(0, containerEl.scrollTop)
+    wheelSubpixelRemainder =
+        step.nextScrollTop <= 0 || step.nextScrollTop >= maxPhysical
+            ? 0
+            : step.nextScrollTop - appliedTop
+    lastWheelAppliedScrollTop = appliedTop
+    lastWheelDirection = direction
 }
 
 function onScrollContainerScroll(): void {
@@ -2119,9 +2613,34 @@ function getLeafCellStyle(
     }
 }
 
-function getLeadingUtilityPinnedStyle(key: LeadingUtilKey): Record<string, string> | undefined {
+const headerBottomBorderClass = computed<string>(() =>
+    isMinimal.value ? 'border-b border-tabula-border/50' : 'border-b border-tabula-border',
+)
+
+function getLockedUtilWidthStyle(
+    key: LeadingUtilKey | 'rowActions',
+): Record<string, string> | undefined {
+    if (!shouldPreserveColumnWidths.value) {
+        return undefined
+    }
+    const locked = lockedUtilWidths.value[key]
+    if (typeof locked !== 'number' || locked <= 0) {
+        return undefined
+    }
+    return { width: `${locked}px`, minWidth: `${locked}px` }
+}
+
+function getLeadingUtilityStyle(key: LeadingUtilKey): Record<string, string> | undefined {
+    const widthStyle = getLockedUtilWidthStyle(key)
     const offset = pinnedLayout.value.leadingOffsets[key]
-    return offset !== undefined ? { insetInlineStart: `${offset}px` } : undefined
+    const pinnedStyle = offset !== undefined ? { insetInlineStart: `${offset}px` } : undefined
+    if (!widthStyle && !pinnedStyle) {
+        return undefined
+    }
+    return {
+        ...(widthStyle ?? {}),
+        ...(pinnedStyle ?? {}),
+    }
 }
 
 function getLeadingUtilityPinnedClass(key: LeadingUtilKey, section: PinnedSection): string {
@@ -2131,9 +2650,17 @@ function getLeadingUtilityPinnedClass(key: LeadingUtilKey, section: PinnedSectio
     return `sticky ${getPinnedZClass(section)} ${getPinnedSurfaceClass(section)} border-e border-tabula-border`
 }
 
-function getRowActionsPinnedStyle(): Record<string, string> | undefined {
+function getRowActionsStyle(): Record<string, string> | undefined {
+    const widthStyle = getLockedUtilWidthStyle('rowActions')
     const offset = pinnedLayout.value.rowActionsOffset
-    return offset !== null ? { insetInlineEnd: `${offset}px` } : undefined
+    const pinnedStyle = offset !== null ? { insetInlineEnd: `${offset}px` } : undefined
+    if (!widthStyle && !pinnedStyle) {
+        return undefined
+    }
+    return {
+        ...(widthStyle ?? {}),
+        ...(pinnedStyle ?? {}),
+    }
 }
 
 function isRowActionsMenuOpen(rowKey: string): boolean {
@@ -2150,195 +2677,6 @@ function getRowActionsPinnedClass(section: PinnedSection, isMenuOpen = false): s
     const zClass = isMenuOpen ? 'z-30' : getPinnedZClass(section)
     return `sticky ${zClass} ${getPinnedSurfaceClass(section)} border-s border-tabula-border`
 }
-
-const isInitialEmptyFetching = computed<boolean>(() =>
-    isVirtualMode.value
-        ? virtualTotalCount.value === 0 &&
-          tableController.isFetching.value &&
-          !tableController.isLoadingMore.value
-        : tableController.isFetching.value &&
-          !tableController.isLoadingMore.value &&
-          bodyRows.value.length === 0,
-)
-
-const showEmptyState = computed<boolean>(() =>
-    isVirtualMode.value
-        ? virtualTotalCount.value === 0 && !tableController.isFetching.value
-        : bodyRows.value.length === 0 && !isInitialEmptyFetching.value,
-)
-
-const isRefetchingRows = computed<boolean>(
-    () =>
-        tableController.isFetching.value &&
-        !tableController.isLoadingMore.value &&
-        bodyRows.value.length > 0,
-)
-
-const inlineSkeletonRows = computed<
-    Array<{ key: string; kind: 'empty' | 'append'; index: number }>
->(() => {
-    if (isInitialEmptyFetching.value) {
-        const count = Math.min(
-            Math.max(tableController.queryState.value.per_page || 10, 5),
-            15,
-        )
-        return Array.from({ length: count }, (_, index) => ({
-            key: `empty-sk-${index}`,
-            kind: 'empty' as const,
-            index,
-        }))
-    }
-    if (tableController.isLoadingMore.value) {
-        return Array.from({ length: 4 }, (_, index) => ({
-            key: `append-sk-${index}`,
-            kind: 'append' as const,
-            index,
-        }))
-    }
-    return []
-})
-
-type DisplayBlock =
-    | {
-          id: string
-          kind: 'spacer'
-          position: 'top' | 'bottom'
-          height: number
-      }
-    | {
-          id: string
-          kind: 'group-header'
-          group: TableGroupItem
-      }
-    | {
-          id: string
-          kind: 'row'
-          sectionType: 'top' | 'center' | 'bottom' | 'group'
-          row: Row<ServerTableFeatures, TableRow<TCells>>
-          virtualIndex?: number | undefined
-      }
-    | {
-          id: string
-          kind: 'skeleton'
-          skeletonKind: 'empty' | 'append' | 'virtual'
-          index: number
-      }
-
-const displayBlocks = computed<readonly DisplayBlock[]>(() => {
-    const blocks: DisplayBlock[] = []
-
-    if (isVirtualMode.value && virtualBridge) {
-        const total = virtualTotalCount.value
-        if (total === 0) {
-            for (const skRow of inlineSkeletonRows.value) {
-                blocks.push({
-                    id: skRow.key,
-                    kind: 'skeleton',
-                    skeletonKind: skRow.kind,
-                    index: skRow.index,
-                })
-            }
-            return blocks
-        }
-
-        const _v = virtualBridge.cacheVersion.value
-        void _v
-
-        for (const row of topPinnedRows.value) {
-            blocks.push({
-                id: row.id,
-                kind: 'row',
-                sectionType: 'top',
-                row,
-            })
-        }
-
-        const metrics = virtualMetrics.value
-        blocks.push({
-            id: '_vspacer_top',
-            kind: 'spacer',
-            position: 'top',
-            height: metrics.topSpacerHeight,
-        })
-
-        const rowMap = centerRowByKey.value
-        const pinnedKeys = pinnedRowKeySet.value
-        const boundedEnd = Math.min(total, metrics.renderEnd)
-
-        for (let index = metrics.renderStart; index < boundedEnd; index++) {
-            const loaded = virtualBridge.getLoadedRow(index)
-            if (loaded !== undefined) {
-                if (pinnedKeys.has(loaded._key)) {
-                    continue
-                }
-                const tanstackRow = rowMap.get(loaded._key)
-                if (tanstackRow !== undefined) {
-                    blocks.push({
-                        id: tanstackRow.id,
-                        kind: 'row',
-                        sectionType: 'center',
-                        row: tanstackRow,
-                        virtualIndex: index,
-                    })
-                    continue
-                }
-            }
-            blocks.push({
-                id: `vsk-${index}`,
-                kind: 'skeleton',
-                skeletonKind: 'virtual',
-                index,
-            })
-        }
-
-        blocks.push({
-            id: '_vspacer_bottom',
-            kind: 'spacer',
-            position: 'bottom',
-            height: metrics.bottomSpacerHeight,
-        })
-
-        for (const row of bottomPinnedRows.value) {
-            blocks.push({
-                id: row.id,
-                kind: 'row',
-                sectionType: 'bottom',
-                row,
-            })
-        }
-
-        return blocks
-    }
-
-    for (const section of renderedSections.value) {
-        if (section.group) {
-            blocks.push({
-                id: `grp-${section.group.key}`,
-                kind: 'group-header',
-                group: section.group,
-            })
-        }
-        for (const row of section.rows) {
-            blocks.push({
-                id: row.id,
-                kind: 'row',
-                sectionType: section.sectionType,
-                row,
-            })
-        }
-    }
-
-    for (const skRow of inlineSkeletonRows.value) {
-        blocks.push({
-            id: skRow.key,
-            kind: 'skeleton',
-            skeletonKind: skRow.kind,
-            index: skRow.index,
-        })
-    }
-
-    return blocks
-})
 
 function getSkeletonBarWidthClass(rowIndex: number, colIndex: number): string {
     return SKELETON_BAR_WIDTH_CLASSES[(rowIndex + colIndex) % SKELETON_BAR_WIDTH_CLASSES.length] ?? 'w-2/3'
@@ -2630,6 +2968,7 @@ onScopeDispose(() => {
     clearResizeTracking()
     disconnectLayoutObserver()
     cancelVirtualScrollRaf()
+    resetWheelTracking()
     unregisterVirtualScroller?.()
     if (syncRafId !== null && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(syncRafId)
@@ -2697,6 +3036,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                 : undefined
         "
         @scroll="onScrollContainerScroll"
+        @wheel="onScrollContainerWheel"
     >
         <p
             v-if="reorderEnabled"
@@ -2710,7 +3050,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
         <table
             ref="tableEl"
             :aria-rowcount="isVirtualMode && virtualTotalCount > 0 ? virtualTotalCount : undefined"
-            class="w-full border-collapse text-start text-sm text-tabula-text"
+            class="w-full border-separate border-spacing-0 text-start text-sm text-tabula-text"
             :class="ui?.table"
         >
             <thead
@@ -2718,10 +3058,10 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                 :class="[
                     isMinimal
                         ? [
-                              'border-b border-tabula-border/50 text-[11px] font-semibold uppercase tracking-wide text-tabula-muted',
+                              'text-[11px] font-semibold uppercase tracking-wide text-tabula-muted',
                               effectiveMaxHeight ? 'bg-tabula-surface' : 'bg-transparent',
                           ]
-                        : 'border-b border-tabula-border bg-tabula-surface-subtle text-xs font-semibold uppercase tracking-wide text-tabula-muted',
+                        : 'bg-tabula-surface-subtle text-xs font-semibold uppercase tracking-wide text-tabula-muted',
                     effectiveMaxHeight ? 'sticky top-0 z-20' : '',
                     ui?.thead,
                 ]"
@@ -2732,11 +3072,12 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                         scope="col"
                         data-tabula-pin-util="reorder"
                         :rowspan="headerGroups.length > 1 ? headerGroups.length : undefined"
-                        :style="getLeadingUtilityPinnedStyle('reorder')"
+                        :style="getLeadingUtilityStyle('reorder')"
                         class="text-center align-middle"
                         :class="[
                             isMinimal ? 'w-14' : 'w-16',
                             densityUtilityHeaderPadding,
+                            headerBottomBorderClass,
                             getLeadingUtilityPinnedClass('reorder', 'thead'),
                             ui?.th,
                         ]"
@@ -2749,11 +3090,12 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                         scope="col"
                         data-tabula-pin-util="rowPinning"
                         :rowspan="headerGroups.length > 1 ? headerGroups.length : undefined"
-                        :style="getLeadingUtilityPinnedStyle('rowPinning')"
+                        :style="getLeadingUtilityStyle('rowPinning')"
                         class="text-center align-middle"
                         :class="[
                             isMinimal ? 'w-7' : 'w-9',
                             densityUtilityHeaderPadding,
+                            headerBottomBorderClass,
                             getLeadingUtilityPinnedClass('rowPinning', 'thead'),
                             ui?.th,
                         ]"
@@ -2766,11 +3108,12 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                         scope="col"
                         data-tabula-pin-util="selection"
                         :rowspan="headerGroups.length > 1 ? headerGroups.length : undefined"
-                        :style="getLeadingUtilityPinnedStyle('selection')"
+                        :style="getLeadingUtilityStyle('selection')"
                         class="text-center align-middle"
                         :class="[
                             isMinimal ? 'w-8' : 'w-10',
                             densitySelectionHeaderPadding,
+                            headerBottomBorderClass,
                             getLeadingUtilityPinnedClass('selection', 'thead'),
                             ui?.th,
                         ]"
@@ -2797,11 +3140,12 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                         scope="col"
                         data-tabula-pin-util="expanding"
                         :rowspan="headerGroups.length > 1 ? headerGroups.length : undefined"
-                        :style="getLeadingUtilityPinnedStyle('expanding')"
+                        :style="getLeadingUtilityStyle('expanding')"
                         class="text-center align-middle"
                         :class="[
                             isMinimal ? 'w-8' : 'w-10',
                             densityUtilityHeaderPadding,
+                            headerBottomBorderClass,
                             getLeadingUtilityPinnedClass('expanding', 'thead'),
                             ui?.th,
                         ]"
@@ -2848,7 +3192,10 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                             header.column.getIsPinned()
                                 ? getPinnedClass(header.column, 'thead')
                                 : 'relative',
-                            header.column.columnDef.meta?.group ? 'border-b border-tabula-border' : '',
+                            header.column.columnDef.meta?.group ||
+                            groupIndex === headerGroups.length - 1
+                                ? headerBottomBorderClass
+                                : '',
                             dragOverColumnKey === header.column.id && dragOverColumnEdge === 'start'
                                 ? 'border-s-2 border-s-tabula-accent'
                                 : dragOverColumnKey === header.column.id && dragOverColumnEdge === 'end'
@@ -3026,9 +3373,14 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                         scope="col"
                         data-tabula-pin-util="rowActions"
                         :rowspan="headerGroups.length > 1 ? headerGroups.length : undefined"
-                        :style="getRowActionsPinnedStyle()"
+                        :style="getRowActionsStyle()"
                         class="whitespace-nowrap text-end align-middle font-semibold"
-                        :class="[densityHeaderPadding, getRowActionsPinnedClass('thead'), ui?.th]"
+                        :class="[
+                            densityHeaderPadding,
+                            headerBottomBorderClass,
+                            getRowActionsPinnedClass('thead'),
+                            ui?.th,
+                        ]"
                     >
                         <span class="sr-only">
                             {{
@@ -3045,44 +3397,48 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                 <tr
                     v-if="showHeaderFiltersRow"
                     data-tabula-filter-header-row
-                    class="border-t normal-case tracking-normal"
+                    class="normal-case tracking-normal"
                     :class="
                         isMinimal
                             ? effectiveMaxHeight
-                                ? 'border-tabula-border/50 bg-tabula-surface'
-                                : 'border-tabula-border/50 bg-transparent'
-                            : 'border-tabula-border bg-tabula-surface'
+                                ? 'bg-tabula-surface'
+                                : 'bg-transparent'
+                            : 'bg-tabula-surface'
                     "
                 >
                     <th
                         v-if="reorderEnabled"
-                        :style="getLeadingUtilityPinnedStyle('reorder')"
+                        :style="getLeadingUtilityStyle('reorder')"
                         :class="[
                             densityUtilityHeaderFilterPadding,
+                            headerBottomBorderClass,
                             getLeadingUtilityPinnedClass('reorder', 'thead-filter'),
                         ]"
                     />
                     <th
                         v-if="rowPinningEnabled"
-                        :style="getLeadingUtilityPinnedStyle('rowPinning')"
+                        :style="getLeadingUtilityStyle('rowPinning')"
                         :class="[
                             densityUtilityHeaderFilterPadding,
+                            headerBottomBorderClass,
                             getLeadingUtilityPinnedClass('rowPinning', 'thead-filter'),
                         ]"
                     />
                     <th
                         v-if="selectionEnabled"
-                        :style="getLeadingUtilityPinnedStyle('selection')"
+                        :style="getLeadingUtilityStyle('selection')"
                         :class="[
                             densitySelectionHeaderFilterPadding,
+                            headerBottomBorderClass,
                             getLeadingUtilityPinnedClass('selection', 'thead-filter'),
                         ]"
                     />
                     <th
                         v-if="expandingEnabled"
-                        :style="getLeadingUtilityPinnedStyle('expanding')"
+                        :style="getLeadingUtilityStyle('expanding')"
                         :class="[
                             densityUtilityHeaderFilterPadding,
+                            headerBottomBorderClass,
                             getLeadingUtilityPinnedClass('expanding', 'thead-filter'),
                         ]"
                     />
@@ -3092,7 +3448,11 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                         :data-tabula-pin-edge="getPinEdgeAttr(col)"
                         :style="getLeafCellStyle(col)"
                         class="align-top font-normal"
-                        :class="[densityHeaderFilterPadding, getPinnedClass(col, 'thead-filter')]"
+                        :class="[
+                            densityHeaderFilterPadding,
+                            headerBottomBorderClass,
+                            getPinnedClass(col, 'thead-filter'),
+                        ]"
                     >
                         <TableFilters
                             v-if="filterByColumnKey.get(col.id)"
@@ -3116,9 +3476,10 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                     </th>
                     <th
                         v-if="rowActionsEnabled"
-                        :style="getRowActionsPinnedStyle()"
+                        :style="getRowActionsStyle()"
                         :class="[
                             densityHeaderFilterPadding,
+                            headerBottomBorderClass,
                             getRowActionsPinnedClass('thead-filter'),
                         ]"
                     />
@@ -3127,19 +3488,19 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                 <tr
                     v-if="showHeaderFiltersRow && unmappedHeaderFilters.length > 0"
                     data-tabula-filter-header-extra
-                    class="border-t normal-case tracking-normal"
+                    class="normal-case tracking-normal"
                     :class="
                         isMinimal
                             ? effectiveMaxHeight
-                                ? 'border-tabula-border/50 bg-tabula-surface'
-                                : 'border-tabula-border/50 bg-transparent'
-                            : 'border-tabula-border bg-tabula-surface'
+                                ? 'bg-tabula-surface'
+                                : 'bg-transparent'
+                            : 'bg-tabula-surface'
                     "
                 >
                     <th
                         :colspan="visibleColumnCount"
                         class="text-start font-normal"
-                        :class="densityUnmappedHeaderFilterPadding"
+                        :class="[densityUnmappedHeaderFilterPadding, headerBottomBorderClass]"
                     >
                         <TableFilters
                             :density="tableController.density.value"
@@ -3167,8 +3528,11 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                 >
                     <th
                         :colspan="visibleColumnCount"
-                        class="border-b border-tabula-border p-0 font-normal"
-                        :class="isMinimal ? 'bg-tabula-surface' : 'bg-tabula-surface-subtle'"
+                        class="p-0 font-normal"
+                        :class="[
+                            headerBottomBorderClass,
+                            isMinimal ? 'bg-tabula-surface' : 'bg-tabula-surface-subtle',
+                        ]"
                     >
                         <div
                             class="sticky start-0 overflow-hidden"
@@ -3193,9 +3557,10 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                 :data-tabula-loading-rows="isRefetchingRows ? 'true' : undefined"
                 :aria-busy="tableController.isFetching.value ? 'true' : undefined"
                 :class="[
+                    '[&>tr:not(:last-child):not([data-tabula-virtual-spacer])>td]:border-b [&>tr:not(:last-child):not([data-tabula-virtual-spacer])>th]:border-b',
                     isMinimal
-                        ? 'divide-y divide-tabula-border/50 bg-transparent'
-                        : 'divide-y divide-tabula-border bg-tabula-surface',
+                        ? '[&>tr:not(:last-child):not([data-tabula-virtual-spacer])>td]:border-tabula-border/50 [&>tr:not(:last-child):not([data-tabula-virtual-spacer])>th]:border-tabula-border/50 bg-transparent'
+                        : '[&>tr:not(:last-child):not([data-tabula-virtual-spacer])>td]:border-tabula-border [&>tr:not(:last-child):not([data-tabula-virtual-spacer])>th]:border-tabula-border bg-tabula-surface',
                     ui?.tbody,
                 ]"
             >
@@ -3303,40 +3668,42 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                             :data-tabula-group-header="block.group.key"
                             class="text-xs font-semibold text-tabula-text"
                             :class="
-                                isMinimal
-                                    ? 'border-b border-tabula-border/50 bg-transparent'
-                                    : 'border-b border-tabula-border bg-tabula-surface-subtle/80'
+                                isMinimal ? 'bg-transparent' : 'bg-tabula-surface-subtle/80'
                             "
                         >
                             <th
                                 v-if="reorderEnabled"
-                                :style="getLeadingUtilityPinnedStyle('reorder')"
+                                :style="getLeadingUtilityStyle('reorder')"
                                 :class="[
                                     densityGroupUtilityHeaderPadding,
+                                    headerBottomBorderClass,
                                     getLeadingUtilityPinnedClass('reorder', 'tbody-group'),
                                 ]"
                             />
                             <th
                                 v-if="rowPinningEnabled"
-                                :style="getLeadingUtilityPinnedStyle('rowPinning')"
+                                :style="getLeadingUtilityStyle('rowPinning')"
                                 :class="[
                                     densityGroupUtilityHeaderPadding,
+                                    headerBottomBorderClass,
                                     getLeadingUtilityPinnedClass('rowPinning', 'tbody-group'),
                                 ]"
                             />
                             <th
                                 v-if="selectionEnabled"
-                                :style="getLeadingUtilityPinnedStyle('selection')"
+                                :style="getLeadingUtilityStyle('selection')"
                                 :class="[
                                     densityGroupSelectionHeaderPadding,
+                                    headerBottomBorderClass,
                                     getLeadingUtilityPinnedClass('selection', 'tbody-group'),
                                 ]"
                             />
                             <th
                                 v-if="expandingEnabled"
-                                :style="getLeadingUtilityPinnedStyle('expanding')"
+                                :style="getLeadingUtilityStyle('expanding')"
                                 :class="[
                                     densityGroupUtilityHeaderPadding,
+                                    headerBottomBorderClass,
                                     getLeadingUtilityPinnedClass('expanding', 'tbody-group'),
                                 ]"
                             />
@@ -3348,6 +3715,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                 class="align-middle"
                                 :class="[
                                     densityGroupHeaderPadding,
+                                    headerBottomBorderClass,
                                     alignmentClass(col.columnDef.meta?.align),
                                     getPinnedClass(col, 'tbody-group'),
                                 ]"
@@ -3394,9 +3762,10 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                             </td>
                             <th
                                 v-if="rowActionsEnabled"
-                                :style="getRowActionsPinnedStyle()"
+                                :style="getRowActionsStyle()"
                                 :class="[
                                     densityGroupHeaderPadding,
+                                    headerBottomBorderClass,
                                     getRowActionsPinnedClass('tbody-group'),
                                 ]"
                             />
@@ -3463,7 +3832,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                     v-if="reorderEnabled"
                                     data-tabula-reorder-cell
                                     aria-roledescription="sortable"
-                                    :style="getLeadingUtilityPinnedStyle('reorder')"
+                                    :style="getLeadingUtilityStyle('reorder')"
                                     class="text-center align-middle"
                                     :class="[
                                         isMinimal ? 'w-14' : 'w-16',
@@ -3516,7 +3885,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                 <td
                                     v-if="rowPinningEnabled"
                                     data-tabula-pin-cell
-                                    :style="getLeadingUtilityPinnedStyle('rowPinning')"
+                                    :style="getLeadingUtilityStyle('rowPinning')"
                                     class="text-center align-middle"
                                     :class="[
                                         isMinimal ? 'w-7' : 'w-9',
@@ -3553,7 +3922,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                 <td
                                     v-if="selectionEnabled"
                                     data-tabula-select-cell
-                                    :style="getLeadingUtilityPinnedStyle('selection')"
+                                    :style="getLeadingUtilityStyle('selection')"
                                     class="text-center align-middle"
                                     :class="[
                                         isMinimal ? 'w-8' : 'w-10',
@@ -3584,7 +3953,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                 <td
                                     v-if="expandingEnabled"
                                     data-tabula-expand-cell
-                                    :style="getLeadingUtilityPinnedStyle('expanding')"
+                                    :style="getLeadingUtilityStyle('expanding')"
                                     class="text-center align-middle"
                                     :class="[
                                         isMinimal ? 'w-8' : 'w-10',
@@ -3714,7 +4083,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                 <td
                                     v-if="rowActionsEnabled"
                                     data-tabula-row-actions
-                                    :style="getRowActionsPinnedStyle()"
+                                    :style="getRowActionsStyle()"
                                     class="whitespace-nowrap text-end align-middle"
                                     :class="[
                                         densityCellPadding,
@@ -4023,7 +4392,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                         >
                             <td
                                 v-if="reorderEnabled"
-                                :style="getLeadingUtilityPinnedStyle('reorder')"
+                                :style="getLeadingUtilityStyle('reorder')"
                                 :class="[
                                     isMinimal ? 'w-14' : 'w-16',
                                     densityUtilityCellPadding,
@@ -4034,7 +4403,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                             </td>
                             <td
                                 v-if="rowPinningEnabled"
-                                :style="getLeadingUtilityPinnedStyle('rowPinning')"
+                                :style="getLeadingUtilityStyle('rowPinning')"
                                 :class="[
                                     isMinimal ? 'w-7' : 'w-9',
                                     densityUtilityCellPadding,
@@ -4045,7 +4414,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                             </td>
                             <td
                                 v-if="selectionEnabled"
-                                :style="getLeadingUtilityPinnedStyle('selection')"
+                                :style="getLeadingUtilityStyle('selection')"
                                 :class="[
                                     isMinimal ? 'w-8' : 'w-10',
                                     densitySelectionCellPadding,
@@ -4056,7 +4425,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                             </td>
                             <td
                                 v-if="expandingEnabled"
-                                :style="getLeadingUtilityPinnedStyle('expanding')"
+                                :style="getLeadingUtilityStyle('expanding')"
                                 :class="[
                                     isMinimal ? 'w-8' : 'w-10',
                                     densityUtilityCellPadding,
@@ -4080,7 +4449,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                             </td>
                             <td
                                 v-if="rowActionsEnabled"
-                                :style="getRowActionsPinnedStyle()"
+                                :style="getRowActionsStyle()"
                                 class="whitespace-nowrap text-end align-middle"
                                 :class="[densityCellPadding, getRowActionsPinnedClass('tbody'), ui?.td]"
                             >
@@ -4099,11 +4468,11 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                 :class="[
                     isMinimal
                         ? [
-                              'border-t border-tabula-border/50',
+                              '[&>tr:first-child>td]:border-t [&>tr:first-child>td]:border-tabula-border/50',
                               effectiveMaxHeight ? 'bg-tabula-surface' : 'bg-transparent',
                           ]
                         : [
-                              'border-t-2 border-tabula-border',
+                              '[&>tr:first-child>td]:border-t-2 [&>tr:first-child>td]:border-tabula-border',
                               effectiveMaxHeight ? 'bg-tabula-surface-subtle' : 'bg-tabula-surface-subtle/80',
                           ],
                     effectiveMaxHeight ? 'sticky bottom-0 z-20' : '',
@@ -4113,7 +4482,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                 <tr>
                     <td
                         v-if="reorderEnabled"
-                        :style="getLeadingUtilityPinnedStyle('reorder')"
+                        :style="getLeadingUtilityStyle('reorder')"
                         :class="[
                             densityUtilitySummaryPadding,
                             getLeadingUtilityPinnedClass('reorder', 'tfoot'),
@@ -4121,7 +4490,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                     />
                     <td
                         v-if="rowPinningEnabled"
-                        :style="getLeadingUtilityPinnedStyle('rowPinning')"
+                        :style="getLeadingUtilityStyle('rowPinning')"
                         :class="[
                             densityUtilitySummaryPadding,
                             getLeadingUtilityPinnedClass('rowPinning', 'tfoot'),
@@ -4129,7 +4498,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                     />
                     <td
                         v-if="selectionEnabled"
-                        :style="getLeadingUtilityPinnedStyle('selection')"
+                        :style="getLeadingUtilityStyle('selection')"
                         :class="[
                             densitySelectionSummaryPadding,
                             getLeadingUtilityPinnedClass('selection', 'tfoot'),
@@ -4137,7 +4506,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                     />
                     <td
                         v-if="expandingEnabled"
-                        :style="getLeadingUtilityPinnedStyle('expanding')"
+                        :style="getLeadingUtilityStyle('expanding')"
                         :class="[
                             densityUtilitySummaryPadding,
                             getLeadingUtilityPinnedClass('expanding', 'tfoot'),
@@ -4181,7 +4550,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                     </td>
                     <td
                         v-if="rowActionsEnabled"
-                        :style="getRowActionsPinnedStyle()"
+                        :style="getRowActionsStyle()"
                         :class="[densitySummaryPadding, getRowActionsPinnedClass('tfoot')]"
                     />
                 </tr>

@@ -1,7 +1,7 @@
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, effectScope, nextTick, ref, type EffectScope } from 'vue'
+import { defineComponent, effectScope, h, nextTick, ref, type EffectScope } from 'vue'
 import DataTable from '../../resources/js/components/DataTable.vue'
 import TableGrid from '../../resources/js/components/TableGrid.vue'
 import TablePagination from '../../resources/js/components/TablePagination.vue'
@@ -19,12 +19,16 @@ import { createInertiaTransport } from '../../resources/js/transports/inertiaTra
 import { createTanStackQueryTransport } from '../../resources/js/transports/tanstackQueryTransport'
 import { buildFlatQueryParams, insertRowIntoPayload } from '../../resources/js/transports/types'
 import {
+    computeScaledWheelStep,
     computeScrollTopForRow,
     computeVirtualLayout,
     computeVirtualMetrics,
+    computeVirtualScrollScale,
     DEFAULT_VIRTUAL_OVERSCAN,
     MAX_VIRTUAL_SCROLL_HEIGHT,
+    normalizeWheelDeltaY,
     VIRTUAL_ROW_HEIGHT_BY_DENSITY,
+    WHEEL_LINE_HEIGHT_PX,
     type VirtualAnchor,
 } from '../../resources/js/utils/virtualScroll'
 import { useVirtualMeasurement } from '../../resources/js/composables/useVirtualMeasurement'
@@ -2462,5 +2466,771 @@ describe('Row Virtualization and Chunked Range Loading', () => {
         // Evicting an uncached index is a no-op
         m.invalidate({ index: 999 })
         expect(m.version.value).toBe(vBefore + 1)
+    })
+
+    it('normalizes wheel deltas and computes exact scaled wheel steps with sub-pixel remainder and boundary chaining', () => {
+        expect(WHEEL_LINE_HEIGHT_PX).toBe(40)
+
+        // normalizeWheelDeltaY across pixel, line, page, and invalid inputs
+        expect(normalizeWheelDeltaY(100, 0, 560)).toBe(100)
+        expect(normalizeWheelDeltaY(-24.5, 0, 560)).toBe(-24.5)
+        expect(normalizeWheelDeltaY(3, 1, 560)).toBe(120)
+        expect(normalizeWheelDeltaY(-2, 1, 560)).toBe(-80)
+        expect(normalizeWheelDeltaY(1, 2, 560)).toBe(560)
+        expect(normalizeWheelDeltaY(-1, 2, 0)).toBe(-1)
+        expect(normalizeWheelDeltaY(-1, 2, -20)).toBe(-1)
+        expect(normalizeWheelDeltaY(0, 0, 560)).toBe(0)
+        expect(normalizeWheelDeltaY(-0, 0, 560)).toBe(0)
+        expect(normalizeWheelDeltaY(Number.NaN, 0, 560)).toBe(0)
+        expect(normalizeWheelDeltaY(Number.POSITIVE_INFINITY, 1, 560)).toBe(0)
+        expect(normalizeWheelDeltaY(10, Number.NaN, 560)).toBe(0)
+        expect(normalizeWheelDeltaY(1, 2, Number.NaN)).toBe(0)
+
+        // computeVirtualScrollScale and VirtualLayout.scrollScale
+        expect(computeVirtualScrollScale({ total: 0, estimate: 63, viewportHeight: 560 })).toBe(1)
+        expect(computeVirtualScrollScale({ total: 500, estimate: 63, viewportHeight: 560 })).toBe(1)
+        expect(
+            computeVirtualScrollScale({
+                total: 1_029_011,
+                estimate: 63,
+                viewportHeight: MAX_VIRTUAL_SCROLL_HEIGHT,
+            }),
+        ).toBe(1)
+
+        const expectedScaledRatio =
+            (1_029_011 * 63 - 560) / (MAX_VIRTUAL_SCROLL_HEIGHT - 560)
+        expect(
+            computeVirtualScrollScale({
+                total: 1_029_011,
+                estimate: 63,
+                viewportHeight: 560,
+            }),
+        ).toBeCloseTo(expectedScaledRatio, 10)
+
+        const emptyLayout = computeVirtualLayout({
+            total: 0,
+            estimate: 63,
+            viewportHeight: 560,
+            scrollTop: 0,
+            heightOf: () => undefined,
+        })
+        expect(emptyLayout.scrollScale).toBe(1)
+
+        const unscaledLayout = computeVirtualLayout({
+            total: 500,
+            estimate: 63,
+            viewportHeight: 560,
+            scrollTop: 0,
+            heightOf: () => undefined,
+        })
+        expect(unscaledLayout.scrollScale).toBe(1)
+
+        const scaledLayout = computeVirtualLayout({
+            total: 1_029_011,
+            estimate: 63,
+            viewportHeight: 560,
+            scrollTop: 0,
+            heightOf: () => undefined,
+        })
+        expect(scaledLayout.scrollScale).toBeCloseTo(expectedScaledRatio, 10)
+
+        // computeScaledWheelStep: basic scaled step
+        const maxPhysical = MAX_VIRTUAL_SCROLL_HEIGHT - 560
+        const singleStep = computeScaledWheelStep({
+            currentScrollTop: 500,
+            maxPhysicalScrollTop: maxPhysical,
+            logicalDeltaY: 100,
+            scaleFactor: expectedScaledRatio,
+            remainder: 0,
+        })
+        expect(singleStep.handled).toBe(true)
+        expect(singleStep.nextScrollTop).toBeCloseTo(500 + 100 / expectedScaledRatio, 10)
+        expect(singleStep.nextRemainder).toBe(0)
+
+        // Sub-pixel accumulation under integer DOM quantization (both down and up)
+        let domScrollTop = 500
+        let remainder = 0
+        for (let i = 0; i < 25; i++) {
+            const step = computeScaledWheelStep({
+                currentScrollTop: domScrollTop,
+                maxPhysicalScrollTop: maxPhysical,
+                logicalDeltaY: 4,
+                scaleFactor: expectedScaledRatio,
+                remainder,
+                directionReversed: false,
+            })
+            expect(step.handled).toBe(true)
+            const applied = Math.floor(step.nextScrollTop)
+            remainder = step.nextScrollTop - applied
+            domScrollTop = applied
+        }
+        // 25 * 4 = 100px logical => ~15.42px physical => domScrollTop advanced by 15px with zero drift
+        expect(domScrollTop).toBe(515)
+        expect(domScrollTop + remainder).toBeCloseTo(500 + 100 / expectedScaledRatio, 10)
+
+        // Upward sub-pixel accumulation with Math.floor DOM quantization (positive residual while scrolling up)
+        remainder = 0
+        for (let i = 0; i < 25; i++) {
+            const step = computeScaledWheelStep({
+                currentScrollTop: domScrollTop,
+                maxPhysicalScrollTop: maxPhysical,
+                logicalDeltaY: -4,
+                scaleFactor: expectedScaledRatio,
+                remainder,
+                directionReversed: false,
+            })
+            expect(step.handled).toBe(true)
+            const applied = Math.floor(step.nextScrollTop)
+            remainder = step.nextScrollTop - applied
+            domScrollTop = applied
+        }
+        expect(domScrollTop).toBe(Math.floor(515 - 100 / expectedScaledRatio))
+        expect(domScrollTop + remainder).toBeCloseTo(515 - 100 / expectedScaledRatio, 10)
+
+        // Direction reversal discards remainder (5-arg sign check and explicit directionReversed flag)
+        const reversedImplicit = computeScaledWheelStep({
+            currentScrollTop: 500,
+            maxPhysicalScrollTop: maxPhysical,
+            logicalDeltaY: -10,
+            scaleFactor: 5,
+            remainder: 0.8,
+        })
+        expect(reversedImplicit.nextScrollTop).toBeCloseTo(498, 10)
+
+        const reversedExplicit = computeScaledWheelStep({
+            currentScrollTop: 500,
+            maxPhysicalScrollTop: maxPhysical,
+            logicalDeltaY: 10,
+            scaleFactor: 5,
+            remainder: 0.8,
+            directionReversed: true,
+        })
+        expect(reversedExplicit.nextScrollTop).toBeCloseTo(502, 10)
+
+        // Boundary and unscaled passthrough
+        expect(
+            computeScaledWheelStep({
+                currentScrollTop: 0,
+                maxPhysicalScrollTop: maxPhysical,
+                logicalDeltaY: -100,
+                scaleFactor: expectedScaledRatio,
+                remainder: 0,
+            }),
+        ).toEqual({ handled: false, nextScrollTop: 0, nextRemainder: 0 })
+
+        expect(
+            computeScaledWheelStep({
+                currentScrollTop: 0.5,
+                maxPhysicalScrollTop: maxPhysical,
+                logicalDeltaY: -100,
+                scaleFactor: expectedScaledRatio,
+                remainder: 0,
+            }),
+        ).toEqual({ handled: false, nextScrollTop: 0.5, nextRemainder: 0 })
+
+        expect(
+            computeScaledWheelStep({
+                currentScrollTop: maxPhysical,
+                maxPhysicalScrollTop: maxPhysical,
+                logicalDeltaY: 100,
+                scaleFactor: expectedScaledRatio,
+                remainder: 0,
+            }),
+        ).toEqual({ handled: false, nextScrollTop: maxPhysical, nextRemainder: 0 })
+
+        expect(
+            computeScaledWheelStep({
+                currentScrollTop: maxPhysical - 0.5,
+                maxPhysicalScrollTop: maxPhysical,
+                logicalDeltaY: 100,
+                scaleFactor: expectedScaledRatio,
+                remainder: 0,
+            }),
+        ).toEqual({ handled: false, nextScrollTop: maxPhysical - 0.5, nextRemainder: 0 })
+
+        // Scrolling inward from boundaries IS handled
+        expect(
+            computeScaledWheelStep({
+                currentScrollTop: 0,
+                maxPhysicalScrollTop: maxPhysical,
+                logicalDeltaY: 100,
+                scaleFactor: expectedScaledRatio,
+                remainder: 0,
+            }).handled,
+        ).toBe(true)
+        expect(
+            computeScaledWheelStep({
+                currentScrollTop: maxPhysical,
+                maxPhysicalScrollTop: maxPhysical,
+                logicalDeltaY: -100,
+                scaleFactor: expectedScaledRatio,
+                remainder: 0,
+            }).handled,
+        ).toBe(true)
+
+        // Unscaled / zero / invalid passthrough
+        expect(
+            computeScaledWheelStep({
+                currentScrollTop: 100,
+                maxPhysicalScrollTop: maxPhysical,
+                logicalDeltaY: 100,
+                scaleFactor: 1,
+                remainder: 0,
+            }),
+        ).toEqual({ handled: false, nextScrollTop: 100, nextRemainder: 0 })
+        expect(
+            computeScaledWheelStep({
+                currentScrollTop: 100,
+                maxPhysicalScrollTop: 0,
+                logicalDeltaY: 100,
+                scaleFactor: 5,
+                remainder: 0,
+            }),
+        ).toEqual({ handled: false, nextScrollTop: 100, nextRemainder: 0 })
+        expect(
+            computeScaledWheelStep({
+                currentScrollTop: 100,
+                maxPhysicalScrollTop: maxPhysical,
+                logicalDeltaY: 0,
+                scaleFactor: 5,
+                remainder: 0,
+            }),
+        ).toEqual({ handled: false, nextScrollTop: 100, nextRemainder: 0 })
+    })
+
+    it('normalizes wheel scroll speed in scaled DataTable without passive warnings, accumulates sub-pixel remainders, and respects boundaries/pin clearing/inner scrollables', async () => {
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        const total = 1_029_011
+        const rowHeight = 63
+        const viewportHeight = 600
+        const maxPhysical = MAX_VIRTUAL_SCROLL_HEIGHT - viewportHeight
+        const expectedScale = computeVirtualScrollScale({
+            total,
+            estimate: rowHeight,
+            viewportHeight,
+        })
+        expect(expectedScale).toBeGreaterThan(6.4)
+        expect(expectedScale).toBeLessThan(6.6)
+
+        const transport = createMockTransport()
+        const payload = createTablePayload({
+            schema: {
+                name: 'wheel_scaled_table',
+                virtualization: { enabled: true, chunk_size: 200, row_height: rowHeight },
+            },
+            rows: makeRowsSlice(0, 200),
+            meta: { total },
+        })
+        transport.setGetHandler((call) =>
+            rangePayload(
+                payload as unknown as TableRefreshPayload,
+                call.rangeOffset ?? 0,
+                call.rangeLimit ?? 200,
+                total,
+            ),
+        )
+
+        // 1) Mounted DataTable: 100px wheel notch advances ~15.4px physical (~1-2 rows) instead of 100px (~10 rows)
+        const dtWrapper = mount(DataTable, {
+            props: { initial: payload, transport, options: { syncUrl: false } },
+        })
+        await flushPromises()
+        await nextTick()
+
+        const dtScrollEl = dtWrapper.find('[data-tabula-scroll-container]').element as HTMLElement
+        const dtGrid = dtWrapper.findComponent(TableGrid)
+        const dtTable = (dtGrid.props() as Record<string, unknown>).table as ReturnType<
+            typeof useServerTable<Record<string, unknown>>
+        >
+        expect(dtTable.virtualWindow.value.start).toBe(0)
+
+        const notchEvent = new WheelEvent('wheel', { deltaY: 100, cancelable: true })
+        dtScrollEl.dispatchEvent(notchEvent)
+        await nextTick()
+
+        expect(notchEvent.defaultPrevented).toBe(true)
+        const expectedSinglePhysical = 100 / expectedScale
+        expect(dtScrollEl.scrollTop).toBeCloseTo(expectedSinglePhysical, 4)
+        expect(dtScrollEl.scrollTop).toBeLessThan(20)
+
+        await waitForRaf()
+        // ~100px logical / 63px rowHeight = ~1.59 rows => visible start advances by 1 row (1..2 rows, not 10+)
+        expect(dtTable.virtualWindow.value.start).toBeGreaterThanOrEqual(1)
+        expect(dtTable.virtualWindow.value.start).toBeLessThanOrEqual(2)
+
+        // Multiple wheel notches advance smoothly by ~1-2 rows each
+        for (let i = 0; i < 4; i++) {
+            const ev = new WheelEvent('wheel', { deltaY: 100, cancelable: true })
+            dtScrollEl.dispatchEvent(ev)
+            expect(ev.defaultPrevented).toBe(true)
+        }
+        await waitForRaf()
+        // 5 * 100 = 500px logical / 63px ≈ 7.94 rows -> start around 7 or 8
+        expect(dtTable.virtualWindow.value.start).toBeGreaterThanOrEqual(7)
+        expect(dtTable.virtualWindow.value.start).toBeLessThanOrEqual(8)
+
+        // Line mode (deltaMode: 1) and page mode (deltaMode: 2)
+        const topBeforeLine = dtScrollEl.scrollTop
+        const lineEvent = new WheelEvent('wheel', { deltaY: 2, deltaMode: 1, cancelable: true })
+        dtScrollEl.dispatchEvent(lineEvent)
+        expect(lineEvent.defaultPrevented).toBe(true)
+        expect(dtScrollEl.scrollTop - topBeforeLine).toBeCloseTo((2 * WHEEL_LINE_HEIGHT_PX) / expectedScale, 4)
+
+        const topBeforePage = dtScrollEl.scrollTop
+        const pageEvent = new WheelEvent('wheel', { deltaY: 1, deltaMode: 2, cancelable: true })
+        dtScrollEl.dispatchEvent(pageEvent)
+        expect(pageEvent.defaultPrevented).toBe(true)
+        expect(dtScrollEl.scrollTop - topBeforePage).toBeCloseTo(viewportHeight / expectedScale, 4)
+
+        dtWrapper.unmount()
+
+        // 2) Mounted TableGrid with integer-quantizing scrollTop setter (Chromium behavior) + boundary/passthrough/inner-scroll/pin clearing
+        const { table } = createScopedTable(payload, { transport, syncUrl: false })
+        const wrapper = mount(TableGrid, {
+            props: { table },
+            slots: {
+                'cell-name': ({ value }: { value: unknown }) =>
+                    h('div', [
+                        h('div', { 'data-test-inner-auto': '', style: { overflowY: 'auto' } }, [
+                            h('span', String(value ?? '')),
+                        ]),
+                        h('div', { 'data-test-inner-visible': '', style: { overflowY: 'visible' } }, [
+                            h('span', String(value ?? '')),
+                        ]),
+                    ]),
+            },
+        })
+        await flushPromises()
+        await nextTick()
+
+        const scrollContainer = wrapper.find('[data-tabula-scroll-container]')
+        const scrollEl = scrollContainer.element as HTMLElement
+
+        let storedScrollTop = 0
+        Object.defineProperty(scrollEl, 'scrollTop', {
+            configurable: true,
+            get() {
+                return storedScrollTop
+            },
+            set(value: number) {
+                storedScrollTop = Math.floor(Math.min(maxPhysical, Math.max(0, value)))
+            },
+        })
+
+        // Repeated small trackpad deltas (4px) advance monotonically without stalling under Math.floor quantization
+        for (let i = 0; i < 25; i++) {
+            const ev = new WheelEvent('wheel', { deltaY: 4, cancelable: true })
+            scrollEl.dispatchEvent(ev)
+            expect(ev.defaultPrevented).toBe(true)
+        }
+        await waitForRaf()
+        expect(scrollEl.scrollTop).toBe(15)
+
+        // Reverse upward with small trackpad deltas (-4px) back down cleanly
+        for (let i = 0; i < 15; i++) {
+            const ev = new WheelEvent('wheel', { deltaY: -4, cancelable: true })
+            scrollEl.dispatchEvent(ev)
+            expect(ev.defaultPrevented).toBe(true)
+        }
+        await waitForRaf()
+        expect(scrollEl.scrollTop).toBe(Math.floor(15 - 60 / expectedScale))
+
+        // Direction reversal discards accumulated positive remainder immediately
+        scrollEl.scrollTop = 200
+        await scrollContainer.trigger('scroll')
+        await waitForRaf()
+        // Accumulate ~0.925px remainder downwards without crossing integer 201
+        for (let i = 0; i < 2; i++) {
+            const ev = new WheelEvent('wheel', { deltaY: 3, cancelable: true })
+            scrollEl.dispatchEvent(ev)
+            expect(ev.defaultPrevented).toBe(true)
+        }
+        expect(scrollEl.scrollTop).toBe(200)
+        // Reversing upwards with -1px must drop scrollTop to 199 immediately (remainder reset to 0)
+        const reverseEv = new WheelEvent('wheel', { deltaY: -1, cancelable: true })
+        scrollEl.dispatchEvent(reverseEv)
+        expect(reverseEv.defaultPrevented).toBe(true)
+        expect(scrollEl.scrollTop).toBe(199)
+
+        // External scroll jump (without waiting for scroll event) resets stale remainder
+        scrollEl.scrollTop = 300
+        await scrollContainer.trigger('scroll')
+        await waitForRaf()
+        for (let i = 0; i < 2; i++) {
+            scrollEl.dispatchEvent(new WheelEvent('wheel', { deltaY: 3, cancelable: true }))
+        }
+        expect(scrollEl.scrollTop).toBe(300)
+        scrollEl.scrollTop = 450
+        const postJumpEv = new WheelEvent('wheel', { deltaY: 4, cancelable: true })
+        scrollEl.dispatchEvent(postJumpEv)
+        expect(postJumpEv.defaultPrevented).toBe(true)
+        // 4 / ~6.483 ≈ 0.617 < 1, so with stale 0.925 remainder wiped, Math.floor stays 450 instead of jumping to 451
+        expect(scrollEl.scrollTop).toBe(450)
+
+        // Boundary passthrough at top (scrollTop = 0, deltaY = -100)
+        scrollEl.scrollTop = 0
+        await scrollContainer.trigger('scroll')
+        await waitForRaf()
+        const topBoundaryEv = new WheelEvent('wheel', { deltaY: -100, cancelable: true })
+        scrollEl.dispatchEvent(topBoundaryEv)
+        expect(topBoundaryEv.defaultPrevented).toBe(false)
+        expect(scrollEl.scrollTop).toBe(0)
+
+        // Boundary passthrough at bottom (scrollTop = maxPhysical, deltaY = 100)
+        scrollEl.scrollTop = maxPhysical
+        await scrollContainer.trigger('scroll')
+        await waitForRaf()
+        const bottomBoundaryEv = new WheelEvent('wheel', { deltaY: 100, cancelable: true })
+        scrollEl.dispatchEvent(bottomBoundaryEv)
+        expect(bottomBoundaryEv.defaultPrevented).toBe(false)
+        expect(scrollEl.scrollTop).toBe(maxPhysical)
+
+        // Horizontal-dominant, pinch-zoom (ctrlKey), metaKey, deltaY === 0, already defaultPrevented
+        scrollEl.scrollTop = 500
+        await scrollContainer.trigger('scroll')
+        await waitForRaf()
+
+        const horizEv = new WheelEvent('wheel', { deltaX: 120, deltaY: 10, cancelable: true })
+        scrollEl.dispatchEvent(horizEv)
+        expect(horizEv.defaultPrevented).toBe(false)
+
+        const ctrlEv = new WheelEvent('wheel', { deltaY: 100, ctrlKey: true, cancelable: true })
+        Object.defineProperty(ctrlEv, 'ctrlKey', { value: true, configurable: true })
+        scrollEl.dispatchEvent(ctrlEv)
+        expect(ctrlEv.defaultPrevented).toBe(false)
+
+        const metaEv = new WheelEvent('wheel', { deltaY: 100, metaKey: true, cancelable: true })
+        Object.defineProperty(metaEv, 'metaKey', { value: true, configurable: true })
+        scrollEl.dispatchEvent(metaEv)
+        expect(metaEv.defaultPrevented).toBe(false)
+
+        const zeroEv = new WheelEvent('wheel', { deltaY: 0, cancelable: true })
+        scrollEl.dispatchEvent(zeroEv)
+        expect(zeroEv.defaultPrevented).toBe(false)
+
+        const prePreventedEv = new WheelEvent('wheel', { deltaY: 100, cancelable: true })
+        prePreventedEv.preventDefault()
+        scrollEl.dispatchEvent(prePreventedEv)
+        expect(scrollEl.scrollTop).toBe(500)
+
+        // Inner scrollable descendant: delegates when it has headroom, chains to table at its boundary,
+        // and ignores non-scrollable overflow-y: visible descendants
+        const innerAuto = wrapper.find('[data-test-inner-auto]').element as HTMLElement
+        const innerAutoText = innerAuto.querySelector('span') as HTMLElement
+        Object.defineProperty(innerAuto, 'scrollHeight', { configurable: true, get: () => 200 })
+        Object.defineProperty(innerAuto, 'clientHeight', { configurable: true, get: () => 100 })
+        innerAuto.scrollTop = 0
+
+        const innerVisible = wrapper.find('[data-test-inner-visible]').element as HTMLElement
+        Object.defineProperty(innerVisible, 'scrollHeight', { configurable: true, get: () => 200 })
+        Object.defineProperty(innerVisible, 'clientHeight', { configurable: true, get: () => 100 })
+
+        const innerDownEv = new WheelEvent('wheel', { deltaY: 50, cancelable: true, bubbles: true })
+        ;(innerAutoText.firstChild ?? innerAutoText).dispatchEvent(innerDownEv)
+        expect(innerDownEv.defaultPrevented).toBe(false)
+        expect(scrollEl.scrollTop).toBe(500)
+
+        innerAuto.scrollTop = 100
+        const innerAtBottomDownEv = new WheelEvent('wheel', { deltaY: 50, cancelable: true, bubbles: true })
+        innerAutoText.dispatchEvent(innerAtBottomDownEv)
+        expect(innerAtBottomDownEv.defaultPrevented).toBe(true)
+        expect(scrollEl.scrollTop).toBeGreaterThan(500)
+
+        const topAfterChain = scrollEl.scrollTop
+        const innerUpEv = new WheelEvent('wheel', { deltaY: -50, cancelable: true, bubbles: true })
+        innerAutoText.dispatchEvent(innerUpEv)
+        expect(innerUpEv.defaultPrevented).toBe(false)
+        expect(scrollEl.scrollTop).toBe(topAfterChain)
+
+        const visibleChildEv = new WheelEvent('wheel', { deltaY: 50, cancelable: true, bubbles: true })
+        innerVisible.dispatchEvent(visibleChildEv)
+        expect(visibleChildEv.defaultPrevented).toBe(true)
+
+        // Wheel scrolling clears an active scrollToRow pin so it does not snap back
+        table.scrollToRow(50_000)
+        const pinnedScrollTop = scrollEl.scrollTop
+        expect(pinnedScrollTop).toBeGreaterThan(10_000)
+        const wheelAfterPinEv = new WheelEvent('wheel', { deltaY: 100, cancelable: true })
+        scrollEl.dispatchEvent(wheelAfterPinEv)
+        expect(wheelAfterPinEv.defaultPrevented).toBe(true)
+        const afterWheelFromPin = scrollEl.scrollTop
+        expect(afterWheelFromPin).toBeGreaterThan(pinnedScrollTop)
+        await waitForRaf()
+        expect(scrollEl.scrollTop).toBe(afterWheelFromPin)
+
+        wrapper.unmount()
+
+        // 3) Unscaled virtualized table (total = 500) does NOT intercept wheel events
+        const unscaledPayload = createTablePayload({
+            schema: {
+                name: 'wheel_unscaled_table',
+                virtualization: { enabled: true, chunk_size: 200, row_height: rowHeight },
+            },
+            rows: makeRowsSlice(0, 200),
+            meta: { total: 500 },
+        })
+        const unscaledWrapper = mount(DataTable, {
+            props: { initial: unscaledPayload, transport: createMockTransport(), options: { syncUrl: false } },
+        })
+        await flushPromises()
+        const unscaledScrollEl = unscaledWrapper.find('[data-tabula-scroll-container]').element as HTMLElement
+        const unscaledEv = new WheelEvent('wheel', { deltaY: 100, cancelable: true })
+        unscaledScrollEl.dispatchEvent(unscaledEv)
+        expect(unscaledEv.defaultPrevented).toBe(false)
+        unscaledWrapper.unmount()
+
+        // 4) Non-virtualized table does NOT intercept wheel events
+        const nonVirtualPayload = createTablePayload({
+            schema: {
+                name: 'wheel_non_virtual_table',
+                max_height: '600px',
+                virtualization: { enabled: false, chunk_size: 200, row_height: null },
+            },
+            rows: makeRowsSlice(0, 50),
+            meta: { total: 50 },
+        })
+        const nonVirtualWrapper = mount(DataTable, {
+            props: { initial: nonVirtualPayload, transport: createMockTransport(), options: { syncUrl: false } },
+        })
+        await flushPromises()
+        const nonVirtualScrollEl = nonVirtualWrapper.find('[data-tabula-scroll-container]')
+            .element as HTMLElement
+        const nonVirtualEv = new WheelEvent('wheel', { deltaY: 100, cancelable: true })
+        nonVirtualScrollEl.dispatchEvent(nonVirtualEv)
+        expect(nonVirtualEv.defaultPrevented).toBe(false)
+        nonVirtualWrapper.unmount()
+
+        expect(
+            warnSpy.mock.calls.some((args) => args.join(' ').toLowerCase().includes('passive')),
+        ).toBe(false)
+    })
+
+    it('preserves high-water locked leaf & utility widths across virtual skeleton chunks, honors columnSizing shrink, clears on layout changes, and keeps virtual spacers borderless', async () => {
+        let mockColWidths: Record<string, number> = {
+            id: 79.4,
+            region_name: 200.4,
+        }
+        let mockUtilWidths: Record<string, number> = {
+            selection: 40,
+            rowActions: 291.2,
+        }
+
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+            this: HTMLElement,
+        ) {
+            if (this.hasAttribute('data-tabula-row') && this.hasAttribute('data-tabula-virtual-index')) {
+                return { height: 44, width: 1200 } as DOMRect
+            }
+            const colKey = this.getAttribute('data-tabula-col-header')
+            if (colKey && mockColWidths[colKey] !== undefined) {
+                return { width: mockColWidths[colKey], height: 40 } as DOMRect
+            }
+            const utilKey = this.getAttribute('data-tabula-pin-util')
+            if (utilKey && mockUtilWidths[utilKey] !== undefined) {
+                return { width: mockUtilWidths[utilKey], height: 40 } as DOMRect
+            }
+            return { height: 0, width: 0 } as DOMRect
+        })
+
+        const transport = createMockTransport()
+        const deferredByOffset = new Map<number, ReturnType<typeof createDeferred<TableRefreshPayload>>>()
+        const makeRegionRows = (start: number, count: number) =>
+            Array.from({ length: count }, (_, idx) => {
+                const rowNum = start + idx + 1
+                return createTableRow({
+                    _key: `vrow-${rowNum}`,
+                    cells: {
+                        id: rowNum,
+                        region_name: `Region ${rowNum}`,
+                    },
+                })
+            })
+
+        const payload = createTablePayload({
+            schema: {
+                name: 'virtual_width_lock',
+                virtualization: { enabled: true, chunk_size: 200, row_height: 44 },
+                capabilities: {
+                    row_selection: true,
+                    column_pinning: true,
+                    column_resizing: true,
+                    column_visibility: true,
+                    density_toggle: true,
+                },
+                row_actions: [makeEditAction()],
+            },
+            columns: [
+                createColumnSchema({
+                    key: 'id',
+                    label: 'ID',
+                    width: null,
+                    default_pin: 'left',
+                    toggleable: true,
+                }),
+                createColumnSchema({
+                    key: 'region_name',
+                    label: 'Region Name',
+                    width: null,
+                    toggleable: true,
+                }),
+            ],
+            rows: makeRegionRows(0, 200),
+            meta: { total: TOTAL_MILLION_ROWS },
+        })
+
+        transport.setGetHandler((call) => {
+            const offset = call.rangeOffset ?? 0
+            const deferred = createDeferred<TableRefreshPayload>()
+            deferredByOffset.set(offset, deferred)
+            return deferred.promise
+        })
+
+        const { table } = createScopedTable(payload, { transport, syncUrl: false })
+        const wrapper = mount(TableGrid, { props: { table } })
+        await flushPromises()
+        await nextTick()
+
+        // Virtual table uses border-separate border-spacing-0 and keeps spacer rows/cells borderless
+        const tableEl = wrapper.find('table')
+        expect(tableEl.classes()).toContain('border-separate')
+        expect(tableEl.classes()).toContain('border-spacing-0')
+        expect(tableEl.classes()).not.toContain('border-collapse')
+        const topSpacer = wrapper.find('tr[data-tabula-virtual-spacer="top"]')
+        expect(topSpacer.classes()).toContain('border-0!')
+        expect((topSpacer.element as HTMLElement).style.border).toContain('0px')
+        expect(topSpacer.find('td').classes()).toContain('border-0!')
+        expect((topSpacer.find('td').element as HTMLElement).style.border).toContain('0px')
+
+        // Loaded chunk 0 captured Math.ceil widths (80px, 201px, 40px, 292px)
+        const idTh = () => wrapper.find('th[data-tabula-col-header="id"]').element as HTMLElement
+        const regionTh = () =>
+            wrapper.find('th[data-tabula-col-header="region_name"]').element as HTMLElement
+        const actionsTh = () =>
+            wrapper.find('th[data-tabula-pin-util="rowActions"]').element as HTMLElement
+        expect(idTh().style.width).toBe('80px')
+        expect(regionTh().style.width).toBe('201px')
+        expect(regionTh().style.minWidth).toBe('201px')
+        expect(actionsTh().style.width).toBe('292px')
+        expect(actionsTh().style.minWidth).toBe('292px')
+
+        // Scroll to unloaded chunk 2 (offset 400) -> simulate natural intrinsic collapse in mock if unlocked
+        mockColWidths = { id: 48, region_name: 109 }
+        mockUtilWidths = { selection: 40, rowActions: 88 }
+        const scrollContainer = wrapper.find('[data-tabula-scroll-container]')
+        const scrollEl = scrollContainer.element as HTMLElement
+        scrollEl.scrollTop = computeScrollTopForRow({
+            index: 410,
+            total: TOTAL_MILLION_ROWS,
+            rowHeight: 44,
+            viewportHeight: 600,
+        })
+        await scrollContainer.trigger('scroll')
+        await waitForRaf()
+
+        // Virtual skeleton rows render WITHOUT losing locked header/cell widths
+        const vskRows = wrapper.findAll('tr[data-tabula-virtual-skeleton="true"]')
+        expect(vskRows.length).toBeGreaterThan(0)
+        expect(regionTh().style.width).toBe('201px')
+        expect(actionsTh().style.width).toBe('292px')
+        const vskTds = vskRows[0]!.findAll('td')
+        expect(vskTds).toHaveLength(4)
+        expect((vskTds[0]!.element as HTMLElement).style.width).toBe('40px')
+        expect((vskTds[1]!.element as HTMLElement).style.width).toBe('80px')
+        expect((vskTds[2]!.element as HTMLElement).style.width).toBe('201px')
+        expect((vskTds[3]!.element as HTMLElement).style.width).toBe('292px')
+
+        // Resolve chunk 2 with narrower content -> monotonic high-water mark preserves 201px & 292px
+        deferredByOffset.get(400)!.resolve({
+            ...payload,
+            schema: null,
+            data: makeRegionRows(400, 200),
+            meta: {
+                mode: 'none',
+                current_page: 1,
+                per_page: 200,
+                total: TOTAL_MILLION_ROWS,
+                total_is_estimate: false,
+                total_capped: false,
+                last_page: 1,
+                from: 401,
+                to: 600,
+                next_cursor: null,
+                prev_cursor: null,
+                has_more: true,
+                has_previous: true,
+                virtual: { offset: 400, limit: 200, total: TOTAL_MILLION_ROWS },
+            },
+        })
+        await flushPromises()
+        await nextTick()
+        expect(regionTh().style.width).toBe('201px')
+        expect(actionsTh().style.width).toBe('292px')
+
+        // Scroll to chunk 3 (offset 600) where a loaded row expands region_name to 245px -> bumps high-water mark to 245px
+        mockColWidths = { id: 80, region_name: 245 }
+        mockUtilWidths = { selection: 40, rowActions: 292 }
+        scrollEl.scrollTop = computeScrollTopForRow({
+            index: 610,
+            total: TOTAL_MILLION_ROWS,
+            rowHeight: 44,
+            viewportHeight: 600,
+        })
+        await scrollContainer.trigger('scroll')
+        await waitForRaf()
+        deferredByOffset.get(600)!.resolve({
+            ...payload,
+            schema: null,
+            data: makeRegionRows(600, 200),
+            meta: {
+                mode: 'none',
+                current_page: 1,
+                per_page: 200,
+                total: TOTAL_MILLION_ROWS,
+                total_is_estimate: false,
+                total_capped: false,
+                last_page: 1,
+                from: 601,
+                to: 800,
+                next_cursor: null,
+                prev_cursor: null,
+                has_more: true,
+                has_previous: true,
+                virtual: { offset: 600, limit: 200, total: TOTAL_MILLION_ROWS },
+            },
+        })
+        await flushPromises()
+        await nextTick()
+        expect(regionTh().style.width).toBe('245px')
+
+        // Explicit columnSizing allows shrinking region_name below high-water mark without fighting the lock
+        table.columnSizing.value = { region_name: 115 }
+        await nextTick()
+        expect(regionTh().style.width).toBe('115px')
+        expect(actionsTh().style.width).toBe('292px')
+
+        // Changing density clears locked widths and allows re-measuring at new density
+        table.columnSizing.value = {}
+        mockColWidths = { id: 72, region_name: 170 }
+        mockUtilWidths = { selection: 36, rowActions: 250 }
+        table.setDensity('compact')
+        await flushPromises()
+        await nextTick()
+        expect(regionTh().style.width).toBe('170px')
+        expect(actionsTh().style.width).toBe('250px')
+
+        // Changing wrapMode & visible columns also clears locked widths and re-measures
+        mockColWidths = { id: 74, region_name: 145 }
+        table.setWrapMode('wrap')
+        await flushPromises()
+        await nextTick()
+        expect(regionTh().style.width).toBe('145px')
+
+        mockColWidths = { id: 74, region_name: 158 }
+        table.setColumnVisible('id', false)
+        await flushPromises()
+        await nextTick()
+        expect(regionTh().style.width).toBe('158px')
+
+        wrapper.unmount()
     })
 })

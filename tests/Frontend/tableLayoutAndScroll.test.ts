@@ -1,7 +1,9 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { effectScope, nextTick, ref, type EffectScope } from 'vue'
 import DataTable from '../../resources/js/components/DataTable.vue'
+import TableGrid from '../../resources/js/components/TableGrid.vue'
+import { useServerTable } from '../../resources/js/composables/useServerTable'
 import {
     createColumnSchema,
     createFilterSchema,
@@ -1081,5 +1083,550 @@ describe('Table Layout, Zero-Jump Skeletons, Infinite Scroll, Multi-Pinning, Bou
         expect(groupRow0Cell().classes()).toContain('z-10')
         expect(groupRow0Cell().classes()).not.toContain('z-30')
         groupWrapper.unmount()
+    })
+
+    it('honors column min_width when width is unset and preserves leaf & utility widths across refetch, load_more, and initial-empty skeletons', async () => {
+        const resizeObservers = installMockResizeObserver()
+        const scopes: EffectScope[] = []
+        const makeScopedTable = (...args: Parameters<typeof useServerTable>) => {
+            const scope = effectScope()
+            scopes.push(scope)
+            let table!: ReturnType<typeof useServerTable>
+            scope.run(() => {
+                table = useServerTable(...args)
+            })
+            return table
+        }
+
+        try {
+            // 1) schema.min_width without schema.width applies minWidth on header & body cells
+            const minWidthPayload = createTablePayload({
+                schema: { name: 'min_width_only' },
+                columns: [
+                    createColumnSchema({ key: 'id', label: 'ID', width: null, min_width: '140px' }),
+                    createColumnSchema({
+                        key: 'name',
+                        label: 'Name',
+                        width: '220px',
+                        min_width: '160px',
+                    }),
+                    createColumnSchema({ key: 'notes', label: 'Notes', width: null, min_width: null }),
+                ],
+                rows: [
+                    createTableRow({
+                        _key: 'r1',
+                        cells: { id: 1, name: 'Alpha', notes: 'Note' },
+                    }),
+                ],
+            })
+            const minTable = makeScopedTable(minWidthPayload, {
+                transport: createMockTransport(),
+                syncUrl: false,
+            })
+            const minWrapper = mount(TableGrid, { props: { table: minTable } })
+            await nextTick()
+
+            const idThEl = minWrapper.find('th[data-tabula-col-header="id"]').element as HTMLElement
+            const idTdEl = minWrapper.find('td[data-tabula-cell="id"]').element as HTMLElement
+            const nameThEl = minWrapper.find('th[data-tabula-col-header="name"]').element as HTMLElement
+            const notesThEl = minWrapper.find('th[data-tabula-col-header="notes"]').element as HTMLElement
+
+            expect(idThEl.style.width).toBe('')
+            expect(idThEl.style.minWidth).toBe('140px')
+            expect(idTdEl.style.width).toBe('')
+            expect(idTdEl.style.minWidth).toBe('140px')
+            expect(nameThEl.style.width).toBe('220px')
+            expect(nameThEl.style.minWidth).toBe('160px')
+            expect(notesThEl.style.width).toBe('')
+            expect(notesThEl.style.minWidth).toBe('')
+            minWrapper.unmount()
+
+            // 2) Preserves leaf & utility widths across refetch, empty-fetch skeletons, and loadMore skeletons,
+            //    while honoring explicit columnSizing & layout-change clears
+            let mockColWidths: Record<string, number> = {
+                region_name: 200.4,
+                notes: 160.2,
+            }
+            let mockUtilWidths: Record<string, number> = {
+                reorder: 78.2,
+                rowPinning: 36,
+                selection: 40,
+                expanding: 38.4,
+                rowActions: 291.3,
+            }
+            vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+                this: HTMLElement,
+            ) {
+                const colKey = this.getAttribute('data-tabula-col-header')
+                if (colKey && mockColWidths[colKey] !== undefined) {
+                    return { width: mockColWidths[colKey], height: 40 } as DOMRect
+                }
+                const utilKey = this.getAttribute('data-tabula-pin-util')
+                if (utilKey && mockUtilWidths[utilKey] !== undefined) {
+                    return { width: mockUtilWidths[utilKey], height: 40 } as DOMRect
+                }
+                return { width: 0, height: 0 } as DOMRect
+            })
+
+            const transport = createMockTransport()
+            let nextDeferred: ReturnType<typeof createDeferred<TableRefreshPayload>> | null = null
+            transport.setGetHandler(() => {
+                nextDeferred = createDeferred<TableRefreshPayload>()
+                return nextDeferred.promise
+            })
+
+            const initialPayload = createTablePayload({
+                schema: {
+                    name: 'preserve_widths_table',
+                    pagination_mode: 'load_more',
+                    capabilities: {
+                        reorderable: true,
+                        row_pinning: true,
+                        row_selection: true,
+                        row_expanding: true,
+                        column_resizing: true,
+                        column_visibility: true,
+                        density_toggle: true,
+                    },
+                    row_actions: [makeLeafAction('approve', 'Approve'), makeLeafAction('reject', 'Reject')],
+                },
+                filters: [
+                    createFilterSchema({
+                        key: 'region',
+                        label: 'Region',
+                        type: 'select',
+                        options: [
+                            { value: 'north', label: 'North' },
+                            { value: 'apac', label: 'APAC' },
+                            { value: 'check', label: 'Check' },
+                        ],
+                    }),
+                ],
+                columns: [
+                    createColumnSchema({
+                        key: 'region_name',
+                        label: 'Region',
+                        width: null,
+                        min_width: '120px',
+                        toggleable: true,
+                    }),
+                    createColumnSchema({
+                        key: 'notes',
+                        label: 'Notes',
+                        width: null,
+                        min_width: null,
+                        toggleable: true,
+                    }),
+                ],
+                rows: [
+                    createTableRow({
+                        _key: 'row-1',
+                        cells: { region_name: 'North America', notes: 'Long text' },
+                    }),
+                ],
+                meta: {
+                    mode: 'load_more',
+                    per_page: 10,
+                    total: null,
+                    next_cursor: 'c2',
+                    prev_cursor: null,
+                    has_more: true,
+                    has_previous: false,
+                },
+            })
+
+            const initialSource = ref(initialPayload)
+            const table = makeScopedTable(() => initialSource.value, { transport, syncUrl: false })
+            const wrapper = mount(TableGrid, { props: { table } })
+            await flushPromises()
+            await nextTick()
+
+            const scrollEl = wrapper.find('[data-tabula-scroll-container]').element as HTMLElement
+            let mockedClientWidth = 1000
+            Object.defineProperty(scrollEl, 'clientWidth', {
+                configurable: true,
+                get: () => mockedClientWidth,
+            })
+
+            resizeObservers.forEach((ro) => ro.trigger())
+            await nextTick()
+
+            // Loaded stable state does NOT lock inline width in non-virtual mode
+            const regionTh = () =>
+                wrapper.find('th[data-tabula-col-header="region_name"]').element as HTMLElement
+            const actionsTh = () =>
+                wrapper.find('th[data-tabula-pin-util="rowActions"]').element as HTMLElement
+            expect(regionTh().style.width).toBe('')
+            expect(regionTh().style.minWidth).toBe('120px')
+
+            // Refetch while rows exist -> locks to Math.ceil(w) and ignores collapsed measurements mid-refetch
+            mockColWidths = { region_name: 109, notes: 80 }
+            mockUtilWidths = {
+                reorder: 50,
+                rowPinning: 24,
+                selection: 40,
+                expanding: 24,
+                rowActions: 88,
+            }
+            table.setFilter('region', 'north')
+            await nextTick()
+
+            expect(wrapper.find('tbody').attributes('data-tabula-loading-rows')).toBe('true')
+            expect(regionTh().style.width).toBe('201px')
+            expect(regionTh().style.minWidth).toBe('201px')
+            expect(actionsTh().style.width).toBe('292px')
+            expect(actionsTh().style.minWidth).toBe('292px')
+            expect((wrapper.find('th[data-tabula-pin-util="reorder"]').element as HTMLElement).style.width).toBe('79px')
+            expect((wrapper.find('th[data-tabula-pin-util="expanding"]').element as HTMLElement).style.width).toBe('39px')
+            const firstBodyTd = wrapper.find('tr[data-tabula-row="row-1"] td[data-tabula-cell="region_name"]')
+                .element as HTMLElement
+            const firstActionsTd = wrapper.find('tr[data-tabula-row="row-1"] td[data-tabula-row-actions]')
+                .element as HTMLElement
+            expect(firstBodyTd.style.width).toBe('201px')
+            expect(firstActionsTd.style.width).toBe('292px')
+
+            // Even if ResizeObserver fires mid-refetch, locked widths are NOT overwritten and NOT cleared on container resize
+            mockedClientWidth = 700
+            resizeObservers.forEach((ro) => ro.trigger())
+            await nextTick()
+            expect(regionTh().style.width).toBe('201px')
+            expect(actionsTh().style.width).toBe('292px')
+            mockedClientWidth = 1000
+
+            // Resolve refetch with empty rows -> transitions to empty state, then subsequent fetch uses empty-sk-* with preserved widths
+            nextDeferred!.resolve({
+                ...initialPayload,
+                schema: null,
+                data: [],
+                meta: {
+                    mode: 'load_more',
+                    per_page: 10,
+                    total: null,
+                    next_cursor: null,
+                    prev_cursor: null,
+                    has_more: false,
+                    has_previous: false,
+                },
+            })
+            await flushPromises()
+            await nextTick()
+            expect(wrapper.findAll('tr[data-tabula-row]')).toHaveLength(0)
+
+            // Trigger new fetch while empty (isInitialEmptyFetching) -> empty-sk-* skeleton cells keep 79/36/40/39/201/161/292px
+            table.clearFilter('region')
+            await nextTick()
+            const emptySkRow = wrapper.find('tr[data-tabula-skeleton-row]')
+            expect(emptySkRow.exists()).toBe(true)
+            const emptySkTds = emptySkRow.findAll('td')
+            expect(emptySkTds).toHaveLength(7)
+            expect((emptySkTds[0]!.element as HTMLElement).style.width).toBe('79px')
+            expect((emptySkTds[1]!.element as HTMLElement).style.width).toBe('36px')
+            expect((emptySkTds[2]!.element as HTMLElement).style.width).toBe('40px')
+            expect((emptySkTds[3]!.element as HTMLElement).style.width).toBe('39px')
+            expect((emptySkTds[4]!.element as HTMLElement).style.width).toBe('201px')
+            expect((emptySkTds[5]!.element as HTMLElement).style.width).toBe('161px')
+            expect((emptySkTds[6]!.element as HTMLElement).style.width).toBe('292px')
+
+            // Resolve with a row whose loaded widths are narrower (180px, 240px)
+            mockColWidths = { region_name: 180, notes: 140 }
+            mockUtilWidths = {
+                reorder: 70,
+                rowPinning: 36,
+                selection: 40,
+                expanding: 36,
+                rowActions: 240,
+            }
+            nextDeferred!.resolve({
+                ...initialPayload,
+                schema: null,
+                data: [
+                    createTableRow({
+                        _key: 'row-2',
+                        cells: { region_name: 'EU', notes: 'Short' },
+                    }),
+                ],
+                meta: {
+                    mode: 'load_more',
+                    per_page: 10,
+                    total: null,
+                    next_cursor: 'c3',
+                    prev_cursor: null,
+                    has_more: true,
+                    has_previous: false,
+                },
+            })
+            await flushPromises()
+            await nextTick()
+
+            // Non-virtualized stable state updates locked widths to latest loaded widths (180px, 240px)
+            // Verify via loadMore -> append-sk-* rows hold 180px & 240px
+            void table.loadMore()
+            await nextTick()
+            const appendSkRow = wrapper.find('tr[data-tabula-load-more-skeleton]')
+            expect(appendSkRow.exists()).toBe(true)
+            const appendSkTds = appendSkRow.findAll('td')
+            expect((appendSkTds[4]!.element as HTMLElement).style.width).toBe('180px')
+            expect((appendSkTds[6]!.element as HTMLElement).style.width).toBe('240px')
+
+            nextDeferred!.resolve({
+                ...initialPayload,
+                schema: null,
+                data: [
+                    createTableRow({
+                        _key: 'row-3',
+                        cells: { region_name: 'APAC', notes: 'More' },
+                    }),
+                ],
+                meta: {
+                    mode: 'load_more',
+                    per_page: 10,
+                    total: null,
+                    next_cursor: null,
+                    prev_cursor: 'c2',
+                    has_more: false,
+                    has_previous: true,
+                },
+            })
+            await flushPromises()
+            await nextTick()
+
+            // Explicit user columnSizing takes precedence & allows shrinking even during loading
+            table.columnSizing.value = { region_name: 95 }
+            await nextTick()
+            expect(regionTh().style.width).toBe('95px')
+            table.setFilter('region', 'apac')
+            await nextTick()
+            expect(regionTh().style.width).toBe('95px')
+            expect((wrapper.find('th[data-tabula-col-header="notes"]').element as HTMLElement).style.width).toBe('140px')
+            nextDeferred!.resolve({
+                ...initialPayload,
+                schema: null,
+                data: [
+                    createTableRow({
+                        _key: 'row-4',
+                        cells: { region_name: 'APAC', notes: 'Updated' },
+                    }),
+                ],
+                meta: {
+                    mode: 'load_more',
+                    per_page: 10,
+                    total: null,
+                    next_cursor: null,
+                    prev_cursor: null,
+                    has_more: false,
+                    has_previous: false,
+                },
+            })
+            await flushPromises()
+            table.columnSizing.value = {}
+            await nextTick()
+
+            // Changing density / wrapMode / visible columns clears locks so next load re-measures cleanly
+            table.setDensity('compact')
+            await nextTick()
+            expect(regionTh().style.width).toBe('')
+            mockColWidths = { region_name: 155, notes: 120 }
+            resizeObservers.forEach((ro) => ro.trigger())
+            await nextTick()
+
+            table.setWrapMode('wrap')
+            await nextTick()
+            mockColWidths = { region_name: 165, notes: 125 }
+            resizeObservers.forEach((ro) => ro.trigger())
+            await nextTick()
+
+            table.setColumnVisible('notes', false)
+            await nextTick()
+            table.setColumnVisible('notes', true)
+            await nextTick()
+
+            // Container clientWidth change > 1px on stable rows resets locked widths and re-measures on nextTick
+            // Also verify locked width < schema.min_width (120px) is clamped up to 120px when schemaMinPx > locked
+            mockColWidths = { region_name: 105, notes: 112 }
+            mockedClientWidth = 760
+            resizeObservers.forEach((ro) => ro.trigger())
+            await nextTick()
+            await nextTick()
+
+            // Trigger filter refetch to observe locked width clamped to schema.min_width (120px)
+            expect(regionTh().style.width).toBe('')
+            table.setFilter('region', 'check')
+            await nextTick()
+            expect(regionTh().style.width).toBe('120px')
+            expect((wrapper.find('th[data-tabula-col-header="notes"]').element as HTMLElement).style.width).toBe('112px')
+
+            nextDeferred!.resolve({
+                ...initialPayload,
+                schema: null,
+                data: [createTableRow({ _key: 'row-5', cells: { region_name: 'Done', notes: 'Ok' } })],
+                meta: {
+                    mode: 'load_more',
+                    per_page: 10,
+                    total: null,
+                    next_cursor: null,
+                    prev_cursor: null,
+                    has_more: false,
+                    has_previous: false,
+                },
+            })
+            await flushPromises()
+
+            // Schema name / schema_version change also clears locks
+            initialSource.value = {
+                ...initialPayload,
+                schema: { ...initialPayload.schema, schema_version: 2 },
+            }
+            await flushPromises()
+            await nextTick()
+            expect(regionTh().style.width).toBe('')
+
+            wrapper.unmount()
+        } finally {
+            while (scopes.length > 0) {
+                scopes.pop()?.stop()
+            }
+        }
+    })
+
+    it('renders table with border-separate border-spacing-0, cell-level borders across thead/tbody/tfoot, and opaque pinned cells without border-collapse', async () => {
+        const payload = createTablePayload({
+            schema: {
+                name: 'border_separate_pin_table',
+                filter_layout: 'header_row',
+                top_scrollbar: true,
+                capabilities: {
+                    row_selection: true,
+                    column_pinning: true,
+                },
+                column_groups: [
+                    { key: 'identity', label: 'Identity', columns: ['id', 'code'] },
+                ],
+                row_actions: [makeLeafAction('open', 'Open')],
+            },
+            columns: [
+                createColumnSchema({ key: 'id', label: 'ID', width: '70px', default_pin: 'left' }),
+                createColumnSchema({ key: 'code', label: 'Code', width: '110px', default_pin: 'left' }),
+                createColumnSchema({ key: 'name', label: 'Name', width: '200px' }),
+                createColumnSchema({ key: 'status', label: 'Status', width: '110px', default_pin: 'right' }),
+            ],
+            filters: [
+                createFilterSchema({
+                    key: 'id',
+                    label: 'ID',
+                    type: 'select',
+                    options: [{ value: '1', label: '1' }],
+                }),
+                createFilterSchema({ key: 'unmapped_flag', label: 'Flag', type: 'boolean' }),
+            ],
+            rows: [
+                createTableRow({ _key: 'r1', cells: { id: 1, code: 'A1', name: 'Alpha', status: 'open' } }),
+                createTableRow({ _key: 'r2', cells: { id: 2, code: 'B2', name: 'Beta', status: 'closed' } }),
+            ],
+            summaries: {
+                id: [{ key: 'count', label: 'Count', value: 2, scope: 'filtered' }],
+            },
+        })
+
+        const wrapper = mount(DataTable, {
+            props: { initial: payload, transport: createMockTransport(), options: { syncUrl: false } },
+        })
+        await flushPromises()
+
+        const tableEl = wrapper.find('table')
+        expect(tableEl.classes()).toContain('border-separate')
+        expect(tableEl.classes()).toContain('border-spacing-0')
+        expect(tableEl.classes()).not.toContain('border-collapse')
+
+        const thead = wrapper.find('thead')
+        expect(thead.classes()).not.toContain('border-b')
+
+        // Grouped header <th> and bottom-most header row <th>s have border-b border-tabula-border
+        const headerRows = wrapper.findAll('thead > tr')
+        const groupHeaderTh = headerRows[0]!.find('th[data-tabula-column-group="identity"]')
+        expect(groupHeaderTh.classes()).toContain('border-b')
+        expect(groupHeaderTh.classes()).toContain('border-tabula-border')
+        // Utility th with rowspan="2" has border-b
+        expect(headerRows[0]!.find('th[data-tabula-pin-util="selection"]').classes()).toContain('border-b')
+        expect(headerRows[0]!.find('th[data-tabula-pin-util="rowActions"]').classes()).toContain('border-b')
+
+        // Bottom-most column header row has border-b on every <th>
+        for (const th of headerRows[1]!.findAll('th')) {
+            expect(th.classes()).toContain('border-b')
+            expect(th.classes()).toContain('border-tabula-border')
+        }
+
+        // Filter header row and extra filter row move border from <tr> (no border-t) onto <th>s (border-b)
+        const filterRow = wrapper.find('tr[data-tabula-filter-header-row]')
+        expect(filterRow.classes()).not.toContain('border-t')
+        for (const th of filterRow.findAll('th')) {
+            expect(th.classes()).toContain('border-b')
+            expect(th.classes()).toContain('border-tabula-border')
+        }
+        const extraFilterRow = wrapper.find('tr[data-tabula-filter-header-extra]')
+        expect(extraFilterRow.classes()).not.toContain('border-t')
+        expect(extraFilterRow.find('th').classes()).toContain('border-b')
+        expect(extraFilterRow.find('th').classes()).toContain('border-tabula-border')
+
+        // Tbody uses cell-level borders instead of divide-y
+        const tbody = wrapper.find('tbody')
+        expect(tbody.classes()).not.toContain('divide-y')
+        expect(tbody.classes()).toContain(
+            '[&>tr:not(:last-child):not([data-tabula-virtual-spacer])>td]:border-b',
+        )
+        expect(tbody.classes()).toContain(
+            '[&>tr:not(:last-child):not([data-tabula-virtual-spacer])>td]:border-tabula-border',
+        )
+
+        // Pinned cells carry opaque surfaces and sticky edge borders
+        const row1 = wrapper.find('tr[data-tabula-row="r1"]')
+        for (const startSelector of ['[data-tabula-select-cell]', '[data-tabula-cell="id"]', '[data-tabula-cell="code"]']) {
+            const cell = row1.find(startSelector)
+            expect(cell.classes()).toContain('sticky')
+            expect(cell.classes()).toContain('bg-tabula-surface')
+            expect(cell.classes()).toContain('border-e')
+            expect(cell.classes()).toContain('border-tabula-border')
+        }
+        for (const endSelector of ['[data-tabula-cell="status"]', '[data-tabula-row-actions]']) {
+            const cell = row1.find(endSelector)
+            expect(cell.classes()).toContain('sticky')
+            expect(cell.classes()).toContain('bg-tabula-surface')
+            expect(cell.classes()).toContain('border-s')
+            expect(cell.classes()).toContain('border-tabula-border')
+        }
+
+        // Tfoot moves border-t-2 onto first row's <td> cells
+        const tfoot = wrapper.find('[data-tabula-tfoot]')
+        expect(tfoot.classes()).not.toContain('border-t-2')
+        expect(tfoot.classes()).toContain('[&>tr:first-child>td]:border-t-2')
+        expect(tfoot.classes()).toContain('[&>tr:first-child>td]:border-tabula-border')
+        wrapper.unmount()
+
+        // Group header rows move border-b off <tr> onto their <th>/<td> cells
+        const groupedPayload = createTablePayload({
+            schema: {
+                name: 'grouped_borders_table',
+                group_by_options: [{ key: 'status', label: 'Status' }],
+                capabilities: { row_selection: true },
+                row_actions: [makeLeafAction('open', 'Open')],
+            },
+            columns: [
+                createColumnSchema({ key: 'name', label: 'Name' }),
+                createColumnSchema({ key: 'status', label: 'Status' }),
+            ],
+            rows: [createTableRow({ _key: 'g1', cells: { name: 'Alpha', status: 'pending' } })],
+            groups: [{ key: 'pending', label: 'Pending', count: 1 }],
+            state: { group_by: 'status' },
+        })
+        const groupedWrapper = mount(DataTable, {
+            props: { initial: groupedPayload, transport: createMockTransport(), options: { syncUrl: false } },
+        })
+        await flushPromises()
+        const groupHdr = groupedWrapper.find('tr[data-tabula-group-header="pending"]')
+        expect(groupHdr.classes()).not.toContain('border-b')
+        for (const cell of groupHdr.findAll('th, td')) {
+            expect(cell.classes()).toContain('border-b')
+            expect(cell.classes()).toContain('border-tabula-border')
+        }
+        groupedWrapper.unmount()
     })
 })
