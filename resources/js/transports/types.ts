@@ -1,3 +1,5 @@
+import { computed, type ComputedRef, type Ref } from 'vue'
+import { appendSerializedQueryEntry } from '../utils/queryState'
 import { sanitizeSafeUrl } from '../utils/url'
 import type { PaginationMode } from '../types/schema'
 import type { TableQueryState } from '../types/state'
@@ -14,12 +16,18 @@ import type {
     ImportPreviewResponse,
     ImportStatusResponse,
     IncludeSection,
+    PaginationMeta,
     RowDetailPayload,
     SetOperationPayload,
+    TableChartSeries,
+    TableDebugTelemetry,
+    TableDynamicPayload,
     TabulaErrorPayload,
+    TableGroupItem,
     TableInitialPayload,
     TableRefreshPayload,
     TableRow,
+    TableSummaries,
 } from '../types/wire'
 import type {
     TableHttpClient,
@@ -139,67 +147,6 @@ export function serializeQueryStateKey(state: TableQueryState): string {
     return JSON.stringify(canonicalizeJsonValue(normalized))
 }
 
-function isEmptyQueryValue(value: unknown): boolean {
-    if (value === null || value === undefined || value === '') {
-        return true
-    }
-
-    if (Array.isArray(value)) {
-        return value.length === 0 || value.every(isEmptyQueryValue)
-    }
-
-    if (typeof value === 'object') {
-        if (
-            'combinator' in value &&
-            'rules' in value &&
-            Array.isArray((value as { rules: unknown }).rules)
-        ) {
-            const rules = (value as { rules: unknown[] }).rules
-            return rules.length === 0 || rules.every(isEmptyQueryValue)
-        }
-        return Object.values(value).every(isEmptyQueryValue)
-    }
-
-    return false
-}
-
-function appendQueryEntry(params: URLSearchParams, key: string, value: unknown): void {
-    if (isEmptyQueryValue(value)) {
-        return
-    }
-
-    if (Array.isArray(value)) {
-        const nonEmpty = value.filter((item) => !isEmptyQueryValue(item))
-        if (nonEmpty.length === 0) {
-            return
-        }
-        if (nonEmpty.some((item) => item !== null && typeof item === 'object')) {
-            nonEmpty.forEach((item, index) => {
-                appendQueryEntry(params, `${key}[${index}]`, item)
-            })
-            return
-        }
-        for (const item of nonEmpty) {
-            params.append(`${key}[]`, String(item))
-        }
-        return
-    }
-
-    if (typeof value === 'object' && value !== null) {
-        for (const [nestedKey, nestedVal] of Object.entries(value)) {
-            appendQueryEntry(params, `${key}[${nestedKey}]`, nestedVal)
-        }
-        return
-    }
-
-    if (typeof value === 'boolean') {
-        params.set(key, value ? '1' : '0')
-        return
-    }
-
-    params.set(key, String(value))
-}
-
 export interface BuildQueryParamsOptions {
     paginationMode?: PaginationMode | undefined
     rangeOffset?: number | undefined
@@ -233,7 +180,7 @@ export function buildFlatQueryParams(
     })
 
     for (const [filterKey, filterVal] of Object.entries(state.filters)) {
-        appendQueryEntry(params, `filters[${filterKey}]`, filterVal)
+        appendSerializedQueryEntry(params, `filters[${filterKey}]`, filterVal)
     }
 
     if (state.tab !== null && state.tab !== '') {
@@ -370,6 +317,72 @@ export function triggerUrlDownload(url: string): void {
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
+}
+
+export interface PayloadBindings<TBoundRow extends TableRow = TableRow> {
+    rows: ComputedRef<readonly TBoundRow[]>
+    dynamic: ComputedRef<TableDynamicPayload>
+    meta: ComputedRef<PaginationMeta>
+    summaries: ComputedRef<TableSummaries>
+    groups: ComputedRef<readonly TableGroupItem[]>
+    charts: ComputedRef<Record<string, TableChartSeries>>
+    debug: ComputedRef<TableDebugTelemetry | null>
+    serverState: ComputedRef<TableQueryState>
+}
+
+export function createPayloadBindings<TBoundRow extends TableRow = TableRow>(
+    payloadRef:
+        | Ref<TableInitialPayload<TBoundRow['cells'], TBoundRow>>
+        | ComputedRef<TableInitialPayload<TBoundRow['cells'], TBoundRow>>,
+): PayloadBindings<TBoundRow> {
+    return {
+        rows: computed(() => payloadRef.value.data),
+        dynamic: computed(() => payloadRef.value.dynamic),
+        meta: computed(() => payloadRef.value.meta),
+        summaries: computed(() => payloadRef.value.summaries),
+        groups: computed(() => payloadRef.value.groups),
+        charts: computed(() => payloadRef.value.charts),
+        debug: computed(() => payloadRef.value.debug),
+        serverState: computed(() => payloadRef.value.state),
+    }
+}
+
+export function patchRowsInPayload<
+    TBoundRow extends TableRow = TableRow,
+    TPayload extends
+        | TableInitialPayload<TBoundRow['cells'], TBoundRow>
+        | TableRefreshPayload<TBoundRow['cells'], TBoundRow> = TableInitialPayload<
+        TBoundRow['cells'],
+        TBoundRow
+    >,
+>(payload: TPayload, nextRows: readonly NoInfer<TBoundRow>[]): TPayload {
+    if (nextRows.length === 0) {
+        return payload
+    }
+
+    const updatesByKey = new Map<string, TBoundRow>()
+    for (const row of nextRows) {
+        updatesByKey.set(row._key, row)
+    }
+
+    let changed = false
+    const nextData = payload.data.map((row) => {
+        const replacement = updatesByKey.get(row._key)
+        if (replacement !== undefined) {
+            changed = true
+            return replacement
+        }
+        return row
+    })
+
+    if (!changed) {
+        return payload
+    }
+
+    return {
+        ...payload,
+        data: nextData,
+    }
 }
 
 export function insertRowIntoPayload<
@@ -564,7 +577,7 @@ export function createBaseTransportWriteMethods(
             }
             if (params.depends) {
                 for (const [key, value] of Object.entries(params.depends)) {
-                    appendQueryEntry(searchParams, `depends[${key}]`, value)
+                    appendSerializedQueryEntry(searchParams, `depends[${key}]`, value)
                 }
             }
 

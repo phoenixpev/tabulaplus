@@ -188,6 +188,16 @@ export default function tabula(options = {}) {
                 return packageFile ?? path.join(packageComponentsDir, subPath)
             }
 
+            // Vite's built-in alias plugin expands `@tabula/components/*` before user `pre` plugins,
+            // so also check for ejected overrides when `resolveId` receives the expanded vendor path.
+            const componentsDirPrefix = packageComponentsDir.endsWith(path.sep)
+                ? packageComponentsDir
+                : `${packageComponentsDir}${path.sep}`
+            if (source.startsWith(componentsDirPrefix) && !source.includes('?')) {
+                const subPath = source.slice(componentsDirPrefix.length)
+                return findExistingComponentFile(ejectedComponentsDir, subPath)
+            }
+
             return null
         },
 

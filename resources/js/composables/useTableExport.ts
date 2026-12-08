@@ -1,13 +1,15 @@
-import { onScopeDispose, shallowRef, type ComputedRef, type Ref } from 'vue'
+import { shallowRef, type ComputedRef, type Ref } from 'vue'
 import {
     generateIdempotencyKey,
     triggerBlobDownload,
     triggerUrlDownload,
 } from '../transports/types'
+import { toNonPaginatedQueryState } from '../utils/queryState'
 import { sanitizeSafeUrl } from '../utils/url'
+import { useStatusPoller } from './useStatusPoller'
 import type { StartExportOptions, TableExportState } from '../types/components'
 import type { TableSchema } from '../types/schema'
-import type { NonPaginatedTableQueryState, TableQueryState } from '../types/state'
+import type { TableQueryState } from '../types/state'
 import type { TableTransport } from '../types/transport'
 import type { ExportRequestPayload, PaginationMeta, TableEndpoints } from '../types/wire'
 
@@ -45,116 +47,65 @@ function createInitialExportState(): TableExportState {
     }
 }
 
-function toNonPaginatedExportQuery(
-    state: TableQueryState,
-): NonPaginatedTableQueryState & { sort: TableQueryState['sort'] } {
-    return {
-        sort: state.sort.map((clause) => ({ ...clause })),
-        search: state.search,
-        filters: { ...state.filters },
-        tab: state.tab,
-        filter_presets: [...state.filter_presets],
-        group_by: state.group_by,
-        view: state.view,
-        mode: state.mode,
-        now: state.now,
-        timezone: state.timezone,
-        ...(state.date_start ? { date_start: state.date_start } : {}),
-        ...(state.date_end ? { date_end: state.date_end } : {}),
-        ...(state.date_period ? { date_period: state.date_period } : {}),
-    }
-}
-
 export function useTableExport(options: UseTableExportOptions): UseTableExportReturn {
     const exportState = shallowRef<TableExportState>(createInitialExportState())
-    let pollTimer: ReturnType<typeof setTimeout> | undefined
-    let pollSeq = 0
 
-    function clearPollTimer(): void {
-        if (pollTimer !== undefined) {
-            clearTimeout(pollTimer)
-            pollTimer = undefined
-        }
-    }
+    const poller = useStatusPoller({
+        fetchStatus: (statusUrl) => options.transport.pollExportStatus(statusUrl),
+        isTerminal: (status) => status.status === 'completed' || status.status === 'failed',
+        onProgress: (status) => {
+            exportState.value = {
+                ...exportState.value,
+                status: 'queued',
+                exportId: status.export_id,
+                processedRows: status.processed_rows,
+                totalRows: status.total_rows,
+            }
+        },
+        onTerminal: (status) => {
+            if (status.status === 'completed') {
+                const safeUrl = sanitizeSafeUrl(status.download_url)
+                exportState.value = {
+                    ...exportState.value,
+                    status: 'ready',
+                    exportId: status.export_id,
+                    processedRows: status.processed_rows,
+                    totalRows: status.total_rows,
+                    downloadUrl: safeUrl || null,
+                    error: null,
+                }
+                if (safeUrl) {
+                    triggerUrlDownload(safeUrl)
+                }
+                return
+            }
+
+            exportState.value = {
+                ...exportState.value,
+                status: 'failed',
+                exportId: status.export_id,
+                processedRows: status.processed_rows,
+                totalRows: status.total_rows,
+                error: status.error ?? 'Export failed.',
+            }
+        },
+        onError: (errObj) => {
+            exportState.value = {
+                ...exportState.value,
+                status: 'failed',
+                error: errObj.message,
+            }
+            options.onError?.(errObj)
+        },
+    })
 
     function cancelExportPolling(): void {
-        clearPollTimer()
-        pollSeq++
+        poller.cancelPolling()
     }
 
     function resetExport(): void {
         cancelExportPolling()
         exportState.value = createInitialExportState()
-    }
-
-    onScopeDispose(cancelExportPolling)
-
-    function schedulePoll(statusUrl: string, intervalMs: number, seq: number): void {
-        clearPollTimer()
-        const delay = Math.max(50, intervalMs)
-        pollTimer = setTimeout(async () => {
-            if (seq !== pollSeq) {
-                return
-            }
-            try {
-                const status = await options.transport.pollExportStatus(statusUrl)
-                if (seq !== pollSeq) {
-                    return
-                }
-
-                if (status.status === 'completed') {
-                    clearPollTimer()
-                    const safeUrl = sanitizeSafeUrl(status.download_url)
-                    exportState.value = {
-                        ...exportState.value,
-                        status: 'ready',
-                        exportId: status.export_id,
-                        processedRows: status.processed_rows,
-                        totalRows: status.total_rows,
-                        downloadUrl: safeUrl || null,
-                        error: null,
-                    }
-                    if (safeUrl) {
-                        triggerUrlDownload(safeUrl)
-                    }
-                    return
-                }
-
-                if (status.status === 'failed') {
-                    clearPollTimer()
-                    exportState.value = {
-                        ...exportState.value,
-                        status: 'failed',
-                        exportId: status.export_id,
-                        processedRows: status.processed_rows,
-                        totalRows: status.total_rows,
-                        error: status.error ?? 'Export failed.',
-                    }
-                    return
-                }
-
-                exportState.value = {
-                    ...exportState.value,
-                    status: 'queued',
-                    exportId: status.export_id,
-                    processedRows: status.processed_rows,
-                    totalRows: status.total_rows,
-                }
-                schedulePoll(statusUrl, intervalMs, seq)
-            } catch (err) {
-                if (seq !== pollSeq) {
-                    return
-                }
-                clearPollTimer()
-                const errObj = err instanceof Error ? err : new Error(String(err))
-                exportState.value = {
-                    ...exportState.value,
-                    status: 'failed',
-                    error: errObj.message,
-                }
-                options.onError?.(errObj)
-            }
-        }, delay)
     }
 
     async function startExport(exportOptions: StartExportOptions): Promise<void> {
@@ -163,8 +114,7 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
             throw new Error('Table export endpoint is not configured.')
         }
 
-        cancelExportPolling()
-        const seq = ++pollSeq
+        const seq = poller.cancelPolling()
 
         const effectiveScope: 'filtered' | 'selected' | 'page' =
             exportOptions.scope === 'selected' && options.selectAllMatching.value
@@ -178,7 +128,7 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
                 : [...options.visibleColumnKeys.value]
             : []
 
-        const baseQuery = toNonPaginatedExportQuery(options.queryState.value)
+        const baseQuery = toNonPaginatedQueryState(options.queryState.value)
         const query: ExportRequestPayload['query'] =
             effectiveScope === 'page'
                 ? {
@@ -222,7 +172,7 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
                 idempotencyKey: generateIdempotencyKey(),
             })
 
-            if (seq !== pollSeq) {
+            if (!poller.isCurrentToken(seq)) {
                 return
             }
 
@@ -261,9 +211,9 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
                 status: 'queued',
                 exportId: response.export_id,
             }
-            schedulePoll(response.status_url, response.poll_interval_ms, seq)
+            poller.startPolling(response.status_url, response.poll_interval_ms)
         } catch (err) {
-            if (seq !== pollSeq) {
+            if (!poller.isCurrentToken(seq)) {
                 return
             }
             const errObj = err instanceof Error ? err : new Error(String(err))

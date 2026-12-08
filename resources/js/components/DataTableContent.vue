@@ -17,7 +17,10 @@ import {
     translate,
 } from '../formatters'
 import { useTabulaContext } from '../plugin'
-import { normalizeMaxHeight } from '../utils/layout'
+import { builtInCellComponents } from '../registry/componentRegistry'
+import { builtInViewModes } from '../registry/viewModeRegistry'
+import { normalizeMaxHeight, resolveMobileBreakpointMaxPx } from '../utils/layout'
+import { getFilterSlotNames, getPrefixedSlotNames } from '../utils/slots'
 import type {
     DataTableEmits,
     DataTableSlots,
@@ -28,51 +31,31 @@ import type { TransportMode } from '../types/schema'
 import type { FilterValue } from '../types/state'
 import type { TableTransport } from '../types/transport'
 import type { TableInitialPayload, TableRow } from '../types/wire'
-import TableActionModal from '@tabula/components/TableActionModal.vue'
-import TableBatchEditBar from '@tabula/components/TableBatchEditBar.vue'
 import TableBulkBar from '@tabula/components/TableBulkBar.vue'
 import TableDebugFooter from '@tabula/components/TableDebugFooter.vue'
 import TableErrorBanner from '@tabula/components/TableErrorBanner.vue'
 import TableFilterChips from '@tabula/components/TableFilterChips.vue'
-import TableFilters from '@tabula/components/TableFilters.vue'
 import TableGrid from '@tabula/components/TableGrid.vue'
-import TableManagedModal from '@tabula/components/TableManagedModal.vue'
-import TableMobileCards from '@tabula/components/TableMobileCards.vue'
 import TablePagination from '@tabula/components/TablePagination.vue'
-import TableQuickCreateRow from '@tabula/components/TableQuickCreateRow.vue'
 import TableTabsBar from '@tabula/components/TableTabsBar.vue'
 import TableToolbar from '@tabula/components/TableToolbar.vue'
 import TableUndoToast from '@tabula/components/TableUndoToast.vue'
-import TableViewsBar from '@tabula/components/TableViewsBar.vue'
 
-const TableExportModal = defineAsyncComponent(() => import('./TableExportModal.vue'))
-const TableImportModal = defineAsyncComponent(() => import('./TableImportModal.vue'))
-const TableSlideOverDrawer = defineAsyncComponent(() => import('./TableSlideOverDrawer.vue'))
-const TableChartStrip = defineAsyncComponent(() => import('./TableChartStrip.vue'))
-const TableCommandPalette = defineAsyncComponent(() => import('./TableCommandPalette.vue'))
-const TableRealtimeBanner = defineAsyncComponent(() => import('./TableRealtimeBanner.vue'))
-const TableRowContextMenu = defineAsyncComponent(() => import('./TableRowContextMenu.vue'))
-const TableCompareRowsModal = defineAsyncComponent(() => import('./TableCompareRowsModal.vue'))
-
-const BREAKPOINT_MAX_WIDTH: Record<string, number> = {
-    sm: 639,
-    md: 767,
-    lg: 1023,
-    xl: 1279,
-    '2xl': 1535,
-}
-
-function resolveMobileBreakpointMaxPx(breakpoint: string | undefined): number {
-    if (!breakpoint) {
-        return 767
-    }
-    const mapped = BREAKPOINT_MAX_WIDTH[breakpoint]
-    if (mapped !== undefined) {
-        return mapped
-    }
-    const parsed = Number.parseInt(breakpoint, 10)
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 767
-}
+const TableActionModal = defineAsyncComponent(() => import('@tabula/components/TableActionModal.vue'))
+const TableBatchEditBar = defineAsyncComponent(() => import('@tabula/components/TableBatchEditBar.vue'))
+const TableFilters = defineAsyncComponent(() => import('@tabula/components/TableFilters.vue'))
+const TableManagedModal = defineAsyncComponent(() => import('@tabula/components/TableManagedModal.vue'))
+const TableMobileCards = defineAsyncComponent(() => import('@tabula/components/TableMobileCards.vue'))
+const TableQuickCreateRow = defineAsyncComponent(() => import('@tabula/components/TableQuickCreateRow.vue'))
+const TableViewsBar = defineAsyncComponent(() => import('@tabula/components/TableViewsBar.vue'))
+const TableExportModal = defineAsyncComponent(() => import('@tabula/components/TableExportModal.vue'))
+const TableImportModal = defineAsyncComponent(() => import('@tabula/components/TableImportModal.vue'))
+const TableSlideOverDrawer = defineAsyncComponent(() => import('@tabula/components/TableSlideOverDrawer.vue'))
+const TableChartStrip = defineAsyncComponent(() => import('@tabula/components/TableChartStrip.vue'))
+const TableCommandPalette = defineAsyncComponent(() => import('@tabula/components/TableCommandPalette.vue'))
+const TableRealtimeBanner = defineAsyncComponent(() => import('@tabula/components/TableRealtimeBanner.vue'))
+const TableRowContextMenu = defineAsyncComponent(() => import('@tabula/components/TableRowContextMenu.vue'))
+const TableCompareRowsModal = defineAsyncComponent(() => import('@tabula/components/TableCompareRowsModal.vue'))
 
 const props = withDefaults(
     defineProps<{
@@ -97,6 +80,8 @@ const slots = defineSlots<DataTableSlots<TCells>>()
 const plugin = useTabulaContext()
 
 const resolvedOptions: UseServerTableOptions<TCells> = {
+    builtInCellComponents,
+    builtInViewModes,
     ...(props.options ?? {}),
     ...(props.transport !== undefined ? { transport: props.transport } : {}),
     ...(props.components !== undefined ? { components: props.components } : {}),
@@ -131,6 +116,11 @@ const infiniteSentinelRef = useTemplateRef<HTMLDivElement>('infiniteSentinelEl')
 const isExportModalOpen = shallowRef(false)
 const isImportModalOpen = shallowRef(false)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
+const hasOpenedActionModal = shallowRef(
+    tableState.pendingInteractionConfirm.value !== null ||
+        tableState.pendingActionDialog.value !== null,
+)
+const hasOpenedManagedModal = shallowRef(tableState.managedModal.value !== null)
 const hasOpenedExport = shallowRef(false)
 const hasOpenedImport = shallowRef(false)
 const hasOpenedCommandPalette = shallowRef(false)
@@ -149,6 +139,28 @@ watch(
     (nextKey) => {
         if (nextKey !== null) {
             hasOpenedDrawer.value = true
+        }
+    },
+    { flush: 'sync' },
+)
+
+watch(
+    () =>
+        tableState.pendingInteractionConfirm.value !== null ||
+        tableState.pendingActionDialog.value !== null,
+    (isOpen) => {
+        if (isOpen) {
+            hasOpenedActionModal.value = true
+        }
+    },
+    { flush: 'sync' },
+)
+
+watch(
+    () => tableState.managedModal.value !== null,
+    (isOpen) => {
+        if (isOpen) {
+            hasOpenedManagedModal.value = true
         }
     },
     { flush: 'sync' },
@@ -280,6 +292,15 @@ const useMobileCards = computed(() => {
     return false
 })
 
+const showViewsBar = computed(() => {
+    const caps = tableState.schema.value.capabilities
+    return (
+        caps.saved_views ||
+        caps.shareable_snapshots ||
+        tableState.views.value.length > 0
+    )
+})
+
 const themeName = computed(() => tableState.schema.value.theme ?? 'default')
 const isMinimal = computed(() => isMinimalTheme(tableState.schema.value))
 const effectiveUi = computed(() =>
@@ -317,18 +338,6 @@ const liveStatusText = computed(() => {
         ? `${total}+ total results`
         : `${total} total results`
 })
-
-function isCellSlotName(name: string): name is `cell-${string}` {
-    return name.startsWith('cell-')
-}
-
-function isHeaderSlotName(name: string): name is `header-${string}` {
-    return name.startsWith('header-')
-}
-
-function isFilterSlotName(name: string): name is `filter-${string}` {
-    return name.startsWith('filter-') && name !== 'filter-chips'
-}
 
 const hasCustomTableViewOverride = computed<boolean>(() => {
     if (tableState.viewMode.value !== 'table') {
@@ -418,32 +427,24 @@ watch(
     { flush: 'post', immediate: true },
 )
 
-function isChartSlotName(name: string): name is `chart-${string}` {
-    return name.startsWith('chart-')
-}
+const chartSlotNames = computed<Array<`chart-${string}`>>(() =>
+    getPrefixedSlotNames(slots, 'chart-'),
+)
+const cellSlotNames = computed<Array<`cell-${string}`>>(() =>
+    getPrefixedSlotNames(slots, 'cell-'),
+)
+const headerSlotNames = computed<Array<`header-${string}`>>(() =>
+    getPrefixedSlotNames(slots, 'header-'),
+)
+const filterSlotNames = computed<Array<`filter-${string}`>>(() =>
+    getFilterSlotNames(slots),
+)
+const summarySlotNames = computed<Array<`summary-${string}`>>(() =>
+    getPrefixedSlotNames(slots, 'summary-'),
+)
 
-function getChartSlotNames(): Array<`chart-${string}`> {
-    return Object.keys(slots).filter(isChartSlotName)
-}
-
-function getCellSlotNames(): Array<`cell-${string}`> {
-    return Object.keys(slots).filter(isCellSlotName)
-}
-
-function getHeaderSlotNames(): Array<`header-${string}`> {
-    return Object.keys(slots).filter(isHeaderSlotName)
-}
-
-function getFilterSlotNames(): Array<`filter-${string}`> {
-    return Object.keys(slots).filter(isFilterSlotName)
-}
-
-function getSummarySlotNames(): Array<`summary-${string}`> {
-    return Object.keys(slots).filter(isSummarySlotName)
-}
-
-function isSummarySlotName(name: string): name is `summary-${string}` {
-    return name.startsWith('summary-')
+function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
+    emit('row-click', row, event)
 }
 
 function onSidebarFilterUpdate(key: string, value: FilterValue): void {
@@ -472,7 +473,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             {{ liveStatusText }}
         </p>
 
-        <TableViewsBar :table="tableState" :ui="effectiveUi" />
+        <TableViewsBar v-if="showViewsBar" :table="tableState" :ui="effectiveUi" />
 
         <TableRealtimeBanner
             v-if="tableState.pendingUpdatesCount.value > 0"
@@ -507,7 +508,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             <template v-if="slots['toolbar-actions']" #toolbar-actions="slotProps">
                 <slot name="toolbar-actions" v-bind="slotProps" />
             </template>
-            <template v-for="slotName in getFilterSlotNames()" #[slotName]="slotProps">
+            <template v-for="slotName in filterSlotNames" #[slotName]="slotProps">
                 <slot :name="slotName" v-bind="slotProps" />
             </template>
         </TableToolbar>
@@ -532,7 +533,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             :table="tableState"
             :ui="effectiveUi"
         >
-            <template v-for="slotName in getChartSlotNames()" #[slotName]="slotProps">
+            <template v-for="slotName in chartSlotNames" #[slotName]="slotProps">
                 <slot :name="slotName" v-bind="slotProps" />
             </template>
         </TableChartStrip>
@@ -616,7 +617,7 @@ function onRootKeydown(event: KeyboardEvent): void {
                     :options-error="tableState.filterOptionsError.value"
                     @update:filter="onSidebarFilterUpdate"
                 >
-                    <template v-for="slotName in getFilterSlotNames()" #[slotName]="slotProps">
+                    <template v-for="slotName in filterSlotNames" #[slotName]="slotProps">
                         <slot :name="slotName" v-bind="slotProps" />
                     </template>
                 </TableFilters>
@@ -628,7 +629,7 @@ function onRootKeydown(event: KeyboardEvent): void {
                     :table="tableState"
                     :components="resolvedOptions.components"
                     :ui="effectiveUi"
-                    @row-click="(row, event) => emit('row-click', row, event)"
+                    @row-click="onRowClick"
                 >
                     <template v-if="slots['mobile-card']" #mobile-card="slotProps">
                         <slot name="mobile-card" v-bind="slotProps" />
@@ -652,19 +653,19 @@ function onRootKeydown(event: KeyboardEvent): void {
                     :ui="effectiveUi"
                     :top-scrollbar="props.topScrollbar"
                     :max-height="props.maxHeight"
-                    @row-click="(row, event) => emit('row-click', row, event)"
+                    @row-click="onRowClick"
                     @row-contextmenu="onRowContextMenu"
                 >
-                    <template v-for="slotName in getCellSlotNames()" #[slotName]="slotProps">
+                    <template v-for="slotName in cellSlotNames" #[slotName]="slotProps">
                         <slot :name="slotName" v-bind="slotProps" />
                     </template>
-                    <template v-for="slotName in getHeaderSlotNames()" #[slotName]="slotProps">
+                    <template v-for="slotName in headerSlotNames" #[slotName]="slotProps">
                         <slot :name="slotName" v-bind="slotProps" />
                     </template>
-                    <template v-for="slotName in getFilterSlotNames()" #[slotName]="slotProps">
+                    <template v-for="slotName in filterSlotNames" #[slotName]="slotProps">
                         <slot :name="slotName" v-bind="slotProps" />
                     </template>
-                    <template v-for="slotName in getSummarySlotNames()" #[slotName]="slotProps">
+                    <template v-for="slotName in summarySlotNames" #[slotName]="slotProps">
                         <slot :name="slotName" v-bind="slotProps" />
                     </template>
                     <template v-if="slots['row-detail']" #row-detail="slotProps">
@@ -757,7 +758,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             :is-loading-more="tableState.isLoadingMore.value"
             :date-paginated="tableState.isDatePaginated.value"
             :query-state="tableState.queryState.value"
-            :virtual-window="tableState.virtualWindow.value"
+            :virtual-window="tableState.virtualWindow"
             :ui="effectiveUi"
             @first-page="tableState.firstPage()"
             @previous-page="tableState.previousPage()"
@@ -777,8 +778,9 @@ function onRootKeydown(event: KeyboardEvent): void {
             :ui="effectiveUi"
         />
 
-        <TableActionModal :table="tableState" :ui="effectiveUi" />
+        <TableActionModal v-if="hasOpenedActionModal" :table="tableState" :ui="effectiveUi" />
         <TableManagedModal
+            v-if="hasOpenedManagedModal"
             :table="tableState"
             :components="resolvedOptions.components"
             :ui="effectiveUi"

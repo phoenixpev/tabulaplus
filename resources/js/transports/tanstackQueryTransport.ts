@@ -1,4 +1,4 @@
-import { computed, shallowRef, toValue, watch } from 'vue'
+import { computed, onScopeDispose, shallowRef, toValue, watch } from 'vue'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query'
 import type { TableQueryState } from '../types/state'
 import type {
@@ -14,26 +14,16 @@ import type {
     TableRefreshPayload,
     TableRow,
 } from '../types/wire'
+import { isEmptyFilterValue } from '../utils/queryState'
 import { createDefaultHttpClient } from './httpClient'
 import {
     buildTableGetUrl,
     createBaseTransportWriteMethods,
     createConnectionFetchRange,
+    createPayloadBindings,
     insertRowIntoPayload,
+    patchRowsInPayload,
 } from './types'
-
-function isEmptyFilterValue(value: unknown): boolean {
-    if (value === null || value === undefined || value === '') {
-        return true
-    }
-    if (Array.isArray(value)) {
-        return value.length === 0
-    }
-    if (typeof value === 'object') {
-        return Object.values(value).every((entry) => entry === null || entry === undefined || entry === '')
-    }
-    return false
-}
 
 export function normalizeQueryStateForKey(state: TableQueryState): TableQueryState {
     const sortedFilters: TableQueryState['filters'] = {}
@@ -75,18 +65,20 @@ export function buildTanStackQueryKey(
     return [endpoint, urlParamPrefix ?? '_default', normalizeQueryStateForKey(state)] as const
 }
 
+interface ConnectedTanStackHandle {
+    refresh: (opts?: {
+        forceWriteConnection?: boolean | undefined
+        include?: readonly IncludeSection[] | undefined
+    }) => Promise<void>
+    prefetchPage: (state: TableQueryState) => void
+    prefetchRowDetails: (endpoint: string) => void
+}
+
 export function createTanStackQueryTransport(
     options: TanStackQueryTransportOptions = {},
 ): TableTransport {
     const defaultClient = options.httpClient ?? createDefaultHttpClient()
-    let activeRefresh:
-        | ((opts?: {
-              forceWriteConnection?: boolean | undefined
-              include?: readonly IncludeSection[] | undefined
-          }) => Promise<void>)
-        | null = null
-    let activePrefetch: ((state: TableQueryState) => void) | null = null
-    let activePrefetchRowDetails: ((endpoint: string) => void) | null = null
+    const activeConnections = new Set<ConnectedTanStackHandle>()
 
     return {
         mode: 'tanstack-query',
@@ -215,34 +207,105 @@ export function createTanStackQueryTransport(
                 })
             }
 
+            async function requestRowDetails(
+                endpoint: string,
+                signal?: AbortSignal,
+            ): Promise<RowDetailPayload> {
+                const res = await context.httpClient.request<RowDetailPayload>({
+                    url: endpoint,
+                    method: 'GET',
+                    ...(signal !== undefined ? { signal } : {}),
+                })
+                return res.data
+            }
+
+            async function fetchRowDetails(
+                endpoint: string,
+                signal?: AbortSignal,
+                requestOptions?: { force?: boolean | undefined },
+            ): Promise<RowDetailPayload> {
+                if (signal?.aborted) {
+                    throw new DOMException('Aborted', 'AbortError')
+                }
+
+                if (requestOptions?.force) {
+                    await queryClient.cancelQueries({
+                        queryKey: ['tabula-row-details', endpoint],
+                        exact: true,
+                    })
+                    if (signal?.aborted) {
+                        throw new DOMException('Aborted', 'AbortError')
+                    }
+                }
+
+                const fetchPromise = queryClient.fetchQuery({
+                    queryKey: ['tabula-row-details', endpoint],
+                    queryFn: ({ signal: querySignal }) =>
+                        requestRowDetails(endpoint, querySignal),
+                    staleTime: requestOptions?.force ? 0 : staleTime,
+                })
+
+                if (!signal) {
+                    return await fetchPromise
+                }
+
+                let abortHandler: (() => void) | undefined
+                try {
+                    return await Promise.race([
+                        fetchPromise,
+                        new Promise<never>((_, reject) => {
+                            abortHandler = () => {
+                                reject(new DOMException('Aborted', 'AbortError'))
+                            }
+                            if (signal.aborted) {
+                                abortHandler()
+                                return
+                            }
+                            signal.addEventListener('abort', abortHandler, { once: true })
+                        }),
+                    ])
+                } finally {
+                    if (abortHandler) {
+                        signal.removeEventListener('abort', abortHandler)
+                    }
+                }
+            }
+
             function prefetchRowDetails(endpoint: string): void {
                 void queryClient.prefetchQuery({
                     queryKey: ['tabula-row-details', endpoint],
-                    queryFn: async ({ signal }) => {
-                        const res = await context.httpClient.request<RowDetailPayload>({
-                            url: endpoint,
-                            method: 'GET',
-                            signal,
-                        })
-                        return res.data
-                    },
+                    queryFn: ({ signal }) => requestRowDetails(endpoint, signal),
                     staleTime,
                 })
             }
 
-            activeRefresh = refresh
-            activePrefetch = prefetchPage
-            activePrefetchRowDetails = prefetchRowDetails
+            const connectionHandle: ConnectedTanStackHandle = {
+                refresh,
+                prefetchPage,
+                prefetchRowDetails,
+            }
+            activeConnections.add(connectionHandle)
+
+            function dispose(): void {
+                activeConnections.delete(connectionHandle)
+            }
+
+            onScopeDispose(dispose)
+
+            function patchRows(nextRows: readonly TBoundRow[]): void {
+                if (nextRows.length === 0) {
+                    return
+                }
+                const key = makeKey(context.queryState.value)
+                queryClient.setQueryData<TableInitialPayload<TBoundRow['cells'], TBoundRow>>(
+                    key,
+                    (existing) =>
+                        patchRowsInPayload(existing ?? toValue(context.initial), nextRows),
+                )
+            }
 
             return {
-                rows: computed(() => activePayload.value.data),
-                dynamic: computed(() => activePayload.value.dynamic),
-                meta: computed(() => activePayload.value.meta),
-                summaries: computed(() => activePayload.value.summaries),
-                groups: computed(() => activePayload.value.groups),
-                charts: computed(() => activePayload.value.charts),
-                debug: computed(() => activePayload.value.debug),
-                serverState: computed(() => activePayload.value.state),
+                ...createPayloadBindings(activePayload),
                 isFetching: computed(() => query.isFetching.value),
                 isPlaceholderData: computed(() => query.isPlaceholderData.value),
                 isError: computed(() => query.isError.value),
@@ -254,6 +317,10 @@ export function createTanStackQueryTransport(
                     return err instanceof Error ? err : new Error(String(err))
                 }),
                 patchRow(rowKey, nextRow) {
+                    if (nextRow._key === rowKey) {
+                        patchRows([nextRow])
+                        return
+                    }
                     const key = makeKey(context.queryState.value)
                     queryClient.setQueryData<TableInitialPayload<TBoundRow['cells'], TBoundRow>>(
                         key,
@@ -268,6 +335,7 @@ export function createTanStackQueryTransport(
                         },
                     )
                 },
+                patchRows,
                 insertRow(row, position = 'top') {
                     const key = makeKey(context.queryState.value)
                     queryClient.setQueryData<TableInitialPayload<TBoundRow['cells'], TBoundRow>>(
@@ -283,24 +351,31 @@ export function createTanStackQueryTransport(
                 refresh,
                 fetchRange: createConnectionFetchRange(context),
                 prefetchPage,
+                fetchRowDetails,
+                prefetchRowDetails,
+                dispose,
             }
         },
 
         prefetchPage(state: TableQueryState): void {
-            activePrefetch?.(state)
+            for (const conn of activeConnections) {
+                conn.prefetchPage(state)
+            }
         },
 
         prefetchRowDetails(endpoint: string): void {
-            activePrefetchRowDetails?.(endpoint)
+            for (const conn of activeConnections) {
+                conn.prefetchRowDetails(endpoint)
+            }
         },
 
         async refresh(refreshOptions?: {
             forceWriteConnection?: boolean | undefined
             include?: readonly IncludeSection[] | undefined
         }): Promise<void> {
-            if (activeRefresh) {
-                await activeRefresh(refreshOptions)
-            }
+            await Promise.all(
+                Array.from(activeConnections, (conn) => conn.refresh(refreshOptions)),
+            )
         },
     }
 }

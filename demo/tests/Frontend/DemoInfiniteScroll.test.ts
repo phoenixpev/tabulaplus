@@ -341,6 +341,7 @@ describe('Demo/InfiniteScroll.vue', () => {
                 plugins: [[VueQueryPlugin, { queryClient }], TabulaPlugin],
             },
         })
+        await vi.dynamicImportSettled()
         await flushPromises()
 
         try {
@@ -375,6 +376,8 @@ describe('Demo/InfiniteScroll.vue', () => {
 
             // Open Columns customizer and pin a 3rd column left (L3) and 3rd column right (R3)
             await table.get('[data-tabula-column-customizer-trigger]').trigger('click')
+            await vi.dynamicImportSettled()
+            await flushPromises()
             const customizer = table.get('[data-tabula-column-customizer]')
 
             expect(customizer.get('[data-tabula-col-pin-left="order_number"]').text()).toBe('L1')
@@ -535,6 +538,7 @@ describe('Demo/InfiniteScroll.vue', () => {
                 plugins: [[VueQueryPlugin, { queryClient }], TabulaPlugin],
             },
         })
+        await vi.dynamicImportSettled()
         await flushPromises()
 
         try {
@@ -597,6 +601,7 @@ describe('Demo/InfiniteScroll.vue', () => {
                 plugins: [[VueQueryPlugin, { queryClient }], TabulaPlugin],
             },
         })
+        await vi.dynamicImportSettled()
         await flushPromises()
 
         try {
@@ -671,6 +676,7 @@ describe('Demo/InfiniteScroll.vue', () => {
                 deferredSkeletonTable: resolvedPayload,
                 deferredTransport: createMockTransport<TableRow<InfiniteCells>>(),
             })
+            await vi.dynamicImportSettled()
             await flushPromises()
 
             expect(statusBadge.text()).toContain('Hydrated (inf_def)')
@@ -682,6 +688,8 @@ describe('Demo/InfiniteScroll.vue', () => {
 
             // Ensure Section 2 uses an isolated storage scope from Section 1
             await deferredTable.get('[data-tabula-column-customizer-trigger]').trigger('click')
+            await vi.dynamicImportSettled()
+            await flushPromises()
             await deferredTable.get('[data-tabula-wrap-option="wrap"]').trigger('click')
             await nextTick()
 

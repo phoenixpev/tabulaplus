@@ -1,11 +1,13 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, onScopeDispose, watch } from 'vue'
+import { computed } from 'vue'
+import { useOutsideDismiss } from '../composables/useOutsideDismiss'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { ActionSchema } from '../types/schema'
 import type { TableRow } from '../types/wire'
+import { getVisibleRowActionEntries, openRowDetail } from './rowHelpers'
 
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
@@ -23,41 +25,12 @@ const plugin = useTabulaContext()
 const pinIcon = computed(() => resolveIcon('pin', plugin.icons))
 const eyeIcon = computed(() => resolveIcon('eye', plugin.icons))
 
-interface ContextActionEntry {
-    action: ActionSchema
-    label: string
-    groupLabel?: string | undefined
-}
-
-const authorizedActions = computed<ContextActionEntry[]>(() => {
+const authorizedActions = computed(() => {
     const row = props.row
     if (!row) {
         return []
     }
-    const allowed = row._actions
-    const out: ContextActionEntry[] = []
-
-    for (const item of props.table.schema.value.row_actions) {
-        if (item.type === 'group') {
-            for (const child of item.actions) {
-                if (allowed === undefined || allowed.includes(child.key)) {
-                    out.push({
-                        action: child,
-                        label: row._action_meta?.[child.key]?.label ?? child.label,
-                        groupLabel: item.label,
-                    })
-                }
-            }
-            continue
-        }
-        if (allowed === undefined || allowed.includes(item.key)) {
-            out.push({
-                action: item,
-                label: row._action_meta?.[item.key]?.label ?? item.label,
-            })
-        }
-    }
-    return out
+    return getVisibleRowActionEntries(props.table.schema.value.row_actions, row)
 })
 
 const canOpenDetails = computed<boolean>(() => {
@@ -91,13 +64,8 @@ async function handleAction(action: ActionSchema): Promise<void> {
 async function handleOpenDetails(): Promise<void> {
     const row = props.row
     emit('close')
-    if (!row) {
-        return
-    }
-    if (props.table.schema.value.row_component?.presentation === 'slide_over') {
-        await props.table.openRowDrawer(row._key)
-    } else {
-        await props.table.toggleRowExpanded(row._key)
+    if (row) {
+        await openRowDetail(props.table, props.table.schema.value, row)
     }
 }
 
@@ -109,43 +77,17 @@ function handlePin(position: 'top' | 'bottom' | false): void {
     }
 }
 
-function onDocumentClick(event: MouseEvent): void {
-    const target = event.target
-    if (target instanceof Element && target.closest('[data-tabula-context-menu]')) {
-        return
-    }
-    emit('close')
-}
-
-function onDocumentKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape') {
-        emit('close')
-    }
-}
-
-watch(
+useOutsideDismiss(
     () => props.row !== null,
-    (isOpen) => {
-        if (typeof document === 'undefined') {
-            return
-        }
-        if (isOpen) {
-            document.addEventListener('click', onDocumentClick)
-            document.addEventListener('keydown', onDocumentKeydown)
-        } else {
-            document.removeEventListener('click', onDocumentClick)
-            document.removeEventListener('keydown', onDocumentKeydown)
-        }
+    {
+        immediate: true,
+        isInside: (target) =>
+            target instanceof Element && target.closest('[data-tabula-context-menu]') !== null,
+        onDismiss: () => {
+            emit('close')
+        },
     },
-    { immediate: true },
 )
-
-onScopeDispose(() => {
-    if (typeof document !== 'undefined') {
-        document.removeEventListener('click', onDocumentClick)
-        document.removeEventListener('keydown', onDocumentKeydown)
-    }
-})
 </script>
 
 <template>

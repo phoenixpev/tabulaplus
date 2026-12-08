@@ -1,6 +1,6 @@
 import { defineAsyncComponent, type Component } from 'vue'
 import type { TableComponentEntry } from '../types/components'
-import { unwrapComponentEntry } from './componentRegistry'
+import { resolveComponentFromRegistries } from './unwrapComponent'
 
 const warnedMissingViews = new Set<string>()
 
@@ -20,31 +20,15 @@ export function resolveRegisteredViewModeComponent(
     localViews?: Record<string, TableComponentEntry>,
     globalViews?: Record<string, TableComponentEntry>,
 ): Component {
-    const localMatch = localViews?.[componentName]
-    if (localMatch) {
-        return unwrapComponentEntry(localMatch)
-    }
-
-    const globalMatch = globalViews?.[componentName]
-    if (globalMatch) {
-        return unwrapComponentEntry(globalMatch)
-    }
-
-    const builtInMatch = builtInViewModes[componentName]
-    if (builtInMatch) {
-        return builtInMatch
-    }
-
-    if (
-        typeof console !== 'undefined' &&
-        typeof console.warn === 'function' &&
-        !warnedMissingViews.has(componentName)
-    ) {
-        warnedMissingViews.add(componentName)
-        console.warn(
-            `[tabula] Unregistered view mode component "${componentName}", falling back to "tabula:view-table".`,
-        )
-    }
-
-    return builtInViewModes['tabula:view-table']!
+    return (
+        resolveComponentFromRegistries(componentName, {
+            local: localViews,
+            global: globalViews,
+            builtIn: builtInViewModes,
+            fallbackKey: 'tabula:view-table',
+            warnedKeys: warnedMissingViews,
+            warningMessage: (name) =>
+                `[tabula] Unregistered view mode component "${name}", falling back to "tabula:view-table".`,
+        }) ?? builtInViewModes['tabula:view-table']!
+    )
 }

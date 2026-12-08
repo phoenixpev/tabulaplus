@@ -413,9 +413,13 @@ describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak'
                 },
                 attachTo: document.body,
             })
+            await vi.dynamicImportSettled()
+            await flushPromises()
 
             // Exercise column customizer popover listeners
             await wrapper.find('[data-tabula-column-customizer-trigger]').trigger('click')
+            await vi.dynamicImportSettled()
+            await flushPromises()
             expect(wrapper.find('[data-tabula-column-customizer]').exists()).toBe(true)
 
             // Exercise row context menu listeners
@@ -533,6 +537,8 @@ describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak'
                 props: { initial, transport, options: { syncUrl: false, httpClient } },
             }),
         )
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         const statusSelect = wrapper.find('[data-tabula-filter="status"] select')
         const sortBtn = wrapper.find('thead th button')
@@ -647,6 +653,8 @@ describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak'
                 attachTo: document.body,
             }),
         )
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         // 1. TableToolbar search IME guard
         const searchWrapper = wrapper.find<HTMLInputElement>('input[type="search"]')
@@ -780,6 +788,8 @@ describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak'
                 attachTo: document.body,
             }),
         )
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         const searchWrapper = wrapper.find<HTMLInputElement>('input[type="search"]')
         searchWrapper.element.focus()
@@ -855,6 +865,8 @@ describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak'
                 attachTo: document.body,
             }),
         )
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         // 1 initial interval tick
         vi.advanceTimersByTime(5100)
@@ -973,6 +985,8 @@ describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak'
         )
 
         await autoWrapper.find('[data-tabula-batch-toggle]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
         await autoWrapper.find('[data-tabula-row="o1"] [data-tabula-editable-trigger]').trigger('click')
         const autoInput = autoWrapper.find('[data-tabula-row="o1"] input[type="text"]')
         await autoInput.setValue('Draft In Progress')
@@ -1018,6 +1032,8 @@ describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak'
         )
 
         await patchWrapper.find('[data-tabula-batch-toggle]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
         await patchWrapper.find('[data-tabula-row="o1"] [data-tabula-editable-trigger]').trigger('click')
         const patchInput = patchWrapper.find('[data-tabula-row="o1"] input[type="text"]')
         await patchInput.setValue('Staged Edit Safe')
@@ -1232,9 +1248,12 @@ describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak'
                 attachTo: document.body,
             }),
         )
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         // Enable batch edit mode & stage edits on row-1 ('Valid Value') and row-2 ('' invalid)
         await wrapper.find('[data-tabula-batch-toggle]').trigger('click')
+        await vi.dynamicImportSettled()
         await flushPromises()
 
         await wrapper.find('[data-tabula-row="row-1"] [data-tabula-editable-trigger]').trigger('click')

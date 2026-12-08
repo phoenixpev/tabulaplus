@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { resolveIcon } from '../icons'
 import type { CellComponentProps } from '../types/components'
+import { isTruthyCellValue } from '../utils/cellValues'
 import { useTabulaCellEnv } from './cellEnv'
 
 interface BooleanCellProps {
@@ -15,19 +16,7 @@ const props = defineProps<CellComponentProps<boolean | number | string | null, B
 const env = useTabulaCellEnv()
 
 const isNull = computed(() => props.value === null || props.value === undefined || props.value === '')
-const isTruthy = computed(() => {
-    if (typeof props.value === 'boolean') {
-        return props.value
-    }
-    if (typeof props.value === 'number') {
-        return props.value !== 0
-    }
-    if (typeof props.value === 'string') {
-        const lower = props.value.toLowerCase()
-        return lower === '1' || lower === 'true' || lower === 'yes'
-    }
-    return false
-})
+const isTruthy = computed(() => isTruthyCellValue(props.value))
 
 const labelText = computed(() => {
     if (isNull.value) {

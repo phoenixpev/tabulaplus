@@ -4,6 +4,7 @@ import { defineComponent, effectScope, nextTick, type EffectScope } from 'vue'
 import TextCell from '../../resources/js/cells/TextCell.vue'
 import { useServerTable } from '../../resources/js/composables/useServerTable'
 import { TabulaPlugin } from '../../resources/js/plugin'
+import { builtInCellComponents } from '../../resources/js/registry/componentRegistry'
 import {
     TableHttpError,
     createColumnSchema,
@@ -417,8 +418,19 @@ describe('useServerTable', () => {
         expect(tbl.resolveCellComponent(localCol)).toBe(LocalCell)
         expect(tbl.resolveCellComponent(pluginCol)).toBe(PluginCell)
         expect(tbl.resolveCellComponent(asyncCol)).toBeDefined()
-        expect(tbl.resolveCellComponent(missingCol)).toBe(TextCell)
+        // Headless useServerTable has no built-in cell registry attached, so unknown & built-in keys resolve to null
+        expect(tbl.resolveCellComponent(missingCol)).toBeNull()
         expect(warnSpy).toHaveBeenCalledTimes(1)
+        expect(tbl.resolveCellComponent(createColumnSchema({ key: 'plain' }))).toBeNull()
+
+        // Passing builtInCellComponents restores built-in cell & TextCell fallback resolution
+        const { table: builtInTable } = createScopedTable(payload, {
+            transport,
+            syncUrl: false,
+            builtInCellComponents,
+        })
+        expect(builtInTable.resolveCellComponent(createColumnSchema({ key: 'plain' }))).toBe(TextCell)
+        expect(builtInTable.resolveCellComponent(missingCol)).toBe(TextCell)
 
         transport.enqueueSetResponse(
             new TableHttpError({

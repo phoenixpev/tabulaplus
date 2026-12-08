@@ -3,14 +3,15 @@ import { computed } from 'vue'
 import {
     ACTION_VARIANT_CLASSES,
     buildRowCellProps,
-    isInteractiveRowClickTarget,
-    navigateToRowUrl,
+    getVisibleRowActions as filterVisibleRowActions,
+    handleRowSurfaceClick,
+    resolveRowActionLabel,
 } from '../components/rowHelpers'
 import {
     compareRowsChronologically,
     computeDateWindowRange,
-    formatDateWindowLabel,
     formatUtcIsoDate,
+    getCachedDateFormatter,
     isMinimalTheme,
     parseRowTimestamp,
     shiftDateWindowRange,
@@ -22,6 +23,18 @@ import { useTabulaContext } from '../plugin'
 import type { ViewModeComponentProps } from '../types/components'
 import type { ActionSchema, ColumnSchema, DatePeriod, SemanticTone } from '../types/schema'
 import type { TableRow } from '../types/wire'
+import { DATE_PERIOD_OPTIONS, resolveDateWindowLabel } from '../utils/dateWindow'
+import {
+    DOT_TONE_CLASSES,
+    isSemanticTone,
+    TIMELINE_BAR_TONE_CLASSES,
+} from '../utils/styles'
+import {
+    findColumnByKey,
+    resolveDateColumn,
+    resolveSubtitleColumn,
+    resolveTitleColumn,
+} from '../utils/viewColumns'
 
 interface TimelineViewProps {
     date_column?: string | undefined
@@ -35,24 +48,6 @@ interface TimelineViewProps {
     default_mode?: DatePeriod | undefined
 }
 
-const DOT_TONE_CLASSES: Record<SemanticTone, string> = {
-    neutral: 'bg-slate-400',
-    info: 'bg-sky-500',
-    success: 'bg-emerald-500',
-    warning: 'bg-amber-500',
-    danger: 'bg-rose-500',
-    muted: 'bg-slate-300',
-}
-
-const BAR_TONE_CLASSES: Record<SemanticTone, string> = {
-    neutral: 'bg-tabula-accent',
-    info: 'bg-sky-500',
-    success: 'bg-emerald-500',
-    warning: 'bg-amber-500',
-    danger: 'bg-rose-500',
-    muted: 'bg-slate-400',
-}
-
 const props = defineProps<ViewModeComponentProps<TCells, TimelineViewProps>>()
 
 const emit = defineEmits<{
@@ -64,33 +59,22 @@ const prevIcon = computed(() => resolveIcon('chevronLeft', plugin.icons))
 const nextIcon = computed(() => resolveIcon('chevronRight', plugin.icons))
 const isMinimal = computed(() => isMinimalTheme(props.schema))
 
-function findCol(key: string | undefined): ColumnSchema | null {
-    if (!key) {
-        return null
-    }
-    return props.schema.columns.find((col) => col.key === key) ?? null
-}
-
-const dateColumn = computed<ColumnSchema | null>(() => {
-    const explicit = findCol(props.viewProps?.date_column ?? props.viewProps?.start_date_column)
-    if (explicit) {
-        return explicit
-    }
-    return (
-        props.schema.columns.find(
-            (col) =>
-                col.component.name === 'tabula:date' ||
-                col.component.name === 'tabula:editable-date',
-        ) ?? null
-    )
-})
+const dateColumn = computed<ColumnSchema | null>(() =>
+    resolveDateColumn(
+        props.schema.columns,
+        props.viewProps?.date_column,
+        props.viewProps?.start_date_column,
+    ),
+)
 
 const startDateColumn = computed<ColumnSchema | null>(
-    () => findCol(props.viewProps?.start_date_column) ?? dateColumn.value,
+    () =>
+        findColumnByKey(props.schema.columns, props.viewProps?.start_date_column) ??
+        dateColumn.value,
 )
 
 const endDateColumn = computed<ColumnSchema | null>(() =>
-    findCol(props.viewProps?.end_date_column),
+    findColumnByKey(props.schema.columns, props.viewProps?.end_date_column),
 )
 
 const isHorizontal = computed<boolean>(() => {
@@ -103,30 +87,19 @@ const isHorizontal = computed<boolean>(() => {
     return startDateColumn.value !== null && endDateColumn.value !== null
 })
 
-const titleColumn = computed<ColumnSchema | null>(() => {
-    const explicit = findCol(props.viewProps?.title_column)
-    if (explicit) {
-        return explicit
-    }
-    return (
-        props.schema.columns.find((col) => col.key !== dateColumn.value?.key && col.mobile_primary) ??
-        props.schema.columns.find((col) => col.key !== dateColumn.value?.key) ??
-        props.schema.columns[0] ??
-        null
-    )
-})
+const titleColumn = computed<ColumnSchema | null>(() =>
+    resolveTitleColumn(props.schema.columns, {
+        explicitKey: props.viewProps?.title_column,
+        excludedKeys: [dateColumn.value?.key],
+    }),
+)
 
-const subtitleColumn = computed<ColumnSchema | null>(() => {
-    const explicit = findCol(props.viewProps?.subtitle_column)
-    if (explicit) {
-        return explicit
-    }
-    return (
-        props.schema.columns.find(
-            (col) => col.key !== dateColumn.value?.key && col.key !== titleColumn.value?.key,
-        ) ?? null
-    )
-})
+const subtitleColumn = computed<ColumnSchema | null>(() =>
+    resolveSubtitleColumn(props.schema.columns, {
+        explicitKey: props.viewProps?.subtitle_column,
+        excludedKeys: [dateColumn.value?.key, titleColumn.value?.key],
+    }),
+)
 
 const sortedRows = computed<readonly TableRow<TCells>[]>(() =>
     compareRowsChronologically(
@@ -174,51 +147,18 @@ const activeDatePeriod = computed<DatePeriod>(() => {
     return 'month'
 })
 
-const timelinePeriodLabel = computed<string>(() => {
-    const period = activeDatePeriod.value
-    const win = props.meta.date_window
-    const qStart = toIsoDateString(props.table.queryState.value.date_start)
-    const qEnd = toIsoDateString(props.table.queryState.value.date_end)
-
-    if (
-        win &&
-        win.label &&
-        (!qStart || qStart === win.start) &&
-        (!props.table.queryState.value.date_period ||
-            props.table.queryState.value.date_period === win.period)
-    ) {
-        return win.label
-    }
-
-    if (qStart) {
-        const range = qEnd ? { start: qStart, end: qEnd } : computeDateWindowRange(period, qStart)
-        return formatDateWindowLabel(
-            range.start,
-            range.end,
-            period,
-            props.schema.locale || 'en',
-        )
-    }
-
-    if (win?.start) {
-        return formatDateWindowLabel(win.start, win.end, period, props.schema.locale || 'en')
-    }
-
-    const fallbackRange = computeDateWindowRange(period, resolveAnchorIsoFromData())
-    return formatDateWindowLabel(
-        fallbackRange.start,
-        fallbackRange.end,
-        period,
-        props.schema.locale || 'en',
-    )
-})
-
-const DATE_PERIOD_OPTIONS: ReadonlyArray<{ value: DatePeriod; i18nKey: string }> = [
-    { value: 'month', i18nKey: 'pagination.period_month' },
-    { value: 'week', i18nKey: 'pagination.period_week' },
-    { value: 'day', i18nKey: 'pagination.period_day' },
-    { value: 'quarter', i18nKey: 'pagination.period_quarter' },
-]
+const timelinePeriodLabel = computed<string>(() =>
+    resolveDateWindowLabel({
+        metaWindow: props.meta.date_window,
+        queryDateStart: props.table.queryState.value.date_start,
+        queryDateEnd: props.table.queryState.value.date_end,
+        queryDatePeriod: props.table.queryState.value.date_period,
+        queryNow: props.table.queryState.value.now,
+        activePeriod: activeDatePeriod.value,
+        locale: props.schema.locale || 'en',
+        fallbackAnchorIso: resolveAnchorIsoFromData(),
+    }),
+)
 
 function stepTimelineWindow(delta: -1 | 1): void {
     const hasWindowContext =
@@ -250,39 +190,6 @@ function selectTimelinePeriod(period: DatePeriod): void {
     )
 }
 
-function formatBucket(raw: unknown): { key: string; label: string } {
-    const ms = parseTimestamp(raw)
-    if (ms === null) {
-        return { key: 'undated', label: 'Undated' }
-    }
-    const date = new Date(ms)
-    const bucketMode = props.viewProps?.group_bucket ?? 'day'
-    if (bucketMode === 'month') {
-        const y = date.getUTCFullYear()
-        const m = String(date.getUTCMonth() + 1).padStart(2, '0')
-        return {
-            key: `${y}-${m}`,
-            label: new Intl.DateTimeFormat(props.schema.locale || 'en', {
-                month: 'long',
-                year: 'numeric',
-                timeZone: props.schema.timezone || 'UTC',
-            }).format(date),
-        }
-    }
-    const y = date.getUTCFullYear()
-    const m = String(date.getUTCMonth() + 1).padStart(2, '0')
-    const d = String(date.getUTCDate()).padStart(2, '0')
-    return {
-        key: `${y}-${m}-${d}`,
-        label: new Intl.DateTimeFormat(props.schema.locale || 'en', {
-            month: 'short',
-            day: 'numeric',
-            year: 'numeric',
-            timeZone: props.schema.timezone || 'UTC',
-        }).format(date),
-    }
-}
-
 interface VerticalBucket {
     key: string
     label: string
@@ -290,15 +197,54 @@ interface VerticalBucket {
 }
 
 const verticalBuckets = computed<readonly VerticalBucket[]>(() => {
-    const map = new Map<string, VerticalBucket>()
     const colKey = dateColumn.value?.key
+    if (!colKey) {
+        if (sortedRows.value.length === 0) {
+            return []
+        }
+        return [{ key: 'all', label: 'Activity', rows: [...sortedRows.value] }]
+    }
+
+    const map = new Map<string, VerticalBucket>()
+    const bucketMode = props.viewProps?.group_bucket ?? 'day'
+    const locale = props.schema.locale || 'en'
+    const timezone = props.schema.timezone || 'UTC'
+    const isMonth = bucketMode === 'month'
+    const fmtKey = `${locale}|tl:${isMonth ? 'm' : 'd'}|${timezone}`
+    let formatter: Intl.DateTimeFormat | null = null
+
     for (const row of sortedRows.value) {
-        const bucket = colKey ? formatBucket(row.cells[colKey]) : { key: 'all', label: 'Activity' }
-        const existing = map.get(bucket.key)
+        const ms = parseTimestamp(row.cells[colKey])
+        if (ms === null) {
+            const existing = map.get('undated')
+            if (existing) {
+                existing.rows.push(row)
+            } else {
+                map.set('undated', { key: 'undated', label: 'Undated', rows: [row] })
+            }
+            continue
+        }
+
+        const date = new Date(ms)
+        const y = date.getUTCFullYear()
+        const m = String(date.getUTCMonth() + 1).padStart(2, '0')
+        const key = isMonth
+            ? `${y}-${m}`
+            : `${y}-${m}-${String(date.getUTCDate()).padStart(2, '0')}`
+
+        const existing = map.get(key)
         if (existing) {
             existing.rows.push(row)
         } else {
-            map.set(bucket.key, { key: bucket.key, label: bucket.label, rows: [row] })
+            formatter ??= getCachedDateFormatter(
+                locale,
+                () =>
+                    isMonth
+                        ? { month: 'long', year: 'numeric', timeZone: timezone }
+                        : { month: 'short', day: 'numeric', year: 'numeric', timeZone: timezone },
+                fmtKey,
+            )
+            map.set(key, { key, label: formatter.format(date), rows: [row] })
         }
     }
     return Array.from(map.values())
@@ -352,17 +298,7 @@ const horizontalBars = computed<readonly GanttBarItem[]>(() => {
 function resolveTone(row: TableRow<TCells>): SemanticTone {
     const toneCol = props.viewProps?.tone_column
     const raw = toneCol ? row.cells[toneCol] : row._tone
-    if (
-        raw === 'neutral' ||
-        raw === 'info' ||
-        raw === 'success' ||
-        raw === 'warning' ||
-        raw === 'danger' ||
-        raw === 'muted'
-    ) {
-        return raw
-    }
-    return 'neutral'
+    return isSemanticTone(raw) ? raw : 'neutral'
 }
 
 function buildCellProps(row: TableRow<TCells>, col: ColumnSchema) {
@@ -370,33 +306,17 @@ function buildCellProps(row: TableRow<TCells>, col: ColumnSchema) {
 }
 
 function getVisibleRowActions(row: TableRow<TCells>): ActionSchema[] {
-    const allowed = row._actions
-    const visible: ActionSchema[] = []
-    for (const item of props.schema.row_actions) {
-        if (item.type === 'group') {
-            visible.push(
-                ...item.actions.filter(
-                    (child) => allowed === undefined || allowed.includes(child.key),
-                ),
-            )
-            continue
-        }
-        if (allowed === undefined || allowed.includes(item.key)) {
-            visible.push(item)
-        }
-    }
-    return visible
+    return filterVisibleRowActions(props.schema.row_actions, row)
 }
 
 function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
-    if (isInteractiveRowClickTarget(event.target)) {
-        return
-    }
-    props.table.setFocusedRow(row._key)
-    emit('row-click', row, event)
-    if (!event.defaultPrevented && row._url) {
-        navigateToRowUrl(row, props.schema.transport)
-    }
+    handleRowSurfaceClick({
+        row,
+        event,
+        table: props.table,
+        schema: props.schema,
+        onRowClick: (clickedRow, clickedEvent) => emit('row-click', clickedRow, clickedEvent),
+    })
 }
 </script>
 
@@ -500,7 +420,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                         :data-tabula-timeline-bar="item.row._key"
                         :title="`${item.startLabel} → ${item.endLabel}`"
                         class="absolute inset-y-1 rounded-full transition-all"
-                        :class="BAR_TONE_CLASSES[resolveTone(item.row)]"
+                        :class="TIMELINE_BAR_TONE_CLASSES[resolveTone(item.row)]"
                         :style="{
                             insetInlineStart: `${item.startPct}%`,
                             width: `${item.widthPct}%`,
@@ -569,7 +489,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                     :class="ACTION_VARIANT_CLASSES[action.variant]"
                                     @click.stop="triggerRowAction(action, row)"
                                 >
-                                    {{ row._action_meta?.[action.key]?.label ?? action.label }}
+                                    {{ resolveRowActionLabel(action, row) }}
                                 </button>
                             </div>
                         </div>

@@ -4,7 +4,8 @@ import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
-import { unwrapComponentEntry } from '../registry/componentRegistry'
+import { unwrapComponentEntry } from '../registry/unwrapComponent'
+import { DRAWER_WIDTH_CLASSES } from '../utils/styles'
 import type {
     DataTableUiClasses,
     TableComponentEntry,
@@ -34,16 +35,9 @@ useDialogFocusTrap(
     () => tableState.closeManagedModal(),
 )
 
-const WIDTH_CLASSES: Record<string, string> = {
-    md: 'max-w-md',
-    lg: 'max-w-lg',
-    xl: 'max-w-2xl',
-    '2xl': 'max-w-4xl',
-}
-
 const widthClass = computed(() => {
     const width = tableState.managedModal.value?.drawerWidth ?? 'lg'
-    return WIDTH_CLASSES[width] ?? 'max-w-lg'
+    return DRAWER_WIDTH_CLASSES[width] ?? 'max-w-lg'
 })
 
 const customComponent = computed(() => {

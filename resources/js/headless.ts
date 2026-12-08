@@ -23,13 +23,13 @@ export type {
     UseComponentInteractionsOptions,
     UseComponentInteractionsReturn,
 } from './composables/useComponentInteractions'
+export { useTableActions } from './composables/useTableActions'
 export {
     evaluateActionFieldCondition,
     isActionFieldRequired,
     isActionFieldVisible,
     resolveActionFieldOptions,
-    useTableActions,
-} from './composables/useTableActions'
+} from './utils/actionFields'
 export type {
     UseTableActionsOptions,
     UseTableActionsReturn,
@@ -65,11 +65,13 @@ export {
     buildRowDetailsUrl,
     buildTableGetUrl,
     createBaseTransportWriteMethods,
+    createPayloadBindings,
     generateIdempotencyKey,
+    patchRowsInPayload,
     triggerBlobDownload,
     triggerUrlDownload,
 } from './transports/types'
-export type { BuildQueryParamsOptions } from './transports/types'
+export type { BuildQueryParamsOptions, PayloadBindings } from './transports/types'
 export { createDefaultHttpClient } from './transports/httpClient'
 export { createFetchTransport } from './transports/fetchTransport'
 export { createInertiaTransport } from './transports/inertiaTransport'
@@ -117,6 +119,7 @@ export type {
     UseEchoBroadcastReturn,
 } from './composables/useEchoBroadcast'
 export {
+    copyTextToClipboard,
     formatCellDisplayValue,
     formatRowsForClipboard,
 } from './utils/clipboard'
