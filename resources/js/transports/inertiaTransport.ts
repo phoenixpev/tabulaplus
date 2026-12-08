@@ -8,12 +8,19 @@ import type {
     TransportConnection,
     TransportContext,
 } from '../types/transport'
-import type { IncludeSection, TableInitialPayload, TableRow } from '../types/wire'
+import type {
+    IncludeSection,
+    RowDetailPayload,
+    TableInitialPayload,
+    TableRow,
+} from '../types/wire'
 import { resolveDefaultViewModeKey, resolveModePerPageConfig } from '../utils/gridPagination'
 import { createDefaultHttpClient } from './httpClient'
 import {
     createBaseTransportWriteMethods,
     createConnectionFetchRange,
+    createPayloadBindings,
+    patchRowsInPayload,
     serializeQueryStateKey,
 } from './types'
 
@@ -151,17 +158,19 @@ function buildInertiaVisitParams(
     return inner
 }
 
+interface ConnectedInertiaHandle {
+    refresh: (opts?: {
+        forceWriteConnection?: boolean | undefined
+        include?: readonly IncludeSection[] | undefined
+    }) => Promise<void>
+    prefetchPage: (state: TableQueryState) => void
+}
+
 export function createInertiaTransport(
     options: InertiaTransportOptions = {},
 ): TableTransport {
     const defaultClient = options.httpClient ?? createDefaultHttpClient()
-    let activeRefresh:
-        | ((opts?: {
-              forceWriteConnection?: boolean | undefined
-              include?: readonly IncludeSection[] | undefined
-          }) => Promise<void>)
-        | null = null
-    let activePrefetch: ((state: TableQueryState) => void) | null = null
+    const activeConnections = new Set<ConnectedInertiaHandle>()
 
     return {
         mode: 'inertia',
@@ -187,8 +196,6 @@ export function createInertiaTransport(
                     activeCancelToken = null
                 }
             }
-
-            onScopeDispose(cancelCurrentVisit)
 
             watch(
                 () => toValue(context.initial),
@@ -330,18 +337,37 @@ export function createInertiaTransport(
                 })
             }
 
-            activeRefresh = refresh
-            activePrefetch = prefetchPage
+            const connectionHandle: ConnectedInertiaHandle = {
+                refresh,
+                prefetchPage,
+            }
+            activeConnections.add(connectionHandle)
+
+            function dispose(): void {
+                cancelCurrentVisit()
+                activeConnections.delete(connectionHandle)
+            }
+
+            onScopeDispose(dispose)
+
+            function patchRows(nextRows: readonly TBoundRow[]): void {
+                currentPayload.value = patchRowsInPayload(currentPayload.value, nextRows)
+            }
+
+            async function fetchRowDetails(
+                endpoint: string,
+                signal?: AbortSignal,
+            ): Promise<RowDetailPayload> {
+                const response = await context.httpClient.request<RowDetailPayload>({
+                    url: endpoint,
+                    method: 'GET',
+                    ...(signal !== undefined ? { signal } : {}),
+                })
+                return response.data
+            }
 
             return {
-                rows: computed(() => currentPayload.value.data),
-                dynamic: computed(() => currentPayload.value.dynamic),
-                meta: computed(() => currentPayload.value.meta),
-                summaries: computed(() => currentPayload.value.summaries),
-                groups: computed(() => currentPayload.value.groups),
-                charts: computed(() => currentPayload.value.charts),
-                debug: computed(() => currentPayload.value.debug),
-                serverState: computed(() => currentPayload.value.state),
+                ...createPayloadBindings(currentPayload),
                 isFetching: computed(() => isFetching.value),
                 isPlaceholderData: computed(
                     () => isFetching.value && currentPayload.value.data.length > 0,
@@ -349,6 +375,10 @@ export function createInertiaTransport(
                 isError: computed(() => error.value !== null),
                 error: computed(() => error.value),
                 patchRow(rowKey, nextRow) {
+                    if (nextRow._key === rowKey) {
+                        patchRows([nextRow])
+                        return
+                    }
                     currentPayload.value = {
                         ...currentPayload.value,
                         data: currentPayload.value.data.map((row) =>
@@ -356,27 +386,31 @@ export function createInertiaTransport(
                         ),
                     }
                 },
+                patchRows,
                 insertRow() {
                     void refresh({ forceWriteConnection: true })
                 },
                 refresh,
                 fetchRange: createConnectionFetchRange(context),
                 prefetchPage,
-                dispose: cancelCurrentVisit,
+                fetchRowDetails,
+                dispose,
             }
         },
 
         prefetchPage(state: TableQueryState): void {
-            activePrefetch?.(state)
+            for (const conn of activeConnections) {
+                conn.prefetchPage(state)
+            }
         },
 
         async refresh(refreshOptions?: {
             forceWriteConnection?: boolean | undefined
             include?: readonly IncludeSection[] | undefined
         }): Promise<void> {
-            if (activeRefresh) {
-                await activeRefresh(refreshOptions)
-            }
+            await Promise.all(
+                Array.from(activeConnections, (conn) => conn.refresh(refreshOptions)),
+            )
         },
     }
 }

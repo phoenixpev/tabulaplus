@@ -1,4 +1,9 @@
-import { defineAsyncComponent } from 'vue'
+import { defineAsyncComponent, type MaybeRefOrGetter } from 'vue'
+import { useServerTable as useHeadlessServerTable } from './composables/useServerTable'
+import { builtInCellComponents } from './registry/componentRegistry'
+import { builtInViewModes } from './registry/viewModeRegistry'
+import type { UseServerTableOptions, UseServerTableReturn } from './types/components'
+import type { TableInitialPayload } from './types/wire'
 export * from './headless'
 export type * from './types/index'
 export {
@@ -9,6 +14,18 @@ export {
     builtInViewModes,
     resolveRegisteredViewModeComponent,
 } from './registry/viewModeRegistry'
+export function useServerTable<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+>(
+    initial: MaybeRefOrGetter<TableInitialPayload<TCells>>,
+    options: UseServerTableOptions<TCells> = {},
+): UseServerTableReturn<TCells> {
+    return useHeadlessServerTable<TCells>(initial, {
+        builtInCellComponents,
+        builtInViewModes,
+        ...options,
+    })
+}
 export { default as ActionButtonCell } from './cells/ActionButtonCell.vue'
 export { default as AvatarCell } from './cells/AvatarCell.vue'
 export { default as BadgeCell } from './cells/BadgeCell.vue'
@@ -16,45 +33,79 @@ export { default as BooleanCell } from './cells/BooleanCell.vue'
 export { default as CheckboxCell } from './cells/CheckboxCell.vue'
 export { default as CodeCell } from './cells/CodeCell.vue'
 export { default as DateCell } from './cells/DateCell.vue'
-export { default as EditableDateCell } from './cells/EditableDateCell.vue'
-export { default as EditableMoneyCell } from './cells/EditableMoneyCell.vue'
-export { default as EditableNumberCell } from './cells/EditableNumberCell.vue'
-export { default as EditableTextCell } from './cells/EditableTextCell.vue'
+export const EditableDateCell = defineAsyncComponent(
+    () => import('./cells/EditableDateCell.vue'),
+)
+export const EditableMoneyCell = defineAsyncComponent(
+    () => import('./cells/EditableMoneyCell.vue'),
+)
+export const EditableNumberCell = defineAsyncComponent(
+    () => import('./cells/EditableNumberCell.vue'),
+)
+export const EditableTextCell = defineAsyncComponent(
+    () => import('./cells/EditableTextCell.vue'),
+)
 export { default as LinkCell } from './cells/LinkCell.vue'
-export { default as MaskedTextCell } from './cells/MaskedTextCell.vue'
+export const MaskedTextCell = defineAsyncComponent(
+    () => import('./cells/MaskedTextCell.vue'),
+)
 export { default as MoneyCell } from './cells/MoneyCell.vue'
 export { default as NumberCell } from './cells/NumberCell.vue'
 export { default as ProgressCell } from './cells/ProgressCell.vue'
-export { default as SelectCell } from './cells/SelectCell.vue'
+export const SelectCell = defineAsyncComponent(() => import('./cells/SelectCell.vue'))
 export { default as StackCell } from './cells/StackCell.vue'
 export { default as StatusDotCell } from './cells/StatusDotCell.vue'
 export { default as TagListCell } from './cells/TagListCell.vue'
 export { default as TextCell } from './cells/TextCell.vue'
 export { default as ToggleCell } from './cells/ToggleCell.vue'
-export { default as TruncatedTextCell } from './cells/TruncatedTextCell.vue'
+export const TruncatedTextCell = defineAsyncComponent(
+    () => import('./cells/TruncatedTextCell.vue'),
+)
 export { default as DataTable } from '@tabula/components/DataTable.vue'
 export { default as DataTableContent } from '@tabula/components/DataTableContent.vue'
-export { default as TableActionModal } from '@tabula/components/TableActionModal.vue'
+export const TableActionModal = defineAsyncComponent(
+    () => import('@tabula/components/TableActionModal.vue'),
+)
 export { default as TableBulkBar } from '@tabula/components/TableBulkBar.vue'
-export { default as TableColumnCustomizer } from '@tabula/components/TableColumnCustomizer.vue'
+export const TableColumnCustomizer = defineAsyncComponent(
+    () => import('@tabula/components/TableColumnCustomizer.vue'),
+)
 export { default as TableDebugFooter } from '@tabula/components/TableDebugFooter.vue'
 export { default as TableErrorBanner } from '@tabula/components/TableErrorBanner.vue'
-export { default as TableExpandableRow } from '@tabula/components/TableExpandableRow.vue'
-export { default as TableExportModal } from '@tabula/components/TableExportModal.vue'
+export const TableExpandableRow = defineAsyncComponent(
+    () => import('@tabula/components/TableExpandableRow.vue'),
+)
+export const TableExportModal = defineAsyncComponent(
+    () => import('@tabula/components/TableExportModal.vue'),
+)
 export { default as TableFilterChips } from '@tabula/components/TableFilterChips.vue'
-export { default as TableFilters } from '@tabula/components/TableFilters.vue'
+export const TableFilters = defineAsyncComponent(
+    () => import('@tabula/components/TableFilters.vue'),
+)
 export { default as TableGrid } from '@tabula/components/TableGrid.vue'
-export { default as TableImportModal } from '@tabula/components/TableImportModal.vue'
-export { default as TableManagedModal } from '@tabula/components/TableManagedModal.vue'
-export { default as TableMobileCards } from '@tabula/components/TableMobileCards.vue'
+export const TableImportModal = defineAsyncComponent(
+    () => import('@tabula/components/TableImportModal.vue'),
+)
+export const TableManagedModal = defineAsyncComponent(
+    () => import('@tabula/components/TableManagedModal.vue'),
+)
+export const TableMobileCards = defineAsyncComponent(
+    () => import('@tabula/components/TableMobileCards.vue'),
+)
 export { default as TablePagination } from '@tabula/components/TablePagination.vue'
-export { default as TableQuickCreateRow } from '@tabula/components/TableQuickCreateRow.vue'
+export const TableQuickCreateRow = defineAsyncComponent(
+    () => import('@tabula/components/TableQuickCreateRow.vue'),
+)
 export { default as TableSkeleton } from '@tabula/components/TableSkeleton.vue'
-export { default as TableSlideOverDrawer } from '@tabula/components/TableSlideOverDrawer.vue'
+export const TableSlideOverDrawer = defineAsyncComponent(
+    () => import('@tabula/components/TableSlideOverDrawer.vue'),
+)
 export { default as TableTabsBar } from '@tabula/components/TableTabsBar.vue'
 export { default as TableToolbar } from '@tabula/components/TableToolbar.vue'
 export { default as TableUndoToast } from '@tabula/components/TableUndoToast.vue'
-export { default as TableViewsBar } from '@tabula/components/TableViewsBar.vue'
+export const TableViewsBar = defineAsyncComponent(
+    () => import('@tabula/components/TableViewsBar.vue'),
+)
 
 export const TableListView = defineAsyncComponent(() => import('./views/TableListView.vue'))
 export const TableSplitInboxView = defineAsyncComponent(

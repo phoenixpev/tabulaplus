@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { isMinimalTheme, translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
@@ -17,8 +17,8 @@ import type {
     TableDensity,
 } from '../types/schema'
 import type { FilterValue } from '../types/state'
-import TableColumnCustomizer from '@tabula/components/TableColumnCustomizer.vue'
-import TableFilters from '@tabula/components/TableFilters.vue'
+const TableColumnCustomizer = defineAsyncComponent(() => import('@tabula/components/TableColumnCustomizer.vue'))
+const TableFilters = defineAsyncComponent(() => import('@tabula/components/TableFilters.vue'))
 
 const {
     table: tableState,
@@ -63,6 +63,16 @@ const commandIcon = computed(() => resolveIcon('command', plugin.icons))
 const copyIcon = computed(() => resolveIcon('copy', plugin.icons))
 
 const isMinimal = computed(() => isMinimalTheme(tableState.schema.value))
+
+const showCustomizer = computed(() => {
+    const caps = tableState.schema.value.capabilities
+    return (
+        caps.column_visibility ||
+        caps.column_ordering ||
+        caps.column_pinning ||
+        tableState.schema.value.column_sets.length > 0
+    )
+})
 
 const openHeaderGroupKey = shallowRef<string | null>(null)
 const isFilterPopoverOpen = shallowRef(false)
@@ -473,7 +483,7 @@ defineExpose({
                     </span>
                 </button>
 
-                <TableColumnCustomizer :table="tableState" :ui="ui" />
+                <TableColumnCustomizer v-if="showCustomizer" :table="tableState" :ui="ui" />
 
                 <div
                     v-if="tableState.schema.value.view_modes.length > 1"

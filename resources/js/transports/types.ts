@@ -1,3 +1,4 @@
+import { computed, type ComputedRef, type Ref } from 'vue'
 import { sanitizeSafeUrl } from '../utils/url'
 import type { PaginationMode } from '../types/schema'
 import type { TableQueryState } from '../types/state'
@@ -14,12 +15,18 @@ import type {
     ImportPreviewResponse,
     ImportStatusResponse,
     IncludeSection,
+    PaginationMeta,
     RowDetailPayload,
     SetOperationPayload,
+    TableChartSeries,
+    TableDebugTelemetry,
+    TableDynamicPayload,
     TabulaErrorPayload,
+    TableGroupItem,
     TableInitialPayload,
     TableRefreshPayload,
     TableRow,
+    TableSummaries,
 } from '../types/wire'
 import type {
     TableHttpClient,
@@ -370,6 +377,72 @@ export function triggerUrlDownload(url: string): void {
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
+}
+
+export interface PayloadBindings<TBoundRow extends TableRow = TableRow> {
+    rows: ComputedRef<readonly TBoundRow[]>
+    dynamic: ComputedRef<TableDynamicPayload>
+    meta: ComputedRef<PaginationMeta>
+    summaries: ComputedRef<TableSummaries>
+    groups: ComputedRef<readonly TableGroupItem[]>
+    charts: ComputedRef<Record<string, TableChartSeries>>
+    debug: ComputedRef<TableDebugTelemetry | null>
+    serverState: ComputedRef<TableQueryState>
+}
+
+export function createPayloadBindings<TBoundRow extends TableRow = TableRow>(
+    payloadRef:
+        | Ref<TableInitialPayload<TBoundRow['cells'], TBoundRow>>
+        | ComputedRef<TableInitialPayload<TBoundRow['cells'], TBoundRow>>,
+): PayloadBindings<TBoundRow> {
+    return {
+        rows: computed(() => payloadRef.value.data),
+        dynamic: computed(() => payloadRef.value.dynamic),
+        meta: computed(() => payloadRef.value.meta),
+        summaries: computed(() => payloadRef.value.summaries),
+        groups: computed(() => payloadRef.value.groups),
+        charts: computed(() => payloadRef.value.charts),
+        debug: computed(() => payloadRef.value.debug),
+        serverState: computed(() => payloadRef.value.state),
+    }
+}
+
+export function patchRowsInPayload<
+    TBoundRow extends TableRow = TableRow,
+    TPayload extends
+        | TableInitialPayload<TBoundRow['cells'], TBoundRow>
+        | TableRefreshPayload<TBoundRow['cells'], TBoundRow> = TableInitialPayload<
+        TBoundRow['cells'],
+        TBoundRow
+    >,
+>(payload: TPayload, nextRows: readonly NoInfer<TBoundRow>[]): TPayload {
+    if (nextRows.length === 0) {
+        return payload
+    }
+
+    const updatesByKey = new Map<string, TBoundRow>()
+    for (const row of nextRows) {
+        updatesByKey.set(row._key, row)
+    }
+
+    let changed = false
+    const nextData = payload.data.map((row) => {
+        const replacement = updatesByKey.get(row._key)
+        if (replacement !== undefined) {
+            changed = true
+            return replacement
+        }
+        return row
+    })
+
+    if (!changed) {
+        return payload
+    }
+
+    return {
+        ...payload,
+        data: nextData,
+    }
 }
 
 export function insertRowIntoPayload<

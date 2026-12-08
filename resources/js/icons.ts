@@ -1,4 +1,10 @@
-import { defineComponent, h, type Component, type VNode } from 'vue'
+import {
+    h,
+    mergeProps,
+    type Component,
+    type FunctionalComponent,
+    type SVGAttributes,
+} from 'vue'
 import type { TableIconName, TabulaIconEntry } from './types/components'
 
 interface SvgPrimitiveSpec {
@@ -6,27 +12,31 @@ interface SvgPrimitiveSpec {
     attrs: Record<string, string>
 }
 
-function createSvgIcon(name: string, specs: readonly SvgPrimitiveSpec[]): Component {
-    return defineComponent({
-        name: `TabulaIcon${name}`,
-        setup() {
-            return (): VNode =>
-                h(
-                    'svg',
-                    {
-                        viewBox: '0 0 20 20',
-                        fill: 'none',
-                        stroke: 'currentColor',
-                        'stroke-width': '1.75',
-                        'stroke-linecap': 'round',
-                        'stroke-linejoin': 'round',
-                        'aria-hidden': 'true',
-                        class: 'h-4 w-4 shrink-0',
-                    },
-                    specs.map((spec) => h(spec.tag, spec.attrs)),
-                )
-        },
-    })
+const BASE_SVG_ATTRS: SVGAttributes & Record<string, unknown> = {
+    viewBox: '0 0 20 20',
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': '1.75',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    'aria-hidden': 'true',
+    class: 'h-4 w-4 shrink-0',
+}
+
+function createSvgIcon(
+    name: string,
+    specs: readonly SvgPrimitiveSpec[],
+): FunctionalComponent<SVGAttributes> {
+    const icon: FunctionalComponent<SVGAttributes> = (_props, { attrs }) =>
+        h(
+            'svg',
+            mergeProps(BASE_SVG_ATTRS, attrs),
+            specs.map((spec) => h(spec.tag, spec.attrs)),
+        )
+    icon.inheritAttrs = false
+    icon.displayName = `TabulaIcon${name}`
+    Object.defineProperty(icon, 'name', { value: `TabulaIcon${name}` })
+    return icon
 }
 
 export const defaultIcons: Record<
@@ -78,137 +88,137 @@ export const defaultIcons: Record<
     | 'command',
     Component
 > = {
-    sortAsc: createSvgIcon('SortAsc', [{ tag: 'path', attrs: { d: 'M10 15V5m0 0l-4 4m4-4l4 4' } }]),
-    sortDesc: createSvgIcon('SortDesc', [{ tag: 'path', attrs: { d: 'M10 5v10m0 0l-4-4m4 4l4-4' } }]),
-    sortNeutral: createSvgIcon('SortNeutral', [
+    sortAsc: /*#__PURE__*/ createSvgIcon('SortAsc', [{ tag: 'path', attrs: { d: 'M10 15V5m0 0l-4 4m4-4l4 4' } }]),
+    sortDesc: /*#__PURE__*/ createSvgIcon('SortDesc', [{ tag: 'path', attrs: { d: 'M10 5v10m0 0l-4-4m4 4l4-4' } }]),
+    sortNeutral: /*#__PURE__*/ createSvgIcon('SortNeutral', [
         { tag: 'path', attrs: { d: 'M7 8l3-3 3 3' } },
         { tag: 'path', attrs: { d: 'M7 12l3 3 3-3' } },
     ]),
-    search: createSvgIcon('Search', [
+    search: /*#__PURE__*/ createSvgIcon('Search', [
         { tag: 'circle', attrs: { cx: '9', cy: '9', r: '5.5' } },
         { tag: 'path', attrs: { d: 'M13.5 13.5L17 17' } },
     ]),
-    clear: createSvgIcon('Clear', [
+    clear: /*#__PURE__*/ createSvgIcon('Clear', [
         { tag: 'path', attrs: { d: 'M6 6l8 8M14 6l-8 8' } },
     ]),
-    filter: createSvgIcon('Filter', [
+    filter: /*#__PURE__*/ createSvgIcon('Filter', [
         { tag: 'path', attrs: { d: 'M3 5h14l-5.5 6v4.5l-3 1.5V11L3 5z' } },
     ]),
-    chevronLeft: createSvgIcon('ChevronLeft', [
+    chevronLeft: /*#__PURE__*/ createSvgIcon('ChevronLeft', [
         { tag: 'path', attrs: { d: 'M12.5 5L7.5 10l5 5' } },
     ]),
-    chevronRight: createSvgIcon('ChevronRight', [
+    chevronRight: /*#__PURE__*/ createSvgIcon('ChevronRight', [
         { tag: 'path', attrs: { d: 'M7.5 5l5 5-5 5' } },
     ]),
-    chevronsLeft: createSvgIcon('ChevronsLeft', [
+    chevronsLeft: /*#__PURE__*/ createSvgIcon('ChevronsLeft', [
         { tag: 'path', attrs: { d: 'M11 5l-5 5 5 5' } },
         { tag: 'path', attrs: { d: 'M16 5l-5 5 5 5' } },
     ]),
-    chevronsRight: createSvgIcon('ChevronsRight', [
+    chevronsRight: /*#__PURE__*/ createSvgIcon('ChevronsRight', [
         { tag: 'path', attrs: { d: 'M4 5l5 5-5 5' } },
         { tag: 'path', attrs: { d: 'M9 5l5 5-5 5' } },
     ]),
-    alertCircle: createSvgIcon('AlertCircle', [
+    alertCircle: /*#__PURE__*/ createSvgIcon('AlertCircle', [
         { tag: 'circle', attrs: { cx: '10', cy: '10', r: '7.5' } },
         { tag: 'path', attrs: { d: 'M10 6.5v4' } },
         { tag: 'circle', attrs: { cx: '10', cy: '13.5', r: '0.5', fill: 'currentColor' } },
     ]),
-    refresh: createSvgIcon('Refresh', [
+    refresh: /*#__PURE__*/ createSvgIcon('Refresh', [
         { tag: 'path', attrs: { d: 'M4 10a6 6 0 0110.5-4M16 4v3h-3' } },
         { tag: 'path', attrs: { d: 'M16 10a6 6 0 01-10.5 4M4 16v-3h3' } },
     ]),
-    check: createSvgIcon('Check', [{ tag: 'path', attrs: { d: 'M4.5 10.5l3.5 3.5 7.5-7.5' } }]),
-    x: createSvgIcon('X', [{ tag: 'path', attrs: { d: 'M5 5l10 10M15 5L5 15' } }]),
-    info: createSvgIcon('Info', [
+    check: /*#__PURE__*/ createSvgIcon('Check', [{ tag: 'path', attrs: { d: 'M4.5 10.5l3.5 3.5 7.5-7.5' } }]),
+    x: /*#__PURE__*/ createSvgIcon('X', [{ tag: 'path', attrs: { d: 'M5 5l10 10M15 5L5 15' } }]),
+    info: /*#__PURE__*/ createSvgIcon('Info', [
         { tag: 'circle', attrs: { cx: '10', cy: '10', r: '7.5' } },
         { tag: 'path', attrs: { d: 'M10 9v4.5' } },
         { tag: 'circle', attrs: { cx: '10', cy: '6.5', r: '0.5', fill: 'currentColor' } },
     ]),
-    copy: createSvgIcon('Copy', [
+    copy: /*#__PURE__*/ createSvgIcon('Copy', [
         { tag: 'rect', attrs: { x: '7', y: '7', width: '9', height: '9', rx: '1.5' } },
         { tag: 'path', attrs: { d: 'M5 13H4.5A1.5 1.5 0 013 11.5v-7A1.5 1.5 0 014.5 3h7A1.5 1.5 0 0113 4.5V5' } },
     ]),
-    eye: createSvgIcon('Eye', [
+    eye: /*#__PURE__*/ createSvgIcon('Eye', [
         { tag: 'path', attrs: { d: 'M2.5 10s3-5 7.5-5 7.5 5 7.5 5-3 5-7.5 5-7.5-5-7.5-5z' } },
         { tag: 'circle', attrs: { cx: '10', cy: '10', r: '2.25' } },
     ]),
-    eyeOff: createSvgIcon('EyeOff', [
+    eyeOff: /*#__PURE__*/ createSvgIcon('EyeOff', [
         { tag: 'path', attrs: { d: 'M3 3l14 14' } },
         { tag: 'path', attrs: { d: 'M8.5 5.2A7.8 7.8 0 0110 5c4.5 0 7.5 5 7.5 5a13.2 13.2 0 01-2.2 2.8' } },
         { tag: 'path', attrs: { d: 'M5.2 6.8A13.2 13.2 0 002.5 10s3 5 7.5 5a7.5 7.5 0 003-.6' } },
     ]),
-    pencil: createSvgIcon('Pencil', [
+    pencil: /*#__PURE__*/ createSvgIcon('Pencil', [
         { tag: 'path', attrs: { d: 'M13.5 3.5l3 3L7 16H4v-3l9.5-9.5z' } },
     ]),
-    plus: createSvgIcon('Plus', [
+    plus: /*#__PURE__*/ createSvgIcon('Plus', [
         { tag: 'path', attrs: { d: 'M10 4.5v11M4.5 10h11' } },
     ]),
-    chevronDown: createSvgIcon('ChevronDown', [
+    chevronDown: /*#__PURE__*/ createSvgIcon('ChevronDown', [
         { tag: 'path', attrs: { d: 'M5 7.5l5 5 5-5' } },
     ]),
-    trash: createSvgIcon('Trash', [
+    trash: /*#__PURE__*/ createSvgIcon('Trash', [
         { tag: 'path', attrs: { d: 'M4 6h12M8 6V4.5h4V6M6 6l.8 10h6.4L14 6' } },
     ]),
-    inbox: createSvgIcon('Inbox', [
+    inbox: /*#__PURE__*/ createSvgIcon('Inbox', [
         { tag: 'path', attrs: { d: 'M3 11l2-6h10l2 6v4.5A1.5 1.5 0 0115.5 17h-11A1.5 1.5 0 013 15.5V11z' } },
         { tag: 'path', attrs: { d: 'M3 11h4l1.2 2h3.6L13 11h4' } },
     ]),
-    arrowDownTray: createSvgIcon('ArrowDownTray', [
+    arrowDownTray: /*#__PURE__*/ createSvgIcon('ArrowDownTray', [
         { tag: 'path', attrs: { d: 'M10 3.5v8.5m0 0l-3.5-3.5M10 12l3.5-3.5' } },
         { tag: 'path', attrs: { d: 'M4 13.5V15a1.5 1.5 0 001.5 1.5h9A1.5 1.5 0 0016 15v-1.5' } },
     ]),
-    arrowUturnLeft: createSvgIcon('ArrowUturnLeft', [
+    arrowUturnLeft: /*#__PURE__*/ createSvgIcon('ArrowUturnLeft', [
         { tag: 'path', attrs: { d: 'M7.5 6L4 9.5 7.5 13' } },
         { tag: 'path', attrs: { d: 'M4 9.5h8.5a3.5 3.5 0 010 7H10' } },
     ]),
-    moreVertical: createSvgIcon('MoreVertical', [
+    moreVertical: /*#__PURE__*/ createSvgIcon('MoreVertical', [
         { tag: 'circle', attrs: { cx: '10', cy: '5', r: '1', fill: 'currentColor' } },
         { tag: 'circle', attrs: { cx: '10', cy: '10', r: '1', fill: 'currentColor' } },
         { tag: 'circle', attrs: { cx: '10', cy: '15', r: '1', fill: 'currentColor' } },
     ]),
-    moreHorizontal: createSvgIcon('MoreHorizontal', [
+    moreHorizontal: /*#__PURE__*/ createSvgIcon('MoreHorizontal', [
         { tag: 'circle', attrs: { cx: '5', cy: '10', r: '1', fill: 'currentColor' } },
         { tag: 'circle', attrs: { cx: '10', cy: '10', r: '1', fill: 'currentColor' } },
         { tag: 'circle', attrs: { cx: '15', cy: '10', r: '1', fill: 'currentColor' } },
     ]),
-    columns: createSvgIcon('Columns', [
+    columns: /*#__PURE__*/ createSvgIcon('Columns', [
         { tag: 'rect', attrs: { x: '3', y: '4', width: '14', height: '12', rx: '1.5' } },
         { tag: 'path', attrs: { d: 'M8 4v12M12.5 4v12' } },
     ]),
-    lock: createSvgIcon('Lock', [
+    lock: /*#__PURE__*/ createSvgIcon('Lock', [
         { tag: 'rect', attrs: { x: '4.5', y: '9', width: '11', height: '8', rx: '1.5' } },
         { tag: 'path', attrs: { d: 'M7 9V6.5a3 3 0 016 0V9' } },
     ]),
-    printer: createSvgIcon('Printer', [
+    printer: /*#__PURE__*/ createSvgIcon('Printer', [
         { tag: 'path', attrs: { d: 'M6 7V3.5h8V7' } },
         { tag: 'rect', attrs: { x: '3.5', y: '7', width: '13', height: '6.5', rx: '1.5' } },
         { tag: 'path', attrs: { d: 'M6 12.5h8v4H6z' } },
     ]),
-    upload: createSvgIcon('Upload', [
+    upload: /*#__PURE__*/ createSvgIcon('Upload', [
         { tag: 'path', attrs: { d: 'M10 12.5V4m0 0L6.5 7.5M10 4l3.5 3.5' } },
         { tag: 'path', attrs: { d: 'M4 13.5V15a1.5 1.5 0 001.5 1.5h9A1.5 1.5 0 0016 15v-1.5' } },
     ]),
-    sliders: createSvgIcon('Sliders', [
+    sliders: /*#__PURE__*/ createSvgIcon('Sliders', [
         { tag: 'path', attrs: { d: 'M4 6h12M4 10h12M4 14h12' } },
         { tag: 'circle', attrs: { cx: '7', cy: '6', r: '1.25', fill: 'currentColor' } },
         { tag: 'circle', attrs: { cx: '13', cy: '10', r: '1.25', fill: 'currentColor' } },
         { tag: 'circle', attrs: { cx: '8.5', cy: '14', r: '1.25', fill: 'currentColor' } },
     ]),
-    externalLink: createSvgIcon('ExternalLink', [
+    externalLink: /*#__PURE__*/ createSvgIcon('ExternalLink', [
         { tag: 'path', attrs: { d: 'M11 4h5v5M16 4l-7 7' } },
         { tag: 'path', attrs: { d: 'M14 11.5V15a1.5 1.5 0 01-1.5 1.5h-7A1.5 1.5 0 014 15V7.5A1.5 1.5 0 015.5 6H9' } },
     ]),
-    arrowUp: createSvgIcon('ArrowUp', [
+    arrowUp: /*#__PURE__*/ createSvgIcon('ArrowUp', [
         { tag: 'path', attrs: { d: 'M10 15V5m0 0l-4 4m4-4l4 4' } },
     ]),
-    arrowDown: createSvgIcon('ArrowDown', [
+    arrowDown: /*#__PURE__*/ createSvgIcon('ArrowDown', [
         { tag: 'path', attrs: { d: 'M10 5v10m0 0l-4-4m4 4l4-4' } },
     ]),
-    pin: createSvgIcon('Pin', [
+    pin: /*#__PURE__*/ createSvgIcon('Pin', [
         { tag: 'path', attrs: { d: 'M7 4h6l-1 4.5 2.5 2.5v1.5H5.5V11L8 8.5 7 4z' } },
         { tag: 'path', attrs: { d: 'M10 12.5V17' } },
     ]),
-    grip: createSvgIcon('Grip', [
+    grip: /*#__PURE__*/ createSvgIcon('Grip', [
         { tag: 'circle', attrs: { cx: '7.5', cy: '5.5', r: '1', fill: 'currentColor' } },
         { tag: 'circle', attrs: { cx: '12.5', cy: '5.5', r: '1', fill: 'currentColor' } },
         { tag: 'circle', attrs: { cx: '7.5', cy: '10', r: '1', fill: 'currentColor' } },
@@ -216,42 +226,42 @@ export const defaultIcons: Record<
         { tag: 'circle', attrs: { cx: '7.5', cy: '14.5', r: '1', fill: 'currentColor' } },
         { tag: 'circle', attrs: { cx: '12.5', cy: '14.5', r: '1', fill: 'currentColor' } },
     ]),
-    calendar: createSvgIcon('Calendar', [
+    calendar: /*#__PURE__*/ createSvgIcon('Calendar', [
         { tag: 'rect', attrs: { x: '3.5', y: '4.5', width: '13', height: '12', rx: '1.5' } },
         { tag: 'path', attrs: { d: 'M6.5 3v3M13.5 3v3M3.5 8.5h13' } },
     ]),
-    kanban: createSvgIcon('Kanban', [
+    kanban: /*#__PURE__*/ createSvgIcon('Kanban', [
         { tag: 'rect', attrs: { x: '3', y: '4', width: '4', height: '12', rx: '1' } },
         { tag: 'rect', attrs: { x: '8', y: '4', width: '4', height: '8', rx: '1' } },
         { tag: 'rect', attrs: { x: '13', y: '4', width: '4', height: '10', rx: '1' } },
     ]),
-    list: createSvgIcon('List', [
+    list: /*#__PURE__*/ createSvgIcon('List', [
         { tag: 'path', attrs: { d: 'M7 6h9M7 10h9M7 14h9' } },
         { tag: 'circle', attrs: { cx: '4.5', cy: '6', r: '0.75', fill: 'currentColor' } },
         { tag: 'circle', attrs: { cx: '4.5', cy: '10', r: '0.75', fill: 'currentColor' } },
         { tag: 'circle', attrs: { cx: '4.5', cy: '14', r: '0.75', fill: 'currentColor' } },
     ]),
-    layoutGrid: createSvgIcon('LayoutGrid', [
+    layoutGrid: /*#__PURE__*/ createSvgIcon('LayoutGrid', [
         { tag: 'rect', attrs: { x: '3.5', y: '3.5', width: '5.5', height: '5.5', rx: '1' } },
         { tag: 'rect', attrs: { x: '11', y: '3.5', width: '5.5', height: '5.5', rx: '1' } },
         { tag: 'rect', attrs: { x: '3.5', y: '11', width: '5.5', height: '5.5', rx: '1' } },
         { tag: 'rect', attrs: { x: '11', y: '11', width: '5.5', height: '5.5', rx: '1' } },
     ]),
-    clock: createSvgIcon('Clock', [
+    clock: /*#__PURE__*/ createSvgIcon('Clock', [
         { tag: 'circle', attrs: { cx: '10', cy: '10', r: '7' } },
         { tag: 'path', attrs: { d: 'M10 6v4l2.5 1.5' } },
     ]),
-    mapPin: createSvgIcon('MapPin', [
+    mapPin: /*#__PURE__*/ createSvgIcon('MapPin', [
         { tag: 'path', attrs: { d: 'M10 17s5-4.5 5-8.5a5 5 0 10-10 0c0 4 5 8.5 5 8.5z' } },
         { tag: 'circle', attrs: { cx: '10', cy: '8.5', r: '1.75' } },
     ]),
-    sparkles: createSvgIcon('Sparkles', [
+    sparkles: /*#__PURE__*/ createSvgIcon('Sparkles', [
         { tag: 'path', attrs: { d: 'M10 3l1.5 4.5L16 9l-4.5 1.5L10 15l-1.5-4.5L4 9l4.5-1.5L10 3z' } },
     ]),
-    barChart: createSvgIcon('BarChart', [
+    barChart: /*#__PURE__*/ createSvgIcon('BarChart', [
         { tag: 'path', attrs: { d: 'M4 16V9M10 16V5M16 16v-4' } },
     ]),
-    command: createSvgIcon('Command', [
+    command: /*#__PURE__*/ createSvgIcon('Command', [
         { tag: 'path', attrs: { d: 'M7 7V5a2 2 0 10-2 2h2zm6 0V5a2 2 0 112 2h-2zM7 13v2a2 2 0 11-2-2h2zm6 0v2a2 2 0 102-2h-2zM7 7h6v6H7V7z' } },
     ]),
 }

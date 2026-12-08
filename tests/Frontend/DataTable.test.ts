@@ -119,6 +119,8 @@ describe('DataTable & TablePagination', () => {
                     ),
             },
         })
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         const section = wrapper.find('section[data-tabula-table="orders"]')
         expect(section.exists()).toBe(true)

@@ -1,7 +1,7 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
 import { computed, defineAsyncComponent, nextTick, shallowRef, watch, type Component } from 'vue'
 import { useTabulaContext } from '../plugin'
-import { unwrapComponentEntry } from '../registry/componentRegistry'
+import { unwrapComponentEntry } from '../registry/unwrapComponent'
 import type {
     DataTableUiClasses,
     TableComponentEntry,

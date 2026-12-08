@@ -411,6 +411,8 @@ describe('Demo/Prefill.vue', () => {
                 plugins: [[VueQueryPlugin, { queryClient }], TabulaPlugin],
             },
         })
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         // 1. Pre-selected TableBulkBar visible immediately on mount with totals
         const bulkBar = wrapper.get('[data-tabula-bulk-bar]')
@@ -626,6 +628,8 @@ describe('Demo/Prefill.vue', () => {
                 },
             }),
         })
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         const bulkBar = wrapper.get('[data-tabula-bulk-bar]')
         expect(bulkBar.text()).toContain('2 selected')

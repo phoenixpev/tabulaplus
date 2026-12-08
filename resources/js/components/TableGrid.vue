@@ -1,6 +1,7 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
 import {
     computed,
+    defineAsyncComponent,
     nextTick,
     onMounted,
     onScopeDispose,
@@ -47,8 +48,6 @@ import type {
     TableDensity,
 } from '../types/schema'
 import type { RowDetailPayload, TableGroupItem, TableRow, TableSummaryItem } from '../types/wire'
-import TableExpandableRow from '@tabula/components/TableExpandableRow.vue'
-import TableFilters from '@tabula/components/TableFilters.vue'
 import {
     ACTION_VARIANT_CLASSES,
     ROW_TONE_CLASSES,
@@ -57,6 +56,9 @@ import {
     makeCellInvoker,
     navigateToRowUrl,
 } from './rowHelpers'
+
+const TableExpandableRow = defineAsyncComponent(() => import('@tabula/components/TableExpandableRow.vue'))
+const TableFilters = defineAsyncComponent(() => import('@tabula/components/TableFilters.vue'))
 
 const SKELETON_BAR_WIDTH_CLASSES = ['w-3/4', 'w-2/3', 'w-1/2'] as const
 
