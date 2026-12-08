@@ -6,10 +6,10 @@ namespace Tabula\Jobs;
 
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Bus\Queueable;
+use Illuminate\Container\Container;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
-use Illuminate\Support\Facades\DB;
 use RuntimeException;
 use Tabula\Imports\ImportConfig;
 use Tabula\Imports\ImportExecutor;
@@ -67,8 +67,16 @@ final class ImportTableRowsJob implements ShouldQueue
                 throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
             }
 
+            $rowsFromFile = $previewService->readRowsPayload($this->importId);
+
+            if ($rowsFromFile === null && ($metadata['rows_payload_file'] ?? false) === true) {
+                throw new RuntimeException("Import rows payload file for [{$this->importId}] is missing or unreadable.");
+            }
+
             /** @var list<array<string, mixed>> $validRows */
-            $validRows = array_values((array) ($metadata['valid_rows_payload'] ?? []));
+            $validRows = $rowsFromFile !== null
+                ? $rowsFromFile
+                : array_values((array) ($metadata['valid_rows_payload'] ?? []));
             $totalRows = count($validRows);
             $nextOffset = max(0, (int) ($metadata['next_offset'] ?? 0));
             $processed = max(0, (int) ($metadata['processed_rows'] ?? 0));
@@ -78,6 +86,7 @@ final class ImportTableRowsJob implements ShouldQueue
 
             $metadata['status'] = 'processing';
             $metadata['total_rows'] = $totalRows;
+            $metadata['error'] = null;
             $previewService->writeMetadata($disk, $this->importId, $metadata);
 
             while ($nextOffset < $totalRows) {
@@ -87,17 +96,9 @@ final class ImportTableRowsJob implements ShouldQueue
                     break;
                 }
 
-                DB::transaction(function () use ($executor, $table, $importConfig, $chunk, $request, &$imported, &$updated): void {
-                    foreach ($chunk as $rowPayload) {
-                        $outcome = $executor->persistRow($table, $importConfig, $rowPayload, $request);
-
-                        if ($outcome === 'updated') {
-                            $updated++;
-                        } else {
-                            $imported++;
-                        }
-                    }
-                });
+                $counts = $executor->persistChunk($table, $importConfig, $chunk, $request);
+                $imported += $counts['imported'];
+                $updated += $counts['updated'];
 
                 $count = count($chunk);
                 $nextOffset += $count;
@@ -120,15 +121,47 @@ final class ImportTableRowsJob implements ShouldQueue
             $metadata['processed_rows'] = $processed;
             $metadata['imported'] = $imported;
             $metadata['updated'] = $updated;
-            $metadata['valid_rows_payload'] = [];
+            unset($metadata['valid_rows_payload']);
             $metadata['error'] = null;
             $previewService->writeMetadata($disk, $this->importId, $metadata);
+            $previewService->deleteRowsPayload($disk, $this->importId);
         } catch (Throwable $e) {
             $metadata['status'] = 'failed';
             $metadata['error'] = $e->getMessage();
             $previewService->writeMetadata($disk, $this->importId, $metadata);
 
+            // Only delete companion rows on direct manual runs; queued/sync jobs clean up on terminal failure in failed().
+            if ($this->job === null) {
+                $previewService->deleteRowsPayload($disk, $this->importId);
+            }
+
             throw $e;
+        }
+    }
+
+    public function failed(?Throwable $exception = null): void
+    {
+        try {
+            $container = Container::getInstance();
+
+            if (! $container->bound(ImportPreviewService::class)) {
+                return;
+            }
+
+            /** @var ImportPreviewService $previewService */
+            $previewService = $container->make(ImportPreviewService::class);
+            $disk = $previewService->disk();
+            $metadata = $previewService->readMetadata($this->importId);
+
+            if (is_array($metadata) && ($metadata['status'] ?? null) !== 'completed') {
+                $metadata['status'] = 'failed';
+                $metadata['error'] = $exception?->getMessage() ?? ($metadata['error'] ?? null);
+                $previewService->writeMetadata($disk, $this->importId, $metadata);
+            }
+
+            $previewService->deleteRowsPayload($disk, $this->importId);
+        } catch (Throwable) {
+            // Avoid masking the original failure during queue cleanup.
         }
     }
 }

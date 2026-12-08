@@ -546,12 +546,15 @@ final class TableImportsRelationsTest extends TestCase
         $token = (string) $preview->json('import_token');
         Queue::assertPushed(ImportTableRowsJob::class, static fn (ImportTableRowsJob $job): bool => $job->importId === $token);
 
-        // Verify stored valid_rows_payload in metadata JSON is strictly JSON-serializable scalars/arrays/nulls.
+        // Verify stored companion -rows.json payload is strictly JSON-serializable and metadata stays lightweight without inline valid_rows_payload.
         $previewService = $this->app->make(ImportPreviewService::class);
         $meta = $previewService->readMetadata($token);
-        $this->assertIsArray($meta['valid_rows_payload'] ?? null);
-        $this->assertCount(2, $meta['valid_rows_payload']);
-        $this->assertSame('urgent,vip', $meta['valid_rows_payload'][0]['labels']);
+        $this->assertTrue($meta['rows_payload_file'] ?? false);
+        $this->assertArrayNotHasKey('valid_rows_payload', $meta);
+        $payloadRows = $previewService->readRowsPayload($token);
+        $this->assertIsArray($payloadRows);
+        $this->assertCount(2, $payloadRows);
+        $this->assertSame('urgent,vip', $payloadRows[0]['labels']);
 
         // Execute queued ImportTableRowsJob synchronously.
         $tableInstance = (new ImpRelQueuedMorphOrdersTable)->withRouteParams(['team' => $team]);
