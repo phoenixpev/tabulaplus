@@ -428,6 +428,8 @@ final class TableSetController
         $firstConflictCode = null;
         $firstConflictMessage = null;
 
+        $locks = null;
+
         if ($config->usesLockOnEdit() && $config->shouldBlockOtherEditors() && $request->user() !== null) {
             $locks = $this->resolveRowLockManager()->locksForRows($table->name(), $uniqueIds, $request);
 
@@ -569,7 +571,7 @@ final class TableSetController
             ));
         }
 
-        $updatedRows = $this->serializeTouchedRows($table, $config, $touchedIds, $request, $builder);
+        $updatedRows = $this->serializeTouchedRows($table, $config, $touchedIds, $request, $builder, $locks);
 
         return response()->json([
             'ok' => true,
@@ -592,7 +594,7 @@ final class TableSetController
     ): Response {
         $versionColumn = $config->getVersionColumn();
         $checkLocks = $config->usesLockOnEdit() && $config->shouldBlockOtherEditors() && $request->user() !== null;
-        $locks = [];
+        $locks = null;
 
         if ($checkLocks) {
             $uniqueLockIds = [];
@@ -727,7 +729,7 @@ final class TableSetController
             TableQueryEngine::markFreshWriteSession($request, $table, $config);
         }
 
-        $updatedRows = $this->serializeTouchedRows($table, $config, $touchedIds, $request, $builder);
+        $updatedRows = $this->serializeTouchedRows($table, $config, $touchedIds, $request, $builder, $locks);
 
         if ($updatedRows === [] && $conflicts !== [] && $validationErrors === []) {
             return response()->json([
@@ -766,6 +768,7 @@ final class TableSetController
 
     /**
      * @param  array<string, string|int>  $touchedIds
+     * @param  array<string, array{user_id: string|int, name: string, expires_at: string}|null>|null  $rowLockMap
      * @return list<array<string, mixed>>
      */
     private function serializeTouchedRows(
@@ -774,6 +777,7 @@ final class TableSetController
         array $touchedIds,
         Request $request,
         ?TableBuilder $builder = null,
+        ?array $rowLockMap = null,
     ): array {
         if ($touchedIds === []) {
             return [];
@@ -797,7 +801,7 @@ final class TableSetController
             timezone: $config->resolveTimezone($request),
         );
 
-        return $this->serializer->serializeRowModels($table, $config, $state, $orderedModels, $request, $builder);
+        return $this->serializer->serializeRowModels($table, $config, $state, $orderedModels, $request, $builder, $rowLockMap);
     }
 
     private function handleSelectionSummary(AbstractTable $table, TableConfig $config, Request $request): Response

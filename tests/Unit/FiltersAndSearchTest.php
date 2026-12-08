@@ -14,6 +14,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Str;
 use Mockery;
 use Tabula\AbstractTable;
 use Tabula\Columns\CountColumn;
@@ -682,7 +683,7 @@ PHP);
 
             Artisan::call('tabula:schema', ['table' => $fqcn, '--output' => $schemaOut]);
             $exported = json_decode(File::get($schemaOut), true, 512, JSON_THROW_ON_ERROR);
-            $prefix = \Illuminate\Support\Str::studly($className);
+            $prefix = Str::studly($className);
             $filterProps = $exported['$defs']["{$prefix}Filters"]['properties'] ?? [];
             $this->assertSame($filterProps['legacy_statuses'], $filterProps['fluent_statuses']);
 

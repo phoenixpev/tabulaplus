@@ -757,6 +757,7 @@ final class TablePayloadSerializer
      * Batch-serialize an ordered iterable of row models using a single hoisted context and lock batch.
      *
      * @param  iterable<mixed>  $models
+     * @param  array<string, array{user_id: string|int, name: string, expires_at: string}|null>|null  $rowLockMap
      * @return list<array<string, mixed>>
      */
     public function serializeRowModels(
@@ -766,6 +767,7 @@ final class TablePayloadSerializer
         iterable $models,
         Request $request,
         ?TableBuilder $builder = null,
+        ?array $rowLockMap = null,
     ): array {
         $pageModels = $models instanceof Collection ? $models : Collection::make($models);
 
@@ -789,7 +791,7 @@ final class TablePayloadSerializer
             endpoint: 'set',
         );
 
-        return $this->serializeBatchRows($table, $config, $builder, $context, $pageModels, $request);
+        return $this->serializeBatchRows($table, $config, $builder, $context, $pageModels, $request, rowLockMap: $rowLockMap);
     }
 
     public function resolveRowVersion(TableConfig $config, mixed $row): ?string
@@ -1634,6 +1636,7 @@ final class TablePayloadSerializer
 
     /**
      * @param  Collection<int, mixed>  $pageModels
+     * @param  array<string, array{user_id: string|int, name: string, expires_at: string}|null>|null  $rowLockMap
      * @return list<array<string, mixed>>
      */
     private function serializeBatchRows(
@@ -1644,6 +1647,7 @@ final class TablePayloadSerializer
         Collection $pageModels,
         Request $request,
         ?bool $broadcastEnabled = null,
+        ?array $rowLockMap = null,
     ): array {
         if ($pageModels->isEmpty()) {
             return [];
@@ -1682,9 +1686,7 @@ final class TablePayloadSerializer
             }
         }
 
-        $rowLockMap = null;
-
-        if ($config->usesLockOnEdit() && $request->user() !== null) {
+        if ($rowLockMap === null && $config->usesLockOnEdit() && $request->user() !== null) {
             $rawIds = [];
             $rowKeyCol = $config->getRowKey();
 
