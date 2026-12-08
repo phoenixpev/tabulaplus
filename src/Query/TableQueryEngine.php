@@ -213,7 +213,7 @@ final class TableQueryEngine
         }
 
         if (! $bypassCacheReads && ! $usingPrefilledRows && $includeCounts && $tabs !== []) {
-            $tabCountResolver->preloadCache($context, $tabs, $cacheBuffer);
+            $tabCountResolver->preloadCache($context, $tabs, $cacheBuffer, $dataSource);
         }
 
         try {
@@ -267,7 +267,7 @@ final class TableQueryEngine
                 if (! $usingPrefilledRows && $includeCounts && $tabs !== []) {
                     $tabCounts = $collector->measureStage(
                         'tabs_ms',
-                        fn (): array => $tabCountResolver->resolve($this, $context, $tabs, $cacheBuffer),
+                        fn (): array => $tabCountResolver->resolve($this, $context, $tabs, $cacheBuffer, $dataSource),
                     );
                 }
 
