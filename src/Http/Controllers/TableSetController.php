@@ -442,10 +442,10 @@ final class TableSetController
         $firstConflictMessage = null;
 
         if ($config->usesLockOnEdit() && $config->shouldBlockOtherEditors() && $request->user() !== null) {
-            $lockMgr = $this->resolveRowLockManager();
+            $locks = $this->resolveRowLockManager()->locksForRows($table->name(), $uniqueIds, $request);
 
             foreach ($resolvedItems as $index => $item) {
-                $holder = $lockMgr->otherHolder($table->name(), $item['decoded_id'], $request);
+                $holder = $locks[(string) $item['decoded_id']] ?? null;
 
                 if ($holder !== null) {
                     $model = $modelsById[(string) $item['decoded_id']];
@@ -611,7 +611,18 @@ final class TableSetController
     ): Response {
         $versionColumn = $config->getVersionColumn();
         $checkLocks = $config->usesLockOnEdit() && $config->shouldBlockOtherEditors() && $request->user() !== null;
-        $lockMgr = $checkLocks ? $this->resolveRowLockManager() : null;
+        $locks = [];
+
+        if ($checkLocks) {
+            $uniqueLockIds = [];
+
+            foreach ($resolvedItems as $item) {
+                $uniqueLockIds[(string) $item['decoded_id']] = $item['decoded_id'];
+            }
+
+            $locks = $this->resolveRowLockManager()->locksForRows($table->name(), array_values($uniqueLockIds), $request);
+        }
+
         $validateOnly = $this->precognitionValidateOnly($request);
 
         $conflicts = [];
@@ -625,8 +636,8 @@ final class TableSetController
             $colKey = $item['column']?->getKey();
             $cellKey = $item['row_key'].':'.($colKey ?? '_row');
 
-            if ($lockMgr !== null) {
-                $holder = $lockMgr->otherHolder($table->name(), $item['decoded_id'], $request);
+            if ($checkLocks) {
+                $holder = $locks[$idKey] ?? null;
 
                 if ($holder !== null) {
                     $freshRow = $this->serializer->serializeRow($table, $config, $model, $request);

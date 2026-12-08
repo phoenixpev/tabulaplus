@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tabula\DataSources;
 
+use BackedEnum;
 use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Container\Container;
@@ -41,6 +42,7 @@ use Tabula\Search\SearchQueryApplier;
 use Tabula\Support\JsonPathSql;
 use Tabula\TableBuilder;
 use Tabula\Tabs\TableTab;
+use UnitEnum;
 
 /**
  * Query-builder DataSource wrapping Illuminate\Database\Query\Builder with SQL search, filters, grouping, and charts.
@@ -51,6 +53,8 @@ use Tabula\Tabs\TableTab;
  */
 class QueryBuilderDataSource implements DataSource
 {
+    private const string NULL_SENTINEL = '__TABULA_NULL__';
+
     public function __construct(
         protected readonly Builder|Closure $builder,
         protected readonly string $keyColumn = 'id',
@@ -348,16 +352,108 @@ class QueryBuilderDataSource implements DataSource
             return [];
         }
 
-        $baseQuery = $this->buildScopedQuery($queryContext, forListing: false, applyTab: false);
-        $counts = [];
+        $unconstrainedTabs = [];
+        /** @var array<string, list<TableTab>> $groupedByColumn */
+        $groupedByColumn = [];
+        $closureTabs = [];
 
         foreach ($validTabs as $tab) {
+            if ($tab->getQueryCallback() !== null) {
+                $closureTabs[] = $tab;
+
+                continue;
+            }
+
+            if ($tab->hasMatchesValue() && $tab->getMatchColumn() !== null) {
+                $groupedByColumn[$tab->getMatchColumn()][] = $tab;
+
+                continue;
+            }
+
+            $unconstrainedTabs[] = $tab;
+        }
+
+        $baseQuery = $this->buildScopedQuery($queryContext, forListing: false, applyTab: false);
+        $cleanBase = (clone $baseQuery)
+            ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
+            ->cloneWithoutBindings(['select', 'order']);
+
+        $canGroupBy = ($cleanBase->groups === null || $cleanBase->groups === [])
+            && ($cleanBase->havings === null || $cleanBase->havings === [])
+            && ! (bool) $cleanBase->distinct;
+
+        $countsByKey = [];
+        $totalFromGroupBy = null;
+
+        if ($groupedByColumn !== []) {
+            if ($canGroupBy) {
+                foreach ($groupedByColumn as $column => $columnTabs) {
+                    $groupedQuery = clone $cleanBase;
+
+                    if (JsonPathSql::isJsonPath($column)) {
+                        $expr = JsonPathSql::extract($groupedQuery, $column);
+                        $rows = $groupedQuery
+                            ->selectRaw("{$expr} AS __tabula_tab_val, COUNT(*) AS __tabula_tab_count")
+                            ->groupByRaw($expr)
+                            ->get();
+                    } else {
+                        $wrapped = $groupedQuery->getGrammar()->wrap($column);
+                        $rows = $groupedQuery
+                            ->selectRaw("{$wrapped} AS __tabula_tab_val, COUNT(*) AS __tabula_tab_count")
+                            ->groupBy($column)
+                            ->get();
+                    }
+
+                    $groupedMap = [];
+
+                    foreach ($rows as $row) {
+                        $key = $this->normalizeTabGroupKey($row->__tabula_tab_val ?? null);
+                        $groupedMap[$key] = ($groupedMap[$key] ?? 0) + (int) ($row->__tabula_tab_count ?? 0);
+                    }
+
+                    $totalFromGroupBy ??= array_sum($groupedMap);
+
+                    foreach ($columnTabs as $tab) {
+                        $valKey = $this->normalizeTabGroupKey($tab->getMatchValue());
+                        $countsByKey[$tab->getKey()] = $groupedMap[$valKey] ?? 0;
+                    }
+                }
+            } else {
+                foreach ($groupedByColumn as $columnTabs) {
+                    foreach ($columnTabs as $tab) {
+                        $tabQuery = clone $baseQuery;
+                        $this->applyTabCondition($tabQuery, $tab, $queryContext);
+                        $countsByKey[$tab->getKey()] = (int) $tabQuery
+                            ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
+                            ->cloneWithoutBindings(['select', 'order'])
+                            ->count();
+                    }
+                }
+            }
+        }
+
+        if ($unconstrainedTabs !== []) {
+            $total = $totalFromGroupBy ?? (int) (clone $cleanBase)->count();
+
+            foreach ($unconstrainedTabs as $tab) {
+                $countsByKey[$tab->getKey()] = $total;
+            }
+        }
+
+        foreach ($closureTabs as $tab) {
             $tabQuery = clone $baseQuery;
             $this->applyTabCondition($tabQuery, $tab, $queryContext);
-            $counts[$tab->getKey()] = (int) $tabQuery
+            $countsByKey[$tab->getKey()] = (int) $tabQuery
                 ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
                 ->cloneWithoutBindings(['select', 'order'])
                 ->count();
+        }
+
+        $counts = [];
+
+        foreach ($validTabs as $tab) {
+            $key = $tab->getKey();
+            $counts[$key] = $countsByKey[$key] ?? 0;
         }
 
         return $counts;
@@ -617,7 +713,13 @@ class QueryBuilderDataSource implements DataSource
             $val = $tab->getMatchValue();
 
             if (JsonPathSql::isJsonPath($col)) {
-                $query->whereRaw(JsonPathSql::extract($query, $col).' = ?', [$val]);
+                $expr = JsonPathSql::extract($query, $col);
+
+                if ($val === null) {
+                    $query->whereRaw("{$expr} IS NULL");
+                } else {
+                    $query->whereRaw("{$expr} = ?", [$val]);
+                }
             } else {
                 $query->where($col, $val);
             }
@@ -1013,6 +1115,27 @@ class QueryBuilderDataSource implements DataSource
         }
 
         return null;
+    }
+
+    private function normalizeTabGroupKey(mixed $value): string
+    {
+        if ($value === null) {
+            return self::NULL_SENTINEL;
+        }
+
+        if ($value instanceof BackedEnum) {
+            return (string) $value->value;
+        }
+
+        if ($value instanceof UnitEnum) {
+            return $value->name;
+        }
+
+        if (is_bool($value)) {
+            return $value ? '1' : '0';
+        }
+
+        return (string) $value;
     }
 
     private function assertQueryContext(object $context): TableQueryContext
