@@ -94,7 +94,7 @@ const STRESS_LAB_TABS: ReadonlyArray<{
     { key: 'shipments', label: '1.05M Shipments', badge: '17 cols' },
     { key: 'wide', label: 'Wide 50-Column Matrix', badge: '50 cols · Deferred' },
     { key: 'chaos', label: 'Chaos, Drift & Race Lab', badge: 'Race · Drift · SLA' },
-    { key: 'virtualized', label: 'All Rows (Virtualized)', badge: '12 cols · 44px rows' },
+    { key: 'virtualized', label: 'All Rows (Virtualized)', badge: '12 cols · variable-height rows' },
 ]
 
 const VIRTUAL_MAX_HEIGHT = '600px'
@@ -620,11 +620,18 @@ watch(
 
 function onVirtualizedTableReady(table: UseServerTableReturn<VirtualizedCells>): void {
     virtualizedTableHandle.value = table
+    // Debug/e2e hook: lets browser tests call table.remeasure() / table.scrollToRow() directly.
+    if (typeof window !== 'undefined') {
+        ;(window as unknown as { __tabulaVirtualTable?: unknown }).__tabulaVirtualTable = table
+    }
 }
 
 function onVirtualizedTableDispose(): void {
     virtualizedTableHandle.value = null
     virtualizedRenderedRows.value = 0
+    if (typeof window !== 'undefined') {
+        delete (window as unknown as { __tabulaVirtualTable?: unknown }).__tabulaVirtualTable
+    }
 }
 
 function jumpToVirtualRow(index: number): void {
@@ -1480,7 +1487,7 @@ function getPresetButtonClasses(preset: TorturePresetSpec): string {
                     All Rows, Virtualized (<code class="font-mono text-xs text-slate-800">StressVirtualizedShipmentsTable</code>)
                 </h2>
                 <p class="text-xs text-slate-600">
-                    Unpaginated <code class="font-mono">virtualize(true, chunkSize: 200, rowHeight: 44)</code>: the scrollbar spans every row while only the visible window is rendered and chunks load on demand via <code class="font-mono">range_offset</code>/<code class="font-mono">range_limit</code>.
+                    Unpaginated <code class="font-mono">virtualize(true, chunkSize: 200, rowHeight: 60)</code>: the scrollbar spans every row while only the visible window is rendered and chunks load on demand via <code class="font-mono">range_offset</code>/<code class="font-mono">range_limit</code>.
                 </p>
 
                 <div

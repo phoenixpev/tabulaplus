@@ -976,6 +976,7 @@ class DemoStressTestShowcaseTest extends TestCase
         $first = $this->getJson('/demo/stress-test/virtualized')
             ->assertOk()
             ->assertJsonPath('schema.virtualization.enabled', true)
+            ->assertJsonPath('schema.virtualization.row_height', 60)
             ->assertJsonPath('schema.url_param_prefix', 'stress_virt')
             ->assertJsonPath('meta.mode', 'none')
             ->assertJsonPath('meta.total', $total)
