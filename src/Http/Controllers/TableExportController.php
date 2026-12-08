@@ -5,11 +5,8 @@ declare(strict_types=1);
 namespace Tabula\Http\Controllers;
 
 use Carbon\CarbonImmutable;
-use Generator;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
-use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -21,25 +18,17 @@ use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
-use Tabula\Columns\CountColumn;
-use Tabula\Columns\ExistsColumn;
-use Tabula\Columns\SumColumn;
-use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Enums\ExecutionMode;
 use Tabula\Enums\PaginationMode;
 use Tabula\Events\TableExportDownloaded;
 use Tabula\Events\TableExportRequested;
 use Tabula\Exceptions\InvalidRowKeyException;
-use Tabula\Exports\DataSourceExportHelper;
 use Tabula\Exports\ExportConfig;
 use Tabula\Exports\ExportManager;
+use Tabula\Exports\ExportRunner;
 use Tabula\Exports\ExportStatusManager;
-use Tabula\Exports\ExportValueExtractor;
-use Tabula\Exports\XlsxLookupSheet;
-use Tabula\Filters\Filter;
 use Tabula\Jobs\GenerateTableExportJob;
 use Tabula\Query\TableExecutionContext;
-use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
 use Tabula\Query\TableRequestValidator;
@@ -127,11 +116,16 @@ final class TableExportController
                 ]);
             }
 
-            $exportColumns = $this->resolveRequestedColumns(
+            $requestedColumns = isset($validatedMeta['columns']) && is_array($validatedMeta['columns'])
+                ? array_values($validatedMeta['columns'])
+                : [];
+            $exportColumns = ExportRunner::resolveColumns(
                 $builder,
-                $exportConfig,
-                isset($validatedMeta['columns']) && is_array($validatedMeta['columns']) ? array_values($validatedMeta['columns']) : [],
+                $config,
                 $request,
+                $requestedColumns,
+                $exportConfig,
+                strict: true,
             );
 
             $rawIds = [];
@@ -178,31 +172,23 @@ final class TableExportController
                 ? $validatedMeta['query']
                 : [];
             $state = $this->validator->validateQueryStateArray($table, $config, $queryInput, $request);
+            $queryContext = ExportRunner::buildQueryContext($table, $config, $state, $request, $builder);
 
-            $visibleColumns = array_values(array_filter(
-                $builder->columns(),
-                static fn (Column $c): bool => $c->isVisible($request),
-            ));
-            $visibleFilters = array_values(array_filter(
-                $builder->filters(),
-                static fn (Filter $f): bool => $f->isVisible($request),
-            ));
-
-            $queryContext = new TableQueryContext(
-                table: $table,
-                config: $config,
-                state: $state,
-                request: $request,
-                visibleColumns: $visibleColumns,
-                visibleFilters: $visibleFilters,
-                endpoint: 'export',
-            );
+            $mode = $exportConfig->getMode();
+            $paginationMode = $config->getPaginationMode();
+            $preloadPage = $scope === 'page'
+                && $paginationMode !== PaginationMode::None
+                && (
+                    $mode === ExecutionMode::Sync
+                    || ($mode === ExecutionMode::Auto && max(1, $state->perPage) <= $exportConfig->getQueueThreshold())
+                );
 
             $customDataSource = $table->dataSource();
             $query = null;
+            $cachedPageModels = null;
 
             if ($customDataSource !== null) {
-                $actualCount = DataSourceExportHelper::countRows(
+                $actualCount = ExportRunner::countDataSourceRows(
                     $customDataSource,
                     $config,
                     $queryContext,
@@ -211,8 +197,25 @@ final class TableExportController
                     $excludedIds,
                 );
             } else {
-                $query = $this->buildExportQuery($table, $config, $scope, $rawIds, $excludedIds, $exportColumns, $queryContext);
-                $actualCount = $this->countExportRows($query, $scope, $state, $config);
+                $query = ExportRunner::buildEloquentExportQuery(
+                    $table,
+                    $config,
+                    $queryContext,
+                    $this->engine,
+                    $exportColumns,
+                    $scope,
+                    $rawIds,
+                    $excludedIds,
+                );
+                $actualCount = ExportRunner::countRows(
+                    $query,
+                    $scope,
+                    $state->page,
+                    $state->perPage,
+                    $cachedPageModels,
+                    $paginationMode,
+                    preloadPage: $preloadPage,
+                );
             }
 
             if ($request->has('expected_count') && $request->input('expected_count') !== null) {
@@ -234,7 +237,6 @@ final class TableExportController
                 ]);
             }
 
-            $mode = $exportConfig->getMode();
             $isQueued = $mode === ExecutionMode::Queued
                 || ($mode === ExecutionMode::Auto && $actualCount > $exportConfig->getQueueThreshold());
 
@@ -249,30 +251,17 @@ final class TableExportController
             $sanitizeFormulas = $exportConfig->shouldSanitizeFormulas();
             $columnKeys = array_map(static fn (Column $c): string => $c->getKey(), $exportColumns);
 
-            $driverOptions = [
-                'metadata_header' => $metadataHeader,
-                'watermark' => $watermark,
-                'password' => $password,
-                'sanitize_formulas' => $sanitizeFormulas,
-            ];
-
-            if (! $isQueued && $format === 'xlsx') {
-                $lookupSheets = XlsxLookupSheet::resolveForColumns(
-                    columns: $exportColumns,
-                    explicitSheets: $exportConfig->resolveLookupSheets($request),
-                    request: $request,
-                    includeAutoLookups: $exportConfig->shouldIncludeRelationLookups(),
-                    allowedColumnKeys: $columnKeys,
-                );
-                $headline = Str::headline($table->name());
-                $driverOptions['sheet_name'] = $headline !== '' ? $headline : 'Data';
-                $driverOptions['column_keys'] = $columnKeys;
-                $driverOptions['header_row_index'] = $metadataHeader !== [] ? count($metadataHeader) + 2 : 1;
-
-                if ($lookupSheets !== []) {
-                    $driverOptions['lookup_sheets'] = $lookupSheets;
-                }
-            }
+            $driverOptions = ExportRunner::buildXlsxDriverOptions(
+                table: $table,
+                exportConfig: $exportConfig,
+                exportColumns: $exportColumns,
+                request: $request,
+                metadataHeader: $metadataHeader,
+                watermark: $watermark,
+                password: $password,
+                sanitizeFormulas: $sanitizeFormulas,
+                includeXlsxLookups: ! $isQueued && $format === 'xlsx',
+            );
 
             $driver = $this->exportManager->driver($format, $driverOptions);
 
@@ -290,7 +279,7 @@ final class TableExportController
             if (! $isQueued) {
                 $headers = array_map(static fn (Column $col): string => $col->getLabel(), $exportColumns);
                 $rowsGenerator = $customDataSource !== null
-                    ? DataSourceExportHelper::generateChunks(
+                    ? ExportRunner::streamDataSourceRows(
                         dataSource: $customDataSource,
                         table: $table,
                         config: $config,
@@ -301,18 +290,20 @@ final class TableExportController
                         exportColumns: $exportColumns,
                         request: $request,
                         chunkSize: $exportConfig->getChunkSize(),
-                        extractRow: $this->extractRow(...),
                     )
-                    : $this->buildSyncGenerator(
+                    : ExportRunner::streamEloquentRows(
+                        query: $query,
+                        columns: $exportColumns,
+                        scope: $scope,
+                        page: $state->page,
+                        perPage: $state->perPage,
+                        chunkSize: $exportConfig->getChunkSize(),
+                        preloadedPageModels: $cachedPageModels,
                         table: $table,
                         config: $config,
-                        state: $state,
-                        scope: $scope,
-                        query: $query,
                         queryContext: $queryContext,
-                        exportColumns: $exportColumns,
                         request: $request,
-                        chunkSize: $exportConfig->getChunkSize(),
+                        paginationMode: $paginationMode,
                     );
 
                 return $driver->stream($filename, $headers, $rowsGenerator);
@@ -508,241 +499,6 @@ final class TableExportController
         ));
 
         return Storage::disk($disk)->download($path, $filename);
-    }
-
-    /**
-     * @param  list<string>  $requestedKeys
-     * @return list<Column<mixed>>
-     */
-    private function resolveRequestedColumns(
-        TableBuilder $builder,
-        ExportConfig $exportConfig,
-        array $requestedKeys,
-        Request $request,
-    ): array {
-        $visibleByKey = [];
-
-        foreach ($builder->columns() as $col) {
-            if ($col->isVisible($request)) {
-                $visibleByKey[$col->getKey()] = $col;
-            }
-        }
-
-        if ($requestedKeys !== [] && ! $exportConfig->allowsColumnSelection()) {
-            $defaultKeys = array_keys(array_filter(
-                $visibleByKey,
-                static fn (Column $col): bool => $col->isExportable()
-                    && (! ($col->getComponent() instanceof MaskedTextCell) || $col->getComponent()->allowsExportUnmasked($request)),
-            ));
-
-            if ($requestedKeys !== $defaultKeys) {
-                throw ValidationException::withMessages([
-                    'columns' => ['Column selection is disabled for this export.'],
-                ]);
-            }
-        }
-
-        if ($requestedKeys === []) {
-            $selected = [];
-
-            foreach ($visibleByKey as $col) {
-                if (! $col->isExportable()) {
-                    continue;
-                }
-
-                $component = $col->getComponent();
-
-                if ($component instanceof MaskedTextCell && ! $component->allowsExportUnmasked($request)) {
-                    continue;
-                }
-
-                $selected[] = $col;
-            }
-
-            if ($selected === []) {
-                throw ValidationException::withMessages([
-                    'columns' => ['No exportable columns are available.'],
-                ]);
-            }
-
-            return $selected;
-        }
-
-        $selected = [];
-
-        foreach ($requestedKeys as $key) {
-            if (! isset($visibleByKey[$key])) {
-                throw ValidationException::withMessages([
-                    'columns' => ["Column [{$key}] is hidden or does not exist."],
-                ]);
-            }
-
-            $col = $visibleByKey[$key];
-
-            if (! $col->isExportable()) {
-                throw ValidationException::withMessages([
-                    'columns' => ["Column [{$key}] is not exportable."],
-                ]);
-            }
-
-            $component = $col->getComponent();
-
-            if ($component instanceof MaskedTextCell && ! $component->allowsExportUnmasked($request)) {
-                throw ValidationException::withMessages([
-                    'columns' => ["Sensitive column [{$key}] cannot be exported without unmasked opt-in."],
-                ]);
-            }
-
-            $selected[] = $col;
-        }
-
-        return $selected;
-    }
-
-    /**
-     * @param  AbstractTable<mixed>  $table
-     * @param  list<string|int>  $rawIds
-     * @param  list<string|int>  $excludedIds
-     * @param  list<Column<mixed>>  $exportColumns
-     * @return Builder<Model>
-     */
-    private function buildExportQuery(
-        AbstractTable $table,
-        TableConfig $config,
-        string $scope,
-        array $rawIds,
-        array $excludedIds,
-        array $exportColumns,
-        TableQueryContext $queryContext,
-    ): Builder {
-        $rowKey = $config->getRowKey();
-
-        if ($scope === 'selected') {
-            $query = $table->query();
-            TableQueryEngine::applyReadConnectionToBuilder($query, $config, $queryContext->request, $table);
-
-            ExportValueExtractor::applyColumnEagerLoads($query, $exportColumns, autoLoadDotRelations: true);
-
-            foreach ($exportColumns as $col) {
-                if ($col instanceof CountColumn || $col instanceof SumColumn || $col instanceof ExistsColumn) {
-                    $col->applyAggregate($query);
-                }
-            }
-
-            $table->beforeQuery($query, $queryContext);
-            $qualifiedKey = $query->getModel()->qualifyColumn($rowKey);
-
-            return $rawIds === []
-                ? $query->whereRaw('1 = 0')
-                : $query->whereIn($qualifiedKey, $rawIds);
-        }
-
-        $query = $this->engine->buildScopedQuery($queryContext, forListing: true);
-        ExportValueExtractor::applyColumnEagerLoads($query, $exportColumns, autoLoadDotRelations: true);
-        $qualifiedKey = $query->getModel()->qualifyColumn($rowKey);
-
-        if ($excludedIds !== []) {
-            $query->whereNotIn($qualifiedKey, $excludedIds);
-        }
-
-        return $query;
-    }
-
-    /**
-     * @param  Builder<Model>  $query
-     */
-    private function countExportRows(Builder $query, string $scope, TableQueryState $state, TableConfig $config): int
-    {
-        if ($scope === 'page' && $config->getPaginationMode() !== PaginationMode::None) {
-            return (clone $query)
-                ->forPage(max(1, $state->page), max(1, $state->perPage))
-                ->get()
-                ->count();
-        }
-
-        return (int) (clone $query)->toBase()->getCountForPagination();
-    }
-
-    /**
-     * @param  AbstractTable<mixed>  $table
-     * @param  Builder<Model>  $query
-     * @param  list<Column<mixed>>  $exportColumns
-     * @return Generator<int, list<scalar|null>>
-     */
-    private function buildSyncGenerator(
-        AbstractTable $table,
-        TableConfig $config,
-        TableQueryState $state,
-        string $scope,
-        Builder $query,
-        TableQueryContext $queryContext,
-        array $exportColumns,
-        Request $request,
-        int $chunkSize,
-    ): Generator {
-        if ($scope === 'page') {
-            $pageQuery = clone $query;
-
-            if ($config->getPaginationMode() !== PaginationMode::None) {
-                $pageQuery->forPage(max(1, $state->page), max(1, $state->perPage));
-            }
-
-            $pageModels = $pageQuery->get();
-
-            if ($pageModels->isEmpty()) {
-                return;
-            }
-
-            $table->afterPaginate($pageModels, $queryContext);
-            $table->authorizeMany($pageModels, $request);
-
-            foreach ($pageModels as $row) {
-                yield $this->extractRow($row, $exportColumns, $request);
-            }
-
-            return;
-        }
-
-        $rowKey = $config->getRowKey();
-        $qualifiedKey = $query->getModel()->qualifyColumn($rowKey);
-        $effectiveChunkSize = max(1, $chunkSize);
-        $lastId = null;
-
-        do {
-            $chunkQuery = (clone $query)->reorder();
-            $results = $chunkQuery->forPageAfterId($effectiveChunkSize, $lastId, $qualifiedKey)->get();
-            $count = $results->count();
-
-            if ($count === 0) {
-                break;
-            }
-
-            $table->afterPaginate($results, $queryContext);
-            $table->authorizeMany($results, $request);
-
-            foreach ($results as $row) {
-                yield $this->extractRow($row, $exportColumns, $request);
-                $lastId = $row->getAttribute($rowKey);
-            }
-
-            unset($results);
-        } while ($count === $effectiveChunkSize);
-    }
-
-    /**
-     * @param  list<Column<mixed>>  $exportColumns
-     * @return list<scalar|null>
-     */
-    private function extractRow(mixed $row, array $exportColumns, Request $request): array
-    {
-        $values = [];
-
-        foreach ($exportColumns as $column) {
-            $val = $column->formatForExport($row, $request);
-            $values[] = is_scalar($val) || $val === null ? $val : json_encode($val, JSON_THROW_ON_ERROR);
-        }
-
-        return $values;
     }
 
     /**

@@ -7,6 +7,7 @@ namespace Tabula\Exports\Drivers;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Tabula\Contracts\ExportDriver;
+use Tabula\Exports\ExportRunner;
 
 /**
  * Zero-dependency streaming CSV export driver with UTF-8 BOM, PHP 8.4-safe fputcsv(), formula neutralization, metadata headers, and watermark support.
@@ -86,7 +87,7 @@ final class CsvExportDriver implements ExportDriver
 
     public function stream(string $filename, array $headers, iterable $rows): StreamedResponse
     {
-        $downloadName = $this->normalizeFilename($filename);
+        $downloadName = ExportRunner::normalizeFilename($filename, $this->extension());
 
         return new StreamedResponse(function () use ($headers, $rows): void {
             $stream = fopen('php://output', 'wb');
@@ -200,16 +201,5 @@ final class CsvExportDriver implements ExportDriver
         $str = is_scalar($value) ? (string) $value : json_encode($value, JSON_THROW_ON_ERROR);
 
         return $this->sanitizeFormulas ? self::sanitizeFormula($str) : $str;
-    }
-
-    private function normalizeFilename(string $filename): string
-    {
-        $sanitized = str_replace(['"', "\r", "\n", '/', '\\'], '-', trim($filename));
-
-        if ($sanitized === '') {
-            $sanitized = 'export';
-        }
-
-        return str_ends_with(strtolower($sanitized), '.csv') ? $sanitized : "{$sanitized}.csv";
     }
 }
