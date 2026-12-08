@@ -15,6 +15,7 @@
 /auth.json
 /composer.lock
 /database/*.sqlite
+/docs/specs/
 /node_modules
 /public/build
 /public/fonts-manifest.dev.json
