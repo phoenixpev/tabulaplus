@@ -34,10 +34,6 @@
     background-color: transparent;
 }
 
-[data-tabula-theme="minimal"] table {
-    border-collapse: collapse;
-}
-
 @media print {
     [data-tabula-toolbar],
     [data-tabula-filter],

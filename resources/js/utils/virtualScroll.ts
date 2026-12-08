@@ -13,6 +13,7 @@ import type { UseServerTableReturn } from '../types/components'
  */
 export const MAX_VIRTUAL_SCROLL_HEIGHT = 10_000_000
 export const DEFAULT_VIRTUAL_OVERSCAN = 10
+export const WHEEL_LINE_HEIGHT_PX = 40
 
 export const VIRTUAL_ROW_HEIGHT_BY_DENSITY: Record<TableDensity, number> = {
     compact: 36,
@@ -361,6 +362,7 @@ export interface ComputeVirtualLayoutInput {
 export interface VirtualLayout {
     physicalHeight: number
     scaleFactor: number
+    scrollScale: number
     logicalScrollTop: number
     visibleStart: number
     visibleEnd: number
@@ -369,6 +371,115 @@ export interface VirtualLayout {
     topSpacerHeight: number
     bottomSpacerHeight: number
     anchor: VirtualAnchor
+}
+
+export interface ComputeVirtualScrollScaleInput {
+    total: number
+    estimate: number
+    viewportHeight: number
+}
+
+/**
+ * Exact scroll-range scale factor (`maxLogicalScrollTop / maxPhysicalScrollTop`) so a
+ * normalized logical wheel delta advances `logicalScrollTop` by an exact 1x logical pixels.
+ */
+export function computeVirtualScrollScale(input: ComputeVirtualScrollScaleInput): number {
+    const safeTotal = sanitizePositiveInt(input.total)
+    const safeEstimate = sanitizeRowHeight(input.estimate)
+    const safeViewport = sanitizeViewportHeight(input.viewportHeight)
+    const totalLogicalHeight = safeTotal * safeEstimate
+
+    if (safeTotal === 0 || totalLogicalHeight <= MAX_VIRTUAL_SCROLL_HEIGHT) {
+        return 1
+    }
+
+    const maxLogicalScrollTop = Math.max(0, totalLogicalHeight - safeViewport)
+    const maxPhysicalScrollTop = Math.max(0, MAX_VIRTUAL_SCROLL_HEIGHT - safeViewport)
+    if (maxLogicalScrollTop <= 0 || maxPhysicalScrollTop <= 0) {
+        return 1
+    }
+
+    return maxLogicalScrollTop / maxPhysicalScrollTop
+}
+
+/**
+ * Normalizes a DOM WheelEvent deltaY across pixel (0), line (1), and page (2) modes into logical px.
+ */
+export function normalizeWheelDeltaY(
+    deltaY: number,
+    deltaMode: number,
+    viewportHeight: number,
+): number {
+    if (!Number.isFinite(deltaY) || deltaY === 0 || !Number.isFinite(deltaMode)) {
+        return 0
+    }
+    if (deltaMode === 1) {
+        return deltaY * WHEEL_LINE_HEIGHT_PX
+    }
+    if (deltaMode === 2) {
+        if (!Number.isFinite(viewportHeight)) {
+            return 0
+        }
+        return deltaY * Math.max(1, viewportHeight)
+    }
+    return deltaY
+}
+
+export interface ComputeScaledWheelStepInput {
+    currentScrollTop: number
+    maxPhysicalScrollTop: number
+    logicalDeltaY: number
+    scaleFactor: number
+    remainder: number
+    directionReversed?: boolean | undefined
+}
+
+export interface ScaledWheelStepResult {
+    handled: boolean
+    nextScrollTop: number
+    nextRemainder: number
+}
+
+/**
+ * Converts a normalized logical wheel delta into a scaled physical scrollTop step while allowing
+ * natural scroll chaining at scroll boundaries and in unscaled mode.
+ */
+export function computeScaledWheelStep(
+    input: ComputeScaledWheelStepInput,
+): ScaledWheelStepResult {
+    const safeMax =
+        Number.isFinite(input.maxPhysicalScrollTop) && input.maxPhysicalScrollTop > 0
+            ? input.maxPhysicalScrollTop
+            : 0
+    const safeCurrent = Number.isFinite(input.currentScrollTop) ? input.currentScrollTop : 0
+    const safeDeltaY = Number.isFinite(input.logicalDeltaY) ? input.logicalDeltaY : 0
+    const safeScale = Number.isFinite(input.scaleFactor) ? input.scaleFactor : 1
+    const safeRemainder = Number.isFinite(input.remainder) ? input.remainder : 0
+
+    if (safeScale <= 1 || safeMax <= 0 || safeDeltaY === 0) {
+        return { handled: false, nextScrollTop: safeCurrent, nextRemainder: 0 }
+    }
+
+    if (
+        (safeDeltaY < 0 && safeCurrent <= 0.5) ||
+        (safeDeltaY > 0 && safeCurrent >= safeMax - 0.5)
+    ) {
+        return { handled: false, nextScrollTop: safeCurrent, nextRemainder: 0 }
+    }
+
+    const isReversed =
+        input.directionReversed !== undefined
+            ? input.directionReversed
+            : (safeDeltaY > 0 && safeRemainder < 0) || (safeDeltaY < 0 && safeRemainder > 0)
+    const effectiveRemainder = isReversed ? 0 : safeRemainder
+    const physicalDelta = safeDeltaY / safeScale
+    const target = Math.min(safeMax, Math.max(0, safeCurrent + physicalDelta + effectiveRemainder))
+
+    return {
+        handled: true,
+        nextScrollTop: target,
+        nextRemainder: 0,
+    }
 }
 
 /**
@@ -388,6 +499,7 @@ export function computeVirtualLayout(input: ComputeVirtualLayoutInput): VirtualL
         return {
             physicalHeight: 0,
             scaleFactor: 1,
+            scrollScale: 1,
             logicalScrollTop: 0,
             visibleStart: 0,
             visibleEnd: 0,
@@ -552,6 +664,7 @@ export function computeVirtualLayout(input: ComputeVirtualLayoutInput): VirtualL
     return {
         physicalHeight,
         scaleFactor: nominal.scaleFactor,
+        scrollScale: computeVirtualScrollScale({ total, estimate, viewportHeight: viewport }),
         logicalScrollTop: nominal.logicalScrollTop,
         visibleStart,
         visibleEnd: Math.min(total, visibleEnd),

@@ -238,15 +238,22 @@ describe('Tabula UX Polish & Enhancements', () => {
             expect(toolbar.classes()).toContain('bg-transparent')
             expect(toolbar.classes()).not.toContain('px-4')
 
+            const tableEl = wrapper.find('table')
+            expect(tableEl.classes()).toContain('border-separate')
+            expect(tableEl.classes()).toContain('border-spacing-0')
+            expect(tableEl.classes()).not.toContain('border-collapse')
+
             const thead = wrapper.find('thead')
             expect(thead.classes()).toContain('bg-transparent')
             expect(thead.classes()).toContain('text-[11px]')
-            expect(thead.classes()).toContain('border-tabula-border/50')
+            expect(thead.classes()).not.toContain('border-b')
             expect(thead.classes()).not.toContain('bg-tabula-surface-subtle')
 
             const ths = wrapper.findAll('thead th')
             expect(ths.length).toBeGreaterThan(0)
             for (const th of ths) {
+                expect(th.classes()).toContain('border-b')
+                expect(th.classes()).toContain('border-tabula-border/50')
                 expect(th.classes()).toContain('px-1.5')
                 expect(th.classes()).toContain('py-1')
                 expect(th.classes()).toContain('text-[11px]')
@@ -255,7 +262,14 @@ describe('Tabula UX Polish & Enhancements', () => {
             }
 
             const tbody = wrapper.find('tbody')
-            expect(tbody.classes()).toContain('divide-tabula-border/50')
+            expect(tbody.classes()).toContain(
+                '[&>tr:not(:last-child):not([data-tabula-virtual-spacer])>td]:border-b',
+            )
+            expect(tbody.classes()).toContain(
+                '[&>tr:not(:last-child):not([data-tabula-virtual-spacer])>td]:border-tabula-border/50',
+            )
+            expect(tbody.classes()).not.toContain('divide-y')
+            expect(tbody.classes()).not.toContain('divide-tabula-border/50')
             expect(tbody.classes()).toContain('bg-transparent')
             expect(tbody.classes()).not.toContain('bg-tabula-surface')
 
