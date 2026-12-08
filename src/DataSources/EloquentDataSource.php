@@ -6,6 +6,7 @@ namespace Tabula\DataSources;
 
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\LazyCollection;
 use InvalidArgumentException;
@@ -66,6 +67,7 @@ final class EloquentDataSource implements DataSource
      * Internal hook allowing TableQueryEngine to pass its active telemetry collector and hidden column keys.
      *
      * @param  list<string>  $hiddenColumnKeys
+     * @param  Builder<Model>|null  $listingQuery
      * @return DataSourceResult<TRow>
      */
     public function executeWithCollector(
@@ -73,9 +75,10 @@ final class EloquentDataSource implements DataSource
         array $hiddenColumnKeys = [],
         ?DebugTelemetryCollector $collector = null,
         ?QueryCacheBuffer $cacheBuffer = null,
+        ?Builder $listingQuery = null,
     ): DataSourceResult {
         /** @var DataSourceResult<TRow> $result */
-        $result = $this->engine->executeEloquent($context, $collector, $hiddenColumnKeys, $cacheBuffer);
+        $result = $this->engine->executeEloquent($context, $collector, $hiddenColumnKeys, $cacheBuffer, $listingQuery);
 
         return $result;
     }

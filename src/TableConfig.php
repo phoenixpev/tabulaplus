@@ -36,6 +36,9 @@ class TableConfig
 {
     use Macroable;
 
+    /** @var array<class-string<BackedEnum>, ?string> */
+    private static array $enumBackingTypes = [];
+
     private string $rowKey = 'id';
 
     private string $rowKeyEncoder;
@@ -1688,13 +1691,18 @@ class TableConfig
             return $value;
         }
 
-        $backingType = (new ReflectionEnum($enumClass))->getBackingType();
-
-        if (! $backingType instanceof ReflectionNamedType) {
-            return $fallback;
+        if (! array_key_exists($enumClass, self::$enumBackingTypes)) {
+            $backingType = (new ReflectionEnum($enumClass))->getBackingType();
+            self::$enumBackingTypes[$enumClass] = $backingType instanceof ReflectionNamedType
+                ? $backingType->getName()
+                : null;
         }
 
-        $expectedType = $backingType->getName();
+        $expectedType = self::$enumBackingTypes[$enumClass];
+
+        if ($expectedType === null) {
+            return $fallback;
+        }
 
         if (($expectedType === 'string' && is_string($value)) || ($expectedType === 'int' && is_int($value))) {
             $resolved = $enumClass::tryFrom($value);

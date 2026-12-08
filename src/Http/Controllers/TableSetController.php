@@ -109,10 +109,6 @@ final class TableSetController
         $config = $table->resolveConfig();
         $builder = TableBuilder::resolve($table, $config, $request);
 
-        foreach ($builder->columns() as $column) {
-            $column->assertValidEditableConfiguration();
-        }
-
         $operation = $request->input('operation');
 
         if (! is_string($operation) || $operation === '') {
@@ -154,8 +150,8 @@ final class TableSetController
         // Step 2: Idempotency check (atomic Cache::lock, skipped for Precognition or when no Idempotency-Key header is sent)
         return $this->idempotency->execute($request, $table->name(), 'set', function () use ($operation, $table, $config, $builder, $request): Response {
             return match ($operation) {
-                'component_interaction' => $this->handleComponentInteraction($table, $config, $request),
-                'batch_component_interaction' => $this->handleBatchComponentInteraction($table, $config, $request),
+                'component_interaction' => $this->handleComponentInteraction($table, $config, $builder, $request),
+                'batch_component_interaction' => $this->handleBatchComponentInteraction($table, $config, $builder, $request),
                 'view_mode_action' => $this->handleViewModeAction($table, $config, $builder, $request),
                 'create_row' => $this->handleCreateRow($table, $config, $request),
                 'acquire_lock' => $this->handleAcquireLock($table, $config, $request),
@@ -175,7 +171,7 @@ final class TableSetController
         });
     }
 
-    private function handleComponentInteraction(AbstractTable $table, TableConfig $config, Request $request): Response
+    private function handleComponentInteraction(AbstractTable $table, TableConfig $config, TableBuilder $builder, Request $request): Response
     {
         $rowKey = $request->input('row_key');
         $columnKey = $request->input('column');
@@ -195,14 +191,14 @@ final class TableSetController
         }
 
         // Step 3: Resolve visible column (or row component) & named ComponentInteraction -> 404
-        $resolved = $this->resolveComponentInteraction($table, $columnKey, $interactionName, $request);
+        $resolved = $this->resolveComponentInteraction($table, $config, $builder, $columnKey, $interactionName, $request);
 
         if ($resolved === null) {
             if ($columnKey === null && $this->supportsViewModeInteraction($interactionName)) {
                 return $this->handleViewModeAction(
                     $table,
                     $config,
-                    TableBuilder::resolve($table, $config, $request),
+                    $builder,
                     $request,
                     forcedAction: $interactionName,
                 );
@@ -220,7 +216,7 @@ final class TableSetController
             return $this->unauthorizedResponse();
         }
 
-        $model = $this->loadScopedModel($table, $config, $decodedId, $request);
+        $model = $this->loadScopedModel($table, $config, $decodedId, $request, $builder);
 
         if (! $model instanceof Model) {
             return $this->notFoundResponse();
@@ -323,7 +319,7 @@ final class TableSetController
             $rowModel = $result->getRow();
 
             if ($rowModel instanceof Model) {
-                $reloaded = $this->loadScopedModel($table, $config, $rowModel->getAttribute($config->getRowKey()), $request);
+                $reloaded = $this->loadScopedModel($table, $config, $rowModel->getAttribute($config->getRowKey()), $request, $builder);
                 $rowModel = $reloaded ?? $rowModel;
             }
 
@@ -333,7 +329,7 @@ final class TableSetController
         return response()->json($result->toArray($serializedRow, $serializedUndo));
     }
 
-    private function handleBatchComponentInteraction(AbstractTable $table, TableConfig $config, Request $request): Response
+    private function handleBatchComponentInteraction(AbstractTable $table, TableConfig $config, TableBuilder $builder, Request $request): Response
     {
         if ($config->hasExplicitBatchCellEditing() && ! $config->allowsBatchCellEditing()) {
             return $this->unauthorizedResponse();
@@ -383,7 +379,7 @@ final class TableSetController
                 ]);
             }
 
-            $resolved = $this->resolveComponentInteraction($table, $columnKey, $interactionName, $request);
+            $resolved = $this->resolveComponentInteraction($table, $config, $builder, $columnKey, $interactionName, $request);
 
             if ($resolved === null) {
                 return $this->notFoundResponse();
@@ -409,7 +405,7 @@ final class TableSetController
 
         // 2. Load all unique target models strictly through $table->query()
         $uniqueIds = array_values(array_unique($decodedIds));
-        $modelsById = $this->loadScopedModelsById($table, $config, $uniqueIds, $request);
+        $modelsById = $this->loadScopedModelsById($table, $config, $uniqueIds, $request, $builder);
 
         foreach ($resolvedItems as $item) {
             $idKey = (string) $item['decoded_id'];
@@ -431,7 +427,7 @@ final class TableSetController
         $transactional = $config->isBatchCellEditingTransactional();
 
         if (! $transactional) {
-            return $this->executePartialBatchComponentInteraction($table, $config, $request, $resolvedItems, $modelsById);
+            return $this->executePartialBatchComponentInteraction($table, $config, $builder, $request, $resolvedItems, $modelsById);
         }
 
         // 4. Check ALL soft locks when blockOtherEditors is enabled -> 409
@@ -582,7 +578,7 @@ final class TableSetController
             ));
         }
 
-        $freshModels = $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request);
+        $freshModels = $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request, $builder);
         $updatedRows = [];
 
         foreach ($touchedIds as $idKey => $_) {
@@ -605,6 +601,7 @@ final class TableSetController
     private function executePartialBatchComponentInteraction(
         AbstractTable $table,
         TableConfig $config,
+        TableBuilder $builder,
         Request $request,
         array $resolvedItems,
         array $modelsById,
@@ -735,7 +732,7 @@ final class TableSetController
             TableQueryEngine::markFreshWriteSession($request, $table, $config);
         }
 
-        $freshModels = $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request);
+        $freshModels = $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request, $builder);
         $updatedRows = [];
 
         foreach ($touchedIds as $idKey => $_) {
@@ -1096,6 +1093,8 @@ final class TableSetController
      */
     private function resolveComponentInteraction(
         AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
         ?string $columnKey,
         string $interactionName,
         Request $request,
@@ -1116,8 +1115,6 @@ final class TableSetController
             return null;
         }
 
-        $builder = TableBuilder::resolve($table, $table->resolveConfig(), $request);
-
         foreach ($builder->columns() as $column) {
             if (! $column->isVisible($request) || $column->getKey() !== $columnKey) {
                 continue;
@@ -1135,9 +1132,14 @@ final class TableSetController
         return null;
     }
 
-    private function loadScopedModel(AbstractTable $table, TableConfig $config, mixed $decodedId, Request $request): ?Model
-    {
-        $query = $this->buildScopedLoadQuery($table, $request);
+    private function loadScopedModel(
+        AbstractTable $table,
+        TableConfig $config,
+        mixed $decodedId,
+        Request $request,
+        ?TableBuilder $builder = null,
+    ): ?Model {
+        $query = $this->buildScopedLoadQuery($table, $config, $request, $builder);
         $qualifiedKey = $query->getModel()->qualifyColumn($config->getRowKey());
 
         return $query->where($qualifiedKey, $decodedId)->first();
@@ -1147,13 +1149,18 @@ final class TableSetController
      * @param  list<string|int>  $decodedIds
      * @return array<string, Model>
      */
-    private function loadScopedModelsById(AbstractTable $table, TableConfig $config, array $decodedIds, Request $request): array
-    {
+    private function loadScopedModelsById(
+        AbstractTable $table,
+        TableConfig $config,
+        array $decodedIds,
+        Request $request,
+        ?TableBuilder $builder = null,
+    ): array {
         if ($decodedIds === []) {
             return [];
         }
 
-        $query = $this->buildScopedLoadQuery($table, $request);
+        $query = $this->buildScopedLoadQuery($table, $config, $request, $builder);
         $rowKey = $config->getRowKey();
         $qualifiedKey = $query->getModel()->qualifyColumn($rowKey);
 
@@ -1170,9 +1177,13 @@ final class TableSetController
     /**
      * @return Builder<Model>
      */
-    private function buildScopedLoadQuery(AbstractTable $table, Request $request): Builder
-    {
-        $builder = TableBuilder::resolve($table, $table->resolveConfig(), $request);
+    private function buildScopedLoadQuery(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        ?TableBuilder $builder = null,
+    ): Builder {
+        $builder ??= TableBuilder::resolve($table, $config, $request);
         $query = $table->query();
         $visibleColumns = [];
 
@@ -1329,7 +1340,7 @@ final class TableSetController
             return $this->unauthorizedResponse();
         }
 
-        $model = $this->loadScopedModel($table, $config, $decodedId, $request);
+        $model = $this->loadScopedModel($table, $config, $decodedId, $request, $builder);
 
         if (! $model instanceof Model) {
             return $this->notFoundResponse();
@@ -1470,7 +1481,7 @@ final class TableSetController
             $rowModel = $result->getRow();
 
             if ($rowModel instanceof Model) {
-                $reloaded = $this->loadScopedModel($table, $config, $rowModel->getAttribute($config->getRowKey()), $request);
+                $reloaded = $this->loadScopedModel($table, $config, $rowModel->getAttribute($config->getRowKey()), $request, $builder);
                 $rowModel = $reloaded ?? $rowModel;
             }
 
