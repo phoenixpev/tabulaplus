@@ -751,6 +751,12 @@ export interface UseServerTableReturn<
     closeCompareModal: () => void
     virtualWindow: ComputedRef<VirtualWindowState>
     scrollToRow: (index: number) => void
+    /**
+     * Re-measure rendered virtual rows now. The grid measures after every render and on density, wrap,
+     * column and window-resize changes; use this for growth it cannot observe (late images/fonts,
+     * external CSS). No-op when not virtualized.
+     */
+    remeasure: () => void
     virtualChunkStats: ComputedRef<VirtualChunkStats>
 }
 
