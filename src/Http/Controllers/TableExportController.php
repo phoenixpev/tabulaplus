@@ -39,7 +39,6 @@ use Tabula\Security\IdempotencyStore;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\TableBuilder;
-use Tabula\TableConfig;
 
 /**
  * Handles POST {uri}/export, GET {uri}/export/{exportId}, and signed GET {uri}/export/{exportId}/download.

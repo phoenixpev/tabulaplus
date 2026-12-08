@@ -253,13 +253,19 @@ final class Spec02OptimizationTest extends TestCase
             );
             $this->assertSame($otherUser->name, $payload['data'][0]['_locked_by']['name'] ?? null);
 
-            // serializeRowModels() preserves explicit ordering, matches serialize(), and resolves TableBuilder at most once.
+            // serializeRowModels() preserves explicit ordering, matches serialize(), reuses WeakMap TableBuilder memoization on the same request (0 calls), and resolves at most once on a fresh request.
             $models = $execution->result->rows->reverse()->values();
             $table->columnsCalls = 0;
             $batchRows = $serializer->serializeRowModels($table, $config, $state, $models, $request);
-            $this->assertSame(1, $table->columnsCalls);
+            $this->assertSame(0, $table->columnsCalls);
             $this->assertCount(50, $batchRows);
             $this->assertSame(array_reverse($payload['data']), $batchRows);
+
+            $freshRequest = Request::create('/orders');
+            $freshRequest->setUserResolver(static fn (): User => $user);
+            $freshBatchRows = $serializer->serializeRowModels($table, $config, $state, $models, $freshRequest);
+            $this->assertSame(1, $table->columnsCalls);
+            $this->assertSame($batchRows, $freshBatchRows);
 
             // Empty iterable returns [] without building context.
             $this->assertSame([], $serializer->serializeRowModels($table, $config, $state, [], $request));

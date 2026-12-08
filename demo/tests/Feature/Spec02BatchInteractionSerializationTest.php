@@ -106,8 +106,8 @@ final class Spec02BatchInteractionSerializationTest extends TestCase
         $this->assertSame('Updated Two', $txData['updated_rows'][0]['cells']['customer_name']);
         $this->assertSame('Updated Zero', $txData['updated_rows'][1]['cells']['customer_name']);
 
-        // 1 handleForTable + 2 resolveComponentInteraction + 2 loadScopedModelsById = 5; 0 extra builder calls during serializeRowModels().
-        $this->assertSame(5, $txTable->columnsCalls);
+        // SPEC-01 WeakMap memoization + $builder forwarding keeps total columns() calls at 1 across the batch request (0 extra during serializeRowModels()).
+        $this->assertSame(1, $txTable->columnsCalls);
         $this->assertSame(
             $serializer->serializeRow($txTable, $txConfig, $orders[2]->fresh(), $txRequest)['cells'],
             $txData['updated_rows'][0]['cells'],
