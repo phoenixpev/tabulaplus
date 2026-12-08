@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, defineAsyncComponent, shallowRef, watch, type Component } from 'vue'
+import { computed, defineAsyncComponent, nextTick, shallowRef, watch, type Component } from 'vue'
 import { useTabulaContext } from '../plugin'
 import { unwrapComponentEntry } from '../registry/componentRegistry'
 import type {
@@ -44,6 +44,10 @@ watch(
         activeSectionTab.value = null
     },
 )
+
+watch(activeSectionTab, () => {
+    void nextTick(() => tableState.remeasure?.())
+})
 
 const detail = computed<RowDetailPayload | null>(
     () => tableState.rowDetailsCache.value[row._key] ?? null,

@@ -1,17 +1,30 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, nextTick, onMounted, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
+import {
+    computed,
+    nextTick,
+    onMounted,
+    onScopeDispose,
+    onUpdated,
+    shallowRef,
+    useTemplateRef,
+    watch,
+} from 'vue'
 import type { Cell, Column, Header, Row } from '@tanstack/vue-table'
 import { formatSummaryItem, isMinimalTheme, translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import { normalizeMaxHeight } from '../utils/layout'
+import { useVirtualMeasurement } from '../composables/useVirtualMeasurement'
 import {
+    computeScrollTopForIndexFloat,
     computeScrollTopForRow,
+    computeVirtualLayout,
     computeVirtualMetrics,
-    DEFAULT_VIRTUAL_OVERSCAN,
     getVirtualGridBridge,
+    MAX_VIRTUAL_SCROLL_HEIGHT,
     VIRTUAL_ROW_HEIGHT_BY_DENSITY,
-    type VirtualMetrics,
+    type VirtualAnchor,
+    type VirtualLayout,
 } from '../utils/virtualScroll'
 import type {
     CellSlotProps,
@@ -1135,25 +1148,31 @@ const containerClientWidth = shallowRef(0)
 const containerClientHeight = shallowRef(0)
 const theadHeight = shallowRef(0)
 const tfootHeight = shallowRef(0)
-const measuredFirstRowHeight = shallowRef<number | null>(null)
 const virtualScrollTop = shallowRef(0)
 const tableScrollWidth = shallowRef(0)
 const measuredUtilWidths = shallowRef<Record<string, number>>({})
 const measuredColumnWidths = shallowRef<Record<string, number>>({})
 
-const effectiveRowHeight = computed<number>(() => {
-    const configured = tableController.schema.value.virtualization?.row_height
-    if (typeof configured === 'number' && Number.isFinite(configured) && configured > 0) {
-        return configured
-    }
-    if (measuredFirstRowHeight.value !== null && measuredFirstRowHeight.value > 0) {
-        return measuredFirstRowHeight.value
-    }
-    return (
-        VIRTUAL_ROW_HEIGHT_BY_DENSITY[tableController.density.value] ??
-        VIRTUAL_ROW_HEIGHT_BY_DENSITY.comfortable
-    )
+/**
+ * Rows may have different, user-changeable heights (density, wrap mode, multi-tag cells, expanded
+ * details). `virtualization.row_height` is only a hint for rows that have not been measured yet; the
+ * measurement composable replaces it with the average of the first real rows it renders.
+ */
+const virtualMeasurement = useVirtualMeasurement({
+    isActive: () => isVirtualMode.value && virtualBridge?.isVirtualized.value === true,
+    getTable: () => tableRef.value,
+    fallbackEstimate: () => {
+        const configured = tableController.schema.value.virtualization?.row_height
+        if (typeof configured === 'number' && Number.isFinite(configured) && configured > 0) {
+            return configured
+        }
+        return (
+            VIRTUAL_ROW_HEIGHT_BY_DENSITY[tableController.density.value] ??
+            VIRTUAL_ROW_HEIGHT_BY_DENSITY.comfortable
+        )
+    },
 })
+const effectiveRowHeight = virtualMeasurement.estimate
 
 const effectiveViewportHeight = computed<number>(() => {
     const raw =
@@ -1163,40 +1182,188 @@ const effectiveViewportHeight = computed<number>(() => {
     return Math.max(effectiveRowHeight.value, raw - theadHeight.value - tfootHeight.value)
 })
 
-const EMPTY_VIRTUAL_METRICS: VirtualMetrics = {
-    totalLogicalHeight: 0,
+const EMPTY_VIRTUAL_METRICS: VirtualLayout = {
     physicalHeight: 0,
     scaleFactor: 1,
+    logicalScrollTop: 0,
     visibleStart: 0,
     visibleEnd: 0,
     renderStart: 0,
     renderEnd: 0,
     topSpacerHeight: 0,
     bottomSpacerHeight: 0,
-    logicalScrollTop: 0,
+    anchor: { index: 0, top: 0 },
 }
 
-const virtualMetrics = computed<VirtualMetrics>(() => {
+// Anchor of the previous layout (kept for 1:1 scrolling) and the scrollToRow target that must stay
+// fully visible while real row heights arrive. Neither is reactive: they are inputs read when the
+// layout is recomputed, written only from the layout watcher / explicit scroll commands.
+let stickyAnchor: VirtualAnchor | null = null
+let preservedAnchorFloat: number | null = null
+let lastProgrammaticScrollTop: number | null = null
+let scrollSyncGen = 0
+let pinCorrectionPasses = 0
+const virtualPin = shallowRef<{ index: number; scrollTop: number } | null>(null)
+let virtualMeasurePasses = 0
+let virtualMeasureDeferred = false
+let virtualMeasureRafId: number | null = null
+let windowResizeRafId: number | null = null
+
+const virtualMetrics = computed<VirtualLayout>(() => {
     if (!isVirtualMode.value || !virtualBridge?.isVirtualized.value) {
         return EMPTY_VIRTUAL_METRICS
     }
-    return computeVirtualMetrics({
+    void virtualMeasurement.version.value
+    return computeVirtualLayout({
         total: virtualBridge.total.value,
-        rowHeight: effectiveRowHeight.value,
+        estimate: effectiveRowHeight.value,
         viewportHeight: effectiveViewportHeight.value,
         scrollTop: virtualScrollTop.value,
-        overscan: DEFAULT_VIRTUAL_OVERSCAN,
+        heightOf: virtualMeasurement.heightOf,
+        stickyAnchor,
+        pinIndex: virtualPin.value?.index ?? null,
     })
 })
 
 watch(
+    virtualMetrics,
+    (layout) => {
+        stickyAnchor = layout.anchor
+    },
+    { flush: 'sync' },
+)
+
+// Row geometry changed globally: preserve visible anchor row across the reset + post-measure
+// transition, forget measured heights and the estimate, and re-measure after render.
+watch(
     () => [
         tableController.density.value,
         tableController.wrapMode.value,
+        isMinimal.value,
         tableController.schema.value.virtualization?.row_height,
     ],
     () => {
-        measuredFirstRowHeight.value = null
+        if (isVirtualMode.value && virtualBridge?.isVirtualized.value) {
+            const layout = virtualMetrics.value
+            if (layout.scaleFactor === 1) {
+                const h = virtualMeasurement.heightOf(layout.visibleStart) ?? effectiveRowHeight.value
+                const frac =
+                    h > 0
+                        ? Math.max(0, Math.min(0.999999, (virtualScrollTop.value - layout.anchor.top) / h))
+                        : 0
+                preservedAnchorFloat = layout.visibleStart + frac
+            } else {
+                preservedAnchorFloat =
+                    effectiveRowHeight.value > 0 ? layout.logicalScrollTop / effectiveRowHeight.value : 0
+            }
+            virtualPin.value = null
+            virtualMeasurement.invalidate({ resetEstimate: true })
+        }
+    },
+    { flush: 'sync' },
+)
+
+// Column layout changes can make cells wrap differently: drop measured heights, re-measure.
+watch(
+    () =>
+        JSON.stringify([
+            visibleLeafColumns.value.map((column) => column.id),
+            tableController.columnVisibility.value,
+            tableController.columnOrder.value,
+            tableController.columnPinning.value,
+            tableController.columnSizing.value,
+        ]),
+    () => {
+        if (isVirtualMode.value) {
+            virtualMeasurement.invalidate()
+        }
+    },
+    { flush: 'sync' },
+)
+
+// Expanded row details or async detail fetches change row unit height: re-measure after DOM update.
+watch(
+    () => [
+        tableController.expandedRowKeys.value,
+        tableController.rowDetailsCache.value,
+        tableController.loadingDetailKeys.value,
+        tableController.detailErrors.value,
+    ],
+    () => {
+        if (isVirtualMode.value) {
+            void nextTick(runVirtualMeasurePass)
+        }
+    },
+    { flush: 'post' },
+)
+
+// The estimate drives the scrollTop <-> row mapping. When it changes (density, wrap mode, first real
+// measurement) keep the same first-visible row at the top by translating the scroll position.
+watch(
+    effectiveRowHeight,
+    (next, previous) => {
+        if (!isVirtualMode.value || !virtualBridge?.isVirtualized.value || next === previous) {
+            return
+        }
+        stickyAnchor = null
+        const total = virtualBridge.total.value
+        const viewportHeight = effectiveViewportHeight.value
+        const pin = virtualPin.value
+        if (pin !== null && preservedAnchorFloat === null) {
+            const nextTop = computeScrollTopForRow({
+                index: pin.index,
+                total,
+                rowHeight: next,
+                viewportHeight,
+            })
+            virtualPin.value = { index: pin.index, scrollTop: nextTop }
+            if (Math.abs(nextTop - virtualScrollTop.value) >= 1) {
+                applyVirtualScrollTop(nextTop)
+            }
+            return
+        }
+        virtualPin.value = null
+        let anchorFloat = preservedAnchorFloat
+        if (anchorFloat === null) {
+            const previousMetrics = computeVirtualMetrics({
+                total,
+                rowHeight: previous,
+                viewportHeight,
+                scrollTop: virtualScrollTop.value,
+                overscan: 0,
+            })
+            anchorFloat = previousMetrics.logicalScrollTop / previous
+        }
+        let nextTop: number | null = null
+        if (total * next <= MAX_VIRTUAL_SCROLL_HEIGHT && anchorFloat >= 0 && anchorFloat <= 200) {
+            const floorIdx = Math.floor(anchorFloat)
+            const frac = anchorFloat - floorIdx
+            let sum = 0
+            let allMeasured = true
+            for (let i = 0; i <= floorIdx && i < total; i++) {
+                const h = virtualMeasurement.heightOf(i)
+                if (h === undefined) {
+                    allMeasured = false
+                    break
+                }
+                sum += i < floorIdx ? h : frac * h
+            }
+            if (allMeasured) {
+                const maxPhysical = Math.max(0, total * next - viewportHeight)
+                nextTop = Math.min(maxPhysical, Math.max(0, sum))
+            }
+        }
+        if (nextTop === null) {
+            nextTop = computeScrollTopForIndexFloat({
+                index: anchorFloat,
+                total,
+                rowHeight: next,
+                viewportHeight,
+            })
+        }
+        if (Math.abs(nextTop - virtualScrollTop.value) >= 1) {
+            applyVirtualScrollTop(nextTop)
+        }
     },
     { flush: 'sync' },
 )
@@ -1211,10 +1378,20 @@ watch(
                   renderEnd: virtualMetrics.value.renderEnd,
               }
             : null,
-    (nextRange) => {
-        if (nextRange !== null && virtualBridge) {
-            virtualBridge.syncRange(nextRange)
+    (nextRange, prevRange) => {
+        if (nextRange === null || !virtualBridge) {
+            return
         }
+        if (
+            prevRange &&
+            prevRange.visibleStart === nextRange.visibleStart &&
+            prevRange.visibleEnd === nextRange.visibleEnd &&
+            prevRange.renderStart === nextRange.renderStart &&
+            prevRange.renderEnd === nextRange.renderEnd
+        ) {
+            return
+        }
+        virtualBridge.syncRange(nextRange)
     },
     { immediate: true, flush: 'sync' },
 )
@@ -1309,24 +1486,6 @@ function measureLayoutMetrics(): void {
     } else {
         tfootHeight.value = 0
     }
-
-    if (
-        isVirtualMode.value &&
-        (tableController.schema.value.virtualization?.row_height ?? null) === null &&
-        tableEl
-    ) {
-        const firstDataRow = tableEl.querySelector<HTMLElement>('tbody tr[data-tabula-row]')
-        if (firstDataRow) {
-            const rectH =
-                typeof firstDataRow.getBoundingClientRect === 'function'
-                    ? firstDataRow.getBoundingClientRect().height
-                    : 0
-            const measured = rectH > 0 ? rectH : firstDataRow.offsetHeight
-            if (measured > 0 && measured !== measuredFirstRowHeight.value) {
-                measuredFirstRowHeight.value = measured
-            }
-        }
-    }
 }
 
 let layoutResizeObserver: ResizeObserver | null = null
@@ -1388,12 +1547,95 @@ watch(
     { flush: 'post', immediate: true },
 )
 
+// Measure rendered virtual rows after every render (a pass that changes heights re-renders the
+// spacers before paint, so this converges within a few passes; the cap is a safety net).
+function executeVirtualMeasurePass(): void {
+    const containerEl = scrollContainerRef.value
+    const prevVersion = virtualMeasurement.version.value
+    const scrollTopAtStart = virtualScrollTop.value
+    const topBeforeMeasure = containerEl ? Math.max(0, containerEl.scrollTop) : 0
+    const hadPendingScrollRaf = virtualScrollRafId !== null
+    virtualMeasurement.measure()
+    const didMeasureChange = virtualMeasurement.version.value !== prevVersion
+    // If measure() updated `estimate`, the sync estimate watcher already translated virtualScrollTop
+    // to preserve the anchor row; keep that translated offset rather than the stale pre-measure one.
+    const intendedTop =
+        virtualScrollTop.value !== scrollTopAtStart
+            ? virtualScrollTop.value
+            : hadPendingScrollRaf
+              ? topBeforeMeasure
+              : scrollTopAtStart
+    if (containerEl && didMeasureChange && Math.abs(containerEl.scrollTop - intendedTop) > 1) {
+        applyVirtualScrollTop(intendedTop, { clampToDomMaxScroll: true })
+    }
+    correctPinnedScrollPosition()
+}
+
+function runVirtualMeasurePass(): void {
+    if (!isVirtualMode.value) {
+        return
+    }
+    if (typeof requestAnimationFrame !== 'function') {
+        executeVirtualMeasurePass()
+        return
+    }
+    if (virtualMeasurePasses >= 6) {
+        virtualMeasureDeferred = true
+        if (virtualMeasureRafId === null) {
+            virtualMeasureRafId = requestAnimationFrame(() => {
+                virtualMeasureRafId = null
+                virtualMeasurePasses = 0
+                if (virtualMeasureDeferred) {
+                    virtualMeasureDeferred = false
+                    executeVirtualMeasurePass()
+                }
+            })
+        }
+        return
+    }
+    virtualMeasurePasses++
+    if (virtualMeasureRafId === null) {
+        virtualMeasureRafId = requestAnimationFrame(() => {
+            virtualMeasureRafId = null
+            virtualMeasurePasses = 0
+            if (virtualMeasureDeferred) {
+                virtualMeasureDeferred = false
+                executeVirtualMeasurePass()
+            }
+        })
+    }
+    executeVirtualMeasurePass()
+}
+
 onMounted(() => {
     measureLayoutMetrics()
+    runVirtualMeasurePass()
     if (typeof window !== 'undefined') {
-        window.addEventListener('resize', measureLayoutMetrics)
+        window.addEventListener('resize', onWindowResize, { passive: true })
     }
 })
+
+onUpdated(runVirtualMeasurePass)
+
+function onWindowResize(): void {
+    measureLayoutMetrics()
+    if (!isVirtualMode.value) {
+        return
+    }
+    if (typeof requestAnimationFrame !== 'function') {
+        virtualMeasurement.remeasure()
+        return
+    }
+    if (windowResizeRafId !== null) {
+        return
+    }
+    windowResizeRafId = requestAnimationFrame(() => {
+        windowResizeRafId = null
+        if (isVirtualMode.value) {
+            virtualMeasurement.remeasure()
+        }
+    })
+}
 
 let syncingSource: 'top' | 'container' | null = null
 let syncRafId: number | null = null
@@ -1406,6 +1648,76 @@ function cancelVirtualScrollRaf(): void {
     }
 }
 
+function getVirtualRowBounds(index: number): { top: number; bottom: number } | null {
+    const layout = virtualMetrics.value
+    if (index < layout.renderStart || index >= layout.renderEnd) {
+        return null
+    }
+    const est = effectiveRowHeight.value
+    let top = layout.topSpacerHeight
+    for (let i = layout.renderStart; i < index; i++) {
+        const measured = virtualMeasurement.heightOf(i)
+        top += measured !== undefined && Number.isFinite(measured) && measured > 0 ? measured : est
+    }
+    const targetMeasured = virtualMeasurement.heightOf(index)
+    const height =
+        targetMeasured !== undefined && Number.isFinite(targetMeasured) && targetMeasured > 0
+            ? targetMeasured
+            : est
+    return { top, bottom: top + height }
+}
+
+function isVirtualRowFullyVisible(index: number): boolean {
+    const bounds = getVirtualRowBounds(index)
+    if (!bounds) {
+        return false
+    }
+    const scrollTop = virtualScrollTop.value
+    const viewport = effectiveViewportHeight.value
+    return (
+        (bounds.top >= scrollTop - 0.5 && bounds.bottom <= scrollTop + viewport + 0.5) ||
+        (bounds.top <= scrollTop + 0.5 && bounds.bottom >= scrollTop + viewport - 0.5)
+    )
+}
+
+function correctPinnedScrollPosition(): void {
+    const pin = virtualPin.value
+    if (!pin || !isVirtualMode.value || !virtualBridge?.isVirtualized.value) {
+        return
+    }
+    if (pinCorrectionPasses >= 4) {
+        return
+    }
+    const layout = virtualMetrics.value
+    const scrollTop = virtualScrollTop.value
+    const viewport = effectiveViewportHeight.value
+    const est = effectiveRowHeight.value
+    const bounds = getVirtualRowBounds(pin.index)
+
+    let delta = 0
+    if (bounds === null) {
+        delta = (pin.index - layout.visibleStart) * est
+    } else if (bounds.top < scrollTop - 0.5) {
+        delta = bounds.top - scrollTop
+    } else if (bounds.bottom > scrollTop + viewport + 0.5) {
+        const rowHeight = bounds.bottom - bounds.top
+        delta = rowHeight >= viewport ? bounds.top - scrollTop : bounds.bottom - (scrollTop + viewport)
+    } else {
+        return
+    }
+
+    const maxPhysical = Math.max(0, layout.physicalHeight - viewport)
+    const step = layout.scaleFactor > 1 ? delta / layout.scaleFactor : delta
+    const signedStep = step < 0 ? Math.min(-1, Math.floor(step)) : Math.max(1, Math.ceil(step))
+    const nextTop = Math.min(maxPhysical, Math.max(0, scrollTop + signedStep))
+    if (Math.abs(nextTop - scrollTop) < 0.5) {
+        return
+    }
+    pinCorrectionPasses++
+    virtualPin.value = { index: pin.index, scrollTop: nextTop }
+    applyVirtualScrollTop(nextTop)
+}
+
 function flushVirtualScroll(): void {
     virtualScrollRafId = null
     const containerEl = scrollContainerRef.value
@@ -1413,18 +1725,48 @@ function flushVirtualScroll(): void {
         return
     }
     const nextTop = Math.max(0, containerEl.scrollTop)
+    if (lastProgrammaticScrollTop !== null && Math.abs(nextTop - lastProgrammaticScrollTop) <= 1) {
+        lastProgrammaticScrollTop = null
+        return
+    }
+    lastProgrammaticScrollTop = null
+    preservedAnchorFloat = null
+    const pin = virtualPin.value
+    if (pin !== null && Math.abs(nextTop - pin.scrollTop) > 2) {
+        virtualPin.value = null
+    }
     if (nextTop !== virtualScrollTop.value) {
         virtualScrollTop.value = nextTop
     }
 }
 
-function applyVirtualScrollTop(nextScrollTop: number): void {
+function applyVirtualScrollTop(
+    nextScrollTop: number,
+    options: { clampToDomMaxScroll?: boolean } = {},
+): void {
     const clamped = Math.max(0, nextScrollTop)
-    const containerEl = scrollContainerRef.value
-    if (containerEl) {
-        containerEl.scrollTop = clamped
-    }
+    lastProgrammaticScrollTop = clamped
     virtualScrollTop.value = clamped
+    const containerEl = scrollContainerRef.value
+    if (!containerEl) {
+        return
+    }
+    containerEl.scrollTop = clamped
+    const gen = ++scrollSyncGen
+    if (Math.abs(containerEl.scrollTop - clamped) > 1) {
+        void nextTick(() => {
+            const targetEl = scrollContainerRef.value
+            if (gen !== scrollSyncGen || !targetEl) {
+                return
+            }
+            const resolvedTop = options.clampToDomMaxScroll
+                ? Math.min(clamped, Math.max(0, targetEl.scrollHeight - targetEl.clientHeight))
+                : clamped
+            lastProgrammaticScrollTop = resolvedTop
+            virtualScrollTop.value = resolvedTop
+            targetEl.scrollTop = resolvedTop
+        })
+    }
 }
 
 function scrollToVirtualRow(index: number): void {
@@ -1438,30 +1780,79 @@ function scrollToVirtualRow(index: number): void {
         viewportHeight: effectiveViewportHeight.value,
     })
     cancelVirtualScrollRaf()
+    stickyAnchor = null
+    preservedAnchorFloat = null
+    pinCorrectionPasses = 0
+    virtualPin.value = { index, scrollTop: nextTop }
     applyVirtualScrollTop(nextTop)
-    const metrics = computeVirtualMetrics({
-        total: virtualBridge.total.value,
-        rowHeight: effectiveRowHeight.value,
-        viewportHeight: effectiveViewportHeight.value,
-        scrollTop: nextTop,
-        overscan: DEFAULT_VIRTUAL_OVERSCAN,
-    })
+    const layout = virtualMetrics.value
     virtualBridge.syncRange({
-        visibleStart: metrics.visibleStart,
-        visibleEnd: metrics.visibleEnd,
-        renderStart: metrics.renderStart,
-        renderEnd: metrics.renderEnd,
+        visibleStart: layout.visibleStart,
+        visibleEnd: layout.visibleEnd,
+        renderStart: layout.renderStart,
+        renderEnd: layout.renderEnd,
     })
+    void nextTick(correctPinnedScrollPosition)
+}
+
+function revealVirtualRow(index: number): void {
+    if (!virtualBridge) {
+        return
+    }
+    if (isVirtualRowFullyVisible(index)) {
+        return
+    }
+    const layout = virtualMetrics.value
+    const bounds = getVirtualRowBounds(index)
+    if (bounds !== null && layout.scaleFactor === 1) {
+        const scrollTop = virtualScrollTop.value
+        const viewport = effectiveViewportHeight.value
+        const maxPhysical = Math.max(0, layout.physicalHeight - viewport)
+        let delta = 0
+        if (bounds.top < scrollTop - 0.5) {
+            delta = bounds.top - scrollTop
+        } else if (bounds.bottom > scrollTop + viewport + 0.5) {
+            const rowHeight = bounds.bottom - bounds.top
+            delta = rowHeight >= viewport ? bounds.top - scrollTop : bounds.bottom - (scrollTop + viewport)
+        }
+        if (delta !== 0) {
+            const nextTop = Math.min(maxPhysical, Math.max(0, scrollTop + delta))
+            cancelVirtualScrollRaf()
+            preservedAnchorFloat = null
+            pinCorrectionPasses = 0
+            virtualPin.value = { index, scrollTop: nextTop }
+            applyVirtualScrollTop(nextTop)
+            const updated = virtualMetrics.value
+            virtualBridge.syncRange({
+                visibleStart: updated.visibleStart,
+                visibleEnd: updated.visibleEnd,
+                renderStart: updated.renderStart,
+                renderEnd: updated.renderEnd,
+            })
+            void nextTick(correctPinnedScrollPosition)
+            return
+        }
+    }
+    scrollToVirtualRow(index)
 }
 
 function resetVirtualScroll(): void {
     cancelVirtualScrollRaf()
+    stickyAnchor = null
+    virtualPin.value = null
+    preservedAnchorFloat = null
+    pinCorrectionPasses = 0
     applyVirtualScrollTop(0)
+    virtualMeasurement.invalidate({ resetEstimate: true })
 }
 
 const unregisterVirtualScroller = virtualBridge?.registerScroller({
     scrollToRow: scrollToVirtualRow,
     resetScroll: resetVirtualScroll,
+    remeasure: () => virtualMeasurement.remeasure(),
+    invalidateMeasurement: (invalidateOptions) => virtualMeasurement.invalidate(invalidateOptions),
+    isRowFullyVisible: isVirtualRowFullyVisible,
+    revealRow: revealVirtualRow,
 })
 
 function scheduleSyncReset(): void {
@@ -2245,8 +2636,18 @@ onScopeDispose(() => {
         syncRafId = null
     }
     if (typeof window !== 'undefined') {
-        window.removeEventListener('resize', measureLayoutMetrics)
+        window.removeEventListener('resize', onWindowResize)
+        if (windowResizeRafId !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(windowResizeRafId)
+            windowResizeRafId = null
+        }
+        if (virtualMeasureRafId !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(virtualMeasureRafId)
+            virtualMeasureRafId = null
+        }
     }
+    virtualMeasurePasses = 0
+    virtualMeasureDeferred = false
     if (typeof document !== 'undefined') {
         document.removeEventListener('click', handleDocumentClick)
         document.removeEventListener('keydown', handleDocumentKeydown)
@@ -2284,7 +2685,17 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                 : 'overflow-x-auto',
             ui?.tableWrapper,
         ]"
-        :style="effectiveMaxHeight ? { maxHeight: effectiveMaxHeight, overflowY: 'auto' } : undefined"
+        :style="
+            effectiveMaxHeight
+                ? {
+                      maxHeight: effectiveMaxHeight,
+                      overflowY: 'auto',
+                      // The virtual layout owns scroll position. Browser scroll anchoring would
+                      // re-write scrollTop whenever rows/spacers change height (a 100 -> 0 -> 100 loop).
+                      ...(isVirtualMode ? { overflowAnchor: 'none' } : {}),
+                  }
+                : undefined
+        "
         @scroll="onScrollContainerScroll"
     >
         <p
@@ -2996,11 +3407,6 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                 :data-tabula-row="block.row.original._key"
                                 :data-tabula-virtual-index="block.virtualIndex"
                                 :aria-rowindex="block.virtualIndex !== undefined ? block.virtualIndex + 1 : undefined"
-                                :style="
-                                    block.virtualIndex !== undefined
-                                        ? { height: `${effectiveRowHeight}px` }
-                                        : undefined
-                                "
                                 :data-tabula-loading-rows="isRefetchingRows ? 'true' : undefined"
                                 :data-tabula-row-pinned="
                                     block.sectionType === 'top' || block.sectionType === 'bottom'

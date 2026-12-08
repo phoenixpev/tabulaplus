@@ -885,6 +885,7 @@ export function useServerTable<
                 abortAllInflightChunks()
                 clearChunkCache()
                 setCachedChunk(0, payload.data)
+                registeredScroller?.invalidateMeasurement?.({ resetEstimate: false })
                 if (renderRange.value.renderEnd > virtualChunkSize.value) {
                     // rawConnection.meta has not updated yet; use the payload's own total.
                     const payloadTotal =
@@ -946,6 +947,8 @@ export function useServerTable<
         clearChunkCache()
         if (resetScroll) {
             resetVirtualScrollPosition()
+        } else {
+            registeredScroller?.invalidateMeasurement?.({ resetEstimate: true })
         }
     }
 
@@ -1067,13 +1070,18 @@ export function useServerTable<
         patchRow(rowKey, nextRow) {
             rawConnection.patchRow(rowKey, nextRow)
             if (isVirtualized.value) {
+                const cSize = virtualChunkSize.value
                 let patchedAny = false
                 for (const [chunkIdx, chunkRows] of chunkCache.entries()) {
-                    if (chunkRows.some((row) => row._key === rowKey)) {
+                    const rowIdx = chunkRows.findIndex((row) => row._key === rowKey)
+                    if (rowIdx >= 0) {
                         chunkCache.set(
                             chunkIdx,
                             chunkRows.map((row) => (row._key === rowKey ? nextRow : row)),
                         )
+                        registeredScroller?.invalidateMeasurement?.({
+                            index: chunkIdx * cSize + rowIdx,
+                        })
                         patchedAny = true
                     }
                 }
@@ -1097,13 +1105,18 @@ export function useServerTable<
         insertRow(row, position = 'top') {
             rawConnection.insertRow?.(row, position)
             if (isVirtualized.value) {
+                const cSize = virtualChunkSize.value
                 let updatedExisting = false
                 for (const [chunkIdx, chunkRows] of chunkCache.entries()) {
-                    if (chunkRows.some((entry) => entry._key === row._key)) {
+                    const rowIdx = chunkRows.findIndex((entry) => entry._key === row._key)
+                    if (rowIdx >= 0) {
                         chunkCache.set(
                             chunkIdx,
                             chunkRows.map((entry) => (entry._key === row._key ? row : entry)),
                         )
+                        registeredScroller?.invalidateMeasurement?.({
+                            index: chunkIdx * cSize + rowIdx,
+                        })
                         updatedExisting = true
                     }
                 }
@@ -1113,6 +1126,7 @@ export function useServerTable<
                     virtualQueryEpoch++
                     abortAllInflightChunks()
                     chunkCache.clear()
+                    registeredScroller?.invalidateMeasurement?.({ resetEstimate: false })
                 }
                 chunkCacheVersion.value++
                 if (!updatedExisting) {
@@ -1242,8 +1256,8 @@ export function useServerTable<
             )
             if (nextIsVirtualized) {
                 setCachedChunk(0, nextInitial.data)
-                awaitingChunk0Response = false
                 resetVirtualScrollPosition()
+                awaitingChunk0Response = false
                 if (renderRange.value.renderEnd > virtualChunkSize.value) {
                     ensureChunksForRange(renderRange.value.renderStart, renderRange.value.renderEnd)
                 }
@@ -3518,8 +3532,17 @@ export function useServerTable<
                 } else {
                     pendingFocusIndex = nextIndex
                 }
-                if (nextIndex < virtualWindow.value.start || nextIndex >= virtualWindow.value.end) {
-                    scrollToRow(nextIndex)
+                const needsReveal =
+                    registeredScroller?.isRowFullyVisible !== undefined
+                        ? !registeredScroller.isRowFullyVisible(nextIndex)
+                        : nextIndex < virtualWindow.value.start ||
+                          nextIndex >= virtualWindow.value.end
+                if (needsReveal) {
+                    if (registeredScroller?.revealRow) {
+                        registeredScroller.revealRow(nextIndex)
+                    } else {
+                        scrollToRow(nextIndex)
+                    }
                 }
                 return
             }
@@ -3542,8 +3565,17 @@ export function useServerTable<
                 } else {
                     pendingFocusIndex = prevIndex
                 }
-                if (prevIndex < virtualWindow.value.start || prevIndex >= virtualWindow.value.end) {
-                    scrollToRow(prevIndex)
+                const needsReveal =
+                    registeredScroller?.isRowFullyVisible !== undefined
+                        ? !registeredScroller.isRowFullyVisible(prevIndex)
+                        : prevIndex < virtualWindow.value.start ||
+                          prevIndex >= virtualWindow.value.end
+                if (needsReveal) {
+                    if (registeredScroller?.revealRow) {
+                        registeredScroller.revealRow(prevIndex)
+                    } else {
+                        scrollToRow(prevIndex)
+                    }
                 }
                 return
             }
@@ -4193,6 +4225,16 @@ export function useServerTable<
         }
     })
 
+    /**
+     * Re-measures the rendered virtual rows immediately. The grid already re-measures after every
+     * render and on density / wrap / column / resize changes; call this after changes it cannot see
+     * (late-loading images or web fonts, external CSS) so the layout corrects without waiting for the
+     * next scroll. No-op when the table is not virtualized or not mounted.
+     */
+    function remeasure(): void {
+        registeredScroller?.remeasure()
+    }
+
     function scrollToRow(index: number): void {
         if (!isVirtualized.value) {
             return
@@ -4461,6 +4503,7 @@ export function useServerTable<
         closeCompareModal: tableActions.closeCompareModal,
         virtualWindow,
         scrollToRow,
+        remeasure,
         virtualChunkStats,
     }
 

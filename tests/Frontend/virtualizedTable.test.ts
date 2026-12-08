@@ -20,11 +20,14 @@ import { createTanStackQueryTransport } from '../../resources/js/transports/tans
 import { buildFlatQueryParams, insertRowIntoPayload } from '../../resources/js/transports/types'
 import {
     computeScrollTopForRow,
+    computeVirtualLayout,
     computeVirtualMetrics,
     DEFAULT_VIRTUAL_OVERSCAN,
     MAX_VIRTUAL_SCROLL_HEIGHT,
     VIRTUAL_ROW_HEIGHT_BY_DENSITY,
+    type VirtualAnchor,
 } from '../../resources/js/utils/virtualScroll'
+import { useVirtualMeasurement } from '../../resources/js/composables/useVirtualMeasurement'
 import type { ActionSchema, ColumnComponentInteractionSchema } from '../../resources/js/types/schema'
 import type {
     TableHttpClient,
@@ -371,7 +374,7 @@ describe('Row Virtualization and Chunked Range Loading', () => {
         const renderedRows = wrapper.findAll('tr[data-tabula-row]')
         expect(renderedRows.length).toBeLessThan(40)
         expect(renderedRows).toHaveLength(24)
-        expect((renderedRows[0]!.element as HTMLElement).style.height).toBe('44px')
+        expect((renderedRows[0]!.element as HTMLElement).style.height).toBe('')
         expect(renderedRows[0]!.attributes('data-tabula-virtual-index')).toBe('0')
 
         const topSpacer = wrapper.find('[data-tabula-virtual-spacer="top"]')
@@ -392,7 +395,7 @@ describe('Row Virtualization and Chunked Range Loading', () => {
         expect(virtualPos.exists()).toBe(true)
         expect(virtualPos.text()).toBe('Rows 1–14 of 1,050,012')
 
-        // Respects density row height fallbacks when row_height is null
+        // Respects density row height fallbacks when row_height is null without forcing tr inline height
         wrapper.unmount()
 
         for (const [density, expectedPx] of Object.entries(VIRTUAL_ROW_HEIGHT_BY_DENSITY)) {
@@ -410,7 +413,17 @@ describe('Row Virtualization and Chunked Range Loading', () => {
             })
             await flushPromises()
             const firstRow = dWrapper.find('tr[data-tabula-row]')
-            expect((firstRow.element as HTMLElement).style.height).toBe(`${expectedPx}px`)
+            expect((firstRow.element as HTMLElement).style.height).toBe('')
+            const expectedVisible = Math.min(500, Math.ceil(600 / expectedPx))
+            expect(dWrapper.find('[data-tabula-virtual-position]').text()).toBe(
+                `Rows 1–${expectedVisible} of 500`,
+            )
+            const dRows = dWrapper.findAll('tr[data-tabula-row]')
+            const dBottom = Number.parseInt(
+                (dWrapper.find('[data-tabula-virtual-spacer="bottom"]').element as HTMLElement).style.height,
+                10,
+            )
+            expect(dBottom + dRows.length * expectedPx).toBe(500 * expectedPx)
             dWrapper.unmount()
         }
 
@@ -1012,13 +1025,13 @@ describe('Row Virtualization and Chunked Range Loading', () => {
         wrapper.unmount()
     })
 
-    it('measures first row height via ResizeObserver when row_height is null, renders empty state only when total is 0, and supports DataTable keyboard navigation + retry/sort/tab resets', async () => {
-        const resizeCallbacks: ResizeObserverCallback[] = []
+    it('measures rendered virtual rows post-render without row/tbody ResizeObservers, renders empty state only when total is 0, and supports keyboard navigation + retry/sort/tab resets', async () => {
+        const observedTags: string[] = []
         class MockResizeObserver implements ResizeObserver {
-            constructor(cb: ResizeObserverCallback) {
-                resizeCallbacks.push(cb)
+            constructor(_cb: ResizeObserverCallback) {}
+            observe(target: Element): void {
+                observedTags.push(target.tagName)
             }
-            observe(): void {}
             unobserve(): void {}
             disconnect(): void {}
         }
@@ -1041,7 +1054,17 @@ describe('Row Virtualization and Chunked Range Loading', () => {
         expect(emptyWrapper.find('[data-tabula-virtual-spacer]').exists()).toBe(false)
         emptyWrapper.unmount()
 
-        // 2) Measured first row height (52px) + mounted DataTable keyboard navigation + sort/tab/retry resets
+        // 2) Post-render measurement (52px) without row/tbody ResizeObservers + keyboard nav + sort/tab/retry resets
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+            this: HTMLElement,
+        ) {
+            if (this.hasAttribute('data-tabula-row') && this.hasAttribute('data-tabula-virtual-index')) {
+                return { height: 52, width: 600, top: 0, bottom: 52, left: 0, right: 600 } as DOMRect
+            }
+            return { height: 0, width: 0, top: 0, bottom: 0, left: 0, right: 0 } as DOMRect
+        })
+        observedTags.length = 0
+
         const transport = createMockTransport()
         const payload = createTablePayload({
             schema: {
@@ -1065,15 +1088,22 @@ describe('Row Virtualization and Chunked Range Loading', () => {
             props: { initial: payload, transport, options: { syncUrl: false } },
         })
         await flushPromises()
-
-        // Measure first row at 52px via ResizeObserver
-        const firstRowEl = wrapper.find('tr[data-tabula-row="row-1"]').element as HTMLElement
-        vi.spyOn(firstRowEl, 'getBoundingClientRect').mockReturnValue({ height: 52 } as DOMRect)
-        for (const cb of resizeCallbacks) {
-            cb([], {} as ResizeObserver)
-        }
         await nextTick()
-        expect(firstRowEl.style.height).toBe('52px')
+
+        // No ResizeObserver is ever attached to virtual rows or tbody
+        expect(observedTags.includes('TR')).toBe(false)
+        expect(observedTags.includes('TBODY')).toBe(false)
+
+        const firstRowEl = wrapper.find('tr[data-tabula-row="row-1"]').element as HTMLElement
+        expect(firstRowEl.style.height).toBe('')
+        // 600px / 52px = 12 visible rows -> Rows 1–12 of 1,000
+        expect(wrapper.find('[data-tabula-virtual-position]').text()).toBe('Rows 1–12 of 1,000')
+        const renderedCount = wrapper.findAll('tr[data-tabula-row]').length
+        const bottomSpacer = Number.parseInt(
+            (wrapper.find('[data-tabula-virtual-spacer="bottom"]').element as HTMLElement).style.height,
+            10,
+        )
+        expect(bottomSpacer + renderedCount * 52).toBe(1000 * 52)
 
         // Keyboard navigation through loaded rows scrolls virtual container when leaving window
         const sectionEl = wrapper.find('[data-tabula-table="kbd_measured_virtual"]')
@@ -1869,5 +1899,568 @@ describe('Row Virtualization and Chunked Range Loading', () => {
         expect(requests.length).toBeGreaterThan(0)
         expect(table.isError.value).toBe(false)
         expect(table.virtualChunkStats.value.loadedChunks).toBeGreaterThan(0)
+    })
+
+    it('computes variable-height layout with mixed heights, monotonic scaled steps, sticky anchor continuity, zero top gap, and tail overflow clamp', () => {
+        const mixedHeight = (idx: number): number => [53, 69, 97][idx % 3]!
+
+        // 1) Scaled layout invariants with 1,050,012 mixed-height rows
+        const total = TOTAL_MILLION_ROWS
+        const estimate = 69
+        const viewportHeight = 550
+        const maxScroll = MAX_VIRTUAL_SCROLL_HEIGHT - viewportHeight
+
+        for (const scrollTop of [0, 100, 4999, 2_499_873, 4_999_746, maxScroll - 25, maxScroll]) {
+            const layout = computeVirtualLayout({
+                total,
+                estimate,
+                viewportHeight,
+                scrollTop,
+                heightOf: mixedHeight,
+            })
+            let renderedSum = 0
+            for (let i = layout.renderStart; i < layout.renderEnd; i++) {
+                renderedSum += mixedHeight(i)
+            }
+            expect(layout.topSpacerHeight).toBeGreaterThanOrEqual(0)
+            expect(layout.topSpacerHeight + renderedSum + layout.bottomSpacerHeight).toBe(
+                layout.physicalHeight,
+            )
+            expect(layout.renderStart).toBeLessThanOrEqual(layout.visibleStart)
+            expect(layout.renderEnd).toBeGreaterThanOrEqual(layout.visibleEnd)
+        }
+
+        // Tail overflow clamping when final rows are taller than estimate (97px vs 60px)
+        const tailTall = computeVirtualLayout({
+            total,
+            estimate: 60,
+            viewportHeight: 550,
+            scrollTop: MAX_VIRTUAL_SCROLL_HEIGHT - 550,
+            heightOf: () => 97,
+        })
+        expect(tailTall.renderEnd).toBe(total)
+        expect(tailTall.bottomSpacerHeight).toBe(0)
+        let tailSum = 0
+        for (let i = tailTall.renderStart; i < tailTall.renderEnd; i++) {
+            tailSum += 97
+        }
+        expect(tailTall.topSpacerHeight + tailSum).toBe(MAX_VIRTUAL_SCROLL_HEIGHT)
+        expect(tailTall.visibleEnd).toBe(total)
+
+        // Scaled monotonicity across 1px..100px steps with short (24px) and tall (140px) rows
+        for (const rowHeight of [24, 53, 140]) {
+            let prevVisibleStart = 0
+            for (let s = 0; s <= 4000; s += 19) {
+                const l = computeVirtualLayout({
+                    total,
+                    estimate: 69,
+                    viewportHeight: 550,
+                    scrollTop: s,
+                    heightOf: (idx) => (idx % 2 === 0 ? rowHeight : 69),
+                })
+                expect(l.visibleStart).toBeGreaterThanOrEqual(prevVisibleStart)
+                prevVisibleStart = l.visibleStart
+            }
+        }
+
+        // 2) Unscaled sticky anchor advances smoothly past 2 * viewport and prevents top blank gap near row 0
+        let sticky: VirtualAnchor | null = null
+        let prevAnchorIdx = 0
+        for (let s = 0; s <= 3000; s += 100) {
+            const l = computeVirtualLayout({
+                total: 200,
+                estimate: 69,
+                viewportHeight: 550,
+                scrollTop: s,
+                heightOf: mixedHeight,
+                stickyAnchor: sticky,
+            })
+            sticky = l.anchor
+            expect(l.anchor.index).toBeGreaterThanOrEqual(prevAnchorIdx)
+            prevAnchorIdx = l.anchor.index
+            expect(l.topSpacerHeight).toBeGreaterThanOrEqual(0)
+            // When returning to scrollTop <= 0.5, stickyAnchor is ignored and row 0 anchors at 0
+            const topReset = computeVirtualLayout({
+                total: 200,
+                estimate: 69,
+                viewportHeight: 550,
+                scrollTop: 0,
+                heightOf: mixedHeight,
+                stickyAnchor: sticky,
+            })
+            expect(topReset.anchor).toEqual({ index: 0, top: 0 })
+            expect(topReset.topSpacerHeight).toBe(0)
+        }
+
+        // Zero top blank gap when row 0 is taller than estimate and topY > scrollTop + 0.5
+        const noTopGap = computeVirtualLayout({
+            total: 50,
+            estimate: 60,
+            viewportHeight: 500,
+            scrollTop: 50,
+            heightOf: (idx) => (idx === 0 ? 150 : 60),
+            stickyAnchor: { index: 1, top: 80 },
+        })
+        expect(noTopGap.renderStart).toBe(0)
+        expect(noTopGap.topSpacerHeight).toBe(0)
+        expect(noTopGap.visibleStart).toBe(0)
+    })
+
+    it('anchors scrollToRow accurately even with deliberately wrong row_height hints (20px and 200px)', async () => {
+        for (const [hintPx, realPx] of [
+            [20, 100],
+            [200, 40],
+        ] as const) {
+            vi.restoreAllMocks()
+            vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+                this: HTMLElement,
+            ) {
+                if (this.hasAttribute('data-tabula-row') && this.hasAttribute('data-tabula-virtual-index')) {
+                    return {
+                        height: realPx,
+                        width: 600,
+                        top: 0,
+                        bottom: realPx,
+                        left: 0,
+                        right: 600,
+                    } as DOMRect
+                }
+                return { height: 0, width: 0, top: 0, bottom: 0, left: 0, right: 0 } as DOMRect
+            })
+
+            const transport = createMockTransport()
+            const basePayload = createTablePayload({
+                schema: {
+                    name: `wrong_hint_${hintPx}`,
+                    virtualization: { enabled: true, chunk_size: 200, row_height: hintPx },
+                },
+                rows: makeRowsSlice(0, 200),
+                meta: { total: 1000 },
+            })
+            transport.setGetHandler((call) =>
+                rangePayload(
+                    basePayload as unknown as TableRefreshPayload,
+                    call.rangeOffset ?? 0,
+                    call.rangeLimit ?? 200,
+                    1000,
+                ),
+            )
+            const { table } = createScopedTable(basePayload, { transport, syncUrl: false })
+            const wrapper = mount(TableGrid, { props: { table } })
+            await flushPromises()
+            await nextTick()
+
+            const scrollEl = wrapper.find('[data-tabula-scroll-container]').element as HTMLElement
+
+            for (const targetIdx of [0, 1, 500, 995, 999]) {
+                table.scrollToRow(targetIdx)
+                await waitForRaf()
+                const top = renderedRowTop(wrapper, targetIdx, realPx)
+                expect(top, `hint=${hintPx}, target=${targetIdx}`).not.toBeNull()
+                expect(top!).toBeGreaterThanOrEqual(scrollEl.scrollTop - 1)
+                expect(top! + realPx).toBeLessThanOrEqual(scrollEl.scrollTop + 600 + 1)
+            }
+
+            wrapper.unmount()
+        }
+    })
+
+    it('invalidates and re-measures on explicit table triggers without row ResizeObservers and preserves anchor across density & remeasure()', async () => {
+        const addEventSpy = vi.spyOn(window, 'addEventListener')
+        const removeEventSpy = vi.spyOn(window, 'removeEventListener')
+
+        let currentDensity: 'compact' | 'comfortable' | 'spacious' = 'comfortable'
+        let currentWrap = false
+        let extraHeight = 0
+        let expandedDetailHeight = 140
+        let colResizeExtra = 0
+
+        const rowHeightFor = (idx: number): number => {
+            const base =
+                currentDensity === 'compact' ? 38 : currentDensity === 'spacious' ? 76 : 53
+            const wrapBump = currentWrap ? (idx % 2 === 0 ? 22 : 10) : idx % 3 === 0 ? 16 : 0
+            return base + wrapBump + colResizeExtra + extraHeight
+        }
+
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+            this: HTMLElement,
+        ) {
+            if (this.hasAttribute('data-tabula-row') && this.hasAttribute('data-tabula-virtual-index')) {
+                const idx = Number(this.getAttribute('data-tabula-virtual-index'))
+                const h = rowHeightFor(idx)
+                return { height: h, width: 600, top: 0, bottom: h, left: 0, right: 600 } as DOMRect
+            }
+            if (this.hasAttribute('data-tabula-expanded-row')) {
+                return {
+                    height: expandedDetailHeight,
+                    width: 600,
+                    top: 0,
+                    bottom: expandedDetailHeight,
+                    left: 0,
+                    right: 600,
+                } as DOMRect
+            }
+            return { height: 0, width: 0, top: 0, bottom: 0, left: 0, right: 0 } as DOMRect
+        })
+
+        const transport = createMockTransport()
+        const basePayload = createTablePayload({
+            schema: {
+                name: 'explicit_triggers_virtual',
+                virtualization: { enabled: true, chunk_size: 200, row_height: 60 },
+                capabilities: {
+                    row_expanding: true,
+                    column_visibility: true,
+                    column_pinning: true,
+                    column_ordering: true,
+                    column_resizing: true,
+                    component_interactions: true,
+                },
+                row_component: {
+                    name: 'tabula:row-detail',
+                    props: {},
+                    interactions: [],
+                    presentation: 'inline',
+                    allow_multiple: true,
+                    mode: 'lazy',
+                },
+                row_actions: [makeEditAction()],
+            },
+            endpoints: { row_details: '/tabula/details/{row}' },
+            columns: [
+                createColumnSchema({ key: 'id', label: 'ID', sortable: true, pinnable: true, toggleable: true }),
+                createColumnSchema({
+                    key: 'name',
+                    label: 'Name',
+                    sortable: true,
+                    pinnable: true,
+                    toggleable: true,
+                    component: {
+                        name: 'tabula:text',
+                        props: {},
+                        interactions: [{ name: 'rename' } satisfies ColumnComponentInteractionSchema],
+                    },
+                }),
+            ],
+            rows: makeRowsSlice(0, 200),
+            meta: { total: 1000 },
+        })
+        transport.setGetHandler((call) =>
+            rangePayload(
+                basePayload as unknown as TableRefreshPayload,
+                call.rangeOffset ?? 0,
+                call.rangeLimit ?? 200,
+                1000,
+            ),
+        )
+        const detailDeferred = createDeferred<{
+            row_key: string
+            heading: string
+            sections: Array<{ key: string; title: string; type: 'fields'; tab: string; data: Record<string, unknown> }>
+            actions: []
+        }>()
+        transport.setRowDetailsHandler(() => detailDeferred.promise)
+
+        const { table } = createScopedTable(basePayload, { transport, syncUrl: false })
+        const wrapper = mount(DataTable, {
+            props: { initial: basePayload, transport, options: { syncUrl: false } },
+        })
+        await flushPromises()
+
+        // Capture DataTable's table handle (mounted via TableGrid inside DataTable)
+        const gridComp = wrapper.findComponent(TableGrid)
+        const dtTable = (gridComp.props() as Record<string, unknown>).table as ReturnType<
+            typeof useServerTable<Record<string, unknown>>
+        >
+
+        // Passive window resize listener is registered
+        expect(
+            addEventSpy.mock.calls.some(
+                ([evt, , opts]) =>
+                    evt === 'resize' &&
+                    typeof opts === 'object' &&
+                    opts !== null &&
+                    (opts as AddEventListenerOptions).passive === true,
+            ),
+        ).toBe(true)
+
+        // 1) Mid-scroll density transitions preserve anchor row
+        dtTable.scrollToRow(300)
+        await waitForRaf()
+        const anchorBeforeDensity = dtTable.virtualWindow.value.start
+        expect(anchorBeforeDensity).toBe(300)
+
+        currentDensity = 'compact'
+        dtTable.setDensity('compact')
+        await waitForRaf()
+        expect(Math.abs(dtTable.virtualWindow.value.start - anchorBeforeDensity)).toBeLessThanOrEqual(1)
+
+        currentDensity = 'spacious'
+        dtTable.setDensity('spacious')
+        await waitForRaf()
+        expect(Math.abs(dtTable.virtualWindow.value.start - anchorBeforeDensity)).toBeLessThanOrEqual(1)
+
+        currentDensity = 'comfortable'
+        dtTable.setDensity('comfortable')
+        await waitForRaf()
+
+        // 2) Wrap mode change updates rendered row count / spacers
+        const countBeforeWrap = wrapper.findAll('tr[data-tabula-row]').length
+        currentWrap = true
+        dtTable.setWrapMode('wrap')
+        await waitForRaf()
+        expect(wrapper.findAll('tr[data-tabula-row]').length).toBeLessThanOrEqual(countBeforeWrap)
+        currentWrap = false
+        dtTable.setWrapMode('truncate')
+        await waitForRaf()
+
+        // 3) Column sizing / visibility / pinning / ordering invalidate & remeasure
+        colResizeExtra = 20
+        dtTable.columnSizing.value = { name: 320 }
+        await waitForRaf()
+        const bottomAfterSizing = Number.parseInt(
+            (wrapper.find('[data-tabula-virtual-spacer="bottom"]').element as HTMLElement).style.height,
+            10,
+        )
+        expect(bottomAfterSizing).toBeGreaterThan(0)
+
+        dtTable.setColumnVisible('id', false)
+        await waitForRaf()
+        dtTable.setColumnVisible('id', true)
+        await waitForRaf()
+
+        dtTable.pinColumn('name', 'left')
+        await waitForRaf()
+        dtTable.reorderColumns(['name', 'id'])
+        await waitForRaf()
+        colResizeExtra = 0
+
+        // 4) Dynamic height growth with NO Vue render does not update spacers until remeasure() is called
+        dtTable.scrollToRow(250)
+        await waitForRaf()
+        const anchorBeforeRemeasure = dtTable.virtualWindow.value.start
+        const visibleCountBeforeGrowth = dtTable.virtualWindow.value.end - dtTable.virtualWindow.value.start
+
+        extraHeight = 140
+        // No Vue re-render yet -> window still shows pre-growth row count
+        expect(dtTable.virtualWindow.value.end - dtTable.virtualWindow.value.start).toBe(
+            visibleCountBeforeGrowth,
+        )
+
+        dtTable.remeasure()
+        await waitForRaf()
+        expect(dtTable.virtualWindow.value.end - dtTable.virtualWindow.value.start).toBeLessThan(
+            visibleCountBeforeGrowth,
+        )
+        expect(
+            Math.abs(dtTable.virtualWindow.value.start - anchorBeforeRemeasure),
+        ).toBeLessThanOrEqual(1)
+        extraHeight = 0
+        dtTable.remeasure()
+        await waitForRaf()
+
+        // 5) Window resize triggers rAF-coalesced remeasure
+        extraHeight = 80
+        window.dispatchEvent(new Event('resize'))
+        window.dispatchEvent(new Event('resize'))
+        await waitForRaf()
+        expect(dtTable.virtualWindow.value.end - dtTable.virtualWindow.value.start).toBeLessThan(
+            visibleCountBeforeGrowth,
+        )
+        extraHeight = 0
+        dtTable.remeasure()
+        await waitForRaf()
+
+        // 6) Inline edit (patchRow) & action commit & expanded detail toggle + async load + detail tab switch
+        dtTable.scrollToRow(0)
+        await waitForRaf()
+        const row1 = makeRowsSlice(0, 1)[0]!
+        transport.enqueueSetResponse({
+            ok: true,
+            status: 'success',
+            refresh: 'row',
+            row: createTableRow({ _key: 'row-1', cells: { id: 1, name: 'Edited 1' } }),
+            meta: {},
+        })
+        await dtTable.invokeCellInteraction('row-1', 'name', 'rename', { value: 'Edited 1' })
+        await waitForRaf()
+
+        transport.enqueueActionResponse({
+            ok: true,
+            status: 'success',
+            message: 'Updated',
+            refresh: 'row',
+            clear_selection: false,
+            redirect: null,
+            download: null,
+            undo: null,
+            row: createTableRow({ _key: 'row-1', cells: { id: 1, name: 'Acted 1' } }),
+            meta: {},
+        })
+        await dtTable.triggerAction(makeEditAction(), 'row', row1)
+        await waitForRaf()
+
+        // Expand row 1 -> async detail fetch resolves -> switch detail tab -> triggers remeasure
+        const expandPromise = dtTable.toggleRowExpanded('row-1')
+        await waitForRaf()
+        expect(wrapper.find('tr[data-tabula-expanded-row="row-1"]').exists()).toBe(true)
+
+        expandedDetailHeight = 220
+        detailDeferred.resolve({
+            row_key: 'row-1',
+            heading: 'Row 1 Detail',
+            sections: [
+                {
+                    key: 's1',
+                    title: 'Overview',
+                    type: 'fields',
+                    tab: 'Overview',
+                    data: { items: [{ label: 'Field', value: 'Val' }] },
+                },
+                {
+                    key: 's2',
+                    title: 'Audit',
+                    type: 'fields',
+                    tab: 'Audit',
+                    data: { items: [{ label: 'Log', value: 'Entry' }] },
+                },
+            ],
+            actions: [],
+        })
+        await expandPromise
+        await waitForRaf()
+
+        const visibleAfterExpand = dtTable.virtualWindow.value.end - dtTable.virtualWindow.value.start
+        expandedDetailHeight = 320
+        const auditTab = wrapper
+            .findAll('tr[data-tabula-expanded-row="row-1"] [role="tab"]')
+            .find((el) => el.text().includes('Audit'))
+        expect(auditTab).toBeDefined()
+        await auditTab!.trigger('click')
+        await waitForRaf()
+        expect(
+            dtTable.virtualWindow.value.end - dtTable.virtualWindow.value.start,
+        ).toBeLessThanOrEqual(visibleAfterExpand)
+
+        // 7) Broadcast refresh (applyRealtimeUpdates) & retry reset cleanly
+        await dtTable.applyRealtimeUpdates()
+        await waitForRaf()
+        await dtTable.retry()
+        await waitForRaf()
+        expect(dtTable.virtualWindow.value.start).toBe(0)
+
+        // Unmount cleans up window resize listener and remeasure() is safe when unmounted/non-virtual
+        wrapper.unmount()
+        expect(
+            removeEventSpy.mock.calls.some(([evt]) => evt === 'resize'),
+        ).toBe(true)
+        expect(() => dtTable.remeasure()).not.toThrow()
+        expect(() => table.remeasure()).not.toThrow()
+    })
+
+    it('never writes scrollContainer.scrollTop programmatically during normal scrolling (zero scroll reset loops)', async () => {
+        const transport = createMockTransport()
+        const payload = createTablePayload({
+            schema: {
+                name: 'no_scroll_loop',
+                virtualization: { enabled: true, chunk_size: 200, row_height: 60 },
+            },
+            rows: makeRowsSlice(0, 200),
+            meta: { total: TOTAL_MILLION_ROWS },
+        })
+        transport.setGetHandler((call) =>
+            rangePayload(
+                payload as unknown as TableRefreshPayload,
+                call.rangeOffset ?? 0,
+                call.rangeLimit ?? 200,
+                TOTAL_MILLION_ROWS,
+            ),
+        )
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+            this: HTMLElement,
+        ) {
+            if (this.hasAttribute('data-tabula-row') && this.hasAttribute('data-tabula-virtual-index')) {
+                const idx = Number(this.getAttribute('data-tabula-virtual-index'))
+                const h = [53, 69, 97][idx % 3]!
+                return { height: h, width: 600, top: 0, bottom: h, left: 0, right: 600 } as DOMRect
+            }
+            return { height: 0, width: 0, top: 0, bottom: 0, left: 0, right: 0 } as DOMRect
+        })
+
+        const { table } = createScopedTable(payload, { transport, syncUrl: false })
+        const wrapper = mount(TableGrid, { props: { table } })
+        await flushPromises()
+        await nextTick()
+
+        const scrollContainer = wrapper.find('[data-tabula-scroll-container]')
+        const scrollEl = scrollContainer.element as HTMLElement
+        expect(scrollEl.style.overflowAnchor).toBe('none')
+
+        let currentScrollTop = 0
+        let programmaticWrites = 0
+        let allowTestWrite = false
+        Object.defineProperty(scrollEl, 'scrollTop', {
+            configurable: true,
+            get() {
+                return currentScrollTop
+            },
+            set(value: number) {
+                if (!allowTestWrite) {
+                    programmaticWrites++
+                }
+                currentScrollTop = value
+            },
+        })
+
+        let prevStart = 0
+        for (let step = 1; step <= 20; step++) {
+            allowTestWrite = true
+            scrollEl.scrollTop = step * 100
+            allowTestWrite = false
+            await scrollContainer.trigger('scroll')
+            await waitForRaf()
+            expect(table.virtualWindow.value.start).toBeGreaterThanOrEqual(prevStart)
+            prevStart = table.virtualWindow.value.start
+        }
+        expect(programmaticWrites).toBe(0)
+
+        wrapper.unmount()
+    })
+
+    it('useVirtualMeasurement invalidates single index without wiping cache and documents remeasure', () => {
+        const heights = [50, 70, 90]
+        const mockTable = {
+            querySelectorAll: () =>
+                heights.map((h, i) => ({
+                    getAttribute: (name: string) =>
+                        name === 'data-tabula-virtual-index' ? String(i) : null,
+                    hasAttribute: (name: string) => name === 'data-tabula-row',
+                    getBoundingClientRect: () => ({ height: h }),
+                    offsetHeight: h,
+                    nextElementSibling: null,
+                })),
+        } as unknown as HTMLElement
+
+        const m = useVirtualMeasurement({
+            isActive: () => true,
+            getTable: () => mockTable,
+            fallbackEstimate: () => 44,
+        })
+        m.measure()
+        expect(m.heightOf(0)).toBe(50)
+        expect(m.heightOf(1)).toBe(70)
+        expect(m.heightOf(2)).toBe(90)
+        expect(m.estimate.value).toBe(70)
+
+        const vBefore = m.version.value
+        m.invalidate({ index: 1 })
+        expect(m.heightOf(0)).toBe(50)
+        expect(m.heightOf(1)).toBeUndefined()
+        expect(m.heightOf(2)).toBe(90)
+        expect(m.version.value).toBe(vBefore + 1)
+
+        // Evicting an uncached index is a no-op
+        m.invalidate({ index: 999 })
+        expect(m.version.value).toBe(vBefore + 1)
     })
 })
