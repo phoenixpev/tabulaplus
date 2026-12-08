@@ -4,14 +4,13 @@ declare(strict_types=1);
 
 namespace Tabula\Actions;
 
-use BackedEnum;
 use Closure;
 use DateTimeInterface;
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Http\Request;
 use ReflectionFunction;
 use ReflectionNamedType;
+use Tabula\Support\ContainerConfig;
+use Tabula\Support\ScalarNormalizer;
 use UnitEnum;
 
 /**
@@ -38,7 +37,7 @@ final class SelectionConfig
 
     public function __construct()
     {
-        $this->pinSelectedRows = $this->resolveDefaultPinSelectedRows();
+        $this->pinSelectedRows = ContainerConfig::bool('tabula.defaults.pin_selected_rows', true);
     }
 
     public static function make(): self
@@ -213,12 +212,8 @@ final class SelectionConfig
             return $value;
         }
 
-        if ($value instanceof BackedEnum) {
-            return $value->value;
-        }
-
         if ($value instanceof UnitEnum) {
-            return $value->name;
+            return ScalarNormalizer::enumValue($value);
         }
 
         if ($value instanceof DateTimeInterface) {
@@ -248,24 +243,5 @@ final class SelectionConfig
             'match_columns' => $this->matchColumns,
             'match_reason' => $this->matchReason,
         ];
-    }
-
-    private function resolveDefaultPinSelectedRows(): bool
-    {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return true;
-        }
-
-        $repo = $container->make('config');
-
-        if (! $repo instanceof ConfigRepository) {
-            return true;
-        }
-
-        $value = $repo->get('tabula.defaults.pin_selected_rows', true);
-
-        return is_bool($value) ? $value : true;
     }
 }

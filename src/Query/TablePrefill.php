@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace Tabula\Query;
 
-use BackedEnum;
 use DateTimeInterface;
 use Illuminate\Contracts\Pagination\CursorPaginator;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Contracts\Pagination\Paginator;
 use Illuminate\Database\Eloquent\Model;
 use Tabula\Sorting\SortClause;
+use Tabula\Support\ScalarNormalizer;
 use UnitEnum;
 
 /**
@@ -819,12 +819,8 @@ final readonly class TablePrefill
             return [$value::class, $value->getKey()];
         }
 
-        if ($value instanceof BackedEnum) {
-            return [$value::class, $value->value];
-        }
-
         if ($value instanceof UnitEnum) {
-            return [$value::class, $value->name];
+            return [$value::class, ScalarNormalizer::enumValue($value)];
         }
 
         if ($value instanceof DateTimeInterface) {

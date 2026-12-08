@@ -4,15 +4,15 @@ declare(strict_types=1);
 
 namespace Tabula\Query;
 
-use BackedEnum;
 use Illuminate\Auth\GenericUser;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Auth\Authenticatable;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Tabula\AbstractTable;
 use Tabula\Sorting\SortClause;
+use Tabula\Support\ContainerConfig;
+use Tabula\Support\ScalarNormalizer;
 use Tabula\TableConfig;
 use Tabula\TableContext;
 use UnitEnum;
@@ -118,14 +118,10 @@ final readonly class TableExecutionContext
             app()->setLocale($this->locale);
         }
 
-        if ($container->bound('config')) {
-            /** @var ConfigRepository $repo */
-            $repo = $container->make('config');
-            $tenancyInitializer = $repo->get('tabula.queue.tenancy_initializer');
+        $tenancyInitializer = ContainerConfig::get('tabula.queue.tenancy_initializer');
 
-            if (is_callable($tenancyInitializer)) {
-                $tenancyInitializer($this);
-            }
+        if (is_callable($tenancyInitializer)) {
+            $tenancyInitializer($this);
         }
 
         $request = Request::create('/', 'POST', server: [
@@ -229,10 +225,8 @@ final readonly class TableExecutionContext
                     '__tabula_model' => $value::class,
                     'key' => $value->getKey(),
                 ];
-            } elseif ($value instanceof BackedEnum) {
-                $serialized[(string) $key] = $value->value;
             } elseif ($value instanceof UnitEnum) {
-                $serialized[(string) $key] = $value->name;
+                $serialized[(string) $key] = ScalarNormalizer::enumValue($value);
             } elseif (is_scalar($value) || $value === null || is_array($value)) {
                 $serialized[(string) $key] = $value;
             }

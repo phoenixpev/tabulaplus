@@ -6,7 +6,6 @@ namespace Tabula\Routing;
 
 use Closure;
 use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Routing\Route;
 use Illuminate\Routing\RouteGroup;
 use Illuminate\Routing\Router;
@@ -24,6 +23,7 @@ use Tabula\Http\Controllers\TableRowDetailController;
 use Tabula\Http\Controllers\TableSetController;
 use Tabula\Http\Controllers\TableSubTableController;
 use Tabula\Query\TablePrefill;
+use Tabula\Support\ContainerConfig;
 
 /**
  * Fluent route builder returned by Route::table() supporting Mode A (API-only) and Mode B (Inertia page + data).
@@ -652,15 +652,7 @@ final class PendingTableRoute
      */
     private function resolveDefaultMiddleware(): array
     {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return ['web'];
-        }
-
-        /** @var ConfigRepository $repo */
-        $repo = $container->make('config');
-        $configured = $repo->get('tabula.routing.middleware', ['web']);
+        $configured = ContainerConfig::get('tabula.routing.middleware', ['web']);
 
         if (! is_array($configured)) {
             return ['web'];
@@ -723,15 +715,7 @@ final class PendingTableRoute
 
     private function resolveConfiguredThrottle(string $configKey, string $default): ?string
     {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return $default;
-        }
-
-        /** @var ConfigRepository $repo */
-        $repo = $container->make('config');
-        $throttle = $repo->get($configKey, $default);
+        $throttle = ContainerConfig::get($configKey, $default);
 
         return is_string($throttle) && trim($throttle) !== '' ? trim($throttle) : null;
     }

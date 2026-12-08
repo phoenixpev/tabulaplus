@@ -4,14 +4,14 @@ declare(strict_types=1);
 
 namespace Tabula\Query;
 
-use BackedEnum;
 use DateTimeInterface;
 use Illuminate\Container\Container;
-use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Database\Eloquent\Model;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Security\ActorResolver;
+use Tabula\Support\ContainerConfig;
+use Tabula\Support\ScalarNormalizer;
 use UnitEnum;
 
 /**
@@ -218,31 +218,7 @@ final class QueryCacheBuffer
 
     private static function resolveCacheStore(?string $storeName = null): ?CacheRepository
     {
-        $container = Container::getInstance();
-
-        if (! $container->bound('cache')) {
-            return null;
-        }
-
-        $factory = $container->make('cache');
-
-        if ($factory instanceof CacheFactory) {
-            $effectiveStore = $storeName;
-
-            if (($effectiveStore === null || $effectiveStore === '') && $container->bound('config')) {
-                $configured = $container->make('config')->get('tabula.cache.store');
-
-                if (is_string($configured) && $configured !== '') {
-                    $effectiveStore = $configured;
-                }
-            }
-
-            return $effectiveStore !== null && $effectiveStore !== ''
-                ? $factory->store($effectiveStore)
-                : $factory->store();
-        }
-
-        return $factory instanceof CacheRepository ? $factory : null;
+        return ContainerConfig::optionalCacheStore($storeName, 'tabula.cache.store');
     }
 
     private static function normalizeRouteParam(mixed $value): mixed
@@ -265,12 +241,8 @@ final class QueryCacheBuffer
 
     private static function normalizeScalarOrObject(mixed $value): mixed
     {
-        if ($value instanceof BackedEnum) {
-            return $value->value;
-        }
-
         if ($value instanceof UnitEnum) {
-            return $value->name;
+            return ScalarNormalizer::enumValue($value);
         }
 
         if ($value instanceof DateTimeInterface) {

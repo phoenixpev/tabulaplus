@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Search;
 
-use BackedEnum;
 use Carbon\CarbonImmutable;
 use Closure;
 use DateTimeInterface;
@@ -18,13 +17,12 @@ use Tabula\Enums\SearchMode;
 use Tabula\Filters\BooleanFilter;
 use Tabula\Filters\DateRangeFilter;
 use Tabula\Filters\Filter;
-use Tabula\Filters\MultiSelectFilter;
 use Tabula\Filters\NumberRangeFilter;
 use Tabula\Filters\SelectFilter;
 use Tabula\Query\TableQueryContext;
 use Tabula\Support\JsonPathSql;
+use Tabula\Support\ScalarNormalizer;
 use Throwable;
-use UnitEnum;
 
 /**
  * Applies wildcard-escaped, driver-portable global search clauses and optional allowlisted structured tokens.
@@ -278,13 +276,7 @@ final class SearchQueryApplier
             $dotKey = $target['jsonPath'] !== null
                 ? str_replace('->', '.', $target['jsonPath'])
                 : $target['attribute'];
-            $raw = data_get($row, $dotKey);
-
-            if ($raw instanceof BackedEnum) {
-                $raw = $raw->value;
-            } elseif ($raw instanceof UnitEnum) {
-                $raw = $raw->name;
-            }
+            $raw = ScalarNormalizer::enumValue(data_get($row, $dotKey));
 
             if ($raw === null || is_array($raw) || is_object($raw)) {
                 continue;
@@ -326,13 +318,7 @@ final class SearchQueryApplier
         $rawVal = $token['value'];
 
         if (! $negated && $filter instanceof SelectFilter && $operator === '=') {
-            $filter->apply($query, $rawVal, $context);
-
-            return;
-        }
-
-        if (! $negated && $filter instanceof MultiSelectFilter && $operator === '=') {
-            $filter->apply($query, [$rawVal], $context);
+            $filter->apply($query, $filter->isMultiple() ? [$rawVal] : $rawVal, $context);
 
             return;
         }
@@ -551,13 +537,7 @@ final class SearchQueryApplier
         $jsonPath = $column?->getJsonPath() ?? $filter?->getJsonPath();
         $attr = $column?->getAttribute() ?? $filter?->getColumn() ?? $token['field'];
         $dotKey = $jsonPath !== null ? str_replace('->', '.', $jsonPath) : $attr;
-        $actual = data_get($row, $dotKey);
-
-        if ($actual instanceof BackedEnum) {
-            $actual = $actual->value;
-        } elseif ($actual instanceof UnitEnum) {
-            $actual = $actual->name;
-        }
+        $actual = ScalarNormalizer::enumValue(data_get($row, $dotKey));
 
         $rawValue = $token['value'];
         $negated = $token['negated'];

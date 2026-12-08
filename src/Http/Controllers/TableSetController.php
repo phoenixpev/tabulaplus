@@ -6,6 +6,7 @@ namespace Tabula\Http\Controllers;
 
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
+use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Model;
@@ -22,9 +23,6 @@ use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\ActionField;
 use Tabula\Actions\UndoTokenStore;
 use Tabula\Columns\Column;
-use Tabula\Columns\CountColumn;
-use Tabula\Columns\ExistsColumn;
-use Tabula\Columns\SumColumn;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ComponentInteractionResult;
@@ -37,6 +35,8 @@ use Tabula\Events\TableSensitiveValueRevealed;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exports\ExportValueExtractor;
 use Tabula\Filters\Filter;
+use Tabula\Http\Concerns\InteractsWithTableRequests;
+use Tabula\Query\SqlSummaryCompiler;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableRequestValidator;
@@ -48,15 +48,8 @@ use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
 use Tabula\Snapshots\SnapshotManager;
-use Tabula\Summaries\Average;
-use Tabula\Summaries\Count;
-use Tabula\Summaries\CustomSummary;
-use Tabula\Summaries\Max;
-use Tabula\Summaries\Min;
-use Tabula\Summaries\Sum;
-use Tabula\Summaries\Summarizer;
+use Tabula\Support\ContainerConfig;
 use Tabula\Support\FriendlyValidationMessages;
-use Tabula\Support\JsonPathSql;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\Views\ColumnPreferences;
@@ -69,6 +62,8 @@ use Tabula\Views\SavedViewData;
  */
 final class TableSetController
 {
+    use InteractsWithTableRequests;
+
     public function __construct(
         private readonly TableRouteRegistry $registry,
         private readonly IdempotencyStore $idempotency,
@@ -85,18 +80,12 @@ final class TableSetController
         private readonly ?RowLockManager $rowLocks = null,
     ) {}
 
-    public function __invoke(Request $request): Response
+    public function __invoke(Request $request): Response|Responsable
     {
-        $mismatch = $this->registry->contractMismatchResponse($request);
-
-        if ($mismatch !== null) {
-            return $mismatch;
-        }
-
-        // Step 1: Table authorization (403 on fail)
-        [, $table] = $this->registry->resolveAuthorizedTable($request);
-
-        return $this->handleForTable($table, $request);
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): Response => $this->handleForTable($table, $request),
+        );
     }
 
     /**
@@ -258,7 +247,7 @@ final class TableSetController
             $payload,
             $model,
             $request,
-            $this->precognitionValidateOnly($request),
+            $this->precognitionValidateOnly($request, ['values.', 'payload.']),
             $column?->getLabel(),
         );
 
@@ -503,7 +492,7 @@ final class TableSetController
         // 6. Validate ALL payloads -> 422 / Precognition 204
         $validationErrors = [];
         $cellErrors = [];
-        $validateOnly = $this->precognitionValidateOnly($request);
+        $validateOnly = $this->precognitionValidateOnly($request, ['values.', 'payload.']);
 
         foreach ($resolvedItems as $index => &$item) {
             $model = $modelsById[(string) $item['decoded_id']];
@@ -612,7 +601,7 @@ final class TableSetController
         $versionColumn = $config->getVersionColumn();
         $checkLocks = $config->usesLockOnEdit() && $config->shouldBlockOtherEditors() && $request->user() !== null;
         $lockMgr = $checkLocks ? $this->resolveRowLockManager() : null;
-        $validateOnly = $this->precognitionValidateOnly($request);
+        $validateOnly = $this->precognitionValidateOnly($request, ['values.', 'payload.']);
 
         $conflicts = [];
         $validationErrors = [];
@@ -894,13 +883,13 @@ final class TableSetController
 
             TableQueryEngine::applyReadConnectionToBuilder($aggregateQuery, $config, $request, $table);
 
-            $summaries = $this->computeSummaries($aggregateQuery, $matchedModels, $summaryDefinitions);
+            $summaries = SqlSummaryCompiler::executeSelectionSummaries($aggregateQuery, $summaryDefinitions);
         } else {
             $count = (! $selectAllMatching && $rawIds === [])
                 ? 0
                 : (int) (clone $query)->toBase()->getCountForPagination();
 
-            $summaries = $this->computeSummaries($query, null, $summaryDefinitions, $count === 0);
+            $summaries = SqlSummaryCompiler::executeSelectionSummaries($query, $summaryDefinitions, $count === 0);
         }
 
         return response()->json([
@@ -935,7 +924,7 @@ final class TableSetController
             rawInput: $values,
             request: $request,
             errorPrefix: '',
-            validateOnly: $this->precognitionValidateOnly($request),
+            validateOnly: $this->precognitionValidateOnly($request, ['values.', 'payload.']),
         );
 
         if ($this->isPrecognition($request)) {
@@ -972,123 +961,6 @@ final class TableSetController
             'refresh' => $quickCreate->getRefresh(),
             'message' => $quickCreate->getMessage(),
         ], 201);
-    }
-
-    /**
-     * @param  Builder<Model>  $query
-     * @param  EloquentCollection<int, Model>|null  $models
-     * @param  array<string, list<Summarizer>>  $definitions
-     * @return array<string, list<array{key: string, label: string, value: mixed, scope: string}>>
-     */
-    private function computeSummaries(
-        Builder $query,
-        ?EloquentCollection $models,
-        array $definitions,
-        bool $isEmpty = false,
-    ): array {
-        if ($definitions === []) {
-            return [];
-        }
-
-        $output = [];
-
-        if ($isEmpty) {
-            foreach ($definitions as $columnKey => $summarizers) {
-                $output[$columnKey] = [];
-
-                foreach ($summarizers as $summarizer) {
-                    $output[$columnKey][] = [
-                        'key' => $summarizer->getKey(),
-                        'label' => $summarizer->getLabel(),
-                        'value' => $summarizer instanceof Count ? 0 : null,
-                        'scope' => 'filtered',
-                    ];
-                }
-            }
-
-            return $output;
-        }
-
-        $base = (clone $query)
-            ->toBase()
-            ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
-            ->cloneWithoutBindings(['select', 'order']);
-        $grammar = $base->getGrammar();
-
-        $sqlExpressions = [];
-        $sqlMeta = [];
-        $index = 0;
-
-        foreach ($definitions as $columnKey => $summarizers) {
-            $output[$columnKey] = [];
-
-            foreach ($summarizers as $pos => $summarizer) {
-                if ($summarizer instanceof CustomSummary) {
-                    $val = ($summarizer->getResolver())(clone $query, $columnKey);
-                    $output[$columnKey][$pos] = [
-                        'key' => $summarizer->getKey(),
-                        'label' => $summarizer->getLabel(),
-                        'value' => $val,
-                        'scope' => 'filtered',
-                    ];
-
-                    continue;
-                }
-
-                $sqlFn = match (true) {
-                    $summarizer instanceof Sum => 'SUM',
-                    $summarizer instanceof Average => 'AVG',
-                    $summarizer instanceof Min => 'MIN',
-                    $summarizer instanceof Max => 'MAX',
-                    $summarizer instanceof Count => 'COUNT',
-                    default => null,
-                };
-
-                if ($sqlFn === null) {
-                    continue;
-                }
-
-                $alias = "tabula_sel_sum_{$index}";
-
-                if ($summarizer instanceof Count) {
-                    $targetCol = '*';
-                } elseif (JsonPathSql::isJsonPath($columnKey)) {
-                    $targetCol = JsonPathSql::extract($query, $columnKey, 'numeric');
-                } else {
-                    $targetCol = $grammar->wrap($query->getModel()->qualifyColumn($columnKey));
-                }
-
-                $sqlExpressions[] = "{$sqlFn}({$targetCol}) AS {$grammar->wrap($alias)}";
-                $sqlMeta[$alias] = [$columnKey, $pos, $summarizer];
-                $index++;
-            }
-        }
-
-        if ($sqlExpressions !== []) {
-            $row = $base->selectRaw(implode(', ', $sqlExpressions))->first();
-
-            foreach ($sqlMeta as $alias => [$columnKey, $pos, $summarizer]) {
-                $val = $row?->{$alias} ?? null;
-
-                if (is_string($val) && is_numeric($val)) {
-                    $val = str_contains($val, '.') ? (float) $val : (int) $val;
-                }
-
-                $output[$columnKey][$pos] = [
-                    'key' => $summarizer->getKey(),
-                    'label' => $summarizer->getLabel(),
-                    'value' => $val,
-                    'scope' => 'filtered',
-                ];
-            }
-        }
-
-        foreach ($output as $columnKey => $entries) {
-            ksort($entries);
-            $output[$columnKey] = array_values($entries);
-        }
-
-        return $output;
     }
 
     /**
@@ -1183,7 +1055,7 @@ final class TableSetController
 
             $visibleColumns[] = $column;
 
-            if ($column instanceof CountColumn || $column instanceof SumColumn || $column instanceof ExistsColumn) {
+            if ($column->isRelationAggregate()) {
                 $column->applyAggregate($query);
             }
         }
@@ -1191,83 +1063,6 @@ final class TableSetController
         ExportValueExtractor::applyColumnEagerLoads($query, $visibleColumns, autoLoadDotRelations: true);
 
         return $query;
-    }
-
-    private function decodeRowKey(AbstractTable $table, TableConfig $config, Request $request, string $rowKey): string|int
-    {
-        return $this->rowKeyEncoders
-            ->encoder($config->getRowKeyEncoder())
-            ->decode(
-                $rowKey,
-                $this->rowKeyEncoders->tableScope($table),
-                $this->rowKeyEncoders->routeScope($table),
-                $this->rowKeyEncoders->actorScope($request),
-            );
-    }
-
-    private function isPrecognition(Request $request): bool
-    {
-        return strtolower((string) $request->header('Precognition')) === 'true';
-    }
-
-    /**
-     * @return list<string>|null
-     */
-    private function precognitionValidateOnly(Request $request): ?array
-    {
-        if (! $this->isPrecognition($request)) {
-            return null;
-        }
-
-        $header = $request->header('Precognition-Validate-Only');
-
-        if (! is_string($header) || trim($header) === '') {
-            return null;
-        }
-
-        return array_values(array_filter(array_map(static function (string $item): string {
-            $trimmed = trim($item);
-
-            if (str_starts_with($trimmed, 'values.')) {
-                return substr($trimmed, 7);
-            }
-
-            if (str_starts_with($trimmed, 'payload.')) {
-                return substr($trimmed, 8);
-            }
-
-            return $trimmed;
-        }, explode(',', $header))));
-    }
-
-    private function precognitionSuccessResponse(): Response
-    {
-        return response()->noContent(204, [
-            'Precognition-Success' => 'true',
-        ]);
-    }
-
-    private function dispatchEvent(object $event): void
-    {
-        $container = Container::getInstance();
-
-        if ($container->bound('events')) {
-            $container->make('events')->dispatch($event);
-        }
-    }
-
-    private function notFoundResponse(): JsonResponse
-    {
-        return response()->json([
-            'message' => trans('tabula::tabula.errors.not_found'),
-        ], 404);
-    }
-
-    private function unauthorizedResponse(): JsonResponse
-    {
-        return response()->json([
-            'message' => trans('tabula::tabula.errors.unauthorized'),
-        ], 403);
     }
 
     private function supportsViewModeInteraction(string $interactionName): bool
@@ -2298,15 +2093,7 @@ final class TableSetController
 
     private function maxViewsPerUserPerTable(): int
     {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return 25;
-        }
-
-        $val = $container->make('config')->get('tabula.preferences.max_views_per_user_per_table', 25);
-
-        return is_numeric($val) ? max(1, (int) $val) : 25;
+        return ContainerConfig::int('tabula.preferences.max_views_per_user_per_table', 25, 1);
     }
 
     private function resolvePreferenceManager(): PreferenceManager
@@ -2386,8 +2173,17 @@ final class TableSetController
         ], 409);
     }
 
-    private function handleAcquireLock(AbstractTable $table, TableConfig $config, Request $request): Response
-    {
+    /**
+     * Validate lock capability, user, and decoded row target for lock operations.
+     *
+     * @return Response|array{id: string|int, model: Model|null}
+     */
+    private function resolveLockTarget(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        bool $loadModel = true,
+    ): Response|array {
         if (! $config->usesLockOnEdit()) {
             return $this->notFoundResponse();
         }
@@ -2410,6 +2206,10 @@ final class TableSetController
             return $this->unauthorizedResponse();
         }
 
+        if (! $loadModel) {
+            return ['id' => $decodedId, 'model' => null];
+        }
+
         $model = $this->loadScopedModel($table, $config, $decodedId, $request);
 
         if (! $model instanceof Model) {
@@ -2419,6 +2219,21 @@ final class TableSetController
         if ($config->usesPolicy() && ! PolicyResolver::allows($request, $config, $table, 'update', $model)) {
             return $this->unauthorizedResponse();
         }
+
+        return ['id' => $decodedId, 'model' => $model];
+    }
+
+    private function handleAcquireLock(AbstractTable $table, TableConfig $config, Request $request): Response
+    {
+        $target = $this->resolveLockTarget($table, $config, $request, loadModel: true);
+
+        if ($target instanceof Response) {
+            return $target;
+        }
+
+        $decodedId = $target['id'];
+        /** @var Model $model */
+        $model = $target['model'];
 
         $ttl = $config->getLockTtlSeconds();
         $result = $this->resolveRowLockManager()->acquire(
@@ -2454,38 +2269,13 @@ final class TableSetController
 
     private function handleHeartbeatLock(AbstractTable $table, TableConfig $config, Request $request): Response
     {
-        if (! $config->usesLockOnEdit()) {
-            return $this->notFoundResponse();
+        $target = $this->resolveLockTarget($table, $config, $request, loadModel: true);
+
+        if ($target instanceof Response) {
+            return $target;
         }
 
-        if ($request->user() === null) {
-            return $this->unauthorizedResponse();
-        }
-
-        $rowKey = $request->input('row_key');
-
-        if (! is_string($rowKey) || $rowKey === '') {
-            throw ValidationException::withMessages([
-                'row_key' => ['Row key is required.'],
-            ]);
-        }
-
-        try {
-            $decodedId = $this->decodeRowKey($table, $config, $request, $rowKey);
-        } catch (InvalidRowKeyException) {
-            return $this->unauthorizedResponse();
-        }
-
-        $model = $this->loadScopedModel($table, $config, $decodedId, $request);
-
-        if (! $model instanceof Model) {
-            return $this->notFoundResponse();
-        }
-
-        if ($config->usesPolicy() && ! PolicyResolver::allows($request, $config, $table, 'update', $model)) {
-            return $this->unauthorizedResponse();
-        }
-
+        $decodedId = $target['id'];
         $ttl = $config->getLockTtlSeconds();
         $result = $this->resolveRowLockManager()->heartbeat(
             $table->name(),
@@ -2514,29 +2304,13 @@ final class TableSetController
 
     private function handleReleaseLock(AbstractTable $table, TableConfig $config, Request $request): Response
     {
-        if (! $config->usesLockOnEdit()) {
-            return $this->notFoundResponse();
+        $target = $this->resolveLockTarget($table, $config, $request, loadModel: false);
+
+        if ($target instanceof Response) {
+            return $target;
         }
 
-        if ($request->user() === null) {
-            return $this->unauthorizedResponse();
-        }
-
-        $rowKey = $request->input('row_key');
-
-        if (! is_string($rowKey) || $rowKey === '') {
-            throw ValidationException::withMessages([
-                'row_key' => ['Row key is required.'],
-            ]);
-        }
-
-        try {
-            $decodedId = $this->decodeRowKey($table, $config, $request, $rowKey);
-        } catch (InvalidRowKeyException) {
-            return $this->unauthorizedResponse();
-        }
-
-        $released = $this->resolveRowLockManager()->release($table->name(), $decodedId, $request);
+        $released = $this->resolveRowLockManager()->release($table->name(), $target['id'], $request);
 
         return response()->json([
             'ok' => true,

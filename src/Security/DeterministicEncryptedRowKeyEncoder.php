@@ -4,10 +4,9 @@ declare(strict_types=1);
 
 namespace Tabula\Security;
 
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Tabula\Contracts\RowKeyEncoder;
 use Tabula\Exceptions\InvalidRowKeyException;
+use Tabula\Support\ContainerConfig;
 
 /**
  * Deterministic HMAC-SIV over AES-256-CTR row key encoder bound to table, route scope, and optional actor scope.
@@ -145,7 +144,7 @@ final class DeterministicEncryptedRowKeyEncoder implements RowKeyEncoder
 
     private function resolvePrimaryKey(): string
     {
-        $raw = $this->key ?? $this->resolveConfig()?->get('app.key');
+        $raw = $this->key ?? ContainerConfig::config()?->get('app.key');
 
         if (! is_string($raw) || $raw === '') {
             throw InvalidRowKeyException::missingApplicationKey();
@@ -159,7 +158,7 @@ final class DeterministicEncryptedRowKeyEncoder implements RowKeyEncoder
      */
     private function resolveCandidateKeys(): array
     {
-        $config = $this->resolveConfig();
+        $config = ContainerConfig::config();
         $candidates = [];
 
         $primary = $this->key ?? $config?->get('app.key');
@@ -228,18 +227,5 @@ final class DeterministicEncryptedRowKeyEncoder implements RowKeyEncoder
         $decoded = base64_decode($padded, true);
 
         return is_string($decoded) ? $decoded : null;
-    }
-
-    private function resolveConfig(): ?ConfigRepository
-    {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return null;
-        }
-
-        $config = $container->make('config');
-
-        return $config instanceof ConfigRepository ? $config : null;
     }
 }

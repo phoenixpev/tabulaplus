@@ -5,46 +5,37 @@ declare(strict_types=1);
 namespace Tabula\Exports;
 
 use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use InvalidArgumentException;
 use Tabula\Contracts\ExportDriver;
 use Tabula\Exports\Drivers\CsvExportDriver;
 use Tabula\Exports\Drivers\OpenSpoutXlsxDriver;
-use Tabula\TabulaManager;
+use Tabula\Support\AbstractDriverManager;
+use Tabula\Support\ContainerConfig;
 
 /**
  * Resolves built-in and custom ExportDriver instances with config and per-export options.
  */
-final class ExportManager
+final class ExportManager extends AbstractDriverManager
 {
-    public function __construct(
-        private readonly ?TabulaManager $tabula = null,
-    ) {}
-
     /**
      * @param  array<string, mixed>  $options
      */
     public function driver(?string $format = null, array $options = []): ExportDriver
     {
-        $repo = $this->resolveConfig();
-        $formatName = strtolower($format ?? $this->configString($repo, 'tabula.exports.default_format', 'csv'));
-        $driverConfig = $this->driverConfig($repo, $formatName);
-        $globalSanitize = $repo === null ? true : ($repo->get('tabula.exports.sanitize_formulas', true) === true);
+        $formatName = strtolower($format ?? $this->configString('tabula.exports.default_format', 'csv'));
+        $driverConfig = $this->driverConfig('tabula.exports.drivers', $formatName);
+        $globalSanitize = ContainerConfig::bool('tabula.exports.sanitize_formulas', true);
 
-        $extensions = $this->resolveTabulaManager()->exportDriverExtensions();
+        $custom = $this->resolveCustomExtension(
+            $this->resolveTabulaManager()->exportDriverExtensions(),
+            $formatName,
+            ExportDriver::class,
+            'export driver',
+            $driverConfig,
+        );
 
-        if (isset($extensions[$formatName])) {
-            $resolved = ($extensions[$formatName])(Container::getInstance(), $driverConfig);
-
-            if (! $resolved instanceof ExportDriver) {
-                throw new InvalidArgumentException(sprintf(
-                    'Custom export driver [%s] must implement %s.',
-                    $formatName,
-                    ExportDriver::class,
-                ));
-            }
-
-            return $this->applyOptions($resolved, $driverConfig, $globalSanitize, $options);
+        if ($custom !== null) {
+            return $this->applyOptions($custom, $driverConfig, $globalSanitize, $options);
         }
 
         $driverClass = is_string($driverConfig['driver'] ?? null) ? $driverConfig['driver'] : null;
@@ -107,48 +98,5 @@ final class ExportManager
         $configured = $driver->withOptions($merged);
 
         return $configured instanceof ExportDriver ? $configured : $driver;
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private function driverConfig(?ConfigRepository $repo, string $format): array
-    {
-        $cfg = $repo?->get("tabula.exports.drivers.{$format}", []);
-
-        return is_array($cfg) ? $cfg : [];
-    }
-
-    private function configString(?ConfigRepository $repo, string $key, string $default): string
-    {
-        $val = $repo?->get($key, $default);
-
-        return is_string($val) && $val !== '' ? $val : $default;
-    }
-
-    private function resolveConfig(): ?ConfigRepository
-    {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return null;
-        }
-
-        $repo = $container->make('config');
-
-        return $repo instanceof ConfigRepository ? $repo : null;
-    }
-
-    private function resolveTabulaManager(): TabulaManager
-    {
-        if ($this->tabula !== null) {
-            return $this->tabula;
-        }
-
-        $container = Container::getInstance();
-
-        return $container->bound(TabulaManager::class)
-            ? $container->make(TabulaManager::class)
-            : new TabulaManager($container);
     }
 }

@@ -4,10 +4,9 @@ declare(strict_types=1);
 
 namespace Tabula\Routing;
 
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use JsonException;
 use Tabula\Exceptions\InvalidScopeTokenException;
+use Tabula\Support\ContainerConfig;
 
 /**
  * Deterministic, non-expiring HMAC-SIV (AES-256-CTR) token encoding ordered parent->child sub-table scope chains.
@@ -184,14 +183,12 @@ final class SubTableScopeToken
 
     private function resolveMaxDepth(): int
     {
-        $configured = $this->resolveConfig()?->get('tabula.expandable.max_nesting_depth', 2);
-
-        return is_numeric($configured) ? max(1, (int) $configured) : 2;
+        return ContainerConfig::int('tabula.expandable.max_nesting_depth', 2, 1);
     }
 
     private function resolvePrimaryKey(): string
     {
-        $raw = $this->key ?? $this->resolveConfig()?->get('app.key');
+        $raw = $this->key ?? ContainerConfig::config()?->get('app.key');
 
         if (! is_string($raw) || $raw === '') {
             throw InvalidScopeTokenException::missingApplicationKey();
@@ -205,7 +202,7 @@ final class SubTableScopeToken
      */
     private function resolveCandidateKeys(): array
     {
-        $config = $this->resolveConfig();
+        $config = ContainerConfig::config();
         $candidates = [];
 
         $primary = $this->key ?? $config?->get('app.key');
@@ -274,18 +271,5 @@ final class SubTableScopeToken
         $decoded = base64_decode($padded, true);
 
         return is_string($decoded) ? $decoded : null;
-    }
-
-    private function resolveConfig(): ?ConfigRepository
-    {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return null;
-        }
-
-        $config = $container->make('config');
-
-        return $config instanceof ConfigRepository ? $config : null;
     }
 }

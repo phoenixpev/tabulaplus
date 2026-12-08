@@ -7,7 +7,6 @@ namespace Tabula\Query;
 use Carbon\CarbonImmutable;
 use DateTimeZone;
 use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
@@ -24,10 +23,11 @@ use Tabula\Enums\PaginationMode;
 use Tabula\Filters\BooleanFilter;
 use Tabula\Filters\Filter;
 use Tabula\Filters\FilterPreset;
-use Tabula\Filters\MultiSelectFilter;
+use Tabula\Filters\SelectFilter;
 use Tabula\Grouping\RowGroup;
 use Tabula\Snapshots\SnapshotManager;
 use Tabula\Sorting\SortClause;
+use Tabula\Support\ContainerConfig;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\Tabs\TableTab;
@@ -1652,15 +1652,7 @@ final class TableRequestValidator
 
     private function resolveInvalidWebQueryBehavior(): string
     {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return 'fallback';
-        }
-
-        /** @var ConfigRepository $repo */
-        $repo = $container->make('config');
-        $behavior = $repo->get('tabula.defaults.invalid_web_query_behavior', 'fallback');
+        $behavior = ContainerConfig::get('tabula.defaults.invalid_web_query_behavior', 'fallback');
 
         return is_string($behavior) && in_array($behavior, ['fallback', 'redirect', 'fail'], true)
             ? $behavior
@@ -1931,14 +1923,14 @@ final class TableRequestValidator
 
             if (! array_key_exists($key, $submitted)) {
                 $default = $filter->getDefault();
-                $state[$key] = $filter instanceof MultiSelectFilter && $default === null ? [] : $default;
+                $state[$key] = ($filter instanceof SelectFilter && $filter->isMultiple()) && $default === null ? [] : $default;
 
                 continue;
             }
 
             $value = $submitted[$key];
 
-            if ($filter instanceof MultiSelectFilter) {
+            if ($filter instanceof SelectFilter && $filter->isMultiple()) {
                 $state[$key] = is_array($value)
                     ? array_values(array_filter($value, static fn (mixed $v): bool => $v !== null && $v !== ''))
                     : [];

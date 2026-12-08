@@ -8,7 +8,6 @@ use Generator;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Bus\Queueable;
 use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Mail\Mailable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Database\Eloquent\Builder;
@@ -23,9 +22,6 @@ use Illuminate\Support\Str;
 use RuntimeException;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
-use Tabula\Columns\CountColumn;
-use Tabula\Columns\ExistsColumn;
-use Tabula\Columns\SumColumn;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Enums\PaginationMode;
 use Tabula\Events\TableExportCompleted;
@@ -44,6 +40,7 @@ use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\PolicyResolver;
+use Tabula\Support\ContainerConfig;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\TabulaManager;
@@ -363,7 +360,7 @@ final class GenerateTableExportJob implements ShouldQueue
             ExportValueExtractor::applyColumnEagerLoads($query, $exportColumns, autoLoadDotRelations: true);
 
             foreach ($exportColumns as $col) {
-                if ($col instanceof CountColumn || $col instanceof SumColumn || $col instanceof ExistsColumn) {
+                if ($col->isRelationAggregate()) {
                     $col->applyAggregate($query);
                 }
             }
@@ -493,17 +490,7 @@ final class GenerateTableExportJob implements ShouldQueue
             return $this->disk;
         }
 
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return 'local';
-        }
-
-        /** @var ConfigRepository $repo */
-        $repo = $container->make('config');
-        $disk = $repo->get('tabula.exports.queue.disk', 'local');
-
-        return is_string($disk) && $disk !== '' ? $disk : 'local';
+        return ContainerConfig::string('tabula.exports.queue.disk', 'local');
     }
 
     private function resolveExportPath(): string
@@ -512,15 +499,7 @@ final class GenerateTableExportJob implements ShouldQueue
             return $this->path;
         }
 
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return 'tabula/exports';
-        }
-
-        /** @var ConfigRepository $repo */
-        $repo = $container->make('config');
-        $path = $repo->get('tabula.exports.queue.path', 'tabula/exports');
+        $path = ContainerConfig::get('tabula.exports.queue.path', 'tabula/exports');
 
         return is_string($path) ? $path : 'tabula/exports';
     }
@@ -585,24 +564,20 @@ final class GenerateTableExportJob implements ShouldQueue
             }
         }
 
-        if ($container->bound('config')) {
-            /** @var ConfigRepository $repo */
-            $repo = $container->make('config');
-            $configured = $repo->get('tabula.exports.schedules', []);
+        $configured = ContainerConfig::array('tabula.exports.schedules');
 
-            if (is_array($configured)) {
-                foreach ($configured as $entry) {
-                    if (is_callable($entry)) {
-                        $entry = $entry();
-                    }
+        if ($configured !== []) {
+            foreach ($configured as $entry) {
+                if (is_callable($entry)) {
+                    $entry = $entry();
+                }
 
-                    if ($entry instanceof ScheduledExport && $entry->getKey() === $this->scheduleKey) {
-                        return $entry;
-                    }
+                if ($entry instanceof ScheduledExport && $entry->getKey() === $this->scheduleKey) {
+                    return $entry;
+                }
 
-                    if (is_array($entry) && (string) ($entry['key'] ?? '') === $this->scheduleKey) {
-                        return ScheduledExport::fromArray($entry);
-                    }
+                if (is_array($entry) && (string) ($entry['key'] ?? '') === $this->scheduleKey) {
+                    return ScheduledExport::fromArray($entry);
                 }
             }
         }

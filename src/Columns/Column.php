@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace Tabula\Columns;
 
-use BackedEnum;
 use Carbon\CarbonImmutable;
 use Closure;
 use DateTimeInterface;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Eloquent\Relations\Relation;
@@ -38,8 +38,8 @@ use Tabula\Exports\ExportValueExtractor;
 use Tabula\Summaries\Summarizer;
 use Tabula\Support\FriendlyValidationMessages;
 use Tabula\Support\JsonPathSql;
+use Tabula\Support\ScalarNormalizer;
 use Traversable;
-use UnitEnum;
 
 /**
  * Base declarative table column definition and schema serializer.
@@ -907,6 +907,16 @@ class Column
         return false;
     }
 
+    public function isRelationAggregate(): bool
+    {
+        return false;
+    }
+
+    /**
+     * @param  Builder<Model>  $query
+     */
+    public function applyAggregate(Builder $query): void {}
+
     public function usesDotRelation(): bool
     {
         return $this->jsonPath === null && str_contains($this->attribute, '.');
@@ -918,7 +928,7 @@ class Column
             return;
         }
 
-        if ($this instanceof ComputedColumn || $this instanceof CountColumn || $this instanceof SumColumn || $this instanceof ExistsColumn) {
+        if ($this instanceof ComputedColumn || $this->isRelationAggregate()) {
             throw InvalidEditableColumnException::forColumn($this->key, $this::class, 'aggregate_or_computed');
         }
 
@@ -1216,9 +1226,7 @@ class Column
             };
         }
 
-        $normalized = $rawValue instanceof BackedEnum
-            ? $rawValue->value
-            : ($rawValue instanceof UnitEnum ? $rawValue->name : $rawValue);
+        $normalized = ScalarNormalizer::enumValue($rawValue);
 
         $target = $rule['value'];
         $op = $rule['operator'];

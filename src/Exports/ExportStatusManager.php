@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace Tabula\Exports;
 
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\Storage;
 use InvalidArgumentException;
 use Tabula\Contracts\ExportStatusStore;
+use Tabula\Support\ContainerConfig;
+use Tabula\Support\IndexedCacheStore;
+use Throwable;
 
 /**
  * Resolves cache or database ExportStatusStore and manages export status lifecycle and pruning.
@@ -16,22 +19,13 @@ final class ExportStatusManager
 {
     public function store(?string $driver = null): ExportStatusStore
     {
-        $config = $this->resolveConfig();
-        $driverName = $driver ?? ($config?->get('tabula.exports.queue.status_store', 'cache') ?? 'cache');
+        $driverName = $driver ?? ContainerConfig::string('tabula.exports.queue.status_store', 'cache');
 
         return match ($driverName) {
-            'cache' => new CacheExportStatusStore(
-                cacheStore: is_string($config?->get('tabula.exports.queue.cache_store'))
-                    ? $config->get('tabula.exports.queue.cache_store')
-                    : null,
-            ),
+            'cache' => $this->makeCacheStore(ContainerConfig::nullableString('tabula.exports.queue.cache_store')),
             'database' => new DatabaseExportStatusStore(
-                connection: is_string($config?->get('tabula.exports.queue.database_connection'))
-                    ? $config->get('tabula.exports.queue.database_connection')
-                    : null,
-                table: is_string($config?->get('tabula.exports.queue.table')) && $config->get('tabula.exports.queue.table') !== ''
-                    ? $config->get('tabula.exports.queue.table')
-                    : 'tabula_exports',
+                connection: ContainerConfig::nullableString('tabula.exports.queue.database_connection'),
+                table: ContainerConfig::string('tabula.exports.queue.table', 'tabula_exports'),
             ),
             default => throw new InvalidArgumentException("Unsupported export status store [{$driverName}]."),
         };
@@ -73,7 +67,7 @@ final class ExportStatusManager
 
         try {
             $pruned += $this->store('database')->pruneExpired();
-        } catch (\Throwable) {
+        } catch (Throwable) {
             // Optional database export table may not exist.
         }
 
@@ -82,21 +76,76 @@ final class ExportStatusManager
 
     public function ttlMinutes(): int
     {
-        $val = $this->resolveConfig()?->get('tabula.exports.queue.ttl_minutes', 60);
-
-        return is_numeric($val) ? max(1, (int) $val) : 60;
+        return ContainerConfig::int('tabula.exports.queue.ttl_minutes', 60, min: 1);
     }
 
-    private function resolveConfig(): ?ConfigRepository
+    private function makeCacheStore(?string $cacheStore): ExportStatusStore
     {
-        $container = Container::getInstance();
+        $store = new IndexedCacheStore(
+            indexKey: 'tabula:exports:index',
+            entryPrefix: 'tabula:export:',
+            cacheStore: $cacheStore,
+            indexMetaResolver: static fn (array $record, CarbonImmutable $expiresAt): array => [
+                'expires_at' => $expiresAt->toIso8601String(),
+                'disk' => $record['disk'] ?? null,
+                'path' => $record['path'] ?? null,
+            ],
+            onEvict: static function (string $id, array $meta, ?array $record): void {
+                $source = $record ?? $meta;
+                $disk = $source['disk'] ?? null;
+                $path = $source['path'] ?? null;
 
-        if (! $container->bound('config')) {
-            return null;
-        }
+                if (is_string($disk) && $disk !== '' && is_string($path) && $path !== '') {
+                    try {
+                        Storage::disk($disk)->delete($path);
+                    } catch (Throwable) {
+                        // Ignore missing disk/file during cleanup.
+                    }
+                }
+            },
+        );
 
-        $repo = $container->make('config');
+        return new class($store) implements ExportStatusStore
+        {
+            public function __construct(
+                private readonly IndexedCacheStore $store,
+            ) {}
 
-        return $repo instanceof ConfigRepository ? $repo : null;
+            public function put(string $exportId, array $record, int $ttlMinutes): void
+            {
+                $ttl = max(1, $ttlMinutes);
+                $expiresAt = isset($record['expires_at']) && is_string($record['expires_at'])
+                    ? CarbonImmutable::parse($record['expires_at'])
+                    : CarbonImmutable::now()->addMinutes($ttl);
+
+                $this->store->put($exportId, $record, $expiresAt);
+            }
+
+            public function get(string $exportId): ?array
+            {
+                return $this->store->get($exportId, evictExpired: false);
+            }
+
+            public function update(string $exportId, array $attributes): void
+            {
+                $this->store->update(
+                    $exportId,
+                    static fn (?array $existing): array => $existing !== null
+                        ? array_merge($existing, $attributes)
+                        : $attributes,
+                    CarbonImmutable::now()->addMinutes(60),
+                );
+            }
+
+            public function delete(string $exportId): void
+            {
+                $this->store->delete($exportId);
+            }
+
+            public function pruneExpired(): int
+            {
+                return $this->store->pruneExpired();
+            }
+        };
     }
 }

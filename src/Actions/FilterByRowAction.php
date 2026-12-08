@@ -4,10 +4,9 @@ declare(strict_types=1);
 
 namespace Tabula\Actions;
 
-use BackedEnum;
 use Illuminate\Http\Request;
 use Tabula\Enums\ActionType;
-use UnitEnum;
+use Tabula\Support\ScalarNormalizer;
 
 /**
  * Zero-round-trip row action applying selected row attribute values to active table filters ("Show more like this").
@@ -74,13 +73,7 @@ class FilterByRowAction extends Action
         $resolved = [];
 
         foreach ($this->filterMapping as $filterKey => $attribute) {
-            $value = data_get($row, $attribute);
-
-            if ($value instanceof BackedEnum) {
-                $value = $value->value;
-            } elseif ($value instanceof UnitEnum) {
-                $value = $value->name;
-            }
+            $value = ScalarNormalizer::enumValue(data_get($row, $attribute));
 
             if ($value !== null && $value !== '') {
                 $resolved[$filterKey] = $value;

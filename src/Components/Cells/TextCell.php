@@ -4,11 +4,9 @@ declare(strict_types=1);
 
 namespace Tabula\Components\Cells;
 
-use BackedEnum;
 use Illuminate\Http\Request;
-use Stringable;
 use Tabula\Components\CellComponent;
-use UnitEnum;
+use Tabula\Support\ScalarNormalizer;
 
 /**
  * Standard text cell component ("tabula:text").
@@ -69,16 +67,10 @@ class TextCell extends CellComponent
             return null;
         }
 
-        if ($value instanceof BackedEnum) {
-            return (string) $value->value;
-        }
+        $normalized = ScalarNormalizer::toNullableString($value);
 
-        if ($value instanceof UnitEnum) {
-            return $value->name;
-        }
-
-        if (is_scalar($value) || $value instanceof Stringable) {
-            return (string) $value;
+        if ($normalized !== null) {
+            return $normalized;
         }
 
         return json_encode($value, JSON_THROW_ON_ERROR);

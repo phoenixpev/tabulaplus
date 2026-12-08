@@ -14,6 +14,7 @@ use Tabula\Enums\ChartType;
 use Tabula\Enums\DateBucket;
 use Tabula\Support\Iso4217;
 use Tabula\Support\JsonPathSql;
+use Tabula\Support\ScalarNormalizer;
 use UnitEnum;
 
 /**
@@ -215,18 +216,14 @@ class ChartSeries
      */
     public function resolveBucketPresentation(mixed $rawKey): array
     {
-        if ($rawKey instanceof BackedEnum) {
-            $rawKey = $rawKey->value;
-        } elseif ($rawKey instanceof UnitEnum) {
-            $rawKey = $rawKey->name;
-        }
+        $rawKey = ScalarNormalizer::enumValue($rawKey);
 
         $strKey = $rawKey === null ? '' : (string) $rawKey;
         $tone = null;
 
         if ($this->enumClass !== null && enum_exists($this->enumClass)) {
             foreach ($this->enumClass::cases() as $case) {
-                $caseVal = $case instanceof BackedEnum ? (string) $case->value : $case->name;
+                $caseVal = ScalarNormalizer::toString($case);
 
                 if ($caseVal === $strKey) {
                     $label = method_exists($case, 'label')
@@ -235,7 +232,7 @@ class ChartSeries
 
                     if (method_exists($case, 'tone')) {
                         $rawTone = $case->tone();
-                        $tone = $rawTone instanceof BackedEnum ? (string) $rawTone->value : (is_string($rawTone) ? $rawTone : null);
+                        $tone = $rawTone instanceof BackedEnum ? ScalarNormalizer::toString($rawTone) : (is_string($rawTone) ? $rawTone : null);
                     }
 
                     if ($this->labelResolver !== null) {

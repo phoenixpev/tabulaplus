@@ -16,6 +16,7 @@ use Tabula\Columns\Column;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Support\JsonPathSql;
+use Tabula\Support\ScalarNormalizer;
 
 /**
  * Base declarative filter definition deriving UI schema, validation rules, and query clauses.
@@ -713,11 +714,7 @@ abstract class Filter
 
     private function stringifyOptionScalar(mixed $value): string
     {
-        if ($value instanceof BackedEnum) {
-            return (string) $value->value;
-        }
-
-        return (string) $value;
+        return ScalarNormalizer::toString($value);
     }
 
     /**

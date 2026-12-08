@@ -5,15 +5,16 @@ declare(strict_types=1);
 namespace Tabula\Snapshots;
 
 use Carbon\CarbonImmutable;
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Tabula\AbstractTable;
 use Tabula\Drivers\Preferences\PreferenceManager;
+use Tabula\Support\ContainerConfig;
+use Tabula\Support\IndexedCacheStore;
 use Tabula\TableConfig;
+use Throwable;
 
 /**
  * Resolves cache or database ShareableSnapshotStore and handles tenant-safe creation, lookup, and pruning.
@@ -26,22 +27,13 @@ final class SnapshotManager
 
     public function store(?string $driver = null): ShareableSnapshotStore
     {
-        $config = $this->resolveConfig();
-        $driverName = $driver ?? ($config?->get('tabula.snapshots.driver', 'cache') ?? 'cache');
+        $driverName = $driver ?? ContainerConfig::string('tabula.snapshots.driver', 'cache');
 
         return match ($driverName) {
-            'cache' => new CacheSnapshotStore(
-                cacheStore: is_string($config?->get('tabula.snapshots.cache_store'))
-                    ? $config->get('tabula.snapshots.cache_store')
-                    : null,
-            ),
+            'cache' => $this->makeCacheStore(ContainerConfig::nullableString('tabula.snapshots.cache_store')),
             'database' => new DatabaseSnapshotStore(
-                connection: is_string($config?->get('tabula.snapshots.connection'))
-                    ? $config->get('tabula.snapshots.connection')
-                    : null,
-                table: is_string($config?->get('tabula.snapshots.table')) && $config->get('tabula.snapshots.table') !== ''
-                    ? $config->get('tabula.snapshots.table')
-                    : 'tabula_shareable_snapshots',
+                connection: ContainerConfig::nullableString('tabula.snapshots.connection'),
+                table: ContainerConfig::string('tabula.snapshots.table', 'tabula_shareable_snapshots'),
             ),
             default => throw new InvalidArgumentException("Unsupported snapshot driver [{$driverName}]."),
         };
@@ -107,23 +99,72 @@ final class SnapshotManager
 
         try {
             $pruned += $this->store('database')->pruneExpired();
-        } catch (\Throwable) {
+        } catch (Throwable) {
             // Database store table may not be published/migrated if using cache snapshots.
         }
 
         return $pruned;
     }
 
-    private function resolveConfig(): ?ConfigRepository
+    private function makeCacheStore(?string $cacheStore): ShareableSnapshotStore
     {
-        $container = Container::getInstance();
+        $store = new IndexedCacheStore(
+            indexKey: 'tabula:snapshots:index',
+            entryPrefix: 'tabula:snapshot:',
+            cacheStore: $cacheStore,
+        );
 
-        if (! $container->bound('config')) {
-            return null;
-        }
+        return new class($store) implements ShareableSnapshotStore
+        {
+            public function __construct(
+                private readonly IndexedCacheStore $store,
+            ) {}
 
-        $repo = $container->make('config');
+            public function put(
+                string $id,
+                string $tableName,
+                ?string $ownerType,
+                ?string $ownerId,
+                ?string $tenantScope,
+                array $state,
+                CarbonImmutable $expiresAt,
+            ): void {
+                $this->store->put($id, [
+                    'id' => $id,
+                    'table_name' => $tableName,
+                    'owner_type' => $ownerType,
+                    'owner_id' => $ownerId,
+                    'tenant_scope' => $tenantScope,
+                    'state' => $state,
+                ], $expiresAt);
+            }
 
-        return $repo instanceof ConfigRepository ? $repo : null;
+            public function get(string $id, string $tableName): ?array
+            {
+                $record = $this->store->get($id);
+
+                if (! is_array($record) || ($record['table_name'] ?? null) !== $tableName) {
+                    return null;
+                }
+
+                return [
+                    'id' => (string) $record['id'],
+                    'table_name' => (string) $record['table_name'],
+                    'tenant_scope' => is_string($record['tenant_scope'] ?? null) ? $record['tenant_scope'] : null,
+                    'state' => is_array($record['state'] ?? null) ? $record['state'] : [],
+                    'expires_at' => (string) $record['expires_at'],
+                ];
+            }
+
+            public function delete(string $id): void
+            {
+                $this->store->delete($id);
+            }
+
+            public function pruneExpired(): int
+            {
+                return $this->store->pruneExpired();
+            }
+        };
     }
 }
