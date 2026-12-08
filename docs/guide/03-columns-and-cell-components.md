@@ -10,7 +10,7 @@ Every subclass inherits from `Tabula\Columns\Column`:
 
 | Class | Specialization & Key Methods |
 | --- | --- |
-| `Column` | Base column: `attribute()`, `jsonPath()`, `value(Closure)`, `with(relations)`, `select()`, `sortable()`, `nulls(NullsPosition)`, `coalesce()`, `defaultSort(dir, priority)`, `searchable()`, `description()`, `unit()`, `dynamic()`, `align()` / `alignLeft|Center|Right()`, `toggleable()`, `hiddenByDefault()`, `pinnable()`, `defaultPin(PinPosition)`, `resizable()`, `wrap(WrapMode)`, `width($w, $min, $max)`, `visible()`, `exportable()`, `exportFormat()`, `summarize()`, `cellTone()`, `cellTooltip()`, `highlightWhen()`, `unindexedOk()`, `mobilePrimary()`, `mobileBadge()`, `mobileHidden()`, `priority()` |
+| `Column` | Base column: `attribute()`, `jsonPath()`, `value(Closure)`, `with(relations)`, `withMorph(string $relation, array $morphMap)` *(compiles `MorphTo::morphWith(...)` eager loads)*, `select()`, `sortable()`, `nulls(NullsPosition)`, `coalesce()`, `defaultSort(dir, priority)`, `searchable()`, `description()`, `unit()`, `dynamic()`, `align()` / `alignLeft|Center|Right()`, `toggleable()`, `hiddenByDefault()`, `pinnable()`, `defaultPin(PinPosition)`, `resizable()`, `wrap(WrapMode)`, `width($w, $min, $max)`, `visible()`, `exportable()`, `exportFormat()`, `exportSeparator(string $separator = ', ')`, `exportHierarchy(string $relationPath, string $parentAttr, string $childAttr, string $pathDelimiter = ' > ')` *(auto-eager-loads the 2-level path)*, `summarize()`, `cellTone()`, `cellTooltip()`, `highlightWhen()`, `unindexedOk()`, `mobilePrimary()`, `mobileBadge()`, `mobileHidden()`, `priority()` |
 | `TextColumn` | `monospace()`, `copyable()`, `emptyText()` |
 | `NumberColumn` | `decimals()`, `prefix()`, `suffix()`, `locale()` |
 | `MoneyColumn` | `currency('USD')`, `currencyColumn('currency')`, `inCents(true)` |
@@ -29,6 +29,7 @@ Every subclass inherits from `Tabula\Columns\Column`:
 - **`ColumnGroup`:** Multi-level column headers inside `columns()`: `ColumnGroup::make('billing', 'Billing', [MoneyColumn::make(...), MoneyColumn::make(...)])->alignRight()`.
 - **`ColumnSet`:** Quick column switcher chips on the customizer popover via `$config->columnSets([ColumnSet::make('finance', 'Finance View', ['order_number', 'amount_cents', 'status'])])`.
 - **`AutoColumns`:** Rapidly bootstrap columns from database introspection: `AutoColumns::from(Order::class)->except(['notes'])->sortable()->searchable()->override('status', EnumColumn::make('status')->enum(OrderStatus::class))->toArray()`.
+- **Wildcard relation attributes:** Attributes containing `.*` (such as `items.*.sku` or `morphLabels.*.pivot.priority`) automatically extract and register their relation eager-load prefix (`ExportValueExtractor::extractWildcardEagerLoad()`) during exports and queries.
 
 ---
 
@@ -63,7 +64,7 @@ Assign any `CellComponent` via `$column->component(...)`. Tabula ships **24 PHP 
 - **`EditableDateCell`** (`withTime`, `minDate`, `maxDate`, `nullable`)
 - **`ToggleCell`** (`onLabel`, `offLabel`)
 - **`CheckboxCell`** (`label`)
-- **`SelectCell`** (`options(array|Closure|BackedEnum::class)`, `nullable`, `placeholder`)
+- **`SelectCell`** (`options(array|Closure|BackedEnum::class)`, `optionsForRow(Closure $resolver)` *(per-row `rowProps['options']` + per-row `Rule::in()` validation)*, `multiple(bool $multiple = true)`, `maxVisibleTags(?int $max)` *(defaults to `3` when `multiple(true)` unless set explicitly; overflows open `<SelectCellOverflowModal>` with live search when > 6 options or selected items)*, `modalTitle(?string $title)`, `nullable`, `placeholder`)
 - **`ActionButtonCell`** (`label`, `icon`, `variant`, `fallbackText`, `hiddenWhen`, `confirm`, `authorize`, `authorizeMany`, `transactional`, `handle`, `undo`)
 
 All `InteractsWithModelAttribute` cells support `rules()`, `messages()` (alias `validationMessages()`), `validationAttributes()`, `authorize()`, `authorizeMany()`, `confirm()`, `saveUsing()`, `transactional()`, and `undo(string $name, Closure $handler)`. Tabula uses plain-English default validation messages and automatically passes the column label as `:attribute` unless overridden.
@@ -110,7 +111,14 @@ TextColumn::make('customer_company', 'Customer Company')
     ),
 ```
 
-Security rule: editable dot-notation columns (`customer.company`)—as well as aggregate/computed columns or `value()` closure columns lacking `saveUsing()`—throw `Tabula\Exceptions\InvalidEditableColumnException` at validation time unless `allowRelationSave()`, `saveRelation()`, or `saveUsing()` is explicitly declared. `Column::isSafeRelationMethod()` validates safe `Relation` methods (rejecting attribute mutators, `Model`/`SoftDeletes`/`Concerns\*` methods, static/non-public methods, or methods with required parameters), while `Column::resolveRelatedModel()` enforces resolving each path segment to a single Eloquent `Model` at runtime (`BelongsTo`, `HasOne`, `MorphOne`).
+Security rule: editable dot-notation columns (`customer.company`)—as well as aggregate/computed columns or `value()` closure columns lacking `saveUsing()`—throw `Tabula\Exceptions\InvalidEditableColumnException` at validation time unless `allowRelationSave()`, an explicit relation-save helper, or `saveUsing()` is explicitly declared. Note that `Column::value()` closures are permitted when both `allowRelationSave()` and an explicit relation target (`saveRelation()`, `saveForeignKey()`, `syncRelation()`, `syncNestedRelation()`, or `saveMorphRelation()`) are configured (`Column::assertValidEditableConfiguration()`). `Column::isSafeRelationMethod()` validates safe `Relation` methods (rejecting attribute mutators, `Model`/`SoftDeletes`/`Concerns\*` methods, static/non-public methods, or methods with required parameters), while `EditableRelationSaver` and `Column::resolveRelatedModel()` enforce runtime safety, optional policy delegation (`update`), and multi-relation persistence:
+
+- **`allowRelationSave()` / `saveRelation(?string $relation = null, ?string $attribute = null)`:** Edits `BelongsTo`, `HasOne`, or `MorphOne` dot-notation targets or explicitly mapped `(relation, attribute)` targets across `Column::value()` display formatting.
+- **`createIfMissing(array|Closure $defaults = [])`:** Auto-creates a missing `HasOne` or `MorphOne` record on inline edit with optional static attributes or `fn ($value, Request $request, Model $parent): array`.
+- **`saveForeignKey(string $foreignKeyOrRelation, ?string $lookupColumn = null, ?Closure $scope = null)`:** Reassigns `BelongsTo` (or nullable FK columns) by relation lookup column or raw key, optionally scoped to the current tenant via `$scope`.
+- **`syncRelation(string $relation, ?string $lookupColumn = null, bool $detach = true, ?Closure $scope = null)`:** Syncs `BelongsToMany` / `MorphToMany` / `MorphedByMany` relations (typically paired with `SelectCell::multiple()`).
+- **`syncNestedRelation(string $relationPath, ?string $parentLookup = null, ?string $childLookup = null, string $pathDelimiter = ' > ', bool $detach = true, ?Closure $scope = null, bool $detachChildren = true)`:** Syncs 2-level parent/child relations using `'Parent > Child'` tokens.
+- **`saveMorphRelation(string $relation, array $morphMap, string $delimiter = ':', ?string $lookupColumn = null, ?Closure $scope = null)`:** Associates/dissociates `MorphTo` targets using `{alias}:{lookup}` values validated strictly against an explicit `$morphMap`.
 
 ---
 

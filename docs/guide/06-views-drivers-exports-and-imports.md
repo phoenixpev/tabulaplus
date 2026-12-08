@@ -14,7 +14,7 @@ Publish the config file via `php artisan vendor:publish --tag=tabula-config`:
 | Key Path | Default | Purpose |
 | --- | --- | --- |
 | `tabula.transport` | `'tanstack-query'` (`TABULA_TRANSPORT`) | `'tanstack-query'`, `'inertia'`, or `'fetch'` |
-| `tabula.defaults.*` | `offset`, `exact`, `per_page: 10`, `[10,25,50]`, `comfortable`, `replace`, `date_window_max_rows: 500`, etc. | Baseline defaults inherited by every `TableConfig` |
+| `tabula.defaults.*` | `offset`, `exact`, `per_page: 10`, `[10,25,50]`, `max_page: null`, `clamp_out_of_range_page: false`, `comfortable`, `replace`, `date_window_max_rows: 500`, `top_scrollbar: false`, `max_height: null`, `virtualize: false`, `virtual_chunk_size: 200`, `virtual_row_height: null` | Baseline defaults inherited by every `TableConfig` |
 | `tabula.expandable.max_nesting_depth` | `2` | Maximum recursive sub-table depth |
 | `tabula.preferences.*` | `driver: 'client'` (`TABULA_PREFERENCE_DRIVER`), `allow_saved_views: true`, `allow_shared_views: false`, `max_views_per_user_per_table: 25` | `PreferenceStore` driver + per-user saved view caps |
 | `tabula.state.*` | `driver: 'url'` (`TABULA_STATE_DRIVER`), `session.persist_page: false` | `StateStore` driver (`url`, `session`, `database`, or custom) |
@@ -96,7 +96,7 @@ $config
 - Users create/update/delete personal views up to `max_views_per_user_per_table` (`25` by default).
 - Admins (where `manageLockedViews` returns `true`) can share views (`is_shared: true`), restrict visibility (`visible_to_roles`, `shared_with_users`, `shared_with_teams`), or lock them (`is_locked: true`).
 - Non-owners viewing a shared/locked view can trigger `duplicate_view` (`POST {uri}/set`) to fork an editable personal copy.
-- **Schema evolution:** Bump `schemaVersion()` on `AbstractTable` and override `migrateSavedState(array $state, int $fromVersion): array`; `SavedViewData::migrateAndSanitize()` upgrades older saved preferences/views and automatically prunes deleted or unauthorized columns, sorts, and filters.
+- **Schema evolution:** Bump `schemaVersion()` on `AbstractTable` and override `migrateSavedState(array $state, int $fromVersion): array`; `SavedViewData::migrateAndSanitize()` and `ColumnPreferences::reconcile()` upgrade older saved views and user preferences, pruning deleted or unauthorized columns, sorts, pinnable keys, filters, and per-page options while preserving newly added columns.
 
 ### 3. Shareable Snapshots (`ShareableSnapshot`)
 
@@ -163,12 +163,25 @@ public function export(): ?ExportConfig
 - **Custom format drivers:** Register via `Tabula::extendExportDriver('json', fn () => new JsonExportDriver)`.
 - **Scheduled recurring exports:** Declare `ScheduledExport::make('daily_orders', OrdersTable::class)->dailyAt('06:00')->timezone('UTC')->format('xlsx')->store('s3', 'reports')->mail(['ops@example.com'])` in `config('tabula.exports.schedules')` and schedule `php artisan tabula:run-scheduled-exports` every minute in Laravel's scheduler.
 
+### Multi-Sheet XLSX Lookup Sheets & Dropdown Validation (`XlsxLookupSheet`)
+
+When `openspout/openspout` is installed, `.xlsx` exports and `.xlsx` import templates can include extra reference worksheets (`Ref_*`) and native Excel `<dataValidations>` dropdown lists:
+
+- **Automatic relation lookups:** `includeRelationLookups(bool $enabled = true)` *(default `true` on `ExportConfig` and `ImportConfig`)* auto-generates `Ref_*` sheets from `SelectCell` and `EnumCell` columns.
+- **Explicit lookup sheets:** Attach custom sheets via `lookupSheet(XlsxLookupSheet|Closure $sheet)` or `lookupSheets([...])` using:
+  - `XlsxLookupSheet::make(columnKey, sheetName, options)` for static value lists or `value => label` maps,
+  - `XlsxLookupSheet::fromQuery(columnKey, sheetName, $query, valueColumn, ?labelColumn)` for compact SQL lookups, and
+  - `XlsxLookupSheet::fromNestedQuery(columnKey, sheetName, $parentQuery, childRelation, parentColumn, childColumn, pathDelimiter: ' > ')` for 2-level hierarchy tokens.
+- `XlsxLookupSheet::sanitizeSheetName()` enforces valid Excel `Ref_*` names capped at `31` characters, and `OpenSpoutXlsxDriver` invokes `XlsxDropdownInjector` to bind OOXML dropdown validation on unencrypted workbooks.
+
 ---
 
 ## Tenant-Scoped Imports (`ImportConfig`)
 
 ```php
+use App\Models\Customer;
 use App\Models\Order;
+use App\Models\Tag;
 use Illuminate\Http\Request;
 use Tabula\Imports\ImportColumn;
 use Tabula\Imports\ImportConfig;
@@ -179,19 +192,24 @@ public function import(): ?ImportConfig
         ->formats(['csv', 'xlsx'])
         ->authorize(fn (Request $req) => $req->user()?->can('create', Order::class) === true)
         ->fillScope(fn (Request $req) => ['team_id' => $req->user()?->current_team_id])
+        ->withTemplateExampleRow(true)
         ->columns([
-            ImportColumn::make('order_number', 'Order #')->required()->aliases(['order_no']),
-            ImportColumn::make('customer_email', 'Email')->required()->rules(['email']),
+            ImportColumn::make('order_number', 'Order #')->required()->unique('orders')->aliases(['order_no']),
+            ImportColumn::make('customer_email', 'Email')->required()->rules(['email'])->example('ops@acme.test'),
+            ImportColumn::make('customer_id', 'Customer')->belongsTo(Customer::class, lookupColumn: 'email'),
+            ImportColumn::make('tag_ids', 'Tags')->belongsToMany('tags', Tag::class, lookupColumn: 'name')->nullable(),
             ImportColumn::make('amount_cents', 'Amount')->required()->transform(fn ($v) => (int) $v),
         ])
         ->upsertBy('order_number')
-        ->handleRow(static function (array $attributes, Request $request, ?Order $existing = null): void {
-            ($existing ?? new Order())->forceFill($attributes)->save();
+        ->afterRow(static function (Order $order, array $validatedRow, Request $request, bool $wasUpdated): void {
+            // Optional post-save hook with created vs updated status
         });
 }
 ```
 
-Users download a sample template (`GET {uri}/import/template`), upload a file for delimiter/encoding auto-detection & dry-run validation (`POST {uri}/import/preview`), optionally download rejected rows with error messages (`GET {uri}/import/{importId}/errors`), and commit idempotently (`POST {uri}/import`). `ImportExecutor` merges `fillScope()` attributes into `$attributes` and resolves `$existing` via `upsertBy()` (scoped through `$table->query()`) before invoking `handleRow()`.
+- **Zero-boilerplate model persistence:** `handleRow()` is optional. When omitted, `ImportExecutor` instantiates or updates `$table->query()->getModel()`, merges `fillScope()`, matches `upsertBy()` keys strictly through `$table->query()`, and executes any post-save relation sync inside `DB::transaction()` chunks (`persistChunk()` prefetches relation targets and single-column `upsertBy()` keys in `500`-ID batches). Pass `->handleRow(...)` whenever custom persistence is needed.
+- **Relational & validation helpers on `ImportColumn`:** Supports `nullable()`, `unique(string $table, ?string $column = null)` *(automatically stripped by `buildRules()` for `upsertBy()` key columns so updates do not fail self-uniqueness)*, `example()`, and **10 Eloquent relation mappers**: `belongsTo()`, `hasOne()`, `morphOne()`, `belongsToMany()`, `morphToMany()`, `morphedByMany()`, `hasMany()`, `morphMany()`, `morphTo()`, and `nestedRelation()`.
+- **Multi-stage workflow:** Users download CSV or multi-sheet XLSX templates (`GET {uri}/import/template`, populated with an optional sample row and `Ref_*` lookup tabs), upload a file for delimiter/encoding auto-detection & dry-run validation (`POST {uri}/import/preview`), optionally download rejected rows with error messages (`GET {uri}/import/{importId}/errors`), and commit idempotently (`POST {uri}/import`).
 
 ## Pruning Temporary Artifacts (`tabula:prune`)
 

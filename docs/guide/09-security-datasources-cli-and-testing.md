@@ -69,8 +69,8 @@ When rows come from aggregates, HTTP APIs, static collections, or Laravel Scout 
 | Adapter (`Tabula\DataSources\...`) | Constructor & Capabilities |
 | --- | --- |
 | `EloquentDataSource` | Default wrapper around `AbstractTable::query()` with full capabilities (`DataSourceCapabilities::all()`) |
-| `QueryBuilderDataSource` | Wraps `Illuminate\Database\Query\Builder\|Closure` (`QueryBuilderDataSource::make($builder, keyColumn: 'id')`); supports offset/simple/cursor pagination, grouping, summaries, tabs, charts, JSON paths, search (`mutations: false`, `relations: false`) |
-| `CollectionDataSource` | Wraps `iterable\|Closure` (`CollectionDataSource::make($items, keyColumn: 'id')`); in-memory filtering, sorting, grouping, summaries, tab counts, and charts (`cursorPagination: false`, `mutations: false`) |
+| `QueryBuilderDataSource` | Wraps `Illuminate\Database\Query\Builder\|Closure` (`QueryBuilderDataSource::make($builder, keyColumn: 'id')`); supports offset/simple/cursor/load_more/none pagination & chunked `virtualize()` ranges, grouping, summaries, tabs, charts, JSON paths, search (`mutations: false`, `relations: false`) |
+| `CollectionDataSource` | Wraps `iterable\|Closure` (`CollectionDataSource::make($items, keyColumn: 'id')`); supports offset/simple/none pagination & chunked `virtualize()` slices, in-memory filtering, sorting, grouping, summaries, tab counts, charts, and relations (`relations: true`; `cursorPagination: false`, `mutations: false`) |
 | `ScoutDataSource` | Wraps Scout `Model::class\|Closure` (`ScoutDataSource::make(Order::class)->engineFilterable([...])->engineSortable([...])->hydrateEloquentUpTo(1000)`) with strict allowlisting and bounded Eloquent rehydration |
 
 Implement `Tabula\Contracts\DataSource` (declaring accurate `DataSourceCapabilities`) to connect external gRPC/REST/ClickHouse backends directly into Tabula.

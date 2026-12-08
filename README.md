@@ -27,7 +27,7 @@ Define queries, authorization, columns, filters, search, row/bulk actions, inlin
 | TanStack Table | `@tanstack/vue-table` `^9.3` | Modular v9 `tableFeatures()` & `useTable()` |
 | TanStack Query *(optional)* | `@tanstack/vue-query` `^5.108` | Required only when using the default `tanstack-query` transport |
 | Tailwind CSS | `v4` (`@tailwindcss/vite`) | CSS-first `@import`, `@source`, `@theme`, `@variant dark` |
-| XLSX Exports *(optional)* | `openspout/openspout` `^4.0 \| ^5.0` | Required only when exporting `.xlsx` spreadsheets |
+| XLSX Exports & Lookup Templates *(optional)* | `openspout/openspout` `^4.0 \| ^5.0` | Enables multi-sheet `.xlsx` exports and `.xlsx` import templates with `Ref_*` lookup worksheets & dropdowns |
 
 ---
 
@@ -647,15 +647,15 @@ const {
 | --- | --- |
 | [Docs Home](docs/README.md) | Learning graph and one-home-per-fact topic map |
 | [01 · Installation & Setup](docs/guide/01-installation-and-setup.md) | Codeberg VCS install, Vite plugin, `tsconfig.json`, Tailwind v4, `TabulaPlugin`, `tabula:install`, Docker multi-stage builds |
-| [02 · Defining Tables & Routing](docs/guide/02-defining-tables-and-routing.md) | `AbstractTable` lifecycle & Octane safety, `TableConfig`, `Route::table()` Mode A/B, Inertia embedding, plugins |
-| [03 · Columns & Cell Components](docs/guide/03-columns-and-cell-components.md) | 11 Column types, `ColumnGroup`/`ColumnSet`/`AutoColumns`, 24 `CellComponent`s, `TruncatedTextCell`, `MaskedTextCell`, relation editing, `ComponentInteraction`, custom cells |
-| [04 · Filtering, Searching, Sorting & Pagination](docs/guide/04-filtering-searching-sorting-pagination.md) | 9 Filters, async & cascading filters, `FilterLayout`, `FilterPreset`, structured search, multi-sort, 4 `PaginationMode`s, 4 `CountStrategy` modes, tabs, `summarize()` |
-| [05 · Actions, Selection & Prefill](docs/guide/05-actions-selection-and-prefill.md) | 5 action primitives, `ActionGroup::ellipsis()`, 20+ presets, `SelectionConfig`, queued bulk + drift guards, Precognition, undo, `quickCreate()`, `TablePrefill` |
-| [06 · Views, Drivers, Exports & Imports](docs/guide/06-views-drivers-exports-and-imports.md) | `config/tabula.php`, `PreferenceStore` & `StateStore`, guest safeguards, Preset/Saved/Locked views, `ShareableSnapshot`, multi-table linking, CSV/XLSX export & import |
-| [07 · Details, View Modes & Power UX](docs/guide/07-details-view-modes-and-power-ux.md) | `ExpandableRow` & `tb_sc_` sub-tables, all 9 view modes + chronological/date-window pagination, grouping, charts, batch editing, pinning, locks, Echo, v2 extensions |
-| [08 · Frontend, Transports & Theming](docs/guide/08-frontend-transports-and-theming.md) | `TableHttpClient`, transports, `@tabula/headless`, `<DataTable>` props/slots/events, `data-tabula-*` hooks, `@theme` tokens, themes, dark/RTL/mobile/print, ejection |
-| [09 · Security, DataSources, CLI & Testing](docs/guide/09-security-datasources-cli-and-testing.md) | Policies, `tb1_` HMAC-SIV keys, idempotency, guardrails, observability/Pulse, `DataSource` adapters, all 12 Artisan commands, PHP & Vitest helpers |
-| [Demo Application Guide](demo/README.md) | Standalone Laravel 13 + Inertia v3 + Vue 3 showcase (`composer setup && composer dev`) |
+| [02 · Defining Tables & Routing](docs/guide/02-defining-tables-and-routing.md) | `AbstractTable` lifecycle & Octane safety, `TableConfig` (`withoutPagination()`, `virtualize()`, `maxPerPage()`, `topScrollbar()`, `maxHeight()`), `Route::table()` Mode A/B, Inertia embedding, plugins |
+| [03 · Columns & Cell Components](docs/guide/03-columns-and-cell-components.md) | 11 Column types (`withMorph`, `exportHierarchy`), `ColumnGroup`/`ColumnSet`/`AutoColumns`, 24 `CellComponent`s (`SelectCell::multiple()`, `optionsForRow`), `TruncatedTextCell`, `MaskedTextCell`, relation editing (`saveRelation`, `createIfMissing`, `saveForeignKey`, `syncRelation`, `syncNestedRelation`, `saveMorphRelation`), `ComponentInteraction`, custom cells |
+| [04 · Filtering, Searching, Sorting & Pagination](docs/guide/04-filtering-searching-sorting-pagination.md) | 9 Filters, async & cascading filters, `FilterLayout`, `FilterPreset`, structured search, multi-sort, 5 `PaginationMode`s (`None` + chunked `virtualize()`), 4 `CountStrategy` modes, tabs, `summarize()` |
+| [05 · Actions, Selection & Prefill](docs/guide/05-actions-selection-and-prefill.md) | 5 action primitives, `ActionGroup::ellipsis()`, 20+ presets (`ClipboardAction::text()`), connection-aware transactions, `SelectionConfig`, queued bulk + drift guards, Precognition, undo, `quickCreate()`, `TablePrefill` |
+| [06 · Views, Drivers, Exports & Imports](docs/guide/06-views-drivers-exports-and-imports.md) | `config/tabula.php`, `PreferenceStore` & `StateStore`, guest safeguards, Preset/Saved/Locked views, `ColumnPreferences::reconcile()`, `ShareableSnapshot`, multi-table linking, CSV/XLSX export + `XlsxLookupSheet` dropdowns, relational import |
+| [07 · Details, View Modes & Power UX](docs/guide/07-details-view-modes-and-power-ux.md) | `ExpandableRow` & `tb_sc_` sub-tables, all 9 view modes + chronological/date-window & `GridView::itemsPerRow()` pagination, grouping, charts, batch editing, pinning, locks, Echo, v2 extensions |
+| [08 · Frontend, Transports & Theming](docs/guide/08-frontend-transports-and-theming.md) | `TableHttpClient`, transports, `@tabula/headless` (`virtualWindow`/`scrollToRow`/`remeasure`), `<DataTable>` props/slots/events (`skeletonRows`/`topScrollbar`/`maxHeight`), infinite scroll, scaled virtualization, multi-pinning, IME guard, `data-tabula-*` hooks, `@theme` tokens, themes, dark/RTL/mobile/print, ejection |
+| [09 · Security, DataSources, CLI & Testing](docs/guide/09-security-datasources-cli-and-testing.md) | Policies, `tb1_` HMAC-SIV keys, idempotency, guardrails, observability/Pulse, `DataSource` adapters (`PaginationMode::None` & virtualized slices), all 12 Artisan commands, PHP & Vitest helpers |
+| [Demo Application Guide](demo/README.md) | Standalone Laravel 13 + Inertia v3 + Vue 3 showcase (`composer setup && composer dev`, 18 `/demo/*` pages + `/orders`) |
 
 ---
 
@@ -669,7 +669,7 @@ composer setup
 composer dev
 ```
 
-Visit `http://localhost:8000` to explore all 9 showcase pages, persona switching (`admin`, `manager`, `viewer`, `guest`), and route-scoped tables. See [`demo/README.md`](demo/README.md) for the complete route inventory.
+Visit `http://localhost:8000` to explore all 18 `/demo/*` interactive showcase pages (plus `/orders`), persona switching (`admin`, `manager`, `viewer`, `guest`), `1M+` stress benchmarks, and route-scoped tables. See [`demo/README.md`](demo/README.md) for the complete route inventory and stress CLI commands.
 
 ---
 

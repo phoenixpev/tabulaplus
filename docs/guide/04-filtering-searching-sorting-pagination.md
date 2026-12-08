@@ -134,16 +134,33 @@ TextColumn::make('customer_company', 'Company')
 
 ---
 
-## Pagination Modes & Count Strategies
+## Pagination Modes, Virtualization & Count Strategies
 
 Choose pagination semantics for your dataset size in `configure(TableConfig $config)`:
 
 | Mode | Wire Navigation & Best For |
 | --- | --- |
-| `PaginationMode::Offset` | Page numbers, jump-to-page, total counts; honors `countStrategy()` |
+| `PaginationMode::Offset` | Page numbers, jump-to-page, total counts; honors `countStrategy()` and `maxPage(?int $maxPage)` *(config default `null` = unlimited, optional `clampOutOfRangePage()`)* |
 | `PaginationMode::Simple` | Previous / Next only with `LIMIT per_page + 1` (zero `COUNT(*)`) |
 | `PaginationMode::Cursor` | Keyset cursor pagination on indexed stable columns; `O(1)` at deep pages |
-| `PaginationMode::LoadMore` | Append-in-place feed backed by cursor tokens (`autoLoadOnScroll(true)` supported) |
+| `PaginationMode::LoadMore` | Append-in-place feed backed by cursor tokens (`autoLoadOnScroll(true)` triggers `IntersectionObserver` auto-loading) |
+| `PaginationMode::None` | Disables SQL `LIMIT`/`OFFSET` via `withoutPagination()` *(or `paginationMode(PaginationMode::None)`)*; returns all matching rows (`mode: 'none'`, `current_page: 1`, `last_page: 1`, `has_more: false` when non-virtualized), shows `'Showing all :total results'` (`pagination.showing_all`), and hides per-page & page navigation controls |
+
+### Chunked Row Virtualization (`TableConfig::virtualize()`)
+
+To render massive datasets smoothly without traditional page controls, pair `PaginationMode::None` with chunked server virtualization:
+
+```php
+$config
+    ->virtualize(enabled: true, chunkSize: 200, rowHeight: 60) // Clamps chunkSize to 50..1000; sets PaginationMode::None
+    ->maxHeight('600px')
+    ->topScrollbar(true)
+    ->countStrategy(CountStrategy::Cached, cacheTtl: 60);
+```
+
+- **Range protocol:** `TableRequestValidator` validates `range_offset` (`min:0`, overflow-guarded) and `range_limit` (`1..chunkSize * 5`), emitting `schema.virtualization` (`{ enabled, chunk_size, row_height }`) and `meta.virtual` (`{ offset, limit, total }`), with `<TablePagination>` displaying `[data-tabula-virtual-position]` (`Rows :from–:to of :total`). `maxHeight` defaults to `'600px'` in serialized schemas when `virtualize()` is enabled without an explicit height.
+- **Deferred-join SQL slicing:** `SqlQueryHelpers::paginateVirtualized()` executes a lightweight inner slice on primary/ordered keys followed by outer `WHERE IN` hydration in `500`-ID batches (falling back to direct `->offset($offset)->limit($limit)->get()` when `DISTINCT` is active), paired with `CountStrategy::Cached` or `Exact` total resolution.
+- **`rowHeight` as initial estimate:** Because rows with multi-line text, badges, or `<details>` vary in height, the grid uses `rowHeight` only for unmeasured rows and measures real DOM row heights lazily via internal `useVirtualMeasurement`.
 
 For `Offset` mode on large tables, pair with `countStrategy(CountStrategy::...)`:
 
