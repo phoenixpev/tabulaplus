@@ -123,10 +123,13 @@ describe('M3: client/server preferences, saved & locked views, export, import, l
         const wrapper = mount(DataTable, {
             props: { initial: payload, transport, options: { syncUrl: false } },
         })
+        await vi.dynamicImportSettled()
         await flushPromises()
 
         // Hydrated columns follow ['code', 'name', 'new_col'] (new schema col reconciled visible)
         await wrapper.find('[data-tabula-column-customizer-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
         expect(wrapper.find('[data-tabula-column-customizer]').exists()).toBe(true)
 
         const colRows = wrapper
@@ -192,8 +195,11 @@ describe('M3: client/server preferences, saved & locked views, export, import, l
         const serverWrapper = mount(DataTable, {
             props: { initial: serverPayload, transport: serverTransport, options: { syncUrl: false } },
         })
+        await vi.dynamicImportSettled()
         await flushPromises()
         await serverWrapper.find('[data-tabula-column-customizer-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
         await serverWrapper.find('[data-tabula-density-option="compact"]').trigger('click')
         vi.useFakeTimers()
         await serverWrapper.find('[data-tabula-wrap-option="wrap"]').trigger('click')
@@ -295,6 +301,8 @@ describe('M3: client/server preferences, saved & locked views, export, import, l
         const wrapper = mount(DataTable, {
             props: { initial: payload, transport, options: { syncUrl: false } },
         })
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         expect(wrapper.find('[data-tabula-views-bar]').exists()).toBe(true)
 
@@ -724,6 +732,8 @@ describe('M3: client/server preferences, saved & locked views, export, import, l
         expect(popoverWrapper.find('[data-tabula-filters-popover-trigger]').exists()).toBe(true)
         expect(popoverWrapper.find('[data-tabula-filters-popover]').exists()).toBe(false)
         await popoverWrapper.find('[data-tabula-filters-popover-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
         expect(popoverWrapper.find('[data-tabula-filters-popover] [data-tabula-filter="status"]').exists()).toBe(true)
         popoverWrapper.unmount()
 
@@ -739,6 +749,8 @@ describe('M3: client/server preferences, saved & locked views, export, import, l
                 options: { syncUrl: false },
             },
         })
+        await vi.dynamicImportSettled()
+        await flushPromises()
         expect(headerRowWrapper.find('thead tr[data-tabula-filter-header-row] [data-tabula-filter="status"]').exists()).toBe(true)
         expect(headerRowWrapper.find('[data-tabula-toolbar] [data-tabula-filter="status"]').exists()).toBe(false)
         headerRowWrapper.unmount()
@@ -755,6 +767,8 @@ describe('M3: client/server preferences, saved & locked views, export, import, l
                 options: { syncUrl: false },
             },
         })
+        await vi.dynamicImportSettled()
+        await flushPromises()
         expect(sidebarWrapper.find('aside[data-tabula-filter-sidebar] [data-tabula-filter="status"]').exists()).toBe(true)
         await sidebarWrapper.find('[data-tabula-filters-sidebar-trigger]').trigger('click')
         expect(sidebarWrapper.find('aside[data-tabula-filter-sidebar]').exists()).toBe(false)

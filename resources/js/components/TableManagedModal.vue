@@ -4,7 +4,7 @@ import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
-import { unwrapComponentEntry } from '../registry/componentRegistry'
+import { unwrapComponentEntry } from '../registry/unwrapComponent'
 import type {
     DataTableUiClasses,
     TableComponentEntry,

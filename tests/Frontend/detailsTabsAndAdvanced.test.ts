@@ -97,6 +97,7 @@ describe('M4: details & sub-tables, tabs, async/cascading filters, ColumnGroups,
         // 1. Error recovery on first expand attempt
         transport.enqueueRowDetailsResponse(new Error('Detail lookup failed'))
         await wrapper.find('[data-tabula-expand-btn="ord_1"]').trigger('click')
+        await vi.dynamicImportSettled()
         await flushPromises()
         expect(wrapper.find('[data-tabula-detail-error]').text()).toContain('Detail lookup failed')
 
@@ -307,6 +308,10 @@ describe('M4: details & sub-tables, tabs, async/cascading filters, ColumnGroups,
         const wrapper = mount(DataTable, {
             props: { initial: payload, transport, options: { syncUrl: false } },
         })
+        await vi.dynamicImportSettled()
+        await flushPromises()
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         // Tabs & live badges
         const openTab = wrapper.find('[role="tab"][data-tabula-tab="open"]')
@@ -412,6 +417,8 @@ describe('M4: details & sub-tables, tabs, async/cascading filters, ColumnGroups,
         const wrapper = mount(DataTable, {
             props: { initial: payload, transport, options: { syncUrl: false } },
         })
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         // Multi-level ColumnGroup header renders cleanly with colspan=2 + resize handle
         const groupHeader = wrapper.find('thead th[data-tabula-column-group="party"]')
@@ -428,6 +435,8 @@ describe('M4: details & sub-tables, tabs, async/cascading filters, ColumnGroups,
 
         // Hiding both columns in group hides the empty group row cleanly
         await wrapper.find('[data-tabula-column-customizer-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
         await wrapper.find('[data-tabula-col-toggle="name"]').setValue(false)
         await wrapper.find('[data-tabula-col-toggle="email"]').setValue(false)
         await flushPromises()
@@ -470,6 +479,8 @@ describe('M4: details & sub-tables, tabs, async/cascading filters, ColumnGroups,
         const wrapper = mount(DataTable, {
             props: { initial: payload, transport, options: { syncUrl: false } },
         })
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         expect(wrapper.findAll('tbody tr[data-tabula-row]')).toHaveLength(2)
 
@@ -537,6 +548,8 @@ describe('M4: details & sub-tables, tabs, async/cascading filters, ColumnGroups,
         const wrapper = mount(DataTable, {
             props: { initial: payload, transport, options: { syncUrl: false } },
         })
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         // Initial poll fires with include: []
         vi.advanceTimersByTime(1050)
@@ -645,6 +658,8 @@ describe('M4: details & sub-tables, tabs, async/cascading filters, ColumnGroups,
         const mobileWrap = mount(DataTable, {
             props: { initial: mobilePayload, transport, options: { syncUrl: false } },
         })
+        await vi.dynamicImportSettled()
+        await flushPromises()
         expect(mobileWrap.find('[data-tabula-mobile-cards]').exists()).toBe(true)
         expect(mobileWrap.find('[data-tabula-mobile-card="m1"]').text()).toContain('Alpha')
         expect(mobileWrap.find('[data-tabula-mobile-card="m1"]').text()).toContain('Active')
@@ -721,6 +736,8 @@ describe('M4: details & sub-tables, tabs, async/cascading filters, ColumnGroups,
                 options: { syncUrl: false },
             },
         })
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         // Row action buttons inside mobile card apply ACTION_VARIANT_CLASSES
         const approveBtn = wrapper.find('[data-tabula-mobile-card="mc_1"] [data-tabula-action="approve"]')
@@ -743,6 +760,7 @@ describe('M4: details & sub-tables, tabs, async/cascading filters, ColumnGroups,
         })
 
         await wrapper.find('[data-tabula-mobile-expand="mc_1"]').trigger('click')
+        await vi.dynamicImportSettled()
         await flushPromises()
 
         const card = wrapper.find('[data-tabula-mobile-card="mc_1"]')
@@ -764,8 +782,11 @@ describe('M4: details & sub-tables, tabs, async/cascading filters, ColumnGroups,
                     h('div', { 'data-tabula-mobile-slot-detail': row._key }, `Custom slot for ${row._key}`),
             },
         })
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         await slottedWrapper.find('[data-tabula-mobile-expand="mc_1"]').trigger('click')
+        await vi.dynamicImportSettled()
         await flushPromises()
         expect(
             slottedWrapper

@@ -1,8 +1,9 @@
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { computed, defineComponent, effectScope, nextTick, ref } from 'vue'
-import { createTablePayload, createTableRow } from '../../resources/js/testing'
+import { computed, defineComponent, effectScope, nextTick, ref, watch } from 'vue'
+import { useServerTable } from '../../resources/js/composables/useServerTable'
+import { createColumnSchema, createTablePayload, createTableRow } from '../../resources/js/testing'
 import { createFetchTransport } from '../../resources/js/transports/fetchTransport'
 import { createDefaultHttpClient } from '../../resources/js/transports/httpClient'
 import { createInertiaTransport } from '../../resources/js/transports/inertiaTransport'
@@ -14,6 +15,7 @@ import {
     buildActionModalUrl,
     buildFlatQueryParams,
     buildTableGetUrl,
+    patchRowsInPayload,
     TableHttpError,
 } from '../../resources/js/transports/types'
 import type { QueryBuilderRuleGroup, TableQueryState } from '../../resources/js/types/state'
@@ -836,6 +838,751 @@ describe('httpClientAndTransports', () => {
             expect(emptyParams.get('filters[partial][rules][0][field]')).toBe('status')
             expect(emptyParams.get('filters[partial][rules][0][value]')).toBe('paid')
             expect(emptyParams.get('filters[partial][rules][1][combinator]')).toBeNull()
+        })
+    })
+
+    describe('SPEC-07 transport caching, multi-table isolation & batched patchRows', () => {
+        it('caches row details in TanStackQueryTransport so prefetch + expand issues 1 HTTP GET and force bypasses cache', async () => {
+            const requests: TableHttpRequest[] = []
+            let detailCallCount = 0
+
+            const httpClient: TableHttpClient = {
+                async request<TResponse = unknown>(
+                    input: TableHttpRequest,
+                ): Promise<TableHttpResponse<TResponse>> {
+                    requests.push(input)
+                    detailCallCount++
+                    return {
+                        status: 200,
+                        headers: {},
+                        data: {
+                            row_key: 'ord_1',
+                            heading: `Order Details #${detailCallCount}`,
+                            sections: [],
+                            actions: [],
+                        } as TResponse,
+                    }
+                },
+            }
+
+            const queryClient = new QueryClient({
+                defaultOptions: { queries: { retry: false } },
+            })
+            const transport = createTanStackQueryTransport({ httpClient, staleTime: 60_000 })
+
+            const payload = createTablePayload({
+                schema: {
+                    transport: 'tanstack-query',
+                    capabilities: { row_expanding: true },
+                    row_component: {
+                        name: 'tabula:row-detail',
+                        props: {},
+                        interactions: [],
+                        presentation: 'inline',
+                        mode: 'lazy',
+                    },
+                },
+                columns: [createColumnSchema({ key: 'name', label: 'Order' })],
+                rows: [createTableRow({ _key: 'ord_1', cells: { name: 'Order #1' } })],
+                endpoints: {
+                    get: '/api/orders/data',
+                    row_details: '/api/orders/row/{rowKey}',
+                },
+            })
+
+            let table!: ReturnType<typeof useServerTable>
+            const Host = defineComponent({
+                setup() {
+                    table = useServerTable(payload, {
+                        transport,
+                        httpClient,
+                        staleTime: 60_000,
+                        syncUrl: false,
+                    })
+                    return () => null
+                },
+            })
+
+            const wrapper = mount(Host, {
+                global: { plugins: [[VueQueryPlugin, { queryClient }]] },
+            })
+
+            // 1. Hover prefetches into queryClient cache
+            table.prefetchRowDetails('ord_1')
+            await flushPromises()
+            expect(requests).toHaveLength(1)
+            expect(requests[0]?.url).toBe('/api/orders/row/ord_1')
+
+            // 2. Click expand hits cached entry -> still 1 HTTP GET
+            await table.toggleRowExpanded('ord_1')
+            await flushPromises()
+            expect(requests).toHaveLength(1)
+            expect(table.rowDetailsCache.value['ord_1']?.heading).toBe('Order Details #1')
+
+            // 3. Forced retry bypasses staleTime -> 2nd HTTP GET
+            await table.retryRowDetails('ord_1')
+            await flushPromises()
+            expect(requests).toHaveLength(2)
+            expect(table.rowDetailsCache.value['ord_1']?.heading).toBe('Order Details #2')
+
+            wrapper.unmount()
+            queryClient.clear()
+        })
+
+        it('invalidates cached and hover-prefetched row details within staleTime when row._version changes', async () => {
+            const getRequests: TableHttpRequest[] = []
+            const versionsByKey: Record<string, string> = { ord_1: 'v1', ord_2: 'v1' }
+            const headingsByKey: Record<string, string> = {
+                'ord_1:v1': 'Order 1 Detail v1',
+                'ord_1:v2': 'Order 1 Detail v2',
+                'ord_2:v1': 'Order 2 Prefetched v1',
+                'ord_2:v2': 'Order 2 Fresh v2',
+            }
+
+            const httpClient: TableHttpClient = {
+                async request<TResponse = unknown>(
+                    input: TableHttpRequest,
+                ): Promise<TableHttpResponse<TResponse>> {
+                    if (input.method === 'POST') {
+                        const body = input.body as { row_key: string }
+                        const rowKey = body.row_key
+                        versionsByKey[rowKey] = 'v2'
+                        return {
+                            status: 200,
+                            headers: {},
+                            data: {
+                                ok: true,
+                                status: 'success',
+                                refresh: 'row',
+                                row: createTableRow({
+                                    _key: rowKey,
+                                    _version: 'v2',
+                                    cells: { name: `${rowKey} Updated` },
+                                    _interactions: { name: ['rename'] },
+                                }),
+                            } as TResponse,
+                        }
+                    }
+
+                    getRequests.push(input)
+                    const rowKey = input.url.endsWith('/ord_2') ? 'ord_2' : 'ord_1'
+                    const ver = versionsByKey[rowKey] ?? 'v1'
+                    return {
+                        status: 200,
+                        headers: {},
+                        data: {
+                            row_key: rowKey,
+                            version: ver,
+                            heading: headingsByKey[`${rowKey}:${ver}`] ?? `${rowKey} ${ver}`,
+                            sections: [],
+                            actions: [],
+                        } as TResponse,
+                    }
+                },
+            }
+
+            const queryClient = new QueryClient({
+                defaultOptions: { queries: { retry: false } },
+            })
+            const transport = createTanStackQueryTransport({ httpClient, staleTime: 60_000 })
+
+            const payload = createTablePayload({
+                schema: {
+                    transport: 'tanstack-query',
+                    capabilities: { row_expanding: true, component_interactions: true },
+                    row_component: {
+                        name: 'tabula:row-detail',
+                        props: {},
+                        interactions: [],
+                        presentation: 'inline',
+                        allow_multiple: true,
+                        mode: 'lazy',
+                    },
+                },
+                columns: [createColumnSchema({ key: 'name', label: 'Order' })],
+                rows: [
+                    createTableRow({
+                        _key: 'ord_1',
+                        _version: 'v1',
+                        cells: { name: 'Order #1' },
+                        _interactions: { name: ['rename'] },
+                    }),
+                    createTableRow({
+                        _key: 'ord_2',
+                        _version: 'v1',
+                        cells: { name: 'Order #2' },
+                        _interactions: { name: ['rename'] },
+                    }),
+                ],
+                endpoints: {
+                    get: '/api/orders/data',
+                    set: '/api/orders/set',
+                    row_details: '/api/orders/row/{rowKey}',
+                },
+            })
+
+            let table!: ReturnType<typeof useServerTable>
+            const Host = defineComponent({
+                setup() {
+                    table = useServerTable(payload, {
+                        transport,
+                        httpClient,
+                        staleTime: 60_000,
+                        syncUrl: false,
+                    })
+                    return () => null
+                },
+            })
+
+            const wrapper = mount(Host, {
+                global: { plugins: [[VueQueryPlugin, { queryClient }]] },
+            })
+
+            // 1. Expand ord_1 at v1 (populates rowDetailsCache + TQ cache)
+            await table.toggleRowExpanded('ord_1')
+            await flushPromises()
+            expect(getRequests).toHaveLength(1)
+            expect(table.rowDetailsCache.value['ord_1']?.heading).toBe('Order 1 Detail v1')
+
+            // Re-expanding at same v1 reuses cache without issuing HTTP GET
+            await table.toggleRowExpanded('ord_1')
+            await table.toggleRowExpanded('ord_1')
+            await flushPromises()
+            expect(getRequests).toHaveLength(1)
+
+            // Mutate ord_1 -> _version becomes v2; collapsing & re-expanding bypasses staleTime: 60_000
+            await table.invokeCellInteraction('ord_1', 'name', 'rename', { value: 'Updated 1' })
+            await table.toggleRowExpanded('ord_1')
+            await table.toggleRowExpanded('ord_1')
+            await flushPromises()
+            expect(getRequests).toHaveLength(2)
+            expect(table.rowDetailsCache.value['ord_1']?.version).toBe('v2')
+            expect(table.rowDetailsCache.value['ord_1']?.heading).toBe('Order 1 Detail v2')
+
+            // 2. Hover-prefetch ord_2 at v1 (seeds TQ cache ONLY, not rowDetailsCache)
+            table.prefetchRowDetails('ord_2')
+            await flushPromises()
+            expect(getRequests).toHaveLength(3)
+            expect(table.rowDetailsCache.value['ord_2']).toBeUndefined()
+
+            // Mutate ord_2 -> _version becomes v2 before first click expand
+            await table.invokeCellInteraction('ord_2', 'name', 'rename', { value: 'Updated 2' })
+            await table.toggleRowExpanded('ord_2')
+            await flushPromises()
+
+            // First non-forced fetch detects prefetched v1 !== v2 and re-fetches v2 once
+            expect(getRequests).toHaveLength(4)
+            expect(table.rowDetailsCache.value['ord_2']?.version).toBe('v2')
+            expect(table.rowDetailsCache.value['ord_2']?.heading).toBe('Order 2 Fresh v2')
+
+            wrapper.unmount()
+            queryClient.clear()
+        })
+
+        it('cancels in-flight non-forced detail fetches on retryRowDetails and isolates caller AbortSignals from shared QueryClient cache', async () => {
+            const detailSignals: Array<AbortSignal | undefined> = []
+            const deferredResponses: Array<{
+                resolve: (value: TableHttpResponse<unknown>) => void
+                reject: (reason?: unknown) => void
+                signal?: AbortSignal | undefined
+                url: string
+            }> = []
+
+            const httpClient: TableHttpClient = {
+                request<TResponse = unknown>(
+                    input: TableHttpRequest,
+                ): Promise<TableHttpResponse<TResponse>> {
+                    detailSignals.push(input.signal)
+                    return new Promise<TableHttpResponse<TResponse>>((resolve, reject) => {
+                        deferredResponses.push({
+                            resolve: resolve as (value: TableHttpResponse<unknown>) => void,
+                            reject,
+                            signal: input.signal,
+                            url: input.url,
+                        })
+                    })
+                },
+            }
+
+            const queryClient = new QueryClient({
+                defaultOptions: { queries: { retry: false } },
+            })
+            const transport = createTanStackQueryTransport({ httpClient, staleTime: 60_000 })
+
+            const payload = createTablePayload({
+                schema: {
+                    transport: 'tanstack-query',
+                    capabilities: { row_expanding: true },
+                    row_component: {
+                        name: 'tabula:row-detail',
+                        props: {},
+                        interactions: [],
+                        presentation: 'inline',
+                        mode: 'lazy',
+                    },
+                },
+                columns: [createColumnSchema({ key: 'name', label: 'Order' })],
+                rows: [createTableRow({ _key: 'ord_1', cells: { name: 'Order #1' } })],
+                endpoints: {
+                    get: '/api/orders/data',
+                    row_details: '/api/orders/row/{rowKey}',
+                },
+            })
+
+            let table!: ReturnType<typeof useServerTable>
+            let connA!: ReturnType<typeof transport.connect>
+            let connB!: ReturnType<typeof transport.connect>
+            const Host = defineComponent({
+                setup() {
+                    table = useServerTable(payload, {
+                        transport,
+                        httpClient,
+                        staleTime: 60_000,
+                        syncUrl: false,
+                    })
+                    connA = transport.connect({
+                        initial: payload,
+                        queryState: ref({ ...payload.state }),
+                        schema: computed(() => payload.schema),
+                        endpoints: computed(() => payload.endpoints),
+                        schemaHash: ref(payload.schema_hash),
+                        httpClient,
+                        staleTime: 60_000,
+                    })
+                    connB = transport.connect({
+                        initial: payload,
+                        queryState: ref({ ...payload.state }),
+                        schema: computed(() => payload.schema),
+                        endpoints: computed(() => payload.endpoints),
+                        schemaHash: ref(payload.schema_hash),
+                        httpClient,
+                        staleTime: 60_000,
+                    })
+                    return () => null
+                },
+            })
+
+            const wrapper = mount(Host, {
+                global: { plugins: [[VueQueryPlugin, { queryClient }]] },
+            })
+
+            // 1. Synchronous loadRowDetails followed immediately by retryRowDetails (forced) while GET #1 is still pending
+            const initialPromise = table.loadRowDetails('ord_1')
+            const retryPromise = table.retryRowDetails('ord_1')
+            await flushPromises()
+
+            expect(deferredResponses).toHaveLength(2)
+            expect(detailSignals[0]?.aborted).toBe(true)
+            expect(detailSignals[1]?.aborted).toBe(false)
+
+            // Even when deferred #1 rejects late with AbortError, retry (#2) must not be dropped
+            deferredResponses[0]?.reject(new DOMException('Aborted', 'AbortError'))
+            deferredResponses[1]?.resolve({
+                status: 200,
+                headers: {},
+                data: {
+                    row_key: 'ord_1',
+                    heading: 'Retry Fresh Detail',
+                    sections: [],
+                    actions: [],
+                },
+            })
+
+            await Promise.all([initialPromise, retryPromise])
+            await flushPromises()
+            expect(table.rowDetailsCache.value['ord_1']?.heading).toBe('Retry Fresh Detail')
+            expect(table.detailErrors.value['ord_1']).toBeUndefined()
+
+            // 2. Concurrent callers sharing QueryClient: aborting caller A must NOT abort shared HTTP GET or reject caller B
+            const ctrlA = new AbortController()
+            const ctrlB = new AbortController()
+            const sharedEndpoint = '/api/shared/row/ord_9'
+
+            const promiseA = connA.fetchRowDetails?.(sharedEndpoint, ctrlA.signal)
+            const promiseB = connB.fetchRowDetails?.(sharedEndpoint, ctrlB.signal)
+            await nextTick()
+
+            expect(deferredResponses).toHaveLength(3)
+            const sharedSignal = detailSignals[2]
+            expect(sharedSignal?.aborted).toBe(false)
+
+            ctrlA.abort()
+            await expect(promiseA).rejects.toMatchObject({ name: 'AbortError' })
+            expect(sharedSignal?.aborted).toBe(false)
+
+            deferredResponses[2]?.resolve({
+                status: 200,
+                headers: {},
+                data: {
+                    row_key: 'ord_9',
+                    heading: 'Shared Detail',
+                    sections: [],
+                    actions: [],
+                },
+            })
+
+            await expect(promiseB).resolves.toMatchObject({
+                row_key: 'ord_9',
+                heading: 'Shared Detail',
+            })
+            expect(
+                queryClient.getQueryState(['tabula-row-details', sharedEndpoint])?.status,
+            ).toBe('success')
+
+            wrapper.unmount()
+            queryClient.clear()
+        })
+
+        it('isolates refresh, prefetchPage, and prefetchRowDetails when multiple tables share one transport instance', async () => {
+            // 1. Shared createTanStackQueryTransport
+            const tqRequests: TableHttpRequest[] = []
+            const tqClient: TableHttpClient = {
+                async request<TResponse = unknown>(
+                    input: TableHttpRequest,
+                ): Promise<TableHttpResponse<TResponse>> {
+                    tqRequests.push(input)
+                    if (input.url.includes('/details')) {
+                        return {
+                            status: 200,
+                            headers: {},
+                            data: { row_key: 'r1', heading: input.url, sections: [], actions: [] } as TResponse,
+                        }
+                    }
+                    const isTableA = input.url.startsWith('/api/orders')
+                    return {
+                        status: 200,
+                        headers: {},
+                        data: {
+                            contract_version: 1,
+                            schema_hash: 'h1',
+                            schema: null,
+                            dynamic: {
+                                views: [],
+                                tab_counts: {},
+                                storage_driver: 'client',
+                                client_storage_scope: 'default',
+                            },
+                            data: [
+                                createTableRow({
+                                    _key: isTableA ? 'a2' : 'b2',
+                                    cells: { name: isTableA ? 'Order Refresh' : 'Invoice Refresh' },
+                                }),
+                            ],
+                            summaries: {},
+                            groups: [],
+                            charts: {},
+                            meta: {
+                                mode: 'offset',
+                                current_page: 1,
+                                per_page: 15,
+                                total: 1,
+                                total_is_estimate: false,
+                                total_capped: false,
+                                last_page: 1,
+                                from: 1,
+                                to: 1,
+                                next_cursor: null,
+                                prev_cursor: null,
+                                has_more: false,
+                                has_previous: false,
+                            },
+                            state: createTablePayload().state,
+                            endpoints: { get: isTableA ? '/api/orders' : '/api/invoices' },
+                            debug: null,
+                        } as TResponse,
+                    }
+                },
+            }
+
+            const queryClient = new QueryClient({
+                defaultOptions: { queries: { retry: false } },
+            })
+            const sharedTqTransport = createTanStackQueryTransport({
+                httpClient: tqClient,
+                staleTime: 60_000,
+            })
+
+            const initialA = createTablePayload({
+                schema: { name: 'orders', url_param_prefix: 'orders', transport: 'tanstack-query' },
+                rows: [createTableRow({ _key: 'a1', cells: { name: 'Order 1' } })],
+                endpoints: { get: '/api/orders', row_details: '/api/orders/details' },
+            })
+            const initialB = createTablePayload({
+                schema: { name: 'invoices', url_param_prefix: 'invoices', transport: 'tanstack-query' },
+                rows: [createTableRow({ _key: 'b1', cells: { name: 'Invoice 1' } })],
+                endpoints: { get: '/api/invoices', row_details: '/api/invoices/details' },
+            })
+
+            let connA!: ReturnType<typeof sharedTqTransport.connect>
+            let connB!: ReturnType<typeof sharedTqTransport.connect>
+            const DualHost = defineComponent({
+                setup() {
+                    connA = sharedTqTransport.connect({
+                        initial: initialA,
+                        queryState: ref({ ...initialA.state }),
+                        schema: computed(() => initialA.schema),
+                        endpoints: computed(() => initialA.endpoints),
+                        schemaHash: ref(initialA.schema_hash),
+                        httpClient: tqClient,
+                        staleTime: 60_000,
+                    })
+                    connB = sharedTqTransport.connect({
+                        initial: initialB,
+                        queryState: ref({ ...initialB.state }),
+                        schema: computed(() => initialB.schema),
+                        endpoints: computed(() => initialB.endpoints),
+                        schemaHash: ref(initialB.schema_hash),
+                        httpClient: tqClient,
+                        staleTime: 60_000,
+                    })
+                    return () => null
+                },
+            })
+
+            const dualWrap = mount(DualHost, {
+                global: { plugins: [[VueQueryPlugin, { queryClient }]] },
+            })
+            await flushPromises()
+
+            await connA.refresh()
+            await connB.refresh()
+            connA.prefetchPage?.({ ...initialA.state, page: 3 })
+            connB.prefetchPage?.({ ...initialB.state, page: 4 })
+            await connA.prefetchRowDetails?.('/api/orders/details?row_key=a1')
+            await connB.prefetchRowDetails?.('/api/invoices/details?row_key=b1')
+            await flushPromises()
+
+            expect(tqRequests.some((r) => r.url.startsWith('/api/orders?'))).toBe(true)
+            expect(tqRequests.some((r) => r.url.startsWith('/api/invoices?'))).toBe(true)
+            expect(tqRequests.some((r) => r.url.includes('/api/orders?') && r.url.includes('page=3'))).toBe(true)
+            expect(tqRequests.some((r) => r.url.includes('/api/invoices?') && r.url.includes('page=4'))).toBe(true)
+            expect(tqRequests.some((r) => r.url === '/api/orders/details?row_key=a1')).toBe(true)
+            expect(tqRequests.some((r) => r.url === '/api/invoices/details?row_key=b1')).toBe(true)
+            expect(connA.rows.value[0]?.cells['name']).toBe('Order Refresh')
+            expect(connB.rows.value[0]?.cells['name']).toBe('Invoice Refresh')
+
+            dualWrap.unmount()
+            queryClient.clear()
+
+            // 2. Shared createFetchTransport + 3. Shared createInertiaTransport
+            const fetchUrls: string[] = []
+            const fetchClient: TableHttpClient = {
+                async request<TResponse = unknown>(input: TableHttpRequest): Promise<TableHttpResponse<TResponse>> {
+                    fetchUrls.push(input.url)
+                    return { status: 200, headers: {}, data: { ...initialA, schema: null, data: [] } as TResponse }
+                },
+            }
+            const sharedFetch = createFetchTransport({ httpClient: fetchClient })
+            const scope1 = effectScope()
+            const scope2 = effectScope()
+            let fConnA!: ReturnType<typeof sharedFetch.connect>
+            let fConnB!: ReturnType<typeof sharedFetch.connect>
+
+            scope1.run(() => {
+                fConnA = sharedFetch.connect({
+                    initial: initialA,
+                    queryState: ref({ ...initialA.state }),
+                    schema: computed(() => initialA.schema),
+                    endpoints: computed(() => initialA.endpoints),
+                    schemaHash: ref(initialA.schema_hash),
+                    httpClient: fetchClient,
+                })
+            })
+            scope2.run(() => {
+                fConnB = sharedFetch.connect({
+                    initial: initialB,
+                    queryState: ref({ ...initialB.state }),
+                    schema: computed(() => initialB.schema),
+                    endpoints: computed(() => initialB.endpoints),
+                    schemaHash: ref(initialB.schema_hash),
+                    httpClient: fetchClient,
+                })
+            })
+
+            await fConnA.refresh()
+            await fConnB.refresh()
+            expect(fetchUrls[0]).toContain('/api/orders?')
+            expect(fetchUrls[1]).toContain('/api/invoices?')
+
+            // Disposing table A does not affect table B
+            scope1.stop()
+            fetchUrls.length = 0
+            await fConnB.refresh()
+            expect(fetchUrls).toHaveLength(1)
+            expect(fetchUrls[0]).toContain('/api/invoices?')
+            scope2.stop()
+
+            mockRouter.reload.mockReset()
+            mockRouter.prefetch.mockReset()
+            const sharedInertia = createInertiaTransport()
+            const inertiaA = createTablePayload({
+                schema: { name: 'alpha', transport: 'inertia', inertia_prop: 'alphaTable', url_param_prefix: 'a' },
+                endpoints: { page: '/alpha' },
+            })
+            const inertiaB = createTablePayload({
+                schema: { name: 'beta', transport: 'inertia', inertia_prop: 'betaTable', url_param_prefix: 'b' },
+                endpoints: { page: '/beta' },
+            })
+            const iScope = effectScope()
+            let iConnA!: ReturnType<typeof sharedInertia.connect>
+            let iConnB!: ReturnType<typeof sharedInertia.connect>
+            iScope.run(() => {
+                iConnA = sharedInertia.connect({
+                    initial: inertiaA,
+                    queryState: ref({ ...inertiaA.state }),
+                    schema: computed(() => inertiaA.schema),
+                    endpoints: computed(() => inertiaA.endpoints),
+                    schemaHash: ref(inertiaA.schema_hash),
+                    httpClient: fetchClient,
+                })
+                iConnB = sharedInertia.connect({
+                    initial: inertiaB,
+                    queryState: ref({ ...inertiaB.state }),
+                    schema: computed(() => inertiaB.schema),
+                    endpoints: computed(() => inertiaB.endpoints),
+                    schemaHash: ref(inertiaB.schema_hash),
+                    httpClient: fetchClient,
+                })
+            })
+
+            void iConnA.refresh()
+            void iConnB.refresh()
+            expect(mockRouter.reload).toHaveBeenNthCalledWith(
+                1,
+                expect.objectContaining({ only: ['alphaTable'] }),
+            )
+            expect(mockRouter.reload).toHaveBeenNthCalledWith(
+                2,
+                expect.objectContaining({ only: ['betaTable'] }),
+            )
+            iConnA.prefetchPage?.({ ...inertiaA.state, page: 2 })
+            iConnB.prefetchPage?.({ ...inertiaB.state, page: 2 })
+            expect(mockRouter.prefetch).toHaveBeenNthCalledWith(
+                1,
+                '/alpha',
+                expect.objectContaining({ only: ['alphaTable'] }),
+            )
+            expect(mockRouter.prefetch).toHaveBeenNthCalledWith(
+                2,
+                '/beta',
+                expect.objectContaining({ only: ['betaTable'] }),
+            )
+            iScope.stop()
+        })
+
+        it('batches 50 updated rows through patchRowsInPayload and triggers 1 reactive rows update', async () => {
+            const baseRows = Array.from({ length: 50 }, (_, index) =>
+                createTableRow({
+                    _key: `row_${index + 1}`,
+                    _version: 'v1',
+                    cells: { label: `Original ${index + 1}` },
+                    _interactions: { label: ['update'] },
+                }),
+            )
+            const basePayload = createTablePayload()
+            const wirePayload: TableRefreshPayload = {
+                ...basePayload,
+                schema: null,
+                data: baseRows,
+                meta: {
+                    mode: 'offset',
+                    current_page: 1,
+                    per_page: 50,
+                    total: 50,
+                    total_is_estimate: false,
+                    total_capped: false,
+                    last_page: 1,
+                    from: 1,
+                    to: 50,
+                    next_cursor: null,
+                    prev_cursor: null,
+                    has_more: false,
+                    has_previous: false,
+                },
+                debug: null,
+            }
+
+            // No-op inputs preserve payload reference identity
+            expect(patchRowsInPayload(wirePayload, [])).toBe(wirePayload)
+            expect(
+                patchRowsInPayload(wirePayload, [createTableRow({ _key: 'missing', cells: {} })]),
+            ).toBe(wirePayload)
+
+            const updatedRows = baseRows.map((row, index) =>
+                createTableRow({
+                    _key: row._key,
+                    _version: 'v2',
+                    cells: { label: `Patched ${index + 1}` },
+                    _interactions: { label: ['update'] },
+                }),
+            )
+
+            const httpClient: TableHttpClient = {
+                async request<TResponse = unknown>(input: TableHttpRequest): Promise<TableHttpResponse<TResponse>> {
+                    if (input.method === 'POST') {
+                        return {
+                            status: 200,
+                            headers: {},
+                            data: {
+                                ok: true,
+                                updated_rows: updatedRows,
+                                count: updatedRows.length,
+                            } as TResponse,
+                        }
+                    }
+                    return { status: 200, headers: {}, data: wirePayload as TResponse }
+                },
+            }
+
+            const fetchTransport = createFetchTransport({ httpClient })
+            const tablePayload = createTablePayload({
+                schema: {
+                    name: 'batch_perf',
+                    transport: 'fetch',
+                    capabilities: { batch_cell_editing: true, component_interactions: true },
+                },
+                columns: [createColumnSchema({ key: 'label', label: 'Label' })],
+                rows: baseRows,
+                meta: wirePayload.meta,
+                endpoints: { set: '/api/batch/set' },
+            })
+
+            const scope = effectScope()
+            let table!: ReturnType<typeof useServerTable>
+            let rowWatchTriggers = 0
+
+            scope.run(() => {
+                table = useServerTable(tablePayload, {
+                    transport: fetchTransport,
+                    httpClient,
+                    syncUrl: false,
+                })
+                watch(
+                    () => table.rows.value,
+                    () => {
+                        rowWatchTriggers++
+                    },
+                    { flush: 'sync' },
+                )
+            })
+
+            const changes = baseRows.map((row, index) => ({
+                row_key: row._key,
+                column: 'label',
+                interaction: 'update',
+                payload: { value: `Patched ${index + 1}` },
+                version: 'v1',
+            }))
+
+            await table.invokeBatchCellInteractions(changes)
+
+            expect(rowWatchTriggers).toBe(1)
+            expect(table.rows.value).toHaveLength(50)
+            expect(table.rows.value[0]?.cells['label']).toBe('Patched 1')
+            expect(table.rows.value[49]?.cells['label']).toBe('Patched 50')
+            expect(table.rows.value[49]?._version).toBe('v2')
+
+            scope.stop()
         })
     })
 })

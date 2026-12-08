@@ -203,9 +203,11 @@ describe('Table density consistency across headers, filters, groups, body, and s
         const wrapper = mount(DataTable, {
             props: { initial: payload, transport, options: { syncUrl: false } },
         })
+        await vi.dynamicImportSettled()
         await flushPromises()
 
         await wrapper.find('[data-tabula-expand-btn="r1"]').trigger('click')
+        await vi.dynamicImportSettled()
         await flushPromises()
 
         const expectedByDensity: Record<
@@ -474,6 +476,8 @@ describe('Table density consistency across headers, filters, groups, body, and s
 
         // Switch to spacious via column customizer density option
         await wrapper.find('[data-tabula-column-customizer-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
         await wrapper.find('[data-tabula-density-option="spacious"]').trigger('click')
         await flushPromises()
         await assertMode('spacious')
@@ -559,6 +563,7 @@ describe('Table density consistency across headers, filters, groups, body, and s
         const wrapper = mount(DataTable, {
             props: { initial: headerFilterPayload, transport, options: { syncUrl: false } },
         })
+        await vi.dynamicImportSettled()
         await flushPromises()
 
         async function expectControlsHeight(expectedHeight: string, menuTriggerClasses: string[], menuItemClasses: string[]) {
@@ -621,6 +626,7 @@ describe('Table density consistency across headers, filters, groups, body, and s
         const sidebarWrapper = mount(DataTable, {
             props: { initial: sidebarPayload, transport: createMockTransport(), options: { syncUrl: false } },
         })
+        await vi.dynamicImportSettled()
         await flushPromises()
         expect(sidebarWrapper.find('[data-tabula-filter-sidebar] select').classes()).toContain('min-h-9')
         await selectToolbarDensity(sidebarWrapper, 'spacious')
@@ -689,8 +695,10 @@ describe('Table density consistency across headers, filters, groups, body, and s
         const wrapper = mount(DataTable, {
             props: { initial: payload, transport, options: { syncUrl: false } },
         })
+        await vi.dynamicImportSettled()
         await flushPromises()
         await wrapper.find('[data-tabula-expand-btn="m1"]').trigger('click')
+        await vi.dynamicImportSettled()
         await flushPromises()
 
         for (const mode of ['spacious', 'comfortable', 'compact'] as const) {

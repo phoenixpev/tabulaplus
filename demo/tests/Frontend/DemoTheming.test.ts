@@ -521,6 +521,7 @@ describe('ComposedTableShell.vue', () => {
             },
         })
 
+        await vi.dynamicImportSettled()
         await flushPromises()
 
         expect(wrapper.get('[data-testid="composed-kpi-total"]').text()).toContain('12')
@@ -594,6 +595,7 @@ describe('ComposedTableShell.vue', () => {
             },
         })
 
+        await vi.dynamicImportSettled()
         await flushPromises()
         await wrapper.get('[data-composed-status-pill="completed"]').trigger('click')
         await flushPromises()
@@ -676,6 +678,7 @@ describe('ComposedTableShell.vue', () => {
             },
         })
 
+        await vi.dynamicImportSettled()
         await flushPromises()
 
         // First interaction: server returns non-null schema with name='theming_showcase', url_param_prefix='theming'
@@ -840,6 +843,7 @@ describe('Demo/Theming.vue', () => {
 
     it('demonstrates scoped TabulaPlugin overrides, composed primitives, and component ejection reference', async () => {
         const { wrapper } = mountThemingPage()
+        await vi.dynamicImportSettled()
         await flushPromises()
 
         const pluginSection = wrapper.get('[data-testid="plugin-preview-container"]')

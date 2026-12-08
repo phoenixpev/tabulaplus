@@ -718,6 +718,7 @@ describe('Demo/Relationships.vue', () => {
 
             // Switch to Nested Products tab
             await wrapper.get('button[data-relationship-tab="nested"]').trigger('click')
+            await vi.dynamicImportSettled()
             await flushPromises()
             await nextTick()
 

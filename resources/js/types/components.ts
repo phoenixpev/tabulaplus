@@ -261,6 +261,8 @@ export interface TabulaPluginOptions {
     formatters?: TabulaFormatters | undefined
     components?: Record<string, TableComponentEntry> | undefined
     views?: Record<string, TableComponentEntry> | undefined
+    builtInCellComponents?: Record<string, TableComponentEntry> | undefined
+    builtInViewModes?: Record<string, TableComponentEntry> | undefined
     themes?: Record<string, DataTableUiClasses> | undefined
     mapAdapter?: TabulaMapAdapter | undefined
     echo?: TabulaEchoClient | undefined
@@ -342,6 +344,8 @@ export interface UseServerTableOptions<
     storagePrefix?: string | undefined
     components?: Record<string, TableComponentEntry> | undefined
     views?: Record<string, TableComponentEntry> | undefined
+    builtInCellComponents?: Record<string, TableComponentEntry> | undefined
+    builtInViewModes?: Record<string, TableComponentEntry> | undefined
     echo?: TabulaEchoClient | undefined
     frontendActions?:
         | Record<string, (event: FrontendActionEvent<TCells>) => void | Promise<void>>
@@ -609,7 +613,7 @@ export interface UseServerTableReturn<
     focusedRowKey: Readonly<Ref<string | null>>
     setFocusedRow: (rowKey: string | null) => void
     handleTableKeydown: (event: KeyboardEvent, options?: { focusSearch?: () => void }) => void
-    resolveCellComponent: (column: ColumnSchema) => Component
+    resolveCellComponent: (column: ColumnSchema) => Component | null
     invokeCellInteraction: (
         rowKey: string,
         colKey: string | null,
@@ -685,7 +689,7 @@ export interface UseServerTableReturn<
     activeViewMode: ComputedRef<TableViewModeSchema | null>
     viewMode: ComputedRef<string>
     setViewMode: (key: string) => void
-    resolveViewModeComponent: (modeKey?: string) => Component
+    resolveViewModeComponent: (modeKey?: string) => Component | null
     groupBy: ComputedRef<string | null>
     setGroupBy: (key: string | null) => void
     groups: ComputedRef<readonly TableGroupItem[]>
@@ -771,7 +775,7 @@ export interface ViewModeComponentProps<
     viewProps: TProps
     isFetching: boolean
     isPlaceholderData: boolean
-    resolveCellComponent: (col: ColumnSchema) => Component
+    resolveCellComponent: (col: ColumnSchema) => Component | null
     invokeCellInteraction: UseServerTableReturn<TCells>['invokeCellInteraction']
     triggerRowAction: UseServerTableReturn<TCells>['triggerRowAction']
 }
@@ -820,6 +824,8 @@ export interface DataTableProps<
     transport?: TableTransport<TableRow<TCells>> | TransportMode | undefined
     components?: Record<string, TableComponentEntry> | undefined
     views?: Record<string, TableComponentEntry> | undefined
+    builtInCellComponents?: Record<string, TableComponentEntry> | undefined
+    builtInViewModes?: Record<string, TableComponentEntry> | undefined
     ui?: DataTableUiClasses | undefined
     variant?: 'default' | 'embedded' | undefined
     skeletonRows?: number | undefined
