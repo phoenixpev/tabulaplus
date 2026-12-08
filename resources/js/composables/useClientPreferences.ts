@@ -1,6 +1,8 @@
 import {
     getCurrentInstance,
+    getCurrentScope,
     onMounted,
+    onScopeDispose,
     shallowRef,
     watch,
     type ComputedRef,
@@ -71,6 +73,26 @@ interface StoredPreferencesEnvelope {
 
 const VALID_DENSITIES = new Set<string>(['compact', 'comfortable', 'spacious'])
 const VALID_WRAP_MODES = new Set<string>(['truncate', 'wrap', 'nowrap'])
+const PERSIST_DEBOUNCE_MS = 200
+
+type ClientPrefsTuple = readonly [
+    ColumnVisibilityState,
+    ColumnOrderState,
+    ColumnPinningState,
+    ColumnSizingState,
+    TableDensity,
+    WrapMode,
+    number,
+]
+
+function tuplesEqual(a: ClientPrefsTuple, b: ClientPrefsTuple): boolean {
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) {
+            return false
+        }
+    }
+    return true
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -304,6 +326,74 @@ export function useClientPreferences(
     const isSavingPreferences = shallowRef(false)
     const clientViews = shallowRef<readonly SavedViewSchema[]>([])
     let isApplyingHydration = false
+    let persistTimer: ReturnType<typeof setTimeout> | undefined
+    let hasPendingPersist = false
+    let unloadListenerAttached = false
+    let suppressedClientTuple: ClientPrefsTuple | null = null
+    let suppressedWrapMode: WrapMode | null = null
+
+    function readClientPrefsTuple(): ClientPrefsTuple {
+        return [
+            options.columnVisibility.value,
+            options.columnOrder.value,
+            options.columnPinning.value,
+            options.columnSizing.value,
+            options.density.value,
+            options.wrapMode.value,
+            options.perPage.value,
+        ]
+    }
+
+    function syncUnloadListener(attached: boolean): void {
+        if (typeof window === 'undefined') {
+            return
+        }
+        if (attached && !unloadListenerAttached) {
+            window.addEventListener('beforeunload', flushPendingPersist)
+            unloadListenerAttached = true
+        } else if (!attached && unloadListenerAttached) {
+            window.removeEventListener('beforeunload', flushPendingPersist)
+            unloadListenerAttached = false
+        }
+    }
+
+    function cancelPendingPersist(): void {
+        if (persistTimer !== undefined) {
+            clearTimeout(persistTimer)
+            persistTimer = undefined
+        }
+        hasPendingPersist = false
+        syncUnloadListener(false)
+    }
+
+    function flushPendingPersist(): void {
+        if (!hasPendingPersist) {
+            return
+        }
+        cancelPendingPersist()
+        if (options.schema.value.preference_driver === 'client') {
+            persistToLocalStorage()
+        }
+    }
+
+    function scheduleClientPersist(): void {
+        hasPendingPersist = true
+        syncUnloadListener(true)
+        if (persistTimer !== undefined) {
+            clearTimeout(persistTimer)
+        }
+        persistTimer = setTimeout(() => {
+            persistTimer = undefined
+            if (!hasPendingPersist) {
+                return
+            }
+            hasPendingPersist = false
+            syncUnloadListener(false)
+            if (options.schema.value.preference_driver === 'client') {
+                persistToLocalStorage()
+            }
+        }, PERSIST_DEBOUNCE_MS)
+    }
 
     function getStorageKey(): string {
         const scope = options.dynamic.value.client_storage_scope || options.schema.value.name
@@ -385,6 +475,8 @@ export function useClientPreferences(
             ) {
                 options.onPerPageChange(reconciled.perPage)
             }
+            suppressedClientTuple = readClientPrefsTuple()
+            suppressedWrapMode = options.wrapMode.value
         } finally {
             isApplyingHydration = false
         }
@@ -558,6 +650,8 @@ export function useClientPreferences(
             }
         }
 
+        suppressedClientTuple = readClientPrefsTuple()
+        suppressedWrapMode = options.wrapMode.value
         loadClientViewsFromStorage()
         isHydrated.value = true
     }
@@ -568,48 +662,82 @@ export function useClientPreferences(
         })
     }
 
+    if (getCurrentScope() !== null) {
+        onScopeDispose(() => {
+            flushPendingPersist()
+        })
+    }
+
     watch(
-        () => [
-            options.columnVisibility.value,
-            options.columnOrder.value,
-            options.columnPinning.value,
-            options.columnSizing.value,
-            options.density.value,
-            options.wrapMode.value,
-            options.perPage.value,
-        ],
-        () => {
+        () =>
+            [
+                options.columnVisibility.value,
+                options.columnOrder.value,
+                options.columnPinning.value,
+                options.columnSizing.value,
+                options.density.value,
+                options.wrapMode.value,
+                options.perPage.value,
+            ] as const,
+        (nextTuple) => {
             if (!isHydrated.value || isApplyingHydration) {
                 return
             }
+            if (suppressedClientTuple !== null) {
+                const isSuppressed = tuplesEqual(nextTuple, suppressedClientTuple)
+                suppressedClientTuple = null
+                if (isSuppressed) {
+                    return
+                }
+            }
             if (options.schema.value.preference_driver === 'client') {
-                persistToLocalStorage()
-            } else if (options.schema.value.preference_driver !== 'null') {
-                // Keep wrap_mode locally without hitting server for wrap toggles alone.
-                const storage = getSafeLocalStorage()
-                if (storage) {
-                    try {
-                        const existingRaw = storage.getItem(getStorageKey())
-                        const existing = existingRaw ? parseStoredPreferences(existingRaw) : null
-                        storage.setItem(
-                            getStorageKey(),
-                            JSON.stringify({
-                                ...(existing ?? {}),
-                                wrap_mode: options.wrapMode.value,
-                            }),
-                        )
-                    } catch {
-                        // Ignore storage errors.
-                    }
+                scheduleClientPersist()
+            }
+        },
+    )
+
+    watch(
+        () => options.wrapMode.value,
+        (nextWrapMode) => {
+            if (!isHydrated.value || isApplyingHydration) {
+                return
+            }
+            const driver = options.schema.value.preference_driver
+            if (driver === 'client' || driver === 'null') {
+                suppressedWrapMode = null
+                return
+            }
+            if (suppressedWrapMode !== null) {
+                const isSuppressed = nextWrapMode === suppressedWrapMode
+                suppressedWrapMode = null
+                if (isSuppressed) {
+                    return
+                }
+            }
+            // Keep wrap_mode locally without hitting server for wrap toggles alone.
+            const storage = getSafeLocalStorage()
+            if (storage) {
+                try {
+                    const existingRaw = storage.getItem(getStorageKey())
+                    const existing = existingRaw ? parseStoredPreferences(existingRaw) : null
+                    storage.setItem(
+                        getStorageKey(),
+                        JSON.stringify({
+                            ...(existing ?? {}),
+                            wrap_mode: nextWrapMode,
+                        }),
+                    )
+                } catch {
+                    // Ignore storage errors.
                 }
             }
         },
-        { deep: true, flush: 'sync' },
     )
 
     async function savePreferences(): Promise<void> {
         const driver = options.schema.value.preference_driver
         if (driver === 'client') {
+            cancelPendingPersist()
             persistToLocalStorage()
             return
         }
@@ -658,6 +786,7 @@ export function useClientPreferences(
     }
 
     async function resetPreferences(): Promise<void> {
+        cancelPendingPersist()
         const driver = options.schema.value.preference_driver
         const defaults = buildSchemaDefaultColumnState(options.schema.value)
         const modeConfig = resolveModePerPageConfig(
@@ -683,6 +812,8 @@ export function useClientPreferences(
                 ) {
                     options.onPerPageChange(resetPerPageTarget)
                 }
+                suppressedClientTuple = readClientPrefsTuple()
+                suppressedWrapMode = options.wrapMode.value
             } finally {
                 isApplyingHydration = false
             }

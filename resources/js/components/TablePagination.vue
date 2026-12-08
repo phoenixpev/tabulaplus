@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, unref, type ComputedRef, type MaybeRef } from 'vue'
 import {
     computeDateWindowRange,
     formatDateWindowLabel,
@@ -35,7 +35,7 @@ const {
     isLoadingMore?: boolean | undefined
     datePaginated?: boolean | undefined
     queryState?: TableQueryState | undefined
-    virtualWindow?: VirtualWindowState | undefined
+    virtualWindow?: MaybeRef<VirtualWindowState> | ComputedRef<VirtualWindowState> | undefined
 }>()
 
 const emit = defineEmits<{
@@ -159,14 +159,15 @@ const virtualPositionText = computed<string | null>(() => {
         return null
     }
 
-    const total = virtualWindow?.total ?? meta.total
+    const resolvedWindow = unref(virtualWindow)
+    const total = resolvedWindow?.total ?? meta.total
     if (total <= 0) {
         return null
     }
 
     const locale = schema.locale || 'en'
-    const rawStart = virtualWindow?.start ?? 0
-    const rawEnd = virtualWindow?.end ?? (meta.to ?? 0)
+    const rawStart = resolvedWindow?.start ?? 0
+    const rawEnd = resolvedWindow?.end ?? (meta.to ?? 0)
     const from = Math.min(total, Math.max(1, rawStart + 1))
     const to = Math.min(total, Math.max(from, rawEnd))
 

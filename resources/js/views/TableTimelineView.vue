@@ -11,6 +11,7 @@ import {
     computeDateWindowRange,
     formatDateWindowLabel,
     formatUtcIsoDate,
+    getCachedDateFormatter,
     isMinimalTheme,
     parseRowTimestamp,
     shiftDateWindowRange,
@@ -250,39 +251,6 @@ function selectTimelinePeriod(period: DatePeriod): void {
     )
 }
 
-function formatBucket(raw: unknown): { key: string; label: string } {
-    const ms = parseTimestamp(raw)
-    if (ms === null) {
-        return { key: 'undated', label: 'Undated' }
-    }
-    const date = new Date(ms)
-    const bucketMode = props.viewProps?.group_bucket ?? 'day'
-    if (bucketMode === 'month') {
-        const y = date.getUTCFullYear()
-        const m = String(date.getUTCMonth() + 1).padStart(2, '0')
-        return {
-            key: `${y}-${m}`,
-            label: new Intl.DateTimeFormat(props.schema.locale || 'en', {
-                month: 'long',
-                year: 'numeric',
-                timeZone: props.schema.timezone || 'UTC',
-            }).format(date),
-        }
-    }
-    const y = date.getUTCFullYear()
-    const m = String(date.getUTCMonth() + 1).padStart(2, '0')
-    const d = String(date.getUTCDate()).padStart(2, '0')
-    return {
-        key: `${y}-${m}-${d}`,
-        label: new Intl.DateTimeFormat(props.schema.locale || 'en', {
-            month: 'short',
-            day: 'numeric',
-            year: 'numeric',
-            timeZone: props.schema.timezone || 'UTC',
-        }).format(date),
-    }
-}
-
 interface VerticalBucket {
     key: string
     label: string
@@ -290,15 +258,54 @@ interface VerticalBucket {
 }
 
 const verticalBuckets = computed<readonly VerticalBucket[]>(() => {
-    const map = new Map<string, VerticalBucket>()
     const colKey = dateColumn.value?.key
+    if (!colKey) {
+        if (sortedRows.value.length === 0) {
+            return []
+        }
+        return [{ key: 'all', label: 'Activity', rows: [...sortedRows.value] }]
+    }
+
+    const map = new Map<string, VerticalBucket>()
+    const bucketMode = props.viewProps?.group_bucket ?? 'day'
+    const locale = props.schema.locale || 'en'
+    const timezone = props.schema.timezone || 'UTC'
+    const isMonth = bucketMode === 'month'
+    const fmtKey = `${locale}|tl:${isMonth ? 'm' : 'd'}|${timezone}`
+    let formatter: Intl.DateTimeFormat | null = null
+
     for (const row of sortedRows.value) {
-        const bucket = colKey ? formatBucket(row.cells[colKey]) : { key: 'all', label: 'Activity' }
-        const existing = map.get(bucket.key)
+        const ms = parseTimestamp(row.cells[colKey])
+        if (ms === null) {
+            const existing = map.get('undated')
+            if (existing) {
+                existing.rows.push(row)
+            } else {
+                map.set('undated', { key: 'undated', label: 'Undated', rows: [row] })
+            }
+            continue
+        }
+
+        const date = new Date(ms)
+        const y = date.getUTCFullYear()
+        const m = String(date.getUTCMonth() + 1).padStart(2, '0')
+        const key = isMonth
+            ? `${y}-${m}`
+            : `${y}-${m}-${String(date.getUTCDate()).padStart(2, '0')}`
+
+        const existing = map.get(key)
         if (existing) {
             existing.rows.push(row)
         } else {
-            map.set(bucket.key, { key: bucket.key, label: bucket.label, rows: [row] })
+            formatter ??= getCachedDateFormatter(
+                locale,
+                () =>
+                    isMonth
+                        ? { month: 'long', year: 'numeric', timeZone: timezone }
+                        : { month: 'short', day: 'numeric', year: 'numeric', timeZone: timezone },
+                fmtKey,
+            )
+            map.set(key, { key, label: formatter.format(date), rows: [row] })
         }
     }
     return Array.from(map.values())

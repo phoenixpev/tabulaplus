@@ -4,6 +4,7 @@ import { navigateToRowUrl } from '../components/rowHelpers'
 import {
     compareRowsChronologically,
     computeDateWindowRange,
+    getCachedDateFormatter,
     isMinimalTheme,
     toIsoDateString,
     translate,
@@ -182,28 +183,42 @@ const periodTitle = computed(() => {
         return win.label
     }
     const date = parseUtcDate(anchorDay.value)
+    const locale = props.schema.locale || 'en'
     if (calendarMode.value === 'day') {
-        return new Intl.DateTimeFormat(props.schema.locale || 'en', {
-            weekday: 'short',
-            month: 'short',
-            day: 'numeric',
+        return getCachedDateFormatter(
+            locale,
+            () => ({
+                weekday: 'short',
+                month: 'short',
+                day: 'numeric',
+                year: 'numeric',
+                timeZone: 'UTC',
+            }),
+            `${locale}|cal:day|UTC`,
+        ).format(date)
+    }
+    return getCachedDateFormatter(
+        locale,
+        () => ({
+            month: 'long',
             year: 'numeric',
             timeZone: 'UTC',
-        }).format(date)
-    }
-    return new Intl.DateTimeFormat(props.schema.locale || 'en', {
-        month: 'long',
-        year: 'numeric',
-        timeZone: 'UTC',
-    }).format(date)
+        }),
+        `${locale}|cal:month|UTC`,
+    ).format(date)
 })
 
 const weekdayHeaders = computed<string[]>(() => {
     const baseSunday = new Date(Date.UTC(2026, 0, 4)) // Sunday
-    const fmt = new Intl.DateTimeFormat(props.schema.locale || 'en', {
-        weekday: 'short',
-        timeZone: 'UTC',
-    })
+    const locale = props.schema.locale || 'en'
+    const fmt = getCachedDateFormatter(
+        locale,
+        () => ({
+            weekday: 'short',
+            timeZone: 'UTC',
+        }),
+        `${locale}|cal:weekday|UTC`,
+    )
     return Array.from({ length: 7 }, (_, i) => {
         const d = new Date(baseSunday)
         d.setUTCDate(baseSunday.getUTCDate() + i)

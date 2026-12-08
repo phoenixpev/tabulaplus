@@ -311,7 +311,10 @@ function mergeRowsByKey<TRow extends TableRow>(
 }
 
 function rowSignature(row: TableRow): string {
-    return `${row._version ?? ''}|${JSON.stringify(row.cells)}`
+    if (row._version !== undefined && row._version !== null && row._version !== '') {
+        return String(row._version)
+    }
+    return JSON.stringify(row.cells)
 }
 
 function readDeepLinkParam(
@@ -556,9 +559,12 @@ export function useServerTable<
     let flashTimer: ReturnType<typeof setTimeout> | undefined
     let highlightTimer: ReturnType<typeof setTimeout> | undefined
     let hasPublishedLinkSelection = false
-    let prevRowSnapshots = new Map<string, string>(
-        initialSnapshot.data.map((row) => [row._key, rowSignature(row)]),
-    )
+    let prevRowSnapshots =
+        options.flashUpdatedRows === false
+            ? new Map<string, string>()
+            : new Map<string, string>(
+                  initialSnapshot.data.map((row) => [row._key, rowSignature(row)]),
+              )
 
     function clearPendingSearchTimer(): void {
         if (searchTimer !== undefined) {
@@ -1100,7 +1106,9 @@ export function useServerTable<
                     [rowKey]: nextRow,
                 }
             }
-            prevRowSnapshots.set(rowKey, rowSignature(nextRow))
+            if (options.flashUpdatedRows !== false) {
+                prevRowSnapshots.set(rowKey, rowSignature(nextRow))
+            }
         },
         insertRow(row, position = 'top') {
             rawConnection.insertRow?.(row, position)
@@ -1141,7 +1149,9 @@ export function useServerTable<
                       ? [...accumulatedRows.value, row]
                       : [row, ...accumulatedRows.value]
             }
-            prevRowSnapshots.set(row._key, rowSignature(row))
+            if (options.flashUpdatedRows !== false) {
+                prevRowSnapshots.set(row._key, rowSignature(row))
+            }
         },
         async refresh(refreshOptions) {
             if (isVirtualized.value) {
@@ -1173,17 +1183,29 @@ export function useServerTable<
     })
 
     function mergeRowPinningWithRows(nextRows: readonly TableRow<TCells>[]): void {
+        if (rowPinning.value.top.length === 0 && rowPinning.value.bottom.length === 0) {
+            let hasIncomingPin = false
+            for (const row of nextRows) {
+                if (row._pinned === 'top' || row._pinned === 'bottom') {
+                    hasIncomingPin = true
+                    break
+                }
+            }
+            if (!hasIncomingPin) {
+                return
+            }
+        }
+
         const currentTop = new Set(rowPinning.value.top)
         const currentBottom = new Set(rowPinning.value.bottom)
-        const nextCache = { ...pinnedRowCache.value }
+        let nextCache: Record<string, TableRow<TCells>> | null = null
         let pinningChanged = false
-        let cacheChanged = false
 
         for (const row of nextRows) {
             if (currentTop.has(row._key) || currentBottom.has(row._key)) {
-                if (nextCache[row._key] !== row) {
+                if ((nextCache ?? pinnedRowCache.value)[row._key] !== row) {
+                    nextCache ??= { ...pinnedRowCache.value }
                     nextCache[row._key] = row
-                    cacheChanged = true
                 }
                 continue
             }
@@ -1193,19 +1215,19 @@ export function useServerTable<
             if (row._pinned === 'top') {
                 currentBottom.delete(row._key)
                 currentTop.add(row._key)
+                nextCache ??= { ...pinnedRowCache.value }
                 nextCache[row._key] = row
                 pinningChanged = true
-                cacheChanged = true
             } else if (row._pinned === 'bottom') {
                 currentTop.delete(row._key)
                 currentBottom.add(row._key)
+                nextCache ??= { ...pinnedRowCache.value }
                 nextCache[row._key] = row
                 pinningChanged = true
-                cacheChanged = true
             }
         }
 
-        if (cacheChanged) {
+        if (nextCache !== null) {
             pinnedRowCache.value = nextCache
         }
         if (pinningChanged) {
@@ -1251,9 +1273,12 @@ export function useServerTable<
                 rowPinning.value = extractInitialRowPinning(nextInitial.data)
                 pinnedRowCache.value = extractInitialPinnedRowCache(nextInitial.data)
             }
-            prevRowSnapshots = new Map(
-                nextInitial.data.map((row) => [row._key, rowSignature(row)]),
-            )
+            prevRowSnapshots =
+                options.flashUpdatedRows === false
+                    ? new Map()
+                    : new Map(
+                          nextInitial.data.map((row) => [row._key, rowSignature(row)]),
+                      )
             if (nextIsVirtualized) {
                 setCachedChunk(0, nextInitial.data)
                 resetVirtualScrollPosition()
@@ -1406,26 +1431,40 @@ export function useServerTable<
         },
     )
 
+    const virtualChunkSpanKey = computed<string>(() => {
+        if (!isVirtualized.value || isLinkedEmpty.value) {
+            return 'off'
+        }
+        const total = virtualTotal.value
+        if (total === 0) {
+            return 'empty'
+        }
+        const range = renderRange.value
+        const cSize = virtualChunkSize.value
+        const firstChunk = Math.floor(Math.max(0, range.renderStart) / cSize)
+        const lastChunk = Math.floor(
+            Math.max(
+                0,
+                Math.min(total - 1, Math.max(range.renderStart, range.renderEnd - 1)),
+            ) / cSize,
+        )
+        return `${firstChunk}:${lastChunk}`
+    })
+
     const rows = computed<readonly TableRow<TCells>[]>(() => {
         if (isLinkedEmpty.value) {
             return []
         }
         if (isVirtualized.value) {
+            const spanKey = virtualChunkSpanKey.value
             const _v = chunkCacheVersion.value
             void _v
-            const total = virtualTotal.value
-            if (total === 0) {
+            if (spanKey === 'off' || spanKey === 'empty') {
                 return []
             }
-            const range = renderRange.value
-            const cSize = virtualChunkSize.value
-            const firstChunk = Math.floor(Math.max(0, range.renderStart) / cSize)
-            const lastChunk = Math.floor(
-                Math.max(
-                    0,
-                    Math.min(total - 1, Math.max(range.renderStart, range.renderEnd - 1)),
-                ) / cSize,
-            )
+            const sep = spanKey.indexOf(':')
+            const firstChunk = Number(spanKey.slice(0, sep))
+            const lastChunk = Number(spanKey.slice(sep + 1))
             const activeRows: TableRow<TCells>[] = []
             for (let chunkIdx = firstChunk; chunkIdx <= lastChunk; chunkIdx++) {
                 const chunk = chunkCache.get(chunkIdx)
@@ -1919,19 +1958,41 @@ export function useServerTable<
         columnResizeDirection: computed<ColumnResizeDirection>(() => liveSchema.value.dir),
         pageCount,
         rowCount,
-        state: computed(() => ({
-            pagination: paginationState.value,
-            sorting: sortingState.value,
-            columnFilters: columnFiltersState.value,
-            globalFilter: queryState.value.search,
-            columnVisibility: columnVisibility.value,
-            columnOrder: columnOrder.value,
-            columnPinning: columnPinning.value,
-            columnSizing: columnSizing.value,
-            expanded: expanded.value,
-            rowPinning: effectiveRowPinning.value,
-            rowSelection: rowSelection.value,
-        })),
+        state: {
+            get pagination() {
+                return paginationState.value
+            },
+            get sorting() {
+                return sortingState.value
+            },
+            get columnFilters() {
+                return columnFiltersState.value
+            },
+            get globalFilter() {
+                return queryState.value.search
+            },
+            get columnVisibility() {
+                return columnVisibility.value
+            },
+            get columnOrder() {
+                return columnOrder.value
+            },
+            get columnPinning() {
+                return columnPinning.value
+            },
+            get columnSizing() {
+                return columnSizing.value
+            },
+            get expanded() {
+                return expanded.value
+            },
+            get rowPinning() {
+                return effectiveRowPinning.value
+            },
+            get rowSelection() {
+                return rowSelection.value
+            },
+        },
         onPaginationChange: (updater) => {
             if (liveSchema.value.pagination_mode === 'none' || meta.value.mode === 'none') {
                 return
