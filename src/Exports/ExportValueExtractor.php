@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Exports;
 
-use BackedEnum;
 use Closure;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Builder;
@@ -12,6 +11,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Tabula\Columns\Column;
+use Tabula\Support\ScalarNormalizer;
 use Throwable;
 use Traversable;
 use UnitEnum;
@@ -307,12 +307,8 @@ final class ExportValueExtractor
             return $value;
         }
 
-        if ($value instanceof BackedEnum) {
-            return $value->value;
-        }
-
         if ($value instanceof UnitEnum) {
-            return $value->name;
+            return ScalarNormalizer::enumValue($value);
         }
 
         if ($value instanceof DateTimeInterface) {

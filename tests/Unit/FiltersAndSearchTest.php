@@ -11,12 +11,18 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\PostgresConnection;
 use Illuminate\Database\Query\Grammars\PostgresGrammar;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Mockery;
 use Tabula\AbstractTable;
 use Tabula\Columns\CountColumn;
 use Tabula\Columns\ExistsColumn;
 use Tabula\Columns\SumColumn;
 use Tabula\Columns\TextColumn;
+use Tabula\Contracts\DataSource;
+use Tabula\DataSources\CollectionDataSource;
+use Tabula\DataSources\QueryBuilderDataSource;
 use Tabula\Enums\DatePreset;
 use Tabula\Enums\SearchMode;
 use Tabula\Filters\BooleanFilter;
@@ -474,6 +480,219 @@ final class FiltersAndSearchTest extends TestCase
             filters: ['meta_vip' => false],
         ), $request);
         $this->assertSame([$j2->id], $boolFalseRes->result->rows->pluck('id')->all());
+    }
+
+    public function test_select_filter_multiple_parity_with_multi_select_filter(): void
+    {
+        $request = Request::create('/orders');
+        $options = ['pending' => 'Pending', 'completed' => 'Completed', 'cancelled' => 'Cancelled'];
+
+        $fluent = SelectFilter::make('status')->options($options)->multiple();
+        $legacy = MultiSelectFilter::make('status')->options($options);
+
+        $this->assertTrue($fluent->isMultiple());
+        $this->assertTrue($legacy->isMultiple());
+        $this->assertSame('multi_select', $fluent->type());
+        $this->assertSame($legacy->type(), $fluent->type());
+        $this->assertSame($legacy->toSchema($request), $fluent->toSchema($request));
+        $this->assertEquals($legacy->validationRules($request), $fluent->validationRules($request));
+
+        // 1. Eloquent + structured search parity
+        $engine = $this->app->make(TableQueryEngine::class);
+        $buildTable = static fn (bool $useFluent): AbstractTable => new class($useFluent, $options) extends AbstractTable
+        {
+            public function __construct(
+                private readonly bool $useFluent,
+                private readonly array $options,
+            ) {}
+
+            public function query(): Builder
+            {
+                return Order::query();
+            }
+
+            public function search(): ?SearchConfig
+            {
+                return SearchConfig::auto()->structured(true);
+            }
+
+            public function columns(): array
+            {
+                return [TextColumn::make('order_number')->searchable()];
+            }
+
+            public function filters(): array
+            {
+                return [
+                    $this->useFluent
+                        ? SelectFilter::make('status')->options($this->options)->multiple()
+                        : MultiSelectFilter::make('status')->options($this->options),
+                ];
+            }
+        };
+
+        $fluentTable = $buildTable(true);
+        $legacyTable = $buildTable(false);
+
+        $fluentIds = $engine->execute($fluentTable, $fluentTable->resolveConfig(), new TableQueryState(filters: ['status' => ['pending', 'cancelled']]), $request)
+            ->result->rows->pluck('id')->all();
+        $legacyIds = $engine->execute($legacyTable, $legacyTable->resolveConfig(), new TableQueryState(filters: ['status' => ['pending', 'cancelled']]), $request)
+            ->result->rows->pluck('id')->all();
+        $this->assertSame($legacyIds, $fluentIds);
+
+        // Structured search token status:pending
+        $fluentStructured = $engine->execute($fluentTable, $fluentTable->resolveConfig(), new TableQueryState(search: 'status:pending'), $request)
+            ->result->rows->pluck('id')->all();
+        $legacyStructured = $engine->execute($legacyTable, $legacyTable->resolveConfig(), new TableQueryState(search: 'status:pending'), $request)
+            ->result->rows->pluck('id')->all();
+        $this->assertSame([$this->ord1->id], $fluentStructured);
+        $this->assertSame($legacyStructured, $fluentStructured);
+
+        // 2. QueryBuilderDataSource & CollectionDataSource parity
+        $buildQbTable = static fn (bool $useFluent): AbstractTable => new class($useFluent, $options) extends AbstractTable
+        {
+            public function __construct(
+                private readonly bool $useFluent,
+                private readonly array $options,
+            ) {}
+
+            public function dataSource(): ?DataSource
+            {
+                return QueryBuilderDataSource::make(DB::table('orders')->whereNull('deleted_at'));
+            }
+
+            public function columns(): array
+            {
+                return [TextColumn::make('order_number')];
+            }
+
+            public function filters(): array
+            {
+                return [
+                    $this->useFluent
+                        ? SelectFilter::make('status')->options($this->options)->multiple()
+                        : MultiSelectFilter::make('status')->options($this->options),
+                ];
+            }
+        };
+
+        $qbFluentTable = $buildQbTable(true);
+        $qbLegacyTable = $buildQbTable(false);
+        $this->assertSame(
+            $engine->execute($qbLegacyTable, $qbLegacyTable->resolveConfig(), new TableQueryState(filters: ['status' => ['pending', 'cancelled']]), $request)->result->rows->pluck('id')->all(),
+            $engine->execute($qbFluentTable, $qbFluentTable->resolveConfig(), new TableQueryState(filters: ['status' => ['pending', 'cancelled']]), $request)->result->rows->pluck('id')->all(),
+        );
+
+        $rows = Order::query()->orderBy('id')->get();
+        $buildColTable = static fn (bool $useFluent): AbstractTable => new class($useFluent, $options, $rows) extends AbstractTable
+        {
+            public function __construct(
+                private readonly bool $useFluent,
+                private readonly array $options,
+                private readonly mixed $rows,
+            ) {}
+
+            public function dataSource(): ?DataSource
+            {
+                return CollectionDataSource::make($this->rows);
+            }
+
+            public function columns(): array
+            {
+                return [TextColumn::make('order_number')];
+            }
+
+            public function filters(): array
+            {
+                return [
+                    $this->useFluent
+                        ? SelectFilter::make('status')->options($this->options)->multiple()
+                        : MultiSelectFilter::make('status')->options($this->options),
+                ];
+            }
+        };
+
+        $colFluentTable = $buildColTable(true);
+        $colLegacyTable = $buildColTable(false);
+        $this->assertSame(
+            $engine->execute($colLegacyTable, $colLegacyTable->resolveConfig(), new TableQueryState(filters: ['status' => ['pending', 'cancelled']]), $request)->result->rows->pluck('id')->all(),
+            $engine->execute($colFluentTable, $colFluentTable->resolveConfig(), new TableQueryState(filters: ['status' => ['pending', 'cancelled']]), $request)->result->rows->pluck('id')->all(),
+        );
+
+        // 3. Options endpoint helpers (fetchOptions / resolveSelected) & validationRulesForTable
+        $queryOptFluent = SelectFilter::make('status')->optionsFromQuery()->multiple();
+        $queryOptLegacy = MultiSelectFilter::make('status')->optionsFromQuery();
+        $this->assertSame(
+            $queryOptLegacy->fetchOptions($legacyTable, $request, 'pend'),
+            $queryOptFluent->fetchOptions($fluentTable, $request, 'pend'),
+        );
+        $this->assertSame(
+            $queryOptLegacy->resolveSelected(['pending'], $request, $legacyTable),
+            $queryOptFluent->resolveSelected(['pending'], $request, $fluentTable),
+        );
+
+        // 4. Schema export & TypeScript codegen parity
+        $suffix = bin2hex(random_bytes(4));
+        $tmpDir = sys_get_temp_dir().'/tabula_select_parity_'.$suffix;
+        $className = 'SelectParityFixture'.$suffix.'Table';
+        $tableFile = "{$tmpDir}/{$className}.php";
+        $schemaOut = "{$tmpDir}/schema.json";
+        $typesOut = "{$tmpDir}/types.d.ts";
+
+        File::ensureDirectoryExists($tmpDir);
+        File::put($tableFile, <<<PHP
+<?php
+
+declare(strict_types=1);
+
+namespace Tabula\\Tests\\Temp;
+
+use Illuminate\\Database\\Eloquent\\Builder;
+use Tabula\\AbstractTable;
+use Tabula\\Columns\\TextColumn;
+use Tabula\\Filters\\MultiSelectFilter;
+use Tabula\\Filters\\SelectFilter;
+use Tabula\\Tests\\Fixtures\\Models\\Order;
+
+final class {$className} extends AbstractTable
+{
+    public function query(): Builder
+    {
+        return Order::query();
+    }
+
+    public function columns(): array
+    {
+        return [TextColumn::make('order_number')];
+    }
+
+    public function filters(): array
+    {
+        return [
+            SelectFilter::make('fluent_statuses')->column('status')->options(['pending' => 'Pending', 'completed' => 'Completed'])->multiple(),
+            MultiSelectFilter::make('legacy_statuses')->column('status')->options(['pending' => 'Pending', 'completed' => 'Completed']),
+        ];
+    }
+}
+PHP);
+
+        try {
+            $fqcn = "Tabula\\Tests\\Temp\\{$className}";
+            require_once $tableFile;
+
+            Artisan::call('tabula:schema', ['table' => $fqcn, '--output' => $schemaOut]);
+            $exported = json_decode(File::get($schemaOut), true, 512, JSON_THROW_ON_ERROR);
+            $prefix = \Illuminate\Support\Str::studly($className);
+            $filterProps = $exported['$defs']["{$prefix}Filters"]['properties'] ?? [];
+            $this->assertSame($filterProps['legacy_statuses'], $filterProps['fluent_statuses']);
+
+            Artisan::call('tabula:types', ['--path' => [$tmpDir], '--output' => $typesOut]);
+            $ts = File::get($typesOut);
+            $this->assertStringContainsString('fluent_statuses?: string[] | undefined;', $ts);
+            $this->assertStringContainsString('legacy_statuses?: string[] | undefined;', $ts);
+        } finally {
+            File::deleteDirectory($tmpDir);
+        }
     }
 
     private function makeOrdersTable(): AbstractTable

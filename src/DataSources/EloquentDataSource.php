@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\DataSources;
 
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\LazyCollection;
@@ -21,9 +19,10 @@ use Tabula\Grouping\GroupSummaryResolver;
 use Tabula\Grouping\RowGroup;
 use Tabula\Query\DebugTelemetryCollector;
 use Tabula\Query\QueryCacheBuffer;
+use Tabula\Query\SqlSummaryCompiler;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
-use Tabula\Support\JsonPathSql;
+use Tabula\Support\ContainerConfig;
 use Tabula\Tabs\TabCountResolver;
 use Tabula\Tabs\TableTab;
 
@@ -107,17 +106,7 @@ final class EloquentDataSource implements DataSource
         $queryContext = $this->assertQueryContext($context);
         $query = $this->engine->buildScopedQuery($queryContext, forListing: true);
 
-        $chunkSize = 1000;
-        $container = Container::getInstance();
-
-        if ($container->bound('config')) {
-            /** @var ConfigRepository $repo */
-            $repo = $container->make('config');
-            $configured = $repo->get('tabula.exports.chunk_size', 1000);
-            if (is_int($configured) || is_numeric($configured)) {
-                $chunkSize = max(1, (int) $configured);
-            }
-        }
+        $chunkSize = ContainerConfig::int('tabula.exports.chunk_size', 1000, min: 1);
 
         /** @var LazyCollection<int, TRow> $lazy */
         $lazy = $query->lazy($chunkSize);
@@ -138,67 +127,8 @@ final class EloquentDataSource implements DataSource
         }
 
         $query = $this->engine->buildScopedQuery($queryContext, forListing: false);
-        $base = (clone $query)
-            ->toBase()
-            ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
-            ->cloneWithoutBindings(['select', 'order']);
 
-        $grammar = $base->getGrammar();
-        $expressions = [];
-        $keyMap = [];
-        $index = 0;
-
-        foreach ($summaries as $summaryKey => $definition) {
-            $column = is_array($definition) && is_string($definition['column'] ?? null)
-                ? $definition['column']
-                : (string) $summaryKey;
-            $aggregate = is_array($definition) && is_string($definition['aggregate'] ?? null)
-                ? strtolower($definition['aggregate'])
-                : (is_string($definition) ? strtolower($definition) : 'sum');
-
-            $sqlFn = match ($aggregate) {
-                'sum' => 'SUM',
-                'avg', 'average' => 'AVG',
-                'min' => 'MIN',
-                'max' => 'MAX',
-                'count' => 'COUNT',
-                default => throw new InvalidArgumentException("Unsupported summary aggregate [{$aggregate}]."),
-            };
-
-            $alias = "tabula_sum_{$index}";
-
-            if ($column === '*') {
-                $wrappedCol = '*';
-            } elseif (JsonPathSql::isJsonPath($column)) {
-                $wrappedCol = JsonPathSql::extract($query, $column, 'numeric');
-            } else {
-                $wrappedCol = $grammar->wrap($query->getModel()->qualifyColumn($column));
-            }
-
-            $expressions[] = sprintf('%s(%s) AS %s', $sqlFn, $wrappedCol, $grammar->wrap($alias));
-            $keyMap[$alias] = (string) $summaryKey;
-            $index++;
-        }
-
-        $row = $base->selectRaw(implode(', ', $expressions))->first();
-
-        if ($row === null) {
-            return [];
-        }
-
-        $results = [];
-
-        foreach ($keyMap as $alias => $outputKey) {
-            $val = $row->{$alias} ?? null;
-
-            if (is_string($val) && is_numeric($val)) {
-                $val = str_contains($val, '.') ? (float) $val : (int) $val;
-            }
-
-            $results[$outputKey] = $val;
-        }
-
-        return $results;
+        return SqlSummaryCompiler::executeDataSourceSummaries($query, $summaries, 'tabula_sum_');
     }
 
     /**

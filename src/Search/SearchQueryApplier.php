@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Search;
 
-use BackedEnum;
 use Carbon\CarbonImmutable;
 use Closure;
 use DateTimeImmutable;
@@ -22,13 +21,12 @@ use Tabula\Enums\SearchMode;
 use Tabula\Filters\BooleanFilter;
 use Tabula\Filters\DateRangeFilter;
 use Tabula\Filters\Filter;
-use Tabula\Filters\MultiSelectFilter;
 use Tabula\Filters\NumberRangeFilter;
 use Tabula\Filters\SelectFilter;
 use Tabula\Query\TableQueryContext;
 use Tabula\Support\JsonPathSql;
+use Tabula\Support\ScalarNormalizer;
 use Throwable;
-use UnitEnum;
 
 /**
  * Applies wildcard-escaped, driver-portable global search clauses and optional allowlisted structured tokens.
@@ -306,13 +304,7 @@ final class SearchQueryApplier
             }
 
             foreach ($compiledTargets as $target) {
-                $raw = self::readDotValue($row, $target['dotKey'], $target['segments']);
-
-                if ($raw instanceof BackedEnum) {
-                    $raw = $raw->value;
-                } elseif ($raw instanceof UnitEnum) {
-                    $raw = $raw->name;
-                }
+                $raw = ScalarNormalizer::enumValue(self::readDotValue($row, $target['dotKey'], $target['segments']));
 
                 if ($raw === null || is_array($raw) || is_object($raw)) {
                     continue;
@@ -372,13 +364,7 @@ final class SearchQueryApplier
         $rawVal = $token['value'];
 
         if (! $negated && $filter instanceof SelectFilter && $operator === '=') {
-            $filter->apply($query, $rawVal, $context);
-
-            return;
-        }
-
-        if (! $negated && $filter instanceof MultiSelectFilter && $operator === '=') {
-            $filter->apply($query, [$rawVal], $context);
+            $filter->apply($query, $filter->isMultiple() ? [$rawVal] : $rawVal, $context);
 
             return;
         }
@@ -616,13 +602,7 @@ final class SearchQueryApplier
             $expected = $negated ? ! $bool : $bool;
 
             return static function (mixed $row) use ($dotKey, $segments, $expected): bool {
-                $actual = self::readDotValue($row, $dotKey, $segments);
-
-                if ($actual instanceof BackedEnum) {
-                    $actual = $actual->value;
-                } elseif ($actual instanceof UnitEnum) {
-                    $actual = $actual->name;
-                }
+                $actual = ScalarNormalizer::enumValue(self::readDotValue($row, $dotKey, $segments));
 
                 return (bool) $actual === $expected;
             };
@@ -636,13 +616,7 @@ final class SearchQueryApplier
             $utcTz = new DateTimeZone('UTC');
 
             return static function (mixed $row) use ($dotKey, $segments, $operator, $negated, $startTs, $endTs, $utcTz): bool {
-                $actual = self::readDotValue($row, $dotKey, $segments);
-
-                if ($actual instanceof BackedEnum) {
-                    $actual = $actual->value;
-                } elseif ($actual instanceof UnitEnum) {
-                    $actual = $actual->name;
-                }
+                $actual = ScalarNormalizer::enumValue(self::readDotValue($row, $dotKey, $segments));
 
                 if ($actual === null || $actual === '') {
                     return $negated;
@@ -666,13 +640,7 @@ final class SearchQueryApplier
             $bound = (float) $rawValue;
 
             return static function (mixed $row) use ($dotKey, $segments, $operator, $negated, $bound): bool {
-                $actual = self::readDotValue($row, $dotKey, $segments);
-
-                if ($actual instanceof BackedEnum) {
-                    $actual = $actual->value;
-                } elseif ($actual instanceof UnitEnum) {
-                    $actual = $actual->name;
-                }
+                $actual = ScalarNormalizer::enumValue(self::readDotValue($row, $dotKey, $segments));
 
                 if (! is_numeric($actual)) {
                     return $negated;
@@ -694,13 +662,7 @@ final class SearchQueryApplier
         $expectedLower = mb_strtolower($rawValue, 'UTF-8');
 
         return static function (mixed $row) use ($dotKey, $segments, $negated, $expectedLower): bool {
-            $actual = self::readDotValue($row, $dotKey, $segments);
-
-            if ($actual instanceof BackedEnum) {
-                $actual = $actual->value;
-            } elseif ($actual instanceof UnitEnum) {
-                $actual = $actual->name;
-            }
+            $actual = ScalarNormalizer::enumValue(self::readDotValue($row, $dotKey, $segments));
 
             $hit = $actual !== null
                 && ! is_array($actual)
@@ -716,15 +678,7 @@ final class SearchQueryApplier
      */
     public static function unwrapEnum(mixed $value): mixed
     {
-        if ($value instanceof BackedEnum) {
-            return $value->value;
-        }
-
-        if ($value instanceof UnitEnum) {
-            return $value->name;
-        }
-
-        return $value;
+        return ScalarNormalizer::enumValue($value);
     }
 
     /**

@@ -5,8 +5,6 @@ declare(strict_types=1);
 namespace Tabula\Imports;
 
 use Carbon\CarbonImmutable;
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -20,6 +18,7 @@ use Tabula\Exceptions\MissingExportDependencyException;
 use Tabula\Exports\Drivers\CsvExportDriver;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
+use Tabula\Support\ContainerConfig;
 use Tabula\TableConfig;
 use Throwable;
 
@@ -530,23 +529,19 @@ final class ImportPreviewService
 
     public function disk(): string
     {
-        $val = $this->resolveConfig()?->get('tabula.imports.disk', 'local');
-
-        return is_string($val) && $val !== '' ? $val : 'local';
+        return ContainerConfig::string('tabula.imports.disk', 'local');
     }
 
     public function basePath(): string
     {
-        $val = $this->resolveConfig()?->get('tabula.imports.path', 'tabula/imports');
+        $val = ContainerConfig::get('tabula.imports.path', 'tabula/imports');
 
         return is_string($val) ? trim($val, '/') : 'tabula/imports';
     }
 
     public function ttlMinutes(): int
     {
-        $val = $this->resolveConfig()?->get('tabula.imports.ttl_minutes', 60);
-
-        return is_numeric($val) ? max(1, (int) $val) : 60;
+        return ContainerConfig::int('tabula.imports.ttl_minutes', 60, 1);
     }
 
     public function pruneExpired(): int
@@ -931,18 +926,5 @@ final class ImportPreviewService
     private function normalizeHeaderName(string $name): string
     {
         return strtolower((string) preg_replace('/[\s_-]+/', '', trim($name)));
-    }
-
-    private function resolveConfig(): ?ConfigRepository
-    {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return null;
-        }
-
-        $repo = $container->make('config');
-
-        return $repo instanceof ConfigRepository ? $repo : null;
     }
 }

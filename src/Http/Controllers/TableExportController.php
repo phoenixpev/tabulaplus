@@ -6,7 +6,7 @@ namespace Tabula\Http\Controllers;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Auth\Access\AuthorizationException;
-use Illuminate\Container\Container;
+use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -27,6 +27,7 @@ use Tabula\Exports\ExportConfig;
 use Tabula\Exports\ExportManager;
 use Tabula\Exports\ExportRunner;
 use Tabula\Exports\ExportStatusManager;
+use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Jobs\GenerateTableExportJob;
 use Tabula\Query\TableExecutionContext;
 use Tabula\Query\TableQueryEngine;
@@ -45,6 +46,8 @@ use Tabula\TableConfig;
  */
 final class TableExportController
 {
+    use InteractsWithTableRequests;
+
     public function __construct(
         private readonly TableRouteRegistry $registry,
         private readonly IdempotencyStore $idempotency,
@@ -56,17 +59,12 @@ final class TableExportController
         private readonly ExportStatusManager $statusManager,
     ) {}
 
-    public function store(Request $request): Response
+    public function store(Request $request): Response|Responsable
     {
-        $mismatch = $this->registry->contractMismatchResponse($request);
-
-        if ($mismatch !== null) {
-            return $mismatch;
-        }
-
-        [, $table] = $this->registry->resolveAuthorizedTable($request);
-
-        return $this->handleStoreForTable($table, $request);
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): Response => $this->handleStoreForTable($table, $request),
+        );
     }
 
     /**
@@ -139,9 +137,7 @@ final class TableExportController
                     try {
                         $rawIds[] = $this->decodeRowKey($table, $config, $request, (string) $token);
                     } catch (InvalidRowKeyException) {
-                        return response()->json([
-                            'message' => trans('tabula::tabula.errors.unauthorized'),
-                        ], 403);
+                        return $this->unauthorizedResponse();
                     }
                 }
 
@@ -155,9 +151,7 @@ final class TableExportController
                     try {
                         $excludedIds[] = $this->decodeRowKey($table, $config, $request, (string) $token);
                     } catch (InvalidRowKeyException) {
-                        return response()->json([
-                            'message' => trans('tabula::tabula.errors.unauthorized'),
-                        ], 403);
+                        return $this->unauthorizedResponse();
                     }
                 }
 
@@ -364,17 +358,12 @@ final class TableExportController
         });
     }
 
-    public function status(Request $request): JsonResponse
+    public function status(Request $request): Response|Responsable
     {
-        $mismatch = $this->registry->contractMismatchResponse($request);
-
-        if ($mismatch !== null) {
-            return $mismatch;
-        }
-
-        [, $table] = $this->registry->resolveAuthorizedTable($request);
-
-        return $this->handleStatusForTable($table, $request);
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->handleStatusForTable($table, $request),
+        );
     }
 
     /**
@@ -387,31 +376,23 @@ final class TableExportController
         $exportConfig = $table->export();
 
         if (! $exportConfig instanceof ExportConfig) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.not_found'),
-            ], 404);
+            return $this->notFoundResponse();
         }
 
         if (! PolicyResolver::authorizeExport($exportConfig, $table, $config, $request)) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
-            ], 403);
+            return $this->unauthorizedResponse();
         }
 
         $record = $this->statusManager->get($exportId);
 
         if ($record === null || ($record['table_name'] ?? null) !== $table->name()) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.not_found'),
-            ], 404);
+            return $this->notFoundResponse();
         }
 
         $actorId = $this->actorResolver->resolve($request);
 
         if (($record['owner_id'] ?? null) !== $actorId) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
-            ], 403);
+            return $this->unauthorizedResponse();
         }
 
         return response()->json([
@@ -424,11 +405,13 @@ final class TableExportController
         ]);
     }
 
-    public function download(Request $request): Response
+    public function download(Request $request): Response|Responsable
     {
-        [, $table] = $this->registry->resolveAuthorizedTable($request);
-
-        return $this->handleDownloadForTable($table, $request);
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): Response => $this->handleDownloadForTable($table, $request),
+            checkContract: false,
+        );
     }
 
     /**
@@ -440,39 +423,29 @@ final class TableExportController
         $config = $table->resolveConfig();
 
         if (! URL::hasValidSignature($request, absolute: false) && ! URL::hasValidSignature($request, absolute: true)) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
-            ], 403);
+            return $this->unauthorizedResponse();
         }
 
         $exportConfig = $table->export();
 
         if (! $exportConfig instanceof ExportConfig) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.not_found'),
-            ], 404);
+            return $this->notFoundResponse();
         }
 
         if (! PolicyResolver::authorizeExport($exportConfig, $table, $config, $request)) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
-            ], 403);
+            return $this->unauthorizedResponse();
         }
 
         $record = $this->statusManager->get($exportId);
 
         if ($record === null || ($record['table_name'] ?? null) !== $table->name()) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.not_found'),
-            ], 404);
+            return $this->notFoundResponse();
         }
 
         $actorId = $this->actorResolver->resolve($request);
 
         if (($record['owner_id'] ?? null) !== $actorId) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
-            ], 403);
+            return $this->unauthorizedResponse();
         }
 
         $disk = $record['disk'] ?? null;
@@ -480,9 +453,7 @@ final class TableExportController
         $filename = is_string($record['filename'] ?? null) ? $record['filename'] : "export-{$exportId}.csv";
 
         if (! is_string($disk) || $disk === '' || ! is_string($path) || $path === '' || ! Storage::disk($disk)->exists($path)) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.not_found'),
-            ], 404);
+            return $this->notFoundResponse();
         }
 
         $this->dispatchEvent(new TableExportDownloaded(
@@ -534,26 +505,5 @@ final class TableExportController
             ['Exported At (UTC)', CarbonImmutable::now('UTC')->toIso8601ZuluString()],
             ['Filters', $filterSummary],
         ];
-    }
-
-    private function decodeRowKey(AbstractTable $table, TableConfig $config, Request $request, string $rowKey): string|int
-    {
-        return $this->rowKeyEncoders
-            ->encoder($config->getRowKeyEncoder())
-            ->decode(
-                $rowKey,
-                $this->rowKeyEncoders->tableScope($table),
-                $this->rowKeyEncoders->routeScope($table),
-                $this->rowKeyEncoders->actorScope($request),
-            );
-    }
-
-    private function dispatchEvent(object $event): void
-    {
-        $container = Container::getInstance();
-
-        if ($container->bound('events')) {
-            $container->make('events')->dispatch($event);
-        }
     }
 }

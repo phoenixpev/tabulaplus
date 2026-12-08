@@ -4,11 +4,10 @@ declare(strict_types=1);
 
 namespace Tabula\Routing;
 
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use JsonException;
 use Tabula\Exceptions\InvalidScopeTokenException;
 use Tabula\Security\HmacSivCipher;
+use Tabula\Support\ContainerConfig;
 
 /**
  * Deterministic, non-expiring HMAC-SIV (AES-256-CTR) token encoding ordered parent->child sub-table scope chains.
@@ -149,21 +148,6 @@ final class SubTableScopeToken
 
     private function resolveMaxDepth(): int
     {
-        $configured = $this->resolveConfig()?->get('tabula.expandable.max_nesting_depth', 2);
-
-        return is_numeric($configured) ? max(1, (int) $configured) : 2;
-    }
-
-    private function resolveConfig(): ?ConfigRepository
-    {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return null;
-        }
-
-        $config = $container->make('config');
-
-        return $config instanceof ConfigRepository ? $config : null;
+        return ContainerConfig::int('tabula.expandable.max_nesting_depth', 2, 1);
     }
 }

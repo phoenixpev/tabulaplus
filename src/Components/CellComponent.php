@@ -4,11 +4,10 @@ declare(strict_types=1);
 
 namespace Tabula\Components;
 
-use BackedEnum;
 use Illuminate\Http\Request;
 use Illuminate\Support\Traits\Macroable;
 use Tabula\Columns\Column;
-use UnitEnum;
+use Tabula\Support\ScalarNormalizer;
 
 /**
  * Base class for PHP-driven cell components mapping backend column values to frontend registry components.
@@ -71,15 +70,7 @@ abstract class CellComponent
      */
     public function serializeValue(mixed $value, mixed $row): mixed
     {
-        if ($value instanceof BackedEnum) {
-            return $value->value;
-        }
-
-        if ($value instanceof UnitEnum) {
-            return $value->name;
-        }
-
-        return $value;
+        return ScalarNormalizer::enumValue($value);
     }
 
     /**

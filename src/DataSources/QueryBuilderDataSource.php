@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\DataSources;
 
-use BackedEnum;
 use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Container\Container;
@@ -24,25 +23,25 @@ use Tabula\Contracts\DataSourceCapabilities;
 use Tabula\Contracts\DataSourceResult;
 use Tabula\Enums\CountStrategy;
 use Tabula\Enums\DatePreset;
-use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PaginationMode;
 use Tabula\Filters\BooleanFilter;
 use Tabula\Filters\DateRangeFilter;
 use Tabula\Filters\Filter;
-use Tabula\Filters\MultiSelectFilter;
 use Tabula\Filters\NumberRangeFilter;
 use Tabula\Filters\QueryBuilderFilter;
 use Tabula\Filters\SelectFilter;
 use Tabula\Grouping\GroupSummaryResolver;
 use Tabula\Grouping\RowGroup;
 use Tabula\Query\QueryCacheBuffer;
+use Tabula\Query\SqlQueryHelpers;
+use Tabula\Query\SqlSummaryCompiler;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Search\SearchQueryApplier;
 use Tabula\Support\JsonPathSql;
+use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\Tabs\TableTab;
-use UnitEnum;
 
 /**
  * Query-builder DataSource wrapping Illuminate\Database\Query\Builder with SQL search, filters, grouping, and charts.
@@ -256,63 +255,8 @@ class QueryBuilderDataSource implements DataSource
         }
 
         $query = $this->buildScopedQuery($queryContext, forListing: false);
-        $base = (clone $query)
-            ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
-            ->cloneWithoutBindings(['select', 'order']);
 
-        $grammar = $base->getGrammar();
-        $expressions = [];
-        $keyMap = [];
-        $index = 0;
-
-        foreach ($summaries as $summaryKey => $definition) {
-            $column = is_array($definition) && is_string($definition['column'] ?? null)
-                ? $definition['column']
-                : (string) $summaryKey;
-            $aggregate = is_array($definition) && is_string($definition['aggregate'] ?? null)
-                ? strtolower($definition['aggregate'])
-                : (is_string($definition) ? strtolower($definition) : 'sum');
-
-            $sqlFn = match ($aggregate) {
-                'sum' => 'SUM',
-                'avg', 'average' => 'AVG',
-                'min' => 'MIN',
-                'max' => 'MAX',
-                'count' => 'COUNT',
-                default => throw new InvalidArgumentException("Unsupported summary aggregate [{$aggregate}]."),
-            };
-
-            $alias = "tabula_qb_sum_{$index}";
-            $target = $column === '*'
-                ? '*'
-                : (JsonPathSql::isJsonPath($column)
-                    ? JsonPathSql::extract($base, $column, 'numeric')
-                    : $grammar->wrap($column));
-
-            $expressions[] = "{$sqlFn}({$target}) AS {$grammar->wrap($alias)}";
-            $keyMap[$alias] = (string) $summaryKey;
-            $index++;
-        }
-
-        $row = $base->selectRaw(implode(', ', $expressions))->first();
-
-        if ($row === null) {
-            return [];
-        }
-
-        $results = [];
-
-        foreach ($keyMap as $alias => $outputKey) {
-            $val = $row->{$alias} ?? null;
-
-            if (is_string($val) && is_numeric($val)) {
-                $val = str_contains($val, '.') ? (float) $val : (int) $val;
-            }
-
-            $results[$outputKey] = $val;
-        }
-
-        return $results;
+        return SqlSummaryCompiler::executeDataSourceSummaries($query, $summaries, 'tabula_qb_sum_');
     }
 
     /**
@@ -629,18 +573,20 @@ class QueryBuilderDataSource implements DataSource
             : $query->getGrammar()->wrap($col);
 
         if ($filter instanceof SelectFilter) {
-            $query->whereRaw("{$wrapped} = ?", [(string) $value]);
+            if ($filter->isMultiple()) {
+                if (is_array($value)) {
+                    $items = array_values(array_map('strval', $value));
 
-            return;
-        }
+                    if ($items !== []) {
+                        $placeholders = implode(', ', array_fill(0, count($items), '?'));
+                        $query->whereRaw("{$wrapped} IN ({$placeholders})", $items);
+                    }
+                }
 
-        if ($filter instanceof MultiSelectFilter && is_array($value)) {
-            $items = array_values(array_map('strval', $value));
-
-            if ($items !== []) {
-                $placeholders = implode(', ', array_fill(0, count($items), '?'));
-                $query->whereRaw("{$wrapped} IN ({$placeholders})", $items);
+                return;
             }
+
+            $query->whereRaw("{$wrapped} = ?", [(string) $value]);
 
             return;
         }
@@ -742,7 +688,7 @@ class QueryBuilderDataSource implements DataSource
             $dir = strtoupper($activeGroup->getDirection());
 
             if ($activeGroup->getDateBucket() !== null || $activeGroup->getJsonPath() !== null) {
-                $groupSql = (new GroupSummaryResolver)->resolveBaseGroupExpression(
+                $groupSql = (new GroupSummaryResolver)->resolveGroupExpression(
                     $query,
                     $query->getConnection()->getDriverName(),
                     $activeGroup,
@@ -781,9 +727,9 @@ class QueryBuilderDataSource implements DataSource
                 $expr = JsonPathSql::extract($query, (string) $column->getJsonPath());
 
                 if ($isCursorMode && $column->hasCoalesce()) {
-                    $coalesceExpr = $this->buildCoalesceSql($query, $expr, $column->getCoalesceValue());
+                    $coalesceExpr = SqlQueryHelpers::buildCoalesceSql($query, $expr, $column->getCoalesceValue());
                     $alias = '__tabula_sort_'.$column->getKey();
-                    $this->ensureBaseStarSelect($query);
+                    SqlQueryHelpers::ensureBaseStarSelect($query);
                     $query->selectRaw($coalesceExpr.' AS '.$query->getGrammar()->wrap($alias));
                     $query->orderBy($alias, $direction);
 
@@ -791,7 +737,7 @@ class QueryBuilderDataSource implements DataSource
                 }
 
                 if ($nulls !== null && ! $isCursorMode) {
-                    $this->applyPortableRawSort($query, $expr, $direction, $nulls);
+                    SqlQueryHelpers::applyPortableRawNullsSort($query, $expr, $direction, $nulls);
 
                     continue;
                 }
@@ -803,9 +749,9 @@ class QueryBuilderDataSource implements DataSource
 
             if ($isCursorMode && $column->hasCoalesce()) {
                 $wrapped = $query->getGrammar()->wrap($column->getAttribute());
-                $coalesceExpr = $this->buildCoalesceSql($query, $wrapped, $column->getCoalesceValue());
+                $coalesceExpr = SqlQueryHelpers::buildCoalesceSql($query, $wrapped, $column->getCoalesceValue());
                 $alias = '__tabula_sort_'.$column->getKey();
-                $this->ensureBaseStarSelect($query);
+                SqlQueryHelpers::ensureBaseStarSelect($query);
                 $query->selectRaw($coalesceExpr.' AS '.$query->getGrammar()->wrap($alias));
                 $query->orderBy($alias, $direction);
 
@@ -814,7 +760,7 @@ class QueryBuilderDataSource implements DataSource
 
             if ($nulls !== null && ! $isCursorMode) {
                 $wrapped = $query->getGrammar()->wrap($column->getAttribute());
-                $this->applyPortableRawSort($query, $wrapped, $direction, $nulls);
+                SqlQueryHelpers::applyPortableRawNullsSort($query, $wrapped, $direction, $nulls);
 
                 continue;
             }
@@ -845,54 +791,6 @@ class QueryBuilderDataSource implements DataSource
         return $this->resolveQualifiedKeyForSql($query, $rowKey);
     }
 
-    private function applyPortableRawSort(Builder $query, string $wrappedExpr, string $direction, ?NullsPosition $nulls): void
-    {
-        $dirSql = strtoupper($direction);
-
-        if ($nulls === null) {
-            $query->orderByRaw("{$wrappedExpr} {$dirSql}");
-
-            return;
-        }
-
-        $driver = $query->getConnection()->getDriverName();
-
-        if (in_array($driver, ['pgsql', 'sqlite'], true)) {
-            $nullsSql = $nulls === NullsPosition::First ? 'NULLS FIRST' : 'NULLS LAST';
-            $query->orderByRaw("{$wrappedExpr} {$dirSql} {$nullsSql}");
-
-            return;
-        }
-
-        $whenNull = $nulls === NullsPosition::First ? 0 : 1;
-        $whenNotNull = $nulls === NullsPosition::First ? 1 : 0;
-        $query->orderByRaw("CASE WHEN {$wrappedExpr} IS NULL THEN {$whenNull} ELSE {$whenNotNull} END ASC");
-        $query->orderByRaw("{$wrappedExpr} {$dirSql}");
-    }
-
-    private function ensureBaseStarSelect(Builder $query): void
-    {
-        if ($query->columns === null) {
-            $from = is_string($query->from) && $query->from !== '' ? "{$query->from}.*" : '*';
-            $query->select([$from]);
-        }
-    }
-
-    private function buildCoalesceSql(Builder $query, string $wrappedExpression, mixed $fallback): string
-    {
-        if (is_int($fallback) || is_float($fallback)) {
-            $literal = (string) $fallback;
-        } elseif (is_bool($fallback)) {
-            $literal = $fallback ? '1' : '0';
-        } elseif ($fallback === null) {
-            $literal = 'NULL';
-        } else {
-            $literal = $query->getGrammar()->quoteString((string) $fallback);
-        }
-
-        return "COALESCE({$wrappedExpression}, {$literal})";
-    }
-
     private function qualifyKeyColumn(Builder $query, TableQueryContext $context): string
     {
         return $this->keyColumn !== '' ? $this->keyColumn : $context->config->getRowKey();
@@ -918,108 +816,20 @@ class QueryBuilderDataSource implements DataSource
      */
     private function paginateVirtualized(Builder $query, TableQueryContext $context): DataSourceResult
     {
-        $config = $context->config;
-        $offset = max(0, $context->state->rangeOffset ?? 0);
-        $limit = max(1, $context->state->rangeLimit ?? $config->getVirtualChunkSize());
-        $total = $this->resolveVirtualizedTotal($query, $context);
-
-        if ($total === 0 || $offset >= $total) {
-            /** @var Collection<int, TRow> $emptyRows */
-            $emptyRows = new Collection;
-
-            return DataSourceResult::virtualRange($emptyRows, $offset, $limit, $total);
-        }
-
         $rowKey = $this->qualifyKeyColumn($query, $context);
         $plainKey = str_contains($rowKey, '.') ? substr($rowKey, strrpos($rowKey, '.') + 1) : $rowKey;
         $qualifiedKey = $this->resolveQualifiedKeyForSql($query, $rowKey);
 
-        if ((bool) $query->distinct) {
-            // DISTINCT cannot be sliced by key alone (ORDER BY columns must stay selected on
-            // PostgreSQL/MySQL), so read the window directly instead of using a deferred join.
-            /** @var Collection<int, TRow> $windowRows */
-            $windowRows = (clone $query)->offset($offset)->limit($limit)->get()->values();
+        /** @var DataSourceResult<TRow> $result */
+        $result = SqlQueryHelpers::paginateVirtualized(
+            query: $query,
+            context: $context,
+            plainKey: $plainKey,
+            qualifiedKey: $qualifiedKey,
+            resolveTotal: fn (): int => $this->resolveVirtualizedTotal($query, $context),
+        );
 
-            return DataSourceResult::virtualRange($windowRows, $offset, $limit, $total);
-        }
-
-        if (! $this->innerQueryNeedsListingSelects($query, $context)) {
-            $orderedIds = (clone $query)
-                ->cloneWithout(['columns'])
-                ->cloneWithoutBindings(['select'])
-                ->select([$qualifiedKey])
-                ->offset($offset)
-                ->limit($limit)
-                ->pluck($plainKey)
-                ->all();
-        } else {
-            $inner = clone $query;
-
-            if ($inner->columns === null) {
-                $inner->select([$qualifiedKey]);
-            } elseif (! in_array($qualifiedKey, $inner->columns, true)) {
-                $inner->addSelect([$qualifiedKey]);
-            }
-
-            $orderedIds = $inner
-                ->offset($offset)
-                ->limit($limit)
-                ->get()
-                ->pluck($plainKey)
-                ->all();
-        }
-
-        if ($orderedIds === []) {
-            /** @var Collection<int, TRow> $rows */
-            $rows = new Collection;
-        } else {
-            $outerBase = (clone $query)
-                ->cloneWithout(['orders', 'limit', 'offset'])
-                ->cloneWithoutBindings(['order']);
-
-            if ($outerBase->columns === null && $outerBase->joins !== null && $outerBase->joins !== []) {
-                $fromQualifier = $this->resolveFromQualifier($outerBase);
-
-                if ($fromQualifier !== null) {
-                    $outerBase->select(["{$fromQualifier}.*"]);
-                }
-            }
-
-            $fetched = [];
-
-            if (count($orderedIds) <= 500) {
-                $fetched = $outerBase->whereIn($qualifiedKey, $orderedIds)->get()->all();
-            } else {
-                foreach (array_chunk($orderedIds, 500) as $idChunk) {
-                    foreach ((clone $outerBase)->whereIn($qualifiedKey, $idChunk)->get() as $item) {
-                        $fetched[] = $item;
-                    }
-                }
-            }
-
-            $byId = [];
-
-            foreach ($fetched as $item) {
-                $byId[(string) data_get($item, $plainKey)] = $item;
-            }
-
-            $ordered = [];
-
-            foreach ($orderedIds as $id) {
-                $key = (string) $id;
-
-                if (isset($byId[$key])) {
-                    $ordered[] = $byId[$key];
-                }
-            }
-
-            /** @var Collection<int, TRow> $rows */
-            $rows = new Collection($ordered);
-        }
-
-        $count = $rows->count();
-
-        return DataSourceResult::virtualRange($rows, $offset, $limit, $total);
+        return $result;
     }
 
     private function resolveVirtualizedTotal(Builder $query, TableQueryContext $context): int
@@ -1051,84 +861,23 @@ class QueryBuilderDataSource implements DataSource
         return $total;
     }
 
-    private function innerQueryNeedsListingSelects(Builder $query, TableQueryContext $context): bool
-    {
-        if (($query->groups !== null && $query->groups !== [])
-            || ($query->havings !== null && $query->havings !== [])
-            || (bool) $query->distinct) {
-            return true;
-        }
-
-        if ($context->state->sort !== []) {
-            $sortableByKey = [];
-
-            foreach ($context->visibleColumns as $column) {
-                if ($column->isSortable()) {
-                    $sortableByKey[$column->getKey()] = $column;
-                }
-            }
-
-            foreach ($context->state->sort as $clause) {
-                $column = $sortableByKey[$clause->column] ?? null;
-
-                if ($column !== null && ($column->isSubqueryAlias() || $column->getSortCallback() !== null)) {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
     private function resolveQualifiedKeyForSql(Builder $query, string $rowKey): string
     {
         if (str_contains($rowKey, '.') || $query->joins === null || $query->joins === []) {
             return $rowKey;
         }
 
-        $qualifier = $this->resolveFromQualifier($query);
+        $qualifier = SqlQueryHelpers::resolveFromQualifier($query);
 
         return $qualifier !== null ? "{$qualifier}.{$rowKey}" : $rowKey;
     }
 
-    /**
-     * Table name or alias usable to qualify columns of the base FROM clause.
-     */
-    private function resolveFromQualifier(Builder $query): ?string
-    {
-        if (! is_string($query->from)) {
-            return null;
-        }
-
-        $trimmed = trim($query->from);
-
-        if (preg_match('/\s+as\s+([A-Za-z_][A-Za-z0-9_]*)\s*$/i', $trimmed, $matches) === 1) {
-            return $matches[1];
-        }
-
-        if (preg_match('/^[A-Za-z_][A-Za-z0-9_.]*\s+([A-Za-z_][A-Za-z0-9_]*)$/', $trimmed, $matches) === 1) {
-            return $matches[1];
-        }
-
-        if (preg_match('/^[A-Za-z_][A-Za-z0-9_.]*$/', $trimmed) === 1) {
-            return $trimmed;
-        }
-
-        return null;
-    }
-
     private function normalizeTabGroupKey(mixed $value): string
     {
+        $value = ScalarNormalizer::enumValue($value);
+
         if ($value === null) {
             return self::NULL_SENTINEL;
-        }
-
-        if ($value instanceof BackedEnum) {
-            return (string) $value->value;
-        }
-
-        if ($value instanceof UnitEnum) {
-            return $value->name;
         }
 
         if (is_bool($value)) {

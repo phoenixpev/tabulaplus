@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace Tabula\Filters;
 
-use BackedEnum;
 use Illuminate\Support\Str;
 use Illuminate\Support\Traits\Macroable;
 use Tabula\Support\JsonPathSql;
+use Tabula\Support\ScalarNormalizer;
 use UnitEnum;
 
 /**
@@ -119,7 +119,7 @@ class RuleField
 
         if (is_string($optionsOrEnum) && enum_exists($optionsOrEnum)) {
             foreach ($optionsOrEnum::cases() as $case) {
-                $val = $case instanceof BackedEnum ? (string) $case->value : $case->name;
+                $val = ScalarNormalizer::toString($case);
                 $label = method_exists($case, 'label')
                     ? (string) $case->label()
                     : Str::headline($case->name);

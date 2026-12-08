@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Tabula\Components\Cells;
 
-use BackedEnum;
 use Illuminate\Http\Request;
+use Tabula\Support\ScalarNormalizer;
 use UnitEnum;
 
 /**
@@ -96,10 +96,8 @@ class MoneyCell extends NumberCell
 
         $currency = data_get($row, $this->currencyColumn);
 
-        if ($currency instanceof BackedEnum) {
-            $currency = (string) $currency->value;
-        } elseif ($currency instanceof UnitEnum) {
-            $currency = $currency->name;
+        if ($currency instanceof UnitEnum) {
+            $currency = ScalarNormalizer::toString($currency);
         }
 
         return is_string($currency) && $currency !== ''

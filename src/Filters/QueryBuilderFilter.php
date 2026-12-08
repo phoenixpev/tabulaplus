@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Filters;
 
-use BackedEnum;
 use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
@@ -13,8 +12,8 @@ use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Http\Request;
 use Tabula\Query\TableQueryContext;
 use Tabula\Support\JsonPathSql;
+use Tabula\Support\ScalarNormalizer;
 use Throwable;
-use UnitEnum;
 
 /**
  * Recursive AND/OR rule-builder filter strictly allowlisted against RuleField definitions.
@@ -796,13 +795,7 @@ class QueryBuilderFilter extends Filter
             ? str_replace('->', '.', (string) $field->getJsonPath())
             : $field->getColumn();
 
-        $actual = data_get($row, $dotKey);
-
-        if ($actual instanceof BackedEnum) {
-            $actual = $actual->value;
-        } elseif ($actual instanceof UnitEnum) {
-            $actual = $actual->name;
-        }
+        $actual = ScalarNormalizer::enumValue(data_get($row, $dotKey));
 
         if ($operator === 'is_true') {
             return (bool) $actual === true;

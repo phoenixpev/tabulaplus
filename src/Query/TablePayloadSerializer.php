@@ -4,12 +4,10 @@ declare(strict_types=1);
 
 namespace Tabula\Query;
 
-use BackedEnum;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -23,9 +21,6 @@ use Tabula\Columns\Column;
 use Tabula\Columns\ColumnGroup;
 use Tabula\Columns\ColumnSet;
 use Tabula\Columns\ComputedColumn;
-use Tabula\Columns\CountColumn;
-use Tabula\Columns\ExistsColumn;
-use Tabula\Columns\SumColumn;
 use Tabula\Components\CellComponent;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ComponentInteraction;
@@ -40,7 +35,6 @@ use Tabula\Enums\PaginationMode;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Filters\Filter;
 use Tabula\Filters\FilterPreset;
-use Tabula\Filters\MultiSelectFilter;
 use Tabula\Filters\QueryBuilderFilter;
 use Tabula\Filters\SelectFilter;
 use Tabula\Grouping\RowGroup;
@@ -49,6 +43,8 @@ use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
+use Tabula\Support\ContainerConfig;
+use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\TabulaManager;
@@ -56,7 +52,6 @@ use Tabula\Views\ColumnPreferences;
 use Tabula\Views\Modes\TableView;
 use Tabula\Views\Modes\TableViewMode;
 use Throwable;
-use UnitEnum;
 use WeakMap;
 
 /**
@@ -231,7 +226,7 @@ final class TablePayloadSerializer
         foreach ($visibleFilters as $filter) {
             $filterSig .= spl_object_id($filter).',';
 
-            if (! $hasActiveAsyncFilter && ($filter instanceof SelectFilter || $filter instanceof MultiSelectFilter) && $filter->isAsync()) {
+            if (! $hasActiveAsyncFilter && $filter instanceof SelectFilter && $filter->isAsync()) {
                 $submittedVal = $state->filters[$filter->getKey()] ?? null;
 
                 if ($submittedVal !== null && $submittedVal !== '' && $submittedVal !== []) {
@@ -856,7 +851,7 @@ final class TablePayloadSerializer
         foreach ($visibleFilters as $filter) {
             $filterSchema = $filter->toSchema($request);
 
-            if (($filter instanceof SelectFilter || $filter instanceof MultiSelectFilter) && $filter->isAsync()) {
+            if ($filter instanceof SelectFilter && $filter->isAsync()) {
                 $submittedVal = $state->filters[$filter->getKey()] ?? null;
 
                 if ($submittedVal !== null && $submittedVal !== '' && $submittedVal !== []) {
@@ -1599,13 +1594,7 @@ final class TablePayloadSerializer
 
     private function normalizePrefillValue(mixed $value): mixed
     {
-        if ($value instanceof BackedEnum) {
-            return $value->value;
-        }
-
-        if ($value instanceof UnitEnum) {
-            return $value->name;
-        }
+        $value = ScalarNormalizer::enumValue($value);
 
         if (is_array($value)) {
             $normalized = [];
@@ -2469,15 +2458,7 @@ final class TablePayloadSerializer
      */
     private function resolveRtlLocales(): array
     {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return ['ar', 'he', 'fa', 'ur'];
-        }
-
-        /** @var ConfigRepository $repo */
-        $repo = $container->make('config');
-        $locales = $repo->get('tabula.localization.rtl_locales', ['ar', 'he', 'fa', 'ur']);
+        $locales = ContainerConfig::get('tabula.localization.rtl_locales', ['ar', 'he', 'fa', 'ur']);
 
         if (! is_array($locales)) {
             return ['ar', 'he', 'fa', 'ur'];
@@ -2488,17 +2469,7 @@ final class TablePayloadSerializer
 
     private function resolveDefaultPinSelectedRows(): bool
     {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return true;
-        }
-
-        /** @var ConfigRepository $repo */
-        $repo = $container->make('config');
-        $value = $repo->get('tabula.defaults.pin_selected_rows', true);
-
-        return is_bool($value) ? $value : true;
+        return ContainerConfig::bool('tabula.defaults.pin_selected_rows', true);
     }
 
     private function resolvePreferenceManager(): PreferenceManager
@@ -2650,7 +2621,7 @@ final class TablePayloadSerializer
 
             if ($column instanceof ComputedColumn) {
                 $column->applySelectRaw($query);
-            } elseif ($column instanceof CountColumn || $column instanceof SumColumn || $column instanceof ExistsColumn) {
+            } elseif ($column->isRelationAggregate()) {
                 $column->applyAggregate($query);
             }
         }

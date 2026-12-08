@@ -12,7 +12,7 @@ use Tabula\Views\SavedViewData;
 /**
  * No-op preference driver disabling persistent preferences and user saved views.
  */
-final class NullPreferenceStore implements PreferenceStore
+class NullPreferenceStore implements PreferenceStore
 {
     public function isServerBacked(): bool
     {
