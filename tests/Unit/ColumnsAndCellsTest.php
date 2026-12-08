@@ -6,6 +6,7 @@ namespace Tabula\Tests\Unit;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
+use Tabula\AbstractTable;
 use Tabula\Columns\BadgeColumn;
 use Tabula\Columns\BooleanColumn;
 use Tabula\Columns\Column;
@@ -30,6 +31,8 @@ use Tabula\Enums\Alignment;
 use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PinPosition;
 use Tabula\Enums\WrapMode;
+use Tabula\Tests\Fixtures\Models\Customer;
+use Tabula\Tests\Fixtures\Models\Order;
 use Tabula\Tests\TestCase;
 
 final class ColumnsAndCellsTest extends TestCase
@@ -215,6 +218,50 @@ final class ColumnsAndCellsTest extends TestCase
             }
         };
         $this->assertSame('val', $customCell->serializeValue('val', []));
+    }
+
+    public function test_column_json_path_carbon_highlight_and_safe_relation_reflection_cache(): void
+    {
+        $col = DateColumn::make('shipped_at')
+            ->jsonPath('meta->dates->shipped_at')
+            ->highlightWhenPast('danger', 'Late');
+
+        $row = ['meta' => ['dates' => ['shipped_at' => '2026-12-01T10:00:00Z']]];
+        $extracted = $col->extractValue($row);
+        $this->assertSame('2026-12-01T10:00:00Z', $extracted);
+
+        $isoMeta = $col->resolveCellMeta($row, $extracted, 'America/New_York', '2026-12-08T12:00:00Z');
+        $carbonUtc = CarbonImmutable::parse('2026-12-08T12:00:00Z')->setTimezone('UTC');
+        $carbonNy = $carbonUtc->setTimezone('America/New_York');
+
+        $this->assertSame($isoMeta, $col->resolveCellMeta($row, $extracted, 'America/New_York', $carbonUtc));
+        $this->assertSame($isoMeta, $col->resolveCellMeta($row, $extracted, 'America/New_York', $carbonNy));
+        $this->assertSame(['tone' => 'danger', 'tooltip' => 'Late'], $isoMeta);
+
+        $order = new Order;
+        $this->assertTrue(Column::isSafeRelationMethod($order, 'customer'));
+        $this->assertTrue(Column::isSafeRelationMethod($order, 'items'));
+        $this->assertFalse(Column::isSafeRelationMethod($order, 'delete'));
+        $this->assertFalse(Column::isSafeRelationMethod($order, 'restore'));
+        $this->assertFalse(Column::isSafeRelationMethod($order, 'forceDelete'));
+        $this->assertFalse(Column::isSafeRelationMethod($order, 'save'));
+        $this->assertFalse(Column::isSafeRelationMethod($order, 'lateDynamicCustomer'));
+
+        Order::resolveRelationUsing('lateDynamicCustomer', static fn (Order $m) => $m->belongsTo(Customer::class, 'customer_id'));
+        $this->assertTrue(Column::isSafeRelationMethod($order, 'lateDynamicCustomer'));
+
+        // AbstractTable::name() memoizes named subclasses while skipping anonymous classes.
+        $named = new NamedSampleOrdersTable;
+        $this->assertSame('named_sample_orders', $named->name());
+        $this->assertSame('named_sample_orders', (new NamedSampleOrdersTable)->name());
+    }
+}
+
+final class NamedSampleOrdersTable extends AbstractTable
+{
+    public function columns(): array
+    {
+        return [];
     }
 }
 

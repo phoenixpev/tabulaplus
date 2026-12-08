@@ -1284,12 +1284,13 @@ final class TableRequestValidator
             return [];
         }
 
+        $visibleSet = array_flip($visibleFilterKeys);
         $unknown = [];
 
-        foreach (array_keys($rawInput['filters']) as $key) {
+        foreach ($rawInput['filters'] as $key => $_) {
             $stringKey = (string) $key;
 
-            if (! in_array($stringKey, $visibleFilterKeys, true)) {
+            if (! isset($visibleSet[$stringKey])) {
                 $unknown[] = $stringKey;
             }
         }
