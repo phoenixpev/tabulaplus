@@ -7,10 +7,14 @@ namespace Tabula\Search;
 use BackedEnum;
 use Carbon\CarbonImmutable;
 use Closure;
+use DateTimeImmutable;
 use DateTimeInterface;
+use DateTimeZone;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Query\Builder as QueryBuilder;
+use stdClass;
+use Stringable;
 use Tabula\Columns\Column;
 use Tabula\Columns\DateColumn;
 use Tabula\Columns\NumberColumn;
@@ -228,6 +232,110 @@ final class SearchQueryApplier
     }
 
     /**
+     * Compile global search (plus allowlisted structured search tokens) into a reusable in-memory row predicate.
+     *
+     * @param  list<Column<mixed>>  $visibleColumns
+     * @param  list<string>  $hiddenColumnKeys
+     * @return Closure(mixed): bool
+     */
+    public function compileRowMatcher(
+        SearchConfig $config,
+        string $term,
+        array $visibleColumns,
+        TableQueryContext $context,
+        array $hiddenColumnKeys = [],
+    ): Closure {
+        $trimmed = trim($term);
+
+        if ($trimmed === '' || mb_strlen($trimmed, 'UTF-8') < $config->getMinLength()) {
+            return static fn (mixed $row): bool => true;
+        }
+
+        $effectiveText = $trimmed;
+        $tokenMatchers = [];
+
+        if ($config->isStructured()) {
+            $parsed = $this->parser->parse($trimmed, $visibleColumns, $context->visibleFilters);
+
+            foreach ($parsed['tokens'] as $token) {
+                $matcher = $this->compileStructuredTokenMatcher($token, $context);
+
+                if ($matcher !== null) {
+                    $tokenMatchers[] = $matcher;
+                }
+            }
+
+            $effectiveText = $parsed['free_text'];
+        }
+
+        $compiledTargets = [];
+        $needle = '';
+        $mode = $config->getMode();
+
+        if ($effectiveText !== '') {
+            $targets = $this->resolveTargets($config, $visibleColumns, $hiddenColumnKeys);
+
+            if ($targets !== []) {
+                $needle = mb_strtolower($effectiveText, 'UTF-8');
+
+                foreach ($targets as $target) {
+                    $dotKey = $target['jsonPath'] !== null
+                        ? str_replace('->', '.', $target['jsonPath'])
+                        : $target['attribute'];
+                    $compiledTargets[] = [
+                        'dotKey' => $dotKey,
+                        'segments' => self::splitDotSegments($dotKey),
+                    ];
+                }
+            }
+        }
+
+        if ($tokenMatchers === [] && $compiledTargets === []) {
+            return static fn (mixed $row): bool => true;
+        }
+
+        return static function (mixed $row) use ($tokenMatchers, $compiledTargets, $needle, $mode): bool {
+            foreach ($tokenMatchers as $matcher) {
+                if (! $matcher($row)) {
+                    return false;
+                }
+            }
+
+            if ($compiledTargets === []) {
+                return true;
+            }
+
+            foreach ($compiledTargets as $target) {
+                $raw = self::readDotValue($row, $target['dotKey'], $target['segments']);
+
+                if ($raw instanceof BackedEnum) {
+                    $raw = $raw->value;
+                } elseif ($raw instanceof UnitEnum) {
+                    $raw = $raw->name;
+                }
+
+                if ($raw === null || is_array($raw) || is_object($raw)) {
+                    continue;
+                }
+
+                $haystack = mb_strtolower((string) $raw, 'UTF-8');
+
+                $hit = match ($mode) {
+                    SearchMode::Exact => $haystack === $needle,
+                    SearchMode::StartsWith => str_starts_with($haystack, $needle),
+                    default => str_contains($haystack, $needle),
+                };
+
+                if ($hit) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+    }
+
+    /**
      * Evaluate global search (plus allowlisted structured search tokens) in memory for Collection/Scout sources.
      *
      * @param  list<Column<mixed>>  $visibleColumns
@@ -241,69 +349,7 @@ final class SearchQueryApplier
         TableQueryContext $context,
         array $hiddenColumnKeys = [],
     ): bool {
-        $trimmed = trim($term);
-
-        if ($trimmed === '' || mb_strlen($trimmed, 'UTF-8') < $config->getMinLength()) {
-            return true;
-        }
-
-        $effectiveText = $trimmed;
-
-        if ($config->isStructured()) {
-            $parsed = $this->parser->parse($trimmed, $visibleColumns, $context->visibleFilters);
-
-            foreach ($parsed['tokens'] as $token) {
-                if (! $this->matchesStructuredTokenInMemory($row, $token, $context)) {
-                    return false;
-                }
-            }
-
-            $effectiveText = $parsed['free_text'];
-        }
-
-        if ($effectiveText === '') {
-            return true;
-        }
-
-        $targets = $this->resolveTargets($config, $visibleColumns, $hiddenColumnKeys);
-
-        if ($targets === []) {
-            return true;
-        }
-
-        $needle = mb_strtolower($effectiveText, 'UTF-8');
-        $mode = $config->getMode();
-
-        foreach ($targets as $target) {
-            $dotKey = $target['jsonPath'] !== null
-                ? str_replace('->', '.', $target['jsonPath'])
-                : $target['attribute'];
-            $raw = data_get($row, $dotKey);
-
-            if ($raw instanceof BackedEnum) {
-                $raw = $raw->value;
-            } elseif ($raw instanceof UnitEnum) {
-                $raw = $raw->name;
-            }
-
-            if ($raw === null || is_array($raw) || is_object($raw)) {
-                continue;
-            }
-
-            $haystack = mb_strtolower((string) $raw, 'UTF-8');
-
-            $hit = match ($mode) {
-                SearchMode::Exact => $haystack === $needle,
-                SearchMode::StartsWith => str_starts_with($haystack, $needle),
-                default => str_contains($haystack, $needle),
-            };
-
-            if ($hit) {
-                return true;
-            }
-        }
-
-        return false;
+        return ($this->compileRowMatcher($config, $term, $visibleColumns, $context, $hiddenColumnKeys))($row);
     }
 
     /**
@@ -535,6 +581,8 @@ final class SearchQueryApplier
     }
 
     /**
+     * Compile a single parsed structured search token into an in-memory row predicate.
+     *
      * @param  array{
      *     field: string,
      *     negated: bool,
@@ -543,21 +591,16 @@ final class SearchQueryApplier
      *     column: Column<mixed>|null,
      *     filter: Filter<mixed>|null,
      * }  $token
+     * @return Closure(mixed): bool|null
      */
-    private function matchesStructuredTokenInMemory(mixed $row, array $token, TableQueryContext $context): bool
+    private function compileStructuredTokenMatcher(array $token, TableQueryContext $context): ?Closure
     {
         $column = $token['column'];
         $filter = $token['filter'];
         $jsonPath = $column?->getJsonPath() ?? $filter?->getJsonPath();
         $attr = $column?->getAttribute() ?? $filter?->getColumn() ?? $token['field'];
         $dotKey = $jsonPath !== null ? str_replace('->', '.', $jsonPath) : $attr;
-        $actual = data_get($row, $dotKey);
-
-        if ($actual instanceof BackedEnum) {
-            $actual = $actual->value;
-        } elseif ($actual instanceof UnitEnum) {
-            $actual = $actual->name;
-        }
+        $segments = self::splitDotSegments($dotKey);
 
         $rawValue = $token['value'];
         $negated = $token['negated'];
@@ -567,59 +610,189 @@ final class SearchQueryApplier
             $bool = $this->parseBooleanString($rawValue);
 
             if ($bool === null) {
-                return true;
+                return null;
             }
 
-            $hit = (bool) $actual === $bool;
+            $expected = $negated ? ! $bool : $bool;
 
-            return $negated ? ! $hit : $hit;
+            return static function (mixed $row) use ($dotKey, $segments, $expected): bool {
+                $actual = self::readDotValue($row, $dotKey, $segments);
+
+                if ($actual instanceof BackedEnum) {
+                    $actual = $actual->value;
+                } elseif ($actual instanceof UnitEnum) {
+                    $actual = $actual->name;
+                }
+
+                return (bool) $actual === $expected;
+            };
         }
 
-        $isDate = ($column instanceof DateColumn || $filter instanceof DateRangeFilter) && $this->isDateLike($rawValue);
-
-        if ($isDate) {
-            if ($actual === null || $actual === '') {
-                return $negated;
-            }
-
+        if (($column instanceof DateColumn || $filter instanceof DateRangeFilter) && $this->isDateLike($rawValue)) {
             $tz = $context->state->timezone !== '' ? $context->state->timezone : 'UTC';
             $target = CarbonImmutable::parse($rawValue, $tz);
-            $actualDt = $actual instanceof DateTimeInterface
-                ? CarbonImmutable::instance($actual)->utc()
-                : CarbonImmutable::parse((string) $actual, 'UTC')->utc();
+            $startTs = $target->startOfDay()->utc()->getTimestamp();
+            $endTs = $target->endOfDay()->utc()->getTimestamp();
+            $utcTz = new DateTimeZone('UTC');
 
-            $hit = match ($operator) {
-                '>' => $actualDt->gt($target->endOfDay()->utc()),
-                '>=' => $actualDt->gte($target->startOfDay()->utc()),
-                '<' => $actualDt->lt($target->startOfDay()->utc()),
-                '<=' => $actualDt->lte($target->endOfDay()->utc()),
-                default => $actualDt->betweenIncluded($target->startOfDay()->utc(), $target->endOfDay()->utc()),
+            return static function (mixed $row) use ($dotKey, $segments, $operator, $negated, $startTs, $endTs, $utcTz): bool {
+                $actual = self::readDotValue($row, $dotKey, $segments);
+
+                if ($actual instanceof BackedEnum) {
+                    $actual = $actual->value;
+                } elseif ($actual instanceof UnitEnum) {
+                    $actual = $actual->name;
+                }
+
+                if ($actual === null || $actual === '') {
+                    return $negated;
+                }
+
+                $actualTs = self::parseUtcTimestamp($actual, $utcTz);
+
+                $hit = match ($operator) {
+                    '>' => $actualTs > $endTs,
+                    '>=' => $actualTs >= $startTs,
+                    '<' => $actualTs < $startTs,
+                    '<=' => $actualTs <= $endTs,
+                    default => $actualTs >= $startTs && $actualTs <= $endTs,
+                };
+
+                return $negated ? ! $hit : $hit;
             };
-
-            return $negated ? ! $hit : $hit;
         }
 
         if (is_numeric($rawValue) && ($column instanceof NumberColumn || $filter instanceof NumberRangeFilter || $operator !== '=')) {
-            if (! is_numeric($actual)) {
-                return $negated;
-            }
+            $bound = (float) $rawValue;
 
-            $a = (float) $actual;
-            $b = (float) $rawValue;
-            $hit = match ($operator) {
-                '>' => $a > $b,
-                '>=' => $a >= $b,
-                '<' => $a < $b,
-                '<=' => $a <= $b,
-                default => $a == $b,
+            return static function (mixed $row) use ($dotKey, $segments, $operator, $negated, $bound): bool {
+                $actual = self::readDotValue($row, $dotKey, $segments);
+
+                if ($actual instanceof BackedEnum) {
+                    $actual = $actual->value;
+                } elseif ($actual instanceof UnitEnum) {
+                    $actual = $actual->name;
+                }
+
+                if (! is_numeric($actual)) {
+                    return $negated;
+                }
+
+                $a = (float) $actual;
+                $hit = match ($operator) {
+                    '>' => $a > $bound,
+                    '>=' => $a >= $bound,
+                    '<' => $a < $bound,
+                    '<=' => $a <= $bound,
+                    default => $a == $bound,
+                };
+
+                return $negated ? ! $hit : $hit;
             };
-
-            return $negated ? ! $hit : $hit;
         }
 
-        $hit = $actual !== null && mb_strtolower((string) $actual, 'UTF-8') === mb_strtolower($rawValue, 'UTF-8');
+        $expectedLower = mb_strtolower($rawValue, 'UTF-8');
 
-        return $negated ? ! $hit : $hit;
+        return static function (mixed $row) use ($dotKey, $segments, $negated, $expectedLower): bool {
+            $actual = self::readDotValue($row, $dotKey, $segments);
+
+            if ($actual instanceof BackedEnum) {
+                $actual = $actual->value;
+            } elseif ($actual instanceof UnitEnum) {
+                $actual = $actual->name;
+            }
+
+            $hit = $actual !== null
+                && ! is_array($actual)
+                && (! is_object($actual) || $actual instanceof Stringable)
+                && mb_strtolower((string) $actual, 'UTF-8') === $expectedLower;
+
+            return $negated ? ! $hit : $hit;
+        };
+    }
+
+    /**
+     * @internal
+     */
+    public static function unwrapEnum(mixed $value): mixed
+    {
+        if ($value instanceof BackedEnum) {
+            return $value->value;
+        }
+
+        if ($value instanceof UnitEnum) {
+            return $value->name;
+        }
+
+        return $value;
+    }
+
+    /**
+     * @internal
+     *
+     * @return list<string>
+     */
+    public static function splitDotSegments(string $dotKey): array
+    {
+        return str_contains($dotKey, '.') ? explode('.', $dotKey) : [$dotKey];
+    }
+
+    /**
+     * @internal
+     *
+     * @param  list<string>  $segments
+     */
+    public static function readDotValue(mixed $row, string $dotKey, array $segments): mixed
+    {
+        if (str_contains($dotKey, '*') || str_contains($dotKey, '{')) {
+            return data_get($row, $dotKey);
+        }
+
+        if (is_array($row) && count($segments) === 1) {
+            return $row[$segments[0]] ?? null;
+        }
+
+        $cursor = $row;
+
+        foreach ($segments as $segment) {
+            if (is_array($cursor)) {
+                if (! array_key_exists($segment, $cursor)) {
+                    return null;
+                }
+
+                $cursor = $cursor[$segment];
+            } elseif ($cursor instanceof stdClass) {
+                if (! isset($cursor->{$segment})) {
+                    return null;
+                }
+
+                $cursor = $cursor->{$segment};
+            } elseif (is_object($cursor)) {
+                return data_get($row, $dotKey);
+            } else {
+                return null;
+            }
+        }
+
+        return $cursor;
+    }
+
+    /**
+     * @internal
+     */
+    public static function parseUtcTimestamp(mixed $actual, DateTimeZone $utcTz): int
+    {
+        if ($actual instanceof DateTimeInterface) {
+            return $actual->getTimestamp();
+        }
+
+        $str = (string) $actual;
+
+        try {
+            return (new DateTimeImmutable($str, $utcTz))->getTimestamp();
+        } catch (Throwable) {
+            return CarbonImmutable::parse($str, 'UTC')->getTimestamp();
+        }
     }
 
     private function invertComparisonOperator(string $operator): string
