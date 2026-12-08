@@ -1,13 +1,10 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
+import ActionFieldControl from '@tabula/components/ActionFieldControl.vue'
 import { computed, nextTick } from 'vue'
-import {
-    isActionFieldRequired,
-    isActionFieldVisible,
-    resolveActionFieldOptions,
-} from '../composables/useTableActions'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
+import { isActionFieldRequired, isActionFieldVisible } from '../utils/actionFields'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { ActionFieldSchema, QuickCreateSchema } from '../types/schema'
 
@@ -24,11 +21,14 @@ const {
 const plugin = useTabulaContext()
 const plusIcon = computed(() => resolveIcon('plus', plugin.icons))
 
-let firstControlEl: HTMLElement | null = null
+let firstControlEl: { focus: () => void } | null = null
 
 function setControlRef(index: number, el: unknown): void {
     if (index === 0) {
-        firstControlEl = el instanceof HTMLElement ? el : null
+        firstControlEl =
+            el !== null && typeof el === 'object' && 'focus' in el
+                ? (el as { focus: () => void })
+                : null
     }
 }
 
@@ -44,37 +44,10 @@ const submitLabel = computed(
         translate(tableState.schema.value, plugin.t, 'quick_create.submit'),
 )
 
-function getFieldString(fieldName: string): string {
-    const val = tableState.quickCreateValues.value[fieldName]
-    if (val === null || val === undefined) {
-        return ''
-    }
-    return String(val)
-}
-
-function getFieldBoolean(fieldName: string): boolean {
-    const val = tableState.quickCreateValues.value[fieldName]
-    return val === true || val === 1 || val === '1' || val === 'true'
-}
-
-function onInputChange(field: ActionFieldSchema, event: Event): void {
-    const target = event.target
-    if (target instanceof HTMLInputElement && target.type === 'checkbox') {
-        tableState.quickCreateValues.value = {
-            ...tableState.quickCreateValues.value,
-            [field.name]: target.checked,
-        }
-        return
-    }
-    if (
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        target instanceof HTMLSelectElement
-    ) {
-        tableState.quickCreateValues.value = {
-            ...tableState.quickCreateValues.value,
-            [field.name]: target.value,
-        }
+function updateFieldValue(fieldName: string, value: unknown): void {
+    tableState.quickCreateValues.value = {
+        ...tableState.quickCreateValues.value,
+        [fieldName]: value,
     }
 }
 
@@ -126,74 +99,17 @@ async function onSubmit(): Promise<void> {
                     >*</span>
                 </label>
 
-                <select
-                    v-if="field.type === 'select'"
-                    :id="`tabula-qc-${tableState.schema.value.name}-${field.name}`"
+                <ActionFieldControl
                     :ref="(el) => setControlRef(index, el)"
-                    :value="getFieldString(field.name)"
+                    :control-id="`tabula-qc-${tableState.schema.value.name}-${field.name}`"
+                    :field="field"
+                    :values="tableState.quickCreateValues.value"
                     :disabled="tableState.isCreatingRow.value"
-                    :aria-invalid="Boolean(tableState.quickCreateErrors.value[field.name]?.length) ? 'true' : undefined"
-                    class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    @change="onInputChange(field, $event); onBlur(field.name)"
-                >
-                    <option value="">{{ field.placeholder ?? 'Select...' }}</option>
-                    <option
-                        v-for="option in resolveActionFieldOptions(field, tableState.quickCreateValues.value)"
-                        :key="option.value"
-                        :value="option.value"
-                    >
-                        {{ option.label }}
-                    </option>
-                </select>
-
-                <label
-                    v-else-if="field.type === 'checkbox'"
-                    class="inline-flex min-h-9 cursor-pointer items-center gap-2 text-sm text-tabula-text"
-                >
-                    <input
-                        :id="`tabula-qc-${tableState.schema.value.name}-${field.name}`"
-                        :ref="(el) => setControlRef(index, el)"
-                        type="checkbox"
-                        :checked="getFieldBoolean(field.name)"
-                        :disabled="tableState.isCreatingRow.value"
-                        class="h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                        @change="onInputChange(field, $event); onBlur(field.name)"
-                    />
-                    <span>{{ field.placeholder ?? field.label }}</span>
-                </label>
-
-                <input
-                    v-else
-                    :id="`tabula-qc-${tableState.schema.value.name}-${field.name}`"
-                    :ref="(el) => setControlRef(index, el)"
-                    :type="
-                        field.type === 'number'
-                            ? 'number'
-                            : field.type === 'date'
-                              ? 'date'
-                              : 'text'
-                    "
-                    :value="getFieldString(field.name)"
-                    :placeholder="field.placeholder ?? field.label"
-                    :disabled="tableState.isCreatingRow.value"
-                    :aria-invalid="Boolean(tableState.quickCreateErrors.value[field.name]?.length) ? 'true' : undefined"
-                    class="min-h-9 rounded-md border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    :class="
-                        tableState.quickCreateErrors.value[field.name]?.length
-                            ? 'border-tabula-danger'
-                            : 'border-tabula-border'
-                    "
-                    @input="onInputChange(field, $event)"
+                    :error="tableState.quickCreateErrors.value[field.name]?.[0]"
+                    variant="quick-create"
+                    @update:value="updateFieldValue(field.name, $event)"
                     @blur="onBlur(field.name)"
                 />
-
-                <p
-                    v-if="tableState.quickCreateErrors.value[field.name]?.[0]"
-                    role="alert"
-                    class="text-xs text-tabula-danger"
-                >
-                    {{ tableState.quickCreateErrors.value[field.name]?.[0] }}
-                </p>
             </div>
 
             <div class="flex items-center gap-2">

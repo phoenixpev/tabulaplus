@@ -42,16 +42,13 @@ import {
 } from '@tanstack/vue-table'
 import {
     computeDateWindowRange,
-    formatDate,
-    formatNumber,
     formatUtcIsoDate,
     shiftDateWindowRange,
     toIsoDateString,
     translate,
 } from '../formatters'
 import { useTabulaContext } from '../plugin'
-import { resolveRegisteredCellComponent } from '../registry/componentRegistry'
-import { resolveRegisteredViewModeComponent } from '../registry/viewModeRegistry'
+import { resolveComponentFromRegistries } from '../registry/unwrapComponent'
 import { createDefaultHttpClient } from '../transports/httpClient'
 import { resolveTransport } from '../transports/resolveTransport'
 import {
@@ -60,8 +57,26 @@ import {
     buildTableGetUrl,
     generateIdempotencyKey,
 } from '../transports/types'
-import { formatRowsForClipboard } from '../utils/clipboard'
+import {
+    mergeColumnOrder,
+    resolveInitialOrder,
+    resolveInitialPinning,
+    resolveInitialVisibility,
+    toTanStackPinning,
+} from '../utils/columnPreferences'
+import { copyTextToClipboard, formatRowsForClipboard } from '../utils/clipboard'
+import { escapeSelectorAttr, isTypingTarget, readDocumentHidden } from '../utils/dom'
+import { formatFilterChipValue } from '../utils/filterChips'
 import { resolveModePerPageConfig } from '../utils/gridPagination'
+import { getColumnPinZone } from '../utils/gridPinning'
+import { isAbortError } from '../utils/http'
+import { parseNumericPx } from '../utils/layout'
+import {
+    cleanFilterMap,
+    cloneQueryState,
+    isEmptyFilterValue,
+    resetFingerprint,
+} from '../utils/queryState'
 import { sanitizeSafeUrl } from '../utils/url'
 import {
     computeScrollTopForRow,
@@ -89,7 +104,6 @@ import type {
     ColumnSchema,
     DatePeriod,
     FilterOption,
-    FilterSchema,
     IncludeSection,
     PinPosition,
     TableDensity,
@@ -105,7 +119,6 @@ import type {
 } from '../types/state'
 import type { TransportConnection } from '../types/transport'
 import type {
-    ColumnPinningPreference,
     CreateSnapshotResponse,
     DeleteViewResponse,
     FilterOptionsResponse,
@@ -133,6 +146,9 @@ import { useTableImport } from './useTableImport'
 import { tableLinkBus } from './useTableLinkBus'
 import { parseUrlQueryState, useUrlStateCoordinator } from './useUrlStateCoordinator'
 
+const warnedMissingCellKeys = new Set<string>()
+const warnedMissingViewKeys = new Set<string>()
+
 export const serverTableFeatures: ServerTableFeatures = tableFeatures({
     rowPaginationFeature,
     rowSortingFeature,
@@ -148,146 +164,6 @@ export const serverTableFeatures: ServerTableFeatures = tableFeatures({
     rowSelectionFeature,
     columnMeta: {} as ServerTableColumnMeta,
 })
-
-function isAbortError(error: unknown): boolean {
-    if (error instanceof DOMException && error.name === 'AbortError') {
-        return true
-    }
-    return error instanceof Error && error.name === 'AbortError'
-}
-
-function cloneQueryState(state: TableQueryState): TableQueryState {
-    return {
-        page: state.page,
-        cursor: state.cursor,
-        per_page: state.per_page,
-        sort: state.sort.map((clause) => ({ ...clause })),
-        search: state.search,
-        filters: { ...state.filters },
-        tab: state.tab,
-        filter_presets: [...state.filter_presets],
-        group_by: state.group_by,
-        view: state.view,
-        mode: state.mode,
-        now: state.now,
-        timezone: state.timezone,
-        ...(state.date_start !== undefined ? { date_start: state.date_start } : {}),
-        ...(state.date_end !== undefined ? { date_end: state.date_end } : {}),
-        ...(state.date_period !== undefined ? { date_period: state.date_period } : {}),
-    }
-}
-
-function isEmptyFilterValue(value: unknown): boolean {
-    if (value === null || value === undefined || value === '') {
-        return true
-    }
-    if (Array.isArray(value)) {
-        return value.length === 0
-    }
-    if (typeof value === 'object') {
-        if ('combinator' in value && 'rules' in value && Array.isArray((value as { rules: unknown }).rules)) {
-            return (value as { rules: unknown[] }).rules.length === 0
-        }
-        return Object.values(value).every(
-            (entry) => entry === null || entry === undefined || entry === '',
-        )
-    }
-    return false
-}
-
-function cleanFilterMap(filters: Record<string, FilterValue>): Record<string, FilterValue> {
-    const cleaned: Record<string, FilterValue> = {}
-    for (const [key, val] of Object.entries(filters)) {
-        if (!isEmptyFilterValue(val)) {
-            cleaned[key] = val
-        }
-    }
-    return cleaned
-}
-
-function toTanStackPinning(pinned: ColumnPinningPreference): ColumnPinningState {
-    return {
-        start: [...pinned.left],
-        end: [...pinned.right],
-    }
-}
-
-function resolveInitialVisibility(payload: TableInitialPayload): ColumnVisibilityState {
-    const visibleList = payload.dynamic.preferences.columns.visible
-    const hasPrefVisible = Array.isArray(visibleList) && visibleList.length > 0
-    const visibleSet = new Set(visibleList)
-
-    const map: ColumnVisibilityState = {}
-    for (const col of payload.schema.columns) {
-        map[col.key] = hasPrefVisible ? visibleSet.has(col.key) : !col.hidden_by_default
-    }
-    return map
-}
-
-function resolveInitialOrder(payload: TableInitialPayload): ColumnOrderState {
-    const prefOrder = payload.dynamic.preferences.columns.order
-    const schemaKeys = payload.schema.columns.map((col) => col.key)
-
-    if (!Array.isArray(prefOrder) || prefOrder.length === 0) {
-        return schemaKeys
-    }
-
-    const validSet = new Set(schemaKeys)
-    const ordered = prefOrder.filter((key) => validSet.has(key))
-    for (const key of schemaKeys) {
-        if (!ordered.includes(key)) {
-            ordered.push(key)
-        }
-    }
-    return ordered
-}
-
-function resolveInitialPinning(payload: TableInitialPayload): ColumnPinningState {
-    const prefPinned = payload.dynamic.preferences.columns.pinned
-    if (prefPinned.left.length > 0 || prefPinned.right.length > 0) {
-        return toTanStackPinning(prefPinned)
-    }
-
-    const start: string[] = []
-    const end: string[] = []
-    for (const col of payload.schema.columns) {
-        if (col.default_pin === 'left') {
-            start.push(col.key)
-        } else if (col.default_pin === 'right') {
-            end.push(col.key)
-        }
-    }
-    return { start, end }
-}
-
-function parseNumericSize(value: string | null | undefined): number | undefined {
-    if (!value) {
-        return undefined
-    }
-    const match = /^(\d+(?:\.\d+)?)(?:px)?$/.exec(value.trim())
-    if (!match?.[1]) {
-        return undefined
-    }
-    const parsed = Number(match[1])
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
-}
-
-function resetFingerprint(state: TableQueryState): string {
-    return JSON.stringify({
-        per_page: state.per_page,
-        sort: state.sort,
-        search: state.search,
-        filters: state.filters,
-        tab: state.tab,
-        filter_presets: state.filter_presets,
-        group_by: state.group_by,
-        view: state.view,
-        mode: state.mode,
-        date_start: state.date_start ?? null,
-        date_end: state.date_end ?? null,
-        date_period: state.date_period ?? null,
-    })
-}
 
 function mergeRowsByKey<TRow extends TableRow>(
     existing: readonly TRow[],
@@ -311,7 +187,10 @@ function mergeRowsByKey<TRow extends TableRow>(
 }
 
 function rowSignature(row: TableRow): string {
-    return `${row._version ?? ''}|${JSON.stringify(row.cells)}`
+    if (row._version !== undefined && row._version !== null && row._version !== '') {
+        return String(row._version)
+    }
+    return JSON.stringify(row.cells)
 }
 
 function readDeepLinkParam(
@@ -354,114 +233,6 @@ function extractInitialPinnedRowCache<TRow extends TableRow>(
         }
     }
     return cache
-}
-
-function formatFilterChipValue(
-    filter: FilterSchema,
-    value: FilterValue,
-    schema: TableSchema,
-    cachedOptions?: readonly FilterOption[],
-): string {
-    const lookupOptions =
-        cachedOptions && cachedOptions.length > 0 ? cachedOptions : (filter.options ?? [])
-
-    if (typeof value === 'boolean') {
-        return value
-            ? translate(schema, undefined, 'filters.yes')
-            : translate(schema, undefined, 'filters.no')
-    }
-
-    if (typeof value === 'string' || typeof value === 'number') {
-        const strVal = String(value)
-        if (filter.type === 'boolean') {
-            if (strVal === '1' || strVal === 'true') {
-                return translate(schema, undefined, 'filters.yes')
-            }
-            if (strVal === '0' || strVal === 'false') {
-                return translate(schema, undefined, 'filters.no')
-            }
-        }
-        if (filter.type === 'trashed') {
-            if (strVal === 'with') {
-                return translate(schema, undefined, 'filters.with_trashed')
-            }
-            if (strVal === 'only') {
-                return translate(schema, undefined, 'filters.only_trashed')
-            }
-        }
-        if (filter.type === 'has_relation') {
-            if (strVal === 'has') {
-                return 'Has relation'
-            }
-            if (strVal === 'doesnt_have') {
-                return 'Without relation'
-            }
-        }
-        const matched = lookupOptions.find((opt) => opt.value === strVal)
-        return matched ? matched.label : strVal
-    }
-
-    if (Array.isArray(value)) {
-        return value
-            .map((entry) => {
-                const matched = lookupOptions.find((opt) => opt.value === entry)
-                return matched ? matched.label : String(entry)
-            })
-            .join(', ')
-    }
-
-    if (value !== null && typeof value === 'object') {
-        const obj = value as Record<string, unknown>
-        if (typeof obj['preset'] === 'string') {
-            return translate(schema, undefined, `filters.presets.${obj['preset']}`)
-        }
-        if ('from' in obj || 'to' in obj) {
-            const from =
-                typeof obj['from'] === 'string' && obj['from'] !== ''
-                    ? formatDate(obj['from'], {
-                          locale: schema.locale,
-                          timezone: schema.timezone,
-                      })
-                    : '…'
-            const to =
-                typeof obj['to'] === 'string' && obj['to'] !== ''
-                    ? formatDate(obj['to'], {
-                          locale: schema.locale,
-                          timezone: schema.timezone,
-                      })
-                    : '…'
-            return `${from} → ${to}`
-        }
-        if ('min' in obj || 'max' in obj) {
-            const min =
-                obj['min'] !== undefined && obj['min'] !== ''
-                    ? formatNumber(Number(obj['min']), { locale: schema.locale })
-                    : '…'
-            const max =
-                obj['max'] !== undefined && obj['max'] !== ''
-                    ? formatNumber(Number(obj['max']), { locale: schema.locale })
-                    : '…'
-            return `${min} – ${max}`
-        }
-        if ('op' in obj && 'count' in obj) {
-            const opSymbol = obj['op'] === 'gte' ? '>=' : obj['op'] === 'lte' ? '<=' : '='
-            return `${opSymbol} ${String(obj['count'])}`
-        }
-        if ('combinator' in obj && Array.isArray(obj['rules'])) {
-            const comb = String(obj['combinator']).toUpperCase()
-            const count = obj['rules'].length
-            return `${count} ${count === 1 ? 'rule' : 'rules'} (${comb})`
-        }
-    }
-
-    return String(value)
-}
-
-function readDocumentHidden(): boolean {
-    if (typeof document === 'undefined') {
-        return false
-    }
-    return document.hidden === true || document.visibilityState === 'hidden'
 }
 
 export function useServerTable<
@@ -556,9 +327,12 @@ export function useServerTable<
     let flashTimer: ReturnType<typeof setTimeout> | undefined
     let highlightTimer: ReturnType<typeof setTimeout> | undefined
     let hasPublishedLinkSelection = false
-    let prevRowSnapshots = new Map<string, string>(
-        initialSnapshot.data.map((row) => [row._key, rowSignature(row)]),
-    )
+    let prevRowSnapshots =
+        options.flashUpdatedRows === false
+            ? new Map<string, string>()
+            : new Map<string, string>(
+                  initialSnapshot.data.map((row) => [row._key, rowSignature(row)]),
+              )
 
     function clearPendingSearchTimer(): void {
         if (searchTimer !== undefined) {
@@ -656,7 +430,7 @@ export function useServerTable<
     }
 
     function resolveHeadlessViewportHeight(): number {
-        return parseNumericSize(liveSchema.value.max_height) ?? 600
+        return parseNumericPx(liveSchema.value.max_height) ?? 600
     }
 
     const initialVirtEnabled =
@@ -840,8 +614,8 @@ export function useServerTable<
             if (!col || !Number.isFinite(width) || width <= 0) {
                 continue
             }
-            const minPx = parseNumericSize(col.min_width) ?? 40
-            const maxPx = parseNumericSize(col.max_width) ?? 2000
+            const minPx = parseNumericPx(col.min_width) ?? 40
+            const maxPx = parseNumericPx(col.max_width) ?? 2000
             nextSizing[key] = Math.min(Math.max(width, minPx), Math.max(minPx, maxPx))
         }
         columnSizing.value = nextSizing
@@ -902,6 +676,10 @@ export function useServerTable<
                 }
             }
         },
+    })
+
+    onScopeDispose(() => {
+        rawConnection.dispose?.()
     })
 
     const virtualTotal = computed<number>(() => {
@@ -1065,43 +843,95 @@ export function useServerTable<
         ensureChunksForRange(nextRange.renderStart, nextRange.renderEnd)
     }
 
-    const connection: TransportConnection<TableRow<TCells>> = {
-        ...rawConnection,
-        patchRow(rowKey, nextRow) {
-            rawConnection.patchRow(rowKey, nextRow)
-            if (isVirtualized.value) {
-                const cSize = virtualChunkSize.value
-                let patchedAny = false
-                for (const [chunkIdx, chunkRows] of chunkCache.entries()) {
-                    const rowIdx = chunkRows.findIndex((row) => row._key === rowKey)
-                    if (rowIdx >= 0) {
-                        chunkCache.set(
-                            chunkIdx,
-                            chunkRows.map((row) => (row._key === rowKey ? nextRow : row)),
-                        )
+    function applyPatchedRowsLocally(
+        updatesByKey: ReadonlyMap<string, TableRow<TCells>>,
+    ): void {
+        if (isVirtualized.value) {
+            const cSize = virtualChunkSize.value
+            let patchedAny = false
+            for (const [chunkIdx, chunkRows] of chunkCache.entries()) {
+                let chunkChanged = false
+                const nextChunk = chunkRows.map((row, rowIdx) => {
+                    const replacement = updatesByKey.get(row._key)
+                    if (replacement !== undefined) {
+                        chunkChanged = true
                         registeredScroller?.invalidateMeasurement?.({
                             index: chunkIdx * cSize + rowIdx,
                         })
-                        patchedAny = true
+                        return replacement
                     }
-                }
-                if (patchedAny) {
-                    chunkCacheVersion.value++
-                }
-            }
-            if (accumulatedRows.value.some((row) => row._key === rowKey)) {
-                accumulatedRows.value = accumulatedRows.value.map((row) =>
-                    row._key === rowKey ? nextRow : row,
-                )
-            }
-            if (rowKey in pinnedRowCache.value) {
-                pinnedRowCache.value = {
-                    ...pinnedRowCache.value,
-                    [rowKey]: nextRow,
+                    return row
+                })
+                if (chunkChanged) {
+                    chunkCache.set(chunkIdx, nextChunk)
+                    patchedAny = true
                 }
             }
-            prevRowSnapshots.set(rowKey, rowSignature(nextRow))
+            if (patchedAny) {
+                chunkCacheVersion.value++
+            }
+        }
+
+        let accChanged = false
+        const nextAcc = accumulatedRows.value.map((row) => {
+            const replacement = updatesByKey.get(row._key)
+            if (replacement !== undefined) {
+                accChanged = true
+                return replacement
+            }
+            return row
+        })
+        if (accChanged) {
+            accumulatedRows.value = nextAcc
+        }
+
+        let nextPinned: Record<string, TableRow<TCells>> | null = null
+        for (const [key, replacement] of updatesByKey.entries()) {
+            if (Object.hasOwn(pinnedRowCache.value, key)) {
+                nextPinned ??= { ...pinnedRowCache.value }
+                nextPinned[key] = replacement
+            }
+        }
+        if (nextPinned !== null) {
+            pinnedRowCache.value = nextPinned
+        }
+
+        if (options.flashUpdatedRows !== false) {
+            for (const [key, replacement] of updatesByKey.entries()) {
+                prevRowSnapshots.set(key, rowSignature(replacement))
+            }
+        }
+    }
+
+    function patchRows(nextRows: readonly TableRow<TCells>[]): void {
+        if (nextRows.length === 0) {
+            return
+        }
+        if (rawConnection.patchRows) {
+            rawConnection.patchRows(nextRows)
+        } else {
+            for (const nextRow of nextRows) {
+                rawConnection.patchRow(nextRow._key, nextRow)
+            }
+        }
+        const updatesByKey = new Map<string, TableRow<TCells>>()
+        for (const nextRow of nextRows) {
+            updatesByKey.set(nextRow._key, nextRow)
+        }
+        applyPatchedRowsLocally(updatesByKey)
+    }
+
+    const connection: TransportConnection<TableRow<TCells>> = {
+        ...rawConnection,
+        patchRow(rowKey, nextRow) {
+            if (nextRow._key === rowKey) {
+                patchRows([nextRow])
+                return
+            }
+            rawConnection.patchRow(rowKey, nextRow)
+            applyPatchedRowsLocally(new Map([[rowKey, nextRow]]))
         },
+        patchRows,
         insertRow(row, position = 'top') {
             rawConnection.insertRow?.(row, position)
             if (isVirtualized.value) {
@@ -1141,7 +971,9 @@ export function useServerTable<
                       ? [...accumulatedRows.value, row]
                       : [row, ...accumulatedRows.value]
             }
-            prevRowSnapshots.set(row._key, rowSignature(row))
+            if (options.flashUpdatedRows !== false) {
+                prevRowSnapshots.set(row._key, rowSignature(row))
+            }
         },
         async refresh(refreshOptions) {
             if (isVirtualized.value) {
@@ -1173,17 +1005,29 @@ export function useServerTable<
     })
 
     function mergeRowPinningWithRows(nextRows: readonly TableRow<TCells>[]): void {
+        if (rowPinning.value.top.length === 0 && rowPinning.value.bottom.length === 0) {
+            let hasIncomingPin = false
+            for (const row of nextRows) {
+                if (row._pinned === 'top' || row._pinned === 'bottom') {
+                    hasIncomingPin = true
+                    break
+                }
+            }
+            if (!hasIncomingPin) {
+                return
+            }
+        }
+
         const currentTop = new Set(rowPinning.value.top)
         const currentBottom = new Set(rowPinning.value.bottom)
-        const nextCache = { ...pinnedRowCache.value }
+        let nextCache: Record<string, TableRow<TCells>> | null = null
         let pinningChanged = false
-        let cacheChanged = false
 
         for (const row of nextRows) {
             if (currentTop.has(row._key) || currentBottom.has(row._key)) {
-                if (nextCache[row._key] !== row) {
+                if ((nextCache ?? pinnedRowCache.value)[row._key] !== row) {
+                    nextCache ??= { ...pinnedRowCache.value }
                     nextCache[row._key] = row
-                    cacheChanged = true
                 }
                 continue
             }
@@ -1193,19 +1037,19 @@ export function useServerTable<
             if (row._pinned === 'top') {
                 currentBottom.delete(row._key)
                 currentTop.add(row._key)
+                nextCache ??= { ...pinnedRowCache.value }
                 nextCache[row._key] = row
                 pinningChanged = true
-                cacheChanged = true
             } else if (row._pinned === 'bottom') {
                 currentTop.delete(row._key)
                 currentBottom.add(row._key)
+                nextCache ??= { ...pinnedRowCache.value }
                 nextCache[row._key] = row
                 pinningChanged = true
-                cacheChanged = true
             }
         }
 
-        if (cacheChanged) {
+        if (nextCache !== null) {
             pinnedRowCache.value = nextCache
         }
         if (pinningChanged) {
@@ -1251,9 +1095,12 @@ export function useServerTable<
                 rowPinning.value = extractInitialRowPinning(nextInitial.data)
                 pinnedRowCache.value = extractInitialPinnedRowCache(nextInitial.data)
             }
-            prevRowSnapshots = new Map(
-                nextInitial.data.map((row) => [row._key, rowSignature(row)]),
-            )
+            prevRowSnapshots =
+                options.flashUpdatedRows === false
+                    ? new Map()
+                    : new Map(
+                          nextInitial.data.map((row) => [row._key, rowSignature(row)]),
+                      )
             if (nextIsVirtualized) {
                 setCachedChunk(0, nextInitial.data)
                 resetVirtualScrollPosition()
@@ -1406,26 +1253,40 @@ export function useServerTable<
         },
     )
 
+    const virtualChunkSpanKey = computed<string>(() => {
+        if (!isVirtualized.value || isLinkedEmpty.value) {
+            return 'off'
+        }
+        const total = virtualTotal.value
+        if (total === 0) {
+            return 'empty'
+        }
+        const range = renderRange.value
+        const cSize = virtualChunkSize.value
+        const firstChunk = Math.floor(Math.max(0, range.renderStart) / cSize)
+        const lastChunk = Math.floor(
+            Math.max(
+                0,
+                Math.min(total - 1, Math.max(range.renderStart, range.renderEnd - 1)),
+            ) / cSize,
+        )
+        return `${firstChunk}:${lastChunk}`
+    })
+
     const rows = computed<readonly TableRow<TCells>[]>(() => {
         if (isLinkedEmpty.value) {
             return []
         }
         if (isVirtualized.value) {
+            const spanKey = virtualChunkSpanKey.value
             const _v = chunkCacheVersion.value
             void _v
-            const total = virtualTotal.value
-            if (total === 0) {
+            if (spanKey === 'off' || spanKey === 'empty') {
                 return []
             }
-            const range = renderRange.value
-            const cSize = virtualChunkSize.value
-            const firstChunk = Math.floor(Math.max(0, range.renderStart) / cSize)
-            const lastChunk = Math.floor(
-                Math.max(
-                    0,
-                    Math.min(total - 1, Math.max(range.renderStart, range.renderEnd - 1)),
-                ) / cSize,
-            )
+            const sep = spanKey.indexOf(':')
+            const firstChunk = Number(spanKey.slice(0, sep))
+            const lastChunk = Number(spanKey.slice(sep + 1))
             const activeRows: TableRow<TCells>[] = []
             for (let chunkIdx = firstChunk; chunkIdx <= lastChunk; chunkIdx++) {
                 const chunk = chunkCache.get(chunkIdx)
@@ -1514,6 +1375,19 @@ export function useServerTable<
         onPerPageChange: (size) => setPerPage(size),
     })
 
+    function isRowDetailVersionMismatch(
+        detail: RowDetailPayload | undefined,
+        rowVersion: string | null,
+    ): boolean {
+        return (
+            detail !== undefined &&
+            rowVersion !== null &&
+            detail.version !== undefined &&
+            detail.version !== null &&
+            detail.version !== rowVersion
+        )
+    }
+
     async function fetchRowDetailsInternal(
         rowKey: string,
         force = false,
@@ -1526,11 +1400,9 @@ export function useServerTable<
 
         const existingRow = rows.value.find((row) => row._key === rowKey)
         const cached = rowDetailsCache.value[rowKey]
-        if (!force && cached !== undefined) {
-            const rowVer = existingRow?._version ?? null
-            if (rowVer === null || cached.version === undefined || cached.version === rowVer) {
-                return
-            }
+        const isVersionStale = isRowDetailVersionMismatch(cached, existingRow?._version ?? null)
+        if (!force && cached !== undefined && !isVersionStale) {
+            return
         }
 
         const existingCtrl = detailControllers.get(rowKey)
@@ -1554,9 +1426,25 @@ export function useServerTable<
 
         try {
             const url = buildRowDetailsUrl(template, rowKey)
-            const detail = await resolvedTransport.fetchRowDetails(url, controller.signal)
+            const bypassCache = force || isVersionStale
+            let detail = connection.fetchRowDetails
+                ? await connection.fetchRowDetails(
+                      url,
+                      controller.signal,
+                      bypassCache ? { force: true } : undefined,
+                  )
+                : await resolvedTransport.fetchRowDetails(url, controller.signal)
             if (detailControllers.get(rowKey) !== controller) {
                 return
+            }
+            if (!bypassCache && connection.fetchRowDetails) {
+                const latestRow = rows.value.find((row) => row._key === rowKey)
+                if (isRowDetailVersionMismatch(detail, latestRow?._version ?? null)) {
+                    detail = await connection.fetchRowDetails(url, controller.signal, { force: true })
+                    if (detailControllers.get(rowKey) !== controller) {
+                        return
+                    }
+                }
             }
             rowDetailsCache.value = {
                 ...rowDetailsCache.value,
@@ -1707,9 +1595,9 @@ export function useServerTable<
         >()
 
         for (const col of currentSchema.columns) {
-            const widthPx = parseNumericSize(col.width)
-            const minWidthPx = parseNumericSize(col.min_width)
-            const maxWidthPx = parseNumericSize(col.max_width)
+            const widthPx = parseNumericPx(col.width)
+            const minWidthPx = parseNumericPx(col.min_width)
+            const maxWidthPx = parseNumericPx(col.max_width)
 
             leafMap.set(
                 col.key,
@@ -1723,9 +1611,9 @@ export function useServerTable<
                     enableResizing: col.resizable ?? currentSchema.capabilities.column_resizing,
                     enableColumnFilter: false,
                     enableGlobalFilter: col.searchable,
-                    ...(widthPx !== undefined ? { size: widthPx } : {}),
-                    ...(minWidthPx !== undefined ? { minSize: minWidthPx } : {}),
-                    ...(maxWidthPx !== undefined ? { maxSize: maxWidthPx } : {}),
+                    ...(widthPx !== null ? { size: widthPx } : {}),
+                    ...(minWidthPx !== null ? { minSize: minWidthPx } : {}),
+                    ...(maxWidthPx !== null ? { maxSize: maxWidthPx } : {}),
                     meta: {
                         schema: col,
                         align: col.align,
@@ -1919,19 +1807,41 @@ export function useServerTable<
         columnResizeDirection: computed<ColumnResizeDirection>(() => liveSchema.value.dir),
         pageCount,
         rowCount,
-        state: computed(() => ({
-            pagination: paginationState.value,
-            sorting: sortingState.value,
-            columnFilters: columnFiltersState.value,
-            globalFilter: queryState.value.search,
-            columnVisibility: columnVisibility.value,
-            columnOrder: columnOrder.value,
-            columnPinning: columnPinning.value,
-            columnSizing: columnSizing.value,
-            expanded: expanded.value,
-            rowPinning: effectiveRowPinning.value,
-            rowSelection: rowSelection.value,
-        })),
+        state: {
+            get pagination() {
+                return paginationState.value
+            },
+            get sorting() {
+                return sortingState.value
+            },
+            get columnFilters() {
+                return columnFiltersState.value
+            },
+            get globalFilter() {
+                return queryState.value.search
+            },
+            get columnVisibility() {
+                return columnVisibility.value
+            },
+            get columnOrder() {
+                return columnOrder.value
+            },
+            get columnPinning() {
+                return columnPinning.value
+            },
+            get columnSizing() {
+                return columnSizing.value
+            },
+            get expanded() {
+                return expanded.value
+            },
+            get rowPinning() {
+                return effectiveRowPinning.value
+            },
+            get rowSelection() {
+                return rowSelection.value
+            },
+        },
         onPaginationChange: (updater) => {
             if (liveSchema.value.pagination_mode === 'none' || meta.value.mode === 'none') {
                 return
@@ -2384,7 +2294,11 @@ export function useServerTable<
             return
         }
 
-        connection.prefetchPage?.(nextState)
+        if (connection.prefetchPage) {
+            connection.prefetchPage(nextState)
+            return
+        }
+        resolvedTransport.prefetchPage?.(nextState)
     }
 
     watch(
@@ -2412,16 +2326,6 @@ export function useServerTable<
         columnOrder.value = [...keys]
     }
 
-    function getColumnPinZone(key: string): 'start' | 'end' | 'center' {
-        if (columnPinning.value.start.includes(key)) {
-            return 'start'
-        }
-        if (columnPinning.value.end.includes(key)) {
-            return 'end'
-        }
-        return 'center'
-    }
-
     function moveColumn(sourceKey: string, targetKey: string): void {
         if (!liveSchema.value.capabilities.column_ordering || sourceKey === targetKey) {
             return
@@ -2434,8 +2338,8 @@ export function useServerTable<
         if (sourceCol.meta?.['locked'] === true || targetCol.meta?.['locked'] === true) {
             return
         }
-        const sourceZone = getColumnPinZone(sourceKey)
-        const targetZone = getColumnPinZone(targetKey)
+        const sourceZone = getColumnPinZone(columnPinning.value, sourceKey)
+        const targetZone = getColumnPinZone(columnPinning.value, targetKey)
         if (sourceZone !== targetZone) {
             return
         }
@@ -2521,8 +2425,8 @@ export function useServerTable<
         if (!col) {
             return
         }
-        const minPx = parseNumericSize(col.min_width) ?? 80
-        const maxPx = parseNumericSize(col.max_width) ?? 480
+        const minPx = parseNumericPx(col.min_width) ?? 80
+        const maxPx = parseNumericPx(col.max_width) ?? 480
 
         let targetWidth = widthPx
         if (targetWidth === undefined) {
@@ -2556,13 +2460,7 @@ export function useServerTable<
         }
 
         const schemaKeys = liveSchema.value.columns.map((col) => col.key)
-        const schemaSet = new Set(schemaKeys)
-        const nextOrder = columnSet.columns.filter((key) => schemaSet.has(key))
-        for (const key of schemaKeys) {
-            if (!nextOrder.includes(key)) {
-                nextOrder.push(key)
-            }
-        }
+        const nextOrder = mergeColumnOrder(columnSet.columns, schemaKeys)
 
         columnVisibility.value = nextVisibility
         columnOrder.value = nextOrder
@@ -2978,17 +2876,8 @@ export function useServerTable<
                 { idempotencyKey: generateIdempotencyKey() },
             )
             const safeUrl = sanitizeSafeUrl(response.url)
-            if (
-                safeUrl &&
-                typeof navigator !== 'undefined' &&
-                navigator.clipboard &&
-                typeof navigator.clipboard.writeText === 'function'
-            ) {
-                try {
-                    await navigator.clipboard.writeText(safeUrl)
-                } catch {
-                    // Ignore clipboard permission denials cleanly.
-                }
+            if (safeUrl) {
+                await copyTextToClipboard(safeUrl)
             }
             return response
         } catch (err) {
@@ -3179,6 +3068,10 @@ export function useServerTable<
             return
         }
         const url = buildRowDetailsUrl(template, rowKey)
+        if (connection.prefetchRowDetails) {
+            connection.prefetchRowDetails(url)
+            return
+        }
         if (resolvedTransport.prefetchRowDetails) {
             resolvedTransport.prefetchRowDetails(url)
             return
@@ -3430,13 +3323,7 @@ export function useServerTable<
         }
 
         const target = event.target
-        if (
-            target instanceof HTMLElement &&
-            (target.tagName === 'INPUT' ||
-                target.tagName === 'TEXTAREA' ||
-                target.tagName === 'SELECT' ||
-                target.isContentEditable)
-        ) {
+        if (isTypingTarget(target)) {
             return
         }
         if (
@@ -3761,12 +3648,18 @@ export function useServerTable<
         return chips
     })
 
-    function resolveCellComponent(column: ColumnSchema): Component {
-        return resolveRegisteredCellComponent(
-            column.component.name,
-            options.components,
-            pluginContext.components,
-        )
+    function resolveCellComponent(column: ColumnSchema): Component | null {
+        return resolveComponentFromRegistries(column.component.name, {
+            local: options.components,
+            global: pluginContext.components,
+            builtIn: options.builtInCellComponents,
+            fallbackKey: 'tabula:text',
+            warnedKeys: warnedMissingCellKeys,
+            warningMessage: (name) =>
+                options.builtInCellComponents
+                    ? `[tabula] Unregistered cell component "${name}", falling back to "tabula:text".`
+                    : `[tabula] Unregistered cell component "${name}" (no built-in cell registry attached).`,
+        })
     }
 
     function setViewMode(key: string): void {
@@ -3888,17 +3781,23 @@ export function useServerTable<
         setDateWindow(range.start, range.end, targetPeriod)
     }
 
-    function resolveViewModeComponent(modeKey?: string): Component {
+    function resolveViewModeComponent(modeKey?: string): Component | null {
         const targetKey = modeKey ?? viewMode.value
         const matched = liveSchema.value.view_modes.find((m) => m.key === targetKey)
         const componentName =
             matched?.component ??
             (targetKey === 'table' ? 'tabula:view-table' : `tabula:view-${targetKey}`)
-        return resolveRegisteredViewModeComponent(
-            componentName,
-            options.views,
-            pluginContext.views,
-        )
+        return resolveComponentFromRegistries(componentName, {
+            local: options.views,
+            global: pluginContext.views,
+            builtIn: options.builtInViewModes,
+            fallbackKey: 'tabula:view-table',
+            warnedKeys: warnedMissingViewKeys,
+            warningMessage: (name) =>
+                options.builtInViewModes
+                    ? `[tabula] Unregistered view mode component "${name}", falling back to "tabula:view-table".`
+                    : `[tabula] Unregistered view mode component "${name}" (no built-in view registry attached).`,
+        })
     }
 
     const groupBy = computed<string | null>(() => queryState.value.group_by)
@@ -4110,17 +4009,7 @@ export function useServerTable<
             pluginContext.formatters,
         )
 
-        if (
-            typeof navigator !== 'undefined' &&
-            navigator.clipboard &&
-            typeof navigator.clipboard.writeText === 'function'
-        ) {
-            try {
-                await navigator.clipboard.writeText(formatted)
-            } catch {
-                // Ignore clipboard permission errors cleanly.
-            }
-        }
+        await copyTextToClipboard(formatted)
 
         return formatted
     }
@@ -4166,12 +4055,8 @@ export function useServerTable<
             }
             if (typeof document !== 'undefined') {
                 void nextTick(() => {
-                    const escapeAttr = (v: string): string =>
-                        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-                            ? CSS.escape(v)
-                            : v.replace(/["\\]/g, '\\$&')
                     const rowEl = document.querySelector<HTMLElement>(
-                        `[data-tabula-table="${escapeAttr(liveSchema.value.name)}"] [data-tabula-row="${escapeAttr(highlightKey)}"]`,
+                        `[data-tabula-table="${escapeSelectorAttr(liveSchema.value.name)}"] [data-tabula-row="${escapeSelectorAttr(highlightKey)}"]`,
                     )
                     rowEl?.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
                 })

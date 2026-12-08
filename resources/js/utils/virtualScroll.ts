@@ -1,7 +1,11 @@
-import type { ComputedRef, Ref } from 'vue'
 import type { TableDensity } from '../types/schema'
 import type { TableRow } from '../types/wire'
 import type { UseServerTableReturn } from '../types/components'
+
+/** Structural reactive value interface compatible with Vue `Ref<T>` and `ComputedRef<T>`. */
+export interface ReadonlyReactiveValue<T> {
+    readonly value: T
+}
 
 /**
  * Browsers cap single-element CSS heights (~33.5M px in Chromium/Blink and
@@ -277,11 +281,11 @@ export interface VirtualGridScroller {
 export interface VirtualGridBridge<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > {
-    readonly isVirtualized: ComputedRef<boolean>
-    readonly chunkSize: ComputedRef<number>
-    readonly total: ComputedRef<number>
-    readonly renderRange: Readonly<Ref<VirtualRenderRange>>
-    readonly cacheVersion: Readonly<Ref<number>>
+    readonly isVirtualized: ReadonlyReactiveValue<boolean>
+    readonly chunkSize: ReadonlyReactiveValue<number>
+    readonly total: ReadonlyReactiveValue<number>
+    readonly renderRange: ReadonlyReactiveValue<VirtualRenderRange>
+    readonly cacheVersion: ReadonlyReactiveValue<number>
     getLoadedRow: (rowIndex: number) => TableRow<TCells> | undefined
     syncRange: (range: VirtualRenderRange) => void
     registerScroller: (scroller: VirtualGridScroller) => () => void

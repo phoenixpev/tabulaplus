@@ -1,7 +1,7 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
 import { computed, defineAsyncComponent, nextTick, shallowRef, watch, type Component } from 'vue'
 import { useTabulaContext } from '../plugin'
-import { unwrapComponentEntry } from '../registry/componentRegistry'
+import { unwrapComponentEntry } from '../registry/unwrapComponent'
 import type {
     DataTableUiClasses,
     TableComponentEntry,
@@ -9,6 +9,12 @@ import type {
 } from '../types/components'
 import type { ActionSchema } from '../types/schema'
 import type { RowDetailPayload, RowDetailSection, TableInitialPayload, TableRow } from '../types/wire'
+import {
+    extractKeyValuePairs,
+    extractStats,
+    resolveSectionComponentProps,
+    resolveSubTableKey,
+} from '../utils/rowDetail'
 import { ACTION_VARIANT_CLASSES } from './rowHelpers'
 
 const EmbeddedDataTable = defineAsyncComponent(() => import('@tabula/components/DataTable.vue'))
@@ -87,18 +93,6 @@ const visibleSections = computed<readonly RowDetailSection[]>(() => {
     return all.filter((sec) => !sec.tab || sec.tab === selectedTab.value)
 })
 
-function resolveSubTableKey(section: RowDetailSection): string {
-    const subTableKey = section.data['sub_table_key']
-    if (typeof subTableKey === 'string' && subTableKey !== '') {
-        return subTableKey
-    }
-    const subTable = section.data['sub_table']
-    if (typeof subTable === 'string' && subTable !== '') {
-        return subTable
-    }
-    return section.key
-}
-
 const unreferencedSubTables = computed<Array<[string, TableInitialPayload]>>(() => {
     const subTables = detail.value?.sub_tables
     if (!subTables) {
@@ -112,68 +106,6 @@ const unreferencedSubTables = computed<Array<[string, TableInitialPayload]>>(() 
     }
     return Object.entries(subTables).filter(([key]) => !referenced.has(key))
 })
-
-interface KeyValuePair {
-    label: string
-    value: string
-}
-
-interface StatItem {
-    label: string
-    value: string
-    helper?: string | undefined
-}
-
-function formatDetailValue(value: unknown): string {
-    if (value === null || value === undefined || value === '') {
-        return '—'
-    }
-    if (typeof value === 'boolean') {
-        return value ? 'Yes' : 'No'
-    }
-    if (typeof value === 'object') {
-        return JSON.stringify(value)
-    }
-    return String(value)
-}
-
-function extractKeyValuePairs(data: Record<string, unknown>): KeyValuePair[] {
-    const items = data['items'] ?? data['fields']
-    if (Array.isArray(items)) {
-        return items
-            .filter((entry): entry is Record<string, unknown> => entry !== null && typeof entry === 'object')
-            .map((entry) => ({
-                label: String(entry['label'] ?? entry['key'] ?? ''),
-                value: formatDetailValue(entry['value']),
-            }))
-    }
-    const entriesObj = data['entries']
-    const source =
-        entriesObj !== null && typeof entriesObj === 'object' && !Array.isArray(entriesObj)
-            ? (entriesObj as Record<string, unknown>)
-            : data
-    return Object.entries(source).map(([label, val]) => ({
-        label,
-        value: formatDetailValue(val),
-    }))
-}
-
-function extractStats(data: Record<string, unknown>): StatItem[] {
-    const items = data['items'] ?? data['stats']
-    if (Array.isArray(items)) {
-        return items
-            .filter((entry): entry is Record<string, unknown> => entry !== null && typeof entry === 'object')
-            .map((entry) => ({
-                label: String(entry['label'] ?? ''),
-                value: formatDetailValue(entry['value']),
-                helper: typeof entry['helper'] === 'string' ? entry['helper'] : undefined,
-            }))
-    }
-    return Object.entries(data).map(([label, val]) => ({
-        label,
-        value: formatDetailValue(val),
-    }))
-}
 
 function resolveSectionSubTable(section: RowDetailSection): TableInitialPayload | null {
     const inlinePayload = section.data['payload']
@@ -194,13 +126,6 @@ function resolveSectionComponent(section: RowDetailSection): Component | null {
     }
     const entry = components?.[name] ?? plugin.components[name]
     return entry ? unwrapComponentEntry(entry) : null
-}
-
-function resolveSectionComponentProps(section: RowDetailSection): Record<string, unknown> {
-    const raw = section.data['props']
-    return raw !== null && typeof raw === 'object' && !Array.isArray(raw)
-        ? (raw as Record<string, unknown>)
-        : {}
 }
 
 async function onDetailAction(action: ActionSchema): Promise<void> {

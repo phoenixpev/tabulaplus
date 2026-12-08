@@ -1,6 +1,11 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
 import { computed, onMounted, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
-import { ACTION_VARIANT_CLASSES, buildRowCellProps } from '../components/rowHelpers'
+import {
+    ACTION_VARIANT_CLASSES,
+    buildRowCellProps,
+    getVisibleRowActions as filterVisibleRowActions,
+    resolveRowActionLabel,
+} from '../components/rowHelpers'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type {
@@ -10,6 +15,7 @@ import type {
 } from '../types/components'
 import type { ActionSchema, ColumnSchema } from '../types/schema'
 import type { TableRow } from '../types/wire'
+import { resolveMetaColumns, resolveTitleColumn } from '../utils/viewColumns'
 
 interface MapViewProps {
     lat_column?: string | undefined
@@ -28,45 +34,24 @@ const pinIcon = computed(() => resolveIcon('mapPin', plugin.icons))
 const selectedRowKey = shallowRef<string | null>(null)
 let adapterInstance: TabulaMapAdapterInstance | null = null
 
-function findCol(key: string | undefined): ColumnSchema | null {
-    if (!key) {
-        return null
-    }
-    return props.schema.columns.find((col) => col.key === key) ?? null
-}
-
 const latKey = computed(() => props.viewProps?.lat_column ?? 'lat')
 const lngKey = computed(() => props.viewProps?.lng_column ?? 'lng')
 
-const titleColumn = computed<ColumnSchema | null>(() => {
-    const explicit = findCol(props.viewProps?.title_column)
-    if (explicit) {
-        return explicit
-    }
-    return (
-        props.schema.columns.find(
-            (col) => col.key !== latKey.value && col.key !== lngKey.value && col.mobile_primary,
-        ) ??
-        props.schema.columns.find((col) => col.key !== latKey.value && col.key !== lngKey.value) ??
-        null
-    )
-})
+const titleColumn = computed<ColumnSchema | null>(() =>
+    resolveTitleColumn(props.schema.columns, {
+        explicitKey: props.viewProps?.title_column,
+        excludedKeys: [latKey.value, lngKey.value],
+        fallbackToFirst: false,
+    }),
+)
 
-const popupColumns = computed<readonly ColumnSchema[]>(() => {
-    if (Array.isArray(props.viewProps?.popup_columns) && props.viewProps.popup_columns.length > 0) {
-        return props.viewProps.popup_columns
-            .map((key) => findCol(key))
-            .filter((col): col is ColumnSchema => col !== null)
-    }
-    return props.schema.columns
-        .filter(
-            (col) =>
-                col.key !== latKey.value &&
-                col.key !== lngKey.value &&
-                col.key !== titleColumn.value?.key,
-        )
-        .slice(0, 4)
-})
+const popupColumns = computed<readonly ColumnSchema[]>(() =>
+    resolveMetaColumns(props.schema.columns, {
+        explicitKeys: props.viewProps?.popup_columns,
+        excludedKeys: [latKey.value, lngKey.value, titleColumn.value?.key],
+        limit: 4,
+    }),
+)
 
 const pins = computed<readonly MapPinItem<TCells>[]>(() => {
     const list: MapPinItem<TCells>[] = []
@@ -191,22 +176,7 @@ function buildCellProps(row: TableRow<TCells>, col: ColumnSchema) {
 }
 
 function getVisibleRowActions(row: TableRow<TCells>): ActionSchema[] {
-    const allowed = row._actions
-    const visible: ActionSchema[] = []
-    for (const item of props.schema.row_actions) {
-        if (item.type === 'group') {
-            visible.push(
-                ...item.actions.filter(
-                    (child) => allowed === undefined || allowed.includes(child.key),
-                ),
-            )
-            continue
-        }
-        if (allowed === undefined || allowed.includes(item.key)) {
-            visible.push(item)
-        }
-    }
-    return visible
+    return filterVisibleRowActions(props.schema.row_actions, row)
 }
 </script>
 
@@ -325,7 +295,7 @@ function getVisibleRowActions(row: TableRow<TCells>): ActionSchema[] {
                     :class="ACTION_VARIANT_CLASSES[action.variant]"
                     @click="triggerRowAction(action, selectedPin.row)"
                 >
-                    {{ selectedPin.row._action_meta?.[action.key]?.label ?? action.label }}
+                    {{ resolveRowActionLabel(action, selectedPin.row) }}
                 </button>
             </div>
         </div>

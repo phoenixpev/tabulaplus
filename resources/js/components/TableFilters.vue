@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { useOutsideDismiss } from '../composables/useOutsideDismiss'
 import { isMinimalTheme, translate } from '../formatters'
 import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses, FilterSlotProps } from '../types/components'
@@ -60,50 +61,29 @@ const openAsyncKey = shallowRef<string | null>(null)
 const asyncPageNumbers = ref<Record<string, number>>({})
 const asyncTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
-function handleDocumentClick(event: MouseEvent): void {
-    if (openAsyncKey.value === null) {
-        return
-    }
-    const target = event.target
-    if (target instanceof Node && filterRootRef.value?.contains(target)) {
-        const insideOpenFilter =
-            target instanceof Element &&
-            target.closest(`[data-tabula-filter="${openAsyncKey.value}"]`)
-        if (insideOpenFilter) {
-            return
-        }
-    }
-    openAsyncKey.value = null
-}
-
-function handleDocumentKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape' && openAsyncKey.value !== null) {
-        openAsyncKey.value = null
-    }
-}
-
-watch(openAsyncKey, (key) => {
-    if (typeof document === 'undefined') {
-        return
-    }
-    if (key !== null) {
-        document.addEventListener('click', handleDocumentClick)
-        document.addEventListener('keydown', handleDocumentKeydown)
-    } else {
-        document.removeEventListener('click', handleDocumentClick)
-        document.removeEventListener('keydown', handleDocumentKeydown)
-    }
-})
+useOutsideDismiss(
+    () => openAsyncKey.value !== null,
+    {
+        isInside: (target) => {
+            if (!(target instanceof Node) || !filterRootRef.value?.contains(target)) {
+                return false
+            }
+            return (
+                target instanceof Element &&
+                target.closest(`[data-tabula-filter="${openAsyncKey.value ?? ''}"]`) !== null
+            )
+        },
+        onDismiss: () => {
+            openAsyncKey.value = null
+        },
+    },
+)
 
 onScopeDispose(() => {
     for (const timer of asyncTimers.values()) {
         clearTimeout(timer)
     }
     asyncTimers.clear()
-    if (typeof document !== 'undefined') {
-        document.removeEventListener('click', handleDocumentClick)
-        document.removeEventListener('keydown', handleDocumentKeydown)
-    }
 })
 
 watch(

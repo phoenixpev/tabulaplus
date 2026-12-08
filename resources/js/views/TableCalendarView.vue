@@ -1,9 +1,10 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
 import { computed, shallowRef, watch } from 'vue'
-import { navigateToRowUrl } from '../components/rowHelpers'
+import { handleRowSurfaceClick } from '../components/rowHelpers'
 import {
     compareRowsChronologically,
     computeDateWindowRange,
+    formatUtcIsoDate,
     isMinimalTheme,
     toIsoDateString,
     translate,
@@ -11,8 +12,17 @@ import {
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { ViewModeComponentProps } from '../types/components'
-import type { ColumnSchema, SemanticTone } from '../types/schema'
+import type { ColumnSchema } from '../types/schema'
 import type { TableRow } from '../types/wire'
+import {
+    buildCalendarVisibleDays,
+    buildWeekdayHeaders,
+    resolveCalendarPeriodTitle,
+    stepCalendarAnchor,
+    type CalendarDayCell,
+} from '../utils/dateWindow'
+import { isSemanticTone, PILL_TONE_CLASSES } from '../utils/styles'
+import { resolveDateColumn, resolveTitleColumn } from '../utils/viewColumns'
 
 type CalendarMode = 'month' | 'week' | 'day'
 
@@ -23,15 +33,6 @@ interface CalendarViewProps {
     tone_column?: string | undefined
     default_mode?: CalendarMode | undefined
     reschedule_interaction?: string | undefined
-}
-
-const TONE_PILL_CLASSES: Record<SemanticTone, string> = {
-    neutral: 'bg-slate-100 text-slate-800 border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-600',
-    info: 'bg-sky-100 text-sky-900 border-sky-300 dark:bg-sky-900/50 dark:text-sky-100 dark:border-sky-700',
-    success: 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-900/50 dark:text-emerald-100 dark:border-emerald-700',
-    warning: 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-900/50 dark:text-amber-100 dark:border-amber-700',
-    danger: 'bg-rose-100 text-rose-900 border-rose-300 dark:bg-rose-900/50 dark:text-rose-100 dark:border-rose-700',
-    muted: 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700',
 }
 
 const props = defineProps<ViewModeComponentProps<TCells, CalendarViewProps>>()
@@ -50,39 +51,16 @@ const draggedRowKey = shallowRef<string | null>(null)
 
 const isMinimal = computed(() => isMinimalTheme(props.schema))
 
-function findCol(key: string | undefined): ColumnSchema | null {
-    if (!key) {
-        return null
-    }
-    return props.schema.columns.find((col) => col.key === key) ?? null
-}
+const dateColumn = computed<ColumnSchema | null>(() =>
+    resolveDateColumn(props.schema.columns, props.viewProps?.date_column),
+)
 
-const dateColumn = computed<ColumnSchema | null>(() => {
-    const explicit = findCol(props.viewProps?.date_column)
-    if (explicit) {
-        return explicit
-    }
-    return (
-        props.schema.columns.find(
-            (col) =>
-                col.component.name === 'tabula:date' ||
-                col.component.name === 'tabula:editable-date',
-        ) ?? null
-    )
-})
-
-const titleColumn = computed<ColumnSchema | null>(() => {
-    const explicit = findCol(props.viewProps?.title_column)
-    if (explicit) {
-        return explicit
-    }
-    return (
-        props.schema.columns.find((col) => col.key !== dateColumn.value?.key && col.mobile_primary) ??
-        props.schema.columns.find((col) => col.key !== dateColumn.value?.key) ??
-        props.schema.columns[0] ??
-        null
-    )
-})
+const titleColumn = computed<ColumnSchema | null>(() =>
+    resolveTitleColumn(props.schema.columns, {
+        explicitKey: props.viewProps?.title_column,
+        excludedKeys: [dateColumn.value?.key],
+    }),
+)
 
 const rescheduleInteraction = computed<string>(
     () => props.viewProps?.reschedule_interaction ?? 'update',
@@ -98,18 +76,6 @@ const sortedRows = computed<readonly TableRow<TCells>[]>(() =>
 
 function toIsoDayKey(raw: unknown): string | null {
     return toIsoDateString(raw)
-}
-
-function parseUtcDate(isoDay: string): Date {
-    const [yStr, mStr, dStr] = isoDay.split('-')
-    return new Date(Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr)))
-}
-
-function formatUtcDay(date: Date): string {
-    const y = date.getUTCFullYear()
-    const m = String(date.getUTCMonth() + 1).padStart(2, '0')
-    const d = String(date.getUTCDate()).padStart(2, '0')
-    return `${y}-${m}-${d}`
 }
 
 function resolveInitialMode(): CalendarMode {
@@ -170,94 +136,21 @@ watch(
     },
 )
 
-const periodTitle = computed(() => {
-    const win = props.meta.date_window
-    if (
-        win &&
-        win.label &&
-        (!props.table.queryState.value.date_start ||
-            props.table.queryState.value.date_start === win.start) &&
-        win.period === calendarMode.value
-    ) {
-        return win.label
-    }
-    const date = parseUtcDate(anchorDay.value)
-    if (calendarMode.value === 'day') {
-        return new Intl.DateTimeFormat(props.schema.locale || 'en', {
-            weekday: 'short',
-            month: 'short',
-            day: 'numeric',
-            year: 'numeric',
-            timeZone: 'UTC',
-        }).format(date)
-    }
-    return new Intl.DateTimeFormat(props.schema.locale || 'en', {
-        month: 'long',
-        year: 'numeric',
-        timeZone: 'UTC',
-    }).format(date)
-})
+const periodTitle = computed(() =>
+    resolveCalendarPeriodTitle({
+        mode: calendarMode.value,
+        anchorDay: anchorDay.value,
+        locale: props.schema.locale || 'en',
+        metaWindow: props.meta.date_window,
+        queryDateStart: props.table.queryState.value.date_start,
+    }),
+)
 
-const weekdayHeaders = computed<string[]>(() => {
-    const baseSunday = new Date(Date.UTC(2026, 0, 4)) // Sunday
-    const fmt = new Intl.DateTimeFormat(props.schema.locale || 'en', {
-        weekday: 'short',
-        timeZone: 'UTC',
-    })
-    return Array.from({ length: 7 }, (_, i) => {
-        const d = new Date(baseSunday)
-        d.setUTCDate(baseSunday.getUTCDate() + i)
-        return fmt.format(d)
-    })
-})
+const weekdayHeaders = computed<string[]>(() => buildWeekdayHeaders(props.schema.locale || 'en'))
 
-interface CalendarDayCell {
-    iso: string
-    dayNumber: number
-    inCurrentMonth: boolean
-}
-
-const visibleDays = computed<readonly CalendarDayCell[]>(() => {
-    const current = parseUtcDate(anchorDay.value)
-    if (calendarMode.value === 'day') {
-        return [
-            {
-                iso: formatUtcDay(current),
-                dayNumber: current.getUTCDate(),
-                inCurrentMonth: true,
-            },
-        ]
-    }
-
-    if (calendarMode.value === 'week') {
-        const sunday = new Date(current)
-        sunday.setUTCDate(current.getUTCDate() - current.getUTCDay())
-        return Array.from({ length: 7 }, (_, i) => {
-            const d = new Date(sunday)
-            d.setUTCDate(sunday.getUTCDate() + i)
-            return {
-                iso: formatUtcDay(d),
-                dayNumber: d.getUTCDate(),
-                inCurrentMonth: d.getUTCMonth() === current.getUTCMonth(),
-            }
-        })
-    }
-
-    const firstOfMonth = new Date(Date.UTC(current.getUTCFullYear(), current.getUTCMonth(), 1))
-    const startOffset = firstOfMonth.getUTCDay()
-    const gridStart = new Date(firstOfMonth)
-    gridStart.setUTCDate(firstOfMonth.getUTCDate() - startOffset)
-
-    return Array.from({ length: 42 }, (_, i) => {
-        const d = new Date(gridStart)
-        d.setUTCDate(gridStart.getUTCDate() + i)
-        return {
-            iso: formatUtcDay(d),
-            dayNumber: d.getUTCDate(),
-            inCurrentMonth: d.getUTCMonth() === current.getUTCMonth(),
-        }
-    })
-})
+const visibleDays = computed<readonly CalendarDayCell[]>(() =>
+    buildCalendarVisibleDays(calendarMode.value, anchorDay.value),
+)
 
 const eventsByDay = computed<Map<string, TableRow<TCells>[]>>(() => {
     const map = new Map<string, TableRow<TCells>[]>()
@@ -281,15 +174,7 @@ const eventsByDay = computed<Map<string, TableRow<TCells>[]>>(() => {
 })
 
 function stepPeriod(delta: -1 | 1): void {
-    const current = parseUtcDate(anchorDay.value)
-    if (calendarMode.value === 'day') {
-        current.setUTCDate(current.getUTCDate() + delta)
-    } else if (calendarMode.value === 'week') {
-        current.setUTCDate(current.getUTCDate() + delta * 7)
-    } else {
-        current.setUTCMonth(current.getUTCMonth() + delta, 1)
-    }
-    const nextAnchor = formatUtcDay(current)
+    const nextAnchor = stepCalendarAnchor(calendarMode.value, anchorDay.value, delta)
     anchorDay.value = nextAnchor
 
     if (!props.table.isDatePaginated.value) {
@@ -310,7 +195,7 @@ function stepPeriod(delta: -1 | 1): void {
 }
 
 function goToday(): void {
-    const todayIso = toIsoDayKey(props.table.queryState.value.now) ?? formatUtcDay(new Date())
+    const todayIso = toIsoDayKey(props.table.queryState.value.now) ?? formatUtcIsoDate(new Date())
     anchorDay.value = todayIso
     if (props.table.isDatePaginated.value) {
         props.table.goToTodayDateWindow(calendarMode.value)
@@ -335,10 +220,10 @@ function resolveEventTitle(row: TableRow<TCells>): string {
 function resolveEventToneClass(row: TableRow<TCells>): string {
     const toneKey = props.viewProps?.tone_column
     const rawTone = toneKey ? row.cells[toneKey] : row._tone
-    if (typeof rawTone === 'string' && rawTone in TONE_PILL_CLASSES) {
-        return TONE_PILL_CLASSES[rawTone as SemanticTone]
+    if (isSemanticTone(rawTone)) {
+        return PILL_TONE_CLASSES[rawTone]
     }
-    return TONE_PILL_CLASSES.neutral
+    return PILL_TONE_CLASSES.neutral
 }
 
 function canReschedule(row: TableRow<TCells>): boolean {
@@ -368,22 +253,15 @@ async function rescheduleRow(row: TableRow<TCells>, targetIsoDate: string): Prom
 }
 
 function onEventClick(row: TableRow<TCells>, event: MouseEvent): void {
-    props.table.setFocusedRow(row._key)
-    emit('row-click', row, event)
-    if (event.defaultPrevented) {
-        return
-    }
-    if (props.schema.row_component?.presentation === 'slide_over') {
-        void props.table.openRowDrawer(row._key)
-        return
-    }
-    if ((props.schema.capabilities.row_expanding || props.schema.row_component !== null) && row._expandable !== false) {
-        void props.table.toggleRowExpanded(row._key)
-        return
-    }
-    if (row._url) {
-        navigateToRowUrl(row, props.schema.transport)
-    }
+    handleRowSurfaceClick({
+        row,
+        event,
+        table: props.table,
+        schema: props.schema,
+        onRowClick: (clickedRow, clickedEvent) => emit('row-click', clickedRow, clickedEvent),
+        openDetailOnClick: true,
+        ignoreInteractiveTargets: false,
+    })
 }
 
 function onDragStart(row: TableRow<TCells>, event: DragEvent): void {

@@ -4,29 +4,67 @@ import type {
     InvokeInteractionOptions,
     UseServerTableReturn,
 } from '../types/components'
-import type { ActionVariant, ColumnSchema, SemanticTone, TransportMode } from '../types/schema'
+import type { ActionSchema, ColumnSchema, TableSchema, TransportMode } from '../types/schema'
 import type { TableRow } from '../types/wire'
+import { ACTION_VARIANT_CLASSES, ROW_TONE_CLASSES } from '../utils/styles'
 import { sanitizeSafeUrl } from '../utils/url'
+
+export { ACTION_VARIANT_CLASSES, ROW_TONE_CLASSES }
 
 const INTERACTIVE_ROW_CLICK_SELECTOR =
     '[data-tabula-stop-row-click], a, button, input, select, textarea, label, [role="switch"]'
+const EMPTY_INTERACTIONS: readonly string[] = Object.freeze([])
 
-/** Semantic tone background/opacity utility classes shared across grid rows and mobile cards. */
-export const ROW_TONE_CLASSES: Record<SemanticTone, string> = {
-    neutral: '',
-    info: 'bg-sky-50/50 dark:bg-sky-950/20',
-    success: 'bg-emerald-50/50 dark:bg-emerald-950/20',
-    warning: 'bg-amber-50/60 dark:bg-amber-950/20',
-    danger: 'bg-rose-50/60 dark:bg-rose-950/20',
-    muted: 'opacity-75',
+interface CachedCellHandlers<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    invoke: CellComponentProps<unknown, Record<string, unknown>, TCells>['invoke']
+    validate: NonNullable<CellComponentProps<unknown, Record<string, unknown>, TCells>['validate']>
+    lastColProps?: Record<string, unknown> | undefined
+    lastRowSpecificProps?: Record<string, unknown> | undefined
+    mergedProps?: Record<string, unknown> | undefined
 }
 
-/** Button variant classes shared across row actions, mobile card actions, and detail actions. */
-export const ACTION_VARIANT_CLASSES: Record<ActionVariant, string> = {
-    default: 'border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle',
-    secondary: 'border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle',
-    primary: 'border-transparent bg-tabula-accent text-white hover:opacity-90',
-    danger: 'border-tabula-border bg-tabula-surface text-tabula-danger hover:bg-rose-50 dark:hover:bg-rose-950/40',
+const cellHandlerCache = new WeakMap<
+    object,
+    WeakMap<TableRow<Record<string, unknown>>, Map<string, CachedCellHandlers<Record<string, unknown>>>>
+>()
+
+function getOrCreateCellHandlers<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+>(
+    table: UseServerTableReturn<TCells>,
+    row: TableRow<TCells>,
+    colKey: string,
+): CachedCellHandlers<TCells> {
+    let rowMap = cellHandlerCache.get(table)
+    if (!rowMap) {
+        rowMap = new WeakMap()
+        cellHandlerCache.set(table, rowMap)
+    }
+    const rowKeyed = row as TableRow<Record<string, unknown>>
+    let colMap = rowMap.get(rowKeyed)
+    if (!colMap) {
+        colMap = new Map()
+        rowMap.set(rowKeyed, colMap)
+    }
+    let entry = colMap.get(colKey) as CachedCellHandlers<TCells> | undefined
+    if (!entry) {
+        const rowKey = row._key
+        entry = {
+            invoke: makeCellInvoker(table, rowKey, colKey),
+            validate: (interaction, payload, validateOnly) =>
+                table.validateCellInteraction(
+                    rowKey,
+                    colKey,
+                    interaction,
+                    payload,
+                    validateOnly,
+                ),
+        }
+        colMap.set(colKey, entry as CachedCellHandlers<Record<string, unknown>>)
+    }
+    return entry
 }
 
 /**
@@ -52,6 +90,17 @@ export function makeCellInvoker<
     ) => table.invokeCellInteraction(rowKey, colKey, interaction, payload, options)
 }
 
+/** Returns a WeakMap-cached interaction invoker bound to a specific table, row object, and column key. */
+export function getRowCellInvoker<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+>(
+    table: UseServerTableReturn<TCells>,
+    row: TableRow<TCells>,
+    colKey: string,
+): CellComponentProps<unknown, Record<string, unknown>, TCells>['invoke'] {
+    return getOrCreateCellHandlers(table, row, colKey).invoke
+}
+
 /** Builds standardized cell component props for grid cells and mobile card cells. */
 export function buildRowCellProps<
     TCells extends Record<string, unknown> = Record<string, unknown>,
@@ -61,10 +110,26 @@ export function buildRowCellProps<
     column: ColumnSchema,
     value: unknown = row.cells[column.key],
 ): CellComponentProps<unknown, Record<string, unknown>, TCells> {
+    const handlers = getOrCreateCellHandlers(table, row, column.key)
     const rowSpecificProps = row._component_props?.[column.key]
-    const mergedProps: Record<string, unknown> = {
-        ...column.component.props,
-        ...(rowSpecificProps ?? {}),
+    const colProps = column.component.props
+    let componentProps: Record<string, unknown>
+    if (rowSpecificProps === undefined) {
+        componentProps = colProps
+    } else if (
+        handlers.mergedProps !== undefined &&
+        handlers.lastColProps === colProps &&
+        handlers.lastRowSpecificProps === rowSpecificProps
+    ) {
+        componentProps = handlers.mergedProps
+    } else {
+        componentProps = {
+            ...colProps,
+            ...rowSpecificProps,
+        }
+        handlers.lastColProps = colProps
+        handlers.lastRowSpecificProps = rowSpecificProps
+        handlers.mergedProps = componentProps
     }
     const cellId = `${row._key}:${column.key}`
 
@@ -72,21 +137,94 @@ export function buildRowCellProps<
         value,
         row,
         column,
-        componentProps: mergedProps,
+        componentProps,
         rowProps: rowSpecificProps,
-        allowedInteractions: row._interactions?.[column.key] ?? [],
+        allowedInteractions: row._interactions?.[column.key] ?? EMPTY_INTERACTIONS,
         isBusy: table.busyCells.value.has(cellId),
         error: table.cellErrors.value[cellId] ?? null,
-        invoke: makeCellInvoker(table, row._key, column.key),
-        validate: (interaction, payload, validateOnly) =>
-            table.validateCellInteraction(
-                row._key,
-                column.key,
-                interaction,
-                payload,
-                validateOnly,
-            ),
+        invoke: handlers.invoke,
+        validate: handlers.validate,
     }
+}
+
+/** Filters schema `row_actions` to those permitted by `row._actions`, optionally preserving action groups. */
+export function getVisibleRowActions(
+    rowActions: readonly ActionSchema[],
+    row: Pick<TableRow, '_actions'>,
+    options: { preserveGroups?: boolean | undefined } = {},
+): ActionSchema[] {
+    const allowed = row._actions
+    const visible: ActionSchema[] = []
+
+    for (const item of rowActions) {
+        if (item.type === 'group') {
+            const children = item.actions.filter(
+                (child) => allowed === undefined || allowed.includes(child.key),
+            )
+            if (options.preserveGroups) {
+                if (children.length > 0) {
+                    visible.push({ ...item, actions: children })
+                }
+            } else {
+                visible.push(...children)
+            }
+            continue
+        }
+
+        if (allowed === undefined || allowed.includes(item.key)) {
+            visible.push(item)
+        }
+    }
+
+    return visible
+}
+
+/** Returns a flat list of visible row actions alongside any parent group label for context menus. */
+export function getVisibleRowActionEntries(
+    rowActions: readonly ActionSchema[],
+    row: Pick<TableRow, '_actions' | '_action_meta'>,
+): Array<{
+    action: ActionSchema
+    label: string
+    groupLabel?: string | undefined
+}> {
+    const allowed = row._actions
+    const out: Array<{
+        action: ActionSchema
+        label: string
+        groupLabel?: string | undefined
+    }> = []
+
+    for (const item of rowActions) {
+        if (item.type === 'group') {
+            for (const child of item.actions) {
+                if (allowed === undefined || allowed.includes(child.key)) {
+                    out.push({
+                        action: child,
+                        label: resolveRowActionLabel(child, row),
+                        groupLabel: item.label,
+                    })
+                }
+            }
+            continue
+        }
+        if (allowed === undefined || allowed.includes(item.key)) {
+            out.push({
+                action: item,
+                label: resolveRowActionLabel(item, row),
+            })
+        }
+    }
+
+    return out
+}
+
+/** Resolves an action's per-row dynamic label override or falls back to its static schema label. */
+export function resolveRowActionLabel(
+    action: Pick<ActionSchema, 'key' | 'label'>,
+    row: Pick<TableRow, '_action_meta'>,
+): string {
+    return row._action_meta?.[action.key]?.label ?? action.label
 }
 
 /** Navigates to a sanitized row `_url` via Inertia visit (when internal & inertia transport) or full location assign. */
@@ -103,5 +241,65 @@ export function navigateToRowUrl(
         router.visit(safeUrl)
     } else if (typeof window !== 'undefined') {
         window.location.assign(safeUrl)
+    }
+}
+
+/** Opens a row's slide-over detail drawer or toggles inline expansion when expandable. */
+export async function openRowDetail<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+>(
+    table: Pick<UseServerTableReturn<TCells>, 'openRowDrawer' | 'toggleRowExpanded'>,
+    schema: Pick<TableSchema, 'row_component'>,
+    row: Pick<TableRow<TCells>, '_key' | '_expandable'>,
+): Promise<void> {
+    if (row._expandable === false) {
+        return
+    }
+    if (schema.row_component?.presentation === 'slide_over') {
+        await table.openRowDrawer(row._key)
+    } else {
+        await table.toggleRowExpanded(row._key)
+    }
+}
+
+/** Handles clicks on a row or card surface: focuses row, fires `row-click`, and navigates or opens detail. */
+export function handleRowSurfaceClick<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+>(options: {
+    row: TableRow<TCells>
+    event: MouseEvent
+    table: Pick<
+        UseServerTableReturn<TCells>,
+        'setFocusedRow' | 'openRowDrawer' | 'toggleRowExpanded'
+    >
+    schema: Pick<TableSchema, 'transport' | 'row_component' | 'capabilities'>
+    onRowClick: (row: TableRow<TCells>, event: MouseEvent) => void
+    openDetailOnClick?: boolean | undefined
+    ignoreInteractiveTargets?: boolean | undefined
+}): void {
+    const { row, event, table, schema, onRowClick } = options
+    if (options.ignoreInteractiveTargets !== false && isInteractiveRowClickTarget(event.target)) {
+        return
+    }
+    table.setFocusedRow(row._key)
+    onRowClick(row, event)
+    if (event.defaultPrevented) {
+        return
+    }
+    if (options.openDetailOnClick) {
+        if (schema.row_component?.presentation === 'slide_over') {
+            void table.openRowDrawer(row._key)
+            return
+        }
+        if (
+            (schema.capabilities.row_expanding || schema.row_component !== null) &&
+            row._expandable !== false
+        ) {
+            void table.toggleRowExpanded(row._key)
+            return
+        }
+    }
+    if (row._url) {
+        navigateToRowUrl(row, schema.transport)
     }
 }

@@ -1,5 +1,6 @@
 import type { TableSchema, TableViewModeSchema } from '../types/schema'
 import type { PaginationMeta } from '../types/wire'
+import { isPlainRecord } from './guards'
 
 export interface ModePerPageConfig {
     isGrid: boolean
@@ -8,10 +9,6 @@ export interface ModePerPageConfig {
 }
 
 const DEFAULT_ROWS_PER_PAGE_OPTIONS: readonly number[] = [2, 3, 4, 6]
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
 
 function isPositiveFiniteNumber(value: unknown): value is number {
     return typeof value === 'number' && Number.isFinite(value) && value > 0
@@ -53,7 +50,7 @@ function resolveColumnsLg(props: Record<string, unknown>): number | undefined {
     if (isPositiveFiniteNumber(columnsProp)) {
         return columnsProp
     }
-    if (isRecord(columnsProp) && isPositiveFiniteNumber(columnsProp['lg'])) {
+    if (isPlainRecord(columnsProp) && isPositiveFiniteNumber(columnsProp['lg'])) {
         return columnsProp['lg']
     }
     if (isPositiveFiniteNumber(props['lg'])) {
@@ -81,7 +78,7 @@ export function resolveModePerPageConfig(
         return fallback
     }
 
-    const viewProps = isRecord(matchedMode.props) ? matchedMode.props : {}
+    const viewProps = isPlainRecord(matchedMode.props) ? matchedMode.props : {}
     const propRowOptions = Array.isArray(viewProps['rows_per_page_options'])
         ? viewProps['rows_per_page_options'].filter(isPositiveFiniteNumber)
         : []

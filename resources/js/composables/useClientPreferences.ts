@@ -1,6 +1,8 @@
 import {
     getCurrentInstance,
+    getCurrentScope,
     onMounted,
+    onScopeDispose,
     shallowRef,
     watch,
     type ComputedRef,
@@ -23,6 +25,20 @@ import type {
     TableEndpoints,
 } from '../types/wire'
 import { resolveModePerPageConfig } from '../utils/gridPagination'
+import { isPlainRecord } from '../utils/guards'
+import {
+    buildSchemaDefaultColumnState,
+    parseStoredPreferences,
+    reconcileColumnPreferences,
+    resolveDefaultWrapMode,
+    type StoredPreferencesEnvelope,
+} from '../utils/columnPreferences'
+
+export {
+    buildSchemaDefaultColumnState,
+    reconcileColumnPreferences,
+    resolveDefaultWrapMode,
+}
 
 export interface UseClientPreferencesOptions {
     schema: ComputedRef<TableSchema>
@@ -54,102 +70,26 @@ export interface UseClientPreferencesReturn {
     saveClientViews: (views: readonly SavedViewSchema[]) => void
 }
 
-interface StoredPreferencesEnvelope {
-    density?: TableDensity | undefined
-    per_page?: number | undefined
-    wrap_mode?: WrapMode | undefined
-    columns?: {
-        visible?: string[] | undefined
-        order?: string[] | undefined
-        pinned?: {
-            left?: string[] | undefined
-            right?: string[] | undefined
-        } | undefined
-        widths?: Record<string, number> | undefined
-    } | undefined
-}
+const PERSIST_DEBOUNCE_MS = 200
 
-const VALID_DENSITIES = new Set<string>(['compact', 'comfortable', 'spacious'])
-const VALID_WRAP_MODES = new Set<string>(['truncate', 'wrap', 'nowrap'])
+type ClientPrefsTuple = readonly [
+    ColumnVisibilityState,
+    ColumnOrderState,
+    ColumnPinningState,
+    ColumnSizingState,
+    TableDensity,
+    WrapMode,
+    number,
+]
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function parseNumericSize(value: string | null | undefined): number | undefined {
-    if (!value) {
-        return undefined
-    }
-    const match = /^(\d+(?:\.\d+)?)(?:px)?$/.exec(value.trim())
-    if (!match?.[1]) {
-        return undefined
-    }
-    const parsed = Number(match[1])
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
-}
-
-function toStringArray(value: unknown): string[] {
-    if (!Array.isArray(value)) {
-        return []
-    }
-    const result: string[] = []
-    for (const entry of value) {
-        if (typeof entry === 'string' && entry !== '' && !result.includes(entry)) {
-            result.push(entry)
+function tuplesEqual(a: ClientPrefsTuple, b: ClientPrefsTuple): boolean {
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) {
+            return false
         }
     }
-    return result
+    return true
 }
-
-function parseStoredPreferences(raw: string): StoredPreferencesEnvelope | null {
-    try {
-        const parsed: unknown = JSON.parse(raw)
-        if (!isRecord(parsed)) {
-            return null
-        }
-
-        const columnsRaw = isRecord(parsed['columns']) ? parsed['columns'] : parsed
-        const pinnedRaw = isRecord(columnsRaw['pinned']) ? columnsRaw['pinned'] : undefined
-        const widthsRaw = isRecord(columnsRaw['widths']) ? columnsRaw['widths'] : undefined
-
-        const widths: Record<string, number> = {}
-        if (widthsRaw) {
-            for (const [k, v] of Object.entries(widthsRaw)) {
-                if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
-                    widths[k] = v
-                }
-            }
-        }
-
-        const rawDensity = parsed['density']
-        const rawWrap = parsed['wrap_mode'] ?? columnsRaw['wrap_mode']
-        const rawPerPage = parsed['per_page']
-
-        return {
-            ...(typeof rawDensity === 'string' && VALID_DENSITIES.has(rawDensity)
-                ? { density: rawDensity as TableDensity }
-                : {}),
-            ...(typeof rawWrap === 'string' && VALID_WRAP_MODES.has(rawWrap)
-                ? { wrap_mode: rawWrap as WrapMode }
-                : {}),
-            ...(typeof rawPerPage === 'number' && Number.isInteger(rawPerPage) && rawPerPage > 0
-                ? { per_page: rawPerPage }
-                : {}),
-            columns: {
-                visible: toStringArray(columnsRaw['visible']),
-                order: toStringArray(columnsRaw['order']),
-                pinned: {
-                    left: pinnedRaw ? toStringArray(pinnedRaw['left']) : [],
-                    right: pinnedRaw ? toStringArray(pinnedRaw['right']) : [],
-                },
-                widths,
-            },
-        }
-    } catch {
-        return null
-    }
-}
-
 function getSafeLocalStorage(): Storage | null {
     if (typeof window === 'undefined') {
         return null
@@ -161,141 +101,6 @@ function getSafeLocalStorage(): Storage | null {
     }
 }
 
-export function resolveDefaultWrapMode(schema: TableSchema): WrapMode {
-    for (const col of schema.columns) {
-        if (col.wrap && VALID_WRAP_MODES.has(col.wrap)) {
-            return col.wrap
-        }
-    }
-    return 'truncate'
-}
-
-export function buildSchemaDefaultColumnState(schema: TableSchema): {
-    visibility: ColumnVisibilityState
-    order: ColumnOrderState
-    pinning: ColumnPinningState
-    sizing: ColumnSizingState
-    density: TableDensity
-    wrapMode: WrapMode
-    perPage: number
-} {
-    const visibility: ColumnVisibilityState = {}
-    const order: ColumnOrderState = []
-    const start: string[] = []
-    const end: string[] = []
-
-    for (const col of schema.columns) {
-        order.push(col.key)
-        visibility[col.key] = !col.hidden_by_default
-        if (col.pinnable) {
-            if (col.default_pin === 'left') {
-                start.push(col.key)
-            } else if (col.default_pin === 'right') {
-                end.push(col.key)
-            }
-        }
-    }
-
-    return {
-        visibility,
-        order,
-        pinning: { start, end },
-        sizing: {},
-        density: schema.default_density,
-        wrapMode: resolveDefaultWrapMode(schema),
-        perPage: schema.default_per_page,
-    }
-}
-
-export function reconcileColumnPreferences(
-    stored: StoredPreferencesEnvelope,
-    schema: TableSchema,
-): {
-    visibility: ColumnVisibilityState
-    order: ColumnOrderState
-    pinning: ColumnPinningState
-    sizing: ColumnSizingState
-    density: TableDensity
-    wrapMode: WrapMode
-    perPage: number | null
-} {
-    const colMap = new Map(schema.columns.map((col) => [col.key, col]))
-    const allowedKeys = schema.columns.map((col) => col.key)
-    const allowedSet = new Set(allowedKeys)
-
-    const storedVisible = stored.columns?.visible ?? []
-    const storedOrder = stored.columns?.order ?? []
-    const hasStoredOrder = storedOrder.length > 0
-    const knownStored = new Set([...storedOrder, ...storedVisible])
-
-    const order: string[] = storedOrder.filter((key) => allowedSet.has(key))
-    const visibleSet = new Set(storedVisible.filter((key) => allowedSet.has(key)))
-
-    for (const key of allowedKeys) {
-        const col = colMap.get(key)
-        if (!col) {
-            continue
-        }
-        if (!order.includes(key)) {
-            order.push(key)
-        }
-        const isNewlyAdded = !hasStoredOrder || !knownStored.has(key)
-        if (isNewlyAdded && !col.hidden_by_default) {
-            visibleSet.add(key)
-        } else if (!col.toggleable && !col.hidden_by_default) {
-            visibleSet.add(key)
-        }
-    }
-
-    const visibility: ColumnVisibilityState = {}
-    for (const key of allowedKeys) {
-        visibility[key] = visibleSet.has(key)
-    }
-
-    const start: string[] = []
-    const end: string[] = []
-    for (const key of stored.columns?.pinned?.left ?? []) {
-        const col = colMap.get(key)
-        if (col?.pinnable && !start.includes(key)) {
-            start.push(key)
-        }
-    }
-    for (const key of stored.columns?.pinned?.right ?? []) {
-        const col = colMap.get(key)
-        if (col?.pinnable && !start.includes(key) && !end.includes(key)) {
-            end.push(key)
-        }
-    }
-
-    const sizing: ColumnSizingState = {}
-    for (const [key, width] of Object.entries(stored.columns?.widths ?? {})) {
-        const col = colMap.get(key)
-        if (!col || !Number.isFinite(width) || width <= 0) {
-            continue
-        }
-        const minPx = parseNumericSize(col.min_width) ?? 40
-        const maxPx = parseNumericSize(col.max_width) ?? 2000
-        sizing[key] = Math.min(Math.max(width, minPx), Math.max(minPx, maxPx))
-    }
-
-    const perPage =
-        stored.per_page !== undefined &&
-        (schema.per_page_options.length === 0 ||
-            schema.per_page_options.includes(stored.per_page))
-            ? stored.per_page
-            : null
-
-    return {
-        visibility,
-        order,
-        pinning: { start, end },
-        sizing,
-        density: stored.density ?? schema.default_density,
-        wrapMode: stored.wrap_mode ?? resolveDefaultWrapMode(schema),
-        perPage,
-    }
-}
-
 export function useClientPreferences(
     options: UseClientPreferencesOptions,
 ): UseClientPreferencesReturn {
@@ -304,6 +109,74 @@ export function useClientPreferences(
     const isSavingPreferences = shallowRef(false)
     const clientViews = shallowRef<readonly SavedViewSchema[]>([])
     let isApplyingHydration = false
+    let persistTimer: ReturnType<typeof setTimeout> | undefined
+    let hasPendingPersist = false
+    let unloadListenerAttached = false
+    let suppressedClientTuple: ClientPrefsTuple | null = null
+    let suppressedWrapMode: WrapMode | null = null
+
+    function readClientPrefsTuple(): ClientPrefsTuple {
+        return [
+            options.columnVisibility.value,
+            options.columnOrder.value,
+            options.columnPinning.value,
+            options.columnSizing.value,
+            options.density.value,
+            options.wrapMode.value,
+            options.perPage.value,
+        ]
+    }
+
+    function syncUnloadListener(attached: boolean): void {
+        if (typeof window === 'undefined') {
+            return
+        }
+        if (attached && !unloadListenerAttached) {
+            window.addEventListener('beforeunload', flushPendingPersist)
+            unloadListenerAttached = true
+        } else if (!attached && unloadListenerAttached) {
+            window.removeEventListener('beforeunload', flushPendingPersist)
+            unloadListenerAttached = false
+        }
+    }
+
+    function cancelPendingPersist(): void {
+        if (persistTimer !== undefined) {
+            clearTimeout(persistTimer)
+            persistTimer = undefined
+        }
+        hasPendingPersist = false
+        syncUnloadListener(false)
+    }
+
+    function flushPendingPersist(): void {
+        if (!hasPendingPersist) {
+            return
+        }
+        cancelPendingPersist()
+        if (options.schema.value.preference_driver === 'client') {
+            persistToLocalStorage()
+        }
+    }
+
+    function scheduleClientPersist(): void {
+        hasPendingPersist = true
+        syncUnloadListener(true)
+        if (persistTimer !== undefined) {
+            clearTimeout(persistTimer)
+        }
+        persistTimer = setTimeout(() => {
+            persistTimer = undefined
+            if (!hasPendingPersist) {
+                return
+            }
+            hasPendingPersist = false
+            syncUnloadListener(false)
+            if (options.schema.value.preference_driver === 'client') {
+                persistToLocalStorage()
+            }
+        }, PERSIST_DEBOUNCE_MS)
+    }
 
     function getStorageKey(): string {
         const scope = options.dynamic.value.client_storage_scope || options.schema.value.name
@@ -385,6 +258,8 @@ export function useClientPreferences(
             ) {
                 options.onPerPageChange(reconciled.perPage)
             }
+            suppressedClientTuple = readClientPrefsTuple()
+            suppressedWrapMode = options.wrapMode.value
         } finally {
             isApplyingHydration = false
         }
@@ -476,10 +351,10 @@ export function useClientPreferences(
             const valid: SavedViewSchema[] = []
             for (const entry of parsed) {
                 if (
-                    isRecord(entry) &&
+                    isPlainRecord(entry) &&
                     typeof entry['id'] === 'string' &&
                     typeof entry['name'] === 'string' &&
-                    isRecord(entry['state'])
+                    isPlainRecord(entry['state'])
                 ) {
                     valid.push({
                         id: entry['id'],
@@ -558,6 +433,8 @@ export function useClientPreferences(
             }
         }
 
+        suppressedClientTuple = readClientPrefsTuple()
+        suppressedWrapMode = options.wrapMode.value
         loadClientViewsFromStorage()
         isHydrated.value = true
     }
@@ -568,48 +445,82 @@ export function useClientPreferences(
         })
     }
 
+    if (getCurrentScope() !== null) {
+        onScopeDispose(() => {
+            flushPendingPersist()
+        })
+    }
+
     watch(
-        () => [
-            options.columnVisibility.value,
-            options.columnOrder.value,
-            options.columnPinning.value,
-            options.columnSizing.value,
-            options.density.value,
-            options.wrapMode.value,
-            options.perPage.value,
-        ],
-        () => {
+        () =>
+            [
+                options.columnVisibility.value,
+                options.columnOrder.value,
+                options.columnPinning.value,
+                options.columnSizing.value,
+                options.density.value,
+                options.wrapMode.value,
+                options.perPage.value,
+            ] as const,
+        (nextTuple) => {
             if (!isHydrated.value || isApplyingHydration) {
                 return
             }
+            if (suppressedClientTuple !== null) {
+                const isSuppressed = tuplesEqual(nextTuple, suppressedClientTuple)
+                suppressedClientTuple = null
+                if (isSuppressed) {
+                    return
+                }
+            }
             if (options.schema.value.preference_driver === 'client') {
-                persistToLocalStorage()
-            } else if (options.schema.value.preference_driver !== 'null') {
-                // Keep wrap_mode locally without hitting server for wrap toggles alone.
-                const storage = getSafeLocalStorage()
-                if (storage) {
-                    try {
-                        const existingRaw = storage.getItem(getStorageKey())
-                        const existing = existingRaw ? parseStoredPreferences(existingRaw) : null
-                        storage.setItem(
-                            getStorageKey(),
-                            JSON.stringify({
-                                ...(existing ?? {}),
-                                wrap_mode: options.wrapMode.value,
-                            }),
-                        )
-                    } catch {
-                        // Ignore storage errors.
-                    }
+                scheduleClientPersist()
+            }
+        },
+    )
+
+    watch(
+        () => options.wrapMode.value,
+        (nextWrapMode) => {
+            if (!isHydrated.value || isApplyingHydration) {
+                return
+            }
+            const driver = options.schema.value.preference_driver
+            if (driver === 'client' || driver === 'null') {
+                suppressedWrapMode = null
+                return
+            }
+            if (suppressedWrapMode !== null) {
+                const isSuppressed = nextWrapMode === suppressedWrapMode
+                suppressedWrapMode = null
+                if (isSuppressed) {
+                    return
+                }
+            }
+            // Keep wrap_mode locally without hitting server for wrap toggles alone.
+            const storage = getSafeLocalStorage()
+            if (storage) {
+                try {
+                    const existingRaw = storage.getItem(getStorageKey())
+                    const existing = existingRaw ? parseStoredPreferences(existingRaw) : null
+                    storage.setItem(
+                        getStorageKey(),
+                        JSON.stringify({
+                            ...(existing ?? {}),
+                            wrap_mode: nextWrapMode,
+                        }),
+                    )
+                } catch {
+                    // Ignore storage errors.
                 }
             }
         },
-        { deep: true, flush: 'sync' },
     )
 
     async function savePreferences(): Promise<void> {
         const driver = options.schema.value.preference_driver
         if (driver === 'client') {
+            cancelPendingPersist()
             persistToLocalStorage()
             return
         }
@@ -658,6 +569,7 @@ export function useClientPreferences(
     }
 
     async function resetPreferences(): Promise<void> {
+        cancelPendingPersist()
         const driver = options.schema.value.preference_driver
         const defaults = buildSchemaDefaultColumnState(options.schema.value)
         const modeConfig = resolveModePerPageConfig(
@@ -683,6 +595,8 @@ export function useClientPreferences(
                 ) {
                     options.onPerPageChange(resetPerPageTarget)
                 }
+                suppressedClientTuple = readClientPrefsTuple()
+                suppressedWrapMode = options.wrapMode.value
             } finally {
                 isApplyingHydration = false
             }

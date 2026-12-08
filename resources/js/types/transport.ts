@@ -104,6 +104,7 @@ export interface TransportConnection<TRow extends TableRow = TableRow> {
     isError: ComputedRef<boolean>
     error: ComputedRef<Error | null>
     patchRow: (rowKey: string, nextRow: TRow) => void
+    patchRows?: ((rows: readonly TRow[]) => void) | undefined
     insertRow?: ((row: TRow, position?: 'top' | 'bottom') => void) | undefined
     refresh: (options?: {
         forceWriteConnection?: boolean | undefined
@@ -119,6 +120,14 @@ export interface TransportConnection<TRow extends TableRow = TableRow> {
           ) => Promise<TableRefreshPayload<TRow['cells'], TRow>>)
         | undefined
     prefetchPage?: ((state: TableQueryState) => void) | undefined
+    fetchRowDetails?:
+        | ((
+              endpoint: string,
+              signal?: AbortSignal,
+              options?: { force?: boolean | undefined },
+          ) => Promise<RowDetailPayload>)
+        | undefined
+    prefetchRowDetails?: ((endpoint: string) => void) | undefined
     dispose?: (() => void) | undefined
 }
 

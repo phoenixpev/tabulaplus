@@ -2,8 +2,13 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Alias, AliasOptions } from 'vite'
+import { gzipSync } from 'node:zlib'
+import { mount } from '@vue/test-utils'
+import vue from '@vitejs/plugin-vue'
+import { build, type Alias, type AliasOptions } from 'vite'
+import { h } from 'vue'
 import { afterEach, describe, expect, it } from 'vitest'
+import { defaultIcons, resolveIcon } from '../../resources/js/icons'
 import tabula from '../../resources/js/vite-plugin.mjs'
 
 function isAliasArray(value: AliasOptions | undefined): value is readonly Alias[] {
@@ -183,5 +188,181 @@ describe('vite-plugin.mjs & entry point import hygiene', () => {
         expect(headlessSource).not.toContain('.vue')
         expect(headlessSource).not.toContain('@tabula/components')
         expect(headlessSource).not.toContain('componentRegistry')
+
+        const unwrapSource = fs.readFileSync(
+            path.join(jsDir, 'registry', 'unwrapComponent.ts'),
+            'utf8',
+        )
+        const useServerTableSource = fs.readFileSync(
+            path.join(jsDir, 'composables', 'useServerTable.ts'),
+            'utf8',
+        )
+        expect(unwrapSource).not.toContain('.vue')
+        expect(useServerTableSource).not.toContain('.vue')
+        expect(useServerTableSource).not.toContain('componentRegistry')
+        expect(useServerTableSource).not.toContain('viewModeRegistry')
+    })
+
+    it('renders functional tree-shakeable SVG icons with merged attrs and expected component names', () => {
+        const iconsSource = fs.readFileSync(
+            path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../resources/js/icons.ts'),
+            'utf8',
+        )
+        expect(iconsSource).toContain('/*#__PURE__*/')
+        expect(iconsSource).not.toContain('defineComponent')
+
+        const LockIcon = resolveIcon('lock') as { name?: string; displayName?: string }
+        expect(LockIcon.name).toBe('TabulaIconLock')
+        expect(LockIcon.displayName).toBe('TabulaIconLock')
+        expect(Object.keys(defaultIcons)).toHaveLength(46)
+
+        const wrapper = mount({
+            render() {
+                return h(resolveIcon('lock'), {
+                    class: 'h-3.5 w-3.5 text-amber-500',
+                    'data-test': 'lock-badge',
+                })
+            },
+        })
+        const svg = wrapper.find('svg')
+        expect(svg.exists()).toBe(true)
+        expect(svg.attributes('viewBox')).toBe('0 0 20 20')
+        expect(svg.attributes('data-test')).toBe('lock-badge')
+        expect(svg.classes()).toContain('shrink-0')
+        expect(svg.classes()).toContain('text-amber-500')
+        wrapper.unmount()
+    })
+
+    it('bundles @tabula/headless with 0 .vue SFCs within size budgets and splits heavy @tabula UI into async chunks', async () => {
+        const currentDir = path.dirname(fileURLToPath(import.meta.url))
+        const packageRoot = path.resolve(currentDir, '../..')
+
+        const linkPackageIntoProject = (projectRoot: string): void => {
+            const vendorPkgParent = path.join(projectRoot, 'vendor', 'resurgencebird')
+            fs.mkdirSync(vendorPkgParent, { recursive: true })
+            fs.symlinkSync(packageRoot, path.join(vendorPkgParent, 'tabulaplus'), 'dir')
+            fs.symlinkSync(
+                path.join(packageRoot, 'node_modules'),
+                path.join(projectRoot, 'node_modules'),
+                'dir',
+            )
+        }
+
+        const buildConsumer = async (
+            projectRoot: string,
+            entrySource: string,
+            extraPlugins: Array<ReturnType<typeof tabula>> = [],
+        ) => {
+            const entryPath = path.join(projectRoot, 'entry.ts')
+            ensureFile(entryPath, entrySource)
+
+            const result = await build({
+                root: projectRoot,
+                logLevel: 'silent',
+                plugins: [tabula({ hasTanStackQuery: false }), ...extraPlugins, vue()],
+                build: {
+                    write: false,
+                    minify: true,
+                    rollupOptions: {
+                        input: entryPath,
+                    },
+                },
+            })
+
+            const rawOutputs = Array.isArray(result) ? result : [result]
+            const outputs = rawOutputs.flatMap((item) => ('output' in item ? item.output : []))
+            return outputs.filter(
+                (chunk): chunk is Extract<(typeof outputs)[number], { type: 'chunk' }> =>
+                    chunk.type === 'chunk',
+            )
+        }
+
+        // 1. @tabula/headless bundle gate: 0 .vue SFCs, <= 180 KB raw, <= 55 KB gzip
+        const headlessRoot = createTempProject()
+        linkPackageIntoProject(headlessRoot)
+        const headlessChunks = await buildConsumer(
+            headlessRoot,
+            `import { useServerTable, formatMoney, formatDate } from '@tabula/headless'\nexport { useServerTable, formatMoney, formatDate }\n`,
+        )
+
+        const allHeadlessModules = headlessChunks.flatMap((chunk) => chunk.moduleIds)
+        expect(allHeadlessModules.some((id) => id.endsWith('.vue'))).toBe(false)
+
+        const headlessTotalBytes = headlessChunks.reduce(
+            (sum, chunk) => sum + Buffer.byteLength(chunk.code, 'utf8'),
+            0,
+        )
+        const headlessGzipBytes = headlessChunks.reduce(
+            (sum, chunk) => sum + gzipSync(Buffer.from(chunk.code, 'utf8')).byteLength,
+            0,
+        )
+        expect(headlessTotalBytes).toBeLessThanOrEqual(180 * 1024)
+        expect(headlessGzipBytes).toBeLessThanOrEqual(55 * 1024)
+
+        // 2. @tabula DataTable bundle splitting gate + @tabula/components/* ejection override
+        const fullRoot = createTempProject()
+        linkPackageIntoProject(fullRoot)
+        const ejectedModalPath = path.join(
+            fullRoot,
+            'resources',
+            'js',
+            'vendor',
+            'tabula',
+            'components',
+            'TableExportModal.vue',
+        )
+        ensureFile(
+            ejectedModalPath,
+            `<template><div class="ejected-export-modal-marker">Custom Export</div></template>\n`,
+        )
+
+        const fullChunks = await buildConsumer(
+            fullRoot,
+            `import { DataTable } from '@tabula'\nexport { DataTable }\n`,
+        )
+
+        const entryChunk = fullChunks.find((chunk) => chunk.isEntry)
+        expect(entryChunk).toBeDefined()
+        const entryModules: readonly string[] = entryChunk?.moduleIds ?? []
+
+        const excludedFromEntryChunk = [
+            'TableExportModal.vue',
+            'TableImportModal.vue',
+            'TableSlideOverDrawer.vue',
+            'TableActionModal.vue',
+            'TableColumnCustomizer.vue',
+            'TableExpandableRow.vue',
+            'TableViewsBar.vue',
+            'TableQuickCreateRow.vue',
+            'TableBatchEditBar.vue',
+            'TableMobileCards.vue',
+            'TableManagedModal.vue',
+            'TableFilters.vue',
+            'SelectCell.vue',
+            'EditableTextCell.vue',
+            'EditableNumberCell.vue',
+            'EditableMoneyCell.vue',
+            'EditableDateCell.vue',
+            'TruncatedTextCell.vue',
+            'MaskedTextCell.vue',
+        ]
+        for (const excludedFile of excludedFromEntryChunk) {
+            expect(
+                entryModules.some((id) => id.endsWith(`/${excludedFile}`)),
+                `${excludedFile} should not be in the initial entry chunk`,
+            ).toBe(false)
+        }
+
+        const asyncModules = fullChunks
+            .filter((chunk) => !chunk.isEntry)
+            .flatMap((chunk) => chunk.moduleIds)
+        expect(asyncModules.length).toBeGreaterThan(0)
+        expect(asyncModules).toContain(ejectedModalPath)
+        expect(
+            asyncModules.some((id) => id.endsWith('/components/TableExportModal.vue') && id !== ejectedModalPath),
+        ).toBe(false)
+        expect(
+            fullChunks.some((chunk) => chunk.code.includes('ejected-export-modal-marker')),
+        ).toBe(true)
     })
 })

@@ -1,12 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, unref, type ComputedRef, type MaybeRef } from 'vue'
 import {
-    computeDateWindowRange,
-    formatDateWindowLabel,
     formatNumber,
-    formatUtcIsoDate,
     isMinimalTheme,
-    toIsoDateString,
     translate,
 } from '../formatters'
 import { resolveIcon } from '../icons'
@@ -15,8 +11,10 @@ import type { DataTableUiClasses, VirtualWindowState } from '../types/components
 import type { DatePeriod, TableSchema } from '../types/schema'
 import type { TableQueryState } from '../types/state'
 import type { PaginationMeta } from '../types/wire'
-
-const DATE_PERIOD_OPTIONS: readonly DatePeriod[] = ['month', 'week', 'day', 'quarter']
+import {
+    DATE_PERIOD_VALUES as DATE_PERIOD_OPTIONS,
+    resolveDateWindowLabel,
+} from '../utils/dateWindow'
 
 const {
     meta,
@@ -35,7 +33,7 @@ const {
     isLoadingMore?: boolean | undefined
     datePaginated?: boolean | undefined
     queryState?: TableQueryState | undefined
-    virtualWindow?: VirtualWindowState | undefined
+    virtualWindow?: MaybeRef<VirtualWindowState> | ComputedRef<VirtualWindowState> | undefined
 }>()
 
 const emit = defineEmits<{
@@ -64,27 +62,17 @@ const activeDatePeriod = computed<DatePeriod>(
     () => queryState?.date_period ?? meta.date_window?.period ?? 'month',
 )
 
-const dateWindowLabel = computed<string>(() => {
-    const win = meta.date_window
-    if (
-        win &&
-        win.label !== '' &&
-        (!queryState?.date_start || queryState.date_start === win.start) &&
-        (!queryState?.date_period || queryState.date_period === win.period)
-    ) {
-        return win.label
-    }
-    const period = activeDatePeriod.value
-    const anchor =
-        toIsoDateString(queryState?.date_start) ??
-        win?.start ??
-        toIsoDateString(queryState?.now) ??
-        formatUtcIsoDate(new Date())
-    const range = computeDateWindowRange(period, anchor)
-    const start = queryState?.date_start ?? range.start
-    const end = queryState?.date_end ?? range.end
-    return formatDateWindowLabel(start, end, period, schema.locale || 'en')
-})
+const dateWindowLabel = computed<string>(() =>
+    resolveDateWindowLabel({
+        metaWindow: meta.date_window,
+        queryDateStart: queryState?.date_start,
+        queryDateEnd: queryState?.date_end,
+        queryDatePeriod: queryState?.date_period,
+        queryNow: queryState?.now,
+        activePeriod: activeDatePeriod.value,
+        locale: schema.locale || 'en',
+    }),
+)
 
 const summaryText = computed(() => {
     const locale = schema.locale || 'en'
@@ -159,14 +147,15 @@ const virtualPositionText = computed<string | null>(() => {
         return null
     }
 
-    const total = virtualWindow?.total ?? meta.total
+    const resolvedWindow = unref(virtualWindow)
+    const total = resolvedWindow?.total ?? meta.total
     if (total <= 0) {
         return null
     }
 
     const locale = schema.locale || 'en'
-    const rawStart = virtualWindow?.start ?? 0
-    const rawEnd = virtualWindow?.end ?? (meta.to ?? 0)
+    const rawStart = resolvedWindow?.start ?? 0
+    const rawEnd = resolvedWindow?.end ?? (meta.to ?? 0)
     const from = Math.min(total, Math.max(1, rawStart + 1))
     const to = Math.min(total, Math.max(from, rawEnd))
 

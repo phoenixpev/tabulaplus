@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useCellBatchState } from '../composables/useCellBatchState'
 import type { CellComponentProps } from '../types/components'
+import { isTruthyCellValue } from '../utils/cellValues'
 import { useTabulaCellEnv } from './cellEnv'
 
 interface CheckboxCellProps {
@@ -12,28 +14,14 @@ interface CheckboxCellProps {
 const props = defineProps<CellComponentProps<boolean | number | string | null, CheckboxCellProps>>()
 const env = useTabulaCellEnv()
 
-const canToggle = computed(() => props.allowedInteractions.includes('toggle'))
-const cellDirtyKey = computed(() => `${props.row._key}:${props.column.key}`)
-const stagedEntry = computed(() => env.dirtyCells.value.get(cellDirtyKey.value))
-const isDirty = computed(() => stagedEntry.value !== undefined)
-const effectiveValue = computed(() =>
-    stagedEntry.value !== undefined ? stagedEntry.value.value : props.value,
-)
+const {
+    canInteract: canToggle,
+    isDirty,
+    effectiveValue,
+    commitOrStage,
+} = useCellBatchState(props, env, 'toggle')
 
-const isChecked = computed(() => {
-    const val = effectiveValue.value
-    if (typeof val === 'boolean') {
-        return val
-    }
-    if (typeof val === 'number') {
-        return val !== 0
-    }
-    if (typeof val === 'string') {
-        const lower = val.toLowerCase()
-        return lower === '1' || lower === 'true' || lower === 'yes'
-    }
-    return false
-})
+const isChecked = computed(() => isTruthyCellValue(effectiveValue.value))
 
 async function onChange(event: Event): Promise<void> {
     if (!canToggle.value || props.isBusy) {
@@ -43,26 +31,13 @@ async function onChange(event: Event): Promise<void> {
     if (!(target instanceof HTMLInputElement)) {
         return
     }
-    const nextChecked = target.checked
-    if (env.isBatchEditMode.value && env.stageCellChange) {
-        env.stageCellChange(props.row._key, props.column.key, nextChecked, {
-            interaction: 'toggle',
-            payload: { value: nextChecked },
-        })
-        return
-    }
-    try {
-        const res = await props.invoke(
-            'toggle',
-            { value: nextChecked },
-            { optimisticValue: nextChecked },
-        )
-        if (!res.ok && res.meta['cancelled'] === true) {
-            target.checked = isChecked.value
-        }
-    } catch {
+    const revert = (): void => {
         target.checked = isChecked.value
     }
+    await commitOrStage(target.checked, {
+        onCancelled: revert,
+        onError: revert,
+    })
 }
 </script>
 

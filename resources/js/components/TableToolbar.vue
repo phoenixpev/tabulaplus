@@ -1,8 +1,16 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import { useOutsideDismiss } from '../composables/useOutsideDismiss'
 import { isMinimalTheme, translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
+import {
+    handleMenuKeydown,
+    handleMenuTriggerKeydown,
+    isEllipsisGroup,
+} from '../utils/menuKeyboard'
+import { getFilterSlotNames } from '../utils/slots'
+import { SOLID_ACTION_VARIANT_CLASSES } from '../utils/styles'
 import type {
     ClipboardFormat,
     DataTableUiClasses,
@@ -11,14 +19,14 @@ import type {
 } from '../types/components'
 import type {
     ActionSchema,
-    ActionVariant,
     FilterSchema,
-    GroupActionSchema,
     TableDensity,
 } from '../types/schema'
 import type { FilterValue } from '../types/state'
-import TableColumnCustomizer from '@tabula/components/TableColumnCustomizer.vue'
-import TableFilters from '@tabula/components/TableFilters.vue'
+import TableClipboardMenu from '@tabula/components/TableClipboardMenu.vue'
+
+const TableColumnCustomizer = defineAsyncComponent(() => import('@tabula/components/TableColumnCustomizer.vue'))
+const TableFilters = defineAsyncComponent(() => import('@tabula/components/TableFilters.vue'))
 
 const {
     table: tableState,
@@ -60,106 +68,22 @@ const exportIcon = computed(() => resolveIcon('arrowDownTray', plugin.icons))
 const importIcon = computed(() => resolveIcon('upload', plugin.icons))
 const printIcon = computed(() => resolveIcon('printer', plugin.icons))
 const commandIcon = computed(() => resolveIcon('command', plugin.icons))
-const copyIcon = computed(() => resolveIcon('copy', plugin.icons))
 
 const isMinimal = computed(() => isMinimalTheme(tableState.schema.value))
+
+const showCustomizer = computed(() => {
+    const caps = tableState.schema.value.capabilities
+    return (
+        caps.column_visibility ||
+        caps.column_ordering ||
+        caps.column_pinning ||
+        tableState.schema.value.column_sets.length > 0
+    )
+})
 
 const openHeaderGroupKey = shallowRef<string | null>(null)
 const isFilterPopoverOpen = shallowRef(false)
 const isClipboardMenuOpen = shallowRef(false)
-
-const ACTION_VARIANT_CLASSES: Record<ActionVariant, string> = {
-    default:
-        'border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle',
-    secondary:
-        'border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle',
-    primary:
-        'border-transparent bg-tabula-accent text-white hover:opacity-90',
-    danger:
-        'border-transparent bg-tabula-danger text-white hover:opacity-90',
-}
-
-function isEllipsisGroup(action: GroupActionSchema): boolean {
-    return action.trigger_style === 'ellipsis' || action.icon_only === true
-}
-
-function getMenuItems(menuEl: HTMLElement): HTMLButtonElement[] {
-    return Array.from(
-        menuEl.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not([disabled])'),
-    )
-}
-
-function handleMenuKeydown(event: KeyboardEvent, closeMenu: () => void): void {
-    const menuEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
-    if (!menuEl) {
-        return
-    }
-    if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        closeMenu()
-        menuEl.parentElement
-            ?.querySelector<HTMLElement>('[data-tabula-action-menu], [aria-haspopup="menu"]')
-            ?.focus()
-        return
-    }
-    if (event.key === 'Tab') {
-        closeMenu()
-        return
-    }
-    const items = getMenuItems(menuEl)
-    if (items.length === 0) {
-        return
-    }
-    const activeEl = typeof document !== 'undefined' ? document.activeElement : null
-    const currentIdx = items.findIndex((el) => el === activeEl)
-    if (event.key === 'ArrowDown') {
-        event.preventDefault()
-        items[(currentIdx + 1) % items.length]?.focus()
-    } else if (event.key === 'ArrowUp') {
-        event.preventDefault()
-        items[(currentIdx - 1 + items.length) % items.length]?.focus()
-    } else if (event.key === 'Home') {
-        event.preventDefault()
-        items[0]?.focus()
-    } else if (event.key === 'End') {
-        event.preventDefault()
-        items[items.length - 1]?.focus()
-    }
-}
-
-async function handleMenuTriggerKeydown(
-    event: KeyboardEvent,
-    isOpen: boolean,
-    openFn: () => void,
-    closeFn: () => void,
-): Promise<void> {
-    if (event.key === 'Escape' && isOpen) {
-        event.preventDefault()
-        event.stopPropagation()
-        closeFn()
-        return
-    }
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') {
-        return
-    }
-    event.preventDefault()
-    const triggerEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
-    if (!isOpen) {
-        openFn()
-        await nextTick()
-    }
-    const menuEl = triggerEl?.parentElement?.querySelector<HTMLElement>('[role="menu"]')
-    if (!menuEl) {
-        return
-    }
-    const items = getMenuItems(menuEl)
-    if (items.length === 0) {
-        return
-    }
-    const target = event.key === 'ArrowUp' ? items[items.length - 1] : items[0]
-    target?.focus()
-}
 
 function toggleHeaderGroup(key: string): void {
     openHeaderGroupKey.value = openHeaderGroupKey.value === key ? null : key
@@ -170,33 +94,6 @@ async function onHeaderActionClick(action: ActionSchema): Promise<void> {
     await tableState.triggerAction(action, 'table')
 }
 
-function handleDocumentClick(event: MouseEvent): void {
-    const target = event.target
-    if (openHeaderGroupKey.value !== null) {
-        if (!(target instanceof Element && target.closest('[data-tabula-header-group]'))) {
-            openHeaderGroupKey.value = null
-        }
-    }
-    if (isFilterPopoverOpen.value) {
-        if (!(target instanceof Element && target.closest('[data-tabula-filter-popover-root]'))) {
-            isFilterPopoverOpen.value = false
-        }
-    }
-    if (isClipboardMenuOpen.value) {
-        if (!(target instanceof Element && target.closest('[data-tabula-clipboard-root]'))) {
-            isClipboardMenuOpen.value = false
-        }
-    }
-}
-
-function handleDocumentKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape') {
-        openHeaderGroupKey.value = null
-        isFilterPopoverOpen.value = false
-        isClipboardMenuOpen.value = false
-    }
-}
-
 const hasOpenMenus = computed(
     () =>
         openHeaderGroupKey.value !== null ||
@@ -204,26 +101,52 @@ const hasOpenMenus = computed(
         isClipboardMenuOpen.value,
 )
 
-watch(hasOpenMenus, (active) => {
-    tableState.registerActiveOverlay('toolbar-menus', active)
-    if (typeof document === 'undefined') {
-        return
-    }
-    if (active) {
-        document.addEventListener('click', handleDocumentClick)
-        document.addEventListener('keydown', handleDocumentKeydown)
-    } else {
-        document.removeEventListener('click', handleDocumentClick)
-        document.removeEventListener('keydown', handleDocumentKeydown)
-    }
-})
-
-onScopeDispose(() => {
-    tableState.registerActiveOverlay('toolbar-menus', false)
-    if (typeof document !== 'undefined') {
-        document.removeEventListener('click', handleDocumentClick)
-        document.removeEventListener('keydown', handleDocumentKeydown)
-    }
+useOutsideDismiss(hasOpenMenus, {
+    isInside: (target) => {
+        if (!(target instanceof Element)) {
+            return false
+        }
+        if (openHeaderGroupKey.value !== null && !target.closest('[data-tabula-header-group]')) {
+            return false
+        }
+        if (isFilterPopoverOpen.value && !target.closest('[data-tabula-filter-popover-root]')) {
+            return false
+        }
+        if (isClipboardMenuOpen.value && !target.closest('[data-tabula-clipboard-root]')) {
+            return false
+        }
+        return true
+    },
+    onDismiss: (reason, event) => {
+        if (reason === 'escape') {
+            openHeaderGroupKey.value = null
+            isFilterPopoverOpen.value = false
+            isClipboardMenuOpen.value = false
+            return
+        }
+        const target = event.target
+        if (
+            openHeaderGroupKey.value !== null &&
+            !(target instanceof Element && target.closest('[data-tabula-header-group]'))
+        ) {
+            openHeaderGroupKey.value = null
+        }
+        if (
+            isFilterPopoverOpen.value &&
+            !(target instanceof Element && target.closest('[data-tabula-filter-popover-root]'))
+        ) {
+            isFilterPopoverOpen.value = false
+        }
+        if (
+            isClipboardMenuOpen.value &&
+            !(target instanceof Element && target.closest('[data-tabula-clipboard-root]'))
+        ) {
+            isClipboardMenuOpen.value = false
+        }
+    },
+    onActiveChange: (active) => {
+        tableState.registerActiveOverlay('toolbar-menus', active)
+    },
 })
 
 const searchEnabled = computed(
@@ -247,20 +170,12 @@ const activeFilterValueCount = computed(
 
 const densityOptions: readonly TableDensity[] = ['compact', 'comfortable', 'spacious']
 
-function isFilterSlotName(name: string): name is `filter-${string}` {
-    return name.startsWith('filter-') && name !== 'filter-chips'
-}
-
 function onSelectDensity(mode: TableDensity): void {
     tableState.setDensity(mode)
     const driver = tableState.schema.value.preference_driver
     if (driver === 'session' || driver === 'database') {
         void tableState.savePreferences()
     }
-}
-
-function getFilterSlotNames(): Array<`filter-${string}`> {
-    return Object.keys(slots).filter(isFilterSlotName)
 }
 
 const isSearchComposing = shallowRef(false)
@@ -444,7 +359,7 @@ defineExpose({
                             :options-error="tableState.filterOptionsError.value"
                             @update:filter="onFilterUpdate"
                         >
-                            <template v-for="slotName in getFilterSlotNames()" #[slotName]="slotProps">
+                            <template v-for="slotName in getFilterSlotNames(slots)" #[slotName]="slotProps">
                                 <slot :name="slotName" v-bind="slotProps" />
                             </template>
                         </TableFilters>
@@ -473,7 +388,7 @@ defineExpose({
                     </span>
                 </button>
 
-                <TableColumnCustomizer :table="tableState" :ui="ui" />
+                <TableColumnCustomizer v-if="showCustomizer" :table="tableState" :ui="ui" />
 
                 <div
                     v-if="tableState.schema.value.view_modes.length > 1"
@@ -546,50 +461,13 @@ defineExpose({
                     <span>{{ translate(tableState.schema.value, plugin.t, 'batch.edit_mode') }}</span>
                 </button>
 
-                <div
+                <TableClipboardMenu
                     v-if="tableState.schema.value.capabilities.clipboard_copy"
-                    data-tabula-clipboard-root
-                    class="relative inline-block"
-                >
-                    <button
-                        type="button"
-                        data-tabula-clipboard-trigger
-                        aria-haspopup="menu"
-                        :aria-expanded="isClipboardMenuOpen"
-                        class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                        @click.stop="isClipboardMenuOpen = !isClipboardMenuOpen"
-                        @keydown="
-                            handleMenuTriggerKeydown(
-                                $event,
-                                isClipboardMenuOpen,
-                                () => (isClipboardMenuOpen = true),
-                                () => (isClipboardMenuOpen = false),
-                            )
-                        "
-                    >
-                        <component :is="copyIcon" class="h-3.5 w-3.5 text-tabula-muted" />
-                        <span>{{ translate(tableState.schema.value, plugin.t, 'clipboard.copy') }}</span>
-                    </button>
-
-                    <div
-                        v-if="isClipboardMenuOpen"
-                        role="menu"
-                        class="absolute end-0 z-30 mt-1 min-w-40 rounded-md border border-tabula-border bg-tabula-surface py-1 shadow-lg"
-                        @keydown="handleMenuKeydown($event, () => (isClipboardMenuOpen = false))"
-                    >
-                        <button
-                            v-for="fmt in (['tsv', 'markdown', 'json'] as const)"
-                            :key="fmt"
-                            type="button"
-                            role="menuitem"
-                            :data-tabula-copy-format="fmt"
-                            class="flex w-full items-center px-3 py-1.5 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle"
-                            @click="onCopyFormat(fmt)"
-                        >
-                            {{ translate(tableState.schema.value, plugin.t, `clipboard.${fmt}`) }}
-                        </button>
-                    </div>
-                </div>
+                    v-model:open="isClipboardMenuOpen"
+                    :schema="tableState.schema.value"
+                    variant="toolbar"
+                    @select="onCopyFormat"
+                />
 
                 <button
                     v-if="tableState.schema.value.command_palette"
@@ -690,15 +568,15 @@ defineExpose({
                             :aria-label="action.label"
                             :data-tabula-action="action.key"
                             class="inline-flex min-h-8 min-w-8 items-center justify-center rounded-md border px-2 py-1 text-xs font-medium shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
-                            :class="ACTION_VARIANT_CLASSES[action.variant]"
+                            :class="SOLID_ACTION_VARIANT_CLASSES[action.variant]"
                             @click.stop="toggleHeaderGroup(action.key)"
                             @keydown="
-                                handleMenuTriggerKeydown(
-                                    $event,
-                                    openHeaderGroupKey === action.key,
-                                    () => (openHeaderGroupKey = action.key),
-                                    () => (openHeaderGroupKey = null),
-                                )
+                                handleMenuTriggerKeydown($event, {
+                                    isOpen: openHeaderGroupKey === action.key,
+                                    open: () => (openHeaderGroupKey = action.key),
+                                    close: () => (openHeaderGroupKey = null),
+                                    waitForRender: nextTick,
+                                })
                             "
                         >
                             <component :is="moreHorizontalIcon" class="h-4 w-4 shrink-0" />
@@ -713,15 +591,15 @@ defineExpose({
                             :aria-expanded="openHeaderGroupKey === action.key"
                             :data-tabula-action="action.key"
                             class="inline-flex min-h-9 items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
-                            :class="ACTION_VARIANT_CLASSES[action.variant]"
+                            :class="SOLID_ACTION_VARIANT_CLASSES[action.variant]"
                             @click.stop="toggleHeaderGroup(action.key)"
                             @keydown="
-                                handleMenuTriggerKeydown(
-                                    $event,
-                                    openHeaderGroupKey === action.key,
-                                    () => (openHeaderGroupKey = action.key),
-                                    () => (openHeaderGroupKey = null),
-                                )
+                                handleMenuTriggerKeydown($event, {
+                                    isOpen: openHeaderGroupKey === action.key,
+                                    open: () => (openHeaderGroupKey = action.key),
+                                    close: () => (openHeaderGroupKey = null),
+                                    waitForRender: nextTick,
+                                })
                             "
                         >
                             <component
@@ -765,7 +643,7 @@ defineExpose({
                         :aria-label="action.icon_only ? action.label : undefined"
                         :title="action.icon_only ? action.label : undefined"
                         class="inline-flex min-h-9 items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
-                        :class="ACTION_VARIANT_CLASSES[action.variant]"
+                        :class="SOLID_ACTION_VARIANT_CLASSES[action.variant]"
                         @click="onHeaderActionClick(action)"
                     >
                         <component
@@ -823,7 +701,7 @@ defineExpose({
             :options-error="tableState.filterOptionsError.value"
             @update:filter="onFilterUpdate"
         >
-            <template v-for="slotName in getFilterSlotNames()" #[slotName]="slotProps">
+            <template v-for="slotName in getFilterSlotNames(slots)" #[slotName]="slotProps">
                 <slot :name="slotName" v-bind="slotProps" />
             </template>
         </TableFilters>

@@ -1,5 +1,6 @@
 import { onScopeDispose, shallowRef, type ComputedRef, type Ref } from 'vue'
 import { generateIdempotencyKey, TableHttpError } from '../transports/types'
+import { mapBatchErrorsToCellIds } from '../utils/batchErrors'
 import type {
     InvokeInteractionOptions,
     PendingInteractionConfirm,
@@ -138,6 +139,19 @@ export function useComponentInteractions<
             }
         }
         busyCells.value = next
+    }
+
+    function patchConnectionRows(nextRows: readonly TableRow<TCells>[]): void {
+        if (nextRows.length === 0) {
+            return
+        }
+        if (options.connection.patchRows) {
+            options.connection.patchRows(nextRows)
+            return
+        }
+        for (const row of nextRows) {
+            options.connection.patchRow(row._key, row)
+        }
     }
 
     async function invokeCellInteraction(
@@ -346,19 +360,16 @@ export function useComponentInteractions<
                 { idempotencyKey: generateIdempotencyKey() },
             )
 
-            for (const updatedRow of response.updated_rows) {
-                options.connection.patchRow(updatedRow._key, updatedRow)
-            }
+            patchConnectionRows(response.updated_rows)
 
             const nextErrors = { ...cellErrors.value }
             let hasNewErrors = false
 
-            if (Array.isArray(response.conflicts)) {
+            if (Array.isArray(response.conflicts) && response.conflicts.length > 0) {
+                patchConnectionRows(
+                    response.conflicts.map((conflict) => conflict.row as TableRow<TCells>),
+                )
                 for (const conflict of response.conflicts) {
-                    options.connection.patchRow(
-                        conflict.row_key,
-                        conflict.row as TableRow<TCells>,
-                    )
                     const conflictId = cellIdentity(conflict.row_key, conflict.column)
                     if (!(conflictId in nextErrors)) {
                         nextErrors[conflictId] = 'Version conflict'
@@ -375,14 +386,11 @@ export function useComponentInteractions<
                     }
                 }
             } else if (response.errors) {
-                for (const [key, messages] of Object.entries(response.errors)) {
-                    const match = /^changes\.(\d+)\.payload\./.exec(key)
-                    const index = match?.[1] ? Number(match[1]) : -1
-                    const item = index >= 0 ? changes[index] : undefined
-                    if (item && Array.isArray(messages) && messages[0]) {
-                        nextErrors[cellIdentity(item.row_key, item.column)] = messages[0]
-                        hasNewErrors = true
-                    }
+                for (const [cellId, message] of Object.entries(
+                    mapBatchErrorsToCellIds(response.errors, changes),
+                )) {
+                    nextErrors[cellId] = message
+                    hasNewErrors = true
                 }
             }
 
@@ -396,31 +404,24 @@ export function useComponentInteractions<
                 if (err.isVersionConflict) {
                     const conflicts = err.payload?.conflicts
                     if (Array.isArray(conflicts) && conflicts.length > 0) {
+                        patchConnectionRows(
+                            conflicts.map((conflict) => conflict.row as TableRow<TCells>),
+                        )
+                        const nextErrors = { ...cellErrors.value }
                         for (const conflict of conflicts) {
-                            options.connection.patchRow(
-                                conflict.row_key,
-                                conflict.row as TableRow<TCells>,
-                            )
-                            setCellError(
-                                cellIdentity(conflict.row_key, conflict.column),
-                                err.message,
-                            )
+                            nextErrors[cellIdentity(conflict.row_key, conflict.column)] =
+                                err.message
                         }
+                        cellErrors.value = nextErrors
                     } else if (err.payload?.row) {
                         const freshRow = err.payload.row as TableRow<TCells>
                         options.connection.patchRow(freshRow._key, freshRow)
                     }
                 } else if (err.status === 422) {
-                    const nextErrors = { ...cellErrors.value }
-                    for (const [key, messages] of Object.entries(err.errors)) {
-                        const match = /^changes\.(\d+)\.payload\./.exec(key)
-                        const index = match?.[1] ? Number(match[1]) : -1
-                        const item = index >= 0 ? changes[index] : undefined
-                        if (item && messages[0]) {
-                            nextErrors[cellIdentity(item.row_key, item.column)] = messages[0]
-                        }
+                    cellErrors.value = {
+                        ...cellErrors.value,
+                        ...mapBatchErrorsToCellIds(err.errors, changes),
                     }
-                    cellErrors.value = nextErrors
                 }
             }
             throw err

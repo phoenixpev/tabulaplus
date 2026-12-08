@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
 import DataTable from '../../resources/js/components/DataTable.vue'
 import { tableLinkBus } from '../../resources/js/composables/useTableLinkBus'
 import { useServerTable } from '../../resources/js/composables/useServerTable'
@@ -123,10 +123,13 @@ describe('M3: client/server preferences, saved & locked views, export, import, l
         const wrapper = mount(DataTable, {
             props: { initial: payload, transport, options: { syncUrl: false } },
         })
+        await vi.dynamicImportSettled()
         await flushPromises()
 
         // Hydrated columns follow ['code', 'name', 'new_col'] (new schema col reconciled visible)
         await wrapper.find('[data-tabula-column-customizer-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
         expect(wrapper.find('[data-tabula-column-customizer]').exists()).toBe(true)
 
         const colRows = wrapper
@@ -136,6 +139,8 @@ describe('M3: client/server preferences, saved & locked views, export, import, l
 
         const codeCheckbox = wrapper.find<HTMLInputElement>('[data-tabula-col-toggle="code"]')
         expect(codeCheckbox.element.checked).toBe(true)
+
+        vi.useFakeTimers()
 
         // Move 'new_col' up cleanly via keyboard-accessible button
         await wrapper.find('[data-tabula-col-up="new_col"]').trigger('click')
@@ -149,8 +154,10 @@ describe('M3: client/server preferences, saved & locked views, export, import, l
         expect(wrapper.find<HTMLInputElement>('[data-tabula-col-toggle="code"]').element.checked).toBe(false)
         expect(wrapper.find<HTMLInputElement>('[data-tabula-col-toggle="name"]').element.checked).toBe(true)
 
-        // Wrap mode toggle persists locally
+        // Wrap mode toggle persists locally (debounced)
         await wrapper.find('[data-tabula-wrap-option="wrap"]').trigger('click')
+        await nextTick()
+        vi.advanceTimersByTime(250)
         const updatedRaw = window.localStorage.getItem(`tabula:${scopeA}:orders:v2`)
         expect(updatedRaw).not.toBeNull()
         const parsedStored = JSON.parse(updatedRaw ?? '{}') as { wrap_mode?: string }
@@ -159,6 +166,8 @@ describe('M3: client/server preferences, saved & locked views, export, import, l
         // Reset restores schema defaults and does NOT re-persist defaults into localStorage
         await wrapper.find('[data-tabula-columns-reset]').trigger('click')
         await flushPromises()
+        vi.advanceTimersByTime(250)
+        vi.useRealTimers()
         expect(wrapper.findAll('[data-tabula-customizer-col]').map((el) => el.attributes('data-tabula-customizer-col'))).toEqual([
             'name',
             'code',
@@ -186,11 +195,16 @@ describe('M3: client/server preferences, saved & locked views, export, import, l
         const serverWrapper = mount(DataTable, {
             props: { initial: serverPayload, transport: serverTransport, options: { syncUrl: false } },
         })
+        await vi.dynamicImportSettled()
         await flushPromises()
         await serverWrapper.find('[data-tabula-column-customizer-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
         await serverWrapper.find('[data-tabula-density-option="compact"]').trigger('click')
+        vi.useFakeTimers()
         await serverWrapper.find('[data-tabula-wrap-option="wrap"]').trigger('click')
         await flushPromises()
+        vi.advanceTimersByTime(250)
 
         expect(window.localStorage.getItem('tabula:orders_db:orders_db:v1')).not.toBeNull()
 
@@ -205,6 +219,8 @@ describe('M3: client/server preferences, saved & locked views, export, import, l
 
         await serverWrapper.find('[data-tabula-columns-reset]').trigger('click')
         await flushPromises()
+        vi.advanceTimersByTime(250)
+        vi.useRealTimers()
         expect(
             serverTransport.setCalls.some((call) => call.payload.operation === 'reset_preferences'),
         ).toBe(true)
@@ -285,6 +301,8 @@ describe('M3: client/server preferences, saved & locked views, export, import, l
         const wrapper = mount(DataTable, {
             props: { initial: payload, transport, options: { syncUrl: false } },
         })
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         expect(wrapper.find('[data-tabula-views-bar]').exists()).toBe(true)
 
@@ -714,6 +732,8 @@ describe('M3: client/server preferences, saved & locked views, export, import, l
         expect(popoverWrapper.find('[data-tabula-filters-popover-trigger]').exists()).toBe(true)
         expect(popoverWrapper.find('[data-tabula-filters-popover]').exists()).toBe(false)
         await popoverWrapper.find('[data-tabula-filters-popover-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
         expect(popoverWrapper.find('[data-tabula-filters-popover] [data-tabula-filter="status"]').exists()).toBe(true)
         popoverWrapper.unmount()
 
@@ -729,6 +749,8 @@ describe('M3: client/server preferences, saved & locked views, export, import, l
                 options: { syncUrl: false },
             },
         })
+        await vi.dynamicImportSettled()
+        await flushPromises()
         expect(headerRowWrapper.find('thead tr[data-tabula-filter-header-row] [data-tabula-filter="status"]').exists()).toBe(true)
         expect(headerRowWrapper.find('[data-tabula-toolbar] [data-tabula-filter="status"]').exists()).toBe(false)
         headerRowWrapper.unmount()
@@ -745,6 +767,8 @@ describe('M3: client/server preferences, saved & locked views, export, import, l
                 options: { syncUrl: false },
             },
         })
+        await vi.dynamicImportSettled()
+        await flushPromises()
         expect(sidebarWrapper.find('aside[data-tabula-filter-sidebar] [data-tabula-filter="status"]').exists()).toBe(true)
         await sidebarWrapper.find('[data-tabula-filters-sidebar-trigger]').trigger('click')
         expect(sidebarWrapper.find('aside[data-tabula-filter-sidebar]').exists()).toBe(false)

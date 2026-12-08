@@ -6,6 +6,7 @@ import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { SavedViewSchema } from '../types/wire'
+import { copyTextToClipboard } from '../utils/clipboard'
 
 const {
     table: tableState,
@@ -157,14 +158,8 @@ async function onCopySnapshot(): Promise<void> {
         return
     }
     snapshotUrl.value = res.url
-    try {
-        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-            await navigator.clipboard.writeText(res.url)
-        }
-        snapshotStatus.value = 'copied'
-    } catch {
-        snapshotStatus.value = 'copied'
-    }
+    await copyTextToClipboard(res.url)
+    snapshotStatus.value = 'copied'
 
     if (snapshotResetTimer !== undefined) {
         clearTimeout(snapshotResetTimer)

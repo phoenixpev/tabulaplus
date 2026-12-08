@@ -1,65 +1,8 @@
 import type { TableHttpClient, TableHttpRequest, TableHttpResponse } from '../types/transport'
 import type { ActionDownloadResponse, TabulaErrorPayload } from '../types/wire'
+import { extractXsrfToken } from '../utils/http'
+import { isSameOriginSafeUrl } from '../utils/url'
 import { TableHttpError } from './types'
-
-function isSameOriginUrl(targetUrl: string): boolean {
-    const trimmed = targetUrl.trim()
-    if (trimmed === '') {
-        return false
-    }
-
-    if (
-        typeof window !== 'undefined' &&
-        window.location &&
-        window.location.origin &&
-        window.location.origin !== 'null'
-    ) {
-        try {
-            return new URL(trimmed, window.location.href).origin === window.location.origin
-        } catch {
-            return false
-        }
-    }
-
-    return (
-        !trimmed.startsWith('//') &&
-        !trimmed.startsWith('/\\') &&
-        !trimmed.startsWith('\\') &&
-        !/^[a-z][a-z0-9+.-]*:/i.test(trimmed)
-    )
-}
-
-function extractXsrfToken(): string | null {
-    if (typeof document === 'undefined' || typeof document.cookie !== 'string') {
-        return null
-    }
-
-    const cookies = document.cookie.split(';')
-    for (const cookie of cookies) {
-        const separatorIdx = cookie.indexOf('=')
-        if (separatorIdx === -1) {
-            continue
-        }
-
-        const name = cookie.slice(0, separatorIdx).trim()
-        if (name !== 'XSRF-TOKEN') {
-            continue
-        }
-
-        const rawValue = cookie.slice(separatorIdx + 1).trim()
-        if (rawValue === '') {
-            return null
-        }
-
-        try {
-            return decodeURIComponent(rawValue)
-        } catch {
-            return rawValue
-        }
-    }
-
-    return null
-}
 
 function extractDownloadFilename(disposition: string | null): string | null {
     if (!disposition) {
@@ -141,7 +84,7 @@ export function createDefaultHttpClient(): TableHttpClient {
             if (
                 xsrfToken !== null &&
                 headers['X-XSRF-TOKEN'] === undefined &&
-                isSameOriginUrl(input.url)
+                isSameOriginSafeUrl(input.url)
             ) {
                 headers['X-XSRF-TOKEN'] = xsrfToken
             }
