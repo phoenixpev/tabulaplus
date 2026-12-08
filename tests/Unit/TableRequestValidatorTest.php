@@ -127,6 +127,40 @@ final class TableRequestValidatorTest extends TestCase
         ]));
         $this->assertArrayNotHasKey('unknown_filter', $state->filters);
         $this->assertSame('pending', $state->filters['status']);
+
+        // Numeric and zero string filter keys are matched accurately via O(1) lookup.
+        $numericFilterTable = new class extends AbstractTable
+        {
+            public function query(): Builder
+            {
+                return Order::query();
+            }
+
+            public function columns(): array
+            {
+                return [TextColumn::make('order_number')];
+            }
+
+            public function filters(): array
+            {
+                return [SelectFilter::make('0')->options(['a' => 'A'])];
+            }
+        };
+        $numCfg = $numericFilterTable->resolveConfig();
+        $numState = $validator->validate($numericFilterTable, $numCfg, Request::create('/orders', 'GET', [
+            'filters' => ['0' => 'a'],
+        ]));
+        $this->assertSame('a', $numState->filters['0']);
+
+        try {
+            $validator->validate($numericFilterTable, $numCfg, Request::create('/orders', 'GET', [
+                'filters' => ['00' => 'a', '1' => 'a'],
+            ]));
+            $this->fail('Expected ValidationException for unknown numeric filter keys.');
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('filters.00', $e->errors());
+            $this->assertArrayHasKey('filters.1', $e->errors());
+        }
     }
 
     public function test_invalid_web_query_behavior_supports_fallback_redirect_and_fail(): void

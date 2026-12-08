@@ -7,6 +7,7 @@ namespace Tabula\Broadcasting;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Tabula\Exceptions\InvalidRowKeyException;
+use Tabula\Security\HmacSivCipher;
 
 /**
  * Computes deterministic, teammate-shared HMAC row references (_ref) for BroadcastMode::PatchRow matching.
@@ -43,16 +44,6 @@ final class TableBroadcastHelper
             throw InvalidRowKeyException::missingApplicationKey();
         }
 
-        if (str_starts_with($raw, 'base64:')) {
-            $decoded = base64_decode(substr($raw, 7), true);
-
-            if (! is_string($decoded) || $decoded === '') {
-                throw InvalidRowKeyException::missingApplicationKey();
-            }
-
-            return $decoded;
-        }
-
-        return $raw;
+        return HmacSivCipher::decodeKeyMaterial($raw) ?? throw InvalidRowKeyException::missingApplicationKey();
     }
 }

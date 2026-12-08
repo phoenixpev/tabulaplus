@@ -60,6 +60,9 @@ abstract class AbstractTable
 
     private ?string $routePrefixOverride = null;
 
+    /** @var array<class-string<self>, string> */
+    private static array $resolvedNames = [];
+
     final public function context(): TableContext
     {
         return $this->context ?? TableContext::empty();
@@ -75,17 +78,23 @@ abstract class AbstractTable
 
     public function name(): string
     {
-        if (str_contains(static::class, '@anonymous')) {
+        $class = static::class;
+
+        if (isset(self::$resolvedNames[$class])) {
+            return self::$resolvedNames[$class];
+        }
+
+        if (str_contains($class, '@anonymous')) {
             return 'table';
         }
 
-        $basename = class_basename(static::class);
+        $basename = class_basename($class);
 
         if (strlen($basename) > 5 && str_ends_with($basename, 'Table')) {
             $basename = substr($basename, 0, -5);
         }
 
-        return Str::snake($basename);
+        return self::$resolvedNames[$class] = Str::snake($basename);
     }
 
     /**
