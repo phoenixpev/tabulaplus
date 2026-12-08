@@ -89,10 +89,6 @@ final class TableEmbedController
 
         $builder = TableBuilder::resolve($table, $config, $request);
 
-        foreach ($builder->columns() as $column) {
-            $column->assertValidEditableConfiguration();
-        }
-
         $state = $this->validator->validate($table, $config, $request, isWebPageVisit: false);
 
         if ($config->shouldEmbedStripSensitiveColumns()) {

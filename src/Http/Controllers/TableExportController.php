@@ -98,10 +98,6 @@ final class TableExportController
 
         $builder = TableBuilder::resolve($table, $config, $request);
 
-        foreach ($builder->columns() as $column) {
-            $column->assertValidEditableConfiguration();
-        }
-
         return $this->idempotency->execute($request, $table->name(), 'export', function () use ($table, $config, $exportConfig, $builder, $request): Response {
             $allowedFormats = $exportConfig->getFormatKeys();
 

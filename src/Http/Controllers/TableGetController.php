@@ -13,7 +13,6 @@ use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableRequestValidator;
 use Tabula\Query\TableResponseCache;
 use Tabula\Routing\TableRouteRegistry;
-use Tabula\TableBuilder;
 
 /**
  * Handles JSON table data and schema requests for Route::table() get endpoints.
@@ -53,12 +52,6 @@ final class TableGetController
     public function handleForTable(AbstractTable $table, Request $request): JsonResponse
     {
         $config = $table->resolveConfig();
-        $builder = TableBuilder::resolve($table, $config, $request);
-
-        foreach ($builder->columns() as $column) {
-            $column->assertValidEditableConfiguration();
-        }
-
         $prefill = $table->resolvePrefill($request);
         $table = $table->withContext($table->context()->withMaterializedPrefill($prefill));
 

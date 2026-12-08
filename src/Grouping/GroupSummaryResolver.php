@@ -28,6 +28,7 @@ final class GroupSummaryResolver
 {
     /**
      * @param  list<Column<mixed>>  $summaryColumns
+     * @param  Builder<Model>|null  $scopedQuery
      * @return list<array{
      *     key: string,
      *     label: string,
@@ -41,8 +42,11 @@ final class GroupSummaryResolver
         TableQueryContext $context,
         RowGroup $group,
         array $summaryColumns,
+        ?Builder $scopedQuery = null,
     ): array {
-        $scoped = $engine->buildScopedQuery($context, forListing: false, applyTab: true);
+        $scoped = $scopedQuery !== null
+            ? clone $scopedQuery
+            : $engine->buildScopedQuery($context, forListing: false, applyTab: true);
 
         return $this->resolveFromEloquentBuilder($scoped, $group, $summaryColumns);
     }
