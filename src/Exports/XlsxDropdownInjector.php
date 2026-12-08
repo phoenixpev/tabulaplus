@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Exports;
 
-use DOMDocument;
-use DOMElement;
 use InvalidArgumentException;
 use RuntimeException;
 use ZipArchive;
@@ -15,7 +13,9 @@ use ZipArchive;
  */
 final class XlsxDropdownInjector
 {
-    private const string SPREADSHEET_ML_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+    private const int CHUNK_BYTES = 65536;
+
+    private const int CARRY_BYTES = 32;
 
     /** @var list<string> */
     private const array POST_VALIDATION_ELEMENTS = [
@@ -76,96 +76,249 @@ final class XlsxDropdownInjector
             throw new RuntimeException("Unable to open XLSX archive [{$filePath}] for dropdown injection.");
         }
 
-        try {
-            $xml = $zip->getFromName('xl/worksheets/sheet1.xml');
+        $zipClosed = false;
+        $tmpPath = null;
+        $stream = null;
+        $tmpOut = null;
 
-            if (! is_string($xml) || $xml === '') {
+        try {
+            $stream = $zip->getStream('xl/worksheets/sheet1.xml');
+
+            if ($stream === false) {
                 throw new RuntimeException("Missing [xl/worksheets/sheet1.xml] in XLSX archive [{$filePath}].");
             }
 
-            $dom = new DOMDocument('1.0', 'UTF-8');
-            $dom->preserveWhiteSpace = true;
-            $dom->formatOutput = false;
+            $tmpPath = self::allocateTempFile($filePath);
+            $tmpOut = fopen($tmpPath, 'wb');
 
-            if (! $dom->loadXML($xml)) {
-                throw new RuntimeException("Unable to parse [xl/worksheets/sheet1.xml] in XLSX archive [{$filePath}].");
+            if ($tmpOut === false) {
+                throw new RuntimeException("Unable to open temporary file [{$tmpPath}] for dropdown injection.");
             }
 
-            $worksheet = $dom->documentElement;
+            $buffer = '';
+            $tail = '';
+            $foundSheetDataEnd = false;
+            $sawOpeningSheetData = false;
+            $bytesRead = 0;
 
-            if (! $worksheet instanceof DOMElement) {
-                throw new RuntimeException("Missing root <worksheet> element in [{$filePath}].");
-            }
+            while (! feof($stream)) {
+                $chunk = fread($stream, self::CHUNK_BYTES);
 
-            foreach ($worksheet->getElementsByTagNameNS(self::SPREADSHEET_ML_NS, 'dataValidations') as $existingNode) {
-                if ($existingNode->parentNode === $worksheet) {
-                    $worksheet->removeChild($existingNode);
-                    break;
+                if ($chunk === false) {
+                    throw new RuntimeException("Unable to read [xl/worksheets/sheet1.xml] from XLSX archive [{$filePath}].");
+                }
+
+                if ($chunk === '') {
+                    continue;
+                }
+
+                $bytesRead += strlen($chunk);
+
+                if ($foundSheetDataEnd) {
+                    $tail .= $chunk;
+
+                    continue;
+                }
+
+                $buffer .= $chunk;
+
+                if (! $sawOpeningSheetData) {
+                    if (preg_match('/<sheetData(?:\s[^>]*)?\/>/', $buffer, $selfClosingMatch, PREG_OFFSET_CAPTURE) === 1) {
+                        $splitAt = $selfClosingMatch[0][1] + strlen($selfClosingMatch[0][0]);
+                        self::writeAll($tmpOut, substr($buffer, 0, $splitAt), $filePath);
+                        $tail = substr($buffer, $splitAt);
+                        $buffer = '';
+                        $foundSheetDataEnd = true;
+
+                        continue;
+                    }
+
+                    if (preg_match('/<sheetData(?:\s[^>]*)?>/', $buffer) === 1) {
+                        $sawOpeningSheetData = true;
+                    }
+                }
+
+                $endPos = strpos($buffer, '</sheetData>');
+
+                if ($endPos !== false) {
+                    $splitAt = $endPos + 12;
+                    self::writeAll($tmpOut, substr($buffer, 0, $splitAt), $filePath);
+                    $tail = substr($buffer, $splitAt);
+                    $buffer = '';
+                    $foundSheetDataEnd = true;
+
+                    continue;
+                }
+
+                if (strlen($buffer) > self::CARRY_BYTES) {
+                    $keep = self::CARRY_BYTES;
+
+                    if (! $sawOpeningSheetData) {
+                        $openPos = strpos($buffer, '<sheetData');
+
+                        if ($openPos !== false && (strlen($buffer) - $openPos) <= 4096) {
+                            $keep = max(self::CARRY_BYTES, strlen($buffer) - $openPos);
+                        }
+                    }
+
+                    $flushLen = strlen($buffer) - $keep;
+
+                    if ($flushLen > 0) {
+                        self::writeAll($tmpOut, substr($buffer, 0, $flushLen), $filePath);
+                        $buffer = substr($buffer, $flushLen);
+                    }
                 }
             }
 
-            $dataValidations = $dom->createElementNS(self::SPREADSHEET_ML_NS, 'dataValidations');
-            $dataValidations->setAttribute('count', (string) count($validEntries));
-
-            foreach ($validEntries as $entry) {
-                $colLetter = self::columnLetter($entry['column_index']);
-                $sqref = sprintf('%s%d:%s%d', $colLetter, $entry['first_data_row'], $colLetter, $entry['last_data_row']);
-                $allowMultiple = (bool) ($entry['allow_multiple'] ?? false);
-
-                $validation = $dom->createElementNS(self::SPREADSHEET_ML_NS, 'dataValidation');
-                $validation->setAttribute('type', 'list');
-                $validation->setAttribute('allowBlank', '1');
-                $validation->setAttribute('showInputMessage', '1');
-                $validation->setAttribute('showErrorMessage', '1');
-
-                // Omit showDropDown completely: in OOXML, showDropDown="1" hides the Excel dropdown arrow.
-                if ($allowMultiple) {
-                    $validation->setAttribute('errorStyle', 'information');
-                    $validation->setAttribute('promptTitle', 'Select or list values');
-                    $validation->setAttribute('prompt', 'Choose from Ref sheet or enter comma-separated values');
-                } else {
-                    $validation->setAttribute('errorStyle', 'stop');
-                }
-
-                $validation->setAttribute('sqref', $sqref);
-
-                $escapedSheet = str_replace("'", "''", $entry['lookup_sheet_name']);
-                $formulaText = sprintf("'%s'!\$A\$2:\$A\$%d", $escapedSheet, $entry['lookup_last_row']);
-
-                $formula1 = $dom->createElementNS(self::SPREADSHEET_ML_NS, 'formula1');
-                $formula1->appendChild($dom->createTextNode($formulaText));
-                $validation->appendChild($formula1);
-
-                $dataValidations->appendChild($validation);
+            if ($bytesRead === 0) {
+                throw new RuntimeException("Missing [xl/worksheets/sheet1.xml] in XLSX archive [{$filePath}].");
             }
 
-            $insertBefore = null;
-
-            foreach ($worksheet->childNodes as $child) {
-                if ($child instanceof DOMElement && in_array($child->localName, self::POST_VALIDATION_ELEMENTS, true)) {
-                    $insertBefore = $child;
-
-                    break;
+            if (! $foundSheetDataEnd) {
+                if (strpos($buffer, '</worksheet>') === false) {
+                    throw new RuntimeException("Missing [</sheetData>] or [</worksheet>] in [xl/worksheets/sheet1.xml] of [{$filePath}].");
                 }
+
+                $tail = $buffer;
+                $buffer = '';
+            } elseif (strpos($tail, '</worksheet>') === false) {
+                throw new RuntimeException("Missing closing [</worksheet>] tag in [xl/worksheets/sheet1.xml] of [{$filePath}].");
             }
 
-            if ($insertBefore !== null) {
-                $worksheet->insertBefore($dataValidations, $insertBefore);
+            $tail = (string) preg_replace('/<dataValidations\b[^>]*\/>/s', '', $tail);
+            $tail = (string) preg_replace('/<dataValidations\b[^>]*>.*?<\/dataValidations>/s', '', $tail);
+
+            $dvXml = self::buildDataValidationsXml($validEntries);
+            $postPattern = '/<\s*(?:'.implode('|', self::POST_VALIDATION_ELEMENTS).')(?=[\s\/>])/';
+            $insertAt = null;
+
+            if (preg_match($postPattern, $tail, $postMatch, PREG_OFFSET_CAPTURE) === 1) {
+                $insertAt = $postMatch[0][1];
             } else {
-                $worksheet->appendChild($dataValidations);
+                $worksheetClosePos = strpos($tail, '</worksheet>');
+
+                if ($worksheetClosePos !== false) {
+                    $insertAt = $worksheetClosePos;
+                }
             }
 
-            $updatedXml = $dom->saveXML();
-
-            if (! is_string($updatedXml)) {
-                throw new RuntimeException("Unable to serialize updated sheet1.xml for [{$filePath}].");
+            if ($insertAt === null) {
+                throw new RuntimeException("Unable to locate insertion offset for <dataValidations> in [{$filePath}].");
             }
 
-            if (! $zip->addFromString('xl/worksheets/sheet1.xml', $updatedXml)) {
+            $updatedTail = substr($tail, 0, $insertAt).$dvXml.substr($tail, $insertAt);
+            self::writeAll($tmpOut, $updatedTail, $filePath);
+
+            fclose($stream);
+            $stream = null;
+            fclose($tmpOut);
+            $tmpOut = null;
+
+            if (! $zip->addFile($tmpPath, 'xl/worksheets/sheet1.xml')) {
                 throw new RuntimeException("Unable to write updated sheet1.xml into [{$filePath}].");
             }
+
+            $zipClosed = true;
+
+            if (! $zip->close()) {
+                throw new RuntimeException("Unable to finalize updated XLSX archive [{$filePath}].");
+            }
         } finally {
-            $zip->close();
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
+
+            if (is_resource($tmpOut)) {
+                fclose($tmpOut);
+            }
+
+            if (! $zipClosed) {
+                @$zip->close();
+            }
+
+            if (is_string($tmpPath) && $tmpPath !== '') {
+                @unlink($tmpPath);
+            }
+        }
+    }
+
+    /**
+     * @param  list<array{
+     *     column_index: int,
+     *     first_data_row: int,
+     *     last_data_row: int,
+     *     lookup_sheet_name: string,
+     *     lookup_last_row: int,
+     *     allow_multiple?: bool,
+     * }>  $validEntries
+     */
+    private static function buildDataValidationsXml(array $validEntries): string
+    {
+        $xml = '<dataValidations count="'.count($validEntries).'">';
+
+        foreach ($validEntries as $entry) {
+            $colLetter = self::columnLetter($entry['column_index']);
+            $sqref = sprintf('%s%d:%s%d', $colLetter, $entry['first_data_row'], $colLetter, $entry['last_data_row']);
+            $allowMultiple = (bool) ($entry['allow_multiple'] ?? false);
+
+            // Omit showDropDown completely: in OOXML, showDropDown="1" hides the Excel dropdown arrow.
+            $attrs = ' type="list" allowBlank="1" showInputMessage="1" showErrorMessage="1"';
+
+            if ($allowMultiple) {
+                $attrs .= ' errorStyle="information"'
+                    .' promptTitle="'.htmlspecialchars('Select or list values', ENT_XML1 | ENT_QUOTES, 'UTF-8').'"'
+                    .' prompt="'.htmlspecialchars('Choose from Ref sheet or enter comma-separated values', ENT_XML1 | ENT_QUOTES, 'UTF-8').'"';
+            } else {
+                $attrs .= ' errorStyle="stop"';
+            }
+
+            $attrs .= ' sqref="'.htmlspecialchars($sqref, ENT_XML1 | ENT_QUOTES, 'UTF-8').'"';
+
+            $escapedSheet = str_replace("'", "''", $entry['lookup_sheet_name']);
+            $formulaText = sprintf("'%s'!\$A\$2:\$A\$%d", $escapedSheet, $entry['lookup_last_row']);
+            $encodedFormula = htmlspecialchars($formulaText, ENT_XML1 | ENT_NOQUOTES, 'UTF-8');
+
+            $xml .= '<dataValidation'.$attrs.'><formula1>'.$encodedFormula.'</formula1></dataValidation>';
+        }
+
+        return $xml.'</dataValidations>';
+    }
+
+    private static function allocateTempFile(string $filePath): string
+    {
+        $tmpPath = @tempnam(dirname($filePath), 'tabula_xlsx_');
+
+        if ($tmpPath === false) {
+            $tmpPath = tempnam(sys_get_temp_dir(), 'tabula_xlsx_');
+        }
+
+        if ($tmpPath === false) {
+            throw new RuntimeException("Unable to create temporary file for dropdown injection on [{$filePath}].");
+        }
+
+        return $tmpPath;
+    }
+
+    /**
+     * @param  resource  $handle
+     */
+    private static function writeAll($handle, string $data, string $filePath): void
+    {
+        if ($data === '') {
+            return;
+        }
+
+        $total = strlen($data);
+        $offset = 0;
+
+        while ($offset < $total) {
+            $written = fwrite($handle, substr($data, $offset));
+
+            if ($written === false || $written === 0) {
+                throw new RuntimeException("Unable to write streamed sheet1.xml chunk for [{$filePath}].");
+            }
+
+            $offset += $written;
         }
     }
 

@@ -11,6 +11,7 @@ use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Tabula\Contracts\ExportDriver;
 use Tabula\Exceptions\MissingExportDependencyException;
+use Tabula\Exports\ExportRunner;
 use Tabula\Exports\XlsxDropdownInjector;
 use Tabula\Exports\XlsxLookupSheet;
 
@@ -122,7 +123,7 @@ final class OpenSpoutXlsxDriver implements ExportDriver
     {
         $this->assertDependencyInstalled();
 
-        $downloadName = $this->normalizeFilename($filename);
+        $downloadName = ExportRunner::normalizeFilename($filename, $this->extension());
 
         return new StreamedResponse(function () use ($headers, $rows): void {
             $tempPath = tempnam(sys_get_temp_dir(), 'tabula_xlsx_');
@@ -382,16 +383,5 @@ final class OpenSpoutXlsxDriver implements ExportDriver
         }
 
         return $values;
-    }
-
-    private function normalizeFilename(string $filename): string
-    {
-        $sanitized = str_replace(['"', "\r", "\n", '/', '\\'], '-', trim($filename));
-
-        if ($sanitized === '') {
-            $sanitized = 'export';
-        }
-
-        return str_ends_with(strtolower($sanitized), '.xlsx') ? $sanitized : "{$sanitized}.xlsx";
     }
 }
