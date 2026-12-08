@@ -8,7 +8,9 @@ use Illuminate\Auth\GenericUser;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
@@ -27,7 +29,10 @@ use Tabula\Exceptions\MissingExportDependencyException;
 use Tabula\Exports\ExportConfig;
 use Tabula\Filters\SelectFilter;
 use Tabula\Query\TableQueryContext;
+use Tabula\TableConfig;
+use Tabula\Tests\Fixtures\Models\Customer;
 use Tabula\Tests\Fixtures\Models\Order;
+use Tabula\Tests\Fixtures\Models\OrderItem;
 use Tabula\Tests\Fixtures\TestSchema;
 use Tabula\Tests\TestCase;
 
@@ -284,6 +289,77 @@ final class TableExportsTest extends TestCase
         $this->actingAs($alice)->getJson($noExportSigned)->assertStatus(404);
     }
 
+    public function test_sync_page_export_executes_page_and_eager_loads_once_and_queued_page_skips_eager_loads(): void
+    {
+        $c1 = Customer::create(['name' => 'Alice', 'email' => 'alice@test.local']);
+        $c2 = Customer::create(['name' => 'Bob', 'email' => 'bob@test.local']);
+
+        foreach (range(1, 5) as $i) {
+            $order = Order::create([
+                'customer_id' => $i % 2 === 0 ? $c2->id : $c1->id,
+                'order_number' => "PAGE-{$i}",
+                'status' => 'pending',
+                'amount_cents' => $i * 100,
+            ]);
+            OrderItem::create(['order_id' => $order->id, 'sku' => "SKU-{$i}", 'qty' => $i]);
+        }
+
+        Route::table('/sync-page-exp', SyncEagerPageExportOrdersTable::class)->name('sync.page.exp');
+        Route::table('/queued-page-exp', QueuedEagerPageExportOrdersTable::class)->name('queued.page.exp');
+
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+
+        $res = $this->postJson('/sync-page-exp/export', [
+            'format' => 'csv',
+            'scope' => 'page',
+            'columns' => ['order_number', 'customer_name', 'item_skus'],
+            'keys' => [],
+            'excluded_keys' => [],
+            'query' => ['page' => 1, 'per_page' => 2],
+        ])->assertOk();
+
+        $csv = $res->streamedContent();
+        $queries = DB::getQueryLog();
+        DB::disableQueryLog();
+
+        $this->assertStringContainsString('PAGE-1', $csv);
+        $this->assertStringContainsString('Alice', $csv);
+        $this->assertStringContainsString('SKU-1', $csv);
+        $this->assertStringNotContainsString('PAGE-3', $csv);
+
+        $selects = array_values(array_filter(
+            $queries,
+            static fn (array $q): bool => str_starts_with(strtoupper(ltrim((string) $q['query'])), 'SELECT'),
+        ));
+        $orderSelects = array_filter($selects, static fn (array $q): bool => str_contains((string) $q['query'], 'from "orders"'));
+        $customerSelects = array_filter($selects, static fn (array $q): bool => str_contains((string) $q['query'], 'from "customers"'));
+        $itemSelects = array_filter($selects, static fn (array $q): bool => str_contains((string) $q['query'], 'from "order_items"'));
+
+        $this->assertCount(1, $orderSelects);
+        $this->assertCount(1, $customerSelects);
+        $this->assertCount(1, $itemSelects);
+
+        Queue::fake();
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+
+        $this->postJson('/queued-page-exp/export', [
+            'format' => 'csv',
+            'scope' => 'page',
+            'columns' => ['order_number', 'customer_name', 'item_skus'],
+            'keys' => [],
+            'excluded_keys' => [],
+            'query' => ['page' => 2, 'per_page' => 2],
+        ])->assertStatus(202);
+
+        $queuedQueries = DB::getQueryLog();
+        DB::disableQueryLog();
+
+        $this->assertCount(0, array_filter($queuedQueries, static fn (array $q): bool => str_contains((string) $q['query'], 'from "customers"')));
+        $this->assertCount(0, array_filter($queuedQueries, static fn (array $q): bool => str_contains((string) $q['query'], 'from "order_items"')));
+    }
+
     private function makeUser(int $id): GenericUser
     {
         return new GenericUser(['id' => $id]);
@@ -425,5 +501,63 @@ final class NoExportOrdersTable extends AbstractTable
     public function export(): ?ExportConfig
     {
         return null;
+    }
+}
+
+final class SyncEagerPageExportOrdersTable extends AbstractTable
+{
+    public function query(): Builder
+    {
+        return Order::query()->with(['customer', 'items'])->orderBy('id');
+    }
+
+    public function columns(): array
+    {
+        return [
+            TextColumn::make('order_number', 'Order #'),
+            TextColumn::make('customer_name', 'Customer Name')->attribute('customer.name'),
+            TextColumn::make('item_skus', 'Item SKUs')->attribute('items.*.sku'),
+        ];
+    }
+
+    public function export(): ?ExportConfig
+    {
+        return ExportConfig::make()
+            ->formats(['csv'])
+            ->mode(ExecutionMode::Sync);
+    }
+
+    public function configure(TableConfig $config): void
+    {
+        $config->perPageOptions([2, 10, 25]);
+    }
+}
+
+final class QueuedEagerPageExportOrdersTable extends AbstractTable
+{
+    public function query(): Builder
+    {
+        return Order::query()->with(['customer', 'items'])->orderBy('id');
+    }
+
+    public function columns(): array
+    {
+        return [
+            TextColumn::make('order_number', 'Order #'),
+            TextColumn::make('customer_name', 'Customer Name')->attribute('customer.name'),
+            TextColumn::make('item_skus', 'Item SKUs')->attribute('items.*.sku'),
+        ];
+    }
+
+    public function export(): ?ExportConfig
+    {
+        return ExportConfig::make()
+            ->formats(['csv'])
+            ->mode(ExecutionMode::Queued);
+    }
+
+    public function configure(TableConfig $config): void
+    {
+        $config->perPageOptions([2, 10, 25]);
     }
 }
