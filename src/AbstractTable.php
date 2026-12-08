@@ -548,14 +548,10 @@ abstract class AbstractTable
             throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
         }
 
-        $builder = TableBuilder::resolve($table, $config, $request);
-
-        foreach ($builder->columns() as $column) {
-            $column->assertValidEditableConfiguration();
-        }
-
         $prefill = $table->resolvePrefill($request);
         $table = $table->withContext($table->context()->withMaterializedPrefill($prefill));
+
+        $builder = TableBuilder::resolve($table, $config, $request);
 
         $encryptHistory = $config->getEncryptInertiaHistory();
         $shouldEncryptHistory = $encryptHistory === true

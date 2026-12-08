@@ -55,12 +55,16 @@ use Tabula\Views\Modes\TableView;
 use Tabula\Views\Modes\TableViewMode;
 use Throwable;
 use UnitEnum;
+use WeakMap;
 
 /**
  * Serializes table schema, dynamic state, encrypted row keys, pagination metadata, and endpoints into the frozen v1 wire envelope.
  */
 final class TablePayloadSerializer
 {
+    /** @var WeakMap<Request, array<string, array{schema: array<string, mixed>, hash: string, builder: TableBuilder}>>|null */
+    private static ?WeakMap $schemaCache = null;
+
     public function __construct(
         private readonly RowKeyEncoderManager $rowKeyEncoders,
         private readonly TableRouteRegistry $routeRegistry,
@@ -68,6 +72,21 @@ final class TablePayloadSerializer
         private readonly ?SubTableScopeToken $scopeTokens = null,
         private readonly ?RowLockManager $rowLocks = null,
     ) {}
+
+    public static function flushRequestCache(?Request $request = null): void
+    {
+        if (self::$schemaCache === null) {
+            return;
+        }
+
+        if ($request === null) {
+            self::$schemaCache = null;
+
+            return;
+        }
+
+        unset(self::$schemaCache[$request]);
+    }
 
     /**
      * @return array{
@@ -95,13 +114,18 @@ final class TablePayloadSerializer
     ): array {
         $builder = TableBuilder::resolve($table, $config, $request);
 
-        foreach ($builder->columns() as $column) {
-            $column->assertValidEditableConfiguration();
-        }
-
         $context = $execution->context;
-        $schema = $this->buildSchema($table, $config, $builder, $state, $context->visibleColumns, $context->visibleFilters, $request);
-        $schemaHash = hash('sha256', json_encode($schema, JSON_THROW_ON_ERROR));
+        $resolvedSchema = $this->resolveSchemaAndHash(
+            table: $table,
+            config: $config,
+            state: $state,
+            request: $request,
+            builder: $builder,
+            visibleColumns: $context->visibleColumns,
+            visibleFilters: $context->visibleFilters,
+        );
+        $schema = $resolvedSchema['schema'];
+        $schemaHash = $resolvedSchema['hash'];
 
         $ifNoneMatch = $request->header('If-None-Match-Schema');
 
@@ -155,19 +179,101 @@ final class TablePayloadSerializer
         TableQueryState $state,
         Request $request,
     ): string {
-        $builder = TableBuilder::resolve($table, $config, $request);
-        $visibleColumns = array_values(array_filter(
+        return $this->resolveSchemaAndHash($table, $config, $state, $request)['hash'];
+    }
+
+    /**
+     * @param  list<Column<mixed>>|null  $visibleColumns
+     * @param  list<Filter<Model>>|null  $visibleFilters
+     * @return array{schema: array<string, mixed>, hash: string}
+     */
+    private function resolveSchemaAndHash(
+        AbstractTable $table,
+        TableConfig $config,
+        TableQueryState $state,
+        Request $request,
+        ?TableBuilder $builder = null,
+        ?array $visibleColumns = null,
+        ?array $visibleFilters = null,
+    ): array {
+        self::$schemaCache ??= new WeakMap;
+
+        $builder ??= TableBuilder::resolve($table, $config, $request);
+
+        $visibleColumns ??= array_values(array_filter(
             $builder->columns(),
             static fn (Column $col): bool => $col->isVisible($request),
         ));
-        $visibleFilters = array_values(array_filter(
+        $visibleFilters ??= array_values(array_filter(
             $builder->filters(),
             static fn (Filter $filter): bool => $filter->isVisible($request),
         ));
 
-        $schema = $this->buildSchema($table, $config, $builder, $state, $visibleColumns, $visibleFilters, $request);
+        $colSig = '';
 
-        return hash('sha256', json_encode($schema, JSON_THROW_ON_ERROR));
+        foreach ($visibleColumns as $col) {
+            $colSig .= spl_object_id($col).',';
+        }
+
+        $filterSig = '';
+        $hasActiveAsyncFilter = false;
+
+        foreach ($visibleFilters as $filter) {
+            $filterSig .= spl_object_id($filter).',';
+
+            if (! $hasActiveAsyncFilter && ($filter instanceof SelectFilter || $filter instanceof MultiSelectFilter) && $filter->isAsync()) {
+                $submittedVal = $state->filters[$filter->getKey()] ?? null;
+
+                if ($submittedVal !== null && $submittedVal !== '' && $submittedVal !== []) {
+                    $hasActiveAsyncFilter = true;
+                }
+            }
+        }
+
+        $asyncFilterHash = $hasActiveAsyncFilter
+            ? hash('sha256', json_encode($state->filters, JSON_THROW_ON_ERROR))
+            : '';
+
+        $cacheKey = implode("\0", [
+            spl_object_id($this),
+            spl_object_id($table),
+            spl_object_id($config),
+            spl_object_id($builder),
+            (string) ($state->view ?? ''),
+            $state->mode,
+            (string) ($state->tab ?? ''),
+            (string) ($state->groupBy ?? ''),
+            $state->timezone,
+            app()->getLocale(),
+            $colSig,
+            $filterSig,
+            $asyncFilterHash,
+        ]);
+
+        $bucket = self::$schemaCache[$request] ?? [];
+
+        if (isset($bucket[$cacheKey])) {
+            return [
+                'schema' => $bucket[$cacheKey]['schema'],
+                'hash' => $bucket[$cacheKey]['hash'],
+            ];
+        }
+
+        $schema = $this->buildSchema($table, $config, $builder, $state, $visibleColumns, $visibleFilters, $request);
+        $hash = hash('sha256', json_encode($schema, JSON_THROW_ON_ERROR));
+
+        $bucket = self::$schemaCache[$request] ?? [];
+        $bucket[$cacheKey] = [
+            'schema' => $schema,
+            'hash' => $hash,
+            'builder' => $builder,
+        ];
+        self::$schemaCache[$request] = $bucket;
+
+        return [
+            'schema' => $schema,
+            'hash' => $hash,
+        ];
     }
 
     /**

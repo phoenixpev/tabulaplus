@@ -90,10 +90,6 @@ final class TableQueryEngine
     ): TableExecutionResult {
         $builder = TableBuilder::resolve($table, $config, $request);
 
-        foreach ($builder->columns() as $column) {
-            $column->assertValidEditableConfiguration();
-        }
-
         $endpoint = $options['endpoint'] ?? 'get';
         $stripSensitiveForEmbed = $endpoint === 'embed' && $config->shouldEmbedStripSensitiveColumns();
         $sensitiveTargets = $stripSensitiveForEmbed
@@ -216,6 +212,22 @@ final class TableQueryEngine
             $tabCountResolver->preloadCache($context, $tabs, $cacheBuffer);
         }
 
+        $hasFilteredSummaries = false;
+
+        if (! $usingPrefilledRows && $includeSummaries && $summaryColumns !== []) {
+            foreach ($summaryColumns as $column) {
+                foreach ($column->getSummarizers() as $summarizer) {
+                    if (in_array($summarizer->getScope(), [SummaryScope::Filtered, SummaryScope::Both], true)) {
+                        $hasFilteredSummaries = true;
+
+                        break 2;
+                    }
+                }
+            }
+        }
+
+        $listingQuery = null;
+
         try {
             $run = function () use (
                 $table,
@@ -228,11 +240,13 @@ final class TableQueryEngine
                 $customDataSource,
                 &$context,
                 $hiddenColumnKeys,
+                &$listingQuery,
                 $collector,
                 $cacheBuffer,
                 $tabCountResolver,
                 $includeCounts,
                 $includeSummaries,
+                $hasFilteredSummaries,
                 $includeGroups,
                 $includeCharts,
                 $tabs,
@@ -245,13 +259,13 @@ final class TableQueryEngine
                 &$tabCounts,
             ): DataSourceResult {
                 /** @var DataSourceResult<mixed> $result */
-                $result = $collector->measureStage('rows_ms', function () use ($prefill, $usingPrefilledRows, $config, $state, $dataSource, $context, $hiddenColumnKeys, $customDataSource, $collector, $cacheBuffer): DataSourceResult {
+                $result = $collector->measureStage('rows_ms', function () use ($prefill, $usingPrefilledRows, $config, $state, $dataSource, $context, $hiddenColumnKeys, &$listingQuery, $customDataSource, $collector, $cacheBuffer): DataSourceResult {
                     if ($usingPrefilledRows) {
                         return $this->buildPrefilledDataSourceResult($prefill, $config, $state);
                     }
 
                     if ($customDataSource === null && $dataSource instanceof EloquentDataSource) {
-                        return $dataSource->executeWithCollector($context, $hiddenColumnKeys, $collector, $cacheBuffer);
+                        return $dataSource->executeWithCollector($context, $hiddenColumnKeys, $collector, $cacheBuffer, $listingQuery);
                     }
 
                     $activeMode = TableQueryEngine::resolveActiveViewMode($context);
@@ -271,24 +285,52 @@ final class TableQueryEngine
                     );
                 }
 
+                $sharedAggregateQuery = null;
+                $getAggregateQuery = function () use (&$sharedAggregateQuery, &$context, $hiddenColumnKeys): Builder {
+                    return $sharedAggregateQuery ??= $this->buildScopedQuery(
+                        $context,
+                        forListing: false,
+                        applyTab: true,
+                        hiddenColumnKeys: $hiddenColumnKeys,
+                    );
+                };
+
                 if ($includeSummaries && $summaryColumns !== []) {
                     $summaries = $collector->measureStage(
                         'summaries_ms',
-                        fn (): array => $this->computeColumnSummaries($context, $summaryColumns, $result->rows, $customDataSource, skipFiltered: $usingPrefilledRows),
+                        fn (): array => $this->computeColumnSummaries(
+                            $context,
+                            $summaryColumns,
+                            $result->rows,
+                            $customDataSource,
+                            skipFiltered: $usingPrefilledRows,
+                            scopedQuery: ($customDataSource === null && $hasFilteredSummaries) ? clone $getAggregateQuery() : null,
+                        ),
                     );
                 }
 
                 if (! $usingPrefilledRows && $includeGroups && $activeGroup !== null) {
                     $groups = $collector->measureStage(
                         'groups_ms',
-                        fn (): array => $this->computeGroups($context, $activeGroup, $summaryColumns, $customDataSource),
+                        fn (): array => $this->computeGroups(
+                            $context,
+                            $activeGroup,
+                            $summaryColumns,
+                            $customDataSource,
+                            scopedQuery: $customDataSource === null ? clone $getAggregateQuery() : null,
+                        ),
                     );
                 }
 
                 if (! $usingPrefilledRows && $includeCharts && $authorizedCharts !== []) {
                     $charts = $collector->measureStage(
                         'charts_ms',
-                        fn (): array => $this->computeCharts($context, $authorizedCharts, $customDataSource),
+                        fn (): array => $this->computeCharts(
+                            $context,
+                            $authorizedCharts,
+                            $customDataSource,
+                            scopedQuery: $customDataSource === null ? clone $getAggregateQuery() : null,
+                        ),
                     );
                 }
 
@@ -298,10 +340,9 @@ final class TableQueryEngine
             $guardrails = $config->resolveGuardrails();
 
             if (! $usingPrefilledRows && $customDataSource === null && $guardrails->getMaxExecutionMs() !== null) {
-                $probeQuery = $table->query();
-                self::applyReadConnectionToBuilder($probeQuery, $config, $request, $table);
+                $listingQuery = $this->buildScopedQuery($context, forListing: true, hiddenColumnKeys: $hiddenColumnKeys);
                 $result = $guardrails->runWithTimeout(
-                    $probeQuery->getConnection(),
+                    $listingQuery->getConnection(),
                     $run,
                     $table::class,
                 );
@@ -489,6 +530,7 @@ final class TableQueryEngine
      * Execute the full Eloquent query pipeline (invoked by EloquentDataSource::execute()).
      *
      * @param  list<string>  $hiddenColumnKeys
+     * @param  Builder<Model>|null  $listingQuery
      * @return DataSourceResult<Model>
      */
     public function executeEloquent(
@@ -496,20 +538,25 @@ final class TableQueryEngine
         ?DebugTelemetryCollector $collector = null,
         array $hiddenColumnKeys = [],
         ?QueryCacheBuffer $cacheBuffer = null,
+        ?Builder $listingQuery = null,
     ): DataSourceResult {
         $activeMode = self::resolveActiveViewMode($context);
         $isDatePaginated = $activeMode !== null && $activeMode->isDatePaginated();
 
         if (! $isDatePaginated) {
-            $this->assertCursorSortSafety($context);
+            $this->assertCursorSortSafety($context, $listingQuery);
         }
 
-        if ($hiddenColumnKeys === []) {
-            $builder = TableBuilder::resolve($context->table, $context->config, $context->request);
-            $hiddenColumnKeys = self::resolveHiddenSearchColumnKeys($builder, $context->config, $context->request, $context->endpoint);
-        }
+        if ($listingQuery !== null) {
+            $query = $listingQuery;
+        } else {
+            if ($hiddenColumnKeys === []) {
+                $builder = TableBuilder::resolve($context->table, $context->config, $context->request);
+                $hiddenColumnKeys = self::resolveHiddenSearchColumnKeys($builder, $context->config, $context->request, $context->endpoint);
+            }
 
-        $query = $this->buildScopedQuery($context, forListing: true, hiddenColumnKeys: $hiddenColumnKeys);
+            $query = $this->buildScopedQuery($context, forListing: true, hiddenColumnKeys: $hiddenColumnKeys);
+        }
 
         if ($isDatePaginated) {
             return $this->paginateDateWindow($query, $context, $activeMode);
@@ -679,7 +726,10 @@ final class TableQueryEngine
         ];
     }
 
-    private function assertCursorSortSafety(TableQueryContext $context): void
+    /**
+     * @param  Builder<Model>|null  $listingQuery
+     */
+    private function assertCursorSortSafety(TableQueryContext $context, ?Builder $listingQuery = null): void
     {
         $mode = $context->config->getPaginationMode();
 
@@ -687,7 +737,7 @@ final class TableQueryEngine
             return;
         }
 
-        $nullableColumns = $this->resolveNullableDbColumns($context);
+        $nullableColumns = $this->resolveNullableDbColumns($context, $listingQuery);
         $offending = [];
 
         foreach ($context->visibleColumns as $column) {
@@ -722,13 +772,19 @@ final class TableQueryEngine
     }
 
     /**
+     * @param  Builder<Model>|null  $listingQuery
      * @return array<string, bool>
      */
-    private function resolveNullableDbColumns(TableQueryContext $context): array
+    private function resolveNullableDbColumns(TableQueryContext $context, ?Builder $listingQuery = null): array
     {
         try {
-            $query = $context->table->query();
-            self::applyReadConnectionToBuilder($query, $context->config, $context->request, $context->table);
+            if ($listingQuery !== null) {
+                $query = $listingQuery;
+            } else {
+                $query = $context->table->query();
+                self::applyReadConnectionToBuilder($query, $context->config, $context->request, $context->table);
+            }
+
             $connection = $query->getConnection();
             $connectionName = method_exists($connection, 'getName') ? ((string) ($connection->getName() ?? '')) : '';
             $tableName = $query->getModel()->getTable();
@@ -1635,6 +1691,7 @@ final class TableQueryEngine
 
     /**
      * @param  list<Column<mixed>>  $summaryColumns
+     * @param  Builder<Model>|null  $scopedQuery
      * @return list<array<string, mixed>>
      */
     private function computeGroups(
@@ -1642,6 +1699,7 @@ final class TableQueryEngine
         RowGroup $group,
         array $summaryColumns,
         ?DataSource $customDataSource,
+        ?Builder $scopedQuery = null,
     ): array {
         if ($customDataSource !== null) {
             if (! $customDataSource->capabilities()->grouping) {
@@ -1654,17 +1712,19 @@ final class TableQueryEngine
             return $dsGroups;
         }
 
-        return (new GroupSummaryResolver)->resolve($this, $context, $group, $summaryColumns);
+        return (new GroupSummaryResolver)->resolve($this, $context, $group, $summaryColumns, $scopedQuery);
     }
 
     /**
      * @param  list<ChartSeries>  $charts
+     * @param  Builder<Model>|null  $scopedQuery
      * @return array<string, mixed>
      */
     private function computeCharts(
         TableQueryContext $context,
         array $charts,
         ?DataSource $customDataSource,
+        ?Builder $scopedQuery = null,
     ): array {
         if ($customDataSource !== null) {
             if (! $customDataSource->capabilities()->charts) {
@@ -1674,7 +1734,7 @@ final class TableQueryEngine
             return $customDataSource->chartSeries($context, $charts);
         }
 
-        return (new ChartDataResolver)->resolve($this, $context, $charts);
+        return (new ChartDataResolver)->resolve($this, $context, $charts, $scopedQuery);
     }
 
     /**
@@ -1872,6 +1932,7 @@ final class TableQueryEngine
      * @param  list<Column<mixed>>  $summaryColumns
      * @param  Collection<int, mixed>  $pageModels
      * @param  DataSource<mixed>|null  $customDataSource
+     * @param  Builder<Model>|null  $scopedQuery
      * @return array<string, list<array{key: string, label: string, value: mixed, scope: string}>>
      */
     public function computeColumnSummaries(
@@ -1880,6 +1941,7 @@ final class TableQueryEngine
         Collection $pageModels,
         ?DataSource $customDataSource = null,
         bool $skipFiltered = false,
+        ?Builder $scopedQuery = null,
     ): array {
         if ($summaryColumns === []) {
             return [];
@@ -1928,7 +1990,9 @@ final class TableQueryEngine
                     }
                 }
             } else {
-                $filteredQuery = $this->buildScopedQuery($context, forListing: false, applyTab: true);
+                $filteredQuery = $scopedQuery !== null
+                    ? clone $scopedQuery
+                    : $this->buildScopedQuery($context, forListing: false, applyTab: true);
                 $filteredResults = $this->executeBatchedFilteredSummaries($filteredQuery, $summaryColumns);
             }
         }

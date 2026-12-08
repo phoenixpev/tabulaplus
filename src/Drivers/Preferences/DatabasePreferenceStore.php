@@ -20,18 +20,37 @@ use Tabula\Views\ColumnPreferences;
 use Tabula\Views\SavedViewData;
 use Traversable;
 use UnitEnum;
+use WeakMap;
 
 /**
  * Database-backed preference and shared/locked saved view driver with tenant scoping and guest auto-disablement.
  */
 final class DatabasePreferenceStore implements PreferenceStore
 {
+    /** @var WeakMap<Request, array<string, list<SavedViewData>>>|null */
+    private static ?WeakMap $viewsRequestCache = null;
+
     public function __construct(
         private readonly ?string $connection = null,
         private readonly string $preferencesTable = 'tabula_user_preferences',
         private readonly string $viewsTable = 'tabula_saved_views',
         private readonly mixed $scopeResolver = null,
     ) {}
+
+    public static function flushRequestCache(?Request $request = null): void
+    {
+        if (self::$viewsRequestCache === null) {
+            return;
+        }
+
+        if ($request === null) {
+            self::$viewsRequestCache = null;
+
+            return;
+        }
+
+        unset(self::$viewsRequestCache[$request]);
+    }
 
     public function isServerBacked(): bool
     {
@@ -200,6 +219,14 @@ final class DatabasePreferenceStore implements PreferenceStore
         [$ownerType, $ownerId] = $owner;
         $tenantScope = $this->resolveTenantScope($request);
 
+        self::$viewsRequestCache ??= new WeakMap;
+        $cacheKey = $this->viewsCachePrefix($tableName)."{$ownerType}:{$ownerId}\0".($tenantScope ?? '');
+        $bucket = self::$viewsRequestCache[$request] ?? [];
+
+        if (array_key_exists($cacheKey, $bucket)) {
+            return $bucket[$cacheKey];
+        }
+
         $query = $this->db()->table($this->viewsTable)
             ->where('table_name', $tableName);
         $this->applyTenantScope($query, $tenantScope);
@@ -213,14 +240,28 @@ final class DatabasePreferenceStore implements PreferenceStore
 
         $rows = $query->orderBy('created_at')->orderBy('id')->get();
         $views = [];
+        $userTeamIds = null;
 
         foreach ($rows as $row) {
-            if (! $this->isRowVisibleToUser($row, $user, $ownerType, $ownerId)) {
+            $isOwner = (string) $row->owner_type === $ownerType && (string) $row->owner_id === $ownerId;
+            $isShared = (bool) ($row->is_shared ?? false);
+
+            if (! $isOwner && ! $isShared) {
                 continue;
             }
 
-            $views[] = $this->hydrateView($row, $ownerType, $ownerId);
+            $visibility = $this->decodeVisibilityMetadata($row);
+
+            if (! $this->isRowVisibleToUser($row, $user, $ownerType, $ownerId, $visibility, $userTeamIds)) {
+                continue;
+            }
+
+            $views[] = $this->hydrateView($row, $ownerType, $ownerId, visibility: $visibility);
         }
+
+        $bucket = self::$viewsRequestCache[$request] ?? [];
+        $bucket[$cacheKey] = $views;
+        self::$viewsRequestCache[$request] = $bucket;
 
         return $views;
     }
@@ -269,6 +310,8 @@ final class DatabasePreferenceStore implements PreferenceStore
                 'updated_at' => $now,
             ]);
         });
+
+        $this->invalidateRequestViewsCache($request, $tableName);
 
         return new SavedViewData(
             id: $id,
@@ -350,6 +393,8 @@ final class DatabasePreferenceStore implements PreferenceStore
             return [$existing, $isOwner, $effectiveIsDefault];
         });
 
+        $this->invalidateRequestViewsCache($request, $tableName);
+
         [$existingRow, $isOwner, $effectiveIsDefault] = $outcome;
 
         return new SavedViewData(
@@ -393,6 +438,8 @@ final class DatabasePreferenceStore implements PreferenceStore
         if ($deleted === 0) {
             throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
         }
+
+        $this->invalidateRequestViewsCache($request, $tableName);
     }
 
     public function countOwnedViews(Request $request, string $tableName): int
@@ -445,11 +492,56 @@ final class DatabasePreferenceStore implements PreferenceStore
         }
     }
 
+    private function viewsCachePrefix(string $tableName): string
+    {
+        return ($this->connection ?? '')."\0".$this->viewsTable."\0{$tableName}\0";
+    }
+
+    private function invalidateRequestViewsCache(Request $request, string $tableName): void
+    {
+        if (self::$viewsRequestCache === null || ! isset(self::$viewsRequestCache[$request])) {
+            return;
+        }
+
+        $prefix = $this->viewsCachePrefix($tableName);
+        $bucket = self::$viewsRequestCache[$request];
+
+        foreach (array_keys($bucket) as $key) {
+            if (str_starts_with($key, $prefix)) {
+                unset($bucket[$key]);
+            }
+        }
+
+        if ($bucket === []) {
+            unset(self::$viewsRequestCache[$request]);
+        } else {
+            self::$viewsRequestCache[$request] = $bucket;
+        }
+    }
+
+    /**
+     * @return array{roles: list<string>, users: list<string>, teams: list<string>}
+     */
+    private function decodeVisibilityMetadata(object $row): array
+    {
+        return [
+            'roles' => $this->decodeStringList($row->visible_to_roles ?? null),
+            'users' => $this->decodeStringList($row->shared_with_users ?? null),
+            'teams' => $this->decodeStringList($row->shared_with_teams ?? null),
+        ];
+    }
+
+    /**
+     * @param  array{roles: list<string>, users: list<string>, teams: list<string>}|null  $visibility
+     * @param  list<string>|null  $userTeamIds
+     */
     private function isRowVisibleToUser(
         object $row,
         mixed $user,
         string $ownerType,
         string $ownerId,
+        ?array $visibility = null,
+        ?array &$userTeamIds = null,
     ): bool {
         if ((string) $row->owner_type === $ownerType && (string) $row->owner_id === $ownerId) {
             return true;
@@ -459,9 +551,10 @@ final class DatabasePreferenceStore implements PreferenceStore
             return false;
         }
 
-        $roles = $this->decodeStringList($row->visible_to_roles ?? null);
-        $users = $this->decodeStringList($row->shared_with_users ?? null);
-        $teams = $this->decodeStringList($row->shared_with_teams ?? null);
+        $visibility ??= $this->decodeVisibilityMetadata($row);
+        $roles = $visibility['roles'];
+        $users = $visibility['users'];
+        $teams = $visibility['teams'];
 
         if ($roles === [] && $users === [] && $teams === []) {
             return true;
@@ -471,8 +564,12 @@ final class DatabasePreferenceStore implements PreferenceStore
             return true;
         }
 
-        if ($teams !== [] && array_intersect($this->extractUserTeamIds($user), $teams) !== []) {
-            return true;
+        if ($teams !== []) {
+            $userTeamIds ??= $this->extractUserTeamIds($user);
+
+            if (array_intersect($userTeamIds, $teams) !== []) {
+                return true;
+            }
         }
 
         if ($roles !== [] && $this->userHasAnyRole($user, $roles)) {
@@ -570,13 +667,22 @@ final class DatabasePreferenceStore implements PreferenceStore
         return array_intersect($userRoles, $allowedRoles) !== [];
     }
 
-    private function hydrateView(object $row, string $currentOwnerType, string $currentOwnerId, bool $canManageLocked = false): SavedViewData
-    {
+    /**
+     * @param  array{roles: list<string>, users: list<string>, teams: list<string>}|null  $visibility
+     */
+    private function hydrateView(
+        object $row,
+        string $currentOwnerType,
+        string $currentOwnerId,
+        bool $canManageLocked = false,
+        ?array $visibility = null,
+    ): SavedViewData {
         $isOwner = (string) $row->owner_type === $currentOwnerType && (string) $row->owner_id === $currentOwnerId;
         $state = $this->decodeJson($row->state ?? null);
-        $roles = $this->decodeStringList($row->visible_to_roles ?? null);
-        $users = $this->decodeStringList($row->shared_with_users ?? null);
-        $teams = $this->decodeStringList($row->shared_with_teams ?? null);
+        $visibility ??= $this->decodeVisibilityMetadata($row);
+        $roles = $visibility['roles'];
+        $users = $visibility['users'];
+        $teams = $visibility['teams'];
         $isShared = (bool) ($row->is_shared ?? false);
         $isLocked = (bool) ($row->is_locked ?? false);
 

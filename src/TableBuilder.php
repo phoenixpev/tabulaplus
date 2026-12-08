@@ -22,14 +22,21 @@ use Tabula\Grouping\RowGroup;
 use Tabula\Tabs\TableTab;
 use Tabula\Views\Modes\TableViewMode;
 use Tabula\Views\PresetView;
+use WeakMap;
 
 /**
  * Mutable per-request resolution builder allowing TablePlugins to compose columns, filters, actions, presets, and column sets.
  */
 final class TableBuilder
 {
+    /** @var WeakMap<Request, array<string, self>>|null */
+    private static ?WeakMap $requestCache = null;
+
     /** @var list<Column<mixed>> */
     private array $columns = [];
+
+    /** @var array<string, true> */
+    private array $columnKeys = [];
 
     /** @var list<ColumnGroup> */
     private array $columnGroups = [];
@@ -107,6 +114,15 @@ final class TableBuilder
      */
     public static function resolve(AbstractTable $table, TableConfig $config, Request $request): self
     {
+        self::$requestCache ??= new WeakMap;
+
+        $cacheKey = spl_object_id($table).'|'.spl_object_id($config);
+        $bucket = self::$requestCache[$request] ?? [];
+
+        if (isset($bucket[$cacheKey])) {
+            return $bucket[$cacheKey];
+        }
+
         $builder = new self($table, $config, $request);
 
         $plugins = array_merge(
@@ -118,7 +134,30 @@ final class TableBuilder
             $plugin->apply($builder, $table, $request);
         }
 
+        foreach ($builder->columns() as $column) {
+            $column->assertValidEditableConfiguration();
+        }
+
+        $bucket = self::$requestCache[$request] ?? [];
+        $bucket[$cacheKey] = $builder;
+        self::$requestCache[$request] = $bucket;
+
         return $builder;
+    }
+
+    public static function flushRequestCache(?Request $request = null): void
+    {
+        if (self::$requestCache === null) {
+            return;
+        }
+
+        if ($request === null) {
+            self::$requestCache = null;
+
+            return;
+        }
+
+        unset(self::$requestCache[$request]);
     }
 
     public function config(): TableConfig
@@ -149,13 +188,7 @@ final class TableBuilder
 
     public function hasColumn(string $key): bool
     {
-        foreach ($this->columns as $column) {
-            if ($column->getKey() === $key) {
-                return true;
-            }
-        }
-
-        return false;
+        return isset($this->columnKeys[$key]);
     }
 
     /**
@@ -163,8 +196,11 @@ final class TableBuilder
      */
     public function addColumn(Column $column): self
     {
-        if (! $this->hasColumn($column->getKey())) {
+        $key = $column->getKey();
+
+        if (! isset($this->columnKeys[$key])) {
             $this->columns[] = $column;
+            $this->columnKeys[$key] = true;
         }
 
         return $this;
@@ -175,8 +211,11 @@ final class TableBuilder
      */
     public function prependColumn(Column $column): self
     {
-        if (! $this->hasColumn($column->getKey())) {
+        $key = $column->getKey();
+
+        if (! isset($this->columnKeys[$key])) {
             array_unshift($this->columns, $column);
+            $this->columnKeys[$key] = true;
         }
 
         return $this;
@@ -196,6 +235,11 @@ final class TableBuilder
 
     public function removeColumn(string $key): self
     {
+        if (! isset($this->columnKeys[$key])) {
+            return $this;
+        }
+
+        unset($this->columnKeys[$key]);
         $this->columns = array_values(array_filter(
             $this->columns,
             static fn (Column $column): bool => $column->getKey() !== $key,
