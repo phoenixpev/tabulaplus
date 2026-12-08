@@ -4,44 +4,35 @@ declare(strict_types=1);
 
 namespace Tabula\Drivers\Preferences;
 
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use InvalidArgumentException;
 use Tabula\Contracts\PreferenceStore;
+use Tabula\Support\AbstractDriverManager;
 use Tabula\TableConfig;
-use Tabula\TabulaManager;
 use Tabula\Views\SavedViewData;
 
 /**
  * Resolves built-in and custom PreferenceStore drivers, guest fallbacks, tenant scope, and view edit permissions.
  */
-final class PreferenceManager
+final class PreferenceManager extends AbstractDriverManager
 {
-    public function __construct(
-        private readonly ?TabulaManager $tabula = null,
-    ) {}
-
     public function driver(?string $name = null): PreferenceStore
     {
         $driverName = $name ?? $this->configString('tabula.preferences.driver', 'client');
         $tabula = $this->resolveTabulaManager();
-        $extensions = $tabula->preferenceDriverExtensions();
-        $driverConfig = $this->driverConfig($driverName);
+        $driverConfig = $this->driverConfig('tabula.preferences.drivers', $driverName);
 
-        if (isset($extensions[$driverName])) {
-            $resolved = ($extensions[$driverName])(Container::getInstance(), $driverConfig);
+        $custom = $this->resolveCustomExtension(
+            $tabula->preferenceDriverExtensions(),
+            $driverName,
+            PreferenceStore::class,
+            'preference driver',
+            $driverConfig,
+        );
 
-            if (! $resolved instanceof PreferenceStore) {
-                throw new InvalidArgumentException(sprintf(
-                    'Custom preference driver [%s] must implement %s.',
-                    $driverName,
-                    PreferenceStore::class,
-                ));
-            }
-
-            return $resolved;
+        if ($custom !== null) {
+            return $custom;
         }
 
         return match ($driverName) {
@@ -86,7 +77,7 @@ final class PreferenceManager
 
     public function resolveTenantScope(Request $request): ?string
     {
-        $driverConfig = $this->driverConfig('database');
+        $driverConfig = $this->driverConfig('tabula.preferences.drivers', 'database');
 
         return (new DatabasePreferenceStore(
             scopeResolver: $driverConfig['scope_resolver'] ?? null,
@@ -152,54 +143,5 @@ final class PreferenceManager
         }
 
         return $count;
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private function driverConfig(string $driverName): array
-    {
-        $repo = $this->resolveConfig();
-
-        if ($repo === null) {
-            return [];
-        }
-
-        $cfg = $repo->get("tabula.preferences.drivers.{$driverName}", []);
-
-        return is_array($cfg) ? $cfg : [];
-    }
-
-    private function configString(string $key, string $default): string
-    {
-        $value = $this->resolveConfig()?->get($key, $default);
-
-        return is_string($value) && $value !== '' ? $value : $default;
-    }
-
-    private function resolveConfig(): ?ConfigRepository
-    {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return null;
-        }
-
-        $repo = $container->make('config');
-
-        return $repo instanceof ConfigRepository ? $repo : null;
-    }
-
-    private function resolveTabulaManager(): TabulaManager
-    {
-        if ($this->tabula !== null) {
-            return $this->tabula;
-        }
-
-        $container = Container::getInstance();
-
-        return $container->bound(TabulaManager::class)
-            ? $container->make(TabulaManager::class)
-            : new TabulaManager($container);
     }
 }

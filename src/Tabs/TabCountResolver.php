@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace Tabula\Tabs;
 
-use BackedEnum;
 use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Tabula\Contracts\DataSource;
 use Tabula\DataSources\EloquentDataSource;
 use Tabula\Enums\TabCountMode;
 use Tabula\Query\QueryCacheBuffer;
@@ -15,6 +15,7 @@ use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
 use Tabula\Support\JsonPathSql;
+use Tabula\Support\ScalarNormalizer;
 use UnitEnum;
 
 /**
@@ -27,11 +28,13 @@ final class TabCountResolver
 
     /**
      * @param  list<TableTab>  $tabs
+     * @param  DataSource<mixed>|null  $dataSource
      */
     public function preloadCache(
         TableQueryContext $context,
         array $tabs,
         QueryCacheBuffer $cacheBuffer,
+        ?DataSource $dataSource = null,
     ): void {
         if (TableQueryEngine::shouldBypassReadConnection($context->request, $context->table, $context->config)) {
             return;
@@ -52,7 +55,7 @@ final class TabCountResolver
             return;
         }
 
-        $customDataSource = $context->table->dataSource();
+        $customDataSource = $dataSource ?? $context->table->dataSource();
 
         if ($customDataSource !== null && ! $customDataSource instanceof EloquentDataSource) {
             return;
@@ -60,11 +63,13 @@ final class TabCountResolver
 
         [$groupedByColumn, $individualTabs] = $this->partitionTabs($authorizedTabs, $mode);
 
+        $keys = [];
+
         foreach ($groupedByColumn as $column => $columnTabs) {
             $ttl = $this->resolveMinCacheSeconds($columnTabs);
 
             if ($ttl !== null && $ttl > 0) {
-                $cacheBuffer->preload(QueryCacheBuffer::buildScopedKey($context, 'tabula:tab_count:', 'group:'.$column, includeTab: false));
+                $keys[] = QueryCacheBuffer::buildScopedKey($context, 'tabula:tab_count:', 'group:'.$column, includeTab: false);
             }
         }
 
@@ -72,13 +77,18 @@ final class TabCountResolver
             $ttl = $tab->getCacheCountsSeconds();
 
             if ($ttl !== null && $ttl > 0) {
-                $cacheBuffer->preload(QueryCacheBuffer::buildScopedKey($context, 'tabula:tab_count:', 'tab:'.$tab->getKey(), includeTab: false));
+                $keys[] = QueryCacheBuffer::buildScopedKey($context, 'tabula:tab_count:', 'tab:'.$tab->getKey(), includeTab: false);
             }
+        }
+
+        if ($keys !== []) {
+            $cacheBuffer->preloadMany($keys);
         }
     }
 
     /**
      * @param  list<TableTab>  $tabs
+     * @param  DataSource<mixed>|null  $dataSource
      * @return array<string, int>
      */
     public function resolve(
@@ -86,6 +96,7 @@ final class TabCountResolver
         TableQueryContext $context,
         array $tabs,
         ?QueryCacheBuffer $cacheBuffer = null,
+        ?DataSource $dataSource = null,
     ): array {
         $mode = $context->config->getTabCountsMode();
 
@@ -103,7 +114,7 @@ final class TabCountResolver
         }
 
         $baseContext = $this->withoutActiveTab($context);
-        $customDataSource = $context->table->dataSource();
+        $customDataSource = $dataSource ?? $context->table->dataSource();
 
         if ($customDataSource !== null && ! $customDataSource instanceof EloquentDataSource) {
             if (! $customDataSource->capabilities()->tabCounts) {
@@ -119,7 +130,7 @@ final class TabCountResolver
         $buffer = $cacheBuffer ?? new QueryCacheBuffer($context->table->name(), $context->config->getCacheStore());
 
         if ($ownBuffer) {
-            $this->preloadCache($baseContext, $authorizedTabs, $buffer);
+            $this->preloadCache($baseContext, $authorizedTabs, $buffer, $customDataSource);
         }
 
         $baseQuery = null;
@@ -275,12 +286,8 @@ final class TabCountResolver
             return self::NULL_SENTINEL;
         }
 
-        if ($value instanceof BackedEnum) {
-            return (string) $value->value;
-        }
-
         if ($value instanceof UnitEnum) {
-            return $value->name;
+            return ScalarNormalizer::toString($value);
         }
 
         if (is_bool($value)) {

@@ -53,6 +53,7 @@ use Tabula\Query\TableQueryState;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\TableGuardrails;
 use Tabula\TableConfig;
+use Tabula\TableContext;
 use Tabula\Tabs\TableTab;
 use Tabula\Tests\Fixtures\Models\Order;
 use Tabula\Tests\Fixtures\TestSchema;
@@ -820,6 +821,94 @@ final class GuardrailsObservabilityAndPolicyTest extends TestCase
         $this->assertTrue(PolicyResolver::authorizeActionForSchema($delete, $table, $config, $allowReq));
         $this->assertTrue(PolicyResolver::authorizeActionForSchema($bulkEdit, $table, $config, $allowReq));
         $this->assertTrue(PolicyResolver::authorizeAction($bulkEdit, $table, $config, $allowReq));
+    }
+
+    public function test_policy_resolver_caches_reflection_and_isolates_request_instances_and_table_clones(): void
+    {
+        Spec02UnitTrackingPolicy::$constructions = 0;
+
+        $table = new class extends AbstractTable
+        {
+            public int $queryCalls = 0;
+
+            public function query(): Builder
+            {
+                $this->queryCalls++;
+
+                return Order::query();
+            }
+
+            public function columns(): array
+            {
+                return [TextColumn::make('order_number')];
+            }
+
+            public function configure(TableConfig $config): void
+            {
+                $config->usePolicy(Spec02UnitTrackingPolicy::class);
+            }
+        };
+
+        $config = $table->resolveConfig();
+        $allowUser = new GenericUser(['id' => 1, 'allow' => true]);
+        $denyUser = new GenericUser(['id' => 2, 'allow' => false]);
+
+        $req1 = Request::create('/orders');
+        $req1->setUserResolver(static fn (): GenericUser => $allowUser);
+
+        $orders = [];
+
+        for ($i = 1; $i <= 5; $i++) {
+            $orders[] = Order::create(['order_number' => "ORD-WEAK-{$i}", 'amount_cents' => 100]);
+        }
+
+        $this->assertTrue(PolicyResolver::authorizeTable($table, $config, $req1));
+
+        foreach ($orders as $order) {
+            $this->assertTrue(PolicyResolver::allows($req1, $config, $table, 'update', $order));
+        }
+
+        $this->assertSame(1, Spec02UnitTrackingPolicy::$constructions);
+        $this->assertSame(1, $table->queryCalls);
+
+        // Fresh Request gets its own policy instance (Octane isolation).
+        $req2 = Request::create('/orders');
+        $req2->setUserResolver(static fn (): GenericUser => $denyUser);
+        $this->assertFalse(PolicyResolver::authorizeTable($table, $config, $req2));
+        $this->assertSame(2, Spec02UnitTrackingPolicy::$constructions);
+
+        // withContext() clone gets its own isolated WeakMap entry in resolveModelClass().
+        $clone = $table->withContext(TableContext::empty()->withRouteParams(['team' => 'acme']));
+        $clone->queryCalls = 0;
+        $req3 = Request::create('/orders');
+        $req3->setUserResolver(static fn (): GenericUser => $allowUser);
+        $this->assertTrue(PolicyResolver::authorizeTable($clone, $config, $req3));
+        $this->assertSame(1, $clone->queryCalls);
+    }
+}
+
+final class Spec02UnitTrackingPolicy
+{
+    public static int $constructions = 0;
+
+    public function __construct()
+    {
+        self::$constructions++;
+    }
+
+    public function before(?GenericUser $user, string $ability): ?bool
+    {
+        return ($user->allow ?? false) === false ? false : null;
+    }
+
+    public function viewAny(?GenericUser $user = null): bool
+    {
+        return ($user->allow ?? false) === true;
+    }
+
+    public function update(?GenericUser $user, Order $order): bool
+    {
+        return ($user->allow ?? false) === true;
     }
 }
 

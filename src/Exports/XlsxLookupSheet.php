@@ -20,6 +20,7 @@ use Tabula\Columns\Column;
 use Tabula\Components\Cells\EnumCell;
 use Tabula\Components\Cells\SelectCell;
 use Tabula\Exports\Drivers\CsvExportDriver;
+use Tabula\Support\ScalarNormalizer;
 use Throwable;
 use Traversable;
 use UnitEnum;
@@ -554,14 +555,10 @@ final readonly class XlsxLookupSheet
             return $value;
         }
 
-        if ($value instanceof BackedEnum) {
-            $backed = $value->value;
-
-            return is_int($backed) ? $backed : CsvExportDriver::sanitizeFormula((string) $backed);
-        }
-
         if ($value instanceof UnitEnum) {
-            return CsvExportDriver::sanitizeFormula($value->name);
+            $unwrapped = ScalarNormalizer::enumValue($value);
+
+            return is_int($unwrapped) ? $unwrapped : CsvExportDriver::sanitizeFormula((string) $unwrapped);
         }
 
         $str = is_scalar($value) ? (string) $value : json_encode($value, JSON_THROW_ON_ERROR);
@@ -571,15 +568,7 @@ final readonly class XlsxLookupSheet
 
     private static function extractDisplayString(mixed $value): ?string
     {
-        if ($value instanceof BackedEnum) {
-            $str = (string) $value->value;
-
-            return $str !== '' ? $str : null;
-        }
-
-        if ($value instanceof UnitEnum) {
-            return $value->name !== '' ? $value->name : null;
-        }
+        $value = ScalarNormalizer::enumValue($value);
 
         if (is_scalar($value) && ! is_bool($value)) {
             $str = (string) $value;

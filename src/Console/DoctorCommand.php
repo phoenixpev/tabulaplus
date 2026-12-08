@@ -143,7 +143,7 @@ final class DoctorCommand extends Command
         $table = $this->laravel->make($className);
         $config = $table->resolveConfig();
         $request = Request::create('/');
-        $builder = TableBuilder::resolve($table, $config, $request);
+        $builder = TableBuilder::resolveForDiagnostics($table, $config, $request);
         $short = class_basename($className);
 
         // 1. Check pagination & config basics
@@ -356,7 +356,7 @@ final class DoctorCommand extends Command
             return;
         }
 
-        if ($column instanceof ComputedColumn || ($column->getValueResolver() !== null && ! ($component->allowsRelationSave() && $component->hasExplicitSaveRelation()))) {
+        if ($column instanceof ComputedColumn || $column->isRelationAggregate() || ($column->getValueResolver() !== null && ! ($component->allowsRelationSave() && $component->hasExplicitSaveRelation()))) {
             $errors[] = "{$short}: editable column [{$column->getKey()}] is computed/uses value() without explicit ->saveUsing().";
 
             return;

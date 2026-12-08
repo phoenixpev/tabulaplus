@@ -201,20 +201,27 @@ final class SnapshotsAndPruneTest extends TestCase
             'expires_at' => CarbonImmutable::now()->addMinutes(30)->toIso8601String(),
         ], 60);
 
-        // 2. Expired vs active temp import metadata and error CSV.
+        // 2. Expired vs active temp import metadata, companion -rows.json payloads, and error CSV.
         Storage::disk('local')->put('tabula/imports/imp-old.json', json_encode([
             'import_id' => 'imp-old',
             'error_report_path' => 'tabula/imports/imp-old-errors.csv',
+            'rows_payload_file' => true,
             'expires_at' => CarbonImmutable::now()->subMinutes(5)->toIso8601String(),
         ], JSON_THROW_ON_ERROR));
         Storage::disk('local')->put('tabula/imports/imp-old-errors.csv', 'err');
+        Storage::disk('local')->put('tabula/imports/imp-old-rows.json', json_encode([['order_number' => 'OLD-1']], JSON_THROW_ON_ERROR));
 
         Storage::disk('local')->put('tabula/imports/imp-live.json', json_encode([
             'import_id' => 'imp-live',
             'error_report_path' => 'tabula/imports/imp-live-errors.csv',
+            'rows_payload_file' => true,
             'expires_at' => CarbonImmutable::now()->addMinutes(30)->toIso8601String(),
         ], JSON_THROW_ON_ERROR));
         Storage::disk('local')->put('tabula/imports/imp-live-errors.csv', 'live err');
+        Storage::disk('local')->put('tabula/imports/imp-live-rows.json', json_encode([['order_number' => 'LIVE-1']], JSON_THROW_ON_ERROR));
+
+        Storage::disk('local')->put('tabula/imports/imp-orphan-rows.json', json_encode([['order_number' => 'ORPHAN-1']], JSON_THROW_ON_ERROR));
+        @touch(Storage::disk('local')->path('tabula/imports/imp-orphan-rows.json'), time() - 7200);
 
         // 3. Expired vs active snapshots (both cache and DB).
         $snapshots = $this->app->make(SnapshotManager::class);
@@ -253,8 +260,11 @@ final class SnapshotsAndPruneTest extends TestCase
 
         $this->assertFalse(Storage::disk('local')->exists('tabula/imports/imp-old.json'));
         $this->assertFalse(Storage::disk('local')->exists('tabula/imports/imp-old-errors.csv'));
+        $this->assertFalse(Storage::disk('local')->exists('tabula/imports/imp-old-rows.json'));
+        $this->assertFalse(Storage::disk('local')->exists('tabula/imports/imp-orphan-rows.json'));
         $this->assertTrue(Storage::disk('local')->exists('tabula/imports/imp-live.json'));
         $this->assertTrue(Storage::disk('local')->exists('tabula/imports/imp-live-errors.csv'));
+        $this->assertTrue(Storage::disk('local')->exists('tabula/imports/imp-live-rows.json'));
 
         $this->assertNull($snapshots->store('cache')->get('snap-c-old', 'orders'));
         $this->assertNotNull($snapshots->store('cache')->get('snap-c-live', 'orders'));

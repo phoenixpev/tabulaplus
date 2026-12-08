@@ -24,6 +24,7 @@ use Tabula\Enums\CountStrategy;
 use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PaginationMode;
 use Tabula\Exceptions\UnsupportedCursorSortException;
+use Tabula\Query\SqlQueryHelpers;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
 use Tabula\Sorting\SortByRelation;
@@ -365,8 +366,12 @@ final class SortingAndPaginationTest extends TestCase
         $query->getQuery()->connection = $conn;
         $query->getQuery()->grammar = $grammar;
 
-        $method = new \ReflectionMethod(TableQueryEngine::class, 'applyPortableNullsSort');
-        $method->invoke(new TableQueryEngine, $query, 'orders.shipped_at', 'desc', NullsPosition::Last);
+        SqlQueryHelpers::applyPortableRawNullsSort(
+            $query,
+            $grammar->wrap('orders.shipped_at'),
+            'desc',
+            NullsPosition::Last,
+        );
 
         $this->assertStringContainsString($expectedSqlFragment, $query->toSql());
     }

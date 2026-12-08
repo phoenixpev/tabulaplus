@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tabula\Imports;
 
+use BackedEnum;
 use Carbon\CarbonImmutable;
 use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Model;
@@ -11,6 +12,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Stringable;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
@@ -21,12 +23,15 @@ use Tabula\Query\TableQueryState;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
 use Tabula\TableConfig;
+use UnitEnum;
 
 /**
  * Executes sync or resumable chunked queued imports strictly scoped through $table->query() and fillScope().
  */
 final class ImportExecutor
 {
+    private const int UPSERT_WHERE_IN_CHUNK_SIZE = 500;
+
     public function __construct(
         private readonly ImportPreviewService $previewService,
         private readonly ActorResolver $actorResolver = new ActorResolver,
@@ -119,17 +124,9 @@ final class ImportExecutor
                 $chunkSize = max(1, $importConfig->getChunkSize());
 
                 foreach (array_chunk($validRows, $chunkSize) as $chunk) {
-                    DB::transaction(function () use ($table, $importConfig, $chunk, $request, &$imported, &$updated): void {
-                        foreach ($chunk as $validatedRow) {
-                            $action = $this->persistRow($table, $importConfig, $validatedRow, $request);
-
-                            if ($action === 'updated') {
-                                $updated++;
-                            } else {
-                                $imported++;
-                            }
-                        }
-                    });
+                    $counts = $this->persistChunk($table, $importConfig, $chunk, $request);
+                    $imported += $counts['imported'];
+                    $updated += $counts['updated'];
                 }
 
                 $metadata['status'] = 'completed';
@@ -157,8 +154,11 @@ final class ImportExecutor
                 ];
             }
 
+            $this->previewService->writeRowsPayload($disk, $importToken, $validRows);
+
             $metadata['status'] = 'pending';
-            $metadata['valid_rows_payload'] = $validRows;
+            unset($metadata['valid_rows_payload']);
+            $metadata['rows_payload_file'] = true;
             $metadata['raw_rows'] = [];
             $metadata['total_rows'] = $validCount;
             $metadata['processed_rows'] = 0;
@@ -223,6 +223,66 @@ final class ImportExecutor
     }
 
     /**
+     * Persist a chunk of validated import rows inside a single transaction using batched relation and upsert lookups.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  list<array<string, mixed>>  $chunkRows
+     * @return array{imported: int, updated: int}
+     */
+    public function persistChunk(
+        AbstractTable $table,
+        ImportConfig $importConfig,
+        array $chunkRows,
+        Request $request,
+    ): array {
+        if ($chunkRows === []) {
+            return ['imported' => 0, 'updated' => 0];
+        }
+
+        return DB::transaction(function () use ($table, $importConfig, $chunkRows, $request): array {
+            $hasRelations = $this->configHasRelations($importConfig);
+            $handler = $importConfig->getHandleRow();
+            $rootModel = ($hasRelations || $handler === null) ? $table->query()->getModel() : null;
+            $scopeAttributes = $importConfig->resolveFillScope($request);
+            $upsertBy = $importConfig->getUpsertBy();
+            $upsertColumn = count($upsertBy) === 1 ? $upsertBy[0] : null;
+
+            $context = new ImportChunkContext(
+                hasRelations: $hasRelations,
+                rootModel: $rootModel,
+                scopeAttributes: $scopeAttributes,
+                upsertColumn: $upsertColumn,
+            );
+
+            if ($hasRelations) {
+                $this->relationResolver->prefetchForChunk($importConfig, $chunkRows, $request, $rootModel, $context);
+            }
+
+            if ($upsertColumn !== null) {
+                $this->prefetchExistingForUpsertColumn($table, $importConfig, $chunkRows, $context);
+            }
+
+            $imported = 0;
+            $updated = 0;
+
+            foreach ($chunkRows as $validatedRow) {
+                $action = $this->persistRowWithContext($table, $importConfig, $validatedRow, $request, $context);
+
+                if ($action === 'updated') {
+                    $updated++;
+                } else {
+                    $imported++;
+                }
+            }
+
+            return [
+                'imported' => $imported,
+                'updated' => $updated,
+            ];
+        });
+    }
+
+    /**
      * Persist a single validated import row strictly through $table->query() + fillScope().
      *
      * @param  AbstractTable<mixed>  $table
@@ -235,32 +295,42 @@ final class ImportExecutor
         array $validatedRow,
         Request $request,
     ): string {
-        $hasRelations = false;
+        return $this->persistRowWithContext($table, $importConfig, $validatedRow, $request, null);
+    }
 
-        foreach ($importConfig->getColumns() as $column) {
-            if ($column->hasRelationSpec()) {
-                $hasRelations = true;
-
-                break;
-            }
-        }
-
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $validatedRow
+     * @return 'imported'|'updated'
+     */
+    private function persistRowWithContext(
+        AbstractTable $table,
+        ImportConfig $importConfig,
+        array $validatedRow,
+        Request $request,
+        ?ImportChunkContext $context,
+    ): string {
+        $hasRelations = $context !== null ? $context->hasRelations : $this->configHasRelations($importConfig);
         $handler = $importConfig->getHandleRow();
-        $rootModel = ($hasRelations || $handler === null) ? $table->query()->getModel() : null;
+        $rootModel = $context !== null
+            ? $context->rootModel
+            : (($hasRelations || $handler === null) ? $table->query()->getModel() : null);
+
         $prepared = $hasRelations
-            ? $this->relationResolver->prepareRow($importConfig, $validatedRow, $request, $rootModel)
+            ? $this->relationResolver->prepareRow($importConfig, $validatedRow, $request, $rootModel, $context)
             : ['attributes' => $validatedRow, 'post_save' => []];
 
-        $scopeAttributes = $importConfig->resolveFillScope($request);
+        $scopeAttributes = $context !== null ? $context->scopeAttributes : $importConfig->resolveFillScope($request);
         $attributes = array_merge($prepared['attributes'], $scopeAttributes);
         $upsertBy = $importConfig->getUpsertBy();
         $existing = null;
+        $singleUpsertNorm = null;
 
         if ($upsertBy !== []) {
             $hasCompleteUpsertKeys = true;
 
             foreach ($upsertBy as $keyColumn) {
-                if (! array_key_exists($keyColumn, $attributes) || ! is_scalar($attributes[$keyColumn]) || $attributes[$keyColumn] === null || $attributes[$keyColumn] === '') {
+                if (! array_key_exists($keyColumn, $attributes) || self::normalizeUpsertKey($attributes[$keyColumn]) === null) {
                     $hasCompleteUpsertKeys = false;
 
                     break;
@@ -268,14 +338,32 @@ final class ImportExecutor
             }
 
             if ($hasCompleteUpsertKeys) {
-                $lookupQuery = $table->query();
+                if ($context !== null && $context->upsertColumn !== null) {
+                    $singleUpsertNorm = self::normalizeUpsertKey($attributes[$context->upsertColumn]);
 
-                foreach ($upsertBy as $keyColumn) {
-                    $qualified = $lookupQuery->getModel()->qualifyColumn($keyColumn);
-                    $lookupQuery->where($qualified, $attributes[$keyColumn]);
+                    if ($singleUpsertNorm !== null && ! isset($context->untrackedUpsertKeys[$singleUpsertNorm])) {
+                        if (isset($context->existingByUpsertKey[$singleUpsertNorm])) {
+                            $existing = $context->existingByUpsertKey[$singleUpsertNorm];
+                        } elseif (! isset($context->checkedUpsertKeys[$singleUpsertNorm])) {
+                            $lookupQuery = $table->query();
+                            $qualified = $lookupQuery->getModel()->qualifyColumn($context->upsertColumn);
+                            $existing = $lookupQuery->where($qualified, self::unwrapUpsertQueryValue($attributes[$context->upsertColumn]))->first();
+                        }
+                    } else {
+                        $lookupQuery = $table->query();
+                        $qualified = $lookupQuery->getModel()->qualifyColumn($context->upsertColumn);
+                        $existing = $lookupQuery->where($qualified, self::unwrapUpsertQueryValue($attributes[$context->upsertColumn]))->first();
+                    }
+                } else {
+                    $lookupQuery = $table->query();
+
+                    foreach ($upsertBy as $keyColumn) {
+                        $qualified = $lookupQuery->getModel()->qualifyColumn($keyColumn);
+                        $lookupQuery->where($qualified, self::unwrapUpsertQueryValue($attributes[$keyColumn]));
+                    }
+
+                    $existing = $lookupQuery->first();
                 }
-
-                $existing = $lookupQuery->first();
             }
         }
 
@@ -300,11 +388,20 @@ final class ImportExecutor
             $savedModel = $model;
         }
 
+        if ($context !== null && $singleUpsertNorm !== null) {
+            if ($savedModel instanceof Model) {
+                $context->existingByUpsertKey[$singleUpsertNorm] = $savedModel;
+                unset($context->untrackedUpsertKeys[$singleUpsertNorm]);
+            } else {
+                $context->untrackedUpsertKeys[$singleUpsertNorm] = true;
+            }
+        }
+
         $wasUpdated = $existing instanceof Model
             || ($savedModel instanceof Model && ! $savedModel->wasRecentlyCreated);
 
         if ($savedModel instanceof Model && $prepared['post_save'] !== []) {
-            $this->relationResolver->applyPostSave($savedModel, $prepared['post_save'], $wasUpdated, $attributes, $request);
+            $this->relationResolver->applyPostSave($savedModel, $prepared['post_save'], $wasUpdated, $attributes, $request, $context);
         }
 
         $afterRow = $importConfig->getAfterRow();
@@ -314,5 +411,201 @@ final class ImportExecutor
         }
 
         return $existing instanceof Model ? 'updated' : 'imported';
+    }
+
+    private function configHasRelations(ImportConfig $importConfig): bool
+    {
+        foreach ($importConfig->getColumns() as $column) {
+            if ($column->hasRelationSpec()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  list<array<string, mixed>>  $chunkRows
+     */
+    private function prefetchExistingForUpsertColumn(
+        AbstractTable $table,
+        ImportConfig $importConfig,
+        array $chunkRows,
+        ImportChunkContext $context,
+    ): void {
+        $upsertColumn = $context->upsertColumn;
+
+        if ($upsertColumn === null) {
+            return;
+        }
+
+        $matchingBelongsToKey = null;
+
+        if (! array_key_exists($upsertColumn, $context->scopeAttributes)) {
+            foreach ($importConfig->getColumns() as $column) {
+                $spec = $column->getRelationSpec();
+
+                if ($spec === null || $spec->kind !== ImportRelationSpec::KIND_BELONGS_TO) {
+                    continue;
+                }
+
+                $colKey = $column->getKey();
+                $fk = $this->relationResolver->resolveBelongsToForeignKey($colKey, $spec, $context->rootModel, $context);
+
+                if ($fk === $upsertColumn) {
+                    $matchingBelongsToKey = $colKey;
+
+                    break;
+                }
+            }
+        }
+
+        /** @var array<array-key, mixed> $keysToFetch */
+        $keysToFetch = [];
+
+        if (array_key_exists($upsertColumn, $context->scopeAttributes)) {
+            $scopeVal = $context->scopeAttributes[$upsertColumn];
+            $norm = self::normalizeUpsertKey($scopeVal);
+
+            if ($norm !== null) {
+                $keysToFetch[$norm] = $scopeVal;
+            }
+        } elseif ($matchingBelongsToKey !== null) {
+            foreach ($chunkRows as $row) {
+                $rawRelVal = $row[$matchingBelongsToKey] ?? null;
+
+                if ($rawRelVal === null || $rawRelVal === '' || is_bool($rawRelVal)) {
+                    continue;
+                }
+
+                $relToken = self::normalizeUpsertKey($rawRelVal);
+
+                if ($relToken === null) {
+                    continue;
+                }
+
+                $parent = $context->belongsToMaps[$matchingBelongsToKey][$relToken] ?? null;
+
+                if (! $parent instanceof Model) {
+                    continue;
+                }
+
+                $parentId = $parent->getKey();
+                $norm = self::normalizeUpsertKey($parentId);
+
+                if ($norm !== null) {
+                    $keysToFetch[$norm] = $parentId;
+                }
+            }
+        } else {
+            foreach ($chunkRows as $row) {
+                $val = $row[$upsertColumn] ?? null;
+                $norm = self::normalizeUpsertKey($val);
+
+                if ($norm !== null) {
+                    $keysToFetch[$norm] = $val;
+                }
+            }
+        }
+
+        if ($keysToFetch === []) {
+            return;
+        }
+
+        $baseQuery = $table->query();
+        $qualified = $baseQuery->getModel()->qualifyColumn($upsertColumn);
+
+        foreach (array_chunk(array_keys($keysToFetch), self::UPSERT_WHERE_IN_CHUNK_SIZE) as $normBatch) {
+            $rawBatch = [];
+            /** @var array<string, true> $batchKeySet */
+            $batchKeySet = [];
+            /** @var array<string, int> $lowerCounts */
+            $lowerCounts = [];
+
+            foreach ($normBatch as $normKey) {
+                $normStr = (string) $normKey;
+                $rawBatch[] = self::unwrapUpsertQueryValue($keysToFetch[$normKey]);
+                $batchKeySet[$normStr] = true;
+                $lowerKey = function_exists('mb_strtolower') ? mb_strtolower($normStr, 'UTF-8') : strtolower($normStr);
+                $lowerCounts[$lowerKey] = ($lowerCounts[$lowerKey] ?? 0) + 1;
+            }
+
+            $found = (clone $baseQuery)->whereIn($qualified, $rawBatch)->get();
+            $hasBatchAnomaly = false;
+
+            foreach ($found as $model) {
+                $attrNorm = self::normalizeUpsertKey($model->getAttribute($upsertColumn));
+                $rawOriginalNorm = self::normalizeUpsertKey($model->getRawOriginal($upsertColumn));
+
+                $matchedKey = null;
+
+                if ($attrNorm !== null && isset($batchKeySet[$attrNorm])) {
+                    $matchedKey = $attrNorm;
+                } elseif ($rawOriginalNorm !== null && isset($batchKeySet[$rawOriginalNorm])) {
+                    $matchedKey = $rawOriginalNorm;
+                }
+
+                $storeKey = $matchedKey ?? $attrNorm ?? $rawOriginalNorm;
+
+                if ($storeKey !== null && ! isset($context->existingByUpsertKey[$storeKey])) {
+                    $context->existingByUpsertKey[$storeKey] = $model;
+                }
+
+                if ($matchedKey === null) {
+                    $hasBatchAnomaly = true;
+                }
+            }
+
+            if (! $hasBatchAnomaly) {
+                foreach ($normBatch as $normKey) {
+                    $normStr = (string) $normKey;
+                    $lowerKey = function_exists('mb_strtolower') ? mb_strtolower($normStr, 'UTF-8') : strtolower($normStr);
+
+                    // Skip fallback suppression when multiple keys in the batch collide under case folding.
+                    if (($lowerCounts[$lowerKey] ?? 0) <= 1) {
+                        $context->checkedUpsertKeys[$normStr] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    private static function normalizeUpsertKey(mixed $value): ?string
+    {
+        if ($value instanceof BackedEnum) {
+            $scalar = $value->value;
+        } elseif ($value instanceof UnitEnum) {
+            $scalar = $value->name;
+        } elseif ($value instanceof Stringable) {
+            $scalar = (string) $value;
+        } elseif (is_bool($value)) {
+            return $value ? '1' : '0';
+        } elseif (is_scalar($value)) {
+            $scalar = $value;
+        } else {
+            return null;
+        }
+
+        $normalized = (string) $scalar;
+
+        return $normalized === '' ? null : $normalized;
+    }
+
+    private static function unwrapUpsertQueryValue(mixed $value): mixed
+    {
+        if ($value instanceof BackedEnum) {
+            return $value->value;
+        }
+
+        if ($value instanceof UnitEnum) {
+            return $value->name;
+        }
+
+        if ($value instanceof Stringable) {
+            return (string) $value;
+        }
+
+        return $value;
     }
 }

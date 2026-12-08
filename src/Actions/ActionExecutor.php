@@ -18,13 +18,13 @@ use Symfony\Component\HttpFoundation\Response;
 use Tabula\AbstractTable;
 use Tabula\Components\ComponentInteractionResult;
 use Tabula\Components\ExpandableRow;
-use Tabula\DataSources\EloquentDataSource;
 use Tabula\Enums\ActionType;
 use Tabula\Enums\ExecutionMode;
 use Tabula\Events\TableActionExecuted;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exceptions\InvalidUndoTokenException;
 use Tabula\Filters\Filter;
+use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Jobs\RunBulkActionJob;
 use Tabula\Query\TableExecutionContext;
 use Tabula\Query\TablePayloadSerializer;
@@ -38,13 +38,16 @@ use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
-use Throwable;
 
 /**
  * Orchestrates validation, authorization, cohort/TOCTOU enforcement, sync/queued execution, downloads, and undo for actions.
  */
 final class ActionExecutor
 {
+    use InteractsWithTableRequests {
+        decodeRowKey as public;
+    }
+
     public function __construct(
         private readonly RowKeyEncoderManager $rowKeyEncoders,
         private readonly TableRequestValidator $validator,
@@ -348,10 +351,13 @@ final class ActionExecutor
         }
 
         $decodedIds = [];
+        $tokenById = [];
 
         foreach ($tokens as $token) {
             try {
-                $decodedIds[] = $this->decodeRowKey($table, $config, $request, $token);
+                $decodedId = $this->decodeRowKey($table, $config, $request, $token);
+                $decodedIds[] = $decodedId;
+                $tokenById[(string) $decodedId] ??= $token;
             } catch (InvalidRowKeyException) {
                 return $this->unauthorizedResponse();
             }
@@ -382,13 +388,15 @@ final class ActionExecutor
         $ineligibleKeys = [];
 
         foreach ($models as $model) {
-            $encoded = $context->encodeRowKey($model);
+            $encoded = null;
 
             if ($selectionConfig !== null && ! $selectionConfig->isRowSelectable($model, $request)) {
+                $encoded = $context->encodeRowKey($model);
                 $unselectableKeys[] = $encoded;
             }
 
             if (! $action->isRowEligible($model, $request)) {
+                $encoded ??= $context->encodeRowKey($model);
                 $ineligibleKeys[] = $encoded;
             }
 
@@ -482,7 +490,10 @@ final class ActionExecutor
         $affectedKeys = [];
 
         foreach ($models as $model) {
-            $affectedKeys[] = $context->encodeRowKey($model);
+            $rawId = data_get($model, $rowKeyCol);
+            $affectedKeys[] = (is_int($rawId) || is_string($rawId)) && $rawId !== ''
+                ? ($tokenById[(string) $rawId] ?? $context->encodeRowKey($model))
+                : $context->encodeRowKey($model);
         }
 
         $connectionName = $query->getConnection()->getName();
@@ -1083,18 +1094,6 @@ final class ActionExecutor
         }
     }
 
-    public function decodeRowKey(AbstractTable $table, TableConfig $config, Request $request, string $rowKey): string|int
-    {
-        return $this->rowKeyEncoders
-            ->encoder($config->getRowKeyEncoder())
-            ->decode(
-                $rowKey,
-                $this->rowKeyEncoders->tableScope($table),
-                $this->rowKeyEncoders->routeScope($table),
-                $this->rowKeyEncoders->actorScope($request),
-            );
-    }
-
     public function serializeActionResult(
         AbstractTable $table,
         TableConfig $config,
@@ -1229,21 +1228,6 @@ final class ActionExecutor
         );
     }
 
-    private function resolveTransactionConnectionName(AbstractTable $table): ?string
-    {
-        $dataSource = $table->dataSource();
-
-        if ($dataSource !== null && ! $dataSource instanceof EloquentDataSource) {
-            return null;
-        }
-
-        try {
-            return $table->query()->getConnection()->getName();
-        } catch (Throwable) {
-            return null;
-        }
-    }
-
     /**
      * Run afterPaginate(), table-level authorizeMany(), and per-row PolicyResolver checks before executing a bulk batch.
      *
@@ -1280,13 +1264,7 @@ final class ActionExecutor
         array $changedFields,
         Request $request,
     ): void {
-        $container = Container::getInstance();
-
-        if (! $container->bound('events')) {
-            return;
-        }
-
-        $container->make('events')->dispatch(new TableActionExecuted(
+        $this->dispatchEvent(new TableActionExecuted(
             tableClass: $table::class,
             tableName: $table->name(),
             actionKey: $actionKey,
@@ -1307,49 +1285,5 @@ final class ActionExecutor
         $input = $request->input('input', []);
 
         return is_array($input) ? $input : [];
-    }
-
-    private function isPrecognition(Request $request): bool
-    {
-        return strtolower((string) $request->header('Precognition')) === 'true';
-    }
-
-    /**
-     * @return list<string>|null
-     */
-    private function precognitionValidateOnly(Request $request): ?array
-    {
-        if (! $this->isPrecognition($request)) {
-            return null;
-        }
-
-        $header = $request->header('Precognition-Validate-Only');
-
-        if (! is_string($header) || trim($header) === '') {
-            return null;
-        }
-
-        return array_values(array_filter(array_map('trim', explode(',', $header))));
-    }
-
-    private function precognitionSuccessResponse(): Response
-    {
-        return response()->noContent(204, [
-            'Precognition-Success' => 'true',
-        ]);
-    }
-
-    private function notFoundResponse(): JsonResponse
-    {
-        return response()->json([
-            'message' => trans('tabula::tabula.errors.not_found'),
-        ], 404);
-    }
-
-    private function unauthorizedResponse(): JsonResponse
-    {
-        return response()->json([
-            'message' => trans('tabula::tabula.errors.unauthorized'),
-        ], 403);
     }
 }

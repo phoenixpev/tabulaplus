@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Tabula\Enums\ActionVariant;
+use Tabula\Support\ScalarNormalizer;
 use UnitEnum;
 
 /**
@@ -196,14 +197,6 @@ class TransitionAction extends Action
 
     protected function normalizeStateValue(mixed $state): string
     {
-        if ($state instanceof BackedEnum) {
-            return (string) $state->value;
-        }
-
-        if ($state instanceof UnitEnum) {
-            return $state->name;
-        }
-
-        return (string) $state;
+        return ScalarNormalizer::toString($state);
     }
 }

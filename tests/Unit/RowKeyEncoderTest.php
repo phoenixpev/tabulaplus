@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use Tabula\Contracts\RowKeyEncoder;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Security\DeterministicEncryptedRowKeyEncoder;
+use Tabula\Security\HmacSivCipher;
 use Tabula\Security\PlainRowKeyEncoder;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Tabula;
@@ -133,5 +134,40 @@ final class RowKeyEncoderTest extends TestCase
         $this->assertInstanceOf(PlainRowKeyEncoder::class, $manager->encoder('plain'));
         $this->assertSame('987', $manager->encoder('reverse')->encode('789', 'orders'));
         $this->assertNull($manager->actorScope(Request::create('/orders')));
+    }
+
+    public function test_encrypted_encoder_emits_byte_for_byte_baseline_vectors_and_evicts_subkey_cache_safely(): void
+    {
+        $key = 'base64:'.base64_encode(str_repeat('K', 32));
+        $encoder = new DeterministicEncryptedRowKeyEncoder($key);
+
+        $this->assertSame('tb1_3C9c2-gdl07rqoQ5TQf5Rf9kSg', $encoder->encode(42, 'orders', 'team=acme', null));
+        $this->assertSame('tb1_4iXqCSth3x8aRZx-eXihkD7smg', $encoder->encode(42, 'orders', 'team=acme', 'user:7'));
+        $this->assertSame('tb1_vMrUfqbwRijRRC0IgrR7xinkgtw', $encoder->encode('007', 'orders', '', null));
+        $this->assertSame('tb1_VSUVKNXXLmo-RzqNOzLcwB4S', $encoder->encode(0, 'orders', '', 'guest'));
+        $this->assertSame(
+            'tb1_8eckR42HjxgDBQlcACMhulthBoZixvPHoCE10S4wYuH8NGQNyZxThKGYRA',
+            $encoder->encode('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'orders', 'team=acme', 'user:1'),
+        );
+
+        // Distinguish null actorScope vs empty string '' in 1-slot AAD cache.
+        $this->assertNotSame(
+            $encoder->encode(42, 'orders', 'team=acme', null),
+            $encoder->encode(42, 'orders', 'team=acme', ''),
+        );
+
+        // Rotate >32 keys (including numeric-string raw keys) to verify bounded FIFO eviction.
+        for ($i = 1; $i <= 40; $i++) {
+            $rotKey = str_pad((string) (100000 + $i), 32, '0', STR_PAD_LEFT);
+            config()->set('app.key', $rotKey);
+            $tok = (new DeterministicEncryptedRowKeyEncoder)->encode(77, 'orders');
+            $this->assertSame(77, (new DeterministicEncryptedRowKeyEncoder)->decode($tok, 'orders'));
+            $this->assertSame($rotKey, HmacSivCipher::decodeKeyMaterial($rotKey));
+        }
+
+        // Enforce 128-char max token length on encode.
+        config()->set('app.key', $key);
+        $this->expectException(InvalidRowKeyException::class);
+        (new DeterministicEncryptedRowKeyEncoder)->encode(str_repeat('x', 80), 'orders');
     }
 }

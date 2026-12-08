@@ -4,12 +4,11 @@ declare(strict_types=1);
 
 namespace Tabula\Actions;
 
-use BackedEnum;
 use Closure;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
-use UnitEnum;
+use Tabula\Support\ScalarNormalizer;
 
 /**
  * Schema-driven row edit modal preset hydrating current model values on GET action.modal.
@@ -79,13 +78,9 @@ class EditAction extends RowAction
         if ($row !== null) {
             foreach ($this->fields as $field) {
                 $name = $field->getName();
-                $raw = data_get($row, $name);
+                $raw = ScalarNormalizer::enumValue(data_get($row, $name));
 
-                if ($raw instanceof BackedEnum) {
-                    $raw = $raw->value;
-                } elseif ($raw instanceof UnitEnum) {
-                    $raw = $raw->name;
-                } elseif ($raw instanceof DateTimeInterface) {
+                if ($raw instanceof DateTimeInterface) {
                     $raw = $raw->format('Y-m-d');
                 }
 

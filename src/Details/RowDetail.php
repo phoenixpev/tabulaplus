@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Details;
 
-use BackedEnum;
 use Closure;
 use DateTimeInterface;
 use Illuminate\Http\Request;
@@ -14,7 +13,7 @@ use ReflectionNamedType;
 use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
-use UnitEnum;
+use Tabula\Support\ScalarNormalizer;
 
 /**
  * Fluent builder assembling sections, KPI stats, panel actions, custom Vue blocks, tabs, and nested sub-tables for an expanded row.
@@ -367,13 +366,7 @@ final class RowDetail
 
     private function normalizeValue(mixed $value): mixed
     {
-        if ($value instanceof BackedEnum) {
-            return $value->value;
-        }
-
-        if ($value instanceof UnitEnum) {
-            return $value->name;
-        }
+        $value = ScalarNormalizer::enumValue($value);
 
         if ($value instanceof DateTimeInterface) {
             return $value->format(DateTimeInterface::ATOM);

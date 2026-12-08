@@ -5,12 +5,10 @@ declare(strict_types=1);
 namespace Tabula\Security;
 
 use Carbon\CarbonImmutable;
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Http\Request;
+use Tabula\Support\ContainerConfig;
 
 /**
  * Atomic Cache::lock()-backed soft row locking for authenticated concurrent editors.
@@ -162,7 +160,7 @@ final class RowLockManager
             return null;
         }
 
-        $store = $this->resolveStore();
+        $store = ContainerConfig::cacheStore(configKey: 'tabula.locking.cache_store');
         $existing = $this->readValidPayload($store, $this->payloadKey($tableName, $rawRowId));
 
         if ($existing === null || (string) $existing['user_id'] === (string) $actor['user_id']) {
@@ -190,17 +188,33 @@ final class RowLockManager
             return [];
         }
 
-        $store = $this->resolveStore();
-        $map = [];
+        $store = ContainerConfig::cacheStore(configKey: 'tabula.locking.cache_store');
+        $keysByRowId = [];
 
         foreach ($rawRowIds as $rawId) {
-            $payload = $this->readValidPayload($store, $this->payloadKey($tableName, $rawId));
+            $rowIdKey = (string) $rawId;
 
-            if ($payload !== null && (string) $payload['user_id'] !== (string) $actor['user_id']) {
-                $map[(string) $rawId] = $payload;
-            } else {
-                $map[(string) $rawId] = null;
+            if (! isset($keysByRowId[$rowIdKey])) {
+                $keysByRowId[$rowIdKey] = $this->payloadKey($tableName, $rawId);
             }
+        }
+
+        $keyList = array_values($keysByRowId);
+        $payloads = method_exists($store, 'many')
+            ? $store->many($keyList)
+            : iterator_to_array($store->getMultiple($keyList));
+
+        $now = CarbonImmutable::now('UTC');
+        $actorUserId = (string) $actor['user_id'];
+        $map = [];
+
+        foreach ($keysByRowId as $rowIdKey => $cacheKey) {
+            $raw = is_array($payloads) ? ($payloads[$cacheKey] ?? null) : null;
+            $payload = $this->validatePayload($store, $cacheKey, $raw, $now);
+
+            $map[$rowIdKey] = ($payload !== null && (string) $payload['user_id'] !== $actorUserId)
+                ? $payload
+                : null;
         }
 
         return $map;
@@ -241,7 +255,7 @@ final class RowLockManager
      */
     private function withRowMutex(string $tableName, string|int $rawRowId, callable $callback): mixed
     {
-        $store = $this->resolveStore();
+        $store = ContainerConfig::cacheStore(configKey: 'tabula.locking.cache_store');
         $backend = $store->getStore();
 
         if (! $backend instanceof LockProvider) {
@@ -264,14 +278,28 @@ final class RowLockManager
      */
     private function readValidPayload(CacheRepository $store, string $key): ?array
     {
-        $raw = $store->get($key);
+        return $this->validatePayload($store, $key, $store->get($key), CarbonImmutable::now('UTC'));
+    }
 
-        if (! is_array($raw) || ! isset($raw['user_id'], $raw['name'], $raw['expires_at'])) {
+    /**
+     * Validate a raw lock payload against $now, evicting expired or malformed non-null entries.
+     *
+     * @return array{user_id: string|int, name: string, expires_at: string}|null
+     */
+    private function validatePayload(CacheRepository $store, string $key, mixed $raw, CarbonImmutable $now): ?array
+    {
+        if ($raw === null) {
+            return null;
+        }
+
+        if (! is_array($raw) || ! isset($raw['user_id'], $raw['name'], $raw['expires_at']) || (! is_int($raw['user_id']) && ! is_string($raw['user_id']))) {
+            $store->forget($key);
+
             return null;
         }
 
         try {
-            if (CarbonImmutable::parse((string) $raw['expires_at'])->lte(CarbonImmutable::now('UTC'))) {
+            if (CarbonImmutable::parse((string) $raw['expires_at'])->lte($now)) {
                 $store->forget($key);
 
                 return null;
@@ -287,23 +315,5 @@ final class RowLockManager
             'name' => (string) $raw['name'],
             'expires_at' => (string) $raw['expires_at'],
         ];
-    }
-
-    private function resolveStore(): CacheRepository
-    {
-        $container = Container::getInstance();
-
-        /** @var CacheFactory $cache */
-        $cache = $container->make('cache');
-        $storeName = null;
-
-        if ($container->bound('config')) {
-            /** @var ConfigRepository $config */
-            $config = $container->make('config');
-            $configured = $config->get('tabula.locking.cache_store');
-            $storeName = is_string($configured) && $configured !== '' ? $configured : null;
-        }
-
-        return $cache->store($storeName);
     }
 }

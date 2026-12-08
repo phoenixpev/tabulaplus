@@ -585,7 +585,8 @@ final class PreferencesAndStateDriversTest extends TestCase
         $stateStore = new DatabaseStateStore(preferences: new PreferenceManager);
         config()->set('tabula.preferences.drivers.database.scope_resolver', null);
 
-        $expectedLockKey = 'tabula:upsert:orders:'.$user::class.':55';
+        $expectedPrefLockKey = 'tabula:upsert:prefs:orders:'.$user::class.':55';
+        $expectedStateLockKey = 'tabula:upsert:state:orders:'.$user::class.':55';
         $mockLock = new class
         {
             public int $calls = 0;
@@ -599,8 +600,13 @@ final class PreferencesAndStateDriversTest extends TestCase
         };
 
         Cache::shouldReceive('lock')
-            ->twice()
-            ->with($expectedLockKey, 5)
+            ->once()
+            ->with($expectedPrefLockKey, 5)
+            ->andReturn($mockLock);
+
+        Cache::shouldReceive('lock')
+            ->once()
+            ->with($expectedStateLockKey, 5)
             ->andReturn($mockLock);
 
         $prefStore->savePreferences($req, 'orders', new ColumnPreferences(visible: ['fresh']));

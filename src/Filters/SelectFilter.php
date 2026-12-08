@@ -15,7 +15,7 @@ use Tabula\Query\TableQueryContext;
 use Tabula\Support\JsonPathSql;
 
 /**
- * Single-value allowlisted select filter with optional async, query-derived, and cascading options.
+ * Single-value or multi-value allowlisted select filter with optional async, query-derived, and cascading options.
  *
  * @template TRow of Model = Model
  *
@@ -27,6 +27,8 @@ class SelectFilter extends Filter
     protected array|Closure|string $options = [];
 
     protected bool $searchable = false;
+
+    protected bool $multiple = false;
 
     protected bool $optionsFromQuery = false;
 
@@ -44,7 +46,7 @@ class SelectFilter extends Filter
 
     public function type(): string
     {
-        return 'select';
+        return $this->multiple ? 'multi_select' : 'select';
     }
 
     /**
@@ -60,6 +62,13 @@ class SelectFilter extends Filter
     public function searchable(bool $searchable = true): static
     {
         $this->searchable = $searchable;
+
+        return $this;
+    }
+
+    public function multiple(bool $enabled = true): static
+    {
+        $this->multiple = $enabled;
 
         return $this;
     }
@@ -90,6 +99,11 @@ class SelectFilter extends Filter
     public function isSearchable(): bool
     {
         return $this->searchable;
+    }
+
+    public function isMultiple(): bool
+    {
+        return $this->multiple;
     }
 
     public function isAsync(): bool
@@ -178,12 +192,24 @@ class SelectFilter extends Filter
     public function validationRules(Request $request): array
     {
         if ($this->isAsync()) {
-            return [
-                '' => ['nullable', 'string', 'max:255'],
-            ];
+            return $this->multiple
+                ? [
+                    '' => ['nullable', 'array'],
+                    '*' => ['string', 'max:255'],
+                ]
+                : [
+                    '' => ['nullable', 'string', 'max:255'],
+                ];
         }
 
         $values = array_column($this->normalizeOptions($this->options, $request), 'value');
+
+        if ($this->multiple) {
+            return [
+                '' => ['nullable', 'array'],
+                '*' => ['string', Rule::in($values)],
+            ];
+        }
 
         return [
             '' => ['nullable', 'string', Rule::in($values)],
@@ -204,6 +230,36 @@ class SelectFilter extends Filter
             }
 
             return $rules;
+        }
+
+        if ($this->multiple) {
+            return [
+                '' => [
+                    'nullable',
+                    'array',
+                    function (string $attribute, mixed $value, Closure $fail) use ($table, $request, $allFilterValues): void {
+                        if (! is_array($value) || $value === []) {
+                            return;
+                        }
+
+                        $normalized = array_values(array_unique(array_filter(
+                            array_map(static fn (mixed $v): string => is_scalar($v) ? (string) $v : '', $value),
+                            static fn (string $v): bool => $v !== '',
+                        )));
+
+                        if ($normalized === []) {
+                            return;
+                        }
+
+                        $resolved = $this->resolveSelected($normalized, $request, $table, $allFilterValues);
+
+                        if (count($resolved) < count($normalized)) {
+                            $fail("One or more selected values for {$this->key} are invalid.");
+                        }
+                    },
+                ],
+                '*' => ['string', 'max:255'],
+            ];
         }
 
         return [
@@ -229,6 +285,39 @@ class SelectFilter extends Filter
 
     public function apply(Builder $query, mixed $value, TableQueryContext $context): void
     {
+        if ($this->multiple) {
+            if (! is_array($value) || $value === []) {
+                return;
+            }
+
+            $values = array_values(array_map(
+                static fn (mixed $item): string => (string) $item,
+                array_filter($value, static fn (mixed $item): bool => $item !== null && $item !== ''),
+            ));
+
+            if ($values === []) {
+                return;
+            }
+
+            if ($this->queryCallback !== null) {
+                ($this->queryCallback)($query, $values, $context);
+
+                return;
+            }
+
+            if ($this->jsonPath !== null) {
+                $query->whereIn(JsonPathSql::expression($query, $this->jsonPath), $values);
+
+                return;
+            }
+
+            $this->applyQualifiedColumn($query, static function (Builder $q, string $qualifiedColumn) use ($values): void {
+                $q->whereIn($qualifiedColumn, $values);
+            });
+
+            return;
+        }
+
         if ($value === null || $value === '') {
             return;
         }
@@ -258,6 +347,7 @@ class SelectFilter extends Filter
             ...parent::toSchema($request),
             'searchable' => $this->searchable,
             'async' => $this->isAsync(),
+            'multiple' => $this->multiple,
             'options' => $this->isAsync() ? [] : $this->normalizeOptions($this->options, $request),
         ];
     }

@@ -435,6 +435,11 @@ class ImportColumn
         return $this->transformer;
     }
 
+    public function hasDynamicRules(): bool
+    {
+        return $this->rules instanceof Closure;
+    }
+
     /**
      * Build Laravel validation rules for a single row, skipping global unique checks on upsertBy key columns.
      *

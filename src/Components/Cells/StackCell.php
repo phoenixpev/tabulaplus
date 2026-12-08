@@ -4,11 +4,9 @@ declare(strict_types=1);
 
 namespace Tabula\Components\Cells;
 
-use BackedEnum;
 use Closure;
 use Illuminate\Http\Request;
-use Stringable;
-use UnitEnum;
+use Tabula\Support\ScalarNormalizer;
 
 /**
  * Stacked primary + muted subtitle cell component ("tabula:stack").
@@ -93,18 +91,6 @@ class StackCell extends TextCell
             return null;
         }
 
-        if ($raw instanceof BackedEnum) {
-            return (string) $raw->value;
-        }
-
-        if ($raw instanceof UnitEnum) {
-            return $raw->name;
-        }
-
-        if (is_scalar($raw) || $raw instanceof Stringable) {
-            return (string) $raw;
-        }
-
-        return null;
+        return ScalarNormalizer::toNullableString($raw);
     }
 }

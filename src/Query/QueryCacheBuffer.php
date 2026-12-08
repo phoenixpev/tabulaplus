@@ -4,14 +4,14 @@ declare(strict_types=1);
 
 namespace Tabula\Query;
 
-use BackedEnum;
 use DateTimeInterface;
 use Illuminate\Container\Container;
-use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Database\Eloquent\Model;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Security\ActorResolver;
+use Tabula\Support\ContainerConfig;
+use Tabula\Support\ScalarNormalizer;
 use UnitEnum;
 
 /**
@@ -27,8 +27,15 @@ final class QueryCacheBuffer
     /** @var array<string, mixed> */
     private array $hits = [];
 
+    /** @var array<string, true> */
+    private array $misses = [];
+
     /** @var array<string, array{key: string, value: mixed, ttl: int}> */
     private array $pendingWrites = [];
+
+    private ?CacheRepository $resolvedStore = null;
+
+    private bool $storeResolved = false;
 
     public static function buildScopedKey(
         TableQueryContext $context,
@@ -88,7 +95,7 @@ final class QueryCacheBuffer
 
     public function preload(string $key): void
     {
-        if (array_key_exists($key, $this->hits)) {
+        if (array_key_exists($key, $this->hits) || isset($this->misses[$key])) {
             return;
         }
 
@@ -102,6 +109,59 @@ final class QueryCacheBuffer
 
         if ($value !== null) {
             $this->hits[$key] = $value;
+        } else {
+            $this->misses[$key] = true;
+        }
+    }
+
+    /**
+     * Batch-preload multiple cache keys in a single store round-trip while tracking misses.
+     *
+     * @param  list<string>  $keys
+     */
+    public function preloadMany(array $keys): void
+    {
+        if ($keys === []) {
+            return;
+        }
+
+        $missing = [];
+
+        foreach ($keys as $key) {
+            if (! is_string($key) || $key === '') {
+                continue;
+            }
+
+            if (array_key_exists($key, $this->hits) || isset($this->misses[$key])) {
+                continue;
+            }
+
+            $missing[$key] = $key;
+        }
+
+        if ($missing === []) {
+            return;
+        }
+
+        $store = $this->resolveStore();
+
+        if ($store === null) {
+            return;
+        }
+
+        $missingList = array_values($missing);
+        $values = method_exists($store, 'many')
+            ? $store->many($missingList)
+            : iterator_to_array($store->getMultiple($missingList));
+
+        foreach ($missingList as $key) {
+            $value = is_array($values) ? ($values[$key] ?? null) : null;
+
+            if ($value !== null) {
+                $this->hits[$key] = $value;
+            } else {
+                $this->misses[$key] = true;
+            }
         }
     }
 
@@ -154,6 +214,7 @@ final class QueryCacheBuffer
             $ttl = max(1, (int) $entry['ttl']);
             $store->put($entry['key'], $entry['value'], $ttl);
             $writtenKeys[$entry['key']] = $now + $ttl;
+            unset($this->misses[$entry['key']]);
         }
 
         if ($this->tableName !== null && $this->tableName !== '') {
@@ -213,36 +274,17 @@ final class QueryCacheBuffer
 
     private function resolveStore(): ?CacheRepository
     {
-        return self::resolveCacheStore($this->storeName);
+        if (! $this->storeResolved) {
+            $this->resolvedStore = self::resolveCacheStore($this->storeName);
+            $this->storeResolved = true;
+        }
+
+        return $this->resolvedStore;
     }
 
     private static function resolveCacheStore(?string $storeName = null): ?CacheRepository
     {
-        $container = Container::getInstance();
-
-        if (! $container->bound('cache')) {
-            return null;
-        }
-
-        $factory = $container->make('cache');
-
-        if ($factory instanceof CacheFactory) {
-            $effectiveStore = $storeName;
-
-            if (($effectiveStore === null || $effectiveStore === '') && $container->bound('config')) {
-                $configured = $container->make('config')->get('tabula.cache.store');
-
-                if (is_string($configured) && $configured !== '') {
-                    $effectiveStore = $configured;
-                }
-            }
-
-            return $effectiveStore !== null && $effectiveStore !== ''
-                ? $factory->store($effectiveStore)
-                : $factory->store();
-        }
-
-        return $factory instanceof CacheRepository ? $factory : null;
+        return ContainerConfig::optionalCacheStore($storeName, 'tabula.cache.store');
     }
 
     private static function normalizeRouteParam(mixed $value): mixed
@@ -265,12 +307,8 @@ final class QueryCacheBuffer
 
     private static function normalizeScalarOrObject(mixed $value): mixed
     {
-        if ($value instanceof BackedEnum) {
-            return $value->value;
-        }
-
         if ($value instanceof UnitEnum) {
-            return $value->name;
+            return ScalarNormalizer::enumValue($value);
         }
 
         if ($value instanceof DateTimeInterface) {

@@ -5,13 +5,12 @@ declare(strict_types=1);
 namespace Tabula\Exports;
 
 use Closure;
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use ReflectionFunction;
 use ReflectionNamedType;
 use Tabula\Enums\ExecutionMode;
+use Tabula\Support\ContainerConfig;
 
 /**
  * Per-table declarative export configuration for formats, execution mode, authorization, headers, watermarks, and sanitization.
@@ -58,7 +57,7 @@ class ExportConfig
 
     final protected function __construct()
     {
-        $repo = $this->resolveConfig();
+        $repo = ContainerConfig::config();
 
         if ($repo !== null) {
             $defaultFormat = $repo->get('tabula.exports.default_format', 'csv');
@@ -459,18 +458,5 @@ class ExportConfig
             'xlsx' => 'Excel (.xlsx)',
             default => Str::upper($key),
         };
-    }
-
-    private function resolveConfig(): ?ConfigRepository
-    {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return null;
-        }
-
-        $repo = $container->make('config');
-
-        return $repo instanceof ConfigRepository ? $repo : null;
     }
 }

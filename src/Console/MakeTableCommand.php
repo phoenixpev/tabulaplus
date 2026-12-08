@@ -14,12 +14,15 @@ use Tabula\Columns\DateColumn;
 use Tabula\Columns\EnumColumn;
 use Tabula\Columns\NumberColumn;
 use Tabula\Columns\TextColumn;
+use Tabula\Console\Concerns\ResolvesTableStubs;
 
 /**
  * Artisan command scaffolding a new AbstractTable class with explicit authorize() and optional model introspection.
  */
 final class MakeTableCommand extends Command
 {
+    use ResolvesTableStubs;
+
     protected $signature = 'make:table
                             {name : The table class name (e.g. OrdersTable)}
                             {--model= : The Eloquent model to query and introspect columns from}
@@ -147,16 +150,5 @@ final class MakeTableCommand extends Command
         }
 
         return null;
-    }
-
-    private function resolveStubPath(string $stub): string
-    {
-        $custom = $this->laravel->basePath("stubs/tabula/{$stub}");
-
-        if ($this->files->exists($custom)) {
-            return $custom;
-        }
-
-        return dirname(__DIR__, 2)."/stubs/{$stub}";
     }
 }

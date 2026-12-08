@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tabula;
 
 use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use InvalidArgumentException;
@@ -19,17 +18,25 @@ use Tabula\Contracts\TablePlugin;
 use Tabula\Filters\Filter;
 use Tabula\Filters\FilterPreset;
 use Tabula\Grouping\RowGroup;
+use Tabula\Support\ContainerConfig;
 use Tabula\Tabs\TableTab;
 use Tabula\Views\Modes\TableViewMode;
 use Tabula\Views\PresetView;
+use WeakMap;
 
 /**
  * Mutable per-request resolution builder allowing TablePlugins to compose columns, filters, actions, presets, and column sets.
  */
 final class TableBuilder
 {
+    /** @var WeakMap<Request, array<string, self>>|null */
+    private static ?WeakMap $requestCache = null;
+
     /** @var list<Column<mixed>> */
     private array $columns = [];
+
+    /** @var array<string, true> */
+    private array $columnKeys = [];
 
     /** @var list<ColumnGroup> */
     private array $columnGroups = [];
@@ -107,6 +114,46 @@ final class TableBuilder
      */
     public static function resolve(AbstractTable $table, TableConfig $config, Request $request): self
     {
+        self::$requestCache ??= new WeakMap;
+
+        $cacheKey = spl_object_id($table).'|'.spl_object_id($config);
+        $bucket = self::$requestCache[$request] ?? [];
+
+        if (isset($bucket[$cacheKey])) {
+            return $bucket[$cacheKey];
+        }
+
+        $builder = self::buildResolved($table, $config, $request);
+
+        foreach ($builder->columns() as $column) {
+            $column->assertValidEditableConfiguration();
+        }
+
+        $bucket = self::$requestCache[$request] ?? [];
+        $bucket[$cacheKey] = $builder;
+        self::$requestCache[$request] = $bucket;
+
+        return $builder;
+    }
+
+    /**
+     * Resolve columns, filters, actions, preset views, and column sets for diagnostic inspection
+     * without enforcing editable configuration validation or populating the request cache.
+     *
+     * @internal
+     *
+     * @param  AbstractTable<mixed>  $table
+     */
+    public static function resolveForDiagnostics(AbstractTable $table, TableConfig $config, Request $request): self
+    {
+        return self::buildResolved($table, $config, $request);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private static function buildResolved(AbstractTable $table, TableConfig $config, Request $request): self
+    {
         $builder = new self($table, $config, $request);
 
         $plugins = array_merge(
@@ -119,6 +166,21 @@ final class TableBuilder
         }
 
         return $builder;
+    }
+
+    public static function flushRequestCache(?Request $request = null): void
+    {
+        if (self::$requestCache === null) {
+            return;
+        }
+
+        if ($request === null) {
+            self::$requestCache = null;
+
+            return;
+        }
+
+        unset(self::$requestCache[$request]);
     }
 
     public function config(): TableConfig
@@ -149,13 +211,7 @@ final class TableBuilder
 
     public function hasColumn(string $key): bool
     {
-        foreach ($this->columns as $column) {
-            if ($column->getKey() === $key) {
-                return true;
-            }
-        }
-
-        return false;
+        return isset($this->columnKeys[$key]);
     }
 
     /**
@@ -163,8 +219,11 @@ final class TableBuilder
      */
     public function addColumn(Column $column): self
     {
-        if (! $this->hasColumn($column->getKey())) {
+        $key = $column->getKey();
+
+        if (! isset($this->columnKeys[$key])) {
             $this->columns[] = $column;
+            $this->columnKeys[$key] = true;
         }
 
         return $this;
@@ -175,8 +234,11 @@ final class TableBuilder
      */
     public function prependColumn(Column $column): self
     {
-        if (! $this->hasColumn($column->getKey())) {
+        $key = $column->getKey();
+
+        if (! isset($this->columnKeys[$key])) {
             array_unshift($this->columns, $column);
+            $this->columnKeys[$key] = true;
         }
 
         return $this;
@@ -196,6 +258,11 @@ final class TableBuilder
 
     public function removeColumn(string $key): self
     {
+        if (! isset($this->columnKeys[$key])) {
+            return $this;
+        }
+
+        unset($this->columnKeys[$key]);
         $this->columns = array_values(array_filter(
             $this->columns,
             static fn (Column $column): bool => $column->getKey() !== $key,
@@ -641,20 +708,13 @@ final class TableBuilder
      */
     private static function resolveGlobalPlugins(): array
     {
+        $configured = ContainerConfig::array('tabula.plugins');
+
+        if ($configured === []) {
+            return [];
+        }
+
         $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return [];
-        }
-
-        /** @var ConfigRepository $repo */
-        $repo = $container->make('config');
-        $configured = $repo->get('tabula.plugins', []);
-
-        if (! is_array($configured)) {
-            return [];
-        }
-
         $plugins = [];
 
         foreach ($configured as $entry) {

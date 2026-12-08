@@ -4,14 +4,15 @@ declare(strict_types=1);
 
 namespace Tabula\Charts;
 
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Query\Builder as QueryBuilder;
 use Tabula\Enums\Aggregate;
+use Tabula\Query\SqlQueryHelpers;
+use Tabula\Query\SqlSummaryCompiler;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
+use Tabula\Support\ContainerConfig;
 use Tabula\Support\JsonPathSql;
 
 /**
@@ -21,12 +22,14 @@ final class ChartDataResolver
 {
     /**
      * @param  list<ChartSeries>  $charts
+     * @param  Builder<Model>|null  $scopedQuery
      * @return array<string, array<string, mixed>>
      */
     public function resolve(
         TableQueryEngine $engine,
         TableQueryContext $context,
         array $charts,
+        ?Builder $scopedQuery = null,
     ): array {
         $authorized = array_values(array_filter(
             $charts,
@@ -37,9 +40,70 @@ final class ChartDataResolver
             return [];
         }
 
-        $baseQuery = $engine->buildScopedQuery($context, forListing: false, applyTab: true);
+        $baseQuery = $scopedQuery !== null
+            ? clone $scopedQuery
+            : $engine->buildScopedQuery($context, forListing: false, applyTab: true);
 
-        return $this->resolveFromEloquentBuilder($baseQuery, $authorized);
+        return $this->resolveFromBuilder($baseQuery, $authorized);
+    }
+
+    /**
+     * @param  Builder<Model>|QueryBuilder  $query
+     * @param  list<ChartSeries>  $charts
+     * @return array<string, array<string, mixed>>
+     */
+    public function resolveFromBuilder(Builder|QueryBuilder $query, array $charts): array
+    {
+        $output = [];
+        $driver = $query->getConnection()->getDriverName();
+
+        foreach ($charts as $series) {
+            $groupCol = $series->getGroupColumn();
+
+            if ($groupCol === null || $groupCol === '') {
+                continue;
+            }
+
+            $base = SqlQueryHelpers::stripOrderingAndSelects($query);
+            $grammar = $base->getGrammar();
+
+            $bucket = $series->getDateBucket();
+            $cast = ($bucket !== null && $driver === 'pgsql') ? 'timestamp' : null;
+            $wrappedGroupCol = $series->getJsonPath() !== null
+                ? JsonPathSql::extract($query, (string) $series->getJsonPath(), $cast)
+                : SqlSummaryCompiler::wrapColumn($query, $groupCol);
+
+            $groupExpr = $bucket !== null
+                ? $bucket->sqlExpression($driver, $wrappedGroupCol)
+                : $wrappedGroupCol;
+
+            $aggCol = $series->getAggregateColumn();
+            $wrappedAggTarget = SqlSummaryCompiler::resolveTargetSql(
+                $query,
+                null,
+                $aggCol ?? '*',
+                $series->getAggregate() === Aggregate::Count && $aggCol === null,
+            );
+
+            $aggSql = "{$series->getAggregate()->sqlFunction()}({$wrappedAggTarget})";
+            $maxBuckets = $series->getMaxBuckets() ?? $this->resolveMaxBuckets();
+
+            $statement = (clone $base)
+                ->selectRaw("({$groupExpr}) AS {$grammar->wrap('tabula_chart_key')}, {$aggSql} AS {$grammar->wrap('tabula_chart_value')}")
+                ->groupByRaw("({$groupExpr})");
+
+            if ($bucket !== null) {
+                $statement->orderByRaw('tabula_chart_key ASC');
+            } else {
+                $statement->orderByRaw('tabula_chart_value DESC, tabula_chart_key ASC');
+            }
+
+            $rows = $statement->limit($maxBuckets)->get();
+
+            $output[$series->getKey()] = $this->formatSeriesRows($series, $rows);
+        }
+
+        return $output;
     }
 
     /**
@@ -49,59 +113,7 @@ final class ChartDataResolver
      */
     public function resolveFromEloquentBuilder(Builder $query, array $charts): array
     {
-        $output = [];
-        $driver = $query->getConnection()->getDriverName();
-
-        foreach ($charts as $series) {
-            $groupCol = $series->getGroupColumn();
-
-            if ($groupCol === null || $groupCol === '') {
-                continue;
-            }
-
-            $base = (clone $query)
-                ->toBase()
-                ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
-                ->cloneWithoutBindings(['select', 'order']);
-
-            $grammar = $base->getGrammar();
-
-            $bucket = $series->getDateBucket();
-            $cast = ($bucket !== null && $driver === 'pgsql') ? 'timestamp' : null;
-            $wrappedGroupCol = $series->getJsonPath() !== null
-                ? JsonPathSql::extract($query, (string) $series->getJsonPath(), $cast)
-                : $grammar->wrap($query->getModel()->qualifyColumn($groupCol));
-
-            $groupExpr = $bucket !== null
-                ? $bucket->sqlExpression($driver, $wrappedGroupCol)
-                : $wrappedGroupCol;
-
-            $aggCol = $series->getAggregateColumn();
-            $wrappedAggTarget = $series->getAggregate() === Aggregate::Count && $aggCol === null
-                ? '*'
-                : ($aggCol !== null && JsonPathSql::isJsonPath($aggCol)
-                    ? JsonPathSql::extract($query, $aggCol, 'numeric')
-                    : $grammar->wrap($query->getModel()->qualifyColumn($aggCol ?? '*')));
-
-            $aggSql = "{$series->getAggregate()->sqlFunction()}({$wrappedAggTarget})";
-            $maxBuckets = $series->getMaxBuckets() ?? $this->resolveMaxBuckets();
-
-            $statement = (clone $base)
-                ->selectRaw("({$groupExpr}) AS {$grammar->wrap('tabula_chart_key')}, {$aggSql} AS {$grammar->wrap('tabula_chart_value')}")
-                ->groupByRaw("({$groupExpr})");
-
-            if ($bucket !== null) {
-                $statement->orderByRaw('tabula_chart_key ASC');
-            } else {
-                $statement->orderByRaw('tabula_chart_value DESC, tabula_chart_key ASC');
-            }
-
-            $rows = $statement->limit($maxBuckets)->get();
-
-            $output[$series->getKey()] = $this->formatSeriesRows($series, $rows);
-        }
-
-        return $output;
+        return $this->resolveFromBuilder($query, $charts);
     }
 
     /**
@@ -110,58 +122,7 @@ final class ChartDataResolver
      */
     public function resolveFromQueryBuilder(QueryBuilder $query, array $charts): array
     {
-        $output = [];
-        $driver = $query->getConnection()->getDriverName();
-
-        foreach ($charts as $series) {
-            $groupCol = $series->getGroupColumn();
-
-            if ($groupCol === null || $groupCol === '') {
-                continue;
-            }
-
-            $base = (clone $query)
-                ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
-                ->cloneWithoutBindings(['select', 'order']);
-
-            $grammar = $base->getGrammar();
-
-            $bucket = $series->getDateBucket();
-            $cast = ($bucket !== null && $driver === 'pgsql') ? 'timestamp' : null;
-            $wrappedGroupCol = $series->getJsonPath() !== null
-                ? JsonPathSql::extract($base, (string) $series->getJsonPath(), $cast)
-                : $grammar->wrap($groupCol);
-
-            $groupExpr = $bucket !== null
-                ? $bucket->sqlExpression($driver, $wrappedGroupCol)
-                : $wrappedGroupCol;
-
-            $aggCol = $series->getAggregateColumn();
-            $wrappedAggTarget = $series->getAggregate() === Aggregate::Count && $aggCol === null
-                ? '*'
-                : ($aggCol !== null && JsonPathSql::isJsonPath($aggCol)
-                    ? JsonPathSql::extract($base, $aggCol, 'numeric')
-                    : $grammar->wrap($aggCol ?? '*'));
-
-            $aggSql = "{$series->getAggregate()->sqlFunction()}({$wrappedAggTarget})";
-            $maxBuckets = $series->getMaxBuckets() ?? $this->resolveMaxBuckets();
-
-            $statement = (clone $base)
-                ->selectRaw("({$groupExpr}) AS {$grammar->wrap('tabula_chart_key')}, {$aggSql} AS {$grammar->wrap('tabula_chart_value')}")
-                ->groupByRaw("({$groupExpr})");
-
-            if ($bucket !== null) {
-                $statement->orderByRaw('tabula_chart_key ASC');
-            } else {
-                $statement->orderByRaw('tabula_chart_value DESC, tabula_chart_key ASC');
-            }
-
-            $rows = $statement->limit($maxBuckets)->get();
-
-            $output[$series->getKey()] = $this->formatSeriesRows($series, $rows);
-        }
-
-        return $output;
+        return $this->resolveFromBuilder($query, $charts);
     }
 
     /**
@@ -178,7 +139,7 @@ final class ChartDataResolver
         foreach ($rows as $row) {
             $rawKey = $row->tabula_chart_key ?? null;
             $rawValue = $row->tabula_chart_value ?? 0;
-            $numericValue = $this->normalizeNumber($rawValue);
+            $numericValue = SqlSummaryCompiler::normalizeChartNumber($rawValue);
 
             $presentation = $series->resolveBucketPresentation($rawKey);
             $labels[] = $presentation['label'];
@@ -204,35 +165,8 @@ final class ChartDataResolver
         ];
     }
 
-    private function normalizeNumber(mixed $value): int|float
-    {
-        if (is_int($value)) {
-            return $value;
-        }
-
-        if (is_float($value)) {
-            return fmod($value, 1.0) === 0.0 ? (int) $value : $value;
-        }
-
-        if (is_string($value) && is_numeric($value)) {
-            return str_contains($value, '.') ? (float) $value : (int) $value;
-        }
-
-        return 0;
-    }
-
     public function resolveMaxBuckets(): int
     {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return 60;
-        }
-
-        /** @var ConfigRepository $repo */
-        $repo = $container->make('config');
-        $max = $repo->get('tabula.charts.max_buckets', 60);
-
-        return is_numeric($max) ? max(1, (int) $max) : 60;
+        return ContainerConfig::int('tabula.charts.max_buckets', 60, min: 1);
     }
 }

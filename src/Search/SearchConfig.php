@@ -5,10 +5,9 @@ declare(strict_types=1);
 namespace Tabula\Search;
 
 use Closure;
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Support\Traits\Macroable;
 use Tabula\Enums\SearchMode;
+use Tabula\Support\ContainerConfig;
 
 /**
  * Fluent global search configuration for an AbstractTable.
@@ -40,12 +39,8 @@ class SearchConfig
     {
         $this->auto = $auto;
 
-        $config = $this->resolveConfig();
-        $debounce = $config?->get('tabula.defaults.search_debounce_ms', 250);
-        $maxLen = $config?->get('tabula.defaults.search_max_length', 100);
-
-        $this->debounceMs = is_int($debounce) || is_numeric($debounce) ? (int) $debounce : 250;
-        $this->maxLength = is_int($maxLen) || is_numeric($maxLen) ? (int) $maxLen : 100;
+        $this->debounceMs = ContainerConfig::int('tabula.defaults.search_debounce_ms', 250);
+        $this->maxLength = ContainerConfig::int('tabula.defaults.search_max_length', 100);
     }
 
     public static function make(): static
@@ -186,18 +181,5 @@ class SearchConfig
             'mode' => $this->mode->value,
             'structured' => $this->structured,
         ];
-    }
-
-    private function resolveConfig(): ?ConfigRepository
-    {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return null;
-        }
-
-        $config = $container->make('config');
-
-        return $config instanceof ConfigRepository ? $config : null;
     }
 }

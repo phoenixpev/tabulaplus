@@ -11,8 +11,8 @@ use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Str;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
-use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Exports\ExportConfig;
+use Tabula\Exports\ExportRunner;
 use Tabula\Exports\ExportStatusManager;
 use Tabula\Exports\ScheduledExport;
 use Tabula\Jobs\GenerateTableExportJob;
@@ -157,7 +157,16 @@ final class RunScheduledExportsCommand extends Command
         $fallbackExportConfig = ExportConfig::make()->formats([$schedule->getFormat()]);
         $exportConfig = $tableExport ?? $fallbackExportConfig;
         $builder = TableBuilder::resolve($table, $config, $request);
-        $columnKeys = $this->resolveScheduleColumns($builder, $schedule->getColumns(), $request);
+        $scheduleColumns = $schedule->getColumns();
+        $resolvedColumns = ExportRunner::resolveColumns(
+            $builder,
+            $config,
+            $request,
+            $scheduleColumns !== [] ? $scheduleColumns : null,
+            $exportConfig,
+            strict: false,
+        );
+        $columnKeys = array_map(static fn (Column $col): string => $col->getKey(), $resolvedColumns);
 
         $exportId = (string) Str::ulid();
         $ttlMinutes = $this->statusManager->ttlMinutes();
@@ -219,37 +228,5 @@ final class RunScheduledExportsCommand extends Command
         }
 
         Bus::dispatch($job);
-    }
-
-    /**
-     * @param  list<string>  $requestedKeys
-     * @return list<string>
-     */
-    private function resolveScheduleColumns(TableBuilder $builder, array $requestedKeys, Request $request): array
-    {
-        $exportable = [];
-
-        foreach ($builder->columns() as $col) {
-            if (! $col instanceof Column || ! $col->isVisible($request) || ! $col->isExportable()) {
-                continue;
-            }
-
-            $comp = $col->getComponent();
-
-            if ($comp instanceof MaskedTextCell && ! $comp->allowsExportUnmasked($request)) {
-                continue;
-            }
-
-            $exportable[$col->getKey()] = true;
-        }
-
-        if ($requestedKeys === []) {
-            return array_keys($exportable);
-        }
-
-        return array_values(array_filter(
-            $requestedKeys,
-            static fn (string $k): bool => isset($exportable[$k]),
-        ));
     }
 }

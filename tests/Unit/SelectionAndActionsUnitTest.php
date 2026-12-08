@@ -9,9 +9,12 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Validation\ValidationException;
 use Tabula\AbstractTable;
 use Tabula\Actions\Action;
+use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\ActionField;
 use Tabula\Actions\ActionGroup;
 use Tabula\Actions\ActionResult;
@@ -42,17 +45,23 @@ use Tabula\Actions\ToggleAction;
 use Tabula\Columns\Column;
 use Tabula\Columns\TextColumn;
 use Tabula\Components\Cells\MaskedTextCell;
+use Tabula\Contracts\RowKeyEncoder;
 use Tabula\Enums\ActionType;
 use Tabula\Enums\ActionVariant;
 use Tabula\Enums\DetailPresentation;
+use Tabula\Enums\ExecutionMode;
 use Tabula\Enums\QuickCreatePosition;
+use Tabula\Events\TableActionExecuted;
+use Tabula\Jobs\RunBulkActionJob;
 use Tabula\Query\TableExecutionContext;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
+use Tabula\Security\DeterministicEncryptedRowKeyEncoder;
 use Tabula\Summaries\Sum;
 use Tabula\TableConfig;
 use Tabula\TableContext;
+use Tabula\TabulaManager;
 use Tabula\Tests\Fixtures\Models\Order;
 use Tabula\Tests\Fixtures\Models\Team;
 use Tabula\Tests\Fixtures\TestSchema;
@@ -352,6 +361,121 @@ final class SelectionAndActionsUnitTest extends TestCase
         $masked = (string) $prop['data'][0]['cells']['internal_secret'];
         $this->assertStringEndsWith('9999', $masked);
         $this->assertStringNotContainsString('TOP-SECRET', $masked);
+    }
+
+    public function test_execute_explicit_keys_bulk_performs_zero_row_key_encodes_on_50_valid_sync_and_queued_rows(): void
+    {
+        $orders = new Collection;
+
+        for ($i = 1; $i <= 50; $i++) {
+            $orders->push(Order::create([
+                'order_number' => sprintf('ORD-BLK-%03d', $i),
+                'status' => 'pending',
+                'amount_cents' => 100 * $i,
+            ]));
+        }
+
+        $counts = new class
+        {
+            public int $encodeCalls = 0;
+
+            public int $decodeCalls = 0;
+        };
+
+        $innerEncoder = new DeterministicEncryptedRowKeyEncoder;
+        $this->app->make(TabulaManager::class)->extendRowKeyEncoder(
+            'counting_unit',
+            static fn (): RowKeyEncoder => new class($innerEncoder, $counts) implements RowKeyEncoder
+            {
+                public function __construct(
+                    private readonly RowKeyEncoder $inner,
+                    private readonly object $counts,
+                ) {}
+
+                public function encode(string|int $rawKey, string $tableName, string $routeScope = '', ?string $actorScope = null): string
+                {
+                    $this->counts->encodeCalls++;
+
+                    return $this->inner->encode($rawKey, $tableName, $routeScope, $actorScope);
+                }
+
+                public function decode(string $token, string $tableName, string $routeScope = '', ?string $actorScope = null): string|int
+                {
+                    $this->counts->decodeCalls++;
+
+                    return $this->inner->decode($token, $tableName, $routeScope, $actorScope);
+                }
+            },
+        );
+
+        $table = new class extends AbstractTable
+        {
+            public function query(): Builder
+            {
+                return Order::query();
+            }
+
+            public function columns(): array
+            {
+                return [TextColumn::make('order_number')];
+            }
+
+            public function bulkActions(): array
+            {
+                return [
+                    BulkAction::make('sync_bulk', 'Sync Bulk')
+                        ->eligibleWhen(static fn (Order $o): bool => $o->status !== 'cancelled')
+                        ->maxRecords(100)
+                        ->mode(ExecutionMode::Sync)
+                        ->handle(static fn () => ActionResult::success()),
+                    BulkAction::make('queued_bulk', 'Queued Bulk')
+                        ->maxRecords(100)
+                        ->mode(ExecutionMode::Queued)
+                        ->handle(static fn () => ActionResult::success()),
+                ];
+            }
+
+            public function configure(TableConfig $config): void
+            {
+                $config->rowKeyEncoder('counting_unit');
+            }
+        };
+
+        $config = $table->resolveConfig();
+        $tokens = $orders->map(static fn (Order $o): string => $innerEncoder->encode($o->id, $table->name()))->all();
+
+        Event::fake([TableActionExecuted::class]);
+        $executor = $this->app->make(ActionExecutor::class);
+
+        $counts->encodeCalls = 0;
+        $counts->decodeCalls = 0;
+
+        $syncRes = $executor->executeRequest($table, $config, Request::create('/orders/action', 'POST', [
+            'scope' => 'bulk',
+            'action' => 'sync_bulk',
+            'keys' => $tokens,
+        ]));
+        $this->assertSame(200, $syncRes->getStatusCode());
+        $this->assertSame(50, $counts->decodeCalls);
+        $this->assertSame(0, $counts->encodeCalls);
+
+        Event::assertDispatched(TableActionExecuted::class, static function (TableActionExecuted $event) use ($tokens): bool {
+            return $event->affectedCount === 50 && $event->affectedKeys === $tokens;
+        });
+
+        Queue::fake();
+        $counts->encodeCalls = 0;
+        $counts->decodeCalls = 0;
+
+        $queuedRes = $executor->executeRequest($table, $config, Request::create('/orders/action', 'POST', [
+            'scope' => 'bulk',
+            'action' => 'queued_bulk',
+            'keys' => $tokens,
+        ]));
+        $this->assertSame(202, $queuedRes->getStatusCode());
+        $this->assertSame(50, $counts->decodeCalls);
+        $this->assertSame(0, $counts->encodeCalls);
+        Queue::assertPushed(RunBulkActionJob::class);
     }
 }
 
