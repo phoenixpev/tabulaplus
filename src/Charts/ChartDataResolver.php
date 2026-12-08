@@ -21,12 +21,14 @@ final class ChartDataResolver
 {
     /**
      * @param  list<ChartSeries>  $charts
+     * @param  Builder<Model>|null  $scopedQuery
      * @return array<string, array<string, mixed>>
      */
     public function resolve(
         TableQueryEngine $engine,
         TableQueryContext $context,
         array $charts,
+        ?Builder $scopedQuery = null,
     ): array {
         $authorized = array_values(array_filter(
             $charts,
@@ -37,7 +39,9 @@ final class ChartDataResolver
             return [];
         }
 
-        $baseQuery = $engine->buildScopedQuery($context, forListing: false, applyTab: true);
+        $baseQuery = $scopedQuery !== null
+            ? clone $scopedQuery
+            : $engine->buildScopedQuery($context, forListing: false, applyTab: true);
 
         return $this->resolveFromEloquentBuilder($baseQuery, $authorized);
     }
@@ -49,8 +53,17 @@ final class ChartDataResolver
      */
     public function resolveFromEloquentBuilder(Builder $query, array $charts): array
     {
+        if ($charts === []) {
+            return [];
+        }
+
         $output = [];
         $driver = $query->getConnection()->getDriverName();
+        $base = (clone $query)
+            ->toBase()
+            ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
+            ->cloneWithoutBindings(['select', 'order']);
+        $grammar = $base->getGrammar();
 
         foreach ($charts as $series) {
             $groupCol = $series->getGroupColumn();
@@ -58,13 +71,6 @@ final class ChartDataResolver
             if ($groupCol === null || $groupCol === '') {
                 continue;
             }
-
-            $base = (clone $query)
-                ->toBase()
-                ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
-                ->cloneWithoutBindings(['select', 'order']);
-
-            $grammar = $base->getGrammar();
 
             $bucket = $series->getDateBucket();
             $cast = ($bucket !== null && $driver === 'pgsql') ? 'timestamp' : null;
@@ -110,8 +116,16 @@ final class ChartDataResolver
      */
     public function resolveFromQueryBuilder(QueryBuilder $query, array $charts): array
     {
+        if ($charts === []) {
+            return [];
+        }
+
         $output = [];
         $driver = $query->getConnection()->getDriverName();
+        $base = (clone $query)
+            ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
+            ->cloneWithoutBindings(['select', 'order']);
+        $grammar = $base->getGrammar();
 
         foreach ($charts as $series) {
             $groupCol = $series->getGroupColumn();
@@ -119,12 +133,6 @@ final class ChartDataResolver
             if ($groupCol === null || $groupCol === '') {
                 continue;
             }
-
-            $base = (clone $query)
-                ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
-                ->cloneWithoutBindings(['select', 'order']);
-
-            $grammar = $base->getGrammar();
 
             $bucket = $series->getDateBucket();
             $cast = ($bucket !== null && $driver === 'pgsql') ? 'timestamp' : null;

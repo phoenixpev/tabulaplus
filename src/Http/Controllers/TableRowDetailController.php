@@ -50,11 +50,7 @@ final class TableRowDetailController
     public function handleForTable(AbstractTable $table, Request $request): JsonResponse
     {
         $config = $table->resolveConfig();
-        $builder = TableBuilder::resolve($table, $config, $request);
-
-        foreach ($builder->columns() as $column) {
-            $column->assertValidEditableConfiguration();
-        }
+        TableBuilder::resolve($table, $config, $request);
 
         $rowComponent = $table->rowComponent();
 

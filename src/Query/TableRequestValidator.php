@@ -77,10 +77,6 @@ final class TableRequestValidator
     ): TableQueryState {
         $builder = TableBuilder::resolve($table, $config, $request);
 
-        foreach ($builder->columns() as $column) {
-            $column->assertValidEditableConfiguration();
-        }
-
         $visibleColumns = $this->resolveVisibleColumns($builder, $request);
         $visibleFilters = $this->resolveVisibleFilters($builder, $request);
         $authorizedTabs = $this->resolveAuthorizedTabs($builder, $request);
@@ -183,10 +179,6 @@ final class TableRequestValidator
         Request $request,
     ): TableQueryState {
         $builder = TableBuilder::resolve($table, $config, $request);
-
-        foreach ($builder->columns() as $column) {
-            $column->assertValidEditableConfiguration();
-        }
 
         $visibleColumns = $this->resolveVisibleColumns($builder, $request);
         $visibleFilters = $this->resolveVisibleFilters($builder, $request);

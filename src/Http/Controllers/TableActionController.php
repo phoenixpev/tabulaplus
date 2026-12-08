@@ -54,11 +54,7 @@ final class TableActionController
     public function handleStoreForTable(AbstractTable $table, Request $request): Response
     {
         $config = $table->resolveConfig();
-        $builder = TableBuilder::resolve($table, $config, $request);
-
-        foreach ($builder->columns() as $column) {
-            $column->assertValidEditableConfiguration();
-        }
+        TableBuilder::resolve($table, $config, $request);
 
         return $this->idempotency->execute($request, $table->name(), 'action', function () use ($table, $config, $request): Response {
             return $this->executor->executeRequest($table, $config, $request);
@@ -86,10 +82,6 @@ final class TableActionController
         $action = (string) $request->route('action', '');
         $config = $table->resolveConfig();
         $builder = TableBuilder::resolve($table, $config, $request);
-
-        foreach ($builder->columns() as $column) {
-            $column->assertValidEditableConfiguration();
-        }
 
         $rowKey = $request->query('row_key');
 
