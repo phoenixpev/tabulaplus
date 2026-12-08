@@ -37,7 +37,7 @@ use Tabula\TableConfig;
 use Throwable;
 
 /**
- * Fully virtualized (unpaginated, chunk-loaded, fixed-row-height) view of the 1M+ stress shipments.
+ * Fully virtualized (unpaginated, chunk-loaded, variable-row-height) view of the 1M+ stress shipments.
  *
  * @extends AbstractTable<StressShipment>
  */
@@ -100,7 +100,10 @@ final class StressVirtualizedShipmentsTable extends AbstractTable
     public function configure(TableConfig $config): void
     {
         $config
-            ->virtualize(true, chunkSize: 200, rowHeight: 44)
+            // rowHeight is only an estimate for rows that have not been measured yet: rows here are
+            // naturally ~53-97px (status/priority chips, multi-tag cells) and may change at runtime
+            // (density, wrap mode), so the grid measures real rows instead of trusting it.
+            ->virtualize(true, chunkSize: 200, rowHeight: 60)
             ->maxHeight('600px')
             ->topScrollbar(true)
             ->countStrategy(CountStrategy::Cached, cacheTtl: 60)

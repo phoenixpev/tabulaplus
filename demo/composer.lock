@@ -3448,12 +3448,12 @@
             "source": {
                 "type": "git",
                 "url": "https://codeberg.org/Resurgencebird/tabulaplus.git",
-                "reference": "d235d8a758305bac8096bd64dea50dcbe7c33157"
+                "reference": "b9f336b30d537a861edfba346c9cbed724553dbd"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://codeberg.org/api/v1/repos/Resurgencebird/tabulaplus/archive/d235d8a758305bac8096bd64dea50dcbe7c33157.zip",
-                "reference": "d235d8a758305bac8096bd64dea50dcbe7c33157",
+                "url": "https://codeberg.org/api/v1/repos/Resurgencebird/tabulaplus/archive/b9f336b30d537a861edfba346c9cbed724553dbd.zip",
+                "reference": "b9f336b30d537a861edfba346c9cbed724553dbd",
                 "shasum": ""
             },
             "require": {
@@ -3506,7 +3506,7 @@
                 "source": "https://codeberg.org/Resurgencebird/tabulaplus/branch/master",
                 "issues": "https://codeberg.org/Resurgencebird/tabulaplus/issues"
             },
-            "time": "2026-12-07T23:55:39+00:00"
+            "time": "2026-12-08T13:27:05+00:00"
         },
         {
             "name": "symfony/clock",

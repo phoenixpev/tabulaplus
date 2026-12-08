@@ -1144,7 +1144,7 @@ describe('Demo/StressTest.vue', () => {
                 transport: 'tanstack-query',
                 pagination_mode: 'none',
                 max_height: '600px',
-                virtualization: { enabled: true, chunk_size: 200, row_height: 44 },
+                virtualization: { enabled: true, chunk_size: 200, row_height: 60 },
             },
             columns: [
                 createColumnSchema({ key: 'id', label: 'ID', sortable: true }),
@@ -1183,12 +1183,18 @@ describe('Demo/StressTest.vue', () => {
                 'chaos',
                 'virtualized',
             ])
+            expect(wrapper.get('[data-stress-tab="virtualized"]').text()).toContain(
+                'variable-height rows',
+            )
 
             // Keyboard Right from the Chaos tab reaches the 4th tab; Right again wraps to the first.
             await wrapper.get('[data-stress-tab="chaos"]').trigger('keydown', { key: 'ArrowRight' })
             await flushPromises()
             expect(wrapper.get('[data-stress-tab="virtualized"]').attributes('aria-selected')).toBe('true')
             expect(wrapper.find('[data-testid="stress-tabpanel-virtualized"]').exists()).toBe(true)
+            expect(wrapper.get('[data-testid="stress-tabpanel-virtualized"]').text()).toContain(
+                'rowHeight: 60',
+            )
 
             // Undefined deferred prop renders the 10-row skeleton and disabled jump controls.
             expect(wrapper.findAll('[data-tabula-skeleton-row]')).toHaveLength(10)
@@ -1200,9 +1206,19 @@ describe('Demo/StressTest.vue', () => {
 
             const handle = wrapper
                 .findAllComponents({ name: 'StressTableBridge' })
-                .map((bridge) => bridge.props('table') as { scrollToRow: (index: number) => void })
+                .map(
+                    (bridge) =>
+                        bridge.props('table') as {
+                            scrollToRow: (index: number) => void
+                            remeasure: () => void
+                        },
+                )
                 .find((table) => typeof table.scrollToRow === 'function')
             expect(handle).toBeDefined()
+            expect(typeof handle!.remeasure).toBe('function')
+            expect(
+                (window as unknown as { __tabulaVirtualTable?: unknown }).__tabulaVirtualTable,
+            ).toBe(handle)
             const scrollToRow = vi.spyOn(handle!, 'scrollToRow').mockImplementation(() => undefined)
 
             const telemetry = wrapper.get('[data-testid="virtual-telemetry"]')
@@ -1228,6 +1244,9 @@ describe('Demo/StressTest.vue', () => {
             expect(scrollToRow).toHaveBeenLastCalledWith(499_999)
         } finally {
             wrapper.unmount()
+            expect(
+                (window as unknown as { __tabulaVirtualTable?: unknown }).__tabulaVirtualTable,
+            ).toBeUndefined()
         }
     })
 

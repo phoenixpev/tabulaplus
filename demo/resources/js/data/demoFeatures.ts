@@ -1155,9 +1155,9 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
                 },
                 {
                     name: 'All-Rows Virtualized Table with Quick Jump & Live Window Telemetry',
-                    api: 'StressVirtualizedShipmentsTable / virtualize(true, chunkSize: 200, rowHeight: 44) / scrollToRow() / virtualWindow / virtualChunkStats',
+                    api: 'StressVirtualizedShipmentsTable / virtualize(true, chunkSize: 200, rowHeight: 60) / scrollToRow() / remeasure() / virtualWindow / virtualChunkStats',
                     description:
-                        'Scrolls all 1.05M shipments in one unpaginated 600px viewport using chunked range_offset/range_limit loads and fixed-height scaled windowing, with Top/25%/Middle/90%/Last/row-number jumps and a live strip of window range, chunk cache stats, and rendered <tr> count.',
+                        'Scrolls all 1.05M shipments in one unpaginated 600px viewport using chunked range_offset/range_limit loads and variable-height scaled windowing with remeasure(), Top/25%/Middle/90%/Last/row-number jumps, and a live strip of window range, chunk cache stats, and rendered <tr> count.',
                 },
             ],
         },
