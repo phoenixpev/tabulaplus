@@ -54,6 +54,8 @@ final class StressTelemetryService
 
     private const int MAX_BINDINGS_COUNT = 50;
 
+    private const string SQLITE_FTS_INDEX_SCAN_PATTERN = '/\bVIRTUAL TABLE INDEX\s+\d+:M/i';
+
     /** @var WeakMap<object, bool>|null */
     private static ?WeakMap $registeredDispatchers = null;
 
@@ -349,6 +351,13 @@ final class StressTelemetryService
                 }
 
                 $hasNonConstantLine = true;
+
+                if (preg_match(self::SQLITE_FTS_INDEX_SCAN_PATTERN, $rest) === 1) {
+                    $hasSearch = true;
+                    $hasNonCoveringSearch = true;
+
+                    continue;
+                }
 
                 if (preg_match('/^([^\s(]+)/', $rest, $targetMatch) === 1) {
                     $target = strtolower(trim($targetMatch[1], "\"'`"));
@@ -761,7 +770,7 @@ final class StressTelemetryService
     private function linesContainSearch(array $planLines): bool
     {
         foreach ($planLines as $line) {
-            if (preg_match('/\bSEARCH\b/i', $line) === 1) {
+            if (preg_match('/\bSEARCH\b/i', $line) === 1 || preg_match(self::SQLITE_FTS_INDEX_SCAN_PATTERN, $line) === 1) {
                 return true;
             }
         }

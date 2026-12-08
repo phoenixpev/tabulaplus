@@ -11,6 +11,7 @@ use App\Models\Stress\StressShipment;
 use App\Models\Stress\StressShipmentLeg;
 use App\Models\Stress\StressTag;
 use App\Models\Stress\StressWarehouse;
+use App\Support\StressReferenceSearch;
 use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
@@ -51,7 +52,6 @@ use Tabula\Enums\ExpandMode;
 use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\PinPosition;
-use Tabula\Enums\SearchMode;
 use Tabula\Enums\TabCountMode;
 use Tabula\Enums\TransportMode;
 use Tabula\Exports\ExportConfig;
@@ -228,25 +228,7 @@ final class StressShipmentsTable extends AbstractTable
 
     public function search(): ?SearchConfig
     {
-        return SearchConfig::make()
-            ->columns(['reference_code'])
-            ->mode(SearchMode::StartsWith)
-            ->placeholder('Prefix search reference (e.g. SHP-0999)...')
-            ->query(static function (Builder $query, string $term): void {
-                $escaped = strtr($term, ['!' => '!!', '%' => '!%', '_' => '!_']);
-                $qualified = $query->getModel()->qualifyColumn('reference_code');
-                $wrapped = $query->getQuery()->getGrammar()->wrap($qualified);
-                $driver = $query->getConnection()->getDriverName();
-
-                if ($driver === 'pgsql') {
-                    $query->whereRaw("LOWER({$wrapped}) LIKE LOWER(?) ESCAPE '!'", ["{$escaped}%"]);
-
-                    return;
-                }
-
-                // Uses stress_shipments_ref_nocase_idx on SQLite and stress_shipments_active_ref_id_idx on MySQL.
-                $query->whereRaw("{$wrapped} LIKE ? ESCAPE '!'", ["{$escaped}%"]);
-            });
+        return StressReferenceSearch::config();
     }
 
     public function columns(): array
