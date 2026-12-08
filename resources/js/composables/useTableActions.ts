@@ -48,6 +48,69 @@ import type {
     UndoTokenPayload,
 } from '../types/wire'
 
+export interface NumericColumnStats {
+    numericCount: number
+    sum: number
+    avg: number | null
+    min: number | null
+    max: number | null
+}
+
+/**
+ * Computes numeric selection summary metrics (count, sum, avg, min, max) in a single O(N) pass
+ * without intermediate array allocation or Math.min/max argument spreading.
+ */
+export function computeNumericColumnStats<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+>(rows: readonly TableRow<TCells>[], colKey: string): NumericColumnStats {
+    let numericCount = 0
+    let sum = 0
+    let min = Number.POSITIVE_INFINITY
+    let max = Number.NEGATIVE_INFINITY
+
+    for (const row of rows) {
+        const raw = row.cells[colKey]
+        let num: number
+        if (typeof raw === 'number') {
+            if (!Number.isFinite(raw)) {
+                continue
+            }
+            num = raw
+        } else if (typeof raw === 'string') {
+            if (raw.trim() === '') {
+                continue
+            }
+            num = Number(raw)
+            if (!Number.isFinite(num)) {
+                continue
+            }
+        } else {
+            continue
+        }
+
+        numericCount++
+        sum += num
+        if (num < min) {
+            min = num
+        }
+        if (num > max) {
+            max = num
+        }
+    }
+
+    if (numericCount === 0) {
+        return { numericCount: 0, sum: 0, avg: null, min: null, max: null }
+    }
+
+    return {
+        numericCount,
+        sum,
+        avg: sum / numericCount,
+        min,
+        max,
+    }
+}
+
 export interface UseTableActionsOptions<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > {
@@ -606,7 +669,9 @@ export function useTableActions<
                 return
             }
             if (pinnedCohort.value === null && !allMatching && keys.length > 0) {
-                const firstVisible = currentRows.find((row) => keys.includes(row._key))
+                const firstVisible = currentRows.find(
+                    (row) => options.rowSelection.value[row._key] === true,
+                )
                 if (firstVisible) {
                     const extracted = extractTableCohortFromRow(firstVisible)
                     if (extracted !== null) {
@@ -863,7 +928,8 @@ export function useTableActions<
 
     function computeClientSelectionSummaries(): TableSummaries {
         const summaryColumns = options.schema.value.selection.summaries
-        if (summaryColumns.length === 0 || selectedRowsOnPage.value.length === 0) {
+        const selectedRows = selectedRowsOnPage.value
+        if (summaryColumns.length === 0 || selectedRows.length === 0) {
             return {}
         }
 
@@ -871,47 +937,40 @@ export function useTableActions<
         for (const colKey of summaryColumns) {
             const templateItems = options.payloadSummaries.value[colKey]
             const colSchema = options.schema.value.columns.find((col) => col.key === colKey)
-            const numericValues: number[] = []
-            for (const row of selectedRowsOnPage.value) {
-                const raw = row.cells[colKey]
-                if (typeof raw === 'number' && Number.isFinite(raw)) {
-                    numericValues.push(raw)
-                } else if (typeof raw === 'string' && raw.trim() !== '' && Number.isFinite(Number(raw))) {
-                    numericValues.push(Number(raw))
-                }
-            }
-
             const specs =
                 templateItems && templateItems.length > 0
                     ? templateItems
                     : [{ key: 'sum', label: colSchema?.label ?? colKey, value: null, scope: 'page' as const }]
 
+            let stats: NumericColumnStats | null = null
             const items: TableSummaryItem[] = []
             for (const spec of specs) {
                 let computedValue: number | null = null
-                switch (spec.key) {
-                    case 'count':
-                        computedValue = selectedRowsOnPage.value.length
-                        break
-                    case 'sum':
-                        computedValue = numericValues.reduce((acc, n) => acc + n, 0)
-                        break
-                    case 'avg':
-                    case 'average':
-                        computedValue =
-                            numericValues.length > 0
-                                ? numericValues.reduce((acc, n) => acc + n, 0) / numericValues.length
-                                : null
-                        break
-                    case 'min':
-                        computedValue = numericValues.length > 0 ? Math.min(...numericValues) : null
-                        break
-                    case 'max':
-                        computedValue = numericValues.length > 0 ? Math.max(...numericValues) : null
-                        break
-                    default:
-                        computedValue = null
-                        break
+                if (spec.key === 'count') {
+                    computedValue = selectedRows.length
+                } else if (
+                    spec.key === 'sum' ||
+                    spec.key === 'avg' ||
+                    spec.key === 'average' ||
+                    spec.key === 'min' ||
+                    spec.key === 'max'
+                ) {
+                    stats ??= computeNumericColumnStats(selectedRows, colKey)
+                    switch (spec.key) {
+                        case 'sum':
+                            computedValue = stats.sum
+                            break
+                        case 'avg':
+                        case 'average':
+                            computedValue = stats.avg
+                            break
+                        case 'min':
+                            computedValue = stats.min
+                            break
+                        case 'max':
+                            computedValue = stats.max
+                            break
+                    }
                 }
                 items.push({
                     key: spec.key,
@@ -963,18 +1022,25 @@ export function useTableActions<
     }
 
     watch(
-        () =>
-            [
-                options.schema.value.capabilities.selection_summaries,
-                selectAllMatching.value,
-                isSinglePageSelection.value,
-                selectedKeys.value.join(','),
+        () => {
+            if (!options.schema.value.capabilities.selection_summaries) {
+                return null
+            }
+            const allMatching = selectAllMatching.value
+            const keys = selectedKeys.value
+            if ((!allMatching && keys.length === 0) || isSinglePageSelection.value) {
+                return 'idle'
+            }
+            return [
+                allMatching ? '1' : '0',
+                keys.join(','),
                 excludedKeys.value.join(','),
                 JSON.stringify(activeSelectionCohort.value),
                 JSON.stringify(toNonPaginatedQueryState(options.queryState.value)),
-            ] as const,
-        ([summariesEnabled, allMatching, singlePage, keysKey]) => {
-            if (!summariesEnabled || (!allMatching && keysKey === '') || singlePage) {
+            ].join('|')
+        },
+        (nextKey) => {
+            if (nextKey === null || nextKey === 'idle') {
                 summarySeq++
                 isLoadingSelectionSummary.value = false
                 serverSelectionSummary.value = null

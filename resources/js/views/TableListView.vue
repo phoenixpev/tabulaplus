@@ -12,7 +12,7 @@ import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { ViewModeComponentProps } from '../types/components'
 import type { ActionSchema, ColumnSchema, EmptyStateSchema } from '../types/schema'
-import type { TableRow } from '../types/wire'
+import type { RowLockInfo, TableRow } from '../types/wire'
 
 interface ListViewProps {
     title_column?: string | undefined
@@ -134,6 +134,22 @@ const subtitleColumn = computed<ColumnSchema | null>(() => {
         ...badgeColumns.value.map((col) => col.key),
     ])
     return visibleColumns.value.find((col) => !excluded.has(col.key)) ?? null
+})
+
+const EMPTY_ROW_LOCK_MAP: ReadonlyMap<string, RowLockInfo> = new Map()
+
+const rowLockByKey = computed<ReadonlyMap<string, RowLockInfo>>(() => {
+    if (!props.schema.lock_config && !props.rows.some((row) => Boolean(row._locked_by))) {
+        return EMPTY_ROW_LOCK_MAP
+    }
+    const map = new Map<string, RowLockInfo>()
+    for (const row of props.rows) {
+        const lock = props.table.getRowLock(row._key)
+        if (lock) {
+            map.set(row._key, lock)
+        }
+    }
+    return map
 })
 
 function buildCellProps(row: TableRow<TCells>, col: ColumnSchema) {
@@ -263,11 +279,11 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                 />
                             </div>
                             <span
-                                v-if="table.getRowLock(row._key)"
+                                v-if="rowLockByKey.has(row._key)"
                                 :data-tabula-row-lock="row._key"
                                 class="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-900 dark:bg-amber-900/40 dark:text-amber-200"
                             >
-                                Editing: {{ table.getRowLock(row._key)?.name }}
+                                Editing: {{ rowLockByKey.get(row._key)?.name }}
                             </span>
                         </div>
                         <div v-if="subtitleColumn" class="mt-0.5 min-w-0 text-xs text-tabula-muted">

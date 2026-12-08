@@ -43,30 +43,23 @@ const segments = computed<readonly TextSegment[]>(() => {
         return []
     }
 
-    const search = env.searchTerm.value.trim()
-    if (!env.highlightSearch.value || !props.column.searchable || search === '') {
+    const spec = props.column.searchable ? env.searchHighlightSpec.value : null
+    if (!spec) {
         return [{ text, match: false }]
     }
 
-    const tokens = search
-        .split(/\s+/)
-        .map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-        .filter((token) => token.length > 0)
-
-    if (tokens.length === 0) {
-        return [{ text, match: false }]
-    }
-
-    const pattern = new RegExp(`(${tokens.join('|')})`, 'gi')
-    const pieces = text.split(pattern)
-    const tokenSet = new Set(search.toLowerCase().split(/\s+/).filter(Boolean))
-
-    return pieces
-        .filter((part) => part.length > 0)
-        .map((part) => ({
+    const pieces = text.split(spec.pattern)
+    const result: TextSegment[] = []
+    for (const part of pieces) {
+        if (part.length === 0) {
+            continue
+        }
+        result.push({
             text: part,
-            match: tokenSet.has(part.toLowerCase()),
-        }))
+            match: spec.tokenSet.has(part.toLowerCase()),
+        })
+    }
+    return result
 })
 
 const copyIcon = computed(() => resolveIcon('check', env.icons))

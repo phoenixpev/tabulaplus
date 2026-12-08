@@ -1,4 +1,4 @@
-import { onScopeDispose, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
+import { computed, onScopeDispose, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
 import type { TableSchema } from '../types/schema'
 import type { TableTransport } from '../types/transport'
 import type { RowLockInfo, RowLockResponse, TableEndpoints, TableRow } from '../types/wire'
@@ -127,12 +127,21 @@ export function useRowLocking<
         }
     })
 
+    const rowLockMap = computed<Map<string, RowLockInfo>>(() => {
+        const map = new Map<string, RowLockInfo>()
+        for (const row of options.rows.value) {
+            if (row._locked_by) {
+                map.set(row._key, row._locked_by)
+            }
+        }
+        return map
+    })
+
     function getRowLock(rowKey: string): RowLockInfo | null {
         if (rowKey in localLockOverrides.value) {
             return localLockOverrides.value[rowKey] ?? null
         }
-        const row = options.rows.value.find((entry) => entry._key === rowKey)
-        return row?._locked_by ?? null
+        return rowLockMap.value.get(rowKey) ?? null
     }
 
     function isRowLockedByOther(row: TableRow<TCells>): boolean {
@@ -142,7 +151,11 @@ export function useRowLocking<
         if (activeLockKeys.value.has(row._key)) {
             return false
         }
-        return getRowLock(row._key) !== null
+        const lock =
+            row._key in localLockOverrides.value
+                ? (localLockOverrides.value[row._key] ?? null)
+                : (row._locked_by ?? null)
+        return lock !== null
     }
 
     async function acquireRowLock(rowKey: string): Promise<boolean> {
