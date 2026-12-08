@@ -4,12 +4,10 @@ declare(strict_types=1);
 
 namespace Tabula\Query;
 
-use BackedEnum;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -23,12 +21,11 @@ use Tabula\Columns\Column;
 use Tabula\Columns\ColumnGroup;
 use Tabula\Columns\ColumnSet;
 use Tabula\Columns\ComputedColumn;
-use Tabula\Columns\CountColumn;
-use Tabula\Columns\ExistsColumn;
-use Tabula\Columns\SumColumn;
+use Tabula\Components\CellComponent;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
+use Tabula\Components\RowComponent;
 use Tabula\Contracts\RowKeyEncoder;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Enums\ActionType;
@@ -38,7 +35,6 @@ use Tabula\Enums\PaginationMode;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Filters\Filter;
 use Tabula\Filters\FilterPreset;
-use Tabula\Filters\MultiSelectFilter;
 use Tabula\Filters\QueryBuilderFilter;
 use Tabula\Filters\SelectFilter;
 use Tabula\Grouping\RowGroup;
@@ -47,6 +43,8 @@ use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
+use Tabula\Support\ContainerConfig;
+use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\TabulaManager;
@@ -54,13 +52,16 @@ use Tabula\Views\ColumnPreferences;
 use Tabula\Views\Modes\TableView;
 use Tabula\Views\Modes\TableViewMode;
 use Throwable;
-use UnitEnum;
+use WeakMap;
 
 /**
  * Serializes table schema, dynamic state, encrypted row keys, pagination metadata, and endpoints into the frozen v1 wire envelope.
  */
 final class TablePayloadSerializer
 {
+    /** @var WeakMap<Request, array<string, array{schema: array<string, mixed>, hash: string, builder: TableBuilder}>>|null */
+    private static ?WeakMap $schemaCache = null;
+
     public function __construct(
         private readonly RowKeyEncoderManager $rowKeyEncoders,
         private readonly TableRouteRegistry $routeRegistry,
@@ -68,6 +69,21 @@ final class TablePayloadSerializer
         private readonly ?SubTableScopeToken $scopeTokens = null,
         private readonly ?RowLockManager $rowLocks = null,
     ) {}
+
+    public static function flushRequestCache(?Request $request = null): void
+    {
+        if (self::$schemaCache === null) {
+            return;
+        }
+
+        if ($request === null) {
+            self::$schemaCache = null;
+
+            return;
+        }
+
+        unset(self::$schemaCache[$request]);
+    }
 
     /**
      * @return array{
@@ -95,13 +111,18 @@ final class TablePayloadSerializer
     ): array {
         $builder = TableBuilder::resolve($table, $config, $request);
 
-        foreach ($builder->columns() as $column) {
-            $column->assertValidEditableConfiguration();
-        }
-
         $context = $execution->context;
-        $schema = $this->buildSchema($table, $config, $builder, $state, $context->visibleColumns, $context->visibleFilters, $request);
-        $schemaHash = hash('sha256', json_encode($schema, JSON_THROW_ON_ERROR));
+        $resolvedSchema = $this->resolveSchemaAndHash(
+            table: $table,
+            config: $config,
+            state: $state,
+            request: $request,
+            builder: $builder,
+            visibleColumns: $context->visibleColumns,
+            visibleFilters: $context->visibleFilters,
+        );
+        $schema = $resolvedSchema['schema'];
+        $schemaHash = $resolvedSchema['hash'];
 
         $ifNoneMatch = $request->header('If-None-Match-Schema');
 
@@ -109,7 +130,15 @@ final class TablePayloadSerializer
             $includeSchema = false;
         }
 
-        $data = $this->serializeRows($table, $config, $builder, $context, $execution, $request);
+        $data = $this->serializeRows(
+            $table,
+            $config,
+            $builder,
+            $context,
+            $execution,
+            $request,
+            broadcastEnabled: $schema['broadcast'] !== null,
+        );
         $dynamic = $this->buildDynamic($table, $config, $builder, $state, $execution, $context->visibleColumns, $context->visibleFilters, $request, $data);
         $endpoints = $this->routeRegistry->endpointsFor($table, $config, $request);
         $meta = $execution->result->toMetaArray();
@@ -155,19 +184,101 @@ final class TablePayloadSerializer
         TableQueryState $state,
         Request $request,
     ): string {
-        $builder = TableBuilder::resolve($table, $config, $request);
-        $visibleColumns = array_values(array_filter(
+        return $this->resolveSchemaAndHash($table, $config, $state, $request)['hash'];
+    }
+
+    /**
+     * @param  list<Column<mixed>>|null  $visibleColumns
+     * @param  list<Filter<Model>>|null  $visibleFilters
+     * @return array{schema: array<string, mixed>, hash: string}
+     */
+    private function resolveSchemaAndHash(
+        AbstractTable $table,
+        TableConfig $config,
+        TableQueryState $state,
+        Request $request,
+        ?TableBuilder $builder = null,
+        ?array $visibleColumns = null,
+        ?array $visibleFilters = null,
+    ): array {
+        self::$schemaCache ??= new WeakMap;
+
+        $builder ??= TableBuilder::resolve($table, $config, $request);
+
+        $visibleColumns ??= array_values(array_filter(
             $builder->columns(),
             static fn (Column $col): bool => $col->isVisible($request),
         ));
-        $visibleFilters = array_values(array_filter(
+        $visibleFilters ??= array_values(array_filter(
             $builder->filters(),
             static fn (Filter $filter): bool => $filter->isVisible($request),
         ));
 
-        $schema = $this->buildSchema($table, $config, $builder, $state, $visibleColumns, $visibleFilters, $request);
+        $colSig = '';
 
-        return hash('sha256', json_encode($schema, JSON_THROW_ON_ERROR));
+        foreach ($visibleColumns as $col) {
+            $colSig .= spl_object_id($col).',';
+        }
+
+        $filterSig = '';
+        $hasActiveAsyncFilter = false;
+
+        foreach ($visibleFilters as $filter) {
+            $filterSig .= spl_object_id($filter).',';
+
+            if (! $hasActiveAsyncFilter && $filter instanceof SelectFilter && $filter->isAsync()) {
+                $submittedVal = $state->filters[$filter->getKey()] ?? null;
+
+                if ($submittedVal !== null && $submittedVal !== '' && $submittedVal !== []) {
+                    $hasActiveAsyncFilter = true;
+                }
+            }
+        }
+
+        $asyncFilterHash = $hasActiveAsyncFilter
+            ? hash('sha256', json_encode($state->filters, JSON_THROW_ON_ERROR))
+            : '';
+
+        $cacheKey = implode("\0", [
+            spl_object_id($this),
+            spl_object_id($table),
+            spl_object_id($config),
+            spl_object_id($builder),
+            (string) ($state->view ?? ''),
+            $state->mode,
+            (string) ($state->tab ?? ''),
+            (string) ($state->groupBy ?? ''),
+            $state->timezone,
+            app()->getLocale(),
+            $colSig,
+            $filterSig,
+            $asyncFilterHash,
+        ]);
+
+        $bucket = self::$schemaCache[$request] ?? [];
+
+        if (isset($bucket[$cacheKey])) {
+            return [
+                'schema' => $bucket[$cacheKey]['schema'],
+                'hash' => $bucket[$cacheKey]['hash'],
+            ];
+        }
+
+        $schema = $this->buildSchema($table, $config, $builder, $state, $visibleColumns, $visibleFilters, $request);
+        $hash = hash('sha256', json_encode($schema, JSON_THROW_ON_ERROR));
+
+        $bucket = self::$schemaCache[$request] ?? [];
+        $bucket[$cacheKey] = [
+            'schema' => $schema,
+            'hash' => $hash,
+            'builder' => $builder,
+        ];
+        self::$schemaCache[$request] = $bucket;
+
+        return [
+            'schema' => $schema,
+            'hash' => $hash,
+        ];
     }
 
     /**
@@ -619,27 +730,77 @@ final class TablePayloadSerializer
 
         $rowActions = $this->flattenAuthorizedActions($builder->rowActions(), $request);
         $bulkActions = $this->flattenAuthorizedActions($builder->bulkActions(), $request);
-
-        return $this->serializeSingleRow(
+        $rowCtx = $this->buildRowContext(
             table: $table,
             config: $config,
             builder: $builder,
             context: $queryContext,
-            row: $row,
             request: $request,
             rowActions: $rowActions,
             bulkActions: $bulkActions,
             actionAuthManyMaps: [],
             interactionAuthManyMaps: [],
-            timezone: $timezone,
-            now: $now,
+            rowComponent: $table->rowComponent(),
         );
+
+        return $this->serializeSingleRow(
+            table: $table,
+            config: $config,
+            context: $queryContext,
+            row: $row,
+            request: $request,
+            rowCtx: $rowCtx,
+        );
+    }
+
+    /**
+     * Batch-serialize an ordered iterable of row models using a single hoisted context and lock batch.
+     *
+     * @param  iterable<mixed>  $models
+     * @param  array<string, array{user_id: string|int, name: string, expires_at: string}|null>|null  $rowLockMap
+     * @return list<array<string, mixed>>
+     */
+    public function serializeRowModels(
+        AbstractTable $table,
+        TableConfig $config,
+        TableQueryState $state,
+        iterable $models,
+        Request $request,
+        ?TableBuilder $builder = null,
+        ?array $rowLockMap = null,
+    ): array {
+        $pageModels = $models instanceof Collection ? $models : Collection::make($models);
+
+        if ($pageModels->isEmpty()) {
+            return [];
+        }
+
+        $builder ??= TableBuilder::resolve($table, $config, $request);
+        $visibleColumns = array_values(array_filter(
+            $builder->columns(),
+            static fn (Column $col): bool => $col->isVisible($request),
+        ));
+
+        $context = new TableQueryContext(
+            table: $table,
+            config: $config,
+            state: $state,
+            request: $request,
+            visibleColumns: $visibleColumns,
+            visibleFilters: [],
+            endpoint: 'set',
+        );
+
+        return $this->serializeBatchRows($table, $config, $builder, $context, $pageModels, $request, rowLockMap: $rowLockMap);
     }
 
     public function resolveRowVersion(TableConfig $config, mixed $row): ?string
     {
-        $versionColumn = $config->getVersionColumn();
+        return $this->resolveRowVersionFromColumn($config->getVersionColumn(), $row);
+    }
 
+    private function resolveRowVersionFromColumn(?string $versionColumn, mixed $row): ?string
+    {
         if ($versionColumn === null) {
             return null;
         }
@@ -692,7 +853,7 @@ final class TablePayloadSerializer
         foreach ($visibleFilters as $filter) {
             $filterSchema = $filter->toSchema($request);
 
-            if (($filter instanceof SelectFilter || $filter instanceof MultiSelectFilter) && $filter->isAsync()) {
+            if ($filter instanceof SelectFilter && $filter->isAsync()) {
                 $submittedVal = $state->filters[$filter->getKey()] ?? null;
 
                 if ($submittedVal !== null && $submittedVal !== '' && $submittedVal !== []) {
@@ -1435,13 +1596,7 @@ final class TablePayloadSerializer
 
     private function normalizePrefillValue(mixed $value): mixed
     {
-        if ($value instanceof BackedEnum) {
-            return $value->value;
-        }
-
-        if ($value instanceof UnitEnum) {
-            return $value->name;
-        }
+        $value = ScalarNormalizer::enumValue($value);
 
         if (is_array($value)) {
             $normalized = [];
@@ -1466,8 +1621,38 @@ final class TablePayloadSerializer
         TableQueryContext $context,
         TableExecutionResult $execution,
         Request $request,
+        ?bool $broadcastEnabled = null,
     ): array {
-        $pageModels = $execution->result->rows;
+        return $this->serializeBatchRows(
+            table: $table,
+            config: $config,
+            builder: $builder,
+            context: $context,
+            pageModels: $execution->result->rows,
+            request: $request,
+            broadcastEnabled: $broadcastEnabled,
+        );
+    }
+
+    /**
+     * @param  Collection<int, mixed>  $pageModels
+     * @param  array<string, array{user_id: string|int, name: string, expires_at: string}|null>|null  $rowLockMap
+     * @return list<array<string, mixed>>
+     */
+    private function serializeBatchRows(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        TableQueryContext $context,
+        Collection $pageModels,
+        Request $request,
+        ?bool $broadcastEnabled = null,
+        ?array $rowLockMap = null,
+    ): array {
+        if ($pageModels->isEmpty()) {
+            return [];
+        }
+
         $rowActions = $this->flattenAuthorizedActions($builder->rowActions(), $request);
         $bulkActions = $this->flattenAuthorizedActions($builder->bulkActions(), $request);
 
@@ -1501,11 +1686,7 @@ final class TablePayloadSerializer
             }
         }
 
-        $timezone = $context->state->timezone;
-        $now = $context->state->now;
-        $rowLockMap = null;
-
-        if ($config->usesLockOnEdit() && $request->user() !== null) {
+        if ($rowLockMap === null && $config->usesLockOnEdit() && $request->user() !== null) {
             $rawIds = [];
             $rowKeyCol = $config->getRowKey();
 
@@ -1520,23 +1701,31 @@ final class TablePayloadSerializer
             $rowLockMap = $this->resolveRowLockManager()->locksForRows($table->name(), $rawIds, $request);
         }
 
+        $rowCtx = $this->buildRowContext(
+            table: $table,
+            config: $config,
+            builder: $builder,
+            context: $context,
+            request: $request,
+            rowActions: $rowActions,
+            bulkActions: $bulkActions,
+            actionAuthManyMaps: $actionAuthManyMaps,
+            interactionAuthManyMaps: $interactionAuthManyMaps,
+            rowComponent: $rowComponent,
+            rowLockMap: $rowLockMap,
+            broadcastEnabled: $broadcastEnabled,
+        );
+
         $rows = [];
 
         foreach ($pageModels as $row) {
             $rows[] = $this->serializeSingleRow(
                 table: $table,
                 config: $config,
-                builder: $builder,
                 context: $context,
                 row: $row,
                 request: $request,
-                rowActions: $rowActions,
-                bulkActions: $bulkActions,
-                actionAuthManyMaps: $actionAuthManyMaps,
-                interactionAuthManyMaps: $interactionAuthManyMaps,
-                timezone: $timezone,
-                now: $now,
-                rowLockMap: $rowLockMap,
+                rowCtx: $rowCtx,
             );
         }
 
@@ -1548,55 +1737,218 @@ final class TablePayloadSerializer
      * @param  list<Action<mixed>>  $bulkActions
      * @param  array<string, array<string|int, bool>>  $actionAuthManyMaps
      * @param  array<string, array<string, array<string|int, bool>>>  $interactionAuthManyMaps
+     * @param  RowComponent<mixed>|null  $rowComponent
      * @param  array<string, array{user_id: string|int, name: string, expires_at: string}|null>|null  $rowLockMap
-     * @return array<string, mixed>
+     * @return array{
+     *     encoder: RowKeyEncoder,
+     *     tableName: string,
+     *     tableScope: string,
+     *     routeScope: string,
+     *     actorScope: string|null,
+     *     rowKeyColumn: string,
+     *     versionColumn: string|null,
+     *     rowComponent: RowComponent<mixed>|null,
+     *     isExpandableRow: bool,
+     *     isEagerExpandable: bool,
+     *     rowInteractions: list<array{interaction: ComponentInteraction<mixed>, name: string, batchMap: array<string|int, bool>|null}>,
+     *     columns: list<array{
+     *         column: Column<mixed>,
+     *         key: string,
+     *         component: CellComponent<mixed>,
+     *         interactions: list<array{interaction: ComponentInteraction<mixed>, name: string, batchMap: array<string|int, bool>|null}>,
+     *     }>,
+     *     selectionConfig: SelectionConfig|null,
+     *     rowSelectionEnabled: bool,
+     *     hasRowPinning: bool,
+     *     broadcastEnabled: bool,
+     *     usesLockOnEdit: bool,
+     *     rowLockManager: RowLockManager|null,
+     *     rowLockMap: array<string, array{user_id: string|int, name: string, expires_at: string}|null>|null,
+     *     timezone: string,
+     *     nowCarbon: CarbonImmutable,
+     *     rowActions: list<array{action: Action<mixed>, key: string, batchMap: array<string|int, bool>|null}>,
+     *     bulkActions: list<Action<mixed>>,
+     *     cohortBulkActions: list<Action<mixed>>,
+     * }
      */
-    private function serializeSingleRow(
+    private function buildRowContext(
         AbstractTable $table,
         TableConfig $config,
         TableBuilder $builder,
         TableQueryContext $context,
-        mixed $row,
         Request $request,
         array $rowActions,
         array $bulkActions,
         array $actionAuthManyMaps,
         array $interactionAuthManyMaps,
-        string $timezone,
-        string $now,
+        ?RowComponent $rowComponent = null,
         ?array $rowLockMap = null,
+        ?bool $broadcastEnabled = null,
     ): array {
-        $encoder = $this->rowKeyEncoders->encoder($config->getRowKeyEncoder());
-        $tableScope = $this->rowKeyEncoders->tableScope($table);
-        $routeScope = $this->rowKeyEncoders->routeScope($table);
-        $actorScope = $this->rowKeyEncoders->actorScope($request);
+        $columns = [];
 
-        $rowKeyColumn = $config->getRowKey();
-        $rawKey = data_get($row, $rowKeyColumn);
+        foreach ($context->visibleColumns as $column) {
+            $colKey = $column->getKey();
+            $component = $column->getComponent();
+            $colInteractions = [];
+
+            foreach ($component->interactions() as $interaction) {
+                $intName = $interaction->getName();
+                $colInteractions[] = [
+                    'interaction' => $interaction,
+                    'name' => $intName,
+                    'batchMap' => $interactionAuthManyMaps[$colKey][$intName] ?? null,
+                ];
+            }
+
+            $columns[] = [
+                'column' => $column,
+                'key' => $colKey,
+                'component' => $component,
+                'interactions' => $colInteractions,
+            ];
+        }
+
+        $rowInteractions = [];
+
+        if ($rowComponent !== null) {
+            foreach ($rowComponent->interactions() as $interaction) {
+                if (! $interaction instanceof ComponentInteraction) {
+                    continue;
+                }
+
+                $intName = $interaction->getName();
+                $rowInteractions[] = [
+                    'interaction' => $interaction,
+                    'name' => $intName,
+                    'batchMap' => $interactionAuthManyMaps['_row'][$intName] ?? null,
+                ];
+            }
+        }
+
+        $rowActionDescriptors = [];
+
+        foreach ($rowActions as $rowAction) {
+            $actionKey = $rowAction->getKey();
+            $rowActionDescriptors[] = [
+                'action' => $rowAction,
+                'key' => $actionKey,
+                'batchMap' => $actionAuthManyMaps[$actionKey] ?? null,
+            ];
+        }
+
+        $cohortBulkActions = [];
+
+        foreach ($bulkActions as $bulkAction) {
+            if ($bulkAction->hasCohortConstraint()) {
+                $cohortBulkActions[] = $bulkAction;
+            }
+        }
+
+        $selectionConfig = $config->getSelectionConfig();
+        $usesLockOnEdit = $config->usesLockOnEdit() && $request->user() !== null;
+        $timezone = $context->state->timezone;
+        $now = $context->state->now;
+        $nowCarbon = $now !== ''
+            ? CarbonImmutable::parse($now)->setTimezone($timezone)
+            : CarbonImmutable::now($timezone);
+
+        return [
+            'encoder' => $this->rowKeyEncoders->encoder($config->getRowKeyEncoder()),
+            'tableName' => $table->name(),
+            'tableScope' => $this->rowKeyEncoders->tableScope($table),
+            'routeScope' => $this->rowKeyEncoders->routeScope($table),
+            'actorScope' => $this->rowKeyEncoders->actorScope($request),
+            'rowKeyColumn' => $config->getRowKey(),
+            'versionColumn' => $config->getVersionColumn(),
+            'rowComponent' => $rowComponent,
+            'isExpandableRow' => $rowComponent instanceof ExpandableRow,
+            'isEagerExpandable' => $rowComponent instanceof ExpandableRow && $rowComponent->getMode() === ExpandMode::Eager,
+            'rowInteractions' => $rowInteractions,
+            'columns' => $columns,
+            'selectionConfig' => $selectionConfig,
+            'rowSelectionEnabled' => $this->isRowSelectionEnabled($config, $selectionConfig, $builder->bulkActions()),
+            'hasRowPinning' => $config->allowsRowPinning(),
+            'broadcastEnabled' => $broadcastEnabled ?? ($config->getBroadcastConfig($request) !== null),
+            'usesLockOnEdit' => $usesLockOnEdit,
+            'rowLockManager' => $usesLockOnEdit && $rowLockMap === null ? $this->resolveRowLockManager() : null,
+            'rowLockMap' => $rowLockMap,
+            'timezone' => $timezone,
+            'nowCarbon' => $nowCarbon,
+            'rowActions' => $rowActionDescriptors,
+            'bulkActions' => $bulkActions,
+            'cohortBulkActions' => $cohortBulkActions,
+        ];
+    }
+
+    /**
+     * @param  array{
+     *     encoder: RowKeyEncoder,
+     *     tableName: string,
+     *     tableScope: string,
+     *     routeScope: string,
+     *     actorScope: string|null,
+     *     rowKeyColumn: string,
+     *     versionColumn: string|null,
+     *     rowComponent: RowComponent<mixed>|null,
+     *     isExpandableRow: bool,
+     *     isEagerExpandable: bool,
+     *     rowInteractions: list<array{interaction: ComponentInteraction<mixed>, name: string, batchMap: array<string|int, bool>|null}>,
+     *     columns: list<array{
+     *         column: Column<mixed>,
+     *         key: string,
+     *         component: CellComponent<mixed>,
+     *         interactions: list<array{interaction: ComponentInteraction<mixed>, name: string, batchMap: array<string|int, bool>|null}>,
+     *     }>,
+     *     selectionConfig: SelectionConfig|null,
+     *     rowSelectionEnabled: bool,
+     *     hasRowPinning: bool,
+     *     broadcastEnabled: bool,
+     *     usesLockOnEdit: bool,
+     *     rowLockManager: RowLockManager|null,
+     *     rowLockMap: array<string, array{user_id: string|int, name: string, expires_at: string}|null>|null,
+     *     timezone: string,
+     *     nowCarbon: CarbonImmutable,
+     *     rowActions: list<array{action: Action<mixed>, key: string, batchMap: array<string|int, bool>|null}>,
+     *     bulkActions: list<Action<mixed>>,
+     *     cohortBulkActions: list<Action<mixed>>,
+     * }  $rowCtx
+     * @return array<string, mixed>
+     */
+    private function serializeSingleRow(
+        AbstractTable $table,
+        TableConfig $config,
+        TableQueryContext $context,
+        mixed $row,
+        Request $request,
+        array $rowCtx,
+    ): array {
+        $rawKey = data_get($row, $rowCtx['rowKeyColumn']);
 
         if ((! is_int($rawKey) && ! is_string($rawKey)) || $rawKey === '') {
             throw InvalidRowKeyException::malformed();
         }
 
-        $encodedKey = $encoder->encode(
+        $encodedKey = $rowCtx['encoder']->encode(
             $rawKey,
-            $tableScope,
-            $routeScope,
-            $actorScope,
+            $rowCtx['tableScope'],
+            $rowCtx['routeScope'],
+            $rowCtx['actorScope'],
         );
 
-        $version = $this->resolveRowVersion($config, $row);
-        $rowComponent = $table->rowComponent();
+        $version = $this->resolveRowVersionFromColumn($rowCtx['versionColumn'], $row);
+        $rowComponent = $rowCtx['rowComponent'];
 
         $cells = [];
         $componentProps = [];
         $cellMeta = [];
         $interactionsMap = [];
 
-        foreach ($context->visibleColumns as $column) {
-            $colKey = $column->getKey();
+        foreach ($rowCtx['columns'] as $colMeta) {
+            $column = $colMeta['column'];
+            $colKey = $colMeta['key'];
+            $component = $colMeta['component'];
             $rawValue = $column->extractValue($row);
-            $component = $column->getComponent();
 
             $cells[$colKey] = $component->serializeValue($rawValue, $row);
             $rowProps = $component->rowProps($row, $rawValue, $request);
@@ -1605,7 +1957,7 @@ final class TablePayloadSerializer
                 $componentProps[$colKey] = $rowProps;
             }
 
-            $resolvedCellMeta = $column->resolveCellMeta($row, $rawValue, $timezone, $now);
+            $resolvedCellMeta = $column->resolveCellMeta($row, $rawValue, $rowCtx['timezone'], $rowCtx['nowCarbon']);
 
             if ($resolvedCellMeta !== []) {
                 $cellMeta[$colKey] = $resolvedCellMeta;
@@ -1613,12 +1965,12 @@ final class TablePayloadSerializer
 
             $allowedColInteractions = [];
 
-            foreach ($component->interactions() as $interaction) {
-                $intName = $interaction->getName();
-                $batchMap = $interactionAuthManyMaps[$colKey][$intName] ?? null;
+            foreach ($colMeta['interactions'] as $intMeta) {
+                $authorized = $this->resolveBatchAuthorization($intMeta['batchMap'], $rawKey, $encodedKey)
+                    ?? PolicyResolver::authorizeInteraction($intMeta['interaction'], $table, $config, $request, $row, $column);
 
-                if ($this->resolveAuthorizedFromBatchOrCallback($batchMap, $rawKey, $encodedKey, fn (): bool => PolicyResolver::authorizeInteraction($interaction, $table, $config, $request, $row, $column))) {
-                    $allowedColInteractions[] = $intName;
+                if ($authorized) {
+                    $allowedColInteractions[] = $intMeta['name'];
                 }
             }
 
@@ -1636,14 +1988,16 @@ final class TablePayloadSerializer
                 $componentProps['_row'] = $rowCompProps;
             }
 
-            if ($rowComponent instanceof ExpandableRow) {
-                $isExpandable = PolicyResolver::authorizeExpandableRow($rowComponent, $table, $config, $request, $row);
+            if ($rowCtx['isExpandableRow']) {
+                /** @var ExpandableRow<mixed> $expandable */
+                $expandable = $rowComponent;
+                $isExpandable = PolicyResolver::authorizeExpandableRow($expandable, $table, $config, $request, $row);
 
-                if ($isExpandable && $rowComponent->getMode() === ExpandMode::Eager) {
+                if ($isExpandable && $rowCtx['isEagerExpandable']) {
                     $componentProps['_row']['detail'] = $this->serializeRowDetail(
                         table: $table,
                         config: $config,
-                        expandable: $rowComponent,
+                        expandable: $expandable,
                         row: $row,
                         encodedRowKey: $encodedKey,
                         request: $request,
@@ -1653,16 +2007,12 @@ final class TablePayloadSerializer
 
             $allowedRowInteractions = [];
 
-            foreach ($rowComponent->interactions() as $interaction) {
-                if (! $interaction instanceof ComponentInteraction) {
-                    continue;
-                }
+            foreach ($rowCtx['rowInteractions'] as $intMeta) {
+                $authorized = $this->resolveBatchAuthorization($intMeta['batchMap'], $rawKey, $encodedKey)
+                    ?? PolicyResolver::authorizeInteraction($intMeta['interaction'], $table, $config, $request, $row);
 
-                $intName = $interaction->getName();
-                $batchMap = $interactionAuthManyMaps['_row'][$intName] ?? null;
-
-                if ($this->resolveAuthorizedFromBatchOrCallback($batchMap, $rawKey, $encodedKey, fn (): bool => PolicyResolver::authorizeInteraction($interaction, $table, $config, $request, $row))) {
-                    $allowedRowInteractions[] = $intName;
+                if ($authorized) {
+                    $allowedRowInteractions[] = $intMeta['name'];
                 }
             }
 
@@ -1671,8 +2021,8 @@ final class TablePayloadSerializer
             }
         }
 
-        $selectionConfig = $config->getSelectionConfig();
-        $rowSelectionEnabled = $this->isRowSelectionEnabled($config, $selectionConfig, $builder->bulkActions());
+        $selectionConfig = $rowCtx['selectionConfig'];
+        $rowSelectionEnabled = $rowCtx['rowSelectionEnabled'];
 
         $isSelectable = $rowSelectionEnabled
             ? ($selectionConfig === null || $selectionConfig->isRowSelectable($row, $request))
@@ -1684,15 +2034,13 @@ final class TablePayloadSerializer
 
         $selectionCohort = $selectionConfig !== null ? $selectionConfig->resolveCohort($row) : [];
 
-        foreach ($bulkActions as $bulkAction) {
-            if ($bulkAction->hasCohortConstraint()) {
-                $selectionCohort = array_merge($selectionCohort, $bulkAction->resolveCohort($row));
-            }
+        foreach ($rowCtx['cohortBulkActions'] as $bulkAction) {
+            $selectionCohort = array_merge($selectionCohort, $bulkAction->resolveCohort($row));
         }
 
         $allowedBulkActions = [];
 
-        foreach ($bulkActions as $bulkAction) {
+        foreach ($rowCtx['bulkActions'] as $bulkAction) {
             if ($bulkAction->isRowEligible($row, $request) && PolicyResolver::authorizeAction($bulkAction, $table, $config, $request, $row)) {
                 $allowedBulkActions[] = $bulkAction->getKey();
             }
@@ -1701,14 +2049,16 @@ final class TablePayloadSerializer
         $allowedRowActions = [];
         $actionMeta = [];
 
-        foreach ($rowActions as $rowAction) {
-            $actionKey = $rowAction->getKey();
-            $batchMap = $actionAuthManyMaps[$actionKey] ?? null;
+        foreach ($rowCtx['rowActions'] as $actionDescriptor) {
+            $rowAction = $actionDescriptor['action'];
+            $authorized = $this->resolveBatchAuthorization($actionDescriptor['batchMap'], $rawKey, $encodedKey)
+                ?? PolicyResolver::authorizeAction($rowAction, $table, $config, $request, $row);
 
-            if (! $this->resolveAuthorizedFromBatchOrCallback($batchMap, $rawKey, $encodedKey, fn (): bool => PolicyResolver::authorizeAction($rowAction, $table, $config, $request, $row))) {
+            if (! $authorized) {
                 continue;
             }
 
+            $actionKey = $actionDescriptor['key'];
             $allowedRowActions[] = $actionKey;
             $meta = $rowAction->resolveRowMeta($row, $request);
 
@@ -1717,23 +2067,22 @@ final class TablePayloadSerializer
             }
         }
 
-        $broadcastEnabled = $config->getBroadcastConfig($request) !== null;
         $lockedBy = null;
 
-        if ($config->usesLockOnEdit() && $request->user() !== null) {
-            $lockedBy = $rowLockMap !== null
-                ? ($rowLockMap[(string) $rawKey] ?? null)
-                : $this->resolveRowLockManager()->otherHolder($table->name(), $rawKey, $request);
+        if ($rowCtx['usesLockOnEdit']) {
+            $lockedBy = $rowCtx['rowLockMap'] !== null
+                ? ($rowCtx['rowLockMap'][(string) $rawKey] ?? null)
+                : $rowCtx['rowLockManager']?->otherHolder($rowCtx['tableName'], $rawKey, $request);
         }
 
         $serializedRow = [
             '_key' => $encodedKey,
-            '_ref' => $broadcastEnabled ? TableBroadcastHelper::encodeRef($table->name(), $rawKey) : null,
+            '_ref' => $rowCtx['broadcastEnabled'] ? TableBroadcastHelper::encodeRef($rowCtx['tableName'], $rawKey) : null,
             '_version' => $version,
             '_tone' => $table->rowTone($row),
             '_url' => $table->rowUrl($row, $request),
             '_expandable' => $isExpandable,
-            '_pinned' => $config->resolveRowPin($row, $request),
+            '_pinned' => $rowCtx['hasRowPinning'] ? $config->resolveRowPin($row, $request) : null,
             '_locked_by' => $lockedBy,
             '_selectable' => $isSelectable,
             '_unselectable_reason' => $unselectableReason,
@@ -1753,25 +2102,25 @@ final class TablePayloadSerializer
 
     /**
      * @param  array<string|int, bool>|null  $batchMap
-     * @param  callable(): bool  $fallback
      */
-    private function resolveAuthorizedFromBatchOrCallback(
+    private function resolveBatchAuthorization(
         ?array $batchMap,
         string|int $rawKey,
         string $encodedKey,
-        callable $fallback,
-    ): bool {
-        if ($batchMap !== null) {
-            if (array_key_exists($encodedKey, $batchMap)) {
-                return (bool) $batchMap[$encodedKey];
-            }
-
-            if (array_key_exists($rawKey, $batchMap)) {
-                return (bool) $batchMap[$rawKey];
-            }
+    ): ?bool {
+        if ($batchMap === null) {
+            return null;
         }
 
-        return $fallback();
+        if (array_key_exists($encodedKey, $batchMap)) {
+            return (bool) $batchMap[$encodedKey];
+        }
+
+        if (array_key_exists($rawKey, $batchMap)) {
+            return (bool) $batchMap[$rawKey];
+        }
+
+        return null;
     }
 
     /**
@@ -2111,15 +2460,7 @@ final class TablePayloadSerializer
      */
     private function resolveRtlLocales(): array
     {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return ['ar', 'he', 'fa', 'ur'];
-        }
-
-        /** @var ConfigRepository $repo */
-        $repo = $container->make('config');
-        $locales = $repo->get('tabula.localization.rtl_locales', ['ar', 'he', 'fa', 'ur']);
+        $locales = ContainerConfig::get('tabula.localization.rtl_locales', ['ar', 'he', 'fa', 'ur']);
 
         if (! is_array($locales)) {
             return ['ar', 'he', 'fa', 'ur'];
@@ -2130,17 +2471,7 @@ final class TablePayloadSerializer
 
     private function resolveDefaultPinSelectedRows(): bool
     {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return true;
-        }
-
-        /** @var ConfigRepository $repo */
-        $repo = $container->make('config');
-        $value = $repo->get('tabula.defaults.pin_selected_rows', true);
-
-        return is_bool($value) ? $value : true;
+        return ContainerConfig::bool('tabula.defaults.pin_selected_rows', true);
     }
 
     private function resolvePreferenceManager(): PreferenceManager
@@ -2292,7 +2623,7 @@ final class TablePayloadSerializer
 
             if ($column instanceof ComputedColumn) {
                 $column->applySelectRaw($query);
-            } elseif ($column instanceof CountColumn || $column instanceof SumColumn || $column instanceof ExistsColumn) {
+            } elseif ($column->isRelationAggregate()) {
                 $column->applyAggregate($query);
             }
         }

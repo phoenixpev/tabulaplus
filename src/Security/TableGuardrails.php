@@ -4,11 +4,10 @@ declare(strict_types=1);
 
 namespace Tabula\Security;
 
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\QueryException;
 use Tabula\Exceptions\TableQueryTimeoutException;
+use Tabula\Support\ContainerConfig;
 use Throwable;
 
 /**
@@ -26,7 +25,7 @@ final class TableGuardrails
 
     private function __construct()
     {
-        $config = $this->resolveConfig();
+        $config = ContainerConfig::config();
 
         if ($config !== null) {
             $maxMs = $config->get('tabula.guardrails.max_execution_ms');
@@ -204,18 +203,5 @@ final class TableGuardrails
         return str_contains($message, 'statement timeout')
             || str_contains($message, 'max_statement_time')
             || str_contains($message, 'maximum statement execution time');
-    }
-
-    private function resolveConfig(): ?ConfigRepository
-    {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return null;
-        }
-
-        $repo = $container->make('config');
-
-        return $repo instanceof ConfigRepository ? $repo : null;
     }
 }

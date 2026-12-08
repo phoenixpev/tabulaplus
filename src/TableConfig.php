@@ -27,6 +27,8 @@ use Tabula\Enums\TableDensity;
 use Tabula\Enums\TransportMode;
 use Tabula\Security\TableGuardrails;
 use Tabula\Summaries\Summarizer;
+use Tabula\Support\ContainerConfig;
+use Tabula\Support\ScalarNormalizer;
 use Throwable;
 
 /**
@@ -35,6 +37,9 @@ use Throwable;
 class TableConfig
 {
     use Macroable;
+
+    /** @var array<class-string<BackedEnum>, ?string> */
+    private static array $enumBackingTypes = [];
 
     private string $rowKey = 'id';
 
@@ -257,7 +262,7 @@ class TableConfig
 
     public function __construct()
     {
-        $config = $this->resolveConfigRepository();
+        $config = ContainerConfig::config();
 
         $this->rowKeyEncoder = $this->configString($config, 'tabula.security.row_key_encoder', 'encrypted');
         $this->paginationMode = $this->configEnum($config, 'tabula.defaults.pagination_mode', PaginationMode::class, PaginationMode::Offset);
@@ -739,7 +744,7 @@ class TableConfig
 
     public function theme(string|BackedEnum $theme): self
     {
-        $this->theme = $theme instanceof BackedEnum ? (string) $theme->value : $theme;
+        $this->theme = ScalarNormalizer::toString($theme);
 
         return $this;
     }
@@ -1543,19 +1548,6 @@ class TableConfig
         return $this->cacheStore;
     }
 
-    private function resolveConfigRepository(): ?ConfigRepository
-    {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return null;
-        }
-
-        $repository = $container->make('config');
-
-        return $repository instanceof ConfigRepository ? $repository : null;
-    }
-
     private function configString(?ConfigRepository $config, string $key, string $default): string
     {
         $value = $config?->get($key, $default);
@@ -1688,13 +1680,18 @@ class TableConfig
             return $value;
         }
 
-        $backingType = (new ReflectionEnum($enumClass))->getBackingType();
-
-        if (! $backingType instanceof ReflectionNamedType) {
-            return $fallback;
+        if (! array_key_exists($enumClass, self::$enumBackingTypes)) {
+            $backingType = (new ReflectionEnum($enumClass))->getBackingType();
+            self::$enumBackingTypes[$enumClass] = $backingType instanceof ReflectionNamedType
+                ? $backingType->getName()
+                : null;
         }
 
-        $expectedType = $backingType->getName();
+        $expectedType = self::$enumBackingTypes[$enumClass];
+
+        if ($expectedType === null) {
+            return $fallback;
+        }
 
         if (($expectedType === 'string' && is_string($value)) || ($expectedType === 'int' && is_int($value))) {
             $resolved = $enumClass::tryFrom($value);

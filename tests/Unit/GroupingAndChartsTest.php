@@ -23,6 +23,7 @@ use Tabula\Enums\DateBucket;
 use Tabula\Filters\SelectFilter;
 use Tabula\Grouping\GroupSummaryResolver;
 use Tabula\Grouping\RowGroup;
+use Tabula\Query\SqlSummaryCompiler;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableRequestValidator;
@@ -247,6 +248,82 @@ final class GroupingAndChartsTest extends TestCase
         $eloquentExpr = $groupResolver->resolveEloquentGroupExpression($eloquentOnPgsql, 'pgsql', $jsonGroup);
         $this->assertStringContainsString('::timestamp', $eloquentExpr);
         $this->assertStringContainsString('TO_CHAR(', $eloquentExpr);
+    }
+
+    public function test_sql_summary_compiler_and_unified_chart_group_resolvers_parity(): void
+    {
+        Order::create([
+            'order_number' => 'PARITY-1',
+            'status' => 'pending',
+            'amount_cents' => 1500,
+            'ordered_at' => '2026-10-05 10:00:00',
+        ]);
+        Order::create([
+            'order_number' => 'PARITY-2',
+            'status' => 'pending',
+            'amount_cents' => 2500,
+            'ordered_at' => '2026-10-06 10:00:00',
+        ]);
+        Order::create([
+            'order_number' => 'PARITY-3',
+            'status' => 'completed',
+            'amount_cents' => 4000,
+            'ordered_at' => '2026-11-02 10:00:00',
+        ]);
+
+        $eloquentQuery = Order::query();
+        $qbQuery = DB::table('orders')->whereNull('deleted_at');
+
+        // 1. SqlSummaryCompiler::executeDataSourceSummaries() parity
+        $summarySpecs = [
+            'amount_sum' => ['column' => 'amount_cents', 'aggregate' => 'sum'],
+            'amount_avg' => ['column' => 'amount_cents', 'aggregate' => 'avg'],
+            'rows_count' => ['column' => '*', 'aggregate' => 'count'],
+        ];
+        $this->assertSame(
+            SqlSummaryCompiler::executeDataSourceSummaries($eloquentQuery, $summarySpecs),
+            SqlSummaryCompiler::executeDataSourceSummaries($qbQuery, $summarySpecs),
+        );
+
+        // 2. Unified ChartDataResolver parity (resolveFromBuilder / Eloquent / QueryBuilder)
+        $series = [
+            ChartSeries::make('by_status', 'By Status')
+                ->type(ChartType::Bar)
+                ->groupByEnum('status', ChartOrderStatus::class)
+                ->aggregate(Aggregate::Sum, 'amount_cents'),
+        ];
+        $chartResolver = new ChartDataResolver;
+        $eloquentCharts = $chartResolver->resolveFromBuilder($eloquentQuery, $series);
+        $qbCharts = $chartResolver->resolveFromBuilder($qbQuery, $series);
+        $this->assertSame($eloquentCharts, $qbCharts);
+        $this->assertSame($eloquentCharts, $chartResolver->resolveFromEloquentBuilder($eloquentQuery, $series));
+        $this->assertSame($qbCharts, $chartResolver->resolveFromQueryBuilder($qbQuery, $series));
+        $this->assertSame([4000, 4000], $eloquentCharts['by_status']['values']);
+
+        // 3. Unified GroupSummaryResolver parity (resolveFromBuilder / Eloquent / QueryBuilder)
+        $group = RowGroup::make('status', 'Status');
+        $summaryColumns = [
+            MoneyColumn::make('amount_cents', 'Amount')
+                ->summarize([
+                    Sum::make()->label('Total'),
+                    Average::make()->label('Avg'),
+                ]),
+        ];
+        $groupResolver = new GroupSummaryResolver;
+        $eloquentGroups = $groupResolver->resolveFromBuilder($eloquentQuery, $group, $summaryColumns);
+        $qbGroups = $groupResolver->resolveFromBuilder($qbQuery, $group, $summaryColumns);
+        $this->assertSame($eloquentGroups, $qbGroups);
+        $this->assertSame($eloquentGroups, $groupResolver->resolveFromEloquentBuilder($eloquentQuery, $group, $summaryColumns));
+        $this->assertSame($qbGroups, $groupResolver->resolveFromQueryBuilder($qbQuery, $group, $summaryColumns));
+
+        $this->assertSame(
+            $groupResolver->resolveEloquentGroupExpression($eloquentQuery, 'pgsql', $group),
+            $groupResolver->resolveGroupExpression($eloquentQuery, 'pgsql', $group),
+        );
+        $this->assertSame(
+            $groupResolver->resolveBaseGroupExpression($qbQuery, 'pgsql', $group),
+            $groupResolver->resolveGroupExpression($qbQuery, 'pgsql', $group),
+        );
     }
 }
 

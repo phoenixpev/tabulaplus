@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Support;
 
-use BackedEnum;
 use Closure;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
@@ -22,12 +21,10 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
 use LogicException;
-use Stringable;
 use Tabula\Columns\Column;
 use Tabula\Security\PolicyResolver;
 use Tabula\TableConfig;
 use Throwable;
-use UnitEnum;
 
 /**
  * Persists inline cell edits across Eloquent relationships with policy enforcement and friendly validation errors.
@@ -496,7 +493,7 @@ final class EditableRelationSaver
         $parentsByToken = [];
 
         foreach ($foundParents as $foundParent) {
-            $tokenKey = self::normalizeLookupKey($foundParent->getAttribute($parentKeyCol));
+            $tokenKey = ScalarNormalizer::toNullableString($foundParent->getAttribute($parentKeyCol), allowBool: false);
 
             if ($tokenKey === null) {
                 continue;
@@ -558,7 +555,7 @@ final class EditableRelationSaver
             $childrenByToken = [];
 
             foreach ($foundChildren as $foundChild) {
-                $childKey = self::normalizeLookupKey($foundChild->getAttribute($childKeyCol));
+                $childKey = ScalarNormalizer::toNullableString($foundChild->getAttribute($childKeyCol), allowBool: false);
 
                 if ($childKey !== null) {
                     $childrenByToken[$childKey] = $foundChild;
@@ -1067,8 +1064,8 @@ final class EditableRelationSaver
 
     private static function keysMatch(mixed $left, mixed $right): bool
     {
-        $leftKey = self::normalizeLookupKey($left);
-        $rightKey = self::normalizeLookupKey($right);
+        $leftKey = ScalarNormalizer::toNullableString($left, allowBool: false);
+        $rightKey = ScalarNormalizer::toNullableString($right, allowBool: false);
 
         return $leftKey !== null && $rightKey !== null && $leftKey === $rightKey;
     }
@@ -1141,27 +1138,6 @@ final class EditableRelationSaver
         self::$nullableFkCache[$connectionKey][$tableRef] = $columnMap;
 
         return $columnMap[$columnName];
-    }
-
-    private static function normalizeLookupKey(mixed $value): ?string
-    {
-        if ($value instanceof BackedEnum) {
-            return (string) $value->value;
-        }
-
-        if ($value instanceof UnitEnum) {
-            return $value->name;
-        }
-
-        if ($value instanceof Stringable) {
-            return (string) $value;
-        }
-
-        if (is_scalar($value) && ! is_bool($value)) {
-            return (string) $value;
-        }
-
-        return null;
     }
 
     private static function validationError(string $key, string $fallback): never

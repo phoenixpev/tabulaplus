@@ -5,8 +5,6 @@ declare(strict_types=1);
 namespace Tabula\Imports;
 
 use Carbon\CarbonImmutable;
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -20,6 +18,7 @@ use Tabula\Exceptions\MissingExportDependencyException;
 use Tabula\Exports\Drivers\CsvExportDriver;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
+use Tabula\Support\ContainerConfig;
 use Tabula\TableConfig;
 use Throwable;
 
@@ -193,10 +192,42 @@ final class ImportPreviewService
     ): array {
         $columns = $importConfig->getColumns();
         $upsertBy = $importConfig->getUpsertBy();
+        $upsertSet = array_flip($upsertBy);
         $validRows = [];
         $sampleRows = [];
         $errors = [];
         $rejectedRows = [];
+
+        /** @var array<string, list<mixed>> $staticRules */
+        $staticRules = [];
+        /** @var list<ImportColumn> $dynamicRuleColumns */
+        $dynamicRuleColumns = [];
+        $hasDotOrWildcardKeys = false;
+        $allTrivialNullable = true;
+
+        foreach ($columns as $column) {
+            $colKey = $column->getKey();
+
+            if (str_contains($colKey, '.') || str_contains($colKey, '*')) {
+                $hasDotOrWildcardKeys = true;
+            }
+
+            if ($column->hasDynamicRules()) {
+                $dynamicRuleColumns[] = $column;
+                $allTrivialNullable = false;
+
+                continue;
+            }
+
+            $colRules = $column->buildRules([], isset($upsertSet[$colKey]));
+            $staticRules[$colKey] = $colRules;
+
+            if ($colRules !== ['nullable']) {
+                $allTrivialNullable = false;
+            }
+        }
+
+        $skipValidator = $allTrivialNullable && ! $hasDotOrWildcardKeys;
 
         /** @var list<array<string, mixed>> $mappedRows */
         $mappedRows = [];
@@ -252,19 +283,23 @@ final class ImportPreviewService
             $rowNumber = $idx + 1;
             $mappedInput = $mappedRows[$idx];
             $rowErrors = $transformerErrors[$idx];
-            $rules = [];
+            $validator = null;
 
-            foreach ($columns as $column) {
-                $colKey = $column->getKey();
-                $rules[$colKey] = $column->buildRules($mappedInput, in_array($colKey, $upsertBy, true));
-            }
+            if (! $skipValidator) {
+                $rules = $staticRules;
 
-            $validator = Validator::make($mappedInput, $rules);
+                foreach ($dynamicRuleColumns as $dynamicColumn) {
+                    $dynKey = $dynamicColumn->getKey();
+                    $rules[$dynKey] = $dynamicColumn->buildRules($mappedInput, isset($upsertSet[$dynKey]));
+                }
 
-            if ($validator->fails()) {
-                foreach ($validator->errors()->messages() as $field => $messages) {
-                    foreach ($messages as $msg) {
-                        $rowErrors[$field][] = $msg;
+                $validator = Validator::make($mappedInput, $rules);
+
+                if ($validator->fails()) {
+                    foreach ($validator->errors()->messages() as $field => $messages) {
+                        foreach ($messages as $msg) {
+                            $rowErrors[$field][] = $msg;
+                        }
                     }
                 }
             }
@@ -308,7 +343,7 @@ final class ImportPreviewService
             }
 
             /** @var array<string, mixed> $validated */
-            $validated = $validator->validated();
+            $validated = $validator !== null ? $validator->validated() : $mappedInput;
             $validRows[] = $validated;
 
             if (count($sampleRows) < 10) {
@@ -434,25 +469,79 @@ final class ImportPreviewService
         );
     }
 
+    /**
+     * @param  list<array<string, mixed>>  $rows
+     */
+    public function writeRowsPayload(string $disk, string $importId, array $rows): string
+    {
+        if (preg_match('/^[A-Za-z0-9_-]{1,64}$/', $importId) !== 1) {
+            throw new RuntimeException("Invalid import session id [{$importId}].");
+        }
+
+        $path = $this->rowsPayloadPath($importId);
+        Storage::disk($disk)->put(
+            $path,
+            json_encode(array_values($rows), JSON_THROW_ON_ERROR),
+        );
+
+        return $path;
+    }
+
+    /**
+     * @return list<array<string, mixed>>|null
+     */
+    public function readRowsPayload(string $importId): ?array
+    {
+        if (preg_match('/^[A-Za-z0-9_-]{1,64}$/', $importId) !== 1) {
+            return null;
+        }
+
+        $disk = $this->disk();
+        $path = $this->rowsPayloadPath($importId);
+
+        if (! Storage::disk($disk)->exists($path)) {
+            return null;
+        }
+
+        $raw = Storage::disk($disk)->get($path);
+
+        if (! is_string($raw) || $raw === '') {
+            return null;
+        }
+
+        $decoded = json_decode($raw, true);
+
+        return is_array($decoded) ? array_values($decoded) : null;
+    }
+
+    public function deleteRowsPayload(string $disk, string $importId): void
+    {
+        if (preg_match('/^[A-Za-z0-9_-]{1,64}$/', $importId) !== 1) {
+            return;
+        }
+
+        $path = $this->rowsPayloadPath($importId);
+
+        if (Storage::disk($disk)->exists($path)) {
+            Storage::disk($disk)->delete($path);
+        }
+    }
+
     public function disk(): string
     {
-        $val = $this->resolveConfig()?->get('tabula.imports.disk', 'local');
-
-        return is_string($val) && $val !== '' ? $val : 'local';
+        return ContainerConfig::string('tabula.imports.disk', 'local');
     }
 
     public function basePath(): string
     {
-        $val = $this->resolveConfig()?->get('tabula.imports.path', 'tabula/imports');
+        $val = ContainerConfig::get('tabula.imports.path', 'tabula/imports');
 
         return is_string($val) ? trim($val, '/') : 'tabula/imports';
     }
 
     public function ttlMinutes(): int
     {
-        $val = $this->resolveConfig()?->get('tabula.imports.ttl_minutes', 60);
-
-        return is_numeric($val) ? max(1, (int) $val) : 60;
+        return ContainerConfig::int('tabula.imports.ttl_minutes', 60, 1);
     }
 
     public function pruneExpired(): int
@@ -474,9 +563,12 @@ final class ImportPreviewService
         $cutoffTimestamp = $now->subMinutes($this->ttlMinutes())->getTimestamp();
         $pruned = 0;
         $activeErrorPaths = [];
+        $activeRowsPaths = [];
+        $deletedPaths = [];
+        $fileSet = array_flip($files);
 
         foreach ($files as $file) {
-            if (! str_ends_with($file, '.json')) {
+            if (! str_ends_with($file, '.json') || str_ends_with($file, '-rows.json')) {
                 continue;
             }
 
@@ -485,13 +577,22 @@ final class ImportPreviewService
             $expiresAt = is_array($decoded) && is_string($decoded['expires_at'] ?? null)
                 ? CarbonImmutable::parse($decoded['expires_at'])
                 : null;
+            $companionRowsPath = substr($file, 0, -5).'-rows.json';
 
             if ($expiresAt === null || $expiresAt->lte($now)) {
                 Storage::disk($disk)->delete($file);
+                $deletedPaths[$file] = true;
                 $pruned++;
 
                 if (is_array($decoded) && is_string($decoded['error_report_path'] ?? null) && $decoded['error_report_path'] !== '') {
                     Storage::disk($disk)->delete($decoded['error_report_path']);
+                    $deletedPaths[$decoded['error_report_path']] = true;
+                    $pruned++;
+                }
+
+                if (isset($fileSet[$companionRowsPath])) {
+                    Storage::disk($disk)->delete($companionRowsPath);
+                    $deletedPaths[$companionRowsPath] = true;
                     $pruned++;
                 }
 
@@ -501,10 +602,18 @@ final class ImportPreviewService
             if (is_array($decoded) && is_string($decoded['error_report_path'] ?? null) && $decoded['error_report_path'] !== '') {
                 $activeErrorPaths[$decoded['error_report_path']] = true;
             }
+
+            $activeRowsPaths[$companionRowsPath] = true;
         }
 
         foreach ($files as $file) {
-            if (str_ends_with($file, '.json') || isset($activeErrorPaths[$file])) {
+            if (isset($deletedPaths[$file])) {
+                continue;
+            }
+
+            $isRowsPayload = str_ends_with($file, '-rows.json');
+
+            if ((str_ends_with($file, '.json') && ! $isRowsPayload) || isset($activeErrorPaths[$file]) || isset($activeRowsPaths[$file])) {
                 continue;
             }
 
@@ -521,11 +630,18 @@ final class ImportPreviewService
         return $pruned;
     }
 
-    private function metadataPath(string $importId): string
+    public function metadataPath(string $importId): string
     {
         $prefix = $this->basePath();
 
         return ($prefix !== '' ? $prefix.'/' : '')."{$importId}.json";
+    }
+
+    public function rowsPayloadPath(string $importId): string
+    {
+        $prefix = $this->basePath();
+
+        return ($prefix !== '' ? $prefix.'/' : '')."{$importId}-rows.json";
     }
 
     private function errorReportPath(string $importId): string
@@ -722,7 +838,7 @@ final class ImportPreviewService
     private function detectDelimiter(string $content): string
     {
         $lines = array_values(array_filter(
-            array_slice(explode("\n", $content), 0, 10),
+            array_slice(explode("\n", $content, 11), 0, 10),
             static fn (string $line): bool => trim($line) !== '',
         ));
 
@@ -810,18 +926,5 @@ final class ImportPreviewService
     private function normalizeHeaderName(string $name): string
     {
         return strtolower((string) preg_replace('/[\s_-]+/', '', trim($name)));
-    }
-
-    private function resolveConfig(): ?ConfigRepository
-    {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return null;
-        }
-
-        $repo = $container->make('config');
-
-        return $repo instanceof ConfigRepository ? $repo : null;
     }
 }

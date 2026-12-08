@@ -5,14 +5,12 @@ declare(strict_types=1);
 namespace Tabula\Security;
 
 use Illuminate\Container\Container;
-use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Cache\LockProvider;
-use Illuminate\Contracts\Cache\Repository as CacheRepository;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Tabula\Drivers\Preferences\PreferenceManager;
+use Tabula\Support\ContainerConfig;
 
 /**
  * Atomic Cache::lock()-backed Idempotency-Key deduplication store scoped by (actor_id, table_name, endpoint, path, tenant_scope, key).
@@ -52,9 +50,9 @@ final class IdempotencyStore
         $entryKey = "tabula:idempotency:{$scopeHash}";
         $lockKey = "tabula:idempotency:lock:{$scopeHash}";
 
-        $cache = $this->resolveCacheRepository();
-        $ttlSeconds = max(1, $this->configInt('tabula.idempotency.ttl_seconds', 600));
-        $lockSeconds = max(1, $this->configInt('tabula.idempotency.lock_seconds', 30));
+        $cache = ContainerConfig::cacheStore(configKey: 'tabula.idempotency.cache_store');
+        $ttlSeconds = ContainerConfig::int('tabula.idempotency.ttl_seconds', 600, 1);
+        $lockSeconds = ContainerConfig::int('tabula.idempotency.lock_seconds', 30, 1);
 
         $store = $cache->getStore();
         $lock = $store instanceof LockProvider ? $store->lock($lockKey, $lockSeconds) : null;
@@ -116,9 +114,7 @@ final class IdempotencyStore
 
     private function isEnabled(): bool
     {
-        $config = $this->resolveConfig();
-
-        return $config === null ? true : $config->get('tabula.idempotency.enabled', true) === true;
+        return ContainerConfig::get('tabula.idempotency.enabled', true) === true;
     }
 
     private function hashPayload(Request $request): string
@@ -157,24 +153,6 @@ final class IdempotencyStore
         return $value;
     }
 
-    private function resolveCacheRepository(): CacheRepository
-    {
-        $container = Container::getInstance();
-
-        /** @var CacheFactory $factory */
-        $factory = $container->make('cache');
-        $storeName = $this->resolveConfig()?->get('tabula.idempotency.cache_store');
-
-        return $factory->store(is_string($storeName) && $storeName !== '' ? $storeName : null);
-    }
-
-    private function configInt(string $key, int $default): int
-    {
-        $val = $this->resolveConfig()?->get($key, $default);
-
-        return is_int($val) || is_numeric($val) ? (int) $val : $default;
-    }
-
     private function resolvePreferenceManager(): PreferenceManager
     {
         if ($this->preferenceManager !== null) {
@@ -186,18 +164,5 @@ final class IdempotencyStore
         return $container->bound(PreferenceManager::class)
             ? $container->make(PreferenceManager::class)
             : new PreferenceManager;
-    }
-
-    private function resolveConfig(): ?ConfigRepository
-    {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return null;
-        }
-
-        $repo = $container->make('config');
-
-        return $repo instanceof ConfigRepository ? $repo : null;
     }
 }

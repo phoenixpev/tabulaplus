@@ -6,14 +6,13 @@ namespace Tabula\Query;
 
 use Illuminate\Cache\TaggableStore;
 use Illuminate\Container\Container;
-use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Tabula\AbstractTable;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Security\ActorResolver;
+use Tabula\Support\ContainerConfig;
 use Tabula\TableConfig;
 
 /**
@@ -182,38 +181,12 @@ final class TableResponseCache
 
     private function resolveCacheRepository(?string $store): CacheRepository
     {
-        $container = Container::getInstance();
-
-        /** @var CacheFactory $factory */
-        $factory = $container->make('cache');
-        $effectiveStore = $store;
-
-        if ($effectiveStore === null && $container->bound('config')) {
-            /** @var ConfigRepository $cfg */
-            $cfg = $container->make('config');
-            $configured = $cfg->get('tabula.cache.store');
-
-            if (is_string($configured) && $configured !== '') {
-                $effectiveStore = $configured;
-            }
-        }
-
-        return $effectiveStore !== null ? $factory->store($effectiveStore) : $factory->store();
+        return ContainerConfig::cacheStore($store, 'tabula.cache.store');
     }
 
     private function resolvePrefix(): string
     {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return 'tabula:cache';
-        }
-
-        /** @var ConfigRepository $cfg */
-        $cfg = $container->make('config');
-        $configured = $cfg->get('tabula.cache.prefix', 'tabula:cache');
-
-        return is_string($configured) && $configured !== '' ? $configured : 'tabula:cache';
+        return ContainerConfig::string('tabula.cache.prefix', 'tabula:cache');
     }
 
     private function resolveTenantScope(Request $request): ?string

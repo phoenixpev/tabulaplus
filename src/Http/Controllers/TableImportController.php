@@ -6,6 +6,7 @@ namespace Tabula\Http\Controllers;
 
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
+use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
@@ -20,6 +21,7 @@ use Tabula\AbstractTable;
 use Tabula\Columns\Column;
 use Tabula\Exports\ExportManager;
 use Tabula\Exports\XlsxLookupSheet;
+use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Imports\ImportConfig;
 use Tabula\Imports\ImportExecutor;
 use Tabula\Imports\ImportPreviewService;
@@ -35,6 +37,8 @@ use Tabula\TableBuilder;
  */
 final class TableImportController
 {
+    use InteractsWithTableRequests;
+
     public function __construct(
         private readonly TableRouteRegistry $registry,
         private readonly IdempotencyStore $idempotency,
@@ -44,11 +48,13 @@ final class TableImportController
         private readonly ?ExportManager $exportManager = null,
     ) {}
 
-    public function template(Request $request): StreamedResponse
+    public function template(Request $request): Response|Responsable
     {
-        [, $table] = $this->registry->resolveAuthorizedTable($request);
-
-        return $this->handleTemplateForTable($table, $request);
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): StreamedResponse => $this->handleTemplateForTable($table, $request),
+            checkContract: false,
+        );
     }
 
     /**
@@ -182,17 +188,12 @@ final class TableImportController
         return $this->exportManager ?? Container::getInstance()->make(ExportManager::class);
     }
 
-    public function preview(Request $request): Response
+    public function preview(Request $request): Response|Responsable
     {
-        $mismatch = $this->registry->contractMismatchResponse($request);
-
-        if ($mismatch !== null) {
-            return $mismatch;
-        }
-
-        [, $table] = $this->registry->resolveAuthorizedTable($request);
-
-        return $this->handlePreviewForTable($table, $request);
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): Response => $this->handlePreviewForTable($table, $request),
+        );
     }
 
     /**
@@ -236,7 +237,7 @@ final class TableImportController
             }
         }
 
-        $isPrecognition = strtolower((string) $request->header('Precognition')) === 'true';
+        $isPrecognition = $this->isPrecognition($request);
 
         $result = $this->previewService->preview(
             table: $table,
@@ -249,25 +250,18 @@ final class TableImportController
         );
 
         if ($isPrecognition) {
-            return response()->noContent(204, [
-                'Precognition-Success' => 'true',
-            ]);
+            return $this->precognitionSuccessResponse();
         }
 
         return response()->json($result);
     }
 
-    public function store(Request $request): Response
+    public function store(Request $request): Response|Responsable
     {
-        $mismatch = $this->registry->contractMismatchResponse($request);
-
-        if ($mismatch !== null) {
-            return $mismatch;
-        }
-
-        [, $table] = $this->registry->resolveAuthorizedTable($request);
-
-        return $this->handleStoreForTable($table, $request);
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): Response => $this->handleStoreForTable($table, $request),
+        );
     }
 
     /**
@@ -316,17 +310,12 @@ final class TableImportController
         });
     }
 
-    public function status(Request $request): JsonResponse
+    public function status(Request $request): Response|Responsable
     {
-        $mismatch = $this->registry->contractMismatchResponse($request);
-
-        if ($mismatch !== null) {
-            return $mismatch;
-        }
-
-        [, $table] = $this->registry->resolveAuthorizedTable($request);
-
-        return $this->handleStatusForTable($table, $request);
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->handleStatusForTable($table, $request),
+        );
     }
 
     /**
@@ -339,31 +328,23 @@ final class TableImportController
         $importConfig = $table->import();
 
         if (! $importConfig instanceof ImportConfig) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.not_found'),
-            ], 404);
+            return $this->notFoundResponse();
         }
 
         if (! PolicyResolver::authorizeImport($importConfig, $table, $config, $request)) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
-            ], 403);
+            return $this->unauthorizedResponse();
         }
 
         $record = $this->previewService->readMetadata($importId);
 
         if ($record === null || ($record['table_name'] ?? null) !== $table->name()) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.not_found'),
-            ], 404);
+            return $this->notFoundResponse();
         }
 
         $actorId = $this->actorResolver->resolve($request);
 
         if (($record['owner_id'] ?? null) !== $actorId) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
-            ], 403);
+            return $this->unauthorizedResponse();
         }
 
         return response()->json([
@@ -379,11 +360,13 @@ final class TableImportController
         ]);
     }
 
-    public function errors(Request $request): Response
+    public function errors(Request $request): Response|Responsable
     {
-        [, $table] = $this->registry->resolveAuthorizedTable($request);
-
-        return $this->handleErrorsForTable($table, $request);
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): Response => $this->handleErrorsForTable($table, $request),
+            checkContract: false,
+        );
     }
 
     /**
@@ -395,48 +378,36 @@ final class TableImportController
         $config = $table->resolveConfig();
 
         if (! URL::hasValidSignature($request, absolute: false) && ! URL::hasValidSignature($request, absolute: true)) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
-            ], 403);
+            return $this->unauthorizedResponse();
         }
 
         $importConfig = $table->import();
 
         if (! $importConfig instanceof ImportConfig) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.not_found'),
-            ], 404);
+            return $this->notFoundResponse();
         }
 
         if (! PolicyResolver::authorizeImport($importConfig, $table, $config, $request)) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
-            ], 403);
+            return $this->unauthorizedResponse();
         }
 
         $record = $this->previewService->readMetadata($importId);
 
         if ($record === null || ($record['table_name'] ?? null) !== $table->name()) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.not_found'),
-            ], 404);
+            return $this->notFoundResponse();
         }
 
         $actorId = $this->actorResolver->resolve($request);
 
         if (($record['owner_id'] ?? null) !== $actorId) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
-            ], 403);
+            return $this->unauthorizedResponse();
         }
 
         $disk = $this->previewService->disk();
         $path = $record['error_report_path'] ?? null;
 
         if (! is_string($path) || $path === '' || ! Storage::disk($disk)->exists($path)) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.not_found'),
-            ], 404);
+            return $this->notFoundResponse();
         }
 
         return Storage::disk($disk)->download($path, $table->name()."-import-errors-{$importId}.csv", [

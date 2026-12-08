@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Imports;
 
-use BackedEnum;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -24,14 +23,216 @@ use ReflectionFunction;
 use ReflectionNamedType;
 use ReflectionParameter;
 use Tabula\Columns\Column;
+use Tabula\Support\ScalarNormalizer;
+use Tabula\Support\SchemaColumnCache;
 use Throwable;
 use UnitEnum;
+use WeakMap;
 
 /**
  * Batched dry-run lookup validator and transactional pre-save/post-save Eloquent relationship resolver for imports.
  */
 final class ImportRelationResolver
 {
+    private const int WHERE_IN_CHUNK_SIZE = 500;
+
+    private const int SCOPE_QUERY_ONLY = 0;
+
+    private const int SCOPE_QUERY_REQUEST = 1;
+
+    private const int SCOPE_QUERY_ALIAS = 2;
+
+    private const int SCOPE_QUERY_REQUEST_ALIAS = 3;
+
+    private const int SCOPE_QUERY_ALIAS_REQUEST = 4;
+
+    private const int DEFAULTS_NO_ARGS = 0;
+
+    private const int DEFAULTS_REQUEST_ONLY = 1;
+
+    private const int DEFAULTS_ROW_REQUEST = 2;
+
+    private const int DEFAULTS_VALUE_REQUEST = 3;
+
+    private const int DEFAULTS_VALUE_ROW_REQUEST = 4;
+
+    /** @var WeakMap<Closure, int> */
+    private readonly WeakMap $scopeSignatureCache;
+
+    /** @var WeakMap<Closure, int> */
+    private readonly WeakMap $createDefaultsSignatureCache;
+
+    /** @var array<string, array<string, bool>> */
+    private array $safeRelationMethodCache = [];
+
+    /** @var array<string, string> */
+    private array $belongsToFkCache = [];
+
+    /** @var array<string, array{0: string, 1: string}> */
+    private array $morphToColumnCache = [];
+
+    public function __construct()
+    {
+        $this->scopeSignatureCache = new WeakMap;
+        $this->createDefaultsSignatureCache = new WeakMap;
+    }
+
+    /**
+     * Prefetch belongsTo, morphTo, and belongsToMany lookup maps plus relation metadata once per chunk.
+     *
+     * @param  list<array<string, mixed>>  $chunkRows
+     */
+    public function prefetchForChunk(
+        ImportConfig $config,
+        array $chunkRows,
+        Request $request,
+        ?Model $rootModel,
+        ImportChunkContext $context,
+    ): void {
+        if ($chunkRows === []) {
+            return;
+        }
+
+        foreach ($config->getColumns() as $column) {
+            $spec = $column->getRelationSpec();
+
+            if ($spec === null) {
+                continue;
+            }
+
+            $colKey = $column->getKey();
+
+            if ($spec->kind === ImportRelationSpec::KIND_BELONGS_TO) {
+                $this->resolveBelongsToForeignKey($colKey, $spec, $rootModel, $context);
+                $context->prefetchedBelongsToColumns[$colKey] = true;
+                $context->belongsToMaps[$colKey] = [];
+
+                $tokens = [];
+
+                foreach ($chunkRows as $row) {
+                    $val = $row[$colKey] ?? null;
+
+                    if ($val === null || $val === '') {
+                        continue;
+                    }
+
+                    $norm = ScalarNormalizer::toNullableString($val);
+
+                    if ($norm !== null) {
+                        $tokens[$norm] = $val instanceof UnitEnum ? $norm : $val;
+                    }
+                }
+
+                if ($tokens === []) {
+                    continue;
+                }
+
+                /** @var class-string<Model> $modelClass */
+                $modelClass = $spec->modelClass;
+                $targetPrototype = new $modelClass;
+                $qualifiedLookup = $targetPrototype->qualifyColumn($spec->lookupColumn);
+
+                foreach (array_chunk(array_values($tokens), self::WHERE_IN_CHUNK_SIZE) as $batch) {
+                    $query = $modelClass::query();
+                    $this->applyScope($query, $spec->scope, $request);
+
+                    foreach ($query->whereIn($qualifiedLookup, $batch)->get() as $found) {
+                        $norm = ScalarNormalizer::toNullableString($found->getAttribute($spec->lookupColumn));
+
+                        if ($norm !== null && ! isset($context->belongsToMaps[$colKey][$norm])) {
+                            $context->belongsToMaps[$colKey][$norm] = $found;
+                        }
+                    }
+                }
+
+                continue;
+            }
+
+            if ($spec->kind === ImportRelationSpec::KIND_MORPH_TO) {
+                $this->resolveMorphToColumns($spec, $rootModel, $context);
+                $context->prefetchedMorphToColumns[$colKey] = true;
+                $context->morphToMaps[$colKey] = [];
+
+                /** @var array<string, array<string, string>> $tokensByAlias */
+                $tokensByAlias = [];
+
+                foreach ($chunkRows as $row) {
+                    $parsed = $this->parseMorphToValue($row[$colKey] ?? null, $spec->delimiter);
+
+                    if ($parsed === null) {
+                        continue;
+                    }
+
+                    [$alias, $lookupValue] = $parsed;
+
+                    if (! array_key_exists($alias, $spec->morphMap)) {
+                        continue;
+                    }
+
+                    $tokensByAlias[$alias][$lookupValue] = $lookupValue;
+                }
+
+                foreach ($tokensByAlias as $alias => $tokens) {
+                    $targetClass = $spec->morphMap[$alias];
+                    $targetPrototype = new $targetClass;
+                    $qualifiedLookup = $targetPrototype->qualifyColumn($spec->lookupColumn);
+                    $morphAlias = Relation::getMorphAlias($targetClass);
+                    $context->morphToMaps[$colKey][$alias] = [];
+
+                    foreach (array_chunk(array_values($tokens), self::WHERE_IN_CHUNK_SIZE) as $batch) {
+                        $query = $targetClass::query();
+                        $this->applyScope($query, $spec->scope, $request, $alias);
+
+                        foreach ($query->whereIn($qualifiedLookup, $batch)->get() as $found) {
+                            $norm = ScalarNormalizer::toNullableString($found->getAttribute($spec->lookupColumn));
+
+                            if ($norm !== null && ! isset($context->morphToMaps[$colKey][$alias][$norm])) {
+                                $context->morphToMaps[$colKey][$alias][$norm] = [$morphAlias, $found->getKey()];
+                            }
+                        }
+                    }
+                }
+
+                continue;
+            }
+
+            if ($spec->kind === ImportRelationSpec::KIND_BELONGS_TO_MANY) {
+                $context->prefetchedBelongsToManyColumns[$colKey] = true;
+                $context->belongsToManyMaps[$colKey] = [];
+
+                $tokens = [];
+
+                foreach ($chunkRows as $row) {
+                    foreach ($this->tokenizeMultiValue($row[$colKey] ?? null, $spec->separator) as $token) {
+                        $tokens[$token] = $token;
+                    }
+                }
+
+                if ($tokens === []) {
+                    continue;
+                }
+
+                /** @var class-string<Model> $modelClass */
+                $modelClass = $spec->modelClass;
+                $relatedPrototype = new $modelClass;
+                $qualifiedLookup = $relatedPrototype->qualifyColumn($spec->lookupColumn);
+
+                foreach (array_chunk(array_values($tokens), self::WHERE_IN_CHUNK_SIZE) as $batch) {
+                    $query = $modelClass::query();
+                    $this->applyScope($query, $spec->scope, $request);
+
+                    foreach ($query->whereIn($qualifiedLookup, $batch)->get() as $found) {
+                        $norm = ScalarNormalizer::toNullableString($found->getAttribute($spec->lookupColumn));
+
+                        if ($norm !== null && ! array_key_exists($norm, $context->belongsToManyMaps[$colKey])) {
+                            $context->belongsToManyMaps[$colKey][$norm] = $found->getKey();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /**
      * Prefetch lookup existence sets using one batched whereIn() query per relation column (or per morphTo alias).
      *
@@ -196,7 +397,7 @@ final class ImportRelationResolver
 
                 $childTokenValues = array_values($childTokens);
 
-                if ($parents->isNotEmpty() && Column::isSafeRelationMethod($parentPrototype, $childRel)) {
+                if ($parents->isNotEmpty() && $this->isSafeRelation($parentPrototype, $childRel)) {
                     $qualifiedChildLookup = $childPrototype->qualifyColumn($spec->childLookup);
                     $parents->load([
                         $childRel => static function (Relation $rel) use ($qualifiedChildLookup, $childTokenValues): void {
@@ -211,7 +412,7 @@ final class ImportRelationResolver
                 ];
 
                 foreach ($parents as $parent) {
-                    $parentKey = $this->normalizeScalarLookupValue($parent->getAttribute($spec->parentLookup));
+                    $parentKey = ScalarNormalizer::toNullableString($parent->getAttribute($spec->parentLookup));
 
                     if ($parentKey === null) {
                         continue;
@@ -233,7 +434,7 @@ final class ImportRelationResolver
                                     continue;
                                 }
 
-                                $childKey = $this->normalizeScalarLookupValue($child->getAttribute($spec->childLookup));
+                                $childKey = ScalarNormalizer::toNullableString($child->getAttribute($spec->childLookup));
 
                                 if ($childKey !== null) {
                                     $lookup['children_by_parent'][$parentKey][$childKey] = true;
@@ -380,6 +581,7 @@ final class ImportRelationResolver
         array $validatedRow,
         Request $request,
         ?Model $rootModel = null,
+        ?ImportChunkContext $context = null,
     ): array {
         $attributes = $validatedRow;
         $postSave = [];
@@ -409,7 +611,7 @@ final class ImportRelationResolver
 
             if ($spec->kind === ImportRelationSpec::KIND_BELONGS_TO) {
                 $rawValue = $attributes[$colKey];
-                $foreignKey = $this->resolveBelongsToForeignKey($colKey, $spec, $rootModel);
+                $foreignKey = $this->resolveBelongsToForeignKey($colKey, $spec, $rootModel, $context);
 
                 if ($colKey !== $foreignKey) {
                     unset($attributes[$colKey]);
@@ -421,7 +623,7 @@ final class ImportRelationResolver
                     continue;
                 }
 
-                $related = $this->resolveOrCreateBelongsTo($column, $spec, $rawValue, $validatedRow, $request);
+                $related = $this->resolveOrCreateBelongsTo($column, $spec, $rawValue, $validatedRow, $request, $context);
                 $attributes[$foreignKey] = $related->getKey();
 
                 continue;
@@ -429,7 +631,7 @@ final class ImportRelationResolver
 
             if ($spec->kind === ImportRelationSpec::KIND_MORPH_TO) {
                 $rawValue = $attributes[$colKey];
-                [$typeColumn, $idColumn] = $this->resolveMorphToColumns($spec, $rootModel);
+                [$typeColumn, $idColumn] = $this->resolveMorphToColumns($spec, $rootModel, $context);
                 unset($attributes[$colKey]);
 
                 if ($rawValue === null || $rawValue === '') {
@@ -439,7 +641,7 @@ final class ImportRelationResolver
                     continue;
                 }
 
-                [$morphType, $morphId] = $this->resolveMorphToTarget($column, $spec, $rawValue, $request);
+                [$morphType, $morphId] = $this->resolveMorphToTarget($column, $spec, $rawValue, $request, $context);
                 $attributes[$typeColumn] = $morphType;
                 $attributes[$idColumn] = $morphId;
             }
@@ -463,6 +665,7 @@ final class ImportRelationResolver
         bool $wasUpdated,
         array $rowAttributes,
         Request $request,
+        ?ImportChunkContext $context = null,
     ): void {
         /** @var array<string, list<array{column: ImportColumn, spec: ImportRelationSpec, value: mixed}>> $singleChildGroups */
         $singleChildGroups = [];
@@ -502,7 +705,7 @@ final class ImportRelationResolver
             $spec = $item['spec'];
 
             if ($spec->kind === ImportRelationSpec::KIND_BELONGS_TO_MANY) {
-                $this->applyBelongsToManyRelation($model, $item['column'], $spec, $item['value'], $rowAttributes, $request);
+                $this->applyBelongsToManyRelation($model, $item['column'], $spec, $item['value'], $rowAttributes, $request, $context);
             } elseif ($spec->kind === ImportRelationSpec::KIND_HAS_MANY || $spec->kind === ImportRelationSpec::KIND_MORPH_MANY) {
                 $this->applyHasManyRelation($model, $spec, $item['value'], $wasUpdated, $rowAttributes, $request);
             } elseif ($spec->kind === ImportRelationSpec::KIND_NESTED_RELATION) {
@@ -570,6 +773,7 @@ final class ImportRelationResolver
         mixed $value,
         array $rowAttributes,
         Request $request,
+        ?ImportChunkContext $context = null,
     ): void {
         $relation = (string) $spec->relation;
         /** @var BelongsToMany<Model, Model> $rel */
@@ -588,48 +792,81 @@ final class ImportRelationResolver
         $ids = [];
 
         if ($tokens !== []) {
+            $colKey = $column->getKey();
             /** @var class-string<Model> $modelClass */
             $modelClass = $spec->modelClass;
-            $relatedPrototype = new $modelClass;
-            $qualifiedLookup = $relatedPrototype->qualifyColumn($spec->lookupColumn);
-            $query = $modelClass::query();
-            $this->applyScope($query, $spec->scope, $request);
 
-            /** @var array<string, mixed> $idByToken */
-            $idByToken = [];
+            if ($context !== null && isset($context->prefetchedBelongsToManyColumns[$colKey])) {
+                foreach ($tokens as $token) {
+                    if (array_key_exists($token, $context->belongsToManyMaps[$colKey])) {
+                        $ids[] = $context->belongsToManyMaps[$colKey][$token];
 
-            foreach ($query->whereIn($qualifiedLookup, $tokens)->get() as $found) {
-                $normalized = $this->normalizeScalarLookupValue($found->getAttribute($spec->lookupColumn));
+                        continue;
+                    }
 
-                if ($normalized !== null) {
-                    $idByToken[$normalized] = $found->getKey();
+                    if ($spec->createIfMissing) {
+                        $defaults = $this->resolveCreateDefaults($spec->createDefaults, $token, $rowAttributes, $request);
+                        /** @var Model $created */
+                        $created = new $modelClass;
+                        $created->forceFill(array_merge($defaults, [$spec->lookupColumn => $token]));
+                        $created->save();
+
+                        $key = $created->getKey();
+                        $context->belongsToManyMaps[$colKey][$token] = $key;
+                        $ids[] = $key;
+
+                        continue;
+                    }
+
+                    throw ValidationException::withMessages([
+                        $colKey => ["Unknown {$column->getLabel()}: {$token}."],
+                    ]);
                 }
-            }
+            } else {
+                $relatedPrototype = new $modelClass;
+                $qualifiedLookup = $relatedPrototype->qualifyColumn($spec->lookupColumn);
 
-            foreach ($tokens as $token) {
-                if (array_key_exists($token, $idByToken)) {
-                    $ids[] = $idByToken[$token];
+                /** @var array<string, mixed> $idByToken */
+                $idByToken = [];
 
-                    continue;
+                foreach (array_chunk($tokens, self::WHERE_IN_CHUNK_SIZE) as $batch) {
+                    $query = $modelClass::query();
+                    $this->applyScope($query, $spec->scope, $request);
+
+                    foreach ($query->whereIn($qualifiedLookup, $batch)->get() as $found) {
+                        $normalized = ScalarNormalizer::toNullableString($found->getAttribute($spec->lookupColumn));
+
+                        if ($normalized !== null) {
+                            $idByToken[$normalized] = $found->getKey();
+                        }
+                    }
                 }
 
-                if ($spec->createIfMissing) {
-                    $defaults = $this->resolveCreateDefaults($spec->createDefaults, $token, $rowAttributes, $request);
-                    /** @var Model $created */
-                    $created = new $modelClass;
-                    $created->forceFill(array_merge($defaults, [$spec->lookupColumn => $token]));
-                    $created->save();
+                foreach ($tokens as $token) {
+                    if (array_key_exists($token, $idByToken)) {
+                        $ids[] = $idByToken[$token];
 
-                    $key = $created->getKey();
-                    $idByToken[$token] = $key;
-                    $ids[] = $key;
+                        continue;
+                    }
 
-                    continue;
+                    if ($spec->createIfMissing) {
+                        $defaults = $this->resolveCreateDefaults($spec->createDefaults, $token, $rowAttributes, $request);
+                        /** @var Model $created */
+                        $created = new $modelClass;
+                        $created->forceFill(array_merge($defaults, [$spec->lookupColumn => $token]));
+                        $created->save();
+
+                        $key = $created->getKey();
+                        $idByToken[$token] = $key;
+                        $ids[] = $key;
+
+                        continue;
+                    }
+
+                    throw ValidationException::withMessages([
+                        $colKey => ["Unknown {$column->getLabel()}: {$token}."],
+                    ]);
                 }
-
-                throw ValidationException::withMessages([
-                    $column->getKey() => ["Unknown {$column->getLabel()}: {$token}."],
-                ]);
             }
 
             $ids = array_values(array_unique($ids, SORT_REGULAR));
@@ -773,7 +1010,7 @@ final class ImportRelationResolver
         $parentsByToken = [];
 
         foreach ($existingParents as $foundParent) {
-            $norm = $this->normalizeScalarLookupValue($foundParent->getAttribute($spec->parentLookup));
+            $norm = ScalarNormalizer::toNullableString($foundParent->getAttribute($spec->parentLookup));
 
             if ($norm !== null) {
                 $parentsByToken[$norm] = $foundParent;
@@ -851,7 +1088,7 @@ final class ImportRelationResolver
             $attachedByToken = [];
 
             foreach ($attachedChildren as $foundChild) {
-                $norm = $this->normalizeScalarLookupValue($foundChild->getAttribute($spec->childLookup));
+                $norm = ScalarNormalizer::toNullableString($foundChild->getAttribute($spec->childLookup));
 
                 if ($norm !== null) {
                     $attachedByToken[$norm] = $foundChild;
@@ -882,7 +1119,7 @@ final class ImportRelationResolver
                     $globalByToken = [];
 
                     foreach ($existingGlobalChildren as $existingChild) {
-                        $norm = $this->normalizeScalarLookupValue($existingChild->getAttribute($spec->childLookup));
+                        $norm = ScalarNormalizer::toNullableString($existingChild->getAttribute($spec->childLookup));
 
                         if ($norm !== null) {
                             $globalByToken[$norm] = $existingChild;
@@ -932,9 +1169,40 @@ final class ImportRelationResolver
         mixed $rawValue,
         array $validatedRow,
         Request $request,
+        ?ImportChunkContext $context = null,
     ): Model {
+        $colKey = $column->getKey();
         /** @var class-string<Model> $modelClass */
         $modelClass = $spec->modelClass;
+
+        if ($context !== null && isset($context->prefetchedBelongsToColumns[$colKey])) {
+            $token = ScalarNormalizer::toNullableString($rawValue);
+
+            if ($token !== null && isset($context->belongsToMaps[$colKey][$token])) {
+                return $context->belongsToMaps[$colKey][$token];
+            }
+
+            if ($spec->createIfMissing) {
+                $defaults = $this->resolveCreateDefaults($spec->createDefaults, $rawValue, $validatedRow, $request);
+                /** @var Model $created */
+                $created = new $modelClass;
+                $created->forceFill(array_merge($defaults, [$spec->lookupColumn => $rawValue]));
+                $created->save();
+
+                if ($token !== null) {
+                    $context->belongsToMaps[$colKey][$token] = $created;
+                }
+
+                return $created;
+            }
+
+            $display = is_scalar($rawValue) ? (string) $rawValue : '';
+
+            throw ValidationException::withMessages([
+                $colKey => ["No matching {$column->getLabel()} found for '{$display}'."],
+            ]);
+        }
+
         $targetPrototype = new $modelClass;
         $query = $modelClass::query();
         $this->applyScope($query, $spec->scope, $request);
@@ -958,7 +1226,7 @@ final class ImportRelationResolver
         $display = is_scalar($rawValue) ? (string) $rawValue : '';
 
         throw ValidationException::withMessages([
-            $column->getKey() => ["No matching {$column->getLabel()} found for '{$display}'."],
+            $colKey => ["No matching {$column->getLabel()} found for '{$display}'."],
         ]);
     }
 
@@ -970,6 +1238,7 @@ final class ImportRelationResolver
         ImportRelationSpec $spec,
         mixed $rawValue,
         Request $request,
+        ?ImportChunkContext $context = null,
     ): array {
         $colKey = $column->getKey();
         $label = $column->getLabel();
@@ -989,6 +1258,16 @@ final class ImportRelationResolver
             ]);
         }
 
+        if ($context !== null && isset($context->prefetchedMorphToColumns[$colKey])) {
+            if (isset($context->morphToMaps[$colKey][$alias][$lookupValue])) {
+                return $context->morphToMaps[$colKey][$alias][$lookupValue];
+            }
+
+            throw ValidationException::withMessages([
+                $colKey => ["No matching {$alias} found for '{$lookupValue}'."],
+            ]);
+        }
+
         $targetClass = $spec->morphMap[$alias];
         $targetPrototype = new $targetClass;
         $query = $targetClass::query();
@@ -1005,8 +1284,12 @@ final class ImportRelationResolver
         return [Relation::getMorphAlias($targetClass), $target->getKey()];
     }
 
-    private function resolveBelongsToForeignKey(string $colKey, ImportRelationSpec $spec, ?Model $rootModel): string
-    {
+    public function resolveBelongsToForeignKey(
+        string $colKey,
+        ImportRelationSpec $spec,
+        ?Model $rootModel,
+        ?ImportChunkContext $context = null,
+    ): string {
         if ($spec->foreignKey !== null) {
             return $spec->foreignKey;
         }
@@ -1015,36 +1298,90 @@ final class ImportRelationResolver
             return $colKey;
         }
 
+        $cacheKey = ($rootModel !== null ? $rootModel::class : '').'|'.$colKey.'|'.($spec->modelClass ?? '');
+
+        if ($context !== null && isset($context->relationFkCache[$cacheKey])) {
+            return $context->relationFkCache[$cacheKey];
+        }
+
+        if (isset($this->belongsToFkCache[$cacheKey])) {
+            $fk = $this->belongsToFkCache[$cacheKey];
+
+            if ($context !== null) {
+                $context->relationFkCache[$cacheKey] = $fk;
+            }
+
+            return $fk;
+        }
+
+        $fk = null;
+
         if ($rootModel instanceof Model) {
             $rel = $this->inspectRelation($rootModel, $colKey, BelongsTo::class);
 
             if ($rel instanceof BelongsTo) {
-                return $rel->getForeignKeyName();
+                $fk = $rel->getForeignKeyName();
             }
         }
 
-        /** @var class-string<Model> $modelClass */
-        $modelClass = $spec->modelClass;
+        if ($fk === null) {
+            /** @var class-string<Model> $modelClass */
+            $modelClass = $spec->modelClass;
+            $fk = (new $modelClass)->getForeignKey();
+        }
 
-        return (new $modelClass)->getForeignKey();
+        $this->belongsToFkCache[$cacheKey] = $fk;
+
+        if ($context !== null) {
+            $context->relationFkCache[$cacheKey] = $fk;
+        }
+
+        return $fk;
     }
 
     /**
      * @return array{0: string, 1: string}
      */
-    private function resolveMorphToColumns(ImportRelationSpec $spec, ?Model $rootModel): array
-    {
+    private function resolveMorphToColumns(
+        ImportRelationSpec $spec,
+        ?Model $rootModel,
+        ?ImportChunkContext $context = null,
+    ): array {
         $relation = (string) $spec->relation;
+        $cacheKey = ($rootModel !== null ? $rootModel::class : '').'|'.$relation.'|'.($spec->typeColumn ?? '').'|'.($spec->idColumn ?? '');
+
+        if ($context !== null && isset($context->morphToColumnCache[$cacheKey])) {
+            return $context->morphToColumnCache[$cacheKey];
+        }
+
+        if (isset($this->morphToColumnCache[$cacheKey])) {
+            $columns = $this->morphToColumnCache[$cacheKey];
+
+            if ($context !== null) {
+                $context->morphToColumnCache[$cacheKey] = $columns;
+            }
+
+            return $columns;
+        }
+
         $rel = ($spec->typeColumn === null || $spec->idColumn === null) && $rootModel instanceof Model
             ? $this->inspectRelation($rootModel, $relation, MorphTo::class)
             : null;
 
         $snake = Str::snake($relation);
 
-        return [
+        $columns = [
             $spec->typeColumn ?? $rel?->getMorphType() ?? "{$snake}_type",
             $spec->idColumn ?? $rel?->getForeignKeyName() ?? "{$snake}_id",
         ];
+
+        $this->morphToColumnCache[$cacheKey] = $columns;
+
+        if ($context !== null) {
+            $context->morphToColumnCache[$cacheKey] = $columns;
+        }
+
+        return $columns;
     }
 
     /**
@@ -1056,7 +1393,7 @@ final class ImportRelationResolver
     private function inspectRelation(Model $rootModel, string $name, string $expectedClass): ?Relation
     {
         foreach (array_values(array_unique([$name, Str::camel($name)])) as $method) {
-            if (! Column::isSafeRelationMethod($rootModel, $method)) {
+            if (! $this->isSafeRelation($rootModel, $method)) {
                 continue;
             }
 
@@ -1088,17 +1425,19 @@ final class ImportRelationResolver
         ?string $morphAlias = null,
     ): array {
         $model = new $modelClass;
-        $query = $modelClass::query();
-        $this->applyScope($query, $scope, $request, $morphAlias);
         $qualified = $model->qualifyColumn($lookupColumn);
-
         $found = [];
 
-        foreach ($query->whereIn($qualified, $tokens)->pluck($qualified) as $val) {
-            $normalized = $this->normalizeScalarLookupValue($val);
+        foreach (array_chunk($tokens, self::WHERE_IN_CHUNK_SIZE) as $batch) {
+            $query = $modelClass::query();
+            $this->applyScope($query, $scope, $request, $morphAlias);
 
-            if ($normalized !== null) {
-                $found[$normalized] = true;
+            foreach ($query->whereIn($qualified, $batch)->pluck($qualified) as $val) {
+                $normalized = ScalarNormalizer::toNullableString($val);
+
+                if ($normalized !== null) {
+                    $found[$normalized] = true;
+                }
             }
         }
 
@@ -1120,29 +1459,34 @@ final class ImportRelationResolver
             return;
         }
 
+        $signature = $this->scopeSignatureCache[$scope] ??= $this->detectScopeSignature($scope);
+
+        match ($signature) {
+            self::SCOPE_QUERY_ONLY => $scope($query),
+            self::SCOPE_QUERY_REQUEST => $scope($query, $request),
+            self::SCOPE_QUERY_ALIAS => $scope($query, $morphAlias),
+            self::SCOPE_QUERY_REQUEST_ALIAS => $scope($query, $request, $morphAlias),
+            default => $scope($query, $morphAlias, $request),
+        };
+    }
+
+    private function detectScopeSignature(Closure $scope): int
+    {
         $params = (new ReflectionFunction($scope))->getParameters();
 
         if (count($params) <= 1) {
-            $scope($query);
-
-            return;
+            return self::SCOPE_QUERY_ONLY;
         }
 
         if (count($params) === 2) {
-            if ($this->isRequestParameter($params[1])) {
-                $scope($query, $request);
-            } else {
-                $scope($query, $morphAlias);
-            }
-
-            return;
+            return $this->isRequestParameter($params[1])
+                ? self::SCOPE_QUERY_REQUEST
+                : self::SCOPE_QUERY_ALIAS;
         }
 
-        if ($this->isRequestParameter($params[1])) {
-            $scope($query, $request, $morphAlias);
-        } else {
-            $scope($query, $morphAlias, $request);
-        }
+        return $this->isRequestParameter($params[1])
+            ? self::SCOPE_QUERY_REQUEST_ALIAS
+            : self::SCOPE_QUERY_ALIAS_REQUEST;
     }
 
     /**
@@ -1160,29 +1504,46 @@ final class ImportRelationResolver
             return $createDefaults;
         }
 
+        $signature = $this->createDefaultsSignatureCache[$createDefaults] ??= $this->detectCreateDefaultsSignature($createDefaults);
+
+        $result = match ($signature) {
+            self::DEFAULTS_NO_ARGS => $createDefaults(),
+            self::DEFAULTS_REQUEST_ONLY => $createDefaults($request),
+            self::DEFAULTS_ROW_REQUEST => $createDefaults($rowAttributes, $request),
+            self::DEFAULTS_VALUE_REQUEST => $createDefaults($value, $request),
+            default => $createDefaults($value, $rowAttributes, $request),
+        };
+
+        return is_array($result) ? $result : [];
+    }
+
+    private function detectCreateDefaultsSignature(Closure $createDefaults): int
+    {
         $params = (new ReflectionFunction($createDefaults))->getParameters();
 
         if ($params === []) {
-            $result = $createDefaults();
-        } else {
-            $first = $params[0];
-            $firstType = $first->getType();
-
-            if ($this->isRequestParameter($first)) {
-                $result = $createDefaults($request);
-            } elseif (
-                ($firstType instanceof ReflectionNamedType && $firstType->getName() === 'array')
-                || ($firstType === null && in_array($first->getName(), ['row', 'rowAttributes', 'attributes'], true))
-            ) {
-                $result = $createDefaults($rowAttributes, $request);
-            } elseif (isset($params[1]) && $this->isRequestParameter($params[1])) {
-                $result = $createDefaults($value, $request);
-            } else {
-                $result = $createDefaults($value, $rowAttributes, $request);
-            }
+            return self::DEFAULTS_NO_ARGS;
         }
 
-        return is_array($result) ? $result : [];
+        $first = $params[0];
+        $firstType = $first->getType();
+
+        if ($this->isRequestParameter($first)) {
+            return self::DEFAULTS_REQUEST_ONLY;
+        }
+
+        if (
+            ($firstType instanceof ReflectionNamedType && $firstType->getName() === 'array')
+            || ($firstType === null && in_array($first->getName(), ['row', 'rowAttributes', 'attributes'], true))
+        ) {
+            return self::DEFAULTS_ROW_REQUEST;
+        }
+
+        if (isset($params[1]) && $this->isRequestParameter($params[1])) {
+            return self::DEFAULTS_VALUE_REQUEST;
+        }
+
+        return self::DEFAULTS_VALUE_ROW_REQUEST;
     }
 
     private function isRequestParameter(ReflectionParameter $parameter): bool
@@ -1301,19 +1662,7 @@ final class ImportRelationResolver
             $detachQuery->whereNotIn($related->qualifyColumn($related->getKeyName()), $keepIds);
         }
 
-        $nullable = false;
-
-        try {
-            foreach ($related->getConnection()->getSchemaBuilder()->getColumns($related->getTable()) as $col) {
-                if (($col['name'] ?? null) === $fkCol) {
-                    $nullable = (bool) ($col['nullable'] ?? false);
-
-                    break;
-                }
-            }
-        } catch (Throwable) {
-            $nullable = false;
-        }
+        $nullable = SchemaColumnCache::isColumnNullable($related->getConnection(), $related->getTable(), $fkCol);
 
         if ($nullable) {
             $updates = [$fkCol => null];
@@ -1328,30 +1677,13 @@ final class ImportRelationResolver
         }
     }
 
-    private function normalizeScalarLookupValue(mixed $val): ?string
-    {
-        if ($val instanceof BackedEnum) {
-            return (string) $val->value;
-        }
-
-        if ($val instanceof UnitEnum) {
-            return $val->name;
-        }
-
-        if (is_scalar($val)) {
-            return (string) $val;
-        }
-
-        return null;
-    }
-
     /**
      * @param  list<class-string<Relation<Model, Model, mixed>>>  $allowedTypes
      * @return Relation<Model, Model, mixed>
      */
     private function resolveValidatedRelation(Model $model, string $relation, array $allowedTypes): Relation
     {
-        if (! Column::isSafeRelationMethod($model, $relation)) {
+        if (! $this->isSafeRelation($model, $relation)) {
             throw new InvalidArgumentException("Relation method [{$relation}] is not a safe Eloquent relation on ".$model::class.'.');
         }
 
@@ -1364,5 +1696,12 @@ final class ImportRelationResolver
         }
 
         throw new InvalidArgumentException("Relation [{$relation}] on ".$model::class.' does not return an expected relation type.');
+    }
+
+    private function isSafeRelation(Model $model, string $method): bool
+    {
+        $class = $model::class;
+
+        return $this->safeRelationMethodCache[$class][$method] ??= Column::isSafeRelationMethod($model, $method);
     }
 }

@@ -4,43 +4,41 @@ declare(strict_types=1);
 
 namespace Tabula\Drivers\State;
 
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use InvalidArgumentException;
 use Tabula\Contracts\StateStore;
 use Tabula\Drivers\Preferences\PreferenceManager;
+use Tabula\Support\AbstractDriverManager;
 use Tabula\TableConfig;
 use Tabula\TabulaManager;
 
 /**
  * Resolves built-in and custom StateStore drivers for persisting table query state.
  */
-final class StateManager
+final class StateManager extends AbstractDriverManager
 {
     public function __construct(
-        private readonly ?TabulaManager $tabula = null,
+        ?TabulaManager $tabula = null,
         private readonly ?PreferenceManager $preferences = null,
-    ) {}
+    ) {
+        parent::__construct($tabula);
+    }
 
     public function driver(?string $name = null): StateStore
     {
         $driverName = $name ?? $this->configString('tabula.state.driver', 'url');
         $tabula = $this->resolveTabulaManager();
-        $extensions = $tabula->stateDriverExtensions();
-        $driverConfig = $this->driverConfig($driverName);
+        $driverConfig = $this->driverConfig('tabula.state.drivers', $driverName);
 
-        if (isset($extensions[$driverName])) {
-            $resolved = ($extensions[$driverName])(Container::getInstance(), $driverConfig);
+        $custom = $this->resolveCustomExtension(
+            $tabula->stateDriverExtensions(),
+            $driverName,
+            StateStore::class,
+            'state driver',
+            $driverConfig,
+        );
 
-            if (! $resolved instanceof StateStore) {
-                throw new InvalidArgumentException(sprintf(
-                    'Custom state driver [%s] must implement %s.',
-                    $driverName,
-                    StateStore::class,
-                ));
-            }
-
-            return $resolved;
+        if ($custom !== null) {
+            return $custom;
         }
 
         return match ($driverName) {
@@ -65,54 +63,5 @@ final class StateManager
     public function resolveForTable(TableConfig $config): StateStore
     {
         return $this->driver($config->getStateDriver());
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private function driverConfig(string $driverName): array
-    {
-        $repo = $this->resolveConfig();
-
-        if ($repo === null) {
-            return [];
-        }
-
-        $cfg = $repo->get("tabula.state.drivers.{$driverName}", []);
-
-        return is_array($cfg) ? $cfg : [];
-    }
-
-    private function configString(string $key, string $default): string
-    {
-        $value = $this->resolveConfig()?->get($key, $default);
-
-        return is_string($value) && $value !== '' ? $value : $default;
-    }
-
-    private function resolveConfig(): ?ConfigRepository
-    {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return null;
-        }
-
-        $repo = $container->make('config');
-
-        return $repo instanceof ConfigRepository ? $repo : null;
-    }
-
-    private function resolveTabulaManager(): TabulaManager
-    {
-        if ($this->tabula !== null) {
-            return $this->tabula;
-        }
-
-        $container = Container::getInstance();
-
-        return $container->bound(TabulaManager::class)
-            ? $container->make(TabulaManager::class)
-            : new TabulaManager($container);
     }
 }
