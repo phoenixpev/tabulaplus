@@ -95,8 +95,13 @@ const {
     toggleRowSelection,
     triggerAction,
     submitQuickCreate,
+    // Batch edits & chunked virtualization
     stageCellChange,
     commitBatchChanges,
+    virtualWindow,
+    scrollToRow,
+    remeasure,
+    virtualChunkStats,
 } = useServerTable(() => props.ordersTable, {
     syncUrl: true,
     precognition: true,
@@ -104,7 +109,10 @@ const {
 })
 ```
 
-All supporting composables (`useTableActions`, `useComponentInteractions`, `useBatchCellEditing`, `useRowLocking`, `useEchoBroadcast`, `useTableExport`, `useTableImport`, `useTableLinkBus`, `useFederatedTableSearch`, `UrlStateCoordinator`) and Intl/currency formatters (`formatDate`, `formatMoney`, `formatNumber`, `getCurrencyExponent`, `majorToMinorUnits`, `minorToMajorInputString`) are re-exported directly from `@tabula/headless`.
+All supporting composables (`useTableActions`, `useComponentInteractions`, `useBatchCellEditing`, `useRowLocking`, `useEchoBroadcast`, `useTableExport`, `useTableImport`, `useTableLinkBus`, `useFederatedTableSearch`, `useClientPreferences`, `useUrlStateCoordinator`, `UrlStateCoordinator`, `useDialogFocusTrap`) and Intl/currency formatters (`formatDate`, `formatMoney`, `formatNumber`, `getCurrencyExponent`, `majorToMinorUnits`, `minorToMajorInputString`) are re-exported directly from `@tabula/headless`.
+
+- **Virtualized table helpers:** `virtualWindow` tracks the visible `{ start, end, total }` window, `scrollToRow(index)` scrolls even in proportional/scaled mode, `remeasure()` forces immediate re-measurement after un-observed height changes (such as late-loading images or external CSS), and `virtualChunkStats` exposes `{ loadedChunks, inflight, cachedRows }`.
+- **Schema-drift column reconciliation (`reconcileColumnState`):** Whenever `onPayload` receives an updated `payload.schema`, `useServerTable` reconciles client `columnVisibility`, `columnOrder`, `columnPinning`, and `columnSizing` against incoming columns—keeping non-toggleable visible columns visible (`!col.toggleable && !col.hidden_by_default`), initializing newly added columns from `!col.hidden_by_default`, dropping deleted columns from `columnOrder`, filtering `columnPinning` to `pinnable === true`, and clamping persisted widths to `[col.min_width ?? 40, col.max_width ?? 2000]`.
 
 ---
 
@@ -121,23 +129,35 @@ All supporting composables (`useTableActions`, `useComponentInteractions`, `useB
     :views="{ 'app:custom-view': CustomView }"
     :ui="{ root: 'my-table-shell' }"
     variant="default"
+    :skeleton-rows="8"
+    :skeleton-columns="6"
+    :top-scrollbar="true"
+    :max-height="'520px'"
     @row-click="(row, event) => console.log(row._key)"
     @action="(event) => console.log(event.action, event.scope)"
     @error="(error) => reportError(error)"
 />
 ```
 
-- Pass `:initial="undefined"` with `#loading` to customize loading state (defaults to `<TableSkeleton>`).
+- Pass `:initial="undefined"` with `#loading` to customize loading state (defaults to `<TableSkeleton>`, whose `rows` defaults to `10`, `columns` defaults to `5`, and optional `maxHeight` locks height to prevent layout jump).
+- Pass `:top-scrollbar` or `:max-height` on `<DataTable>` to override server `TableConfig::topScrollbar()` / `maxHeight()` settings per instance. When `virtualize()` is enabled and neither `:max-height` nor `schema.max_height` is set, `<DataTableContent>` defaults `effectiveMaxHeight` to `'600px'`.
 - Set `variant="embedded"` when nesting inside nested sub-tables or borderless cards.
 
 ### Typed Scoped Slots
 
 - **Dynamic per-key slots:** `#cell-{columnKey}`, `#header-{columnKey}`, `#filter-{filterKey}`, `#summary-{columnKey}`, `#chart-{seriesKey}`.
-- **Structural slots:** `#loading`, `#tabs`, `#toolbar`, `#toolbar-actions`, `#filters`, `#filter-chips`, `#bulk-bar`, `#quick-create`, `#mobile-card`, `#row-detail`, `#row-actions`, `#empty`, `#error`, `#pagination`.
+- **Structural slots:** `#loading`, `#tabs`, `#toolbar`, `#toolbar-actions`, `#filters`, `#filter-chips`, `#bulk-bar`, `#quick-create`, `#mobile-card`, `#row-detail`, `#row-actions`, `#empty`, `#error`, `#pagination` *(note: `#scroll-footer` is defined on internal `<TableGrid>` to host the infinite-scroll sentinel inside `DataTableContent`, not forwarded on `<DataTable>`)*.
 
 ### Drag Column Resize, Drag Reorder & Stable `data-tabula-*` Hooks
 
-`<TableGrid>` wires native pointer drag-resize handles (`data-tabula-resize-handle`), drag column reordering (`data-tabula-draggable-column`), and deterministic DOM attributes across every widget (`data-tabula-table`, `data-tabula-theme`, `data-tabula-row`, `data-tabula-cell`, `data-tabula-row-flash`, `data-tabula-toolbar`, `data-tabula-filter`, `data-tabula-bulk-bar`, `data-tabula-batch-bar`, `data-tabula-pagination`, `data-tabula-stop-row-click`, and more) for styling and Playwright E2E selectors.
+`<TableGrid>` wires native pointer drag-resize handles (`data-tabula-resize-handle`), drag column reordering (`data-tabula-draggable-column`), and deterministic DOM attributes across every widget (`data-tabula-table`, `data-tabula-scroll-container`, `data-tabula-theme`, `data-tabula-pin-edge="start|end"`, `data-tabula-row`, `data-tabula-cell`, `data-tabula-row-flash`, `data-tabula-loading-rows="true"` with `inert`/`opacity-0` live cell wrappers and `[data-tabula-cell-skeleton]` overlays during row refetches, `[data-tabula-skeleton-row]`, `[data-tabula-load-more-skeleton]`, `data-tabula-virtual-index`, `data-tabula-virtual-skeleton`, `data-tabula-infinite-sentinel`, `data-tabula-multiselect-overflow-trigger`, `data-tabula-multiselect-modal`, `data-tabula-toolbar`, `data-tabula-filter`, `data-tabula-bulk-bar`, `data-tabula-batch-bar`, `data-tabula-pagination`, `data-tabula-stop-row-click`, and more) for styling and Playwright E2E selectors.
+
+### Infinite Scroll, Scaled Virtualization, Multi-Pinning & IME Guard
+
+- **Infinite scroll (`autoLoadOnScroll`):** When `PaginationMode::LoadMore` and `$config->autoLoadOnScroll(true)` are enabled, `DataTableContent` renders `[data-tabula-infinite-sentinel]` (inside `<TableGrid>` `#scroll-footer` when `maxHeight` is set, otherwise directly beneath the table) and observes it via `IntersectionObserver` (`rootMargin: '200px 0px'`).
+- **Variable-height scaled virtualization:** On `TableConfig::virtualize()` tables, the internal `useVirtualMeasurement` composable measures real rendered row + expanded-detail heights into a bounded cache (`MAX_CACHED_HEIGHTS = 3000`, `CACHE_KEEP_RADIUS = 1000`, `HEIGHT_EPSILON = 0.5`), while `virtualScroll.ts` caps physical height at `MAX_VIRTUAL_SCROLL_HEIGHT` (`10,000,000px`), stabilizes scroll offsets via `stickyAnchor` (`computeVirtualLayout()`), normalizes wheel steps (`normalizeWheelDeltaY` / `computeScaledWheelStep`), and disables native scroll anchoring (`overflowAnchor: 'none'`).
+- **Multi-column sticky pinning (`gridPinning.ts`):** `computePinnedLayout()` accumulates `insetInlineStart` / `insetInlineEnd` offsets across leading utility columns (`reorder`, `rowPinning`, `selection`, `expanding`), multiple start-pinned columns, multiple end-pinned columns, and trailing `rowActions`, keeping multi-pinned headers, filter rows, cells, and `<tfoot>` summaries aligned with `[data-tabula-pin-edge="start"|"end"]`.
+- **IME search guard:** `<TableToolbar>` coordinates `isSearchComposing`, `localSearchText`, `compositionstart`/`compositionend`, and `InputEvent.isComposing` so intermediate CJK/IME keystrokes never trigger premature server queries.
 
 ---
 
@@ -157,9 +177,10 @@ Override `--color-tabula-*` and `--radius-tabula` CSS custom properties declared
 }
 ```
 
-Package-bundled themes:
+Package-bundled themes & header density tokens:
 - **`'default'`** — bordered card container with subtle header surface and shadow.
-- **`'minimal'`** (`$config->theme('minimal')`) — borderless transparent container (`MINIMAL_THEME_UI` + `[data-tabula-theme="minimal"]`) suited for embedded panels and dense tables.
+- **`'minimal'`** (`$config->theme('minimal')`) — borderless transparent container (`MINIMAL_THEME_UI` + `[data-tabula-theme="minimal"]`) suited for embedded panels and dense tables; `<thead>` renders borderless/transparent (switching to `bg-tabula-surface` only when sticky `maxHeight` is active).
+- **Compact `<thead>` density tokens (`DENSITY_TOKENS` in `utils/gridLayout.ts`):** `compact` (`px-3 py-1.5 text-[11px]`, `min-h-6` sort button) and `minimal` (`px-1.5 py-1 text-[11px]`, `min-h-6` sort button) tighten header chrome compared to `comfortable` and `spacious`.
 
 Dark mode follows Tailwind v4 `@variant dark` (`:root`), flipping surface, border, text, muted, accent, and danger tokens automatically. RTL (`dir="rtl"`) switches automatically for `tabula.localization.rtl_locales` (`ar`, `he`, `fa`, `ur`) using logical Tailwind utilities (`text-start`, `ps-*`, `pe-*`).
 

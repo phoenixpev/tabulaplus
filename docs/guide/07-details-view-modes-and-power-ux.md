@@ -72,6 +72,14 @@ Declare alternate presentations via `AbstractTable::viewModes()`. Tabula lazy-lo
 - Both PHP queries and Vue view components (`compareRowsChronologically()`) sort rows chronologically by `dateColumn` ascending (and `endDateColumn` as secondary tie-breaker).
 - Interactive drag-move (`KanbanView::onMove`) and drag-reschedule (`CalendarView::onReschedule`) submit `POST {uri}/set` with `operation: 'view_mode_action'` and return `ComponentInteractionResult` (`updated($row)`, `refreshTable()`, or `none()->status('warning')->message(...)`).
 
+### Grid Card Pagination (`GridView`)
+
+`GridView` supports row-aligned card pagination helpers that keep card rows flush across responsive breakpoints:
+
+- `itemsPerRow(int $count, ?int $sm = null, ?int $md = null, ?int $lg = null)` clamps card column counts to `1..6`.
+- `rowsPerPageOptions(array $options)` *(defaults to `[2, 3, 4, 6]`)* filters candidate row counts against `rows * items_per_row <= $config->getMaxPerPage()`, and `defaultRowsPerPage(int $rows)` selects the initial row count.
+- When `mode !== 'none'`, the wire `meta.grid_pagination` object exposes `items_per_row`, `rows_per_page`, `rows_per_page_options`, and `items_per_page`, while `<TablePagination>` labels per-page choices as `"{rows} ({items} items)"`.
+
 ---
 
 ## Row Grouping (`RowGroup`) & Chart Strip (`ChartSeries`)

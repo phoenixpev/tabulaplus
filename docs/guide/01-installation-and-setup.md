@@ -11,7 +11,7 @@ Shipping an interactive server table usually splits UI components into an npm ta
 - **Frontend:** `vue` `^3.5`, `@tanstack/vue-table` `^9.3`
 - **Transport peers:** `@tanstack/vue-query` `^5.108` *(default transport)* and/or `@inertiajs/vue3` `^2.0 | ^3.0` *(required for `Route::table()->withPage()` and Inertia transport)*
 - **Styling:** Tailwind CSS `v4` (`@tailwindcss/vite`)
-- **Optional XLSX export:** `openspout/openspout` `^4.0 | ^5.0`
+- **Optional XLSX export & multi-sheet templates:** `openspout/openspout` `^4.0 | ^5.0`
 
 ---
 
@@ -62,7 +62,7 @@ If your application does not have Inertia installed yet, also require the server
 composer require inertiajs/inertia-laravel
 ```
 
-Optional `.xlsx` spreadsheet exports require OpenSpout:
+Optional `.xlsx` spreadsheet exports and multi-sheet `.xlsx` import templates (with `Ref_*` lookup worksheets and native Excel dropdown validation) require OpenSpout:
 
 ```bash
 composer require openspout/openspout

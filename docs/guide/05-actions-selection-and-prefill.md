@@ -31,7 +31,7 @@ Place actions in `headerActions()`, `rowActions()`, `bulkActions()`, or `RowDeta
 | **Core CRUD & UI** | `CreateAction`, `EditAction` (`fillUsing()`, `saveUsing()`), `DeleteAction` (`undoable()`), `RestoreAction`, `ForceDeleteAction`, `DuplicateAction` (`except()`, `beforeSave()`), `ToggleAction` (`attribute()`, `asTimestamp()`), `BulkEditAction` (`BulkEditField`, `saveRowUsing()`), `OpenDetailAction`, `TableModalAction` (`table()`, `presentation()`, `drawerWidth()`), `ExportSelectedAction` (`format()`) |
 | **Workflow & Approvals** | `TransitionAction` (`column()`, `from()`, `to()`, `note()`, `beforeSave()`, `afterTransition()`), `ApprovalAction` (`approveTo()`, `rejectTo()`, `reasonColumn()`, `reviewedByColumn()`, `reviewedAtColumn()`, `notify()`, `audit()`) |
 | **Integrations & Background** | `RelationAction` (`relation()`, `attach()` \| `detach()` \| `sync()`, `options()`), `NotificationAction` (`notification()`, `to()`), `MailAction` (`mailable()`, `to()`, `queued()`), `WebhookAction` (`webhookUrl()`, `method()`, `secret()`, `payload()`, `timeout()`, `retry()`), `PipelineAction` (`steps()`, `continueOnError()`), `ArtisanAction` (`command()`, `allowlist()`, `commandFromInput()`), `JobAction` (`job()`, `arguments()`, `perRow()` \| `perBatch()`) |
-| **Row Utilities** | `ClipboardAction` (`copyColumn()`, `value()`), `FilterByRowAction` (`filterBy()`, `filters()`), `PrintRowAction` (`printRoute()`, `printUrl()`, `printComponent()`), `CompareRowsAction` (`minRows()`, `maxRows()`, `columns()`, `highlightDifferencesOnly()`) |
+| **Row Utilities** | `ClipboardAction` (`copyColumn()`, `value()`, `text()`), `FilterByRowAction` (`filterBy()`, `filters()`), `PrintRowAction` (`printRoute()`, `printUrl()`, `printComponent()`), `CompareRowsAction` (`minRows()`, `maxRows()`, `columns()`, `highlightDifferencesOnly()`) |
 
 ```php
 use Tabula\Actions\ActionField;
@@ -86,6 +86,7 @@ $config
 ### Queued Bulk Execution & TOCTOU Drift Protection
 
 - `BulkAction::mode(ExecutionMode::Sync | Queued | Auto)` switches automatically to `RunBulkActionJob` when matching row count reaches `queueThreshold(int)` (use `chunkSize()`, `queue()`, `queueConnection()`, and `maxRecords()` to cap fan-out).
+- **Connection-aware transactions:** Any action with `transactional(true)` executes inside a transaction on the table/query database connection (`$query->getConnection()->getName()` / `resolveTransactionConnectionName()`), preserving atomicity across multi-connection tables.
 - During `"Select all matching"`, the client includes `expected_count` in the `POST {uri}/action` body. If concurrent writes altered matching row count before confirmation, `TableActionController` returns HTTP `409` with `code: 'selection_drift'`, and `<TableActionModal>` prompts the user to confirm the updated count (`submitActionDialog(acceptDrift = true)`).
 
 ---
@@ -185,7 +186,7 @@ TablePrefill::make()
     ]);
 ```
 
-- When `withRows()` is active, `rows` serialize directly without hitting `$table->query()` on initial load; `$dynamic->is_prefilled_rows` becomes `true`, and `TableResponseCache` bypasses caching of static pre-supplied rows. Calling any subsequent interactive query (`setFilter`, `nextPage`, etc.) switches seamlessly back to live querying.
+- When `withRows()` is active, `rows` serialize directly without hitting `$table->query()` on initial load; `dynamic.prefill.rows_prefilled` becomes `true` (exposed on `useServerTable()` as `isPrefilledRows`), and `TableResponseCache` bypasses caching of static pre-supplied rows. On `PaginationMode::None` tables, iterable/`Collection`/array `withRows()` inputs return an unpaginated result (`buildUnpaginatedResult()`), or slice `range_offset`/`range_limit` into `DataSourceResult::virtualRange()` when `virtualize()` is enabled. Calling any subsequent interactive query (`setFilter`, `nextPage`, etc.) switches seamlessly back to live querying.
 - Only prefill keys matching **visible**, **authorized** columns, filters, tabs, and editable interactions survive `TableRequestValidator` sanitization (`sanitizePrefillState()`).
 
 ---
