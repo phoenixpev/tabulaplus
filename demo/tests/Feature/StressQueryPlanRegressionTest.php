@@ -7,10 +7,16 @@ namespace Tests\Feature;
 use App\Models\Stress\StressShipment;
 use App\Models\User;
 use App\Services\StressTelemetryService;
+use App\Support\StressReferenceSearch;
 use App\Tables\StressShipmentsTable;
+use App\Tables\StressVirtualizedShipmentsTable;
 use App\Tables\StressWideMatrixTable;
 use Database\Seeders\DemoShowcaseSeeder;
+use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\MySqlConnection;
+use Illuminate\Database\PostgresConnection;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Middleware\ThrottleRequests;
@@ -18,6 +24,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Inertia\Testing\AssertableInertia as Assert;
 use ReflectionMethod;
+use RuntimeException;
 use Tabula\Enums\CountStrategy;
 use Tabula\Enums\PaginationMode;
 use Tabula\Query\TableQueryEngine;
@@ -162,51 +169,62 @@ class StressQueryPlanRegressionTest extends TestCase
             $this->assertArrayHasKey('total_ms', $t['waterfall']);
         }
 
-        // Prefix search uses stress_shipments_ref_nocase_idx without falling back to FULL_SCAN.
-        $prefixRun = $telemetry->profileTable(
+        // Prefix and substring searches use stress_shipments_fts (VIRTUAL TABLE INDEX) without falling back to FULL_SCAN.
+        foreach ([
+            'shipments' => [$table, $request, $cursorConfig],
+            'wide' => [app(StressWideMatrixTable::class), Request::create('/demo/stress-test/wide-matrix', 'GET'), null],
+            'virtualized' => [app(StressVirtualizedShipmentsTable::class), Request::create('/demo/stress-test/virtualized', 'GET'), null],
+        ] as $tableLabel => [$targetTable, $targetRequest, $targetConfig]) {
+            foreach (['SHP-0001', '1049994'] as $term) {
+                $searchRun = $telemetry->profileTable(
+                    $targetTable,
+                    new TableQueryState(perPage: 20, sort: [new SortClause('id', 'desc')], search: $term),
+                    $targetRequest,
+                    $targetConfig,
+                );
+                $this->assertNotSame(
+                    StressTelemetryService::PLAN_FULL_SCAN,
+                    $searchRun['telemetry']['worst_plan'],
+                    "Expected non-FULL_SCAN plan for [{$tableLabel}] search [{$term}].",
+                );
+                $primaryQueries = array_values(array_filter(
+                    $searchRun['telemetry']['queries'],
+                    static fn (array $q): bool => $q['plan_scope'] === 'primary',
+                ));
+                $this->assertNotEmpty($primaryQueries);
+                $this->assertTrue($primaryQueries[0]['uses_index']);
+                $this->assertStringContainsString('MATCH', $primaryQueries[0]['sql']);
+                $planSummary = implode("\n", $primaryQueries[0]['plan_lines']);
+                $this->assertStringContainsString('stress_shipments_fts', $planSummary);
+                $this->assertStringContainsString('VIRTUAL TABLE INDEX', $planSummary);
+            }
+        }
+
+        // 1-2 char terms fall back cleanly to LIKE ... ESCAPE '!'.
+        $shortRun = $telemetry->profileTable(
             $table,
-            new TableQueryState(perPage: 25, sort: [new SortClause('id', 'desc')], search: 'SHP-0001'),
+            new TableQueryState(perPage: 25, sort: [new SortClause('id', 'desc')], search: '01'),
             $request,
             $cursorConfig,
         );
-        $this->assertNotSame(StressTelemetryService::PLAN_FULL_SCAN, $prefixRun['telemetry']['worst_plan']);
-        $primaryPrefixQueries = array_values(array_filter(
-            $prefixRun['telemetry']['queries'],
+        $primaryShortQueries = array_values(array_filter(
+            $shortRun['telemetry']['queries'],
             static fn (array $q): bool => $q['plan_scope'] === 'primary',
         ));
-        $this->assertNotEmpty($primaryPrefixQueries);
-        $this->assertTrue($primaryPrefixQueries[0]['uses_index']);
-        $this->assertStringContainsString("ESCAPE '!'", $primaryPrefixQueries[0]['sql']);
-        $this->assertStringContainsString('stress_shipments_ref_nocase_idx', implode("\n", $primaryPrefixQueries[0]['plan_lines']));
+        $this->assertNotEmpty($primaryShortQueries);
+        $this->assertStringContainsString("ESCAPE '!'", $primaryShortQueries[0]['sql']);
+        $this->assertStringNotContainsString('MATCH', $primaryShortQueries[0]['sql']);
 
-        // Prefix search escapes !, %, _ via ESCAPE '!' on both StressShipmentsTable and StressWideMatrixTable.
-        $wildcardShipments = $this->table(StressShipmentsTable::class)
-            ->search('SHP-0001%')
-            ->perPage(25)
-            ->get()
-            ->assertOk();
-        $this->assertCount(0, $wildcardShipments->rows());
-
-        $widePrefixRun = $telemetry->profileTable(
-            app(StressWideMatrixTable::class),
-            new TableQueryState(perPage: 20, sort: [new SortClause('id', 'desc')], search: 'SHP-0001'),
-            Request::create('/demo/stress-test/wide-matrix', 'GET'),
-        );
-        $primaryWidePrefix = array_values(array_filter(
-            $widePrefixRun['telemetry']['queries'],
-            static fn (array $q): bool => $q['plan_scope'] === 'primary',
-        ));
-        $this->assertNotEmpty($primaryWidePrefix);
-        $this->assertTrue($primaryWidePrefix[0]['uses_index']);
-        $this->assertStringContainsString("ESCAPE '!'", $primaryWidePrefix[0]['sql']);
-        $this->assertStringContainsString('stress_shipments_ref_nocase_idx', implode("\n", $primaryWidePrefix[0]['plan_lines']));
-
-        $wildcardWide = $this->table(StressWideMatrixTable::class)
-            ->search('SHP_0001')
-            ->perPage(20)
-            ->get()
-            ->assertOk();
-        $this->assertCount(0, $wildcardWide->rows());
+        // LIKE wildcards (>=3 chars and 1 char) and FTS5 special syntax execute safely with 0 false matches.
+        foreach (['SHP-0001%', 'SHP_0001', '%', '_', '!', '"OR NOT *', 'SHP"0001'] as $safeTerm) {
+            foreach ([StressShipmentsTable::class, StressWideMatrixTable::class, StressVirtualizedShipmentsTable::class] as $tableClass) {
+                $safeRes = $this->table($tableClass)
+                    ->search($safeTerm)
+                    ->get()
+                    ->assertOk();
+                $this->assertCount(0, $safeRes->rows(), "Expected 0 rows for [{$tableClass}] search [{$safeTerm}].");
+            }
+        }
 
         // Repeated profileCallable invocations keep exact query count = 1 (no listener leak) & truncate bindings safely.
         $longBinding = str_repeat('z', 200);
@@ -249,6 +267,46 @@ class StressQueryPlanRegressionTest extends TestCase
             $telemetry->classifySqlitePlan([
                 'SCAN stress_shipments',
             ])['plan_badge'],
+        );
+        $this->assertSame(
+            [
+                'plan_badge' => StressTelemetryService::PLAN_INDEX_SEEK,
+                'uses_index' => true,
+            ],
+            $telemetry->classifySqlitePlan([
+                'SCAN stress_shipments_fts VIRTUAL TABLE INDEX 0:M0',
+                'SEARCH stress_shipments USING INTEGER PRIMARY KEY (rowid=?)',
+            ]),
+        );
+        $this->assertSame(
+            [
+                'plan_badge' => StressTelemetryService::PLAN_INDEX_SEEK,
+                'uses_index' => true,
+            ],
+            $telemetry->classifySqlitePlan([
+                'CO-ROUTINE tabula_count_cap',
+                'SCAN stress_shipments_fts VIRTUAL TABLE INDEX 0:M1',
+                'SCAN tabula_count_cap',
+            ]),
+        );
+        $this->assertSame(
+            [
+                'plan_badge' => StressTelemetryService::PLAN_FULL_SCAN,
+                'uses_index' => false,
+            ],
+            $telemetry->classifySqlitePlan([
+                'SCAN stress_shipments_fts VIRTUAL TABLE INDEX 0:',
+            ]),
+        );
+        $this->assertSame(
+            [
+                'plan_badge' => StressTelemetryService::PLAN_FULL_SCAN,
+                'uses_index' => false,
+            ],
+            $telemetry->classifySqlitePlan([
+                'SCAN stress_shipments_fts VIRTUAL TABLE INDEX 0:',
+                'SEARCH stress_shipments USING INTEGER PRIMARY KEY (rowid=?)',
+            ]),
         );
 
         // Read-only EXPLAIN guard skips non-SELECT / stacked statements while supporting WITH CTEs.
@@ -820,6 +878,143 @@ class StressQueryPlanRegressionTest extends TestCase
             'table' => 'shipments',
             'filters' => ['status' => 'nonexistent_status'],
         ])->assertUnprocessable();
+    }
+
+    public function test_fts5_substring_prefix_special_syntax_and_sync_triggers_across_all_stress_tables(): void
+    {
+        $this->seedStressRows(120);
+        Artisan::call('demo:seed-stress', [
+            '--adversarial' => true,
+            '--rows' => 0,
+        ]);
+
+        $template = StressShipment::query()->orderBy('id')->firstOrFail();
+        $nowStr = now('UTC')->format('Y-m-d H:i:s');
+
+        $createFixture = static function (string $referenceCode) use ($template, $nowStr): StressShipment {
+            return StressShipment::query()->create([
+                'reference_code' => $referenceCode,
+                'organization_id' => $template->organization_id,
+                'warehouse_id' => $template->warehouse_id,
+                'carrier_id' => $template->carrier_id,
+                'status' => 'in_transit',
+                'priority' => 'standard',
+                'service_tier' => 'standard',
+                'declared_value_cents' => 10000,
+                'weight_grams' => 1000,
+                'risk_score' => 20,
+                'is_insured' => true,
+                'requires_signature' => false,
+                'metadata' => ['incoterms' => 'DDP'],
+                'dispatched_at' => $nowStr,
+            ]);
+        };
+
+        $createFixture('SHP-1049994');
+        $createFixture('SHP-0001001');
+        $quotedFixture = $createFixture('SHP"0001');
+        $ftsSyntaxFixture = $createFixture('X"OR NOT *');
+
+        foreach ([
+            StressShipmentsTable::class,
+            StressWideMatrixTable::class,
+            StressVirtualizedShipmentsTable::class,
+        ] as $tableClass) {
+            // Substring numeric match (1049994 -> SHP-1049994)
+            $subRes = $this->table($tableClass)->search('1049994')->get()->assertOk();
+            $this->assertSame(['SHP-1049994'], array_map(static fn (array $r): mixed => $r['cells']['reference_code'], $subRes->rows()));
+
+            // Mid-string substring match (000010 -> SHP-0000010 + SHP-0000101..SHP-0000109 = 10 active rows)
+            $midRes = $this->table($tableClass)->search('000010')->get()->assertOk();
+            $this->assertCount(10, $midRes->rows());
+            foreach ($midRes->rows() as $row) {
+                $this->assertStringContainsString('000010', (string) $row['cells']['reference_code']);
+            }
+
+            // Case-insensitive mid-token substring match (adv -> 11 active SHP-ADV-* rows)
+            $advRes = $this->table($tableClass)->search('adv')->get()->assertOk();
+            $this->assertCount(11, $advRes->rows());
+            foreach ($advRes->rows() as $row) {
+                $this->assertStringContainsString('ADV', (string) $row['cells']['reference_code']);
+            }
+
+            // Prefix match (SHP-0001 -> SHP-0001001)
+            $prefixRes = $this->table($tableClass)->search('SHP-0001')->get()->assertOk();
+            $this->assertSame(['SHP-0001001'], array_map(static fn (array $r): mixed => $r['cells']['reference_code'], $prefixRes->rows()));
+
+            // 2-char LIKE fallback ('01') returns accurate matches
+            $twoCharRes = $this->table($tableClass)->search('01')->get()->assertOk();
+            $this->assertNotEmpty($twoCharRes->rows());
+            foreach ($twoCharRes->rows() as $row) {
+                $this->assertStringContainsString('01', (string) $row['cells']['reference_code']);
+            }
+
+            // FTS5 special characters and operators match literally without syntax errors
+            $quoteMatch = $this->table($tableClass)->search('SHP"0001')->get()->assertOk();
+            $this->assertSame(['SHP"0001'], array_map(static fn (array $r): mixed => $r['cells']['reference_code'], $quoteMatch->rows()));
+
+            $operatorMatch = $this->table($tableClass)->search('"OR NOT *')->get()->assertOk();
+            $this->assertSame(['X"OR NOT *'], array_map(static fn (array $r): mixed => $r['cells']['reference_code'], $operatorMatch->rows()));
+        }
+
+        // Empty/whitespace search is a no-op and returns unfiltered rows.
+        $blankRes = $this->table(StressShipmentsTable::class)->search('   ')->perPage(15)->get()->assertOk();
+        $this->assertCount(15, $blankRes->rows());
+
+        // EXPLAIN endpoint uses stress_shipments_fts VIRTUAL TABLE INDEX without FULL_SCAN across all 3 stress tables.
+        foreach (['shipments', 'wide', 'virtualized'] as $tableKey) {
+            $explain = $this->postJson('/demo/stress-test/explain', [
+                'table' => $tableKey,
+                'search' => '1049994',
+            ])->assertOk();
+
+            $this->assertNotSame(StressTelemetryService::PLAN_FULL_SCAN, $explain->json('telemetry.worst_plan'));
+            $primaryQueries = array_values(array_filter(
+                $explain->json('telemetry.queries'),
+                static fn (array $q): bool => $q['plan_scope'] === 'primary',
+            ));
+            $this->assertNotEmpty($primaryQueries);
+            $this->assertTrue($primaryQueries[0]['uses_index']);
+            $this->assertStringContainsString('stress_shipments_fts', implode("\n", $primaryQueries[0]['plan_lines']));
+        }
+
+        // Sync triggers keep stress_shipments_fts up to date across insert, non-reference update, reference update, and hard delete.
+        $live = $createFixture('SHP-LIVE-7777');
+        $this->assertCount(1, $this->table(StressShipmentsTable::class)->search('LIVE-7777')->get()->assertOk()->rows());
+
+        $live->update(['risk_score' => 91]);
+        $this->assertCount(1, $this->table(StressShipmentsTable::class)->search('LIVE-7777')->get()->assertOk()->rows());
+
+        $live->update(['reference_code' => 'SHP-RENAMED-8888']);
+        $this->assertCount(0, $this->table(StressShipmentsTable::class)->search('LIVE-7777')->get()->assertOk()->rows());
+        $this->assertSame(['SHP-RENAMED-8888'], array_map(
+            static fn (array $r): mixed => $r['cells']['reference_code'],
+            $this->table(StressShipmentsTable::class)->search('RENAMED-8888')->get()->assertOk()->rows(),
+        ));
+
+        $live->forceDelete();
+        $quotedFixture->forceDelete();
+        $ftsSyntaxFixture->forceDelete();
+        $this->assertCount(0, $this->table(StressShipmentsTable::class)->search('RENAMED-8888')->get()->assertOk()->rows());
+
+        DB::connection('stress')->statement("INSERT INTO stress_shipments_fts(stress_shipments_fts) VALUES('integrity-check')");
+
+        // Empty/whitespace terms add no SQL predicates, and non-SQLite drivers use escaped LIKE fallback.
+        $emptyQuery = StressShipment::query();
+        StressReferenceSearch::apply($emptyQuery, '   ');
+        $this->assertSame([], $emptyQuery->getQuery()->wheres);
+
+        $pgConn = new PostgresConnection(static fn () => throw new RuntimeException('unused'), config: ['driver' => 'pgsql']);
+        $pgQuery = (new EloquentBuilder(new QueryBuilder($pgConn)))->setModel(new StressShipment);
+        StressReferenceSearch::apply($pgQuery, '104%99_4!');
+        $this->assertStringContainsString("LOWER(\"stress_shipments\".\"reference_code\") LIKE LOWER(?) ESCAPE '!'", $pgQuery->toSql());
+        $this->assertSame(['%104!%99!_4!!%'], $pgQuery->getBindings());
+
+        $mysqlConn = new MySqlConnection(static fn () => throw new RuntimeException('unused'), config: ['driver' => 'mysql']);
+        $mysqlQuery = (new EloquentBuilder(new QueryBuilder($mysqlConn)))->setModel(new StressShipment);
+        StressReferenceSearch::apply($mysqlQuery, '104%99_4!');
+        $this->assertStringContainsString("`stress_shipments`.`reference_code` LIKE ? ESCAPE '!'", $mysqlQuery->toSql());
+        $this->assertSame(['%104!%99!_4!!%'], $mysqlQuery->getBindings());
     }
 
     private function seedStressRows(int $rows): void

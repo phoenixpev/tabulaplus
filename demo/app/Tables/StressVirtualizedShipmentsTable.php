@@ -7,6 +7,7 @@ namespace App\Tables;
 use App\Models\Stress\StressCarrier;
 use App\Models\Stress\StressShipment;
 use App\Models\Stress\StressTag;
+use App\Support\StressReferenceSearch;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -27,7 +28,6 @@ use Tabula\Components\Cells\EditableNumberCell;
 use Tabula\Components\Cells\SelectCell;
 use Tabula\Enums\CountStrategy;
 use Tabula\Enums\PinPosition;
-use Tabula\Enums\SearchMode;
 use Tabula\Enums\TransportMode;
 use Tabula\Filters\MultiSelectFilter;
 use Tabula\Filters\NumberRangeFilter;
@@ -133,23 +133,7 @@ final class StressVirtualizedShipmentsTable extends AbstractTable
 
     public function search(): ?SearchConfig
     {
-        return SearchConfig::make()
-            ->columns(['reference_code'])
-            ->mode(SearchMode::StartsWith)
-            ->placeholder('Prefix search reference (e.g. SHP-0999)...')
-            ->query(static function (Builder $query, string $term): void {
-                $escaped = strtr($term, ['!' => '!!', '%' => '!%', '_' => '!_']);
-                $qualified = $query->getModel()->qualifyColumn('reference_code');
-                $wrapped = $query->getQuery()->getGrammar()->wrap($qualified);
-
-                if ($query->getConnection()->getDriverName() === 'pgsql') {
-                    $query->whereRaw("LOWER({$wrapped}) LIKE LOWER(?) ESCAPE '!'", ["{$escaped}%"]);
-
-                    return;
-                }
-
-                $query->whereRaw("{$wrapped} LIKE ? ESCAPE '!'", ["{$escaped}%"]);
-            });
+        return StressReferenceSearch::config();
     }
 
     public function columns(): array

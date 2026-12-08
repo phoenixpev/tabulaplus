@@ -61,6 +61,17 @@ final class SeedStressDataCommand extends Command
         'stress_audit_notes_notable_idx' => 'CREATE INDEX IF NOT EXISTS stress_audit_notes_notable_idx ON stress_audit_notes (notable_type, notable_id, id)',
     ];
 
+    private const string FTS_TABLE_NAME = 'stress_shipments_fts';
+
+    private const string FTS_VIRTUAL_TABLE_DDL = "CREATE VIRTUAL TABLE IF NOT EXISTS stress_shipments_fts USING fts5(reference_code, content='stress_shipments', content_rowid='id', tokenize='trigram')";
+
+    /** @var array<string, string> */
+    private const array FTS_TRIGGERS = [
+        'stress_shipments_fts_ai' => 'CREATE TRIGGER IF NOT EXISTS stress_shipments_fts_ai AFTER INSERT ON stress_shipments BEGIN INSERT INTO stress_shipments_fts(rowid, reference_code) VALUES (new.id, new.reference_code); END',
+        'stress_shipments_fts_ad' => "CREATE TRIGGER IF NOT EXISTS stress_shipments_fts_ad AFTER DELETE ON stress_shipments BEGIN INSERT INTO stress_shipments_fts(stress_shipments_fts, rowid, reference_code) VALUES ('delete', old.id, old.reference_code); END",
+        'stress_shipments_fts_au' => "CREATE TRIGGER IF NOT EXISTS stress_shipments_fts_au AFTER UPDATE OF reference_code ON stress_shipments BEGIN INSERT INTO stress_shipments_fts(stress_shipments_fts, rowid, reference_code) VALUES ('delete', old.id, old.reference_code); INSERT INTO stress_shipments_fts(rowid, reference_code) VALUES (new.id, new.reference_code); END",
+    ];
+
     /** @var array<string, list<string>> */
     private const array PORTABLE_INDEX_COLUMNS = [
         'stress_shipments_deleted_id_idx' => ['stress_shipments', 'deleted_at, id'],
@@ -231,35 +242,51 @@ final class SeedStressDataCommand extends Command
     private function ensureSecondaryIndexes(ConnectionInterface $conn, string $driver, bool $isMemory, bool $forceAnalyze = false): int
     {
         if ($driver === 'sqlite') {
-            /** @var list<object{name: string}> $rows */
-            $rows = $conn->select("SELECT name FROM sqlite_master WHERE type = 'index'");
-            $existing = [];
+            /** @var list<object{type: string, name: string}> $rows */
+            $rows = $conn->select("SELECT type, name FROM sqlite_master WHERE type IN ('index', 'table', 'trigger')");
+            $existingIndexes = [];
+            $existingTables = [];
+            $existingTriggers = [];
 
             foreach ($rows as $row) {
-                $existing[$row->name] = true;
+                match ($row->type) {
+                    'index' => $existingIndexes[$row->name] = true,
+                    'table' => $existingTables[$row->name] = true,
+                    'trigger' => $existingTriggers[$row->name] = true,
+                    default => null,
+                };
             }
 
-            $missing = [];
+            $missingIndexes = [];
 
             foreach (self::SECONDARY_INDEXES as $name => $statement) {
-                if (! isset($existing[$name])) {
-                    $missing[$name] = $statement;
+                if (! isset($existingIndexes[$name])) {
+                    $missingIndexes[$name] = $statement;
                 }
             }
 
-            if ($missing === [] && ! $forceAnalyze) {
+            $ftsRepairCount = isset($existingTables[self::FTS_TABLE_NAME]) ? 0 : 1;
+
+            foreach (array_keys(self::FTS_TRIGGERS) as $triggerName) {
+                if (! isset($existingTriggers[$triggerName])) {
+                    $ftsRepairCount++;
+                }
+            }
+
+            if ($missingIndexes === [] && $ftsRepairCount === 0 && ! $forceAnalyze) {
                 return 0;
             }
 
             $this->configureSqlitePragmas($conn, $isMemory);
 
-            foreach ($missing as $statement) {
+            foreach ($missingIndexes as $statement) {
                 $conn->statement($statement);
             }
 
+            $this->ensureSqliteFtsIndex($conn, rebuild: true);
             $this->runAnalyze($conn, $driver);
 
-            return count($missing);
+            return count($missingIndexes) + $ftsRepairCount;
         }
 
         $created = $this->createSecondaryIndexes($conn, $driver, onlyMissing: true);
@@ -287,6 +314,10 @@ final class SeedStressDataCommand extends Command
         if ($driver === 'sqlite') {
             foreach (array_keys(self::SECONDARY_INDEXES) as $indexName) {
                 $conn->statement("DROP INDEX IF EXISTS {$indexName}");
+            }
+
+            foreach (array_keys(self::FTS_TRIGGERS) as $triggerName) {
+                $conn->statement("DROP TRIGGER IF EXISTS {$triggerName}");
             }
 
             return;
@@ -319,6 +350,8 @@ final class SeedStressDataCommand extends Command
             foreach (self::SECONDARY_INDEXES as $statement) {
                 $conn->statement($statement);
             }
+
+            $this->ensureSqliteFtsIndex($conn, rebuild: true);
 
             return count(self::SECONDARY_INDEXES);
         }
@@ -369,6 +402,19 @@ final class SeedStressDataCommand extends Command
         }
 
         return 0;
+    }
+
+    private function ensureSqliteFtsIndex(ConnectionInterface $conn, bool $rebuild = true): void
+    {
+        $conn->statement(self::FTS_VIRTUAL_TABLE_DDL);
+
+        foreach (self::FTS_TRIGGERS as $statement) {
+            $conn->statement($statement);
+        }
+
+        if ($rebuild) {
+            $conn->statement("INSERT INTO stress_shipments_fts(stress_shipments_fts) VALUES('rebuild')");
+        }
     }
 
     /**

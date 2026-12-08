@@ -12,6 +12,8 @@ use App\Models\Stress\StressTag;
 use App\Models\Stress\StressWarehouse;
 use App\Models\User;
 use App\Tables\StressShipmentsTable;
+use App\Tables\StressVirtualizedShipmentsTable;
+use App\Tables\StressWideMatrixTable;
 use Database\Seeders\DemoShowcaseSeeder;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Eloquent\Model;
@@ -340,7 +342,22 @@ class DemoStressTestShowcaseTest extends TestCase
         $this->seedStressRows(120);
         Model::preventLazyLoading(true);
 
-        // Case-insensitive StartsWith prefix search on reference_code
+        // Search schema emits contains mode and updated substring placeholder across all three stress tables.
+        foreach ([
+            '/demo/stress-test/shipments',
+            '/demo/stress-test/wide-matrix',
+            '/demo/stress-test/virtualized',
+        ] as $endpoint) {
+            $this->getJson($endpoint)
+                ->assertOk()
+                ->assertJsonPath('schema.search.mode', 'contains')
+                ->assertJsonPath('schema.search.placeholder', 'Search reference (e.g. SHP-0999 or 1049994)...')
+                ->assertJsonPath('schema.search.min_length', 1)
+                ->assertJsonPath('schema.search.max_length', 100)
+                ->assertJsonPath('schema.search.structured', false);
+        }
+
+        // Case-insensitive prefix and substring searches on reference_code across stress tables
         $prefixRes = $this->table(StressShipmentsTable::class)
             ->search('shp-000010')
             ->perPage(25)
@@ -351,6 +368,23 @@ class DemoStressTestShowcaseTest extends TestCase
         $this->assertCount(9, $prefixRes->rows());
         foreach ($prefixRes->rows() as $row) {
             $this->assertStringStartsWith('SHP-000010', (string) $row['cells']['reference_code']);
+        }
+
+        // Substring search '000010' matches SHP-0000010 plus SHP-0000101..SHP-0000109 (10 active rows) across all 3 stress tables
+        foreach ([
+            StressShipmentsTable::class,
+            StressWideMatrixTable::class,
+            StressVirtualizedShipmentsTable::class,
+        ] as $tableClass) {
+            $substringRes = $this->table($tableClass)
+                ->search('000010')
+                ->get()
+                ->assertOk();
+
+            $this->assertCount(10, $substringRes->rows());
+            foreach ($substringRes->rows() as $row) {
+                $this->assertStringContainsString('000010', (string) $row['cells']['reference_code']);
+            }
         }
 
         // Async filter options for organization_id and warehouse_id
@@ -757,6 +791,11 @@ class DemoStressTestShowcaseTest extends TestCase
             'stress_shipments_active_status_risk_id_idx',
             'stress_shipments_active_dispatched_coalesce_id_idx',
         ];
+        $expectedFtsTriggers = [
+            'stress_shipments_fts_ai',
+            'stress_shipments_fts_ad',
+            'stress_shipments_fts_au',
+        ];
 
         Artisan::call('migrate', [
             '--database' => 'stress',
@@ -769,18 +808,62 @@ class DemoStressTestShowcaseTest extends TestCase
         foreach ($expectedIndexes as $indexName) {
             $this->assertContains($indexName, $migratedIndexes, "Expected migration index [{$indexName}] to exist.");
         }
+        $this->assertContains('stress_shipments_fts', $this->stressObjectNames($conn, 'table'));
+        $migratedTriggers = $this->stressObjectNames($conn, 'trigger');
+        foreach ($expectedFtsTriggers as $triggerName) {
+            $this->assertContains($triggerName, $migratedTriggers, "Expected FTS trigger [{$triggerName}] to exist.");
+        }
 
-        // Fresh seed also retains all 4 indexes and populates sqlite_stat1 via ANALYZE.
+        // Fresh seed also retains all 4 indexes, FTS5 table + triggers, and populates sqlite_stat1 via ANALYZE.
         $this->seedStressRows(120);
         $seededIndexes = $this->stressIndexNames($conn);
         foreach ($expectedIndexes as $indexName) {
             $this->assertContains($indexName, $seededIndexes, "Expected seeded index [{$indexName}] to exist.");
         }
+        $this->assertContains('stress_shipments_fts', $this->stressObjectNames($conn, 'table'));
+        foreach ($expectedFtsTriggers as $triggerName) {
+            $this->assertContains($triggerName, $this->stressObjectNames($conn, 'trigger'));
+        }
+        // '000010' matches SHP-0000010 and SHP-0000100..SHP-0000109 (11 rows in FTS).
+        $this->assertSame(
+            11,
+            (int) $conn->selectOne('SELECT count(*) AS cnt FROM stress_shipments_fts WHERE stress_shipments_fts MATCH ?', ['"000010"'])->cnt,
+        );
 
-        // Drop secondary indexes and clear sqlite_stat1, then verify demo:seed-stress auto-recreates them + ANALYZE.
+        // Migration rollback drops triggers + virtual table, and re-migrating on populated rows rebuilds FTS5 contents.
+        $this->assertSame(0, Artisan::call('migrate:rollback', [
+            '--database' => 'stress',
+            '--path' => 'database/migrations/stress',
+            '--step' => 1,
+            '--force' => true,
+        ]));
+        $this->assertNotContains('stress_shipments_fts', $this->stressObjectNames($conn, 'table'));
+        foreach ($expectedFtsTriggers as $triggerName) {
+            $this->assertNotContains($triggerName, $this->stressObjectNames($conn, 'trigger'));
+        }
+
+        $this->assertSame(0, Artisan::call('migrate', [
+            '--database' => 'stress',
+            '--path' => 'database/migrations/stress',
+            '--force' => true,
+        ]));
+        $this->assertContains('stress_shipments_fts', $this->stressObjectNames($conn, 'table'));
+        foreach ($expectedFtsTriggers as $triggerName) {
+            $this->assertContains($triggerName, $this->stressObjectNames($conn, 'trigger'));
+        }
+        $this->assertSame(
+            11,
+            (int) $conn->selectOne('SELECT count(*) AS cnt FROM stress_shipments_fts WHERE stress_shipments_fts MATCH ?', ['"000010"'])->cnt,
+        );
+
+        // Drop secondary indexes, FTS triggers, FTS table, and clear sqlite_stat1, then verify demo:seed-stress auto-recreates them + ANALYZE.
         foreach ($expectedIndexes as $indexName) {
             $conn->statement("DROP INDEX IF EXISTS {$indexName}");
         }
+        foreach ($expectedFtsTriggers as $triggerName) {
+            $conn->statement("DROP TRIGGER IF EXISTS {$triggerName}");
+        }
+        $conn->statement('DROP TABLE IF EXISTS stress_shipments_fts');
         $conn->delete('DELETE FROM sqlite_stat1');
 
         $repairExit = Artisan::call('demo:seed-stress', [
@@ -792,16 +875,35 @@ class DemoStressTestShowcaseTest extends TestCase
         foreach ($expectedIndexes as $indexName) {
             $this->assertContains($indexName, $repairedIndexes, "Expected demo:seed-stress to recreate [{$indexName}].");
         }
+        $this->assertContains('stress_shipments_fts', $this->stressObjectNames($conn, 'table'));
+        foreach ($expectedFtsTriggers as $triggerName) {
+            $this->assertContains($triggerName, $this->stressObjectNames($conn, 'trigger'));
+        }
+        $this->assertSame(
+            11,
+            (int) $conn->selectOne('SELECT count(*) AS cnt FROM stress_shipments_fts WHERE stress_shipments_fts MATCH ?', ['"000010"'])->cnt,
+        );
         $this->assertGreaterThan(0, $conn->table('sqlite_stat1')->count());
 
-        // --ensure-indexes refreshes ANALYZE even when all indexes already exist.
+        // --ensure-indexes refreshes ANALYZE and rebuilds FTS contents even when all indexes/triggers already exist.
         $conn->delete('DELETE FROM sqlite_stat1');
+        $conn->statement("INSERT INTO stress_shipments_fts(stress_shipments_fts) VALUES('delete-all')");
+        $this->assertSame(
+            0,
+            (int) $conn->selectOne('SELECT count(*) AS cnt FROM stress_shipments_fts WHERE stress_shipments_fts MATCH ?', ['"000010"'])->cnt,
+        );
+
         $ensureExit = Artisan::call('demo:seed-stress', [
             '--rows' => 120,
             '--ensure-indexes' => true,
         ]);
         $this->assertSame(0, $ensureExit);
         $this->assertGreaterThan(0, $conn->table('sqlite_stat1')->count());
+        $this->assertSame(
+            11,
+            (int) $conn->selectOne('SELECT count(*) AS cnt FROM stress_shipments_fts WHERE stress_shipments_fts MATCH ?', ['"000010"'])->cnt,
+        );
+        $conn->statement("INSERT INTO stress_shipments_fts(stress_shipments_fts) VALUES('integrity-check')");
 
         // Verify EXPLAIN QUERY PLAN for critical 1.05M-row cursor queries uses covering indexes without temp B-tree sorts.
         $planCases = [
@@ -870,6 +972,23 @@ class DemoStressTestShowcaseTest extends TestCase
                 $this->assertSame([], array_intersect($page1Ids, $page2Ids));
             }
         }
+
+        // Single missing FTS trigger is recovered cleanly.
+        $conn->statement('DROP TRIGGER IF EXISTS stress_shipments_fts_au');
+        $this->assertSame(0, Artisan::call('demo:seed-stress', ['--rows' => 120]));
+        $this->assertContains('stress_shipments_fts_au', $this->stressObjectNames($conn, 'trigger'));
+
+        // Incremental seeding drops FTS triggers for bulk CTE speed, then restores triggers and rebuilds FTS contents.
+        $this->assertSame(0, Artisan::call('demo:seed-stress', ['--rows' => 140, '--chunk' => 100]));
+        $this->assertSame(140, StressShipment::withTrashed()->count());
+        foreach ($expectedFtsTriggers as $triggerName) {
+            $this->assertContains($triggerName, $this->stressObjectNames($conn, 'trigger'));
+        }
+        $this->assertSame(
+            1,
+            (int) $conn->selectOne('SELECT count(*) AS cnt FROM stress_shipments_fts WHERE stress_shipments_fts MATCH ?', ['"0000135"'])->cnt,
+        );
+        $conn->statement("INSERT INTO stress_shipments_fts(stress_shipments_fts) VALUES('integrity-check')");
     }
 
     public function test_bulk_assign_tag_batches_pivot_inserts_idempotently_and_bulk_dispatch_wraps_updates_in_stress_transaction(): void
@@ -962,6 +1081,17 @@ class DemoStressTestShowcaseTest extends TestCase
     {
         /** @var list<object{name: string}> $rows */
         $rows = $conn->select("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'stress_shipments'");
+
+        return array_map(static fn (object $row): string => $row->name, $rows);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function stressObjectNames(ConnectionInterface $conn, string $type): array
+    {
+        /** @var list<object{name: string}> $rows */
+        $rows = $conn->select('SELECT name FROM sqlite_master WHERE type = ?', [$type]);
 
         return array_map(static fn (object $row): string => $row->name, $rows);
     }
