@@ -8,6 +8,7 @@ import type {
 import type { TableQueryState } from '../types/state'
 import type {
     IncludeSection,
+    RowDetailPayload,
     TableInitialPayload,
     TableRefreshPayload,
     TableRow,
@@ -17,7 +18,9 @@ import {
     buildTableGetUrl,
     createBaseTransportWriteMethods,
     createConnectionFetchRange,
+    createPayloadBindings,
     insertRowIntoPayload,
+    patchRowsInPayload,
     serializeQueryStateKey,
 } from './types'
 
@@ -28,14 +31,16 @@ function isAbortError(error: unknown): boolean {
     return error instanceof Error && error.name === 'AbortError'
 }
 
+interface ConnectedFetchHandle {
+    refresh: (opts?: {
+        forceWriteConnection?: boolean | undefined
+        include?: readonly IncludeSection[] | undefined
+    }) => Promise<void>
+}
+
 export function createFetchTransport(options: FetchTransportOptions = {}): TableTransport {
     const defaultClient = options.httpClient ?? createDefaultHttpClient()
-    let activeRefresh:
-        | ((opts?: {
-              forceWriteConnection?: boolean | undefined
-              include?: readonly IncludeSection[] | undefined
-          }) => Promise<void>)
-        | null = null
+    const activeConnections = new Set<ConnectedFetchHandle>()
 
     return {
         mode: 'fetch',
@@ -61,8 +66,6 @@ export function createFetchTransport(options: FetchTransportOptions = {}): Table
                     activeController = null
                 }
             }
-
-            onScopeDispose(cancelInFlight)
 
             watch(
                 () => toValue(context.initial),
@@ -162,17 +165,34 @@ export function createFetchTransport(options: FetchTransportOptions = {}): Table
                 )
             }
 
-            activeRefresh = refresh
+            const connectionHandle: ConnectedFetchHandle = { refresh }
+            activeConnections.add(connectionHandle)
+
+            function dispose(): void {
+                cancelInFlight()
+                activeConnections.delete(connectionHandle)
+            }
+
+            onScopeDispose(dispose)
+
+            function patchRows(nextRows: readonly TBoundRow[]): void {
+                currentPayload.value = patchRowsInPayload(currentPayload.value, nextRows)
+            }
+
+            async function fetchRowDetails(
+                endpoint: string,
+                signal?: AbortSignal,
+            ): Promise<RowDetailPayload> {
+                const response = await context.httpClient.request<RowDetailPayload>({
+                    url: endpoint,
+                    method: 'GET',
+                    ...(signal !== undefined ? { signal } : {}),
+                })
+                return response.data
+            }
 
             return {
-                rows: computed(() => currentPayload.value.data),
-                dynamic: computed(() => currentPayload.value.dynamic),
-                meta: computed(() => currentPayload.value.meta),
-                summaries: computed(() => currentPayload.value.summaries),
-                groups: computed(() => currentPayload.value.groups),
-                charts: computed(() => currentPayload.value.charts),
-                debug: computed(() => currentPayload.value.debug),
-                serverState: computed(() => currentPayload.value.state),
+                ...createPayloadBindings(currentPayload),
                 isFetching: computed(() => isFetching.value),
                 isPlaceholderData: computed(
                     () => isFetching.value && currentPayload.value.data.length > 0,
@@ -180,6 +200,10 @@ export function createFetchTransport(options: FetchTransportOptions = {}): Table
                 isError: computed(() => error.value !== null),
                 error: computed(() => error.value),
                 patchRow(rowKey, nextRow) {
+                    if (nextRow._key === rowKey) {
+                        patchRows([nextRow])
+                        return
+                    }
                     currentPayload.value = {
                         ...currentPayload.value,
                         data: currentPayload.value.data.map((row) =>
@@ -187,12 +211,14 @@ export function createFetchTransport(options: FetchTransportOptions = {}): Table
                         ),
                     }
                 },
+                patchRows,
                 insertRow(row, position = 'top') {
                     currentPayload.value = insertRowIntoPayload(currentPayload.value, row, position)
                 },
                 refresh,
                 fetchRange: createConnectionFetchRange(context),
-                dispose: cancelInFlight,
+                fetchRowDetails,
+                dispose,
             }
         },
 
@@ -200,9 +226,9 @@ export function createFetchTransport(options: FetchTransportOptions = {}): Table
             forceWriteConnection?: boolean | undefined
             include?: readonly IncludeSection[] | undefined
         }): Promise<void> {
-            if (activeRefresh) {
-                await activeRefresh(refreshOptions)
-            }
+            await Promise.all(
+                Array.from(activeConnections, (conn) => conn.refresh(refreshOptions)),
+            )
         },
     }
 }

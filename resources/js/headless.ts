@@ -65,11 +65,13 @@ export {
     buildRowDetailsUrl,
     buildTableGetUrl,
     createBaseTransportWriteMethods,
+    createPayloadBindings,
     generateIdempotencyKey,
+    patchRowsInPayload,
     triggerBlobDownload,
     triggerUrlDownload,
 } from './transports/types'
-export type { BuildQueryParamsOptions } from './transports/types'
+export type { BuildQueryParamsOptions, PayloadBindings } from './transports/types'
 export { createDefaultHttpClient } from './transports/httpClient'
 export { createFetchTransport } from './transports/fetchTransport'
 export { createInertiaTransport } from './transports/inertiaTransport'

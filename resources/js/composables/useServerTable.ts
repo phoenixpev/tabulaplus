@@ -50,8 +50,7 @@ import {
     translate,
 } from '../formatters'
 import { useTabulaContext } from '../plugin'
-import { resolveRegisteredCellComponent } from '../registry/componentRegistry'
-import { resolveRegisteredViewModeComponent } from '../registry/viewModeRegistry'
+import { resolveComponentFromRegistries } from '../registry/unwrapComponent'
 import { createDefaultHttpClient } from '../transports/httpClient'
 import { resolveTransport } from '../transports/resolveTransport'
 import {
@@ -132,6 +131,9 @@ import { useTableExport } from './useTableExport'
 import { useTableImport } from './useTableImport'
 import { tableLinkBus } from './useTableLinkBus'
 import { parseUrlQueryState, useUrlStateCoordinator } from './useUrlStateCoordinator'
+
+const warnedMissingCellKeys = new Set<string>()
+const warnedMissingViewKeys = new Set<string>()
 
 export const serverTableFeatures: ServerTableFeatures = tableFeatures({
     rowPaginationFeature,
@@ -904,6 +906,10 @@ export function useServerTable<
         },
     })
 
+    onScopeDispose(() => {
+        rawConnection.dispose?.()
+    })
+
     const virtualTotal = computed<number>(() => {
         if (isLinkedEmpty.value) {
             return 0
@@ -1065,43 +1071,94 @@ export function useServerTable<
         ensureChunksForRange(nextRange.renderStart, nextRange.renderEnd)
     }
 
-    const connection: TransportConnection<TableRow<TCells>> = {
-        ...rawConnection,
-        patchRow(rowKey, nextRow) {
-            rawConnection.patchRow(rowKey, nextRow)
-            if (isVirtualized.value) {
-                const cSize = virtualChunkSize.value
-                let patchedAny = false
-                for (const [chunkIdx, chunkRows] of chunkCache.entries()) {
-                    const rowIdx = chunkRows.findIndex((row) => row._key === rowKey)
-                    if (rowIdx >= 0) {
-                        chunkCache.set(
-                            chunkIdx,
-                            chunkRows.map((row) => (row._key === rowKey ? nextRow : row)),
-                        )
+    function applyPatchedRowsLocally(
+        updatesByKey: ReadonlyMap<string, TableRow<TCells>>,
+    ): void {
+        if (isVirtualized.value) {
+            const cSize = virtualChunkSize.value
+            let patchedAny = false
+            for (const [chunkIdx, chunkRows] of chunkCache.entries()) {
+                let chunkChanged = false
+                const nextChunk = chunkRows.map((row, rowIdx) => {
+                    const replacement = updatesByKey.get(row._key)
+                    if (replacement !== undefined) {
+                        chunkChanged = true
                         registeredScroller?.invalidateMeasurement?.({
                             index: chunkIdx * cSize + rowIdx,
                         })
-                        patchedAny = true
+                        return replacement
                     }
-                }
-                if (patchedAny) {
-                    chunkCacheVersion.value++
-                }
-            }
-            if (accumulatedRows.value.some((row) => row._key === rowKey)) {
-                accumulatedRows.value = accumulatedRows.value.map((row) =>
-                    row._key === rowKey ? nextRow : row,
-                )
-            }
-            if (rowKey in pinnedRowCache.value) {
-                pinnedRowCache.value = {
-                    ...pinnedRowCache.value,
-                    [rowKey]: nextRow,
+                    return row
+                })
+                if (chunkChanged) {
+                    chunkCache.set(chunkIdx, nextChunk)
+                    patchedAny = true
                 }
             }
-            prevRowSnapshots.set(rowKey, rowSignature(nextRow))
+            if (patchedAny) {
+                chunkCacheVersion.value++
+            }
+        }
+
+        let accChanged = false
+        const nextAcc = accumulatedRows.value.map((row) => {
+            const replacement = updatesByKey.get(row._key)
+            if (replacement !== undefined) {
+                accChanged = true
+                return replacement
+            }
+            return row
+        })
+        if (accChanged) {
+            accumulatedRows.value = nextAcc
+        }
+
+        let pinnedChanged = false
+        const nextPinned = { ...pinnedRowCache.value }
+        for (const [key, replacement] of updatesByKey.entries()) {
+            if (key in nextPinned) {
+                nextPinned[key] = replacement
+                pinnedChanged = true
+            }
+        }
+        if (pinnedChanged) {
+            pinnedRowCache.value = nextPinned
+        }
+
+        for (const [key, replacement] of updatesByKey.entries()) {
+            prevRowSnapshots.set(key, rowSignature(replacement))
+        }
+    }
+
+    function patchRows(nextRows: readonly TableRow<TCells>[]): void {
+        if (nextRows.length === 0) {
+            return
+        }
+        if (rawConnection.patchRows) {
+            rawConnection.patchRows(nextRows)
+        } else {
+            for (const nextRow of nextRows) {
+                rawConnection.patchRow(nextRow._key, nextRow)
+            }
+        }
+        const updatesByKey = new Map<string, TableRow<TCells>>()
+        for (const nextRow of nextRows) {
+            updatesByKey.set(nextRow._key, nextRow)
+        }
+        applyPatchedRowsLocally(updatesByKey)
+    }
+
+    const connection: TransportConnection<TableRow<TCells>> = {
+        ...rawConnection,
+        patchRow(rowKey, nextRow) {
+            if (nextRow._key === rowKey) {
+                patchRows([nextRow])
+                return
+            }
+            rawConnection.patchRow(rowKey, nextRow)
+            applyPatchedRowsLocally(new Map([[rowKey, nextRow]]))
         },
+        patchRows,
         insertRow(row, position = 'top') {
             rawConnection.insertRow?.(row, position)
             if (isVirtualized.value) {
@@ -1514,6 +1571,19 @@ export function useServerTable<
         onPerPageChange: (size) => setPerPage(size),
     })
 
+    function isRowDetailVersionMismatch(
+        detail: RowDetailPayload | undefined,
+        rowVersion: string | null,
+    ): boolean {
+        return (
+            detail !== undefined &&
+            rowVersion !== null &&
+            detail.version !== undefined &&
+            detail.version !== null &&
+            detail.version !== rowVersion
+        )
+    }
+
     async function fetchRowDetailsInternal(
         rowKey: string,
         force = false,
@@ -1526,11 +1596,9 @@ export function useServerTable<
 
         const existingRow = rows.value.find((row) => row._key === rowKey)
         const cached = rowDetailsCache.value[rowKey]
-        if (!force && cached !== undefined) {
-            const rowVer = existingRow?._version ?? null
-            if (rowVer === null || cached.version === undefined || cached.version === rowVer) {
-                return
-            }
+        const isVersionStale = isRowDetailVersionMismatch(cached, existingRow?._version ?? null)
+        if (!force && cached !== undefined && !isVersionStale) {
+            return
         }
 
         const existingCtrl = detailControllers.get(rowKey)
@@ -1554,9 +1622,25 @@ export function useServerTable<
 
         try {
             const url = buildRowDetailsUrl(template, rowKey)
-            const detail = await resolvedTransport.fetchRowDetails(url, controller.signal)
+            const bypassCache = force || isVersionStale
+            let detail = connection.fetchRowDetails
+                ? await connection.fetchRowDetails(
+                      url,
+                      controller.signal,
+                      bypassCache ? { force: true } : undefined,
+                  )
+                : await resolvedTransport.fetchRowDetails(url, controller.signal)
             if (detailControllers.get(rowKey) !== controller) {
                 return
+            }
+            if (!bypassCache && connection.fetchRowDetails) {
+                const latestRow = rows.value.find((row) => row._key === rowKey)
+                if (isRowDetailVersionMismatch(detail, latestRow?._version ?? null)) {
+                    detail = await connection.fetchRowDetails(url, controller.signal, { force: true })
+                    if (detailControllers.get(rowKey) !== controller) {
+                        return
+                    }
+                }
             }
             rowDetailsCache.value = {
                 ...rowDetailsCache.value,
@@ -2384,7 +2468,11 @@ export function useServerTable<
             return
         }
 
-        connection.prefetchPage?.(nextState)
+        if (connection.prefetchPage) {
+            connection.prefetchPage(nextState)
+            return
+        }
+        resolvedTransport.prefetchPage?.(nextState)
     }
 
     watch(
@@ -3179,6 +3267,10 @@ export function useServerTable<
             return
         }
         const url = buildRowDetailsUrl(template, rowKey)
+        if (connection.prefetchRowDetails) {
+            connection.prefetchRowDetails(url)
+            return
+        }
         if (resolvedTransport.prefetchRowDetails) {
             resolvedTransport.prefetchRowDetails(url)
             return
@@ -3761,12 +3853,18 @@ export function useServerTable<
         return chips
     })
 
-    function resolveCellComponent(column: ColumnSchema): Component {
-        return resolveRegisteredCellComponent(
-            column.component.name,
-            options.components,
-            pluginContext.components,
-        )
+    function resolveCellComponent(column: ColumnSchema): Component | null {
+        return resolveComponentFromRegistries(column.component.name, {
+            local: options.components,
+            global: pluginContext.components,
+            builtIn: options.builtInCellComponents,
+            fallbackKey: 'tabula:text',
+            warnedKeys: warnedMissingCellKeys,
+            warningMessage: (name) =>
+                options.builtInCellComponents
+                    ? `[tabula] Unregistered cell component "${name}", falling back to "tabula:text".`
+                    : `[tabula] Unregistered cell component "${name}" (no built-in cell registry attached).`,
+        })
     }
 
     function setViewMode(key: string): void {
@@ -3888,17 +3986,23 @@ export function useServerTable<
         setDateWindow(range.start, range.end, targetPeriod)
     }
 
-    function resolveViewModeComponent(modeKey?: string): Component {
+    function resolveViewModeComponent(modeKey?: string): Component | null {
         const targetKey = modeKey ?? viewMode.value
         const matched = liveSchema.value.view_modes.find((m) => m.key === targetKey)
         const componentName =
             matched?.component ??
             (targetKey === 'table' ? 'tabula:view-table' : `tabula:view-${targetKey}`)
-        return resolveRegisteredViewModeComponent(
-            componentName,
-            options.views,
-            pluginContext.views,
-        )
+        return resolveComponentFromRegistries(componentName, {
+            local: options.views,
+            global: pluginContext.views,
+            builtIn: options.builtInViewModes,
+            fallbackKey: 'tabula:view-table',
+            warnedKeys: warnedMissingViewKeys,
+            warningMessage: (name) =>
+                options.builtInViewModes
+                    ? `[tabula] Unregistered view mode component "${name}", falling back to "tabula:view-table".`
+                    : `[tabula] Unregistered view mode component "${name}" (no built-in view registry attached).`,
+        })
     }
 
     const groupBy = computed<string | null>(() => queryState.value.group_by)
@@ -4523,6 +4627,10 @@ export function useServerTable<
                 }
             }
         },
+    })
+
+    onScopeDispose(() => {
+        rawConnection.dispose?.()
     })
 
     return result

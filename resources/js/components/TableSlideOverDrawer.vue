@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, useTemplateRef } from 'vue'
+import { computed, defineAsyncComponent, useTemplateRef } from 'vue'
 import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
@@ -10,7 +10,7 @@ import type {
     UseServerTableReturn,
 } from '../types/components'
 import type { RowDetailPayload, TableRow } from '../types/wire'
-import TableExpandableRow from '@tabula/components/TableExpandableRow.vue'
+const TableExpandableRow = defineAsyncComponent(() => import('@tabula/components/TableExpandableRow.vue'))
 
 const {
     table: tableState,

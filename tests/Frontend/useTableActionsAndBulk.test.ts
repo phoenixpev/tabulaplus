@@ -476,6 +476,7 @@ describe('useTableActions, TableBulkBar, TableActionModal, TableManagedModal, Ta
             values: { subject: 'Prefilled login bug' },
         })
         await wrapper.find('[data-tabula-row="t1"] [data-tabula-action="edit"]').trigger('click')
+        await vi.dynamicImportSettled()
         await flushPromises()
         expect(transport.actionModalCalls[0]?.endpoint).toBe(
             '/tabula/tickets/action/edit/modal?row_key=t1',
@@ -781,6 +782,7 @@ describe('useTableActions, TableBulkBar, TableActionModal, TableManagedModal, Ta
         await wrapper.find('[data-tabula-toolbar] [data-tabula-action="tools_group"]').trigger('click')
         await nextTick()
         await wrapper.find('[data-tabula-action="inspect_slideover"]').trigger('click')
+        await vi.dynamicImportSettled()
         await flushPromises()
         expect(wrapper.find('[data-tabula-managed-modal]').text()).toContain('ModalNote:Hello')
         await wrapper.find('[data-tabula-managed-modal] button').trigger('click')
@@ -790,6 +792,7 @@ describe('useTableActions, TableBulkBar, TableActionModal, TableManagedModal, Ta
         await wrapper.find('[data-tabula-toolbar] [data-tabula-action="tools_group"]').trigger('click')
         await nextTick()
         await wrapper.find('[data-tabula-action="nested_items"]').trigger('click')
+        await vi.dynamicImportSettled()
         await flushPromises()
         expect(wrapper.find('[data-tabula-managed-modal]').text()).toContain('SKU-101')
         await wrapper.find('[data-tabula-managed-modal] button[aria-label="Close dialog"]').trigger('click')
@@ -962,6 +965,8 @@ describe('useTableActions, TableBulkBar, TableActionModal, TableManagedModal, Ta
                 onAction: onActionEmitted,
             },
         })
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         // EmptyState CTA triggers table action
         const emptyCta = wrapper.find('tbody [data-tabula-action="import_contacts"]')
@@ -1297,6 +1302,7 @@ describe('useTableActions, TableBulkBar, TableActionModal, TableManagedModal, Ta
         expect(document.activeElement).toBe(toggleSwitch.element)
 
         await toggleSwitch.trigger('click')
+        await vi.dynamicImportSettled()
         await flushPromises()
         await nextTick()
 
@@ -1362,6 +1368,7 @@ describe('useTableActions, TableBulkBar, TableActionModal, TableManagedModal, Ta
         const managedTrigger = wrapper.find('[data-tabula-toolbar] [data-tabula-action="open_managed"]')
         ;(managedTrigger.element as HTMLElement).focus()
         await managedTrigger.trigger('click')
+        await vi.dynamicImportSettled()
         await flushPromises()
         await nextTick()
 
@@ -1451,11 +1458,13 @@ describe('useTableActions, TableBulkBar, TableActionModal, TableManagedModal, Ta
             },
         })
         await nestedWrap.find('[data-tabula-toolbar] [data-tabula-action="open_nested_table"]').trigger('click')
+        await vi.dynamicImportSettled()
         await flushPromises()
         await nextTick()
         expect(nestedWrap.find('[data-tabula-managed-modal]').exists()).toBe(true)
 
         await nestedWrap.find('[data-tabula-managed-modal] [data-tabula-action="nested_form"]').trigger('click')
+        await vi.dynamicImportSettled()
         await flushPromises()
         await nextTick()
         expect(nestedWrap.find('[data-tabula-action="action-modal"]').exists()).toBe(true)
