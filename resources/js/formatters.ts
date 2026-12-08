@@ -298,10 +298,24 @@ const DEFAULT_I18N: Record<string, string> = {
     'charts.hide': 'Hide charts',
 }
 
-function getCachedNumberFormatter(
+export function getCachedNumberFormatter(
     locale: string,
-    options: Intl.NumberFormatOptions,
+    optionsOrFactory: Intl.NumberFormatOptions | (() => Intl.NumberFormatOptions),
+    fastKey?: string,
 ): Intl.NumberFormat {
+    if (fastKey !== undefined) {
+        const existing = numberFormatCache.get(fastKey)
+        if (existing) {
+            return existing
+        }
+        const options =
+            typeof optionsOrFactory === 'function' ? optionsOrFactory() : optionsOrFactory
+        const created = new Intl.NumberFormat(locale, options)
+        numberFormatCache.set(fastKey, created)
+        return created
+    }
+
+    const options = typeof optionsOrFactory === 'function' ? optionsOrFactory() : optionsOrFactory
     const key = `${locale}|${JSON.stringify(options)}`
     const existing = numberFormatCache.get(key)
     if (existing) {
@@ -313,10 +327,30 @@ function getCachedNumberFormatter(
     return created
 }
 
-function getCachedDateFormatter(
+export function getCachedDateFormatter(
     locale: string,
-    options: Intl.DateTimeFormatOptions,
+    optionsOrFactory: Intl.DateTimeFormatOptions | (() => Intl.DateTimeFormatOptions),
+    fastKey?: string,
 ): Intl.DateTimeFormat {
+    if (fastKey !== undefined) {
+        const existing = dateFormatCache.get(fastKey)
+        if (existing) {
+            return existing
+        }
+        const options =
+            typeof optionsOrFactory === 'function' ? optionsOrFactory() : optionsOrFactory
+        let created: Intl.DateTimeFormat
+        try {
+            created = new Intl.DateTimeFormat(locale, options)
+        } catch {
+            const { timeZone: _ignored, ...rest } = options
+            created = new Intl.DateTimeFormat(locale, rest)
+        }
+        dateFormatCache.set(fastKey, created)
+        return created
+    }
+
+    const options = typeof optionsOrFactory === 'function' ? optionsOrFactory() : optionsOrFactory
     const key = `${locale}|${JSON.stringify(options)}`
     const existing = dateFormatCache.get(key)
     if (existing) {
@@ -474,13 +508,18 @@ export function formatNumber(
         return String(value)
     }
 
-    const options: Intl.NumberFormatOptions = {}
-    if (typeof ctx.decimals === 'number' && ctx.decimals >= 0) {
-        options.minimumFractionDigits = ctx.decimals
-        options.maximumFractionDigits = ctx.decimals
-    }
+    const hasDecimals = typeof ctx.decimals === 'number' && ctx.decimals >= 0
+    const decimals = ctx.decimals
+    const fastKey = `${locale}|n|${hasDecimals ? decimals : ''}`
 
-    const formatted = getCachedNumberFormatter(locale, options).format(numeric)
+    const formatted = getCachedNumberFormatter(
+        locale,
+        () =>
+            hasDecimals
+                ? { minimumFractionDigits: decimals, maximumFractionDigits: decimals }
+                : {},
+        fastKey,
+    ).format(numeric)
     return `${ctx.prefix ?? ''}${formatted}${ctx.suffix ?? ''}`
 }
 
@@ -520,13 +559,18 @@ export function formatMoney(
 
     const exponent = getCurrencyExponent(normalizedCurrency)
     const majorAmount = inCents ? numeric / 10 ** exponent : numeric
+    const fastKey = `${locale}|c|${normalizedCurrency}|${exponent}`
 
-    return getCachedNumberFormatter(locale, {
-        style: 'currency',
-        currency: normalizedCurrency,
-        minimumFractionDigits: exponent,
-        maximumFractionDigits: exponent,
-    }).format(majorAmount)
+    return getCachedNumberFormatter(
+        locale,
+        () => ({
+            style: 'currency',
+            currency: normalizedCurrency,
+            minimumFractionDigits: exponent,
+            maximumFractionDigits: exponent,
+        }),
+        fastKey,
+    ).format(majorAmount)
 }
 
 function parseDateValue(value: string | number | Date | null | undefined): Date | null {
@@ -626,23 +670,28 @@ export function formatDate(
         return formatRelativeTime(parsed, locale, ctx.now ?? new Date())
     }
 
-    if (format === 'datetime') {
-        return getCachedDateFormatter(locale, {
-            month: 'short',
-            day: 'numeric',
-            year: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit',
-            timeZone: timezone,
-        }).format(parsed)
-    }
-
-    return getCachedDateFormatter(locale, {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-        timeZone: timezone,
-    }).format(parsed)
+    const isDateTime = format === 'datetime'
+    const fastKey = `${locale}|d|${timezone}|${isDateTime ? 1 : 0}`
+    return getCachedDateFormatter(
+        locale,
+        () =>
+            isDateTime
+                ? {
+                      month: 'short',
+                      day: 'numeric',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      timeZone: timezone,
+                  }
+                : {
+                      month: 'short',
+                      day: 'numeric',
+                      year: 'numeric',
+                      timeZone: timezone,
+                  },
+        fastKey,
+    ).format(parsed)
 }
 
 function lookupNestedTranslation(
@@ -923,38 +972,54 @@ export function formatDateWindowLabel(
 ): string {
     const startDate = parseUtcIsoDate(startIso)
     if (period === 'day') {
-        return getCachedDateFormatter(locale, {
-            weekday: 'short',
-            month: 'short',
-            day: 'numeric',
-            year: 'numeric',
-            timeZone: 'UTC',
-        }).format(startDate)
+        return getCachedDateFormatter(
+            locale,
+            () => ({
+                weekday: 'short',
+                month: 'short',
+                day: 'numeric',
+                year: 'numeric',
+                timeZone: 'UTC',
+            }),
+            `${locale}|w|day|UTC`,
+        ).format(startDate)
     }
     if (period === 'week') {
         const endDate = parseUtcIsoDate(endIso || startIso)
-        const startText = getCachedDateFormatter(locale, {
-            month: 'short',
-            day: 'numeric',
-            timeZone: 'UTC',
-        }).format(startDate)
-        const endText = getCachedDateFormatter(locale, {
-            month: 'short',
-            day: 'numeric',
-            year: 'numeric',
-            timeZone: 'UTC',
-        }).format(endDate)
+        const startText = getCachedDateFormatter(
+            locale,
+            () => ({
+                month: 'short',
+                day: 'numeric',
+                timeZone: 'UTC',
+            }),
+            `${locale}|w|md|UTC`,
+        ).format(startDate)
+        const endText = getCachedDateFormatter(
+            locale,
+            () => ({
+                month: 'short',
+                day: 'numeric',
+                year: 'numeric',
+                timeZone: 'UTC',
+            }),
+            `${locale}|w|mdy|UTC`,
+        ).format(endDate)
         return `${startText} – ${endText}`
     }
     if (period === 'quarter') {
         const q = Math.floor(startDate.getUTCMonth() / 3) + 1
         return `Q${q} ${startDate.getUTCFullYear()}`
     }
-    return getCachedDateFormatter(locale, {
-        month: 'long',
-        year: 'numeric',
-        timeZone: 'UTC',
-    }).format(startDate)
+    return getCachedDateFormatter(
+        locale,
+        () => ({
+            month: 'long',
+            year: 'numeric',
+            timeZone: 'UTC',
+        }),
+        `${locale}|w|my|UTC`,
+    ).format(startDate)
 }
 
 export function parseRowTimestamp(raw: unknown): number | null {
