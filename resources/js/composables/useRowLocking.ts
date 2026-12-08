@@ -2,6 +2,7 @@ import { computed, onScopeDispose, shallowRef, watch, type ComputedRef, type Ref
 import type { TableSchema } from '../types/schema'
 import type { TableTransport } from '../types/transport'
 import type { RowLockInfo, RowLockResponse, TableEndpoints, TableRow } from '../types/wire'
+import { extractXsrfToken } from '../utils/http'
 import { isSameOriginSafeUrl, sanitizeSafeUrl } from '../utils/url'
 
 export interface UseRowLockingOptions<
@@ -21,35 +22,6 @@ export interface UseRowLockingReturn<
     releaseRowLock: (rowKey: string, useBeacon?: boolean) => Promise<void>
     getRowLock: (rowKey: string) => RowLockInfo | null
     isRowLockedByOther: (row: TableRow<TCells>) => boolean
-}
-
-function readCsrfToken(): string | null {
-    if (typeof document === 'undefined') {
-        return null
-    }
-    const meta = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content')
-    if (meta && meta.trim() !== '') {
-        return meta.trim()
-    }
-    if (typeof document.cookie === 'string') {
-        for (const cookie of document.cookie.split(';')) {
-            const sep = cookie.indexOf('=')
-            if (sep === -1) {
-                continue
-            }
-            if (cookie.slice(0, sep).trim() === 'XSRF-TOKEN') {
-                const raw = cookie.slice(sep + 1).trim()
-                if (raw !== '') {
-                    try {
-                        return decodeURIComponent(raw)
-                    } catch {
-                        return raw
-                    }
-                }
-            }
-        }
-    }
-    return null
 }
 
 export function useRowLocking<
@@ -138,7 +110,7 @@ export function useRowLocking<
     })
 
     function getRowLock(rowKey: string): RowLockInfo | null {
-        if (rowKey in localLockOverrides.value) {
+        if (Object.hasOwn(localLockOverrides.value, rowKey)) {
             return localLockOverrides.value[rowKey] ?? null
         }
         return rowLockMap.value.get(rowKey) ?? null
@@ -151,10 +123,9 @@ export function useRowLocking<
         if (activeLockKeys.value.has(row._key)) {
             return false
         }
-        const lock =
-            row._key in localLockOverrides.value
-                ? (localLockOverrides.value[row._key] ?? null)
-                : (row._locked_by ?? null)
+        const lock = Object.hasOwn(localLockOverrides.value, row._key)
+            ? (localLockOverrides.value[row._key] ?? null)
+            : (row._locked_by ?? null)
         return lock !== null
     }
 
@@ -190,7 +161,7 @@ export function useRowLocking<
             next.add(rowKey)
             activeLockKeys.value = next
 
-            if (rowKey in localLockOverrides.value) {
+            if (Object.hasOwn(localLockOverrides.value, rowKey)) {
                 const nextLocks = { ...localLockOverrides.value }
                 delete nextLocks[rowKey]
                 localLockOverrides.value = nextLocks
@@ -235,7 +206,7 @@ export function useRowLocking<
             }
             if (setEndpoint && isSameOriginSafeUrl(setEndpoint) && typeof FormData !== 'undefined') {
                 const formData = new FormData()
-                const token = readCsrfToken()
+                const token = extractXsrfToken({ checkMetaTag: true })
                 if (token !== null) {
                     formData.append('_token', token)
                 }

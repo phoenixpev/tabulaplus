@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import { computed, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
+import { useOutsideDismiss } from '../composables/useOutsideDismiss'
 import { resolveIcon } from '../icons'
 import type { CellComponentProps } from '../types/components'
+import CellCopyButton from './CellCopyButton.vue'
 import { useTabulaCellEnv } from './cellEnv'
 
 interface TruncatedTextCellProps {
@@ -21,7 +23,6 @@ const props = defineProps<CellComponentProps<unknown, TruncatedTextCellProps>>()
 const env = useTabulaCellEnv()
 
 const expanded = shallowRef(false)
-const copied = shallowRef(false)
 const isHoverOpen = shallowRef(false)
 const isPopoverOpen = shallowRef(false)
 const isModalOpen = shallowRef(false)
@@ -29,7 +30,6 @@ const rootRef = useTemplateRef<HTMLElement>('truncatedRootEl')
 const modalDialogRef = useTemplateRef<HTMLElement>('modalDialogEl')
 const tooltipId = useId()
 const modalTitleId = useId()
-let copyTimer: ReturnType<typeof setTimeout> | undefined
 
 useDialogFocusTrap(isModalOpen, modalDialogRef, () => {
     isModalOpen.value = false
@@ -41,36 +41,17 @@ function closeAllOverlays(): void {
     isModalOpen.value = false
 }
 
-function handleDocumentClick(event: MouseEvent): void {
-    if (!isPopoverOpen.value) {
-        return
-    }
-    const target = event.target
-    if (target instanceof Node && rootRef.value?.contains(target)) {
-        return
-    }
-    isPopoverOpen.value = false
-}
-
-function handleDocumentKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape' && isPopoverOpen.value) {
-        event.preventDefault()
+useOutsideDismiss(isPopoverOpen, {
+    isInside: (target) => target instanceof Node && (rootRef.value?.contains(target) ?? false),
+    onDismiss: (reason, event) => {
+        if (reason === 'escape') {
+            event.preventDefault()
+            isPopoverOpen.value = false
+            rootRef.value?.querySelector<HTMLElement>('[data-tabula-truncated-info]')?.focus()
+            return
+        }
         isPopoverOpen.value = false
-        rootRef.value?.querySelector<HTMLElement>('[data-tabula-truncated-info]')?.focus()
-    }
-}
-
-watch(isPopoverOpen, (open) => {
-    if (typeof document === 'undefined') {
-        return
-    }
-    if (open) {
-        document.addEventListener('click', handleDocumentClick)
-        document.addEventListener('keydown', handleDocumentKeydown)
-    } else {
-        document.removeEventListener('click', handleDocumentClick)
-        document.removeEventListener('keydown', handleDocumentKeydown)
-    }
+    },
 })
 
 watch(
@@ -79,16 +60,6 @@ watch(
         closeAllOverlays()
     },
 )
-
-onScopeDispose(() => {
-    if (copyTimer !== undefined) {
-        clearTimeout(copyTimer)
-    }
-    if (typeof document !== 'undefined') {
-        document.removeEventListener('click', handleDocumentClick)
-        document.removeEventListener('keydown', handleDocumentKeydown)
-    }
-})
 
 const rawText = computed(() => {
     if (props.value === null || props.value === undefined) {
@@ -123,8 +94,6 @@ const tooltipText = computed(() => {
     return isTruncated.value ? rawText.value : undefined
 })
 
-const checkIcon = computed(() => resolveIcon('check', env.icons))
-const copyIcon = computed(() => resolveIcon('copy', env.icons))
 const infoIcon = computed(() => resolveIcon('info', env.icons))
 const closeIcon = computed(() => resolveIcon('x', env.icons))
 
@@ -156,25 +125,6 @@ function onInfoKeydown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
         event.stopPropagation()
         closeAllOverlays()
-    }
-}
-
-async function copyText(): Promise<void> {
-    if (rawText.value === '' || typeof navigator === 'undefined' || !navigator.clipboard) {
-        return
-    }
-    try {
-        await navigator.clipboard.writeText(rawText.value)
-        copied.value = true
-        if (copyTimer !== undefined) {
-            clearTimeout(copyTimer)
-        }
-        copyTimer = setTimeout(() => {
-            copied.value = false
-            copyTimer = undefined
-        }, 1500)
-    } catch {
-        // Ignore clipboard denial errors gracefully.
     }
 }
 </script>
@@ -245,22 +195,12 @@ async function copyText(): Promise<void> {
                 <div class="mb-2 flex items-center justify-between gap-2 border-b border-tabula-border pb-1.5">
                     <span class="font-semibold text-tabula-text">{{ modalTitle }}</span>
                     <div class="flex items-center gap-1">
-                        <button
-                            type="button"
-                            data-tabula-stop-row-click
+                        <CellCopyButton
                             data-tabula-truncated-copy
-                            :aria-label="copied ? `Copied ${column.label}` : `Copy ${column.label}`"
-                            class="inline-flex min-h-6 min-w-6 items-center justify-center rounded border border-tabula-border px-1.5 py-0.5 text-xs text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                            @click.stop="copyText"
-                        >
-                            <component
-                                :is="checkIcon"
-                                v-if="copied"
-                                class="h-3 w-3 text-emerald-600 dark:text-emerald-400"
-                            />
-                            <component :is="copyIcon" v-else class="h-3 w-3" />
-                            <span class="ms-1">{{ copied ? 'Copied' : 'Copy' }}</span>
-                        </button>
+                            :text="rawText"
+                            :column-label="column.label"
+                            mode="icon-label"
+                        />
                         <button
                             type="button"
                             data-tabula-stop-row-click
@@ -290,21 +230,11 @@ async function copyText(): Promise<void> {
             {{ expanded ? 'Show less' : 'Show more' }}
         </button>
 
-        <button
+        <CellCopyButton
             v-if="componentProps.copyable && !isEmpty"
-            type="button"
-            data-tabula-stop-row-click
-            :aria-label="copied ? `Copied ${column.label}` : `Copy ${column.label}`"
-            class="inline-flex min-h-6 min-w-6 items-center justify-center rounded border border-tabula-border px-1.5 py-0.5 text-xs text-tabula-muted transition-colors hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
-            @click.stop="copyText"
-        >
-            <component
-                :is="checkIcon"
-                v-if="copied"
-                class="h-3 w-3 text-emerald-600 dark:text-emerald-400"
-            />
-            <component :is="copyIcon" v-else class="h-3 w-3" />
-        </button>
+            :text="rawText"
+            :column-label="column.label"
+        />
 
         <div
             v-if="fullTextDisplay === 'modal' && isModalOpen"
@@ -327,22 +257,13 @@ async function copyText(): Promise<void> {
                         {{ modalTitle }}
                     </h3>
                     <div class="flex items-center gap-1.5">
-                        <button
-                            type="button"
-                            data-tabula-stop-row-click
+                        <CellCopyButton
                             data-tabula-truncated-copy
-                            :aria-label="copied ? `Copied ${column.label}` : `Copy ${column.label}`"
-                            class="inline-flex min-h-7 items-center gap-1 rounded border border-tabula-border px-2 py-1 text-xs font-medium text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                            @click.stop="copyText"
-                        >
-                            <component
-                                :is="checkIcon"
-                                v-if="copied"
-                                class="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
-                            />
-                            <component :is="copyIcon" v-else class="h-3.5 w-3.5" />
-                            <span>{{ copied ? 'Copied' : 'Copy' }}</span>
-                        </button>
+                            :text="rawText"
+                            :column-label="column.label"
+                            mode="icon-label"
+                            button-class="inline-flex min-h-7 items-center gap-1 rounded border border-tabula-border px-2 py-1 text-xs font-medium text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        />
                         <button
                             type="button"
                             data-tabula-stop-row-click

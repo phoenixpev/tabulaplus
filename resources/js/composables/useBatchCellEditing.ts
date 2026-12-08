@@ -2,6 +2,7 @@ import { router } from '@inertiajs/vue3'
 import { computed, onScopeDispose, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
 import { translate } from '../formatters'
 import { TableHttpError } from '../transports/types'
+import { parseBatchChangeErrorKey } from '../utils/batchErrors'
 import type { DirtyCellChange, TabulaTranslator } from '../types/components'
 import type { TableSchema } from '../types/schema'
 import type {
@@ -268,9 +269,8 @@ export function useBatchCellEditing<
 
             if (response.errors) {
                 for (const errorKey of Object.keys(response.errors)) {
-                    const match = /^changes\.(\d+)\.payload\./.exec(errorKey)
-                    const index = match?.[1] ? Number(match[1]) : -1
-                    const item = index >= 0 ? changes[index] : undefined
+                    const index = parseBatchChangeErrorKey(errorKey)
+                    const item = index !== null ? changes[index] : undefined
                     if (item) {
                         failedKeys.add(`${item.row_key}:${item.column ?? '_row'}`)
                     }

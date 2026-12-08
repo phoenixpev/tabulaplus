@@ -11,11 +11,18 @@ import type {
 import type { ActionSchema, ColumnSchema, EmptyStateSchema } from '../types/schema'
 import type { RowDetailPayload, TableRow } from '../types/wire'
 import {
+    resolveMetaColumns,
+    resolvePrimaryBadgeColumn,
+    resolveTitleColumn,
+} from '../utils/viewColumns'
+import TableEmptyState from '@tabula/components/TableEmptyState.vue'
+import {
     ACTION_VARIANT_CLASSES,
     ROW_TONE_CLASSES,
     buildRowCellProps,
-    isInteractiveRowClickTarget,
-    navigateToRowUrl,
+    getVisibleRowActions as filterVisibleRowActions,
+    handleRowSurfaceClick,
+    openRowDetail,
 } from './rowHelpers'
 
 const TableExpandableRow = defineAsyncComponent(() => import('@tabula/components/TableExpandableRow.vue'))
@@ -90,33 +97,26 @@ const orderedVisibleColumns = computed<readonly ColumnSchema[]>(() => {
     return columns
 })
 
-const primaryColumn = computed<ColumnSchema | null>(
-    () =>
-        orderedVisibleColumns.value.find((col) => col.mobile_primary === true) ??
-        orderedVisibleColumns.value[0] ??
-        null,
+const primaryColumn = computed<ColumnSchema | null>(() =>
+    resolveTitleColumn(orderedVisibleColumns.value, {
+        preferMobilePrimaryBeforeExclusions: true,
+    }),
 )
 
-const badgeColumn = computed<ColumnSchema | null>(
-    () =>
-        orderedVisibleColumns.value.find(
-            (col) => col.mobile_badge === true && col.key !== primaryColumn.value?.key,
-        ) ?? null,
+const badgeColumn = computed<ColumnSchema | null>(() =>
+    resolvePrimaryBadgeColumn(orderedVisibleColumns.value, {
+        excludedKeys: [primaryColumn.value?.key],
+    }),
 )
 
-const detailColumns = computed<readonly ColumnSchema[]>(() => {
-    const primaryKey = primaryColumn.value?.key
-    const badgeKey = badgeColumn.value?.key
-    return orderedVisibleColumns.value
-        .filter(
-            (col) =>
-                col.mobile_hidden !== true &&
-                col.key !== primaryKey &&
-                col.key !== badgeKey,
-        )
+const detailColumns = computed<readonly ColumnSchema[]>(() =>
+    resolveMetaColumns(orderedVisibleColumns.value, {
+        excludedKeys: [primaryColumn.value?.key, badgeColumn.value?.key],
+    })
+        .filter((col) => col.mobile_hidden !== true)
         .slice()
-        .sort((a, b) => (a.priority ?? Number.MAX_SAFE_INTEGER) - (b.priority ?? Number.MAX_SAFE_INTEGER))
-})
+        .sort((a, b) => (a.priority ?? Number.MAX_SAFE_INTEGER) - (b.priority ?? Number.MAX_SAFE_INTEGER)),
+)
 
 function getRowToneClass(row: TableRow<TCells>): string {
     return row._tone ? ROW_TONE_CLASSES[row._tone] ?? '' : ''
@@ -127,21 +127,7 @@ function buildCellProps(row: TableRow<TCells>, colSchema: ColumnSchema) {
 }
 
 function getVisibleRowActions(row: TableRow<TCells>): ActionSchema[] {
-    const allowed = row._actions
-    const visible: ActionSchema[] = []
-    for (const item of tableState.schema.value.row_actions) {
-        if (item.type === 'group') {
-            const children = item.actions.filter(
-                (child) => allowed === undefined || allowed.includes(child.key),
-            )
-            visible.push(...children)
-            continue
-        }
-        if (allowed === undefined || allowed.includes(item.key)) {
-            visible.push(item)
-        }
-    }
-    return visible
+    return filterVisibleRowActions(tableState.schema.value.row_actions, row)
 }
 
 async function triggerRowAction(action: ActionSchema, row: TableRow<TCells>): Promise<void> {
@@ -156,26 +142,17 @@ function isExpanded(rowKey: string): boolean {
 }
 
 async function toggleExpand(row: TableRow<TCells>): Promise<void> {
-    if (row._expandable === false) {
-        return
-    }
-    if (isSlideOverDetail.value) {
-        await tableState.openRowDrawer(row._key)
-    } else {
-        await tableState.toggleRowExpanded(row._key)
-    }
+    await openRowDetail(tableState, tableState.schema.value, row)
 }
 
 function onCardClick(row: TableRow<TCells>, event: MouseEvent): void {
-    if (isInteractiveRowClickTarget(event.target)) {
-        return
-    }
-    tableState.setFocusedRow(row._key)
-    emit('row-click', row, event)
-
-    if (!event.defaultPrevented && row._url) {
-        navigateToRowUrl(row, tableState.schema.value.transport)
-    }
+    handleRowSurfaceClick({
+        row,
+        event,
+        table: tableState,
+        schema: tableState.schema.value,
+        onRowClick: (clickedRow, clickedEvent) => emit('row-click', clickedRow, clickedEvent),
+    })
 }
 </script>
 
@@ -186,29 +163,17 @@ function onCardClick(row: TableRow<TCells>, event: MouseEvent): void {
             class="rounded-tabula border border-tabula-border bg-tabula-surface px-6 py-10 text-center"
             :class="ui?.empty"
         >
-            <slot
-                v-if="slots.empty"
-                name="empty"
+            <TableEmptyState
+                :schema="tableState.schema.value"
                 :has-active-filters="tableState.hasActiveFilters.value"
                 :empty-state="tableState.schema.value.empty_state"
-                :clear-filters="tableState.clearAllFilters"
-            />
-            <div v-else class="space-y-2">
-                <p class="text-sm font-semibold text-tabula-text">
-                    {{
-                        tableState.hasActiveFilters.value
-                            ? tableState.schema.value.empty_state.filtered_heading
-                            : tableState.schema.value.empty_state.heading
-                    }}
-                </p>
-                <p class="text-xs text-tabula-muted">
-                    {{
-                        tableState.hasActiveFilters.value
-                            ? tableState.schema.value.empty_state.filtered_description
-                            : tableState.schema.value.empty_state.description
-                    }}
-                </p>
-            </div>
+                :on-clear-filters="tableState.clearAllFilters"
+                inner-class="space-y-2"
+            >
+                <template v-if="slots.empty" #empty="slotProps">
+                    <slot name="empty" v-bind="slotProps" />
+                </template>
+            </TableEmptyState>
         </div>
 
         <article

@@ -3,6 +3,7 @@ import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { resolveIcon } from '../icons'
 import type { CellComponentProps } from '../types/components'
 import { useTabulaCellEnv } from './cellEnv'
+import CellCopyButton from './CellCopyButton.vue'
 
 interface MaskedTextCellProps {
     monospace?: boolean | undefined
@@ -20,9 +21,7 @@ const env = useTabulaCellEnv()
  * shallowRef and is never written into TableRow.cells, QueryClient, or Web Storage.
  */
 const revealedValue = shallowRef<string | null>(null)
-const copied = shallowRef(false)
 let hideTimer: ReturnType<typeof setTimeout> | undefined
-let copyTimer: ReturnType<typeof setTimeout> | undefined
 let isDisposed = false
 let revealSeq = 0
 
@@ -38,10 +37,6 @@ function clearRevealed(): void {
 onScopeDispose(() => {
     isDisposed = true
     clearRevealed()
-    if (copyTimer !== undefined) {
-        clearTimeout(copyTimer)
-        copyTimer = undefined
-    }
 })
 
 watch(
@@ -81,8 +76,6 @@ const displayedText = computed(() => {
 
 const eyeIcon = computed(() => resolveIcon('eye', env.icons))
 const eyeOffIcon = computed(() => resolveIcon('eyeOff', env.icons))
-const checkIcon = computed(() => resolveIcon('check', env.icons))
-const copyIcon = computed(() => resolveIcon('copy', env.icons))
 
 async function toggleReveal(): Promise<void> {
     if (isRevealed.value) {
@@ -114,26 +107,6 @@ async function toggleReveal(): Promise<void> {
         // Error surfaced via props.error by useComponentInteractions.
     }
 }
-
-async function copyText(): Promise<void> {
-    const textToCopy = revealedValue.value ?? maskedText.value
-    if (textToCopy === '' || typeof navigator === 'undefined' || !navigator.clipboard) {
-        return
-    }
-    try {
-        await navigator.clipboard.writeText(textToCopy)
-        copied.value = true
-        if (copyTimer !== undefined) {
-            clearTimeout(copyTimer)
-        }
-        copyTimer = setTimeout(() => {
-            copied.value = false
-            copyTimer = undefined
-        }, 1500)
-    } catch {
-        // Ignore clipboard denial errors gracefully.
-    }
-}
 </script>
 
 <template>
@@ -161,21 +134,11 @@ async function copyText(): Promise<void> {
                 <component :is="eyeIcon" v-else class="h-3.5 w-3.5" />
             </button>
 
-            <button
+            <CellCopyButton
                 v-if="componentProps.copyable && !isEmpty"
-                type="button"
-                data-tabula-stop-row-click
-                :aria-label="copied ? `Copied ${column.label}` : `Copy ${column.label}`"
-                class="inline-flex min-h-6 min-w-6 items-center justify-center rounded border border-tabula-border px-1.5 py-0.5 text-xs text-tabula-muted transition-colors hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
-                @click.stop="copyText"
-            >
-                <component
-                    :is="checkIcon"
-                    v-if="copied"
-                    class="h-3 w-3 text-emerald-600 dark:text-emerald-400"
-                />
-                <component :is="copyIcon" v-else class="h-3 w-3" />
-            </button>
+                :text="revealedValue ?? maskedText"
+                :column-label="column.label"
+            />
         </span>
 
         <p v-if="error !== null" role="alert" class="text-xs text-tabula-danger">

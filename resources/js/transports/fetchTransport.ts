@@ -13,6 +13,7 @@ import type {
     TableRefreshPayload,
     TableRow,
 } from '../types/wire'
+import { isAbortError } from '../utils/http'
 import { createDefaultHttpClient } from './httpClient'
 import {
     buildTableGetUrl,
@@ -24,20 +25,12 @@ import {
     serializeQueryStateKey,
 } from './types'
 
-function isAbortError(error: unknown): boolean {
-    if (error instanceof DOMException && error.name === 'AbortError') {
-        return true
-    }
-    return error instanceof Error && error.name === 'AbortError'
-}
-
 interface ConnectedFetchHandle {
     refresh: (opts?: {
         forceWriteConnection?: boolean | undefined
         include?: readonly IncludeSection[] | undefined
     }) => Promise<void>
 }
-
 export function createFetchTransport(options: FetchTransportOptions = {}): TableTransport {
     const defaultClient = options.httpClient ?? createDefaultHttpClient()
     const activeConnections = new Set<ConnectedFetchHandle>()

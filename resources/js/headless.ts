@@ -23,13 +23,13 @@ export type {
     UseComponentInteractionsOptions,
     UseComponentInteractionsReturn,
 } from './composables/useComponentInteractions'
+export { useTableActions } from './composables/useTableActions'
 export {
     evaluateActionFieldCondition,
     isActionFieldRequired,
     isActionFieldVisible,
     resolveActionFieldOptions,
-    useTableActions,
-} from './composables/useTableActions'
+} from './utils/actionFields'
 export type {
     UseTableActionsOptions,
     UseTableActionsReturn,
@@ -119,6 +119,7 @@ export type {
     UseEchoBroadcastReturn,
 } from './composables/useEchoBroadcast'
 export {
+    copyTextToClipboard,
     formatCellDisplayValue,
     formatRowsForClipboard,
 } from './utils/clipboard'
