@@ -12,11 +12,8 @@ use Illuminate\Support\Str;
 use Tabula\AbstractTable;
 use Tabula\Columns\BooleanColumn;
 use Tabula\Columns\Column;
-use Tabula\Columns\CountColumn;
-use Tabula\Columns\ExistsColumn;
 use Tabula\Columns\MoneyColumn;
 use Tabula\Columns\NumberColumn;
-use Tabula\Columns\SumColumn;
 use Tabula\Components\Cells\CheckboxCell;
 use Tabula\Components\Cells\ProgressCell;
 use Tabula\Components\Cells\SelectCell;
@@ -26,7 +23,6 @@ use Tabula\Filters\BooleanFilter;
 use Tabula\Filters\DateRangeFilter;
 use Tabula\Filters\Filter;
 use Tabula\Filters\HasRelationFilter;
-use Tabula\Filters\MultiSelectFilter;
 use Tabula\Filters\NumberRangeFilter;
 use Tabula\Filters\SelectFilter;
 use Tabula\Filters\TrashedFilter;
@@ -223,7 +219,6 @@ final class GenerateTypesCommand extends Command
         }
 
         if ($column instanceof BooleanColumn
-            || $column instanceof ExistsColumn
             || $component instanceof ToggleCell
             || $component instanceof CheckboxCell) {
             return 'boolean';
@@ -231,8 +226,6 @@ final class GenerateTypesCommand extends Command
 
         if ($column instanceof NumberColumn
             || $column instanceof MoneyColumn
-            || $column instanceof CountColumn
-            || $column instanceof SumColumn
             || $component instanceof ProgressCell) {
             return 'number | null';
         }
@@ -245,11 +238,11 @@ final class GenerateTypesCommand extends Command
      */
     private function resolveFilterTsType(Filter $filter): string
     {
-        if ($filter instanceof MultiSelectFilter) {
-            return 'string[]';
+        if ($filter instanceof SelectFilter) {
+            return $filter->isMultiple() ? 'string[]' : 'string | null';
         }
 
-        if ($filter instanceof SelectFilter || $filter instanceof TrashedFilter) {
+        if ($filter instanceof TrashedFilter) {
             return 'string | null';
         }
 

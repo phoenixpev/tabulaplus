@@ -6,11 +6,11 @@ namespace Tabula\Broadcasting;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\Facades\DB;
 use Tabula\AbstractTable;
 use Tabula\Security\RowKeyEncoderManager;
+use Tabula\Support\ContainerConfig;
 
 /**
  * Optional Eloquent model helper trait for broadcasting Tabula row refs and route-scoped row keys.
@@ -193,10 +193,9 @@ trait BroadcastsTableUpdates
             $driver = 'encrypted';
             $tableScope = $tableName;
             $effectiveRouteScope = $routeScope;
+            $repo = ContainerConfig::config();
 
-            if ($container->bound('config')) {
-                /** @var ConfigRepository $repo */
-                $repo = $container->make('config');
+            if ($repo !== null) {
                 $configured = $repo->get('tabula.security.row_key_encoder', 'encrypted');
 
                 if (is_string($configured) && $configured !== '') {

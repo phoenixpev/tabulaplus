@@ -15,9 +15,6 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
-use Tabula\Columns\CountColumn;
-use Tabula\Columns\ExistsColumn;
-use Tabula\Columns\SumColumn;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Contracts\DataSource;
 use Tabula\Enums\PaginationMode;
@@ -218,7 +215,7 @@ final class ExportRunner
             ExportValueExtractor::applyColumnEagerLoads($query, $exportColumns, autoLoadDotRelations: true);
 
             foreach ($exportColumns as $col) {
-                if ($col instanceof CountColumn || $col instanceof SumColumn || $col instanceof ExistsColumn) {
+                if ($col->isRelationAggregate()) {
                     $col->applyAggregate($query);
                 }
             }

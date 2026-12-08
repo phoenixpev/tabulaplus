@@ -5,33 +5,28 @@ declare(strict_types=1);
 namespace Tabula\Columns;
 
 use Closure;
-use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Eloquent\Model;
+use Tabula\Columns\Concerns\HasRelationAggregate;
 use Tabula\Components\Cells\MoneyCell;
 use Tabula\Components\Cells\NumberCell;
 
 /**
  * Relation sum aggregate column registering Eloquent withSum(["{$relation} as {$attribute}"], $column).
  *
- * @template TRow of Model = Model
+ * @template TRow of \Illuminate\Database\Eloquent\Model = \Illuminate\Database\Eloquent\Model
  *
  * @extends NumberColumn<TRow>
  */
 class SumColumn extends NumberColumn
 {
-    protected ?string $relationName = null;
+    use HasRelationAggregate;
 
     protected ?string $sumColumn = null;
 
-    protected ?Closure $relationConstraint = null;
-
     public function relation(string $relation, string $column, ?Closure $constraint = null): static
     {
-        $this->relationName = $relation;
         $this->sumColumn = $column;
-        $this->relationConstraint = $constraint;
 
-        return $this;
+        return $this->setRelationAggregate($relation, $constraint);
     }
 
     public function money(string $currency = 'USD', bool $inCents = true, ?string $currencyColumn = null): static
@@ -47,43 +42,23 @@ class SumColumn extends NumberColumn
         return $this;
     }
 
-    public function getRelationName(): ?string
-    {
-        return $this->relationName;
-    }
-
     public function getSumColumn(): ?string
     {
         return $this->sumColumn;
     }
 
-    public function getRelationConstraint(): ?Closure
+    protected function aggregateMethod(): string
     {
-        return $this->relationConstraint;
+        return 'withSum';
     }
 
-    public function isSubqueryAlias(): bool
+    protected function canApplyAggregate(): bool
     {
-        return $this->relationName !== null;
+        return $this->relationName !== null && $this->sumColumn !== null;
     }
 
-    /**
-     * @param  Builder<Model>  $query
-     */
-    public function applyAggregate(Builder $query): void
+    protected function aggregateColumn(): ?string
     {
-        if ($this->relationName === null || $this->sumColumn === null) {
-            return;
-        }
-
-        $alias = "{$this->relationName} as {$this->attribute}";
-
-        if ($this->relationConstraint === null) {
-            $query->withSum([$alias], $this->sumColumn);
-
-            return;
-        }
-
-        $query->withSum([$alias => $this->relationConstraint], $this->sumColumn);
+        return $this->sumColumn;
     }
 }

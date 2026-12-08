@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace Tabula\Http\Controllers;
 
+use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\Response;
 use Tabula\AbstractTable;
 use Tabula\Exceptions\InvalidRowKeyException;
+use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableRequestValidator;
 use Tabula\Query\TableResponseCache;
+use Tabula\Routing\TableRouteDefinition;
 use Tabula\Routing\TableRouteRegistry;
 
 /**
@@ -19,6 +23,8 @@ use Tabula\Routing\TableRouteRegistry;
  */
 final class TableGetController
 {
+    use InteractsWithTableRequests;
+
     public function __construct(
         private readonly TableRouteRegistry $registry,
         private readonly TableRequestValidator $validator,
@@ -27,21 +33,15 @@ final class TableGetController
         private readonly ?TableResponseCache $responseCache = null,
     ) {}
 
-    public function __invoke(Request $request): JsonResponse
+    public function __invoke(Request $request): Response|Responsable
     {
-        $mismatch = $this->registry->contractMismatchResponse($request);
+        return $this->registry->dispatchAuthorized($request, function (AbstractTable $table, TableRouteDefinition $definition) use ($request): JsonResponse {
+            if (! $definition->hasPage && $definition->prefill !== null) {
+                $table = $this->registry->applyRoutePrefill($definition, $table, $request);
+            }
 
-        if ($mismatch !== null) {
-            return $mismatch;
-        }
-
-        [$definition, $table] = $this->registry->resolveAuthorizedTable($request);
-
-        if (! $definition->hasPage && $definition->prefill !== null) {
-            $table = $this->registry->applyRoutePrefill($definition, $table, $request);
-        }
-
-        return $this->handleForTable($table, $request);
+            return $this->handleForTable($table, $request);
+        });
     }
 
     /**
@@ -79,9 +79,7 @@ final class TableGetController
                 $payload = $this->serializer->serialize($table, $config, $state, $execution, $request, $includeSchema);
             }
         } catch (InvalidRowKeyException) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
-            ], 403);
+            return $this->unauthorizedResponse();
         }
 
         return response()->json($payload);

@@ -5,12 +5,10 @@ declare(strict_types=1);
 namespace Tabula\Security;
 
 use Carbon\CarbonImmutable;
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Http\Request;
+use Tabula\Support\ContainerConfig;
 
 /**
  * Atomic Cache::lock()-backed soft row locking for authenticated concurrent editors.
@@ -162,7 +160,7 @@ final class RowLockManager
             return null;
         }
 
-        $store = $this->resolveStore();
+        $store = ContainerConfig::cacheStore(configKey: 'tabula.locking.cache_store');
         $existing = $this->readValidPayload($store, $this->payloadKey($tableName, $rawRowId));
 
         if ($existing === null || (string) $existing['user_id'] === (string) $actor['user_id']) {
@@ -190,7 +188,7 @@ final class RowLockManager
             return [];
         }
 
-        $store = $this->resolveStore();
+        $store = ContainerConfig::cacheStore(configKey: 'tabula.locking.cache_store');
         $keysByRowId = [];
 
         foreach ($rawRowIds as $rawId) {
@@ -257,7 +255,7 @@ final class RowLockManager
      */
     private function withRowMutex(string $tableName, string|int $rawRowId, callable $callback): mixed
     {
-        $store = $this->resolveStore();
+        $store = ContainerConfig::cacheStore(configKey: 'tabula.locking.cache_store');
         $backend = $store->getStore();
 
         if (! $backend instanceof LockProvider) {
@@ -317,23 +315,5 @@ final class RowLockManager
             'name' => (string) $raw['name'],
             'expires_at' => (string) $raw['expires_at'],
         ];
-    }
-
-    private function resolveStore(): CacheRepository
-    {
-        $container = Container::getInstance();
-
-        /** @var CacheFactory $cache */
-        $cache = $container->make('cache');
-        $storeName = null;
-
-        if ($container->bound('config')) {
-            /** @var ConfigRepository $config */
-            $config = $container->make('config');
-            $configured = $config->get('tabula.locking.cache_store');
-            $storeName = is_string($configured) && $configured !== '' ? $configured : null;
-        }
-
-        return $cache->store($storeName);
     }
 }

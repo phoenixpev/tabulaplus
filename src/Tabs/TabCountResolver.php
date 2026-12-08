@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Tabs;
 
-use BackedEnum;
 use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -16,6 +15,7 @@ use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
 use Tabula\Support\JsonPathSql;
+use Tabula\Support\ScalarNormalizer;
 use UnitEnum;
 
 /**
@@ -286,12 +286,8 @@ final class TabCountResolver
             return self::NULL_SENTINEL;
         }
 
-        if ($value instanceof BackedEnum) {
-            return (string) $value->value;
-        }
-
         if ($value instanceof UnitEnum) {
-            return $value->name;
+            return ScalarNormalizer::toString($value);
         }
 
         if (is_bool($value)) {

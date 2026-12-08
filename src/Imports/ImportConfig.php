@@ -5,14 +5,13 @@ declare(strict_types=1);
 namespace Tabula\Imports;
 
 use Closure;
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use ReflectionFunction;
 use ReflectionNamedType;
 use Tabula\Enums\ExecutionMode;
 use Tabula\Exports\XlsxLookupSheet;
+use Tabula\Support\ContainerConfig;
 
 /**
  * Declarative per-table CSV/XLSX import configuration with tenant scope enforcement and resumable chunking.
@@ -64,7 +63,7 @@ class ImportConfig
 
     final protected function __construct()
     {
-        $repo = $this->resolveConfig();
+        $repo = ContainerConfig::config();
 
         if ($repo !== null) {
             $maxSize = $repo->get('tabula.imports.max_file_size_kb', 10240);
@@ -434,18 +433,5 @@ class ImportConfig
             'max_file_size_kb' => $this->maxFileSizeKb,
             'columns' => $this->toColumnsSchema(),
         ];
-    }
-
-    private function resolveConfig(): ?ConfigRepository
-    {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return null;
-        }
-
-        $repo = $container->make('config');
-
-        return $repo instanceof ConfigRepository ? $repo : null;
     }
 }

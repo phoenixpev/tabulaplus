@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tabula\Http\Controllers;
 
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -16,6 +17,7 @@ use Tabula\Actions\ActionGroup;
 use Tabula\Components\ExpandableRow;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exceptions\InvalidScopeTokenException;
+use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Jobs\RunBulkActionJob;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
@@ -28,6 +30,8 @@ use Tabula\TableBuilder;
  */
 final class TableActionController
 {
+    use InteractsWithTableRequests;
+
     public function __construct(
         private readonly TableRouteRegistry $registry,
         private readonly IdempotencyStore $idempotency,
@@ -35,17 +39,12 @@ final class TableActionController
         private readonly ActorResolver $actorResolver,
     ) {}
 
-    public function store(Request $request): Response
+    public function store(Request $request): Response|Responsable
     {
-        $mismatch = $this->registry->contractMismatchResponse($request);
-
-        if ($mismatch !== null) {
-            return $mismatch;
-        }
-
-        [, $table] = $this->registry->resolveAuthorizedTable($request);
-
-        return $this->handleStoreForTable($table, $request);
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): Response => $this->handleStoreForTable($table, $request),
+        );
     }
 
     /**
@@ -61,17 +60,12 @@ final class TableActionController
         });
     }
 
-    public function modalProps(Request $request): JsonResponse
+    public function modalProps(Request $request): Response|Responsable
     {
-        $mismatch = $this->registry->contractMismatchResponse($request);
-
-        if ($mismatch !== null) {
-            return $mismatch;
-        }
-
-        [, $table] = $this->registry->resolveAuthorizedTable($request);
-
-        return $this->handleModalPropsForTable($table, $request);
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->handleModalPropsForTable($table, $request),
+        );
     }
 
     /**
@@ -101,9 +95,7 @@ final class TableActionController
             try {
                 $decodedId = $this->executor->decodeRowKey($table, $config, $request, $rowKey);
             } catch (InvalidRowKeyException) {
-                return response()->json([
-                    'message' => trans('tabula::tabula.errors.unauthorized'),
-                ], 403);
+                return $this->unauthorizedResponse();
             }
 
             $query = $table->query();
@@ -122,9 +114,7 @@ final class TableActionController
             }
 
             if (! $model instanceof Model) {
-                return response()->json([
-                    'message' => trans('tabula::tabula.errors.not_found'),
-                ], 404);
+                return $this->notFoundResponse();
             }
 
             if ($actionObj === null) {
@@ -145,9 +135,7 @@ final class TableActionController
         }
 
         if ($actionObj === null) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.not_found'),
-            ], 404);
+            return $this->notFoundResponse();
         }
 
         if (! PolicyResolver::authorizeAction($actionObj, $table, $config, $request, $model)) {
@@ -165,17 +153,12 @@ final class TableActionController
         return response()->json($props);
     }
 
-    public function status(Request $request): JsonResponse
+    public function status(Request $request): Response|Responsable
     {
-        $mismatch = $this->registry->contractMismatchResponse($request);
-
-        if ($mismatch !== null) {
-            return $mismatch;
-        }
-
-        [, $table] = $this->registry->resolveAuthorizedTable($request);
-
-        return $this->handleStatusForTable($table, $request);
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->handleStatusForTable($table, $request),
+        );
     }
 
     /**
@@ -187,17 +170,13 @@ final class TableActionController
         $record = RunBulkActionJob::readBatchState($batchId);
 
         if ($record === null || ($record['table_name'] ?? null) !== $table->name()) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.not_found'),
-            ], 404);
+            return $this->notFoundResponse();
         }
 
         $actorId = $this->actorResolver->resolve($request);
 
         if (($record['owner_id'] ?? null) !== $actorId) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
-            ], 403);
+            return $this->unauthorizedResponse();
         }
 
         return response()->json([

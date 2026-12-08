@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Imports;
 
-use BackedEnum;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -24,6 +23,7 @@ use ReflectionFunction;
 use ReflectionNamedType;
 use ReflectionParameter;
 use Tabula\Columns\Column;
+use Tabula\Support\ScalarNormalizer;
 use Tabula\Support\SchemaColumnCache;
 use Throwable;
 use UnitEnum;
@@ -116,7 +116,7 @@ final class ImportRelationResolver
                         continue;
                     }
 
-                    $norm = $this->normalizeScalarLookupValue($val);
+                    $norm = ScalarNormalizer::toNullableString($val);
 
                     if ($norm !== null) {
                         $tokens[$norm] = $val instanceof UnitEnum ? $norm : $val;
@@ -137,7 +137,7 @@ final class ImportRelationResolver
                     $this->applyScope($query, $spec->scope, $request);
 
                     foreach ($query->whereIn($qualifiedLookup, $batch)->get() as $found) {
-                        $norm = $this->normalizeScalarLookupValue($found->getAttribute($spec->lookupColumn));
+                        $norm = ScalarNormalizer::toNullableString($found->getAttribute($spec->lookupColumn));
 
                         if ($norm !== null && ! isset($context->belongsToMaps[$colKey][$norm])) {
                             $context->belongsToMaps[$colKey][$norm] = $found;
@@ -184,7 +184,7 @@ final class ImportRelationResolver
                         $this->applyScope($query, $spec->scope, $request, $alias);
 
                         foreach ($query->whereIn($qualifiedLookup, $batch)->get() as $found) {
-                            $norm = $this->normalizeScalarLookupValue($found->getAttribute($spec->lookupColumn));
+                            $norm = ScalarNormalizer::toNullableString($found->getAttribute($spec->lookupColumn));
 
                             if ($norm !== null && ! isset($context->morphToMaps[$colKey][$alias][$norm])) {
                                 $context->morphToMaps[$colKey][$alias][$norm] = [$morphAlias, $found->getKey()];
@@ -222,7 +222,7 @@ final class ImportRelationResolver
                     $this->applyScope($query, $spec->scope, $request);
 
                     foreach ($query->whereIn($qualifiedLookup, $batch)->get() as $found) {
-                        $norm = $this->normalizeScalarLookupValue($found->getAttribute($spec->lookupColumn));
+                        $norm = ScalarNormalizer::toNullableString($found->getAttribute($spec->lookupColumn));
 
                         if ($norm !== null && ! array_key_exists($norm, $context->belongsToManyMaps[$colKey])) {
                             $context->belongsToManyMaps[$colKey][$norm] = $found->getKey();
@@ -412,7 +412,7 @@ final class ImportRelationResolver
                 ];
 
                 foreach ($parents as $parent) {
-                    $parentKey = $this->normalizeScalarLookupValue($parent->getAttribute($spec->parentLookup));
+                    $parentKey = ScalarNormalizer::toNullableString($parent->getAttribute($spec->parentLookup));
 
                     if ($parentKey === null) {
                         continue;
@@ -434,7 +434,7 @@ final class ImportRelationResolver
                                     continue;
                                 }
 
-                                $childKey = $this->normalizeScalarLookupValue($child->getAttribute($spec->childLookup));
+                                $childKey = ScalarNormalizer::toNullableString($child->getAttribute($spec->childLookup));
 
                                 if ($childKey !== null) {
                                     $lookup['children_by_parent'][$parentKey][$childKey] = true;
@@ -834,7 +834,7 @@ final class ImportRelationResolver
                     $this->applyScope($query, $spec->scope, $request);
 
                     foreach ($query->whereIn($qualifiedLookup, $batch)->get() as $found) {
-                        $normalized = $this->normalizeScalarLookupValue($found->getAttribute($spec->lookupColumn));
+                        $normalized = ScalarNormalizer::toNullableString($found->getAttribute($spec->lookupColumn));
 
                         if ($normalized !== null) {
                             $idByToken[$normalized] = $found->getKey();
@@ -1010,7 +1010,7 @@ final class ImportRelationResolver
         $parentsByToken = [];
 
         foreach ($existingParents as $foundParent) {
-            $norm = $this->normalizeScalarLookupValue($foundParent->getAttribute($spec->parentLookup));
+            $norm = ScalarNormalizer::toNullableString($foundParent->getAttribute($spec->parentLookup));
 
             if ($norm !== null) {
                 $parentsByToken[$norm] = $foundParent;
@@ -1088,7 +1088,7 @@ final class ImportRelationResolver
             $attachedByToken = [];
 
             foreach ($attachedChildren as $foundChild) {
-                $norm = $this->normalizeScalarLookupValue($foundChild->getAttribute($spec->childLookup));
+                $norm = ScalarNormalizer::toNullableString($foundChild->getAttribute($spec->childLookup));
 
                 if ($norm !== null) {
                     $attachedByToken[$norm] = $foundChild;
@@ -1119,7 +1119,7 @@ final class ImportRelationResolver
                     $globalByToken = [];
 
                     foreach ($existingGlobalChildren as $existingChild) {
-                        $norm = $this->normalizeScalarLookupValue($existingChild->getAttribute($spec->childLookup));
+                        $norm = ScalarNormalizer::toNullableString($existingChild->getAttribute($spec->childLookup));
 
                         if ($norm !== null) {
                             $globalByToken[$norm] = $existingChild;
@@ -1176,7 +1176,7 @@ final class ImportRelationResolver
         $modelClass = $spec->modelClass;
 
         if ($context !== null && isset($context->prefetchedBelongsToColumns[$colKey])) {
-            $token = $this->normalizeScalarLookupValue($rawValue);
+            $token = ScalarNormalizer::toNullableString($rawValue);
 
             if ($token !== null && isset($context->belongsToMaps[$colKey][$token])) {
                 return $context->belongsToMaps[$colKey][$token];
@@ -1433,7 +1433,7 @@ final class ImportRelationResolver
             $this->applyScope($query, $scope, $request, $morphAlias);
 
             foreach ($query->whereIn($qualified, $batch)->pluck($qualified) as $val) {
-                $normalized = $this->normalizeScalarLookupValue($val);
+                $normalized = ScalarNormalizer::toNullableString($val);
 
                 if ($normalized !== null) {
                     $found[$normalized] = true;
@@ -1675,23 +1675,6 @@ final class ImportRelationResolver
         } else {
             $detachQuery->delete();
         }
-    }
-
-    private function normalizeScalarLookupValue(mixed $val): ?string
-    {
-        if ($val instanceof BackedEnum) {
-            return (string) $val->value;
-        }
-
-        if ($val instanceof UnitEnum) {
-            return $val->name;
-        }
-
-        if (is_scalar($val)) {
-            return (string) $val;
-        }
-
-        return null;
     }
 
     /**

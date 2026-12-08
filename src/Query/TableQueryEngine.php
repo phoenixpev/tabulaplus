@@ -4,9 +4,7 @@ declare(strict_types=1);
 
 namespace Tabula\Query;
 
-use BackedEnum;
 use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Pagination\CursorPaginator;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Contracts\Pagination\Paginator;
@@ -23,17 +21,13 @@ use Tabula\Charts\ChartDataResolver;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
 use Tabula\Columns\ComputedColumn;
-use Tabula\Columns\CountColumn;
-use Tabula\Columns\ExistsColumn;
 use Tabula\Columns\NumberColumn;
-use Tabula\Columns\SumColumn;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\Cells\MoneyCell;
 use Tabula\Contracts\DataSource;
 use Tabula\Contracts\DataSourceResult;
 use Tabula\DataSources\EloquentDataSource;
 use Tabula\Enums\CountStrategy;
-use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\SummaryScope;
 use Tabula\Events\TableQueryExecuted;
@@ -51,7 +45,9 @@ use Tabula\Summaries\Max;
 use Tabula\Summaries\Min;
 use Tabula\Summaries\Sum;
 use Tabula\Summaries\Summarizer;
+use Tabula\Support\ContainerConfig;
 use Tabula\Support\JsonPathSql;
+use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\Tabs\TabCountResolver;
@@ -59,7 +55,6 @@ use Tabula\Views\Modes\CalendarView;
 use Tabula\Views\Modes\GridView;
 use Tabula\Views\Modes\TableViewMode;
 use Tabula\Views\Modes\TimelineView;
-use UnitEnum;
 
 /**
  * Executes scoped table queries across Eloquent or custom DataSource adapters with telemetry and pagination strategies.
@@ -863,7 +858,7 @@ final class TableQueryEngine
     private function applyColumnAggregates(Builder $query, array $visibleColumns): void
     {
         foreach ($visibleColumns as $column) {
-            if ($column instanceof CountColumn || $column instanceof SumColumn || $column instanceof ExistsColumn) {
+            if ($column->isRelationAggregate()) {
                 $column->applyAggregate($query);
             }
         }
@@ -894,14 +889,14 @@ final class TableQueryEngine
             $groupDirection = $activeGroup->getDirection();
 
             if ($activeGroup->getDateBucket() !== null || $activeGroup->getJsonPath() !== null) {
-                $groupSql = (new GroupSummaryResolver)->resolveEloquentGroupExpression(
+                $groupSql = (new GroupSummaryResolver)->resolveGroupExpression(
                     $query,
                     $query->getConnection()->getDriverName(),
                     $activeGroup,
                 );
 
                 if ($isCursorMode) {
-                    $this->ensureBaseStarSelect($query);
+                    SqlQueryHelpers::ensureBaseStarSelect($query);
                     $query->selectRaw("({$groupSql}) AS ".$query->getQuery()->getGrammar()->wrap('__tabula_group'));
                     $query->orderBy('__tabula_group', $groupDirection);
                 } else {
@@ -964,10 +959,10 @@ final class TableQueryEngine
 
                 if ($isCursorMode) {
                     $sortExpr = $column->hasCoalesce()
-                        ? $this->buildCoalesceSql($query, $expr, $column->getCoalesceValue())
+                        ? SqlQueryHelpers::buildCoalesceSql($query, $expr, $column->getCoalesceValue())
                         : $expr;
                     $alias = '__tabula_sort_'.$column->getKey();
-                    $this->ensureBaseStarSelect($query);
+                    SqlQueryHelpers::ensureBaseStarSelect($query);
                     $query->selectRaw($sortExpr.' AS '.$query->getQuery()->getGrammar()->wrap($alias));
                     $query->orderBy($alias, $direction);
 
@@ -975,7 +970,7 @@ final class TableQueryEngine
                 }
 
                 if ($nulls !== null) {
-                    $this->applyPortableRawNullsSort($query, $expr, $direction, $nulls);
+                    SqlQueryHelpers::applyPortableRawNullsSort($query, $expr, $direction, $nulls);
 
                     continue;
                 }
@@ -991,9 +986,9 @@ final class TableQueryEngine
 
             if ($isCursorMode && $column->hasCoalesce()) {
                 $wrapped = $query->getQuery()->getGrammar()->wrap($sortTarget);
-                $coalesceExpr = $this->buildCoalesceSql($query, $wrapped, $column->getCoalesceValue());
+                $coalesceExpr = SqlQueryHelpers::buildCoalesceSql($query, $wrapped, $column->getCoalesceValue());
                 $alias = '__tabula_sort_'.$column->getKey();
-                $this->ensureBaseStarSelect($query);
+                SqlQueryHelpers::ensureBaseStarSelect($query);
                 $query->selectRaw($coalesceExpr.' AS '.$query->getQuery()->getGrammar()->wrap($alias));
                 $query->orderBy($alias, $direction);
 
@@ -1001,7 +996,8 @@ final class TableQueryEngine
             }
 
             if ($nulls !== null && ! $isCursorMode) {
-                $this->applyPortableNullsSort($query, $sortTarget, $direction, $nulls);
+                $wrapped = $query->getQuery()->getGrammar()->wrap($sortTarget);
+                SqlQueryHelpers::applyPortableRawNullsSort($query, $wrapped, $direction, $nulls);
 
                 continue;
             }
@@ -1022,73 +1018,6 @@ final class TableQueryEngine
                 $lastDirection ?? 'asc',
             );
         }
-    }
-
-    /**
-     * @param  Builder<Model>  $query
-     */
-    private function applyPortableNullsSort(
-        Builder $query,
-        string $sortTarget,
-        string $direction,
-        NullsPosition $nulls,
-    ): void {
-        $wrapped = $query->getQuery()->getGrammar()->wrap($sortTarget);
-        $this->applyPortableRawNullsSort($query, $wrapped, $direction, $nulls);
-    }
-
-    /**
-     * @param  Builder<Model>  $query
-     */
-    private function applyPortableRawNullsSort(
-        Builder $query,
-        string $wrappedExpression,
-        string $direction,
-        NullsPosition $nulls,
-    ): void {
-        $driver = $query->getConnection()->getDriverName();
-        $dirSql = strtoupper($direction);
-
-        if (in_array($driver, ['pgsql', 'sqlite'], true)) {
-            $nullsSql = $nulls === NullsPosition::First ? 'NULLS FIRST' : 'NULLS LAST';
-            $query->orderByRaw("{$wrappedExpression} {$dirSql} {$nullsSql}");
-
-            return;
-        }
-
-        $whenNull = $nulls === NullsPosition::First ? 0 : 1;
-        $whenNotNull = $nulls === NullsPosition::First ? 1 : 0;
-
-        $query->orderByRaw("CASE WHEN {$wrappedExpression} IS NULL THEN {$whenNull} ELSE {$whenNotNull} END ASC");
-        $query->orderByRaw("{$wrappedExpression} {$dirSql}");
-    }
-
-    /**
-     * @param  Builder<Model>  $query
-     */
-    private function ensureBaseStarSelect(Builder $query): void
-    {
-        if ($query->getQuery()->columns === null) {
-            $query->select([$query->getModel()->qualifyColumn('*')]);
-        }
-    }
-
-    /**
-     * @param  Builder<Model>  $query
-     */
-    private function buildCoalesceSql(Builder $query, string $wrappedExpression, mixed $fallback): string
-    {
-        if (is_int($fallback) || is_float($fallback)) {
-            $literal = (string) $fallback;
-        } elseif (is_bool($fallback)) {
-            $literal = $fallback ? '1' : '0';
-        } elseif ($fallback === null) {
-            $literal = 'NULL';
-        } else {
-            $literal = $query->getQuery()->getGrammar()->quoteString((string) $fallback);
-        }
-
-        return "COALESCE({$wrappedExpression}, {$literal})";
     }
 
     /**
@@ -1127,17 +1056,7 @@ final class TableQueryEngine
 
     private function resolveDateWindowMaxRows(): int
     {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return 500;
-        }
-
-        /** @var ConfigRepository $repo */
-        $repo = $container->make('config');
-        $configured = $repo->get('tabula.defaults.date_window_max_rows', 500);
-
-        return is_numeric($configured) ? max(1, (int) $configured) : 500;
+        return ContainerConfig::int('tabula.defaults.date_window_max_rows', 500, 1);
     }
 
     /**
@@ -1153,169 +1072,22 @@ final class TableQueryEngine
         ?QueryCacheBuffer $cacheBuffer = null,
     ): DataSourceResult {
         $config = $context->config;
-        $state = $context->state;
-        $offset = max(0, $state->rangeOffset ?? 0);
-        $limit = max(1, $state->rangeLimit ?? $config->getVirtualChunkSize());
-
-        $measureCount = static function (callable $fn) use ($collector): mixed {
-            return $collector !== null ? $collector->measureStage('count_ms', $fn) : $fn();
-        };
-
-        /** @var int $total */
-        $total = $measureCount(
-            fn (): int => $config->getCountStrategy() === CountStrategy::Cached
-                ? $this->countCached($query, $context, $cacheBuffer)
-                : $this->countExact($query),
-        );
-
-        if ($total === 0 || $offset >= $total) {
-            return DataSourceResult::virtualRange($query->getModel()->newCollection(), $offset, $limit, $total);
-        }
-
         $rowKey = $config->getRowKey();
         $qualifiedKey = $query->getModel()->qualifyColumn($rowKey);
 
-        if ((bool) $query->getQuery()->distinct) {
-            // DISTINCT cannot be sliced by key alone (ORDER BY columns must stay selected on
-            // PostgreSQL/MySQL), so read the window directly instead of using a deferred join.
-            $windowRows = (clone $query)->offset($offset)->limit($limit)->get();
+        /** @var DataSourceResult<Model> $result */
+        $result = SqlQueryHelpers::paginateVirtualized(
+            query: $query,
+            context: $context,
+            plainKey: $rowKey,
+            qualifiedKey: $qualifiedKey,
+            resolveTotal: fn (): int => $config->getCountStrategy() === CountStrategy::Cached
+                ? $this->countCached($query, $context, $cacheBuffer)
+                : $this->countExact($query),
+            collector: $collector,
+        );
 
-            return DataSourceResult::virtualRange($windowRows, $offset, $limit, $total);
-        }
-
-        if (! $this->innerQueryNeedsListingSelects($query, $context)) {
-            $orderedIds = (clone $query)
-                ->setEagerLoads([])
-                ->toBase()
-                ->cloneWithout(['columns'])
-                ->cloneWithoutBindings(['select'])
-                ->select([$qualifiedKey])
-                ->offset($offset)
-                ->limit($limit)
-                ->pluck($rowKey)
-                ->all();
-        } else {
-            $innerQuery = (clone $query)->setEagerLoads([]);
-            $innerBase = $innerQuery->getQuery();
-
-            if ($innerBase->columns === null) {
-                $innerQuery->select([$qualifiedKey]);
-            } elseif (! in_array($qualifiedKey, $innerBase->columns, true)) {
-                $innerQuery->addSelect([$qualifiedKey]);
-            }
-
-            $orderedIds = $innerQuery
-                ->toBase()
-                ->offset($offset)
-                ->limit($limit)
-                ->get()
-                ->pluck($rowKey)
-                ->all();
-        }
-
-        if ($orderedIds === []) {
-            $rows = $query->getModel()->newCollection();
-        } else {
-            $outerQuery = clone $query;
-            $outerBase = $outerQuery->getQuery()
-                ->cloneWithout(['orders', 'limit', 'offset'])
-                ->cloneWithoutBindings(['order']);
-
-            if ($outerBase->columns === null && $outerBase->joins !== null && $outerBase->joins !== []) {
-                $outerBase->select([$query->getModel()->qualifyColumn('*')]);
-            }
-
-            $outerQuery->setQuery($outerBase);
-
-            $hydratedModels = $this->fetchModelsByOrderedKeys($outerQuery, $qualifiedKey, $orderedIds);
-            $rows = $this->reorderModelsByKeys($query->getModel(), $hydratedModels, $rowKey, $orderedIds);
-        }
-
-        $count = $rows->count();
-
-        return DataSourceResult::virtualRange($rows, $offset, $limit, $total);
-    }
-
-    /**
-     * @param  Builder<Model>  $query
-     */
-    private function innerQueryNeedsListingSelects(Builder $query, TableQueryContext $context): bool
-    {
-        $base = $query->getQuery();
-
-        if (($base->groups !== null && $base->groups !== [])
-            || ($base->havings !== null && $base->havings !== [])
-            || (bool) $base->distinct) {
-            return true;
-        }
-
-        if ($context->state->sort !== []) {
-            $sortableByKey = [];
-
-            foreach ($context->visibleColumns as $column) {
-                if ($column->isSortable()) {
-                    $sortableByKey[$column->getKey()] = $column;
-                }
-            }
-
-            foreach ($context->state->sort as $clause) {
-                $column = $sortableByKey[$clause->column] ?? null;
-
-                if ($column !== null && ($column->isSubqueryAlias() || $column->getSortCallback() !== null)) {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
-    /**
-     * @param  Builder<Model>  $outerQuery
-     * @param  list<mixed>  $orderedIds
-     * @return list<Model>
-     */
-    private function fetchModelsByOrderedKeys(Builder $outerQuery, string $qualifiedKey, array $orderedIds): array
-    {
-        if (count($orderedIds) <= 500) {
-            return $outerQuery->whereIn($qualifiedKey, $orderedIds)->get()->all();
-        }
-
-        $models = [];
-
-        foreach (array_chunk($orderedIds, 500) as $idChunk) {
-            foreach ((clone $outerQuery)->whereIn($qualifiedKey, $idChunk)->get() as $model) {
-                $models[] = $model;
-            }
-        }
-
-        return $models;
-    }
-
-    /**
-     * @param  list<Model>  $models
-     * @param  list<mixed>  $orderedIds
-     * @return \Illuminate\Database\Eloquent\Collection<int, Model>
-     */
-    private function reorderModelsByKeys(Model $template, array $models, string $rowKey, array $orderedIds): \Illuminate\Database\Eloquent\Collection
-    {
-        $byId = [];
-
-        foreach ($models as $model) {
-            $byId[(string) data_get($model, $rowKey)] = $model;
-        }
-
-        $ordered = [];
-
-        foreach ($orderedIds as $id) {
-            $key = (string) $id;
-
-            if (isset($byId[$key])) {
-                $ordered[] = $byId[$key];
-            }
-        }
-
-        return $template->newCollection($ordered);
+        return $result;
     }
 
     /**
@@ -1488,10 +1260,7 @@ final class TableQueryEngine
             return false;
         }
 
-        $container = Container::getInstance();
-        $behavior = $container->bound('config')
-            ? $container->make('config')->get('tabula.defaults.invalid_web_query_behavior', 'fallback')
-            : 'fallback';
+        $behavior = ContainerConfig::get('tabula.defaults.invalid_web_query_behavior', 'fallback');
 
         return $behavior === 'fallback';
     }
@@ -1993,7 +1762,7 @@ final class TableQueryEngine
                 $filteredQuery = $scopedQuery !== null
                     ? clone $scopedQuery
                     : $this->buildScopedQuery($context, forListing: false, applyTab: true);
-                $filteredResults = $this->executeBatchedFilteredSummaries($filteredQuery, $summaryColumns);
+                $filteredResults = SqlSummaryCompiler::executeBatchedColumnSummaries($filteredQuery, $summaryColumns);
             }
         }
 
@@ -2034,128 +1803,6 @@ final class TableQueryEngine
     }
 
     /**
-     * Execute batched SQL summaries for Filtered/Both summarizers (1 query for standard aggregates + 1 GROUP BY query per currency column).
-     *
-     * @param  Builder<Model>  $query
-     * @param  list<Column<mixed>>  $summaryColumns
-     * @return array<string, array<int, mixed>>
-     */
-    private function executeBatchedFilteredSummaries(Builder $query, array $summaryColumns): array
-    {
-        $base = (clone $query)
-            ->toBase()
-            ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
-            ->cloneWithoutBindings(['select', 'order']);
-        $grammar = $base->getGrammar();
-
-        $results = [];
-        $scalarExpressions = [];
-        $scalarMeta = [];
-        $groupedByCurrencyCol = [];
-        $scalarIndex = 0;
-
-        foreach ($summaryColumns as $column) {
-            $colKey = $column->getKey();
-
-            foreach ($column->getSummarizers() as $idx => $summarizer) {
-                if (! in_array($summarizer->getScope(), [SummaryScope::Filtered, SummaryScope::Both], true)) {
-                    continue;
-                }
-
-                if ($summarizer instanceof CustomSummary) {
-                    $results[$colKey][$idx] = ($summarizer->getResolver())(clone $query, $colKey);
-
-                    continue;
-                }
-
-                $sqlFn = $this->resolveAggregateSqlFunction($summarizer);
-
-                if ($sqlFn === null) {
-                    continue;
-                }
-
-                $targetSql = $this->resolveSummaryColumnSql($query, $column, $summarizer);
-
-                if ($summarizer->isGroupByCurrency()) {
-                    $component = $column->getComponent();
-                    $currencyCol = $component instanceof MoneyCell ? $component->getCurrencyColumn() : null;
-
-                    if ($currencyCol !== null) {
-                        $groupedByCurrencyCol[$currencyCol][] = [
-                            'colKey' => $colKey,
-                            'idx' => $idx,
-                            'sqlFn' => $sqlFn,
-                            'targetSql' => $targetSql,
-                        ];
-
-                        continue;
-                    }
-                }
-
-                $alias = "tabula_sum_{$scalarIndex}";
-                $scalarExpressions[] = "{$sqlFn}({$targetSql}) AS {$grammar->wrap($alias)}";
-                $scalarMeta[$alias] = [
-                    'colKey' => $colKey,
-                    'idx' => $idx,
-                    'column' => $column,
-                    'summarizer' => $summarizer,
-                ];
-                $scalarIndex++;
-            }
-        }
-
-        if ($scalarExpressions !== []) {
-            $row = (clone $base)->selectRaw(implode(', ', $scalarExpressions))->first();
-
-            foreach ($scalarMeta as $alias => $meta) {
-                $val = $row?->{$alias} ?? null;
-                $val = $this->normalizeSummaryNumeric($val);
-
-                if ($meta['summarizer']->isGroupByCurrency()) {
-                    $component = $meta['column']->getComponent();
-                    $currency = $component instanceof MoneyCell ? $component->getCurrency() : 'USD';
-                    $val = $val === null ? [] : [$currency => $val];
-                }
-
-                $results[$meta['colKey']][$meta['idx']] = $val;
-            }
-        }
-
-        foreach ($groupedByCurrencyCol as $currencyCol => $items) {
-            $qualifiedCurrency = $query->getModel()->qualifyColumn($currencyCol);
-            $wrappedCurrency = $grammar->wrap($qualifiedCurrency);
-            $selects = ["{$wrappedCurrency} AS tabula_currency"];
-
-            foreach ($items as $itemIdx => $item) {
-                $alias = "tabula_gsum_{$itemIdx}";
-                $selects[] = "{$item['sqlFn']}({$item['targetSql']}) AS {$grammar->wrap($alias)}";
-                $results[$item['colKey']][$item['idx']] = [];
-            }
-
-            $rows = (clone $base)
-                ->selectRaw(implode(', ', $selects))
-                ->groupBy($qualifiedCurrency)
-                ->get();
-
-            foreach ($rows as $row) {
-                $currency = $row->tabula_currency ?? null;
-                $currencyKey = $currency !== null && $currency !== '' ? (string) $currency : 'UNKNOWN';
-
-                foreach ($items as $itemIdx => $item) {
-                    $alias = "tabula_gsum_{$itemIdx}";
-                    $val = $this->normalizeSummaryNumeric($row->{$alias} ?? null);
-
-                    if ($val !== null) {
-                        $results[$item['colKey']][$item['idx']][$currencyKey] = $val;
-                    }
-                }
-            }
-        }
-
-        return $results;
-    }
-
-    /**
      * @param  Column<mixed>  $column
      * @param  Collection<int, mixed>  $pageModels
      */
@@ -2183,13 +1830,9 @@ final class TableQueryEngine
                     continue;
                 }
 
-                $rawCurr = $currencyCol !== null ? data_get($row, $currencyCol) : $fallbackCurrency;
-
-                if ($rawCurr instanceof BackedEnum) {
-                    $rawCurr = $rawCurr->value;
-                } elseif ($rawCurr instanceof UnitEnum) {
-                    $rawCurr = $rawCurr->name;
-                }
+                $rawCurr = ScalarNormalizer::enumValue(
+                    $currencyCol !== null ? data_get($row, $currencyCol) : $fallbackCurrency,
+                );
 
                 $currKey = is_string($rawCurr) && $rawCurr !== '' ? $rawCurr : $fallbackCurrency;
                 $buckets[$currKey][] = (float) $rawVal;
@@ -2241,58 +1884,6 @@ final class TableQueryEngine
         return fmod((float) $result, 1.0) === 0.0 ? (int) $result : round((float) $result, 6);
     }
 
-    private function resolveAggregateSqlFunction(Summarizer $summarizer): ?string
-    {
-        return match (true) {
-            $summarizer instanceof Sum => 'SUM',
-            $summarizer instanceof Average => 'AVG',
-            $summarizer instanceof Min => 'MIN',
-            $summarizer instanceof Max => 'MAX',
-            $summarizer instanceof Count => 'COUNT',
-            default => null,
-        };
-    }
-
-    /**
-     * @param  Builder<Model>  $query
-     * @param  Column<mixed>  $column
-     */
-    private function resolveSummaryColumnSql(Builder $query, Column $column, Summarizer $summarizer): string
-    {
-        if ($summarizer instanceof Count) {
-            return '*';
-        }
-
-        if ($column->hasJsonPath()) {
-            return JsonPathSql::extract($query, (string) $column->getJsonPath(), 'numeric');
-        }
-
-        if ($column instanceof ComputedColumn && $column->getSelectRaw() !== null) {
-            $stripped = preg_replace('/\s+as\s+[A-Za-z0-9_"`]+$/i', '', trim($column->getSelectRaw()));
-
-            return is_string($stripped) && $stripped !== '' ? $stripped : $column->getAttribute();
-        }
-
-        return $query->getQuery()->getGrammar()->wrap($query->getModel()->qualifyColumn($column->getAttribute()));
-    }
-
-    private function normalizeSummaryNumeric(mixed $value): int|float|null
-    {
-        if ($value === null) {
-            return null;
-        }
-
-        if (is_int($value) || is_float($value)) {
-            return $value;
-        }
-
-        if (is_string($value) && is_numeric($value)) {
-            return str_contains($value, '.') ? (float) $value : (int) $value;
-        }
-
-        return null;
-    }
-
     private function dispatchExecutedEvent(
         AbstractTable $table,
         TableConfig $config,
@@ -2302,15 +1893,13 @@ final class TableQueryEngine
         int $rowCount,
     ): void {
         $container = Container::getInstance();
+        $configRepo = ContainerConfig::config();
 
-        if (! $container->bound('config') || ! $container->bound('events')) {
+        if ($configRepo === null || ! $container->bound('events')) {
             return;
         }
 
-        /** @var ConfigRepository $repo */
-        $repo = $container->make('config');
-
-        if ($repo->get('tabula.observability.events', true) !== true) {
+        if ($configRepo->get('tabula.observability.events', true) !== true) {
             return;
         }
 
@@ -2329,20 +1918,7 @@ final class TableQueryEngine
 
     private function shouldEmitDebug(TableConfig $config): bool
     {
-        if ($config->isDebug()) {
-            return true;
-        }
-
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return false;
-        }
-
-        /** @var ConfigRepository $repo */
-        $repo = $container->make('config');
-
-        return $repo->get('tabula.debug', false) === true;
+        return $config->isDebug() || ContainerConfig::get('tabula.debug', false) === true;
     }
 
     /**

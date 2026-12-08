@@ -11,12 +11,15 @@ use Tabula\Components\CellComponent;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ComponentInteractionResult;
 use Tabula\Components\RowComponent;
+use Tabula\Console\Concerns\ResolvesTableStubs;
 
 /**
  * Artisan command scaffolding a paired PHP CellComponent (or RowComponent) and optional Vue component.
  */
 final class MakeTableComponentCommand extends Command
 {
+    use ResolvesTableStubs;
+
     protected $signature = 'make:table-component
                             {name : The component class name (e.g. TruncatedText)}
                             {--extends=CellComponent : Parent PHP component class (e.g. TextCell, NumberCell)}
@@ -187,16 +190,5 @@ HTML;
         }
 
         return "App\\Tables\\Components\\{$extends}";
-    }
-
-    private function resolveStubPath(string $stub): string
-    {
-        $custom = $this->laravel->basePath("stubs/tabula/{$stub}");
-
-        if ($this->files->exists($custom)) {
-            return $custom;
-        }
-
-        return dirname(__DIR__, 2)."/stubs/{$stub}";
     }
 }

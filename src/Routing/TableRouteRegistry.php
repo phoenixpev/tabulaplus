@@ -4,9 +4,10 @@ declare(strict_types=1);
 
 namespace Tabula\Routing;
 
-use BackedEnum;
+use Closure;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
+use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -14,15 +15,16 @@ use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\URL;
 use ReflectionFunction;
 use ReflectionNamedType;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Exceptions\AmbiguousTableRouteException;
 use Tabula\Query\TablePrefill;
 use Tabula\Security\PolicyResolver;
+use Tabula\Support\ScalarNormalizer;
 use Tabula\TableConfig;
 use Tabula\TableContext;
 use Tabula\TabulaManager;
-use UnitEnum;
 
 /**
  * Singleton registry mapping Route::table() definitions by route name and table class.
@@ -539,6 +541,29 @@ final class TableRouteRegistry
     }
 
     /**
+     * Enforce optional contract-version checks, resolve and authorize the matched table, and dispatch handler.
+     *
+     * @param  Closure(AbstractTable<mixed>, TableRouteDefinition): (Response|Responsable)  $handler
+     */
+    public function dispatchAuthorized(
+        Request $request,
+        Closure $handler,
+        bool $checkContract = true,
+    ): Response|Responsable {
+        if ($checkContract) {
+            $mismatch = $this->contractMismatchResponse($request);
+
+            if ($mismatch !== null) {
+                return $mismatch;
+            }
+        }
+
+        [$definition, $table] = $this->resolveAuthorizedTable($request);
+
+        return $handler($table, $definition);
+    }
+
+    /**
      * Resolve and authorize a fresh AbstractTable instance for the matched route.
      *
      * @return array{0: TableRouteDefinition, 1: AbstractTable<mixed>}
@@ -674,14 +699,6 @@ final class TableRouteRegistry
             return $value->getRouteKey();
         }
 
-        if ($value instanceof BackedEnum) {
-            return $value->value;
-        }
-
-        if ($value instanceof UnitEnum) {
-            return $value->name;
-        }
-
-        return $value;
+        return ScalarNormalizer::enumValue($value);
     }
 }

@@ -12,11 +12,8 @@ use Illuminate\Support\Str;
 use Tabula\AbstractTable;
 use Tabula\Columns\BooleanColumn;
 use Tabula\Columns\Column;
-use Tabula\Columns\CountColumn;
-use Tabula\Columns\ExistsColumn;
 use Tabula\Columns\MoneyColumn;
 use Tabula\Columns\NumberColumn;
-use Tabula\Columns\SumColumn;
 use Tabula\Components\Cells\CheckboxCell;
 use Tabula\Components\Cells\ProgressCell;
 use Tabula\Components\Cells\TagListCell;
@@ -25,7 +22,6 @@ use Tabula\Filters\BooleanFilter;
 use Tabula\Filters\DateRangeFilter;
 use Tabula\Filters\Filter;
 use Tabula\Filters\HasRelationFilter;
-use Tabula\Filters\MultiSelectFilter;
 use Tabula\Filters\NumberRangeFilter;
 use Tabula\Filters\SelectFilter;
 use Tabula\Filters\TrashedFilter;
@@ -340,14 +336,11 @@ final class ExportSchemaCommand extends Command
             $schema['type'] = 'array';
             $schema['items'] = ['type' => 'string'];
         } elseif ($column instanceof BooleanColumn
-            || $column instanceof ExistsColumn
             || $component instanceof ToggleCell
             || $component instanceof CheckboxCell) {
             $schema['type'] = 'boolean';
         } elseif ($column instanceof NumberColumn
             || $column instanceof MoneyColumn
-            || $column instanceof CountColumn
-            || $column instanceof SumColumn
             || $component instanceof ProgressCell) {
             $schema['type'] = ['number', 'null'];
         } else {
@@ -367,34 +360,33 @@ final class ExportSchemaCommand extends Command
      */
     private function filterJsonSchema(Filter $filter, Request $request): array
     {
-        if ($filter instanceof MultiSelectFilter) {
-            $items = ['type' => 'string'];
+        if ($filter instanceof SelectFilter) {
             $schema = $filter->toSchema($request);
             $options = is_array($schema['options'] ?? null) ? $schema['options'] : [];
-
-            if (! $filter->isAsync() && $options !== []) {
-                $items['enum'] = array_values(array_map(
+            $enumValues = ! $filter->isAsync() && $options !== []
+                ? array_values(array_map(
                     static fn (array $opt): string => (string) ($opt['value'] ?? ''),
                     array_filter($options, 'is_array'),
-                ));
+                ))
+                : null;
+
+            if ($filter->isMultiple()) {
+                $items = ['type' => 'string'];
+
+                if ($enumValues !== null) {
+                    $items['enum'] = $enumValues;
+                }
+
+                return [
+                    'type' => 'array',
+                    'items' => $items,
+                ];
             }
 
-            return [
-                'type' => 'array',
-                'items' => $items,
-            ];
-        }
-
-        if ($filter instanceof SelectFilter) {
             $result = ['type' => ['string', 'null']];
-            $schema = $filter->toSchema($request);
-            $options = is_array($schema['options'] ?? null) ? $schema['options'] : [];
 
-            if (! $filter->isAsync() && $options !== []) {
-                $result['enum'] = array_values(array_map(
-                    static fn (array $opt): string => (string) ($opt['value'] ?? ''),
-                    array_filter($options, 'is_array'),
-                ));
+            if ($enumValues !== null) {
+                $result['enum'] = $enumValues;
             }
 
             return $result;

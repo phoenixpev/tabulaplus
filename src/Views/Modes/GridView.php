@@ -230,6 +230,18 @@ class GridView extends TableViewMode
 
     /**
      * @param  AbstractTable<mixed>|null  $table
+     * @return array<string, mixed>
+     */
+    protected function resolveSchemaProps(
+        Request $request,
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
+    ): array {
+        return $this->schemaProps($request, $table, $config);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>|null  $table
      */
     public function schemaProps(
         Request $request,

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\DataSources;
 
-use BackedEnum;
 use Carbon\CarbonImmutable;
 use Closure;
 use DateTimeImmutable;
@@ -29,7 +28,6 @@ use Tabula\Enums\PaginationMode;
 use Tabula\Filters\BooleanFilter;
 use Tabula\Filters\DateRangeFilter;
 use Tabula\Filters\Filter;
-use Tabula\Filters\MultiSelectFilter;
 use Tabula\Filters\NumberRangeFilter;
 use Tabula\Filters\QueryBuilderFilter;
 use Tabula\Filters\SelectFilter;
@@ -37,10 +35,10 @@ use Tabula\Grouping\RowGroup;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Search\SearchQueryApplier;
+use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\Tabs\TableTab;
 use Throwable;
-use UnitEnum;
 use WeakMap;
 
 /**
@@ -273,7 +271,7 @@ class CollectionDataSource implements DataSource
         $dateBucket = $group->getDateBucket();
 
         foreach ($rows as $row) {
-            $raw = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $dotPath, $dotSegments));
+            $raw = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $dotPath, $dotSegments));
 
             if ($dateBucket !== null) {
                 $groupKey = $this->formatDateBucketKey($raw, $dateBucket, $tz);
@@ -425,7 +423,7 @@ class CollectionDataSource implements DataSource
             $buckets = [];
 
             foreach ($rows as $row) {
-                $raw = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $dotCol, $dotSegments));
+                $raw = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $dotCol, $dotSegments));
                 $bucketKey = $dateBucket !== null
                     ? $this->formatDateBucketKey($raw, $dateBucket, $tz)
                     : ($raw === null ? '' : (string) $raw);
@@ -492,7 +490,7 @@ class CollectionDataSource implements DataSource
         $seen = [];
 
         foreach ($this->resolveScopedCollection($queryContext, applyTab: true) as $row) {
-            $raw = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $dotCol, $dotSegments));
+            $raw = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $dotCol, $dotSegments));
 
             if ($raw === null || $raw === '') {
                 continue;
@@ -761,7 +759,7 @@ class CollectionDataSource implements DataSource
             $tuple = [];
 
             foreach ($specs as $spec) {
-                $val = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $spec['dot'], $spec['segments']));
+                $val = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $spec['dot'], $spec['segments']));
 
                 if ($spec['dateBucket'] !== null) {
                     $val = $this->formatDateBucketKey($val, $spec['dateBucket'], $tz);
@@ -776,7 +774,7 @@ class CollectionDataSource implements DataSource
                 $tuple[] = $val;
             }
 
-            $rowKeyVal = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $rowKeyAttr, $rowKeySegments));
+            $rowKeyVal = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $rowKeyAttr, $rowKeySegments));
 
             if ($rowKeyVal === '') {
                 $rowKeyVal = null;
@@ -855,7 +853,7 @@ class CollectionDataSource implements DataSource
             $expected = $tab->getMatchValue();
 
             return static function (mixed $row) use ($dotCol, $segments, $expected): bool {
-                return SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $dotCol, $segments)) === $expected;
+                return ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $dotCol, $segments)) === $expected;
             };
         }
 
@@ -894,30 +892,33 @@ class CollectionDataSource implements DataSource
         $segments = SearchQueryApplier::splitDotSegments($dotCol);
 
         if ($filter instanceof SelectFilter) {
+            if ($filter->isMultiple()) {
+                if (! is_array($value)) {
+                    return static fn (mixed $row): bool => true;
+                }
+
+                $expectedLookup = array_flip(array_map('strval', $value));
+
+                return static function (mixed $row) use ($dotCol, $segments, $expectedLookup): bool {
+                    $actual = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
+
+                    return $actual !== null && isset($expectedLookup[(string) $actual]);
+                };
+            }
+
             $expected = (string) $value;
 
             return static function (mixed $row) use ($dotCol, $segments, $expected): bool {
-                $actual = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
+                $actual = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
 
                 return $actual !== null && (string) $actual === $expected;
             };
         }
-
-        if ($filter instanceof MultiSelectFilter && is_array($value)) {
-            $expectedLookup = array_flip(array_map('strval', $value));
-
-            return static function (mixed $row) use ($dotCol, $segments, $expectedLookup): bool {
-                $actual = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
-
-                return $actual !== null && isset($expectedLookup[(string) $actual]);
-            };
-        }
-
         if ($filter instanceof BooleanFilter) {
             $expected = (bool) $value;
 
             return static function (mixed $row) use ($dotCol, $segments, $expected): bool {
-                $actual = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
+                $actual = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
 
                 return (bool) $actual === $expected;
             };
@@ -929,7 +930,7 @@ class CollectionDataSource implements DataSource
             $maxBound = is_numeric($value['max'] ?? null) ? ((float) $value['max'] * $factor) : null;
 
             return static function (mixed $row) use ($dotCol, $segments, $minBound, $maxBound): bool {
-                $actual = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
+                $actual = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
 
                 if (! is_numeric($actual)) {
                     return false;
@@ -958,7 +959,7 @@ class CollectionDataSource implements DataSource
 
                 if ($preset === null) {
                     return static function (mixed $row) use ($dotCol, $segments): bool {
-                        $actual = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
+                        $actual = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
 
                         return $actual !== null && $actual !== '';
                     };
@@ -987,7 +988,7 @@ class CollectionDataSource implements DataSource
             $utcTz = new DateTimeZone('UTC');
 
             return static function (mixed $row) use ($dotCol, $segments, $startTs, $endTs, $utcTz): bool {
-                $actual = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
+                $actual = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
 
                 if ($actual === null || $actual === '') {
                     return false;
@@ -1046,13 +1047,7 @@ class CollectionDataSource implements DataSource
 
     private static function normalizeFingerprintValue(mixed $value): mixed
     {
-        if ($value instanceof BackedEnum) {
-            return $value->value;
-        }
-
-        if ($value instanceof UnitEnum) {
-            return $value->name;
-        }
+        $value = ScalarNormalizer::enumValue($value);
 
         if ($value instanceof DateTimeInterface) {
             return $value->format(DateTimeInterface::ATOM);

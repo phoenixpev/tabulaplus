@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace Tabula\Views\Modes;
 
 use Closure;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Traits\Macroable;
+use ReflectionFunction;
+use ReflectionNamedType;
 use Tabula\AbstractTable;
 use Tabula\Query\TableQueryContext;
 use Tabula\TableBuilder;
@@ -98,6 +101,53 @@ abstract class TableViewMode
         return [];
     }
 
+    /**
+     * Resolve schema props with optional table and config context (subclasses may override this hook).
+     *
+     * @param  AbstractTable<mixed>|null  $table
+     * @return array<string, mixed>
+     */
+    protected function resolveSchemaProps(
+        Request $request,
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
+    ): array {
+        return $this->schemaProps($request);
+    }
+
+    /**
+     * Evaluate a boolean or Closure authorization condition against a request and optional model row.
+     */
+    protected function authorizeRowCallback(bool|Closure $condition, Request $request, mixed $row = null): bool
+    {
+        if (is_bool($condition)) {
+            return $condition;
+        }
+
+        $reflection = new ReflectionFunction($condition);
+        $params = $reflection->getParameters();
+
+        if ($row === null) {
+            if (count($params) <= 1) {
+                return (bool) $condition($request);
+            }
+
+            return true;
+        }
+
+        if ($params === []) {
+            return (bool) $condition();
+        }
+
+        $firstType = $params[0]->getType();
+
+        if ($firstType instanceof ReflectionNamedType && is_a($firstType->getName(), Model::class, true)) {
+            return (bool) $condition($row, $request);
+        }
+
+        return (bool) $condition($request, $row);
+    }
+
     public function modifyQuery(TableQueryContext $context): void {}
 
     public function isDatePaginated(): bool
@@ -139,9 +189,7 @@ abstract class TableViewMode
     ): array {
         $resolvedLabel = $this->customLabel ?? $this->label();
         $resolvedIcon = $this->customIcon ?? $this->icon();
-        $props = ($this instanceof KanbanView || $this instanceof CalendarView || $this instanceof GridView)
-            ? $this->schemaProps($request, $table, $config)
-            : $this->schemaProps($request);
+        $props = $this->resolveSchemaProps($request, $table, $config);
 
         return [
             'key' => $this->key(),

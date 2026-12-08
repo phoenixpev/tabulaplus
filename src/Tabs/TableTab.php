@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Tabs;
 
-use BackedEnum;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -12,7 +11,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Tabula\Query\TableQueryContext;
 use Tabula\Support\JsonPathSql;
-use UnitEnum;
+use Tabula\Support\ScalarNormalizer;
 
 /**
  * Declarative quick-filter tab with optional single-query grouped count matching and tab-bound state defaults.
@@ -78,7 +77,7 @@ class TableTab
     public function matchesValue(string $column, mixed $value): static
     {
         $this->matchColumn = $column;
-        $this->matchValue = $this->normalizeMatchValue($value);
+        $this->matchValue = ScalarNormalizer::enumValue($value);
         $this->hasMatchValue = true;
 
         return $this;
@@ -337,18 +336,5 @@ class TableTab
             'badge_tone' => $this->badgeTone,
             'defaults' => $defaults === [] ? null : $defaults,
         ];
-    }
-
-    private function normalizeMatchValue(mixed $value): mixed
-    {
-        if ($value instanceof BackedEnum) {
-            return $value->value;
-        }
-
-        if ($value instanceof UnitEnum) {
-            return $value->name;
-        }
-
-        return $value;
     }
 }

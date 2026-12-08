@@ -5,11 +5,11 @@ declare(strict_types=1);
 namespace Tabula\Console;
 
 use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Filesystem\Filesystem;
 use ReflectionClass;
 use Tabula\AbstractTable;
 use Tabula\Routing\TableRouteRegistry;
+use Tabula\Support\ContainerConfig;
 
 /**
  * Discovers concrete AbstractTable subclasses from configured directories and mounted Route::table() entries.
@@ -117,15 +117,7 @@ final class TableDiscoverer
      */
     private function resolveConfiguredPaths(): array
     {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return [app_path('Tables')];
-        }
-
-        /** @var ConfigRepository $config */
-        $config = $container->make('config');
-        $configured = $config->get('tabula.typegen.paths', [app_path('Tables')]);
+        $configured = ContainerConfig::get('tabula.typegen.paths', [app_path('Tables')]);
 
         if (is_string($configured) && $configured !== '') {
             return [$configured];

@@ -7,12 +7,15 @@ namespace Tabula\Console;
 use Illuminate\Console\Command;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Str;
+use Tabula\Console\Concerns\ResolvesTableStubs;
 
 /**
  * Artisan command scaffolding a custom TableViewMode PHP class and optional Vue view mode component.
  */
 final class MakeTableViewCommand extends Command
 {
+    use ResolvesTableStubs;
+
     protected $signature = 'make:table-view
                             {name : The view mode class name (e.g. Heatmap or Sales/Heatmap)}
                             {--vue : Also scaffold a typed Vue 3 ViewModeComponentProps component}
@@ -90,16 +93,5 @@ final class MakeTableViewCommand extends Command
         }
 
         return self::SUCCESS;
-    }
-
-    private function resolveStubPath(string $stub): string
-    {
-        $custom = $this->laravel->basePath("stubs/tabula/{$stub}");
-
-        if ($this->files->exists($custom)) {
-            return $custom;
-        }
-
-        return dirname(__DIR__, 2)."/stubs/{$stub}";
     }
 }

@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Tabula\Observability\Pulse;
 
 use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Tabula\Events\TableQueryExecuted;
+use Tabula\Support\ContainerConfig;
 
 /**
  * Zero-hard-dependency Laravel Pulse performance recorder for Tabula table executions.
@@ -19,15 +19,10 @@ final class TablePerformanceRecorder
 
     public function handle(TableQueryExecuted $event): void
     {
-        $container = Container::getInstance();
+        $config = ContainerConfig::config();
 
-        if ($container->bound('config')) {
-            /** @var ConfigRepository $config */
-            $config = $container->make('config');
-
-            if ($config->get('tabula.observability.pulse', false) !== true && $this->pulse === null) {
-                return;
-            }
+        if ($config !== null && $config->get('tabula.observability.pulse', false) !== true && $this->pulse === null) {
+            return;
         }
 
         $this->record($event);

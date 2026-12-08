@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Tabula\Http\Controllers;
 
+use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\Response;
 use Tabula\AbstractTable;
-use Tabula\Filters\MultiSelectFilter;
 use Tabula\Filters\SelectFilter;
+use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\TableBuilder;
 
@@ -17,21 +19,18 @@ use Tabula\TableBuilder;
  */
 final class TableFilterOptionsController
 {
+    use InteractsWithTableRequests;
+
     public function __construct(
         private readonly TableRouteRegistry $registry,
     ) {}
 
-    public function __invoke(Request $request): JsonResponse
+    public function __invoke(Request $request): Response|Responsable
     {
-        $mismatch = $this->registry->contractMismatchResponse($request);
-
-        if ($mismatch !== null) {
-            return $mismatch;
-        }
-
-        [, $table] = $this->registry->resolveAuthorizedTable($request);
-
-        return $this->handleForTable($table, $request);
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->handleForTable($table, $request),
+        );
     }
 
     /**
@@ -53,10 +52,8 @@ final class TableFilterOptionsController
             }
         }
 
-        if ((! $targetFilter instanceof SelectFilter && ! $targetFilter instanceof MultiSelectFilter) || ! $targetFilter->supportsOptionsEndpoint()) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.not_found'),
-            ], 404);
+        if (! $targetFilter instanceof SelectFilter || ! $targetFilter->supportsOptionsEndpoint()) {
+            return $this->notFoundResponse();
         }
 
         $validated = $request->validate([
