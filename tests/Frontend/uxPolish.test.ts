@@ -468,6 +468,7 @@ describe('Tabula UX Polish & Enhancements', () => {
             await emailDragHandle.trigger('dragend')
 
             // Valid drag from dedicated handle: 'email' -> 'name' sets ghost to parent <th>, shows drop edge, and updates order + PreferenceStore
+            vi.useFakeTimers()
             const setDragImage = vi.fn()
             const dtValid = { ...createMockDataTransfer(), setDragImage }
             await emailDragHandle.trigger('dragstart', { dataTransfer: dtValid })
@@ -483,7 +484,9 @@ describe('Tabula UX Polish & Enhancements', () => {
                 .map((el) => el.attributes('data-tabula-draggable-column'))
             expect(orderedHeaders).toEqual(['id', 'email', 'name'])
 
-            // Verify client preference storage persisted the new order
+            // Verify client preference storage persisted the new order after 200ms debounce
+            vi.advanceTimersByTime(250)
+            vi.useRealTimers()
             const storedRaw = localStorage.getItem('tabula:scope_dnd:dnd_cols_table:v1')
             expect(storedRaw).toBeTruthy()
             expect(JSON.parse(storedRaw!).columns.order).toEqual(['id', 'email', 'name', 'locked_col'])

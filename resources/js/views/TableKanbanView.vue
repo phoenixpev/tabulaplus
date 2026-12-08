@@ -174,46 +174,50 @@ const groupedRows = computed<Map<string, TableRow<TCells>[]>>(() => {
     return map
 })
 
-function formatSubtotal(colKey: string): string | null {
+const columnSubtotals = computed<Map<string, string>>(() => {
+    const map = new Map<string, string>()
     const subCol = subtotalColumn.value
     if (!subCol) {
-        return null
+        return map
     }
-    const items = groupedRows.value.get(colKey) ?? []
-    let total = 0
-    let hasValue = false
-    for (const row of items) {
-        const raw = row.cells[subCol.key]
-        const num = typeof raw === 'number' ? raw : Number(raw)
-        if (raw !== null && raw !== undefined && raw !== '' && Number.isFinite(num)) {
-            total += num
-            hasValue = true
-        }
-    }
-    if (!hasValue) {
-        return null
-    }
-    if (
+    const isMoney =
         subCol.component.name === 'tabula:money' ||
         subCol.component.name === 'tabula:editable-money'
-    ) {
-        const currency =
-            typeof subCol.component.props['currency'] === 'string'
-                ? subCol.component.props['currency']
-                : 'USD'
-        const inCents =
-            typeof subCol.component.props['in_cents'] === 'boolean'
-                ? subCol.component.props['in_cents']
-                : true
-        return formatMoney(
-            total,
-            currency,
-            { locale: props.schema.locale, timezone: props.schema.timezone, inCents },
-            plugin.formatters,
-        )
+    const currency =
+        isMoney && typeof subCol.component.props['currency'] === 'string'
+            ? subCol.component.props['currency']
+            : 'USD'
+    const inCents =
+        isMoney && typeof subCol.component.props['in_cents'] === 'boolean'
+            ? subCol.component.props['in_cents']
+            : true
+
+    for (const [colKey, items] of groupedRows.value.entries()) {
+        let total = 0
+        let hasValue = false
+        for (const row of items) {
+            const raw = row.cells[subCol.key]
+            const num = typeof raw === 'number' ? raw : Number(raw)
+            if (raw !== null && raw !== undefined && raw !== '' && Number.isFinite(num)) {
+                total += num
+                hasValue = true
+            }
+        }
+        if (!hasValue) {
+            continue
+        }
+        const formatted = isMoney
+            ? formatMoney(
+                  total,
+                  currency,
+                  { locale: props.schema.locale, timezone: props.schema.timezone, inCents },
+                  plugin.formatters,
+              )
+            : formatNumber(total, { locale: props.schema.locale }, plugin.formatters)
+        map.set(colKey, formatted)
     }
-    return formatNumber(total, { locale: props.schema.locale }, plugin.formatters)
-}
+    return map
+})
 
 function canMoveCard(row: TableRow<TCells>): boolean {
     if (props.viewProps?.can_move === false) {
@@ -376,11 +380,11 @@ function onCardClick(row: TableRow<TCells>, event: MouseEvent): void {
                         </span>
                     </div>
                     <span
-                        v-if="formatSubtotal(column.key) !== null"
+                        v-if="columnSubtotals.has(column.key)"
                         data-tabula-kanban-subtotal
                         class="font-mono text-xs font-semibold tabular-nums text-tabula-text"
                     >
-                        {{ formatSubtotal(column.key) }}
+                        {{ columnSubtotals.get(column.key) }}
                     </span>
                 </header>
 

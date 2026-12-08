@@ -52,6 +52,7 @@ export function useVirtualMeasurement(
     options: UseVirtualMeasurementOptions,
 ): UseVirtualMeasurementReturn {
     const heights = new Map<number, number>()
+    const expandedIndices = new Set<number>()
     const lockedEstimate = shallowRef<number | null>(null)
     const version = shallowRef(0)
 
@@ -80,6 +81,7 @@ export function useVirtualMeasurement(
         for (const key of heights.keys()) {
             if (key < minIndex - CACHE_KEEP_RADIUS || key > maxIndex + CACHE_KEEP_RADIUS) {
                 heights.delete(key)
+                expandedIndices.delete(key)
             }
         }
     }
@@ -110,7 +112,22 @@ export function useVirtualMeasurement(
 
             if (!tr.hasAttribute('data-tabula-row')) {
                 // Skeleton rows render at the estimate; forget any stale measured height for that index.
+                expandedIndices.delete(index)
                 changed = heights.delete(index) || changed
+                continue
+            }
+
+            const firstSibling = tr.nextElementSibling
+            const hasExpandedSibling =
+                firstSibling instanceof HTMLElement &&
+                firstSibling.hasAttribute('data-tabula-expanded-row')
+
+            if (
+                heights.has(index) &&
+                lockedEstimate.value !== null &&
+                !hasExpandedSibling &&
+                !expandedIndices.has(index)
+            ) {
                 continue
             }
 
@@ -118,14 +135,22 @@ export function useVirtualMeasurement(
             if (!(rowHeight > 0)) {
                 continue
             }
-            sum += rowHeight
-            count++
+            if (lockedEstimate.value === null) {
+                sum += rowHeight
+                count++
+            }
 
             let unit = rowHeight
-            let sibling = tr.nextElementSibling
+            let sibling = firstSibling
             while (sibling instanceof HTMLElement && sibling.hasAttribute('data-tabula-expanded-row')) {
                 unit += elementHeight(sibling)
                 sibling = sibling.nextElementSibling
+            }
+
+            if (hasExpandedSibling) {
+                expandedIndices.add(index)
+            } else {
+                expandedIndices.delete(index)
             }
 
             const previous = heights.get(index)
@@ -148,12 +173,14 @@ export function useVirtualMeasurement(
 
     function invalidate(invalidateOptions: { resetEstimate?: boolean; index?: number } = {}): void {
         if (invalidateOptions.index !== undefined) {
+            expandedIndices.delete(invalidateOptions.index)
             if (heights.delete(invalidateOptions.index)) {
                 version.value++
             }
             return
         }
         heights.clear()
+        expandedIndices.clear()
         if (invalidateOptions.resetEstimate === true) {
             lockedEstimate.value = null
         }

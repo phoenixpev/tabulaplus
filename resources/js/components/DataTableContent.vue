@@ -418,32 +418,32 @@ watch(
     { flush: 'post', immediate: true },
 )
 
+function isSummarySlotName(name: string): name is `summary-${string}` {
+    return name.startsWith('summary-')
+}
+
 function isChartSlotName(name: string): name is `chart-${string}` {
     return name.startsWith('chart-')
 }
 
-function getChartSlotNames(): Array<`chart-${string}`> {
-    return Object.keys(slots).filter(isChartSlotName)
-}
+const chartSlotNames = computed<Array<`chart-${string}`>>(() =>
+    Object.keys(slots).filter(isChartSlotName),
+)
+const cellSlotNames = computed<Array<`cell-${string}`>>(() =>
+    Object.keys(slots).filter(isCellSlotName),
+)
+const headerSlotNames = computed<Array<`header-${string}`>>(() =>
+    Object.keys(slots).filter(isHeaderSlotName),
+)
+const filterSlotNames = computed<Array<`filter-${string}`>>(() =>
+    Object.keys(slots).filter(isFilterSlotName),
+)
+const summarySlotNames = computed<Array<`summary-${string}`>>(() =>
+    Object.keys(slots).filter(isSummarySlotName),
+)
 
-function getCellSlotNames(): Array<`cell-${string}`> {
-    return Object.keys(slots).filter(isCellSlotName)
-}
-
-function getHeaderSlotNames(): Array<`header-${string}`> {
-    return Object.keys(slots).filter(isHeaderSlotName)
-}
-
-function getFilterSlotNames(): Array<`filter-${string}`> {
-    return Object.keys(slots).filter(isFilterSlotName)
-}
-
-function getSummarySlotNames(): Array<`summary-${string}`> {
-    return Object.keys(slots).filter(isSummarySlotName)
-}
-
-function isSummarySlotName(name: string): name is `summary-${string}` {
-    return name.startsWith('summary-')
+function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
+    emit('row-click', row, event)
 }
 
 function onSidebarFilterUpdate(key: string, value: FilterValue): void {
@@ -507,7 +507,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             <template v-if="slots['toolbar-actions']" #toolbar-actions="slotProps">
                 <slot name="toolbar-actions" v-bind="slotProps" />
             </template>
-            <template v-for="slotName in getFilterSlotNames()" #[slotName]="slotProps">
+            <template v-for="slotName in filterSlotNames" #[slotName]="slotProps">
                 <slot :name="slotName" v-bind="slotProps" />
             </template>
         </TableToolbar>
@@ -532,7 +532,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             :table="tableState"
             :ui="effectiveUi"
         >
-            <template v-for="slotName in getChartSlotNames()" #[slotName]="slotProps">
+            <template v-for="slotName in chartSlotNames" #[slotName]="slotProps">
                 <slot :name="slotName" v-bind="slotProps" />
             </template>
         </TableChartStrip>
@@ -616,7 +616,7 @@ function onRootKeydown(event: KeyboardEvent): void {
                     :options-error="tableState.filterOptionsError.value"
                     @update:filter="onSidebarFilterUpdate"
                 >
-                    <template v-for="slotName in getFilterSlotNames()" #[slotName]="slotProps">
+                    <template v-for="slotName in filterSlotNames" #[slotName]="slotProps">
                         <slot :name="slotName" v-bind="slotProps" />
                     </template>
                 </TableFilters>
@@ -628,7 +628,7 @@ function onRootKeydown(event: KeyboardEvent): void {
                     :table="tableState"
                     :components="resolvedOptions.components"
                     :ui="effectiveUi"
-                    @row-click="(row, event) => emit('row-click', row, event)"
+                    @row-click="onRowClick"
                 >
                     <template v-if="slots['mobile-card']" #mobile-card="slotProps">
                         <slot name="mobile-card" v-bind="slotProps" />
@@ -652,19 +652,19 @@ function onRootKeydown(event: KeyboardEvent): void {
                     :ui="effectiveUi"
                     :top-scrollbar="props.topScrollbar"
                     :max-height="props.maxHeight"
-                    @row-click="(row, event) => emit('row-click', row, event)"
+                    @row-click="onRowClick"
                     @row-contextmenu="onRowContextMenu"
                 >
-                    <template v-for="slotName in getCellSlotNames()" #[slotName]="slotProps">
+                    <template v-for="slotName in cellSlotNames" #[slotName]="slotProps">
                         <slot :name="slotName" v-bind="slotProps" />
                     </template>
-                    <template v-for="slotName in getHeaderSlotNames()" #[slotName]="slotProps">
+                    <template v-for="slotName in headerSlotNames" #[slotName]="slotProps">
                         <slot :name="slotName" v-bind="slotProps" />
                     </template>
-                    <template v-for="slotName in getFilterSlotNames()" #[slotName]="slotProps">
+                    <template v-for="slotName in filterSlotNames" #[slotName]="slotProps">
                         <slot :name="slotName" v-bind="slotProps" />
                     </template>
-                    <template v-for="slotName in getSummarySlotNames()" #[slotName]="slotProps">
+                    <template v-for="slotName in summarySlotNames" #[slotName]="slotProps">
                         <slot :name="slotName" v-bind="slotProps" />
                     </template>
                     <template v-if="slots['row-detail']" #row-detail="slotProps">
@@ -757,7 +757,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             :is-loading-more="tableState.isLoadingMore.value"
             :date-paginated="tableState.isDatePaginated.value"
             :query-state="tableState.queryState.value"
-            :virtual-window="tableState.virtualWindow.value"
+            :virtual-window="tableState.virtualWindow"
             :ui="effectiveUi"
             @first-page="tableState.firstPage()"
             @previous-page="tableState.previousPage()"

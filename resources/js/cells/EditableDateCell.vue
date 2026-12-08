@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, shallowRef, useTemplateRef } from 'vue'
-import { formatDate } from '../formatters'
+import { formatDate, getCachedDateFormatter } from '../formatters'
 import { resolveIcon } from '../icons'
 import { TableHttpError } from '../transports/types'
 import type { CellComponentProps } from '../types/components'
@@ -62,6 +62,24 @@ const pencilIcon = computed(() => resolveIcon('pencil', env.icons))
 const checkIcon = computed(() => resolveIcon('check', env.icons))
 const clearIcon = computed(() => resolveIcon('x', env.icons))
 
+const validTimezoneCache = new Map<string, boolean>()
+
+function isValidTimeZone(tz: string): boolean {
+    const cached = validTimezoneCache.get(tz)
+    if (cached !== undefined) {
+        return cached
+    }
+    let valid = false
+    try {
+        new Intl.DateTimeFormat('en-CA', { timeZone: tz })
+        valid = true
+    } catch {
+        valid = false
+    }
+    validTimezoneCache.set(tz, valid)
+    return valid
+}
+
 function toInputString(val: string | number | null): string {
     if (val === null || val === undefined || val === '') {
         return ''
@@ -79,36 +97,42 @@ function toInputString(val: string | number | null): string {
         return ''
     }
 
-    try {
-        const parts = new Intl.DateTimeFormat('en-CA', {
-            timeZone: activeTimezone.value,
+    const tz = activeTimezone.value
+    if (!isValidTimeZone(tz)) {
+        return parsed.toISOString().slice(0, withTime.value ? 16 : 10)
+    }
+
+    const includeTime = withTime.value
+    const parts = getCachedDateFormatter(
+        'en-CA',
+        () => ({
+            timeZone: tz,
             year: 'numeric',
             month: '2-digit',
             day: '2-digit',
-            ...(withTime.value
+            ...(includeTime
                 ? {
                       hour: '2-digit',
                       minute: '2-digit',
-                      hourCycle: 'h23',
+                      hourCycle: 'h23' as const,
                   }
                 : {}),
-        }).formatToParts(parsed)
+        }),
+        `en-CA|edc|${tz}|${includeTime ? 1 : 0}`,
+    ).formatToParts(parsed)
 
-        const lookup: Record<string, string> = {}
-        for (const part of parts) {
-            lookup[part.type] = part.value
-        }
-
-        const datePart = `${lookup['year'] ?? '2026'}-${lookup['month'] ?? '01'}-${lookup['day'] ?? '01'}`
-        if (!withTime.value) {
-            return datePart
-        }
-        const hour = lookup['hour'] === '24' ? '00' : (lookup['hour'] ?? '00')
-        const minute = lookup['minute'] ?? '00'
-        return `${datePart}T${hour}:${minute}`
-    } catch {
-        return parsed.toISOString().slice(0, withTime.value ? 16 : 10)
+    const lookup: Record<string, string> = {}
+    for (const part of parts) {
+        lookup[part.type] = part.value
     }
+
+    const datePart = `${lookup['year'] ?? '2026'}-${lookup['month'] ?? '01'}-${lookup['day'] ?? '01'}`
+    if (!includeTime) {
+        return datePart
+    }
+    const hour = lookup['hour'] === '24' ? '00' : (lookup['hour'] ?? '00')
+    const minute = lookup['minute'] ?? '00'
+    return `${datePart}T${hour}:${minute}`
 }
 
 async function startEditing(): Promise<void> {

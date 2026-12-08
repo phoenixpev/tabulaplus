@@ -16,9 +16,42 @@ import type {
     TabulaIconEntry,
 } from '../types/components'
 
+export interface SearchHighlightSpec {
+    pattern: RegExp
+    tokenSet: ReadonlySet<string>
+}
+
+export function buildSearchHighlightSpec(
+    searchTerm: string,
+    highlightSearch: boolean,
+): SearchHighlightSpec | null {
+    if (!highlightSearch) {
+        return null
+    }
+    const search = searchTerm.trim()
+    if (search === '') {
+        return null
+    }
+    const rawTokens = search.split(/\s+/).filter(Boolean)
+    if (rawTokens.length === 0) {
+        return null
+    }
+    const escapedTokens: string[] = []
+    const tokenSet = new Set<string>()
+    for (const token of rawTokens) {
+        tokenSet.add(token.toLowerCase())
+        escapedTokens.push(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    }
+    return {
+        pattern: new RegExp(`(${escapedTokens.join('|')})`, 'gi'),
+        tokenSet,
+    }
+}
+
 export interface TabulaCellEnvironment {
     searchTerm: ComputedRef<string>
     highlightSearch: ComputedRef<boolean>
+    searchHighlightSpec: ComputedRef<SearchHighlightSpec | null>
     locale: ComputedRef<string>
     timezone: ComputedRef<string>
     precognitionEnabled: ComputedRef<boolean>
@@ -51,19 +84,26 @@ export interface TabulaCellEnvironment {
 
 export type TabulaCellEnvironmentInput = Omit<
     TabulaCellEnvironment,
-    'isBatchEditMode' | 'dirtyCells'
+    'isBatchEditMode' | 'dirtyCells' | 'searchHighlightSpec'
 > & {
     isBatchEditMode?: Readonly<Ref<boolean>> | undefined
     dirtyCells?: Readonly<Ref<ReadonlyMap<string, DirtyCellChange>>> | undefined
+    searchHighlightSpec?: ComputedRef<SearchHighlightSpec | null> | undefined
 }
 
 const CELL_ENV_KEY: InjectionKey<TabulaCellEnvironment> = Symbol('tabula-cell-env')
 const EMPTY_BATCH_MODE = shallowRef(false)
 const EMPTY_DIRTY_CELLS = shallowRef<ReadonlyMap<string, DirtyCellChange>>(new Map())
+const EMPTY_SEARCH_HIGHLIGHT: ComputedRef<SearchHighlightSpec | null> = computed(() => null)
 
 export function provideTabulaCellEnv(env: TabulaCellEnvironmentInput): void {
+    const searchHighlightSpec =
+        env.searchHighlightSpec ??
+        computed(() => buildSearchHighlightSpec(env.searchTerm.value, env.highlightSearch.value))
+
     provide(CELL_ENV_KEY, {
         ...env,
+        searchHighlightSpec,
         isBatchEditMode: env.isBatchEditMode ?? EMPTY_BATCH_MODE,
         dirtyCells: env.dirtyCells ?? EMPTY_DIRTY_CELLS,
     })
@@ -79,6 +119,7 @@ export function useTabulaCellEnv(): TabulaCellEnvironment {
     return {
         searchTerm: computed(() => ''),
         highlightSearch: computed(() => false),
+        searchHighlightSpec: EMPTY_SEARCH_HIGHLIGHT,
         locale: computed(() => 'en'),
         timezone: computed(() => 'UTC'),
         precognitionEnabled: computed(() => false),

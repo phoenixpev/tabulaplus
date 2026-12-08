@@ -10,6 +10,59 @@ import { sanitizeSafeUrl } from '../utils/url'
 
 const INTERACTIVE_ROW_CLICK_SELECTOR =
     '[data-tabula-stop-row-click], a, button, input, select, textarea, label, [role="switch"]'
+const EMPTY_INTERACTIONS: readonly string[] = Object.freeze([])
+
+interface CachedCellHandlers<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    invoke: CellComponentProps<unknown, Record<string, unknown>, TCells>['invoke']
+    validate: NonNullable<CellComponentProps<unknown, Record<string, unknown>, TCells>['validate']>
+    lastColProps?: Record<string, unknown> | undefined
+    lastRowSpecificProps?: Record<string, unknown> | undefined
+    mergedProps?: Record<string, unknown> | undefined
+}
+
+const cellHandlerCache = new WeakMap<
+    object,
+    WeakMap<TableRow<Record<string, unknown>>, Map<string, CachedCellHandlers<Record<string, unknown>>>>
+>()
+
+function getOrCreateCellHandlers<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+>(
+    table: UseServerTableReturn<TCells>,
+    row: TableRow<TCells>,
+    colKey: string,
+): CachedCellHandlers<TCells> {
+    let rowMap = cellHandlerCache.get(table)
+    if (!rowMap) {
+        rowMap = new WeakMap()
+        cellHandlerCache.set(table, rowMap)
+    }
+    const rowKeyed = row as TableRow<Record<string, unknown>>
+    let colMap = rowMap.get(rowKeyed)
+    if (!colMap) {
+        colMap = new Map()
+        rowMap.set(rowKeyed, colMap)
+    }
+    let entry = colMap.get(colKey) as CachedCellHandlers<TCells> | undefined
+    if (!entry) {
+        const rowKey = row._key
+        entry = {
+            invoke: makeCellInvoker(table, rowKey, colKey),
+            validate: (interaction, payload, validateOnly) =>
+                table.validateCellInteraction(
+                    rowKey,
+                    colKey,
+                    interaction,
+                    payload,
+                    validateOnly,
+                ),
+        }
+        colMap.set(colKey, entry as CachedCellHandlers<Record<string, unknown>>)
+    }
+    return entry
+}
 
 /** Semantic tone background/opacity utility classes shared across grid rows and mobile cards. */
 export const ROW_TONE_CLASSES: Record<SemanticTone, string> = {
@@ -52,6 +105,17 @@ export function makeCellInvoker<
     ) => table.invokeCellInteraction(rowKey, colKey, interaction, payload, options)
 }
 
+/** Returns a WeakMap-cached interaction invoker bound to a specific table, row object, and column key. */
+export function getRowCellInvoker<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+>(
+    table: UseServerTableReturn<TCells>,
+    row: TableRow<TCells>,
+    colKey: string,
+): CellComponentProps<unknown, Record<string, unknown>, TCells>['invoke'] {
+    return getOrCreateCellHandlers(table, row, colKey).invoke
+}
+
 /** Builds standardized cell component props for grid cells and mobile card cells. */
 export function buildRowCellProps<
     TCells extends Record<string, unknown> = Record<string, unknown>,
@@ -61,10 +125,26 @@ export function buildRowCellProps<
     column: ColumnSchema,
     value: unknown = row.cells[column.key],
 ): CellComponentProps<unknown, Record<string, unknown>, TCells> {
+    const handlers = getOrCreateCellHandlers(table, row, column.key)
     const rowSpecificProps = row._component_props?.[column.key]
-    const mergedProps: Record<string, unknown> = {
-        ...column.component.props,
-        ...(rowSpecificProps ?? {}),
+    const colProps = column.component.props
+    let componentProps: Record<string, unknown>
+    if (rowSpecificProps === undefined) {
+        componentProps = colProps
+    } else if (
+        handlers.mergedProps !== undefined &&
+        handlers.lastColProps === colProps &&
+        handlers.lastRowSpecificProps === rowSpecificProps
+    ) {
+        componentProps = handlers.mergedProps
+    } else {
+        componentProps = {
+            ...colProps,
+            ...rowSpecificProps,
+        }
+        handlers.lastColProps = colProps
+        handlers.lastRowSpecificProps = rowSpecificProps
+        handlers.mergedProps = componentProps
     }
     const cellId = `${row._key}:${column.key}`
 
@@ -72,20 +152,13 @@ export function buildRowCellProps<
         value,
         row,
         column,
-        componentProps: mergedProps,
+        componentProps,
         rowProps: rowSpecificProps,
-        allowedInteractions: row._interactions?.[column.key] ?? [],
+        allowedInteractions: row._interactions?.[column.key] ?? EMPTY_INTERACTIONS,
         isBusy: table.busyCells.value.has(cellId),
         error: table.cellErrors.value[cellId] ?? null,
-        invoke: makeCellInvoker(table, row._key, column.key),
-        validate: (interaction, payload, validateOnly) =>
-            table.validateCellInteraction(
-                row._key,
-                column.key,
-                interaction,
-                payload,
-                validateOnly,
-            ),
+        invoke: handlers.invoke,
+        validate: handlers.validate,
     }
 }
 
