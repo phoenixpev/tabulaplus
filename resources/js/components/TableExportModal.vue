@@ -5,6 +5,7 @@ import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
+import { computeProgressPercent } from '../utils/progress'
 import { sanitizeSafeUrl } from '../utils/url'
 
 const props = defineProps<{
@@ -73,10 +74,7 @@ const allowScopeSelection = computed(
 
 const progressPercent = computed(() => {
     const state = props.table.exportState.value
-    if (!state.totalRows || state.totalRows <= 0) {
-        return 0
-    }
-    return Math.min(100, Math.round((state.processedRows / state.totalRows) * 100))
+    return computeProgressPercent(state.processedRows, state.totalRows)
 })
 
 const safeReadyUrl = computed(() =>

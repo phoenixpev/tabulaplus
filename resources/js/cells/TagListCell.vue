@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { CellComponentProps } from '../types/components'
 import type { SemanticTone } from '../types/schema'
+import { BADGE_TONE_CLASSES, isSemanticTone } from '../utils/styles'
 
 export interface TagItem {
     value: string
@@ -13,21 +14,6 @@ interface TagListCellProps {
     max_visible?: number | undefined
     default_tone?: SemanticTone | undefined
     empty_text?: string | null | undefined
-}
-
-const TONE_CLASSES: Record<string, string> = {
-    neutral:
-        'bg-slate-100 text-slate-800 ring-slate-300/80 dark:bg-slate-800 dark:text-slate-200 dark:ring-slate-600/70',
-    info:
-        'bg-sky-50 text-sky-800 ring-sky-200 dark:bg-sky-950/60 dark:text-sky-200 dark:ring-sky-700/60',
-    success:
-        'bg-emerald-50 text-emerald-800 ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-200 dark:ring-emerald-700/60',
-    warning:
-        'bg-amber-50 text-amber-800 ring-amber-200 dark:bg-amber-950/60 dark:text-amber-200 dark:ring-amber-700/60',
-    danger:
-        'bg-rose-50 text-rose-800 ring-rose-200 dark:bg-rose-950/60 dark:text-rose-200 dark:ring-rose-700/60',
-    muted:
-        'bg-slate-100/70 text-slate-700 ring-slate-200 dark:bg-slate-800/70 dark:text-slate-300 dark:ring-slate-700',
 }
 
 const props = defineProps<CellComponentProps<readonly (TagItem | string)[] | null, TagListCellProps>>()
@@ -55,11 +41,11 @@ const overflowTags = computed(() => tags.value.slice(maxVisible.value))
 const overflowTooltip = computed(() => overflowTags.value.map((tag) => tag.label).join(', '))
 
 function resolveToneClass(tone: string | undefined): string {
-    if (tone && TONE_CLASSES[tone]) {
-        return TONE_CLASSES[tone]
+    if (isSemanticTone(tone)) {
+        return BADGE_TONE_CLASSES[tone]
     }
     const defaultTone = props.componentProps.default_tone ?? 'neutral'
-    return TONE_CLASSES[defaultTone] ?? TONE_CLASSES['neutral'] ?? ''
+    return BADGE_TONE_CLASSES[defaultTone] ?? BADGE_TONE_CLASSES.neutral
 }
 </script>
 

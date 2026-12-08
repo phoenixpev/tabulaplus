@@ -1,5 +1,6 @@
 import { onScopeDispose, shallowRef, type ComputedRef, type Ref } from 'vue'
 import { generateIdempotencyKey, TableHttpError } from '../transports/types'
+import { mapBatchErrorsToCellIds } from '../utils/batchErrors'
 import type {
     InvokeInteractionOptions,
     PendingInteractionConfirm,
@@ -375,14 +376,11 @@ export function useComponentInteractions<
                     }
                 }
             } else if (response.errors) {
-                for (const [key, messages] of Object.entries(response.errors)) {
-                    const match = /^changes\.(\d+)\.payload\./.exec(key)
-                    const index = match?.[1] ? Number(match[1]) : -1
-                    const item = index >= 0 ? changes[index] : undefined
-                    if (item && Array.isArray(messages) && messages[0]) {
-                        nextErrors[cellIdentity(item.row_key, item.column)] = messages[0]
-                        hasNewErrors = true
-                    }
+                for (const [cellId, message] of Object.entries(
+                    mapBatchErrorsToCellIds(response.errors, changes),
+                )) {
+                    nextErrors[cellId] = message
+                    hasNewErrors = true
                 }
             }
 
@@ -411,16 +409,10 @@ export function useComponentInteractions<
                         options.connection.patchRow(freshRow._key, freshRow)
                     }
                 } else if (err.status === 422) {
-                    const nextErrors = { ...cellErrors.value }
-                    for (const [key, messages] of Object.entries(err.errors)) {
-                        const match = /^changes\.(\d+)\.payload\./.exec(key)
-                        const index = match?.[1] ? Number(match[1]) : -1
-                        const item = index >= 0 ? changes[index] : undefined
-                        if (item && messages[0]) {
-                            nextErrors[cellIdentity(item.row_key, item.column)] = messages[0]
-                        }
+                    cellErrors.value = {
+                        ...cellErrors.value,
+                        ...mapBatchErrorsToCellIds(err.errors, changes),
                     }
-                    cellErrors.value = nextErrors
                 }
             }
             throw err

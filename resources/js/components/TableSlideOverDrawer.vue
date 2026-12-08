@@ -4,6 +4,7 @@ import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
+import { DRAWER_WIDTH_CLASSES } from '../utils/styles'
 import type {
     DataTableUiClasses,
     TableComponentEntry,
@@ -76,16 +77,9 @@ const canNext = computed(
         currentIndex.value < tableState.rows.value.length - 1,
 )
 
-const WIDTH_CLASSES: Record<string, string> = {
-    md: 'max-w-md',
-    lg: 'max-w-lg',
-    xl: 'max-w-2xl',
-    '2xl': 'max-w-4xl',
-}
-
 const widthClass = computed(() => {
     const width = tableState.schema.value.row_component?.drawer_width ?? 'lg'
-    return WIDTH_CLASSES[width] ?? 'max-w-lg'
+    return DRAWER_WIDTH_CLASSES[width] ?? 'max-w-lg'
 })
 
 const drawerHeading = computed(() => {

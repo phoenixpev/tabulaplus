@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { formatNumber } from '../formatters'
 import type { CellComponentProps } from '../types/components'
 import type { SemanticTone } from '../types/schema'
+import { BAR_TONE_CLASSES, isSemanticTone } from '../utils/styles'
 import { useTabulaCellEnv } from './cellEnv'
 
 interface ProgressThreshold {
@@ -20,15 +21,6 @@ interface ProgressCellProps {
     show_value?: boolean | undefined
     as_percentage?: boolean | undefined
     thresholds?: readonly ProgressThreshold[] | undefined
-}
-
-const BAR_TONE_CLASSES: Record<string, string> = {
-    neutral: 'bg-slate-500 dark:bg-slate-400',
-    info: 'bg-sky-500 dark:bg-sky-400',
-    success: 'bg-emerald-500 dark:bg-emerald-400',
-    warning: 'bg-amber-500 dark:bg-amber-400',
-    danger: 'bg-rose-500 dark:bg-rose-400',
-    muted: 'bg-slate-400 dark:bg-slate-500',
 }
 
 const props = defineProps<CellComponentProps<number | string | null, ProgressCellProps>>()
@@ -59,7 +51,7 @@ const percentage = computed(() => {
 
 const barToneClass = computed(() => {
     if (numericValue.value === null) {
-        return BAR_TONE_CLASSES['muted'] ?? 'bg-tabula-accent'
+        return BAR_TONE_CLASSES.muted
     }
 
     const thresholds = props.componentProps.thresholds ?? []
@@ -70,7 +62,7 @@ const barToneClass = computed(() => {
         }
     }
 
-    if (matchedTone !== null && BAR_TONE_CLASSES[matchedTone]) {
+    if (isSemanticTone(matchedTone)) {
         return BAR_TONE_CLASSES[matchedTone]
     }
     return 'bg-tabula-accent'

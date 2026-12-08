@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { CellComponentProps } from '../types/components'
 import type { SemanticTone } from '../types/schema'
+import { DOT_TONE_CLASSES, isSemanticTone } from '../utils/styles'
 
 interface StatusDotCellProps {
     colors?: Record<string, SemanticTone | string> | undefined
@@ -10,15 +11,6 @@ interface StatusDotCellProps {
     pulse_values?: readonly string[] | undefined
     pulse?: boolean | undefined
     empty_text?: string | null | undefined
-}
-
-const DOT_TONE_CLASSES: Record<string, string> = {
-    neutral: 'bg-slate-400 dark:bg-slate-500',
-    info: 'bg-sky-500 dark:bg-sky-400',
-    success: 'bg-emerald-500 dark:bg-emerald-400',
-    warning: 'bg-amber-500 dark:bg-amber-400',
-    danger: 'bg-rose-500 dark:bg-rose-400',
-    muted: 'bg-slate-300 dark:bg-slate-600',
 }
 
 const props = defineProps<CellComponentProps<string | number | null, StatusDotCellProps>>()
@@ -39,13 +31,13 @@ const labelText = computed(() => {
 
 const dotClass = computed(() => {
     if (rawKey.value === null) {
-        return DOT_TONE_CLASSES['muted']
+        return DOT_TONE_CLASSES.muted
     }
     const tone =
         props.componentProps.colors?.[rawKey.value] ??
         props.componentProps.default_tone ??
         'neutral'
-    return DOT_TONE_CLASSES[tone] ?? DOT_TONE_CLASSES['neutral']
+    return isSemanticTone(tone) ? DOT_TONE_CLASSES[tone] : DOT_TONE_CLASSES.neutral
 })
 
 const shouldPulse = computed(() => {
