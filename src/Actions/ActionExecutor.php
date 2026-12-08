@@ -348,10 +348,13 @@ final class ActionExecutor
         }
 
         $decodedIds = [];
+        $tokenById = [];
 
         foreach ($tokens as $token) {
             try {
-                $decodedIds[] = $this->decodeRowKey($table, $config, $request, $token);
+                $decodedId = $this->decodeRowKey($table, $config, $request, $token);
+                $decodedIds[] = $decodedId;
+                $tokenById[(string) $decodedId] ??= $token;
             } catch (InvalidRowKeyException) {
                 return $this->unauthorizedResponse();
             }
@@ -382,13 +385,15 @@ final class ActionExecutor
         $ineligibleKeys = [];
 
         foreach ($models as $model) {
-            $encoded = $context->encodeRowKey($model);
+            $encoded = null;
 
             if ($selectionConfig !== null && ! $selectionConfig->isRowSelectable($model, $request)) {
+                $encoded = $context->encodeRowKey($model);
                 $unselectableKeys[] = $encoded;
             }
 
             if (! $action->isRowEligible($model, $request)) {
+                $encoded ??= $context->encodeRowKey($model);
                 $ineligibleKeys[] = $encoded;
             }
 
@@ -482,7 +487,10 @@ final class ActionExecutor
         $affectedKeys = [];
 
         foreach ($models as $model) {
-            $affectedKeys[] = $context->encodeRowKey($model);
+            $rawId = data_get($model, $rowKeyCol);
+            $affectedKeys[] = (is_int($rawId) || is_string($rawId)) && $rawId !== ''
+                ? ($tokenById[(string) $rawId] ?? $context->encodeRowKey($model))
+                : $context->encodeRowKey($model);
         }
 
         $connectionName = $query->getConnection()->getName();

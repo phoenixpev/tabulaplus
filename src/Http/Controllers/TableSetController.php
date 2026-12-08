@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tabula\Http\Controllers;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Builder;
@@ -39,6 +40,7 @@ use Tabula\Exports\ExportValueExtractor;
 use Tabula\Filters\Filter;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
+use Tabula\Query\TableQueryState;
 use Tabula\Query\TableRequestValidator;
 use Tabula\Query\TableResponseCache;
 use Tabula\Routing\TableRouteRegistry;
@@ -155,7 +157,7 @@ final class TableSetController
         return $this->idempotency->execute($request, $table->name(), 'set', function () use ($operation, $table, $config, $builder, $request): Response {
             return match ($operation) {
                 'component_interaction' => $this->handleComponentInteraction($table, $config, $request),
-                'batch_component_interaction' => $this->handleBatchComponentInteraction($table, $config, $request),
+                'batch_component_interaction' => $this->handleBatchComponentInteraction($table, $config, $request, $builder),
                 'view_mode_action' => $this->handleViewModeAction($table, $config, $builder, $request),
                 'create_row' => $this->handleCreateRow($table, $config, $request),
                 'acquire_lock' => $this->handleAcquireLock($table, $config, $request),
@@ -333,8 +335,12 @@ final class TableSetController
         return response()->json($result->toArray($serializedRow, $serializedUndo));
     }
 
-    private function handleBatchComponentInteraction(AbstractTable $table, TableConfig $config, Request $request): Response
-    {
+    private function handleBatchComponentInteraction(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        ?TableBuilder $builder = null,
+    ): Response {
         if ($config->hasExplicitBatchCellEditing() && ! $config->allowsBatchCellEditing()) {
             return $this->unauthorizedResponse();
         }
@@ -431,7 +437,7 @@ final class TableSetController
         $transactional = $config->isBatchCellEditingTransactional();
 
         if (! $transactional) {
-            return $this->executePartialBatchComponentInteraction($table, $config, $request, $resolvedItems, $modelsById);
+            return $this->executePartialBatchComponentInteraction($table, $config, $request, $resolvedItems, $modelsById, $builder);
         }
 
         // 4. Check ALL soft locks when blockOtherEditors is enabled -> 409
@@ -582,14 +588,7 @@ final class TableSetController
             ));
         }
 
-        $freshModels = $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request);
-        $updatedRows = [];
-
-        foreach ($touchedIds as $idKey => $_) {
-            if (isset($freshModels[$idKey])) {
-                $updatedRows[] = $this->serializer->serializeRow($table, $config, $freshModels[$idKey], $request);
-            }
-        }
+        $updatedRows = $this->serializeTouchedRows($table, $config, $touchedIds, $request, $builder);
 
         return response()->json([
             'ok' => true,
@@ -608,6 +607,7 @@ final class TableSetController
         Request $request,
         array $resolvedItems,
         array $modelsById,
+        ?TableBuilder $builder = null,
     ): Response {
         $versionColumn = $config->getVersionColumn();
         $checkLocks = $config->usesLockOnEdit() && $config->shouldBlockOtherEditors() && $request->user() !== null;
@@ -735,14 +735,7 @@ final class TableSetController
             TableQueryEngine::markFreshWriteSession($request, $table, $config);
         }
 
-        $freshModels = $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request);
-        $updatedRows = [];
-
-        foreach ($touchedIds as $idKey => $_) {
-            if (isset($freshModels[$idKey])) {
-                $updatedRows[] = $this->serializer->serializeRow($table, $config, $freshModels[$idKey], $request);
-            }
-        }
+        $updatedRows = $this->serializeTouchedRows($table, $config, $touchedIds, $request, $builder);
 
         if ($updatedRows === [] && $conflicts !== [] && $validationErrors === []) {
             return response()->json([
@@ -777,6 +770,42 @@ final class TableSetController
             'cell_errors' => $cellErrors,
             'conflicts' => $conflicts,
         ]);
+    }
+
+    /**
+     * @param  array<string, string|int>  $touchedIds
+     * @return list<array<string, mixed>>
+     */
+    private function serializeTouchedRows(
+        AbstractTable $table,
+        TableConfig $config,
+        array $touchedIds,
+        Request $request,
+        ?TableBuilder $builder = null,
+    ): array {
+        if ($touchedIds === []) {
+            return [];
+        }
+
+        $freshModels = $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request);
+        $orderedModels = [];
+
+        foreach ($touchedIds as $idKey => $_) {
+            if (isset($freshModels[$idKey])) {
+                $orderedModels[] = $freshModels[$idKey];
+            }
+        }
+
+        if ($orderedModels === []) {
+            return [];
+        }
+
+        $state = new TableQueryState(
+            now: CarbonImmutable::now('UTC')->toIso8601ZuluString(),
+            timezone: $config->resolveTimezone($request),
+        );
+
+        return $this->serializer->serializeRowModels($table, $config, $state, $orderedModels, $request, $builder);
     }
 
     private function handleSelectionSummary(AbstractTable $table, TableConfig $config, Request $request): Response

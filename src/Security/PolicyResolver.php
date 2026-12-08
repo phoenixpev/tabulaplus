@@ -38,6 +38,31 @@ final class PolicyResolver
     /** @var WeakMap<Request, array<string, bool>>|null */
     private static ?WeakMap $memo = null;
 
+    /** @var array<class-string<AbstractTable<mixed>>, bool> */
+    private static array $overriddenAuthorizeCache = [];
+
+    /**
+     * @var array<string, array{
+     *     exists: bool,
+     *     paramCount: int,
+     *     requiredParams: int,
+     *     firstAllowsNull: bool,
+     *     secondAllowsNull: bool,
+     *     secondIsClassParam: bool,
+     *     acceptedModelClasses: list<class-string<Model>>,
+     * }>
+     */
+    private static array $policyMethodMeta = [];
+
+    /** @var array<class-string, array{exists: bool, firstAllowsNull: bool}> */
+    private static array $policyBeforeMeta = [];
+
+    /** @var WeakMap<Request, array<string, ?object>>|null */
+    private static ?WeakMap $policyInstanceCache = null;
+
+    /** @var WeakMap<AbstractTable<mixed>, array{0: ?string, 1: bool}>|null */
+    private static ?WeakMap $modelClassCache = null;
+
     public static function authorizeTable(AbstractTable $table, TableConfig $config, Request $request): bool
     {
         if (self::hasOverriddenTableAuthorize($table)) {
@@ -53,9 +78,10 @@ final class PolicyResolver
 
     public static function hasOverriddenTableAuthorize(AbstractTable $table): bool
     {
-        $method = new ReflectionMethod($table, 'authorize');
+        $class = $table::class;
 
-        return $method->getDeclaringClass()->getName() !== AbstractTable::class;
+        return self::$overriddenAuthorizeCache[$class]
+            ??= (new ReflectionMethod($class, 'authorize'))->getDeclaringClass()->getName() !== AbstractTable::class;
     }
 
     public static function authorizeActionForSchema(
@@ -145,10 +171,10 @@ final class PolicyResolver
                 $rootModelClass = $row instanceof Model
                     ? $row::class
                     : self::resolveModelClass($table)[0];
-                $rootPolicy = self::resolvePolicyInstance($config, $rootModelClass);
+                $rootPolicy = self::resolvePolicyInstance($request, $config, $rootModelClass);
 
                 if ($rootPolicy !== null) {
-                    if (method_exists($rootPolicy, 'before')) {
+                    if (self::resolvePolicyBeforeMeta($rootPolicy::class)['exists']) {
                         $before = self::invokePolicyBefore($rootPolicy, $request->user(), $ability);
 
                         if ($before === false) {
@@ -156,11 +182,13 @@ final class PolicyResolver
                         }
                     }
 
-                    if (method_exists($rootPolicy, $ability) && ! self::allows($request, $config, $table, $ability, $row)) {
+                    $abilityExists = self::resolvePolicyMethodMeta($rootPolicy::class, $ability)['exists'];
+
+                    if ($abilityExists && ! self::allows($request, $config, $table, $ability, $row)) {
                         return false;
                     }
 
-                    if (! method_exists($rootPolicy, $ability) && Gate::has($ability) && ! Gate::forUser($request->user())->allows($ability, $row)) {
+                    if (! $abilityExists && Gate::has($ability) && ! Gate::forUser($request->user())->allows($ability, $row)) {
                         return false;
                     }
                 } elseif (Gate::has($ability) && ! Gate::forUser($request->user())->allows($ability, $row)) {
@@ -541,17 +569,17 @@ final class PolicyResolver
             return false;
         }
 
-        $policy = self::resolvePolicyInstance($config, $modelClass);
+        $policy = self::resolvePolicyInstance($request, $config, $modelClass);
 
         if ($modelClass === null && $policy === null) {
             return false;
         }
 
-        if ($policy !== null && method_exists($policy, $ability)) {
-            $ref = new ReflectionMethod($policy, $ability);
+        if ($policy !== null) {
+            $meta = self::resolvePolicyMethodMeta($policy::class, $ability);
 
-            if ($ref->getNumberOfRequiredParameters() >= 2) {
-                if (method_exists($policy, 'before')) {
+            if ($meta['exists'] && $meta['requiredParams'] >= 2) {
+                if (self::resolvePolicyBeforeMeta($policy::class)['exists']) {
                     $before = self::invokePolicyBefore($policy, $request->user(), $ability);
 
                     if (is_bool($before)) {
@@ -574,7 +602,7 @@ final class PolicyResolver
         mixed $model,
     ): bool {
         $user = $request->user();
-        $policy = self::resolvePolicyInstance($config, $modelClass);
+        $policy = self::resolvePolicyInstance($request, $config, $modelClass);
         $target = $model ?? $modelClass;
 
         if ($policy !== null) {
@@ -592,7 +620,7 @@ final class PolicyResolver
         ?string $rootModelClass = null,
     ): bool {
         if ($rootModelClass !== null && $rootModelClass !== '' && $related::class === $rootModelClass) {
-            $policy = self::resolvePolicyInstance($config, $related::class);
+            $policy = self::resolvePolicyInstance($request, $config, $related::class);
 
             if ($policy !== null) {
                 return self::evaluatePolicyObject($request, $policy, $related, $related::class, $ability);
@@ -601,18 +629,18 @@ final class PolicyResolver
             return Gate::forUser($request->user())->allows($ability, $related);
         }
 
-        $relatedPolicy = Gate::getPolicyFor($related::class);
+        $relatedPolicy = self::resolveGatePolicy($request, $related::class);
 
-        if (is_object($relatedPolicy)) {
+        if ($relatedPolicy !== null) {
             return self::evaluatePolicyObject($request, $relatedPolicy, $related, $related::class, $ability);
         }
 
         $explicitClass = $config->getPolicyClass();
 
         if (is_string($explicitClass) && $explicitClass !== '') {
-            $explicitPolicy = Container::getInstance()->make($explicitClass);
+            $explicitPolicy = self::resolveExplicitPolicy($request, $explicitClass);
 
-            if (is_object($explicitPolicy) && method_exists($explicitPolicy, $ability) && self::policyMethodAcceptsModel($explicitPolicy, $ability, $related)) {
+            if ($explicitPolicy !== null && self::policyMethodAcceptsModel($explicitPolicy, $ability, $related)) {
                 return self::evaluatePolicyObject($request, $explicitPolicy, $related, $related::class, $ability);
             }
         }
@@ -628,7 +656,7 @@ final class PolicyResolver
         ?string $rootModelClass = null,
     ): bool {
         if ($rootModelClass !== null && $rootModelClass !== '' && $relatedClass === $rootModelClass) {
-            $policy = self::resolvePolicyInstance($config, $relatedClass);
+            $policy = self::resolvePolicyInstance($request, $config, $relatedClass);
 
             if ($policy !== null) {
                 return self::evaluatePolicyObject($request, $policy, null, $relatedClass, $ability);
@@ -637,9 +665,9 @@ final class PolicyResolver
             return Gate::forUser($request->user())->allows($ability, $relatedClass);
         }
 
-        $relatedPolicy = Gate::getPolicyFor($relatedClass);
+        $relatedPolicy = self::resolveGatePolicy($request, $relatedClass);
 
-        if (is_object($relatedPolicy)) {
+        if ($relatedPolicy !== null) {
             return self::evaluatePolicyObject($request, $relatedPolicy, null, $relatedClass, $ability);
         }
 
@@ -656,7 +684,7 @@ final class PolicyResolver
         $user = $request->user();
         $target = $model ?? $modelClass;
 
-        if (method_exists($policy, 'before')) {
+        if (self::resolvePolicyBeforeMeta($policy::class)['exists']) {
             $before = self::invokePolicyBefore($policy, $user, $ability);
 
             if (is_bool($before)) {
@@ -664,7 +692,7 @@ final class PolicyResolver
             }
         }
 
-        if (! method_exists($policy, $ability)) {
+        if (! self::resolvePolicyMethodMeta($policy::class, $ability)['exists']) {
             if (in_array($ability, ['export', 'import'], true)) {
                 return Gate::has($ability)
                     ? Gate::forUser($user)->allows($ability, $target)
@@ -679,76 +707,197 @@ final class PolicyResolver
 
     private static function policyMethodAcceptsModel(object $policy, string $ability, Model $model): bool
     {
-        $ref = new ReflectionMethod($policy, $ability);
-        $params = $ref->getParameters();
+        $meta = self::resolvePolicyMethodMeta($policy::class, $ability);
 
-        if (count($params) < 2) {
+        if (! $meta['exists']) {
             return false;
         }
 
-        return self::reflectionTypeAcceptsModel($params[1]->getType(), $model);
-    }
-
-    private static function reflectionTypeAcceptsModel(?ReflectionType $type, Model $model): bool
-    {
-        if ($type === null) {
-            return false;
-        }
-
-        if ($type instanceof ReflectionNamedType) {
-            if ($type->isBuiltin()) {
-                return false;
+        foreach ($meta['acceptedModelClasses'] as $acceptedClass) {
+            if (is_a($model, $acceptedClass)) {
+                return true;
             }
-
-            $typeName = $type->getName();
-
-            if ($typeName === Model::class || ! class_exists($typeName) || ! is_subclass_of($typeName, Model::class)) {
-                return false;
-            }
-
-            if ((new ReflectionClass($typeName))->isAbstract()) {
-                return false;
-            }
-
-            return is_a($model, $typeName);
-        }
-
-        if ($type instanceof ReflectionUnionType) {
-            foreach ($type->getTypes() as $member) {
-                if (self::reflectionTypeAcceptsModel($member, $model)) {
-                    return true;
-                }
-            }
-
-            return false;
         }
 
         return false;
     }
 
-    private static function resolvePolicyInstance(TableConfig $config, ?string $modelClass): ?object
+    /**
+     * @param  class-string  $policyClass
+     * @return array{
+     *     exists: bool,
+     *     paramCount: int,
+     *     requiredParams: int,
+     *     firstAllowsNull: bool,
+     *     secondAllowsNull: bool,
+     *     secondIsClassParam: bool,
+     *     acceptedModelClasses: list<class-string<Model>>,
+     * }
+     */
+    private static function resolvePolicyMethodMeta(string $policyClass, string $ability): array
+    {
+        $cacheKey = $policyClass.'::'.$ability;
+
+        if (isset(self::$policyMethodMeta[$cacheKey])) {
+            return self::$policyMethodMeta[$cacheKey];
+        }
+
+        if (! method_exists($policyClass, $ability)) {
+            return self::$policyMethodMeta[$cacheKey] = [
+                'exists' => false,
+                'paramCount' => 0,
+                'requiredParams' => 0,
+                'firstAllowsNull' => true,
+                'secondAllowsNull' => false,
+                'secondIsClassParam' => false,
+                'acceptedModelClasses' => [],
+            ];
+        }
+
+        $ref = new ReflectionMethod($policyClass, $ability);
+        $params = $ref->getParameters();
+        $paramCount = count($params);
+        $secondType = $paramCount >= 2 ? $params[1]->getType() : null;
+
+        return self::$policyMethodMeta[$cacheKey] = [
+            'exists' => true,
+            'paramCount' => $paramCount,
+            'requiredParams' => $ref->getNumberOfRequiredParameters(),
+            'firstAllowsNull' => $paramCount >= 1 ? $params[0]->allowsNull() : true,
+            'secondAllowsNull' => $paramCount >= 2 ? $params[1]->allowsNull() : false,
+            'secondIsClassParam' => $secondType instanceof ReflectionNamedType && ! $secondType->isBuiltin(),
+            'acceptedModelClasses' => $secondType !== null ? self::extractAcceptedModelClasses($secondType) : [],
+        ];
+    }
+
+    /**
+     * @param  class-string  $policyClass
+     * @return array{exists: bool, firstAllowsNull: bool}
+     */
+    private static function resolvePolicyBeforeMeta(string $policyClass): array
+    {
+        if (isset(self::$policyBeforeMeta[$policyClass])) {
+            return self::$policyBeforeMeta[$policyClass];
+        }
+
+        if (! method_exists($policyClass, 'before')) {
+            return self::$policyBeforeMeta[$policyClass] = [
+                'exists' => false,
+                'firstAllowsNull' => false,
+            ];
+        }
+
+        $ref = new ReflectionMethod($policyClass, 'before');
+        $params = $ref->getParameters();
+
+        return self::$policyBeforeMeta[$policyClass] = [
+            'exists' => true,
+            'firstAllowsNull' => $params === [] || $params[0]->allowsNull(),
+        ];
+    }
+
+    /**
+     * @return list<class-string<Model>>
+     */
+    private static function extractAcceptedModelClasses(?ReflectionType $type): array
+    {
+        if ($type === null) {
+            return [];
+        }
+
+        if ($type instanceof ReflectionNamedType) {
+            if ($type->isBuiltin()) {
+                return [];
+            }
+
+            $typeName = $type->getName();
+
+            if ($typeName === Model::class || ! class_exists($typeName) || ! is_subclass_of($typeName, Model::class)) {
+                return [];
+            }
+
+            if ((new ReflectionClass($typeName))->isAbstract()) {
+                return [];
+            }
+
+            return [$typeName];
+        }
+
+        if ($type instanceof ReflectionUnionType) {
+            $classes = [];
+
+            foreach ($type->getTypes() as $member) {
+                foreach (self::extractAcceptedModelClasses($member) as $className) {
+                    $classes[] = $className;
+                }
+            }
+
+            return $classes;
+        }
+
+        return [];
+    }
+
+    private static function resolvePolicyInstance(Request $request, TableConfig $config, ?string $modelClass): ?object
     {
         $explicitClass = $config->getPolicyClass();
 
         if ($explicitClass !== null && $explicitClass !== '') {
-            return Container::getInstance()->make($explicitClass);
+            return self::resolveExplicitPolicy($request, $explicitClass);
         }
 
         if ($modelClass === null) {
             return null;
         }
 
-        $policy = Gate::getPolicyFor($modelClass);
+        return self::resolveGatePolicy($request, $modelClass);
+    }
 
-        return is_object($policy) ? $policy : null;
+    private static function resolveExplicitPolicy(Request $request, string $policyClass): ?object
+    {
+        self::$policyInstanceCache ??= new WeakMap;
+        $bucket = self::$policyInstanceCache[$request] ?? [];
+        $cacheKey = 'explicit:'.$policyClass;
+
+        if (array_key_exists($cacheKey, $bucket)) {
+            return $bucket[$cacheKey];
+        }
+
+        $resolved = Container::getInstance()->make($policyClass);
+        $instance = is_object($resolved) ? $resolved : null;
+        $bucket[$cacheKey] = $instance;
+        self::$policyInstanceCache[$request] = $bucket;
+
+        return $instance;
+    }
+
+    private static function resolveGatePolicy(Request $request, string $modelClass): ?object
+    {
+        self::$policyInstanceCache ??= new WeakMap;
+        $bucket = self::$policyInstanceCache[$request] ?? [];
+        $cacheKey = 'gate:'.$modelClass;
+
+        if (array_key_exists($cacheKey, $bucket)) {
+            return $bucket[$cacheKey];
+        }
+
+        $policy = Gate::getPolicyFor($modelClass);
+        $instance = is_object($policy) ? $policy : null;
+        $bucket[$cacheKey] = $instance;
+        self::$policyInstanceCache[$request] = $bucket;
+
+        return $instance;
     }
 
     private static function invokePolicyBefore(object $policy, mixed $user, string $ability): mixed
     {
-        $ref = new ReflectionMethod($policy, 'before');
-        $params = $ref->getParameters();
+        $meta = self::resolvePolicyBeforeMeta($policy::class);
 
-        if ($params !== [] && $user === null && ! $params[0]->allowsNull()) {
+        if (! $meta['exists']) {
+            return null;
+        }
+
+        if ($user === null && ! $meta['firstAllowsNull']) {
             return null;
         }
 
@@ -762,23 +911,19 @@ final class PolicyResolver
         mixed $model,
         ?string $modelClass,
     ): bool {
-        $ref = new ReflectionMethod($policy, $ability);
-        $params = $ref->getParameters();
+        $meta = self::resolvePolicyMethodMeta($policy::class, $ability);
 
-        if ($params === []) {
+        if ($meta['paramCount'] === 0) {
             return (bool) $policy->{$ability}();
         }
 
-        if ($user === null && ! $params[0]->allowsNull()) {
+        if ($user === null && ! $meta['firstAllowsNull']) {
             return false;
         }
 
-        if (count($params) >= 2) {
-            $paramType = $params[1]->getType();
-            $isClassParam = $paramType instanceof ReflectionNamedType && ! $paramType->isBuiltin();
-
-            if ($model === null && $isClassParam) {
-                if (! $params[1]->allowsNull()) {
+        if ($meta['paramCount'] >= 2) {
+            if ($model === null && $meta['secondIsClassParam']) {
+                if (! $meta['secondAllowsNull']) {
                     return false;
                 }
 
@@ -786,7 +931,7 @@ final class PolicyResolver
             } else {
                 $arg2 = $model ?? $modelClass;
 
-                if ($arg2 === null && ! $params[1]->allowsNull()) {
+                if ($arg2 === null && ! $meta['secondAllowsNull']) {
                     return false;
                 }
             }
@@ -798,18 +943,25 @@ final class PolicyResolver
     }
 
     /**
+     * @param  AbstractTable<mixed>  $table
      * @return array{0: ?string, 1: bool}
      */
     private static function resolveModelClass(AbstractTable $table): array
     {
+        self::$modelClassCache ??= new WeakMap;
+
+        if (isset(self::$modelClassCache[$table])) {
+            return self::$modelClassCache[$table];
+        }
+
         if ($table->dataSource() !== null) {
-            return [null, false];
+            return self::$modelClassCache[$table] = [null, false];
         }
 
         try {
-            return [$table->query()->getModel()::class, false];
+            return self::$modelClassCache[$table] = [$table->query()->getModel()::class, false];
         } catch (Throwable) {
-            return [null, true];
+            return self::$modelClassCache[$table] = [null, true];
         }
     }
 }

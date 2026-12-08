@@ -215,6 +215,41 @@ final class ExpandableRowAndScopeTokenTest extends TestCase
         $this->assertCount(1, $detail['sub_tables']['items']['data']);
         $this->assertSame('SKU-A1', $detail['sub_tables']['items']['data'][0]['cells']['sku']);
     }
+
+    public function test_scope_token_emits_byte_for_byte_baseline_vectors_and_handles_mid_process_key_rotation(): void
+    {
+        $key = 'base64:'.base64_encode(str_repeat('K', 32));
+        $scopeToken = new SubTableScopeToken($key);
+
+        $this->assertSame(
+            'tb_sc_6E9aAcKWHyR_oJT89xl5qbSKUhz-MsMN47MrQ9vqZdFoRsp5oCNeEA5jJ1Q-VWP5wnfmci2aMJvZOgtJwB6wUvwkZCgWv2ma',
+            $scopeToken->encode([['type' => 'sub_table', 'key' => 'items', 'row_key' => 'tb1_abc']], 'orders', '{"team":"acme"}', 2),
+        );
+        $this->assertSame(
+            'tb_sc_zaaVz6w2T7gn--WCtrQLLDygz7qWrxpVVOHnEGIA1b8fOUm4U7cUKQlEDgZBmGYDBURdYtkVKTdxOyJYdUTt7AJToffKX29hdffnqjeslCHlNXtPiejhTKemOYXCFq6U5VKUCqo8urc5sQcCMITTZ2_hgcFp2veByBM',
+            $scopeToken->encode([
+                ['type' => 'sub_table', 'key' => 'items', 'row_key' => 'tb1_abc'],
+                ['type' => 'table_modal', 'key' => 'audit', 'row_key' => ''],
+            ], 'orders', '', 2),
+        );
+
+        $oldKey = 'base64:'.base64_encode(str_repeat('a', 32));
+        $newKey = 'base64:'.base64_encode(str_repeat('b', 32));
+        config()->set('app.key', $oldKey);
+        config()->set('app.previous_keys', []);
+
+        $live = new SubTableScopeToken;
+        $chain = [['type' => 'sub_table', 'key' => 'items', 'row_key' => 'tb1_1']];
+        $oldToken = $live->encode($chain, 'orders');
+
+        config()->set('app.key', $newKey);
+        config()->set('app.previous_keys', [$oldKey]);
+        $newToken = $live->encode($chain, 'orders');
+
+        $this->assertNotSame($oldToken, $newToken);
+        $this->assertSame($chain, $live->decode($oldToken, 'orders'));
+        $this->assertSame($chain, $live->decode($newToken, 'orders'));
+    }
 }
 
 final class UnitChildItemsTable extends AbstractTable
