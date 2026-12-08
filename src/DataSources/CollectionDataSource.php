@@ -7,7 +7,10 @@ namespace Tabula\DataSources;
 use BackedEnum;
 use Carbon\CarbonImmutable;
 use Closure;
+use DateTimeImmutable;
 use DateTimeInterface;
+use DateTimeZone;
+use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use InvalidArgumentException;
 use ReflectionFunction;
@@ -38,6 +41,7 @@ use Tabula\TableBuilder;
 use Tabula\Tabs\TableTab;
 use Throwable;
 use UnitEnum;
+use WeakMap;
 
 /**
  * In-memory DataSource wrapping an Illuminate Collection, array, or lazy Closure(): iterable.
@@ -48,13 +52,18 @@ use UnitEnum;
  */
 class CollectionDataSource implements DataSource
 {
+    /** @var WeakMap<Request, array<string, Collection<int, mixed>>> */
+    private WeakMap $requestMemo;
+
     /**
      * @param  iterable<int|string, TRow>|Closure(TableQueryContext): iterable<int|string, TRow>  $items
      */
     public function __construct(
         protected readonly iterable|Closure $items,
         protected readonly string $keyColumn = 'id',
-    ) {}
+    ) {
+        $this->requestMemo = new WeakMap;
+    }
 
     /**
      * @param  iterable<int|string, TRow>|Closure(TableQueryContext): iterable<int|string, TRow>  $items
@@ -184,9 +193,10 @@ class CollectionDataSource implements DataSource
     {
         $queryContext = $this->assertQueryContext($context);
         $keyAttr = $this->keyColumn !== '' ? $this->keyColumn : $queryContext->config->getRowKey();
+        $segments = SearchQueryApplier::splitDotSegments($keyAttr);
 
         foreach ($this->resolveRawCollection($queryContext) as $row) {
-            if ((string) data_get($row, $keyAttr) === $rowKey) {
+            if ((string) SearchQueryApplier::readDotValue($row, $keyAttr, $segments) === $rowKey) {
                 return $row;
             }
         }
@@ -259,12 +269,14 @@ class CollectionDataSource implements DataSource
         $dotPath = $group->getJsonPath() !== null
             ? str_replace('->', '.', (string) $group->getJsonPath())
             : $group->getColumn();
+        $dotSegments = SearchQueryApplier::splitDotSegments($dotPath);
+        $dateBucket = $group->getDateBucket();
 
         foreach ($rows as $row) {
-            $raw = $this->normalizeScalarGroupValue(data_get($row, $dotPath));
+            $raw = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $dotPath, $dotSegments));
 
-            if ($group->getDateBucket() !== null) {
-                $groupKey = $this->formatDateBucketKey($raw, $group->getDateBucket(), $tz);
+            if ($dateBucket !== null) {
+                $groupKey = $this->formatDateBucketKey($raw, $dateBucket, $tz);
             } else {
                 $groupKey = $raw === null ? '' : (string) $raw;
             }
@@ -343,15 +355,40 @@ class CollectionDataSource implements DataSource
         }
 
         $baseCollection = $this->resolveScopedCollection($queryContext, applyTab: false);
+        $totalCount = $baseCollection->count();
         $counts = [];
+        $compiledMatchers = [];
 
         foreach ($validTabs as $tab) {
-            $counts[$tab->getKey()] = $baseCollection
-                ->filter(fn (mixed $row): bool => $this->rowMatchesTab($row, $tab))
-                ->count();
+            $key = $tab->getKey();
+            $matcher = $this->compileTabMatcher($tab, $queryContext);
+
+            if ($matcher === null) {
+                $counts[$key] = $totalCount;
+            } else {
+                $counts[$key] = 0;
+                $compiledMatchers[$key] = $matcher;
+            }
         }
 
-        return $counts;
+        if ($compiledMatchers !== []) {
+            foreach ($baseCollection as $row) {
+                foreach ($compiledMatchers as $key => $matcher) {
+                    if ($matcher($row)) {
+                        $counts[$key]++;
+                    }
+                }
+            }
+        }
+
+        $ordered = [];
+
+        foreach ($validTabs as $tab) {
+            $key = $tab->getKey();
+            $ordered[$key] = $counts[$key] ?? 0;
+        }
+
+        return $ordered;
     }
 
     /**
@@ -383,12 +420,14 @@ class CollectionDataSource implements DataSource
             }
 
             $dotCol = str_replace('->', '.', $groupCol);
+            $dotSegments = SearchQueryApplier::splitDotSegments($dotCol);
+            $dateBucket = $series->getDateBucket();
             $buckets = [];
 
             foreach ($rows as $row) {
-                $raw = $this->normalizeScalarGroupValue(data_get($row, $dotCol));
-                $bucketKey = $series->getDateBucket() !== null
-                    ? $this->formatDateBucketKey($raw, $series->getDateBucket(), $tz)
+                $raw = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $dotCol, $dotSegments));
+                $bucketKey = $dateBucket !== null
+                    ? $this->formatDateBucketKey($raw, $dateBucket, $tz)
                     : ($raw === null ? '' : (string) $raw);
 
                 $buckets[$bucketKey][] = $row;
@@ -447,12 +486,13 @@ class CollectionDataSource implements DataSource
     {
         $queryContext = $this->assertQueryContext($context);
         $dotCol = str_replace('->', '.', $column);
+        $dotSegments = SearchQueryApplier::splitDotSegments($dotCol);
         $needle = mb_strtolower(trim($search), 'UTF-8');
 
         $seen = [];
 
         foreach ($this->resolveScopedCollection($queryContext, applyTab: true) as $row) {
-            $raw = $this->normalizeScalarGroupValue(data_get($row, $dotCol));
+            $raw = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $dotCol, $dotSegments));
 
             if ($raw === null || $raw === '') {
                 continue;
@@ -477,6 +517,16 @@ class CollectionDataSource implements DataSource
      */
     protected function resolveRawCollection(TableQueryContext $context): Collection
     {
+        $request = $context->request;
+        $memo = $this->requestMemo[$request] ?? [];
+
+        if (isset($memo['__raw__'])) {
+            /** @var Collection<int, TRow> $cached */
+            $cached = $memo['__raw__'];
+
+            return $cached;
+        }
+
         $raw = $this->items instanceof Closure
             ? ($this->items)($context)
             : $this->items;
@@ -484,17 +534,22 @@ class CollectionDataSource implements DataSource
         if ($raw instanceof Collection) {
             /** @var Collection<int, TRow> $values */
             $values = $raw->values();
+        } else {
+            $items = [];
 
-            return $values;
+            foreach ($raw as $entry) {
+                $items[] = $entry;
+            }
+
+            /** @var Collection<int, TRow> $values */
+            $values = new Collection($items);
         }
 
-        $items = [];
+        $memo = $this->requestMemo[$request] ?? [];
+        $memo['__raw__'] = $values;
+        $this->requestMemo[$request] = $memo;
 
-        foreach ($raw as $entry) {
-            $items[] = $entry;
-        }
-
-        return new Collection($items);
+        return $values;
     }
 
     /**
@@ -502,15 +557,42 @@ class CollectionDataSource implements DataSource
      */
     protected function resolveScopedCollection(TableQueryContext $context, bool $applyTab = true): Collection
     {
+        $effectiveApplyTab = $applyTab && $context->state->tab !== null && $context->state->tab !== '';
+        $applyTabFlag = $effectiveApplyTab ? '1' : '0';
+
+        $fingerprintPayload = [
+            $context->endpoint,
+            $context->state->search,
+            self::normalizeFingerprintValue($context->state->filters),
+            $context->state->filterPresets,
+            $effectiveApplyTab ? $context->state->tab : null,
+            $context->state->now,
+            $context->state->timezone,
+            array_map(static fn (Column $c): string => $c->getKey(), $context->visibleColumns),
+            array_map(static fn (Filter $f): string => $f->getKey(), $context->visibleFilters),
+        ];
+        $fingerprint = hash('sha256', (string) json_encode($fingerprintPayload, JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR));
+        $memoKey = "scoped:{$applyTabFlag}:{$fingerprint}";
+
+        $request = $context->request;
+        $memo = $this->requestMemo[$request] ?? [];
+
+        if (isset($memo[$memoKey])) {
+            /** @var Collection<int, TRow> $cached */
+            $cached = $memo[$memoKey];
+
+            return $cached;
+        }
+
         $collection = $this->resolveRawCollection($context);
         $builder = TableBuilder::resolve($context->table, $context->config, $context->request);
 
-        $activeTab = null;
+        $activeTabMatcher = null;
 
-        if ($applyTab && $context->state->tab !== null && $context->state->tab !== '') {
+        if ($effectiveApplyTab) {
             foreach ($builder->tabs() as $tab) {
                 if ($tab->getKey() === $context->state->tab && $tab->isAuthorized($context->request)) {
-                    $activeTab = $tab;
+                    $activeTabMatcher = $this->compileTabMatcher($tab, $context);
 
                     break;
                 }
@@ -537,47 +619,84 @@ class CollectionDataSource implements DataSource
 
         $searchConfig = $context->table->search();
         $searchTerm = trim($context->state->search);
-        $searchApplier = new SearchQueryApplier;
-        $hiddenColumnKeys = TableQueryEngine::resolveHiddenSearchColumnKeys($builder, $context->config, $context->request, $context->endpoint);
+        $searchMatcher = null;
 
-        return $collection->filter(function (mixed $row) use ($context, $activeTab, $activePresets, $searchConfig, $searchTerm, $searchApplier, $hiddenColumnKeys): bool {
-            if ($activeTab !== null && ! $this->rowMatchesTab($row, $activeTab)) {
-                return false;
+        if ($searchConfig !== null && $searchTerm !== '' && mb_strlen($searchTerm, 'UTF-8') >= $searchConfig->getMinLength()) {
+            $hiddenColumnKeys = TableQueryEngine::resolveHiddenSearchColumnKeys($builder, $context->config, $context->request, $context->endpoint);
+            $searchMatcher = (new SearchQueryApplier)->compileRowMatcher(
+                $searchConfig,
+                $searchTerm,
+                $context->visibleColumns,
+                $context,
+                $hiddenColumnKeys,
+            );
+        }
+
+        $filterMatchers = [];
+
+        foreach ($context->visibleFilters as $filter) {
+            $key = $filter->getKey();
+
+            if (! array_key_exists($key, $context->state->filters)) {
+                continue;
             }
 
-            foreach ($activePresets as $preset) {
-                if (! $preset->matchesRow($row, $context)) {
-                    return false;
-                }
+            $val = $context->state->filters[$key];
+
+            if ($val === null || $val === '' || $val === []) {
+                continue;
             }
 
-            if ($searchConfig !== null && $searchTerm !== '' && ! $searchApplier->matchesRow($row, $searchConfig, $searchTerm, $context->visibleColumns, $context, $hiddenColumnKeys)) {
-                return false;
+            $compiled = $this->compileFilterMatcher($filter, $val, $context);
+
+            if ($compiled !== null) {
+                $filterMatchers[] = $compiled;
             }
+        }
 
-            foreach ($context->visibleFilters as $filter) {
-                $key = $filter->getKey();
+        if ($activeTabMatcher === null && $activePresets === [] && $searchMatcher === null && $filterMatchers === []) {
+            $result = $collection;
+        } else {
+            $matched = [];
 
-                if (! array_key_exists($key, $context->state->filters)) {
+            foreach ($collection as $row) {
+                if ($activeTabMatcher !== null && ! $activeTabMatcher($row)) {
                     continue;
                 }
 
-                $val = $context->state->filters[$key];
+                foreach ($activePresets as $preset) {
+                    if (! $preset->matchesRow($row, $context)) {
+                        continue 2;
+                    }
+                }
 
-                if ($val === null || $val === '' || $val === []) {
+                if ($searchMatcher !== null && ! $searchMatcher($row)) {
                     continue;
                 }
 
-                if (! $this->rowMatchesFilter($row, $filter, $val, $context)) {
-                    return false;
+                foreach ($filterMatchers as $filterMatcher) {
+                    if (! $filterMatcher($row)) {
+                        continue 2;
+                    }
                 }
+
+                $matched[] = $row;
             }
 
-            return true;
-        })->values();
+            /** @var Collection<int, TRow> $result */
+            $result = new Collection($matched);
+        }
+
+        $memo = $this->requestMemo[$request] ?? [];
+        $memo[$memoKey] = $result;
+        $this->requestMemo[$request] = $memo;
+
+        return $result;
     }
 
     /**
+     * Sort rows via Schwartzian transform (O(N) key extraction before O(N log N) comparator).
+     *
      * @param  Collection<int, TRow>  $rows
      * @return Collection<int, TRow>
      */
@@ -586,7 +705,7 @@ class CollectionDataSource implements DataSource
         $activeGroup = TableQueryEngine::resolveActiveGroup($context);
         $sorts = $context->state->sort;
 
-        if ($activeGroup === null && $sorts === []) {
+        if (($activeGroup === null && $sorts === []) || $rows->count() <= 1) {
             return $rows;
         }
 
@@ -599,60 +718,145 @@ class CollectionDataSource implements DataSource
         }
 
         $tz = $context->state->timezone !== '' ? $context->state->timezone : 'UTC';
-        $items = $rows->all();
-        $rowKeyAttr = $this->keyColumn !== '' ? $this->keyColumn : $context->config->getRowKey();
+        $specs = [];
 
-        usort($items, function (mixed $a, mixed $b) use ($activeGroup, $sorts, $sortableByKey, $tz, $rowKeyAttr): int {
-            if ($activeGroup !== null) {
-                $dotCol = str_replace('->', '.', $activeGroup->getColumn());
-                $va = $this->normalizeScalarGroupValue(data_get($a, $dotCol));
-                $vb = $this->normalizeScalarGroupValue(data_get($b, $dotCol));
+        if ($activeGroup !== null) {
+            $groupDot = str_replace('->', '.', $activeGroup->getColumn());
+            $specs[] = [
+                'dot' => $groupDot,
+                'segments' => SearchQueryApplier::splitDotSegments($groupDot),
+                'isDesc' => $activeGroup->getDirection() === 'desc',
+                'nullsFirst' => false,
+                'dateBucket' => $activeGroup->getDateBucket(),
+            ];
+        }
 
-                if ($activeGroup->getDateBucket() !== null) {
-                    $va = $this->formatDateBucketKey($va, $activeGroup->getDateBucket(), $tz);
-                    $vb = $this->formatDateBucketKey($vb, $activeGroup->getDateBucket(), $tz);
-                }
+        foreach ($sorts as $clause) {
+            $column = $sortableByKey[$clause->column] ?? null;
 
-                $cmp = $this->compareValues($va, $vb, $activeGroup->getDirection(), NullsPosition::Last);
-
-                if ($cmp !== 0) {
-                    return $cmp;
-                }
+            if ($column === null) {
+                continue;
             }
 
-            foreach ($sorts as $clause) {
-                $column = $sortableByKey[$clause->column] ?? null;
+            $attr = $column->hasJsonPath()
+                ? str_replace('->', '.', (string) $column->getJsonPath())
+                : $column->getAttribute();
 
-                if ($column === null) {
+            $specs[] = [
+                'dot' => $attr,
+                'segments' => SearchQueryApplier::splitDotSegments($attr),
+                'isDesc' => $clause->direction === 'desc',
+                'nullsFirst' => ($column->getNullsPosition() ?? NullsPosition::Last) === NullsPosition::First,
+                'dateBucket' => null,
+            ];
+        }
+
+        $rowKeyAttr = $this->keyColumn !== '' ? $this->keyColumn : $context->config->getRowKey();
+        $rowKeySegments = SearchQueryApplier::splitDotSegments($rowKeyAttr);
+        $specCount = count($specs);
+
+        $decorated = [];
+
+        foreach ($rows as $row) {
+            $tuple = [];
+
+            foreach ($specs as $spec) {
+                $val = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $spec['dot'], $spec['segments']));
+
+                if ($spec['dateBucket'] !== null) {
+                    $val = $this->formatDateBucketKey($val, $spec['dateBucket'], $tz);
+                }
+
+                if ($val === '') {
+                    $val = null;
+                } elseif ($val instanceof DateTimeInterface) {
+                    $val = $val->getTimestamp();
+                }
+
+                $tuple[] = $val;
+            }
+
+            $rowKeyVal = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $rowKeyAttr, $rowKeySegments));
+
+            if ($rowKeyVal === '') {
+                $rowKeyVal = null;
+            } elseif ($rowKeyVal instanceof DateTimeInterface) {
+                $rowKeyVal = $rowKeyVal->getTimestamp();
+            }
+
+            $decorated[] = [$row, $tuple, $rowKeyVal];
+        }
+
+        $specMeta = array_map(
+            static fn (array $spec): array => [$spec['isDesc'], $spec['nullsFirst']],
+            $specs,
+        );
+
+        usort($decorated, static function (array $a, array $b) use ($specMeta, $specCount): int {
+            $ta = $a[1];
+            $tb = $b[1];
+
+            for ($i = 0; $i < $specCount; $i++) {
+                $ka = $ta[$i];
+                $kb = $tb[$i];
+
+                if ($ka === null && $kb === null) {
                     continue;
                 }
 
-                $attr = $column->hasJsonPath()
-                    ? str_replace('->', '.', (string) $column->getJsonPath())
-                    : $column->getAttribute();
+                [$isDesc, $nullsFirst] = $specMeta[$i];
 
-                $va = $this->normalizeScalarGroupValue(data_get($a, $attr));
-                $vb = $this->normalizeScalarGroupValue(data_get($b, $attr));
-                $cmp = $this->compareValues($va, $vb, $clause->direction, $column->getNullsPosition() ?? NullsPosition::Last);
+                if ($ka === null || $kb === null) {
+                    if ($nullsFirst) {
+                        return $ka === null ? -1 : 1;
+                    }
+
+                    return $ka === null ? 1 : -1;
+                }
+
+                $cmp = (is_numeric($ka) && is_numeric($kb))
+                    ? ((float) $ka <=> (float) $kb)
+                    : strnatcasecmp((string) $ka, (string) $kb);
 
                 if ($cmp !== 0) {
-                    return $cmp;
+                    return $isDesc ? -$cmp : $cmp;
                 }
             }
 
-            return $this->compareValues(data_get($a, $rowKeyAttr), data_get($b, $rowKeyAttr), 'asc', NullsPosition::Last);
+            $ra = $a[2];
+            $rb = $b[2];
+
+            if ($ra === null && $rb === null) {
+                return 0;
+            }
+
+            if ($ra === null || $rb === null) {
+                return $ra === null ? 1 : -1;
+            }
+
+            return (is_numeric($ra) && is_numeric($rb))
+                ? ((float) $ra <=> (float) $rb)
+                : strnatcasecmp((string) $ra, (string) $rb);
         });
 
-        return new Collection($items);
+        return new Collection(array_column($decorated, 0));
     }
 
-    private function rowMatchesTab(mixed $row, TableTab $tab): bool
+    /**
+     * Compile a TableTab into a reusable per-row matcher, returning null for unconstrained tabs.
+     *
+     * @return Closure(mixed): bool|null
+     */
+    private function compileTabMatcher(TableTab $tab, TableQueryContext $context): ?Closure
     {
         if ($tab->hasMatchesValue() && $tab->getMatchColumn() !== null) {
             $dotCol = str_replace('->', '.', $tab->getMatchColumn());
-            $actual = $this->normalizeScalarGroupValue(data_get($row, $dotCol));
+            $segments = SearchQueryApplier::splitDotSegments($dotCol);
+            $expected = $tab->getMatchValue();
 
-            return $actual === $tab->getMatchValue();
+            return static function (mixed $row) use ($dotCol, $segments, $expected): bool {
+                return SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $dotCol, $segments)) === $expected;
+            };
         }
 
         $cb = $tab->getQueryCallback();
@@ -661,66 +865,91 @@ class CollectionDataSource implements DataSource
             $params = (new ReflectionFunction($cb))->getParameters();
 
             if ($params !== [] && ! ($params[0]->getType() instanceof ReflectionNamedType && str_contains($params[0]->getType()->getName(), 'Builder'))) {
-                return (bool) $cb($row);
+                if (count($params) >= 2) {
+                    return static fn (mixed $row): bool => (bool) $cb($row, $context);
+                }
+
+                return static fn (mixed $row): bool => (bool) $cb($row);
             }
         }
 
-        return true;
+        return null;
     }
 
     /**
+     * Compile an active filter into a reusable per-row matcher.
+     *
      * @param  Filter<mixed>  $filter
+     * @return Closure(mixed): bool|null
      */
-    private function rowMatchesFilter(mixed $row, Filter $filter, mixed $value, TableQueryContext $context): bool
+    private function compileFilterMatcher(Filter $filter, mixed $value, TableQueryContext $context): ?Closure
     {
         if ($filter instanceof QueryBuilderFilter) {
-            return $filter->matchesRow($row, $value, $context);
+            return static fn (mixed $row): bool => $filter->matchesRow($row, $value, $context);
         }
 
         $dotCol = $filter->hasJsonPath()
             ? str_replace('->', '.', (string) $filter->getJsonPath())
             : $filter->getColumn();
-
-        $actual = $this->normalizeScalarGroupValue(data_get($row, $dotCol));
+        $segments = SearchQueryApplier::splitDotSegments($dotCol);
 
         if ($filter instanceof SelectFilter) {
-            return $actual !== null && (string) $actual === (string) $value;
+            $expected = (string) $value;
+
+            return static function (mixed $row) use ($dotCol, $segments, $expected): bool {
+                $actual = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
+
+                return $actual !== null && (string) $actual === $expected;
+            };
         }
 
         if ($filter instanceof MultiSelectFilter && is_array($value)) {
-            $expected = array_map('strval', $value);
+            $expectedLookup = array_flip(array_map('strval', $value));
 
-            return $actual !== null && in_array((string) $actual, $expected, true);
+            return static function (mixed $row) use ($dotCol, $segments, $expectedLookup): bool {
+                $actual = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
+
+                return $actual !== null && isset($expectedLookup[(string) $actual]);
+            };
         }
 
         if ($filter instanceof BooleanFilter) {
-            return (bool) $actual === (bool) $value;
+            $expected = (bool) $value;
+
+            return static function (mixed $row) use ($dotCol, $segments, $expected): bool {
+                $actual = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
+
+                return (bool) $actual === $expected;
+            };
         }
 
         if ($filter instanceof NumberRangeFilter && is_array($value)) {
-            if (! is_numeric($actual)) {
-                return false;
-            }
-
             $factor = (float) $filter->getMultiplier();
-            $actualNum = (float) $actual;
+            $minBound = is_numeric($value['min'] ?? null) ? ((float) $value['min'] * $factor) : null;
+            $maxBound = is_numeric($value['max'] ?? null) ? ((float) $value['max'] * $factor) : null;
 
-            if (is_numeric($value['min'] ?? null) && $actualNum < ((float) $value['min'] * $factor)) {
-                return false;
-            }
+            return static function (mixed $row) use ($dotCol, $segments, $minBound, $maxBound): bool {
+                $actual = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
 
-            if (is_numeric($value['max'] ?? null) && $actualNum > ((float) $value['max'] * $factor)) {
-                return false;
-            }
+                if (! is_numeric($actual)) {
+                    return false;
+                }
 
-            return true;
+                $actualNum = (float) $actual;
+
+                if ($minBound !== null && $actualNum < $minBound) {
+                    return false;
+                }
+
+                if ($maxBound !== null && $actualNum > $maxBound) {
+                    return false;
+                }
+
+                return true;
+            };
         }
 
         if ($filter instanceof DateRangeFilter && is_array($value)) {
-            if ($actual === null || $actual === '') {
-                return false;
-            }
-
             $tz = $context->state->timezone !== '' ? $context->state->timezone : 'UTC';
             $presetRaw = $value['preset'] ?? null;
 
@@ -728,7 +957,11 @@ class CollectionDataSource implements DataSource
                 $preset = DatePreset::tryFrom($presetRaw);
 
                 if ($preset === null) {
-                    return true;
+                    return static function (mixed $row) use ($dotCol, $segments): bool {
+                        $actual = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
+
+                        return $actual !== null && $actual !== '';
+                    };
                 }
 
                 $now = CarbonImmutable::parse($context->state->now !== '' ? $context->state->now : 'now', 'UTC')->setTimezone($tz);
@@ -749,54 +982,32 @@ class CollectionDataSource implements DataSource
                 $endLocal = is_string($to) && $to !== '' ? CarbonImmutable::parse($to, $tz)->endOfDay() : null;
             }
 
-            $actualDt = $actual instanceof DateTimeInterface
-                ? CarbonImmutable::instance($actual)->utc()
-                : CarbonImmutable::parse((string) $actual, 'UTC')->utc();
+            $startTs = $startLocal?->utc()->getTimestamp();
+            $endTs = $endLocal?->utc()->getTimestamp();
+            $utcTz = new DateTimeZone('UTC');
 
-            if ($startLocal !== null && $actualDt->lt($startLocal->utc())) {
-                return false;
-            }
+            return static function (mixed $row) use ($dotCol, $segments, $startTs, $endTs, $utcTz): bool {
+                $actual = SearchQueryApplier::unwrapEnum(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
 
-            if ($endLocal !== null && $actualDt->gt($endLocal->utc())) {
-                return false;
-            }
+                if ($actual === null || $actual === '') {
+                    return false;
+                }
 
-            return true;
+                $actualTs = SearchQueryApplier::parseUtcTimestamp($actual, $utcTz);
+
+                if ($startTs !== null && $actualTs < $startTs) {
+                    return false;
+                }
+
+                if ($endTs !== null && $actualTs > $endTs) {
+                    return false;
+                }
+
+                return true;
+            };
         }
 
-        return true;
-    }
-
-    private function compareValues(mixed $a, mixed $b, string $direction, NullsPosition $nulls): int
-    {
-        $aNull = $a === null || $a === '';
-        $bNull = $b === null || $b === '';
-
-        if ($aNull && $bNull) {
-            return 0;
-        }
-
-        if ($aNull || $bNull) {
-            if ($nulls === NullsPosition::First) {
-                return $aNull ? -1 : 1;
-            }
-
-            return $aNull ? 1 : -1;
-        }
-
-        if ($a instanceof DateTimeInterface) {
-            $a = $a->getTimestamp();
-        }
-
-        if ($b instanceof DateTimeInterface) {
-            $b = $b->getTimestamp();
-        }
-
-        $cmp = (is_numeric($a) && is_numeric($b))
-            ? ((float) $a <=> (float) $b)
-            : strnatcasecmp((string) $a, (string) $b);
-
-        return $direction === 'desc' ? -$cmp : $cmp;
+        return null;
     }
 
     /**
@@ -809,9 +1020,10 @@ class CollectionDataSource implements DataSource
         }
 
         $nums = [];
+        $segments = $dotCol !== null ? SearchQueryApplier::splitDotSegments($dotCol) : [];
 
         foreach ($rows as $row) {
-            $val = $dotCol !== null ? data_get($row, $dotCol) : null;
+            $val = $dotCol !== null ? SearchQueryApplier::readDotValue($row, $dotCol, $segments) : null;
 
             if (is_numeric($val)) {
                 $nums[] = (float) $val;
@@ -832,7 +1044,7 @@ class CollectionDataSource implements DataSource
         return fmod((float) $res, 1.0) === 0.0 ? (int) $res : round((float) $res, 6);
     }
 
-    private function normalizeScalarGroupValue(mixed $value): mixed
+    private static function normalizeFingerprintValue(mixed $value): mixed
     {
         if ($value instanceof BackedEnum) {
             return $value->value;
@@ -842,6 +1054,24 @@ class CollectionDataSource implements DataSource
             return $value->name;
         }
 
+        if ($value instanceof DateTimeInterface) {
+            return $value->format(DateTimeInterface::ATOM);
+        }
+
+        if (is_array($value)) {
+            $normalized = [];
+
+            foreach ($value as $k => $v) {
+                $normalized[$k] = self::normalizeFingerprintValue($v);
+            }
+
+            if (! array_is_list($normalized)) {
+                ksort($normalized);
+            }
+
+            return $normalized;
+        }
+
         return $value;
     }
 
@@ -849,6 +1079,39 @@ class CollectionDataSource implements DataSource
     {
         if ($raw === null || $raw === '') {
             return '';
+        }
+
+        if ($tz === 'UTC' && is_string($raw) && preg_match('/^(\d{4})-(\d{2})-(\d{2})(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)?)?$/', $raw, $m) === 1) {
+            $year = (int) $m[1];
+            $month = (int) $m[2];
+            $day = (int) $m[3];
+
+            if (checkdate($month, $day, $year)) {
+                return match ($bucket) {
+                    DateBucket::Year => $m[1],
+                    DateBucket::Month => "{$m[1]}-{$m[2]}",
+                    DateBucket::Day => "{$m[1]}-{$m[2]}-{$m[3]}",
+                    DateBucket::Quarter => sprintf('%s-Q%d', $m[1], intdiv($month - 1, 3) + 1),
+                    DateBucket::Week => (new DateTimeImmutable("{$m[1]}-{$m[2]}-{$m[3]}", new DateTimeZone('UTC')))->format('o-\WW'),
+                };
+            }
+        }
+
+        if ($raw instanceof DateTimeInterface) {
+            try {
+                $tzObj = new DateTimeZone($tz);
+                $dt = ($raw instanceof DateTimeImmutable ? $raw : DateTimeImmutable::createFromInterface($raw))->setTimezone($tzObj);
+
+                return match ($bucket) {
+                    DateBucket::Day => $dt->format('Y-m-d'),
+                    DateBucket::Week => $dt->format('o-\WW'),
+                    DateBucket::Month => $dt->format('Y-m'),
+                    DateBucket::Quarter => sprintf('%s-Q%d', $dt->format('Y'), intdiv((int) $dt->format('n') - 1, 3) + 1),
+                    DateBucket::Year => $dt->format('Y'),
+                };
+            } catch (Throwable) {
+                // Fall through to CarbonImmutable handler below.
+            }
         }
 
         try {
