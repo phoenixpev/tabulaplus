@@ -1,11 +1,14 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
+import TableEmptyState from '@tabula/components/TableEmptyState.vue'
 import { computed } from 'vue'
 import {
     ACTION_VARIANT_CLASSES,
     ROW_TONE_CLASSES,
     buildRowCellProps,
-    isInteractiveRowClickTarget,
-    navigateToRowUrl,
+    getVisibleRowActions as filterVisibleRowActions,
+    handleRowSurfaceClick,
+    openRowDetail as openDetail,
+    resolveRowActionLabel,
 } from '../components/rowHelpers'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
@@ -13,6 +16,14 @@ import { useTabulaContext } from '../plugin'
 import type { ViewModeComponentProps } from '../types/components'
 import type { ActionSchema, ColumnSchema, EmptyStateSchema } from '../types/schema'
 import type { RowLockInfo, TableRow } from '../types/wire'
+import {
+    filterVisibleColumns,
+    resolveAvatarColumn,
+    resolveBadgeColumns,
+    resolveSubtitleColumn,
+    resolveTimestampColumn,
+    resolveTitleColumn,
+} from '../utils/viewColumns'
 
 interface ListViewProps {
     title_column?: string | undefined
@@ -52,89 +63,61 @@ const expandingEnabled = computed(
     () => props.schema.capabilities.row_expanding || props.schema.row_component !== null,
 )
 
-const isSlideOverDetail = computed(
-    () => props.schema.row_component?.presentation === 'slide_over',
-)
-
 const visibleColumns = computed<readonly ColumnSchema[]>(() =>
-    props.schema.columns.filter((col) => props.table.columnVisibility.value[col.key] !== false),
+    filterVisibleColumns(props.schema.columns, props.table.columnVisibility.value),
 )
 
-function findCol(key: string | undefined): ColumnSchema | null {
-    if (!key) {
-        return null
-    }
-    return props.schema.columns.find((col) => col.key === key) ?? null
-}
+const avatarColumn = computed<ColumnSchema | null>(() =>
+    resolveAvatarColumn(
+        visibleColumns.value,
+        props.schema.columns,
+        props.viewProps?.avatar_column,
+    ),
+)
 
-const avatarColumn = computed<ColumnSchema | null>(() => {
-    const explicit = findCol(props.viewProps?.avatar_column)
-    if (explicit) {
-        return explicit
-    }
-    return visibleColumns.value.find((col) => col.component.name === 'tabula:avatar') ?? null
-})
+const titleColumn = computed<ColumnSchema | null>(() =>
+    resolveTitleColumn(visibleColumns.value, {
+        allColumns: props.schema.columns,
+        explicitKey: props.viewProps?.title_column,
+        excludedKeys: [avatarColumn.value?.key],
+        preferMobilePrimaryBeforeExclusions: true,
+    }),
+)
 
-const titleColumn = computed<ColumnSchema | null>(() => {
-    const explicit = findCol(props.viewProps?.title_column)
-    if (explicit) {
-        return explicit
-    }
-    return (
-        visibleColumns.value.find((col) => col.mobile_primary === true) ??
-        visibleColumns.value.find((col) => col.key !== avatarColumn.value?.key) ??
-        visibleColumns.value[0] ??
-        null
-    )
-})
+const timestampColumn = computed<ColumnSchema | null>(() =>
+    resolveTimestampColumn(
+        visibleColumns.value,
+        props.schema.columns,
+        props.viewProps?.timestamp_column,
+        [titleColumn.value?.key],
+    ),
+)
 
-const timestampColumn = computed<ColumnSchema | null>(() => {
-    const explicit = findCol(props.viewProps?.timestamp_column)
-    if (explicit) {
-        return explicit
-    }
-    return (
-        visibleColumns.value.find(
-            (col) =>
-                (col.component.name === 'tabula:date' ||
-                    col.component.name === 'tabula:editable-date') &&
-                col.key !== titleColumn.value?.key,
-        ) ?? null
-    )
-})
+const badgeColumns = computed<readonly ColumnSchema[]>(() =>
+    resolveBadgeColumns(visibleColumns.value, {
+        allColumns: props.schema.columns,
+        explicitKeys: props.viewProps?.badge_columns,
+        excludedKeys: [
+            titleColumn.value?.key,
+            avatarColumn.value?.key,
+            timestampColumn.value?.key,
+        ],
+        limit: 3,
+    }),
+)
 
-const badgeColumns = computed<readonly ColumnSchema[]>(() => {
-    if (Array.isArray(props.viewProps?.badge_columns) && props.viewProps.badge_columns.length > 0) {
-        return props.viewProps.badge_columns
-            .map((key) => findCol(key))
-            .filter((col): col is ColumnSchema => col !== null)
-    }
-    return visibleColumns.value
-        .filter(
-            (col) =>
-                col.key !== titleColumn.value?.key &&
-                col.key !== avatarColumn.value?.key &&
-                col.key !== timestampColumn.value?.key &&
-                (col.mobile_badge === true ||
-                    col.component.name === 'tabula:badge' ||
-                    col.component.name === 'tabula:status-dot'),
-        )
-        .slice(0, 3)
-})
-
-const subtitleColumn = computed<ColumnSchema | null>(() => {
-    const explicit = findCol(props.viewProps?.subtitle_column)
-    if (explicit) {
-        return explicit
-    }
-    const excluded = new Set<string>([
-        ...(titleColumn.value ? [titleColumn.value.key] : []),
-        ...(avatarColumn.value ? [avatarColumn.value.key] : []),
-        ...(timestampColumn.value ? [timestampColumn.value.key] : []),
-        ...badgeColumns.value.map((col) => col.key),
-    ])
-    return visibleColumns.value.find((col) => !excluded.has(col.key)) ?? null
-})
+const subtitleColumn = computed<ColumnSchema | null>(() =>
+    resolveSubtitleColumn(visibleColumns.value, {
+        allColumns: props.schema.columns,
+        explicitKey: props.viewProps?.subtitle_column,
+        excludedKeys: [
+            titleColumn.value?.key,
+            avatarColumn.value?.key,
+            timestampColumn.value?.key,
+            ...badgeColumns.value.map((col) => col.key),
+        ],
+    }),
+)
 
 const EMPTY_ROW_LOCK_MAP: ReadonlyMap<string, RowLockInfo> = new Map()
 
@@ -157,73 +140,37 @@ function buildCellProps(row: TableRow<TCells>, col: ColumnSchema) {
 }
 
 function getVisibleRowActions(row: TableRow<TCells>): ActionSchema[] {
-    const allowed = row._actions
-    const visible: ActionSchema[] = []
-    for (const item of props.schema.row_actions) {
-        if (item.type === 'group') {
-            visible.push(
-                ...item.actions.filter(
-                    (child) => allowed === undefined || allowed.includes(child.key),
-                ),
-            )
-            continue
-        }
-        if (allowed === undefined || allowed.includes(item.key)) {
-            visible.push(item)
-        }
-    }
-    return visible
+    return filterVisibleRowActions(props.schema.row_actions, row)
 }
 
 async function openRowDetail(row: TableRow<TCells>): Promise<void> {
-    if (row._expandable === false) {
-        return
-    }
-    if (isSlideOverDetail.value) {
-        await props.table.openRowDrawer(row._key)
-    } else {
-        await props.table.toggleRowExpanded(row._key)
-    }
+    await openDetail(props.table, props.schema, row)
 }
 
 function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
-    if (isInteractiveRowClickTarget(event.target)) {
-        return
-    }
-    props.table.setFocusedRow(row._key)
-    emit('row-click', row, event)
-    if (!event.defaultPrevented && row._url) {
-        navigateToRowUrl(row, props.schema.transport)
-    }
+    handleRowSurfaceClick({
+        row,
+        event,
+        table: props.table,
+        schema: props.schema,
+        onRowClick: (clickedRow, clickedEvent) => emit('row-click', clickedRow, clickedEvent),
+    })
 }
 </script>
 
 <template>
     <div data-tabula-view="list" class="divide-y divide-tabula-border bg-tabula-surface">
         <div v-if="rows.length === 0" class="px-6 py-12 text-center" data-tabula-empty>
-            <slot
-                v-if="slots.empty"
-                name="empty"
+            <TableEmptyState
+                :schema="schema"
                 :has-active-filters="table.hasActiveFilters.value"
                 :empty-state="schema.empty_state"
-                :clear-filters="table.clearAllFilters"
-            />
-            <div v-else class="mx-auto max-w-md space-y-2">
-                <p class="text-sm font-semibold text-tabula-text">
-                    {{
-                        table.hasActiveFilters.value
-                            ? schema.empty_state.filtered_heading
-                            : schema.empty_state.heading
-                    }}
-                </p>
-                <p class="text-xs text-tabula-muted">
-                    {{
-                        table.hasActiveFilters.value
-                            ? schema.empty_state.filtered_description
-                            : schema.empty_state.description
-                    }}
-                </p>
-            </div>
+                :on-clear-filters="table.clearAllFilters"
+            >
+                <template v-if="slots.empty" #empty="slotProps">
+                    <slot name="empty" v-bind="slotProps" />
+                </template>
+            </TableEmptyState>
         </div>
 
         <ul v-else role="list" class="divide-y divide-tabula-border">
@@ -336,7 +283,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                 :class="ACTION_VARIANT_CLASSES[action.variant]"
                                 @click.stop="triggerRowAction(action, row)"
                             >
-                                {{ row._action_meta?.[action.key]?.label ?? action.label }}
+                                {{ resolveRowActionLabel(action, row) }}
                             </button>
                         </template>
 

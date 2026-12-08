@@ -1,4 +1,5 @@
 import { computed, type ComputedRef, type Ref } from 'vue'
+import { appendSerializedQueryEntry } from '../utils/queryState'
 import { sanitizeSafeUrl } from '../utils/url'
 import type { PaginationMode } from '../types/schema'
 import type { TableQueryState } from '../types/state'
@@ -146,67 +147,6 @@ export function serializeQueryStateKey(state: TableQueryState): string {
     return JSON.stringify(canonicalizeJsonValue(normalized))
 }
 
-function isEmptyQueryValue(value: unknown): boolean {
-    if (value === null || value === undefined || value === '') {
-        return true
-    }
-
-    if (Array.isArray(value)) {
-        return value.length === 0 || value.every(isEmptyQueryValue)
-    }
-
-    if (typeof value === 'object') {
-        if (
-            'combinator' in value &&
-            'rules' in value &&
-            Array.isArray((value as { rules: unknown }).rules)
-        ) {
-            const rules = (value as { rules: unknown[] }).rules
-            return rules.length === 0 || rules.every(isEmptyQueryValue)
-        }
-        return Object.values(value).every(isEmptyQueryValue)
-    }
-
-    return false
-}
-
-function appendQueryEntry(params: URLSearchParams, key: string, value: unknown): void {
-    if (isEmptyQueryValue(value)) {
-        return
-    }
-
-    if (Array.isArray(value)) {
-        const nonEmpty = value.filter((item) => !isEmptyQueryValue(item))
-        if (nonEmpty.length === 0) {
-            return
-        }
-        if (nonEmpty.some((item) => item !== null && typeof item === 'object')) {
-            nonEmpty.forEach((item, index) => {
-                appendQueryEntry(params, `${key}[${index}]`, item)
-            })
-            return
-        }
-        for (const item of nonEmpty) {
-            params.append(`${key}[]`, String(item))
-        }
-        return
-    }
-
-    if (typeof value === 'object' && value !== null) {
-        for (const [nestedKey, nestedVal] of Object.entries(value)) {
-            appendQueryEntry(params, `${key}[${nestedKey}]`, nestedVal)
-        }
-        return
-    }
-
-    if (typeof value === 'boolean') {
-        params.set(key, value ? '1' : '0')
-        return
-    }
-
-    params.set(key, String(value))
-}
-
 export interface BuildQueryParamsOptions {
     paginationMode?: PaginationMode | undefined
     rangeOffset?: number | undefined
@@ -240,7 +180,7 @@ export function buildFlatQueryParams(
     })
 
     for (const [filterKey, filterVal] of Object.entries(state.filters)) {
-        appendQueryEntry(params, `filters[${filterKey}]`, filterVal)
+        appendSerializedQueryEntry(params, `filters[${filterKey}]`, filterVal)
     }
 
     if (state.tab !== null && state.tab !== '') {
@@ -637,7 +577,7 @@ export function createBaseTransportWriteMethods(
             }
             if (params.depends) {
                 for (const [key, value] of Object.entries(params.depends)) {
-                    appendQueryEntry(searchParams, `depends[${key}]`, value)
+                    appendSerializedQueryEntry(searchParams, `depends[${key}]`, value)
                 }
             }
 

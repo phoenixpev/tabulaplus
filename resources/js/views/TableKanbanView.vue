@@ -4,14 +4,21 @@ import {
     ACTION_VARIANT_CLASSES,
     ROW_TONE_CLASSES,
     buildRowCellProps,
-    isInteractiveRowClickTarget,
-    navigateToRowUrl,
+    getVisibleRowActions as filterVisibleRowActions,
+    handleRowSurfaceClick,
+    resolveRowActionLabel,
 } from '../components/rowHelpers'
-import { formatMoney, formatNumber } from '../formatters'
+import { formatSummaryItem } from '../formatters'
 import { useTabulaContext } from '../plugin'
 import type { ViewModeComponentProps } from '../types/components'
 import type { ActionSchema, ColumnSchema, SemanticTone } from '../types/schema'
 import type { TableRow } from '../types/wire'
+import {
+    findColumnByKey,
+    resolveMetaColumns,
+    resolveSubtitleColumn,
+    resolveTitleColumn,
+} from '../utils/viewColumns'
 
 interface KanbanColumnSpec {
     key: string
@@ -41,15 +48,8 @@ const draggedRowKey = shallowRef<string | null>(null)
 const dragOverColumnKey = shallowRef<string | null>(null)
 const moveError = shallowRef<string | null>(null)
 
-function findCol(key: string | undefined): ColumnSchema | null {
-    if (!key) {
-        return null
-    }
-    return props.schema.columns.find((col) => col.key === key) ?? null
-}
-
 const groupColumn = computed<ColumnSchema | null>(() => {
-    const explicit = findCol(props.viewProps?.group_by)
+    const explicit = findColumnByKey(props.schema.columns, props.viewProps?.group_by)
     if (explicit) {
         return explicit
     }
@@ -69,47 +69,30 @@ const groupByKey = computed<string>(
     () => props.viewProps?.group_by ?? groupColumn.value?.key ?? 'status',
 )
 
-const titleColumn = computed<ColumnSchema | null>(() => {
-    const explicit = findCol(props.viewProps?.card_title)
-    if (explicit) {
-        return explicit
-    }
-    return (
-        props.schema.columns.find((col) => col.key !== groupByKey.value && col.mobile_primary) ??
-        props.schema.columns.find((col) => col.key !== groupByKey.value) ??
-        props.schema.columns[0] ??
-        null
-    )
-})
+const titleColumn = computed<ColumnSchema | null>(() =>
+    resolveTitleColumn(props.schema.columns, {
+        explicitKey: props.viewProps?.card_title,
+        excludedKeys: [groupByKey.value],
+    }),
+)
 
-const subtitleColumn = computed<ColumnSchema | null>(() => {
-    const explicit = findCol(props.viewProps?.card_subtitle)
-    if (explicit) {
-        return explicit
-    }
-    return (
-        props.schema.columns.find(
-            (col) => col.key !== groupByKey.value && col.key !== titleColumn.value?.key,
-        ) ?? null
-    )
-})
+const subtitleColumn = computed<ColumnSchema | null>(() =>
+    resolveSubtitleColumn(props.schema.columns, {
+        explicitKey: props.viewProps?.card_subtitle,
+        excludedKeys: [groupByKey.value, titleColumn.value?.key],
+    }),
+)
 
-const metaColumns = computed<readonly ColumnSchema[]>(() => {
-    if (Array.isArray(props.viewProps?.card_meta) && props.viewProps.card_meta.length > 0) {
-        return props.viewProps.card_meta
-            .map((key) => findCol(key))
-            .filter((col): col is ColumnSchema => col !== null)
-    }
-    const excluded = new Set([
-        groupByKey.value,
-        titleColumn.value?.key ?? '',
-        subtitleColumn.value?.key ?? '',
-    ])
-    return props.schema.columns.filter((col) => !excluded.has(col.key)).slice(0, 3)
-})
+const metaColumns = computed<readonly ColumnSchema[]>(() =>
+    resolveMetaColumns(props.schema.columns, {
+        explicitKeys: props.viewProps?.card_meta,
+        excludedKeys: [groupByKey.value, titleColumn.value?.key, subtitleColumn.value?.key],
+        limit: 3,
+    }),
+)
 
 const subtotalColumn = computed<ColumnSchema | null>(() =>
-    findCol(props.viewProps?.subtotal_column),
+    findColumnByKey(props.schema.columns, props.viewProps?.subtotal_column),
 )
 
 const interactionName = computed<string>(() => props.viewProps?.interaction ?? 'update')
@@ -180,18 +163,6 @@ const columnSubtotals = computed<Map<string, string>>(() => {
     if (!subCol) {
         return map
     }
-    const isMoney =
-        subCol.component.name === 'tabula:money' ||
-        subCol.component.name === 'tabula:editable-money'
-    const currency =
-        isMoney && typeof subCol.component.props['currency'] === 'string'
-            ? subCol.component.props['currency']
-            : 'USD'
-    const inCents =
-        isMoney && typeof subCol.component.props['in_cents'] === 'boolean'
-            ? subCol.component.props['in_cents']
-            : true
-
     for (const [colKey, items] of groupedRows.value.entries()) {
         let total = 0
         let hasValue = false
@@ -206,14 +177,17 @@ const columnSubtotals = computed<Map<string, string>>(() => {
         if (!hasValue) {
             continue
         }
-        const formatted = isMoney
-            ? formatMoney(
-                  total,
-                  currency,
-                  { locale: props.schema.locale, timezone: props.schema.timezone, inCents },
-                  plugin.formatters,
-              )
-            : formatNumber(total, { locale: props.schema.locale }, plugin.formatters)
+        const formatted = formatSummaryItem(
+            {
+                key: 'subtotal',
+                label: subCol.label,
+                value: total,
+                scope: 'page',
+            },
+            subCol,
+            props.schema,
+            plugin.formatters,
+        )
         map.set(colKey, formatted)
     }
     return map
@@ -303,33 +277,17 @@ function buildCellProps(row: TableRow<TCells>, col: ColumnSchema) {
 }
 
 function getVisibleRowActions(row: TableRow<TCells>): ActionSchema[] {
-    const allowed = row._actions
-    const visible: ActionSchema[] = []
-    for (const item of props.schema.row_actions) {
-        if (item.type === 'group') {
-            visible.push(
-                ...item.actions.filter(
-                    (child) => allowed === undefined || allowed.includes(child.key),
-                ),
-            )
-            continue
-        }
-        if (allowed === undefined || allowed.includes(item.key)) {
-            visible.push(item)
-        }
-    }
-    return visible
+    return filterVisibleRowActions(props.schema.row_actions, row)
 }
 
 function onCardClick(row: TableRow<TCells>, event: MouseEvent): void {
-    if (isInteractiveRowClickTarget(event.target)) {
-        return
-    }
-    props.table.setFocusedRow(row._key)
-    emit('row-click', row, event)
-    if (!event.defaultPrevented && row._url) {
-        navigateToRowUrl(row, props.schema.transport)
-    }
+    handleRowSurfaceClick({
+        row,
+        event,
+        table: props.table,
+        schema: props.schema,
+        onRowClick: (clickedRow, clickedEvent) => emit('row-click', clickedRow, clickedEvent),
+    })
 }
 </script>
 
@@ -472,7 +430,7 @@ function onCardClick(row: TableRow<TCells>, event: MouseEvent): void {
                                     :class="ACTION_VARIANT_CLASSES[action.variant]"
                                     @click.stop="triggerRowAction(action, row)"
                                 >
-                                    {{ row._action_meta?.[action.key]?.label ?? action.label }}
+                                    {{ resolveRowActionLabel(action, row) }}
                                 </button>
                             </div>
                         </div>

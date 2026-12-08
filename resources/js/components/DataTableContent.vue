@@ -19,7 +19,8 @@ import {
 import { useTabulaContext } from '../plugin'
 import { builtInCellComponents } from '../registry/componentRegistry'
 import { builtInViewModes } from '../registry/viewModeRegistry'
-import { normalizeMaxHeight } from '../utils/layout'
+import { normalizeMaxHeight, resolveMobileBreakpointMaxPx } from '../utils/layout'
+import { getFilterSlotNames, getPrefixedSlotNames } from '../utils/slots'
 import type {
     DataTableEmits,
     DataTableSlots,
@@ -55,26 +56,6 @@ const TableCommandPalette = defineAsyncComponent(() => import('@tabula/component
 const TableRealtimeBanner = defineAsyncComponent(() => import('@tabula/components/TableRealtimeBanner.vue'))
 const TableRowContextMenu = defineAsyncComponent(() => import('@tabula/components/TableRowContextMenu.vue'))
 const TableCompareRowsModal = defineAsyncComponent(() => import('@tabula/components/TableCompareRowsModal.vue'))
-
-const BREAKPOINT_MAX_WIDTH: Record<string, number> = {
-    sm: 639,
-    md: 767,
-    lg: 1023,
-    xl: 1279,
-    '2xl': 1535,
-}
-
-function resolveMobileBreakpointMaxPx(breakpoint: string | undefined): number {
-    if (!breakpoint) {
-        return 767
-    }
-    const mapped = BREAKPOINT_MAX_WIDTH[breakpoint]
-    if (mapped !== undefined) {
-        return mapped
-    }
-    const parsed = Number.parseInt(breakpoint, 10)
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 767
-}
 
 const props = withDefaults(
     defineProps<{
@@ -358,18 +339,6 @@ const liveStatusText = computed(() => {
         : `${total} total results`
 })
 
-function isCellSlotName(name: string): name is `cell-${string}` {
-    return name.startsWith('cell-')
-}
-
-function isHeaderSlotName(name: string): name is `header-${string}` {
-    return name.startsWith('header-')
-}
-
-function isFilterSlotName(name: string): name is `filter-${string}` {
-    return name.startsWith('filter-') && name !== 'filter-chips'
-}
-
 const hasCustomTableViewOverride = computed<boolean>(() => {
     if (tableState.viewMode.value !== 'table') {
         return false
@@ -458,28 +427,20 @@ watch(
     { flush: 'post', immediate: true },
 )
 
-function isSummarySlotName(name: string): name is `summary-${string}` {
-    return name.startsWith('summary-')
-}
-
-function isChartSlotName(name: string): name is `chart-${string}` {
-    return name.startsWith('chart-')
-}
-
 const chartSlotNames = computed<Array<`chart-${string}`>>(() =>
-    Object.keys(slots).filter(isChartSlotName),
+    getPrefixedSlotNames(slots, 'chart-'),
 )
 const cellSlotNames = computed<Array<`cell-${string}`>>(() =>
-    Object.keys(slots).filter(isCellSlotName),
+    getPrefixedSlotNames(slots, 'cell-'),
 )
 const headerSlotNames = computed<Array<`header-${string}`>>(() =>
-    Object.keys(slots).filter(isHeaderSlotName),
+    getPrefixedSlotNames(slots, 'header-'),
 )
 const filterSlotNames = computed<Array<`filter-${string}`>>(() =>
-    Object.keys(slots).filter(isFilterSlotName),
+    getFilterSlotNames(slots),
 )
 const summarySlotNames = computed<Array<`summary-${string}`>>(() =>
-    Object.keys(slots).filter(isSummarySlotName),
+    getPrefixedSlotNames(slots, 'summary-'),
 )
 
 function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {

@@ -653,6 +653,8 @@ describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak'
                 attachTo: document.body,
             }),
         )
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         // 1. TableToolbar search IME guard
         const searchWrapper = wrapper.find<HTMLInputElement>('input[type="search"]')
@@ -786,6 +788,8 @@ describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak'
                 attachTo: document.body,
             }),
         )
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         const searchWrapper = wrapper.find<HTMLInputElement>('input[type="search"]')
         searchWrapper.element.focus()
@@ -861,6 +865,8 @@ describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak'
                 attachTo: document.body,
             }),
         )
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         // 1 initial interval tick
         vi.advanceTimersByTime(5100)
@@ -1026,6 +1032,8 @@ describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak'
         )
 
         await patchWrapper.find('[data-tabula-batch-toggle]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
         await patchWrapper.find('[data-tabula-row="o1"] [data-tabula-editable-trigger]').trigger('click')
         const patchInput = patchWrapper.find('[data-tabula-row="o1"] input[type="text"]')
         await patchInput.setValue('Staged Edit Safe')
@@ -1240,6 +1248,8 @@ describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak'
                 attachTo: document.body,
             }),
         )
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         // Enable batch edit mode & stage edits on row-1 ('Valid Value') and row-2 ('' invalid)
         await wrapper.find('[data-tabula-batch-toggle]').trigger('click')

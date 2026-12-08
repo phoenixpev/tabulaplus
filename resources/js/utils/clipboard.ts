@@ -2,40 +2,60 @@ import { formatDate, formatMoney, formatNumber } from '../formatters'
 import type { ClipboardFormat, TabulaFormatters } from '../types/components'
 import type { ColumnSchema, TableSchema } from '../types/schema'
 import type { TableRow } from '../types/wire'
+import { isTruthyCellValue, resolveMoneyCurrency } from './cellValues'
 
-function isTruthyCellValue(value: unknown): boolean {
-    if (typeof value === 'boolean') {
-        return value
-    }
-    if (typeof value === 'number') {
-        return value !== 0
-    }
-    if (typeof value === 'string') {
-        const lower = value.toLowerCase()
-        return lower === '1' || lower === 'true' || lower === 'yes'
-    }
-    return false
-}
-
-function resolveMoneyCurrency(
-    row: TableRow,
-    column: ColumnSchema,
-    componentProps: Record<string, unknown>,
-): string {
-    const rowOverride = row._component_props?.[column.key]?.['currency']
-    if (typeof rowOverride === 'string' && rowOverride.trim() !== '') {
-        return rowOverride.trim().toUpperCase()
-    }
-    const currencyCol = componentProps['currency_column']
-    if (typeof currencyCol === 'string' && currencyCol !== '') {
-        const cellCurrency = row.cells[currencyCol]
-        if (typeof cellCurrency === 'string' && cellCurrency.trim() !== '') {
-            return cellCurrency.trim().toUpperCase()
+/**
+ * Copies `text` to the system clipboard using the async Clipboard API with a
+ * hidden-textarea `document.execCommand('copy')` fallback that restores focus.
+ */
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+    if (
+        typeof navigator !== 'undefined' &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === 'function'
+    ) {
+        try {
+            await navigator.clipboard.writeText(text)
+            return true
+        } catch {
+            // Fall back to execCommand when Clipboard API is denied or unavailable.
         }
     }
-    return typeof componentProps['currency'] === 'string' && componentProps['currency'].trim() !== ''
-        ? componentProps['currency'].trim().toUpperCase()
-        : 'USD'
+
+    if (
+        typeof document === 'undefined' ||
+        !document.body ||
+        typeof document.execCommand !== 'function'
+    ) {
+        return false
+    }
+
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.setAttribute('readonly', '')
+    textarea.setAttribute('aria-hidden', 'true')
+    textarea.style.position = 'fixed'
+    textarea.style.top = '0'
+    textarea.style.left = '-9999px'
+    textarea.style.opacity = '0'
+
+    const previousFocus =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null
+
+    document.body.appendChild(textarea)
+    try {
+        textarea.focus({ preventScroll: true })
+        textarea.select()
+        textarea.setSelectionRange?.(0, text.length)
+        return Boolean(document.execCommand('copy'))
+    } catch {
+        return false
+    } finally {
+        textarea.remove()
+        if (previousFocus?.isConnected) {
+            previousFocus.focus({ preventScroll: true })
+        }
+    }
 }
 
 /**

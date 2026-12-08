@@ -1,4 +1,4 @@
-import { onScopeDispose, shallowRef, type ComputedRef, type Ref } from 'vue'
+import { shallowRef, type ComputedRef, type Ref } from 'vue'
 import {
     TableHttpError,
     generateIdempotencyKey,
@@ -6,6 +6,7 @@ import {
     triggerUrlDownload,
 } from '../transports/types'
 import { sanitizeSafeUrl } from '../utils/url'
+import { useStatusPoller } from './useStatusPoller'
 import type { TableImportState } from '../types/components'
 import type { TableSchema } from '../types/schema'
 import type { TableHttpClient, TableTransport } from '../types/transport'
@@ -60,27 +61,74 @@ function createInitialImportState(): TableImportState {
 
 export function useTableImport(options: UseTableImportOptions): UseTableImportReturn {
     const importState = shallowRef<TableImportState>(createInitialImportState())
-    let pollTimer: ReturnType<typeof setTimeout> | undefined
-    let pollSeq = 0
 
-    function clearPollTimer(): void {
-        if (pollTimer !== undefined) {
-            clearTimeout(pollTimer)
-            pollTimer = undefined
-        }
-    }
+    const poller = useStatusPoller({
+        fetchStatus: (statusUrl) => options.transport.pollImportStatus(statusUrl),
+        isTerminal: (status) => status.status === 'completed' || status.status === 'failed',
+        onProgress: (status) => {
+            const safeErrorReport = sanitizeSafeUrl(status.error_report_url)
+            importState.value = {
+                ...importState.value,
+                status: 'queued',
+                importId: status.import_id,
+                processedRows: status.processed_rows,
+                totalRows: status.total_rows,
+                imported: status.imported,
+                updated: status.updated,
+                skipped: status.skipped,
+                errorReportUrl: safeErrorReport || importState.value.errorReportUrl,
+            }
+        },
+        onTerminal: async (status) => {
+            const safeErrorReport = sanitizeSafeUrl(status.error_report_url)
+            if (status.status === 'completed') {
+                importState.value = {
+                    ...importState.value,
+                    step: 'completed',
+                    status: 'completed',
+                    importId: status.import_id,
+                    processedRows: status.processed_rows,
+                    totalRows: status.total_rows,
+                    imported: status.imported,
+                    updated: status.updated,
+                    skipped: status.skipped,
+                    errorReportUrl: safeErrorReport || importState.value.errorReportUrl,
+                    error: null,
+                }
+                await options.onCompleted?.()
+                return
+            }
+
+            importState.value = {
+                ...importState.value,
+                step: 'failed',
+                status: 'failed',
+                importId: status.import_id,
+                processedRows: status.processed_rows,
+                totalRows: status.total_rows,
+                errorReportUrl: safeErrorReport || importState.value.errorReportUrl,
+                error: status.error ?? 'Import failed.',
+            }
+        },
+        onError: (errObj) => {
+            importState.value = {
+                ...importState.value,
+                step: 'failed',
+                status: 'failed',
+                error: errObj.message,
+            }
+            options.onError?.(errObj)
+        },
+    })
 
     function cancelImportPolling(): void {
-        clearPollTimer()
-        pollSeq++
+        poller.cancelPolling()
     }
 
     function resetImport(): void {
         cancelImportPolling()
         importState.value = createInitialImportState()
     }
-
-    onScopeDispose(cancelImportPolling)
 
     async function downloadImportTemplate(): Promise<void> {
         const endpoint = options.endpoints.value.import_template
@@ -196,84 +244,6 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
         }
     }
 
-    function schedulePoll(statusUrl: string, intervalMs: number, seq: number): void {
-        clearPollTimer()
-        const delay = Math.max(50, intervalMs)
-        pollTimer = setTimeout(async () => {
-            if (seq !== pollSeq) {
-                return
-            }
-            try {
-                const status = await options.transport.pollImportStatus(statusUrl)
-                if (seq !== pollSeq) {
-                    return
-                }
-
-                const safeErrorReport = sanitizeSafeUrl(status.error_report_url)
-
-                if (status.status === 'completed') {
-                    clearPollTimer()
-                    importState.value = {
-                        ...importState.value,
-                        step: 'completed',
-                        status: 'completed',
-                        importId: status.import_id,
-                        processedRows: status.processed_rows,
-                        totalRows: status.total_rows,
-                        imported: status.imported,
-                        updated: status.updated,
-                        skipped: status.skipped,
-                        errorReportUrl: safeErrorReport || importState.value.errorReportUrl,
-                        error: null,
-                    }
-                    await options.onCompleted?.()
-                    return
-                }
-
-                if (status.status === 'failed') {
-                    clearPollTimer()
-                    importState.value = {
-                        ...importState.value,
-                        step: 'failed',
-                        status: 'failed',
-                        importId: status.import_id,
-                        processedRows: status.processed_rows,
-                        totalRows: status.total_rows,
-                        errorReportUrl: safeErrorReport || importState.value.errorReportUrl,
-                        error: status.error ?? 'Import failed.',
-                    }
-                    return
-                }
-
-                importState.value = {
-                    ...importState.value,
-                    status: 'queued',
-                    importId: status.import_id,
-                    processedRows: status.processed_rows,
-                    totalRows: status.total_rows,
-                    imported: status.imported,
-                    updated: status.updated,
-                    skipped: status.skipped,
-                    errorReportUrl: safeErrorReport || importState.value.errorReportUrl,
-                }
-                schedulePoll(statusUrl, intervalMs, seq)
-            } catch (err) {
-                if (seq !== pollSeq) {
-                    return
-                }
-                clearPollTimer()
-                const errObj = err instanceof Error ? err : new Error(String(err))
-                importState.value = {
-                    ...importState.value,
-                    step: 'failed',
-                    status: 'failed',
-                    error: errObj.message,
-                }
-                options.onError?.(errObj)
-            }
-        }, delay)
-    }
-
     async function commitImport(skipInvalidRows?: boolean): Promise<void> {
         const endpoint = options.endpoints.value.import
         const preview = importState.value.preview
@@ -281,8 +251,7 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
             return
         }
 
-        cancelImportPolling()
-        const seq = ++pollSeq
+        const seq = poller.cancelPolling()
         const skipInvalid = skipInvalidRows ?? importState.value.skipInvalidRows
 
         importState.value = {
@@ -305,7 +274,7 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
                 { idempotencyKey: generateIdempotencyKey() },
             )
 
-            if (seq !== pollSeq) {
+            if (!poller.isCurrentToken(seq)) {
                 return
             }
 
@@ -316,7 +285,7 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
                     status: 'queued',
                     importId: response.import_id,
                 }
-                schedulePoll(response.status_url, response.poll_interval_ms, seq)
+                poller.startPolling(response.status_url, response.poll_interval_ms)
                 return
             }
 
@@ -332,7 +301,7 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
             }
             await options.onCompleted?.()
         } catch (err) {
-            if (seq !== pollSeq) {
+            if (!poller.isCurrentToken(seq)) {
                 return
             }
             const validationErrors =

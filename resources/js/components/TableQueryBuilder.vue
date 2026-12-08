@@ -16,34 +16,7 @@ import type {
     QueryBuilderRuleLeaf,
 } from '../types/state'
 
-const OPERATORS_BY_TYPE: Record<QueryBuilderFieldType, readonly string[]> = {
-    text: [
-        'equals',
-        'not_equals',
-        'contains',
-        'not_contains',
-        'starts_with',
-        'ends_with',
-        'is_empty',
-        'is_not_empty',
-    ],
-    number: [
-        'equals',
-        'not_equals',
-        'gt',
-        'gte',
-        'lt',
-        'lte',
-        'between',
-        'is_empty',
-        'is_not_empty',
-    ],
-    enum: ['equals', 'not_equals', 'in', 'not_in', 'is_empty', 'is_not_empty'],
-    date: ['on', 'before', 'after', 'between', 'in_last_days', 'in_next_days', 'is_empty', 'is_not_empty'],
-    boolean: ['is_true', 'is_false'],
-}
-
-const UNARY_OPERATORS = new Set(['is_empty', 'is_not_empty', 'is_true', 'is_false'])
+import { UNARY_OPERATORS, countLeafRules, defaultValueForOperator, getBetweenPair, getMultiValues, getOperatorsForField, getScalarString, isFieldSchemaCandidate, isRuleGroup, isRuleLeaf, normalizeGroup } from '../utils/queryBuilder'
 
 const props = defineProps<{
     filter: FilterSchema
@@ -64,16 +37,6 @@ const plusIcon = computed(() => resolveIcon('plus', plugin.icons))
 const trashIcon = computed(() => resolveIcon('trash', plugin.icons))
 
 const currentDepth = computed(() => props.depth ?? 0)
-
-function isFieldSchemaCandidate(item: unknown): item is QueryBuilderFieldSchema {
-    return (
-        item !== null &&
-        typeof item === 'object' &&
-        typeof (item as { key?: unknown }).key === 'string' &&
-        typeof (item as { label?: unknown }).label === 'string' &&
-        typeof (item as { type?: unknown }).type === 'string'
-    )
-}
 
 const fields = computed<readonly QueryBuilderFieldSchema[]>(() => {
     if (Array.isArray(props.filter.fields) && props.filter.fields.length > 0) {
@@ -105,50 +68,6 @@ const maxRules = computed<number>(() => {
     }
     return 15
 })
-
-function isRuleGroup(node: unknown): node is QueryBuilderRuleGroup {
-    return (
-        node !== null &&
-        typeof node === 'object' &&
-        ('combinator' in node || 'rules' in node) &&
-        Array.isArray((node as { rules?: unknown }).rules)
-    )
-}
-
-function isRuleLeaf(node: unknown): node is QueryBuilderRuleLeaf {
-    return (
-        node !== null &&
-        typeof node === 'object' &&
-        !isRuleGroup(node) &&
-        typeof (node as { field?: unknown }).field === 'string' &&
-        typeof (node as { operator?: unknown }).operator === 'string'
-    )
-}
-
-function normalizeGroup(val: FilterValue): QueryBuilderRuleGroup {
-    if (isRuleGroup(val)) {
-        return {
-            combinator: val.combinator === 'or' ? 'or' : 'and',
-            rules: [...val.rules],
-        }
-    }
-    return {
-        combinator: 'and',
-        rules: [],
-    }
-}
-
-function countLeafRules(group: QueryBuilderRuleGroup): number {
-    let total = 0
-    for (const item of group.rules) {
-        if (isRuleGroup(item)) {
-            total += countLeafRules(item)
-        } else {
-            total += 1
-        }
-    }
-    return total
-}
 
 const localGroup = shallowRef<QueryBuilderRuleGroup>(normalizeGroup(props.value))
 
@@ -184,37 +103,8 @@ function resolveField(fieldKey: string): QueryBuilderFieldSchema | undefined {
     return fields.value.find((f) => f.key === fieldKey) ?? fields.value[0]
 }
 
-function getOperatorsForField(field: QueryBuilderFieldSchema | undefined): readonly string[] {
-    if (!field) {
-        return OPERATORS_BY_TYPE.text
-    }
-    if (Array.isArray(field.operators) && field.operators.length > 0) {
-        return field.operators
-    }
-    return OPERATORS_BY_TYPE[field.type] ?? OPERATORS_BY_TYPE.text
-}
-
 function formatOperatorLabel(op: string): string {
     return translate(props.schema, plugin.t, `query_builder.operators.${op}`)
-}
-
-function defaultValueForOperator(
-    field: QueryBuilderFieldSchema | undefined,
-    operator: string,
-): QueryBuilderRuleLeaf['value'] {
-    if (UNARY_OPERATORS.has(operator)) {
-        return null
-    }
-    if (operator === 'between') {
-        return ['', '']
-    }
-    if (operator === 'in' || operator === 'not_in') {
-        return []
-    }
-    if (field?.type === 'enum' && field.options?.[0]) {
-        return field.options[0].value
-    }
-    return ''
 }
 
 function commitGroup(nextGroup: QueryBuilderRuleGroup): void {
@@ -367,22 +257,6 @@ function updateLeafValue(index: number, value: QueryBuilderRuleLeaf['value']): v
     })
 }
 
-function getBetweenPair(val: QueryBuilderRuleLeaf['value']): [string, string] {
-    if (Array.isArray(val)) {
-        return [String(val[0] ?? ''), String(val[1] ?? '')]
-    }
-    if (val !== null && typeof val === 'object') {
-        const record = val as Record<string, unknown>
-        if ('min' in record || 'max' in record) {
-            return [String(record['min'] ?? ''), String(record['max'] ?? '')]
-        }
-        if ('from' in record || 'to' in record) {
-            return [String(record['from'] ?? ''), String(record['to'] ?? '')]
-        }
-    }
-    return ['', '']
-}
-
 function updateBetweenSide(
     index: number,
     side: 0 | 1,
@@ -404,10 +278,6 @@ function updateBetweenSide(
     updateLeafValue(index, [pair[0], pair[1]])
 }
 
-function getMultiValues(val: QueryBuilderRuleLeaf['value']): string[] {
-    return Array.isArray(val) ? val.map((v) => String(v)) : []
-}
-
 function toggleMultiValue(index: number, optionVal: string): void {
     const entry = localGroup.value.rules[index]
     if (!isRuleLeaf(entry)) {
@@ -418,13 +288,6 @@ function toggleMultiValue(index: number, optionVal: string): void {
         ? current.filter((item) => item !== optionVal)
         : [...current, optionVal]
     updateLeafValue(index, next)
-}
-
-function getScalarString(val: QueryBuilderRuleLeaf['value']): string {
-    if (val === null || val === undefined || Array.isArray(val) || typeof val === 'object') {
-        return ''
-    }
-    return String(val)
 }
 
 function onNumberScalarInput(index: number, event: Event): void {

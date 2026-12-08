@@ -2,8 +2,7 @@
 import { computed } from 'vue'
 import type { TableSkeletonProps } from '../types/components'
 import { normalizeMaxHeight } from '../utils/layout'
-
-const CELL_WIDTH_CLASSES = ['w-3/4', 'w-2/3', 'w-1/2'] as const
+import { getSkeletonBarWidthClass } from '../utils/styles'
 
 const {
     rows = 10,
@@ -21,10 +20,6 @@ const safeColumns = computed<number>(() =>
 )
 
 const normalizedMaxHeight = computed<string | null>(() => normalizeMaxHeight(maxHeight))
-
-function cellWidthClass(rowIndex: number, colIndex: number): string {
-    return CELL_WIDTH_CLASSES[(rowIndex + colIndex) % CELL_WIDTH_CLASSES.length] ?? 'w-2/3'
-}
 </script>
 
 <template>
@@ -65,7 +60,7 @@ function cellWidthClass(rowIndex: number, colIndex: number): string {
                         >
                             <div
                                 class="h-3.5 animate-pulse motion-reduce:animate-none rounded bg-slate-200/80 dark:bg-slate-700/70"
-                                :class="cellWidthClass(0, colIndex)"
+                                :class="getSkeletonBarWidthClass(0, colIndex)"
                             />
                         </th>
                     </tr>
@@ -84,7 +79,7 @@ function cellWidthClass(rowIndex: number, colIndex: number): string {
                         >
                             <div
                                 class="h-4 animate-pulse motion-reduce:animate-none rounded bg-slate-200/75 dark:bg-slate-700/60"
-                                :class="cellWidthClass(rowIndex, colIndex)"
+                                :class="getSkeletonBarWidthClass(rowIndex, colIndex)"
                             />
                         </td>
                     </tr>

@@ -4,6 +4,7 @@ import type {
     DataTableProps,
     DataTableSlots,
 } from '../types/components'
+import { getFilterSlotNames, getPrefixedSlotNames } from '../utils/slots'
 import DataTableContent from '@tabula/components/DataTableContent.vue'
 import TableSkeleton from '@tabula/components/TableSkeleton.vue'
 
@@ -13,44 +14,20 @@ const props = withDefaults(defineProps<DataTableProps<TCells>>(), {
 const emit = defineEmits<DataTableEmits<TCells>>()
 const slots = defineSlots<DataTableSlots<TCells>>()
 
-function isCellSlotName(name: string): name is `cell-${string}` {
-    return name.startsWith('cell-')
-}
-
-function isHeaderSlotName(name: string): name is `header-${string}` {
-    return name.startsWith('header-')
-}
-
-function isFilterSlotName(name: string): name is `filter-${string}` {
-    return name.startsWith('filter-') && name !== 'filter-chips'
-}
-
-function isSummarySlotName(name: string): name is `summary-${string}` {
-    return name.startsWith('summary-')
-}
-
-function isChartSlotName(name: string): name is `chart-${string}` {
-    return name.startsWith('chart-')
-}
-
 function getCellSlotNames(): Array<`cell-${string}`> {
-    return Object.keys(slots).filter(isCellSlotName)
+    return getPrefixedSlotNames(slots, 'cell-')
 }
 
 function getHeaderSlotNames(): Array<`header-${string}`> {
-    return Object.keys(slots).filter(isHeaderSlotName)
-}
-
-function getFilterSlotNames(): Array<`filter-${string}`> {
-    return Object.keys(slots).filter(isFilterSlotName)
+    return getPrefixedSlotNames(slots, 'header-')
 }
 
 function getSummarySlotNames(): Array<`summary-${string}`> {
-    return Object.keys(slots).filter(isSummarySlotName)
+    return getPrefixedSlotNames(slots, 'summary-')
 }
 
 function getChartSlotNames(): Array<`chart-${string}`> {
-    return Object.keys(slots).filter(isChartSlotName)
+    return getPrefixedSlotNames(slots, 'chart-')
 }
 </script>
 
@@ -93,7 +70,7 @@ function getChartSlotNames(): Array<`chart-${string}`> {
         <template v-if="slots.filters" #filters="slotProps">
             <slot name="filters" v-bind="slotProps" />
         </template>
-        <template v-for="slotName in getFilterSlotNames()" #[slotName]="slotProps">
+        <template v-for="slotName in getFilterSlotNames(slots)" #[slotName]="slotProps">
             <slot :name="slotName" v-bind="slotProps" />
         </template>
         <template v-if="slots['filter-chips']" #filter-chips="slotProps">

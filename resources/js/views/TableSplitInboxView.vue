@@ -1,16 +1,27 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
+import TableEmptyState from '@tabula/components/TableEmptyState.vue'
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import TableExpandableRow from '../components/TableExpandableRow.vue'
 import {
     ACTION_VARIANT_CLASSES,
     buildRowCellProps,
+    getVisibleRowActions as filterVisibleRowActions,
     isInteractiveRowClickTarget,
+    resolveRowActionLabel,
 } from '../components/rowHelpers'
 import { translate } from '../formatters'
 import { useTabulaContext } from '../plugin'
 import type { ViewModeComponentProps } from '../types/components'
 import type { ActionSchema, ColumnSchema, EmptyStateSchema } from '../types/schema'
 import type { RowDetailPayload, TableRow } from '../types/wire'
+import { escapeSelectorAttr, isTypingTarget } from '../utils/dom'
+import {
+    filterVisibleColumns,
+    resolveBadgeColumns,
+    resolveSubtitleColumn,
+    resolveTimestampColumn,
+    resolveTitleColumn,
+} from '../utils/viewColumns'
 
 interface SplitInboxViewProps {
     list_width?: string | undefined
@@ -61,73 +72,46 @@ const selectionEnabled = computed(
 )
 
 const visibleColumns = computed<readonly ColumnSchema[]>(() =>
-    props.schema.columns.filter((col) => props.table.columnVisibility.value[col.key] !== false),
+    filterVisibleColumns(props.schema.columns, props.table.columnVisibility.value),
 )
 
-function findCol(key: string | undefined): ColumnSchema | null {
-    if (!key) {
-        return null
-    }
-    return props.schema.columns.find((col) => col.key === key) ?? null
-}
+const titleColumn = computed<ColumnSchema | null>(() =>
+    resolveTitleColumn(visibleColumns.value, {
+        allColumns: props.schema.columns,
+        explicitKey: props.viewProps?.title_column,
+        preferMobilePrimaryBeforeExclusions: true,
+    }),
+)
 
-const titleColumn = computed<ColumnSchema | null>(() => {
-    const explicit = findCol(props.viewProps?.title_column)
-    if (explicit) {
-        return explicit
-    }
-    return (
-        visibleColumns.value.find((col) => col.mobile_primary === true) ??
-        visibleColumns.value[0] ??
-        null
-    )
-})
+const timestampColumn = computed<ColumnSchema | null>(() =>
+    resolveTimestampColumn(
+        visibleColumns.value,
+        props.schema.columns,
+        props.viewProps?.timestamp_column,
+        [titleColumn.value?.key],
+    ),
+)
 
-const timestampColumn = computed<ColumnSchema | null>(() => {
-    const explicit = findCol(props.viewProps?.timestamp_column)
-    if (explicit) {
-        return explicit
-    }
-    return (
-        visibleColumns.value.find(
-            (col) =>
-                (col.component.name === 'tabula:date' ||
-                    col.component.name === 'tabula:editable-date') &&
-                col.key !== titleColumn.value?.key,
-        ) ?? null
-    )
-})
+const badgeColumns = computed<readonly ColumnSchema[]>(() =>
+    resolveBadgeColumns(visibleColumns.value, {
+        allColumns: props.schema.columns,
+        explicitKeys: props.viewProps?.badge_columns,
+        excludedKeys: [titleColumn.value?.key, timestampColumn.value?.key],
+        limit: 2,
+    }),
+)
 
-const badgeColumns = computed<readonly ColumnSchema[]>(() => {
-    if (Array.isArray(props.viewProps?.badge_columns) && props.viewProps.badge_columns.length > 0) {
-        return props.viewProps.badge_columns
-            .map((key) => findCol(key))
-            .filter((col): col is ColumnSchema => col !== null)
-    }
-    return visibleColumns.value
-        .filter(
-            (col) =>
-                col.key !== titleColumn.value?.key &&
-                col.key !== timestampColumn.value?.key &&
-                (col.mobile_badge === true ||
-                    col.component.name === 'tabula:badge' ||
-                    col.component.name === 'tabula:status-dot'),
-        )
-        .slice(0, 2)
-})
-
-const subtitleColumn = computed<ColumnSchema | null>(() => {
-    const explicit = findCol(props.viewProps?.subtitle_column)
-    if (explicit) {
-        return explicit
-    }
-    const excluded = new Set<string>([
-        ...(titleColumn.value ? [titleColumn.value.key] : []),
-        ...(timestampColumn.value ? [timestampColumn.value.key] : []),
-        ...badgeColumns.value.map((col) => col.key),
-    ])
-    return visibleColumns.value.find((col) => !excluded.has(col.key)) ?? null
-})
+const subtitleColumn = computed<ColumnSchema | null>(() =>
+    resolveSubtitleColumn(visibleColumns.value, {
+        allColumns: props.schema.columns,
+        explicitKey: props.viewProps?.subtitle_column,
+        excludedKeys: [
+            titleColumn.value?.key,
+            timestampColumn.value?.key,
+            ...badgeColumns.value.map((col) => col.key),
+        ],
+    }),
+)
 
 const listWidthClass = computed(() => {
     const raw = props.viewProps?.list_width
@@ -195,22 +179,7 @@ function buildCellProps(row: TableRow<TCells>, col: ColumnSchema) {
 }
 
 function getVisibleRowActions(row: TableRow<TCells>): ActionSchema[] {
-    const allowed = row._actions
-    const visible: ActionSchema[] = []
-    for (const item of props.schema.row_actions) {
-        if (item.type === 'group') {
-            visible.push(
-                ...item.actions.filter(
-                    (child) => allowed === undefined || allowed.includes(child.key),
-                ),
-            )
-            continue
-        }
-        if (allowed === undefined || allowed.includes(item.key)) {
-            visible.push(item)
-        }
-    }
-    return visible
+    return filterVisibleRowActions(props.schema.row_actions, row)
 }
 
 function onItemClick(row: TableRow<TCells>, event: MouseEvent): void {
@@ -221,21 +190,8 @@ function onItemClick(row: TableRow<TCells>, event: MouseEvent): void {
     emit('row-click', row, event)
 }
 
-function escapeSelectorAttr(value: string): string {
-    return typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-        ? CSS.escape(value)
-        : value.replace(/["\\]/g, '\\$&')
-}
-
 function onSplitKeydown(event: KeyboardEvent): void {
-    const target = event.target
-    if (
-        target instanceof HTMLElement &&
-        (target.tagName === 'INPUT' ||
-            target.tagName === 'TEXTAREA' ||
-            target.tagName === 'SELECT' ||
-            target.isContentEditable)
-    ) {
+    if (isTypingTarget(event.target)) {
         return
     }
 
@@ -283,29 +239,16 @@ function onSplitKeydown(event: KeyboardEvent): void {
 <template>
     <div data-tabula-view="split" class="bg-tabula-surface" @keydown="onSplitKeydown">
         <div v-if="rows.length === 0" class="px-6 py-12 text-center" data-tabula-empty>
-            <slot
-                v-if="slots.empty"
-                name="empty"
+            <TableEmptyState
+                :schema="schema"
                 :has-active-filters="table.hasActiveFilters.value"
                 :empty-state="schema.empty_state"
-                :clear-filters="table.clearAllFilters"
-            />
-            <div v-else class="mx-auto max-w-md space-y-2">
-                <p class="text-sm font-semibold text-tabula-text">
-                    {{
-                        table.hasActiveFilters.value
-                            ? schema.empty_state.filtered_heading
-                            : schema.empty_state.heading
-                    }}
-                </p>
-                <p class="text-xs text-tabula-muted">
-                    {{
-                        table.hasActiveFilters.value
-                            ? schema.empty_state.filtered_description
-                            : schema.empty_state.description
-                    }}
-                </p>
-            </div>
+                :on-clear-filters="table.clearAllFilters"
+            >
+                <template v-if="slots.empty" #empty="slotProps">
+                    <slot name="empty" v-bind="slotProps" />
+                </template>
+            </TableEmptyState>
         </div>
 
         <div v-else class="flex min-h-[26rem] flex-col md:flex-row">
@@ -424,7 +367,7 @@ function onSplitKeydown(event: KeyboardEvent): void {
                                     :class="ACTION_VARIANT_CLASSES[action.variant]"
                                     @click="triggerRowAction(action, selectedRow)"
                                 >
-                                    {{ selectedRow._action_meta?.[action.key]?.label ?? action.label }}
+                                    {{ resolveRowActionLabel(action, selectedRow) }}
                                 </button>
                             </template>
                         </div>
