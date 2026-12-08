@@ -689,6 +689,7 @@ describe('Table Layout, Zero-Jump Skeletons, Infinite Scroll, Multi-Pinning, Bou
         const wrapper = mount(DataTable, {
             props: { initial: payload, transport, options: { syncUrl: false } },
         })
+        await vi.dynamicImportSettled()
         await flushPromises()
 
         // Main header <th> cells: [selection(40), expanding(40), id(80), code(120), name(200), status(110), total(140), rowActions(96)]
@@ -772,6 +773,8 @@ describe('Table Layout, Zero-Jump Skeletons, Infinite Scroll, Multi-Pinning, Bou
 
         // Column customizer displays L1/L2 & R1/R2 badges, accessible labels/sizing, and swaps pinned order on moveColumn
         await wrapper.find('[data-tabula-column-customizer-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
         const pinLeftIdBtn = wrapper.find('[data-tabula-col-pin-left="id"]')
         const pinRightStatusBtn = wrapper.find('[data-tabula-col-pin-right="status"]')
         expect(pinLeftIdBtn.text().trim()).toBe('L1')
@@ -1530,6 +1533,7 @@ describe('Table Layout, Zero-Jump Skeletons, Infinite Scroll, Multi-Pinning, Bou
         const wrapper = mount(DataTable, {
             props: { initial: payload, transport: createMockTransport(), options: { syncUrl: false } },
         })
+        await vi.dynamicImportSettled()
         await flushPromises()
 
         const tableEl = wrapper.find('table')

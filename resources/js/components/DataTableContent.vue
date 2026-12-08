@@ -17,6 +17,8 @@ import {
     translate,
 } from '../formatters'
 import { useTabulaContext } from '../plugin'
+import { builtInCellComponents } from '../registry/componentRegistry'
+import { builtInViewModes } from '../registry/viewModeRegistry'
 import { normalizeMaxHeight } from '../utils/layout'
 import type {
     DataTableEmits,
@@ -28,31 +30,31 @@ import type { TransportMode } from '../types/schema'
 import type { FilterValue } from '../types/state'
 import type { TableTransport } from '../types/transport'
 import type { TableInitialPayload, TableRow } from '../types/wire'
-import TableActionModal from '@tabula/components/TableActionModal.vue'
-import TableBatchEditBar from '@tabula/components/TableBatchEditBar.vue'
 import TableBulkBar from '@tabula/components/TableBulkBar.vue'
 import TableDebugFooter from '@tabula/components/TableDebugFooter.vue'
 import TableErrorBanner from '@tabula/components/TableErrorBanner.vue'
 import TableFilterChips from '@tabula/components/TableFilterChips.vue'
-import TableFilters from '@tabula/components/TableFilters.vue'
 import TableGrid from '@tabula/components/TableGrid.vue'
-import TableManagedModal from '@tabula/components/TableManagedModal.vue'
-import TableMobileCards from '@tabula/components/TableMobileCards.vue'
 import TablePagination from '@tabula/components/TablePagination.vue'
-import TableQuickCreateRow from '@tabula/components/TableQuickCreateRow.vue'
 import TableTabsBar from '@tabula/components/TableTabsBar.vue'
 import TableToolbar from '@tabula/components/TableToolbar.vue'
 import TableUndoToast from '@tabula/components/TableUndoToast.vue'
-import TableViewsBar from '@tabula/components/TableViewsBar.vue'
 
-const TableExportModal = defineAsyncComponent(() => import('./TableExportModal.vue'))
-const TableImportModal = defineAsyncComponent(() => import('./TableImportModal.vue'))
-const TableSlideOverDrawer = defineAsyncComponent(() => import('./TableSlideOverDrawer.vue'))
-const TableChartStrip = defineAsyncComponent(() => import('./TableChartStrip.vue'))
-const TableCommandPalette = defineAsyncComponent(() => import('./TableCommandPalette.vue'))
-const TableRealtimeBanner = defineAsyncComponent(() => import('./TableRealtimeBanner.vue'))
-const TableRowContextMenu = defineAsyncComponent(() => import('./TableRowContextMenu.vue'))
-const TableCompareRowsModal = defineAsyncComponent(() => import('./TableCompareRowsModal.vue'))
+const TableActionModal = defineAsyncComponent(() => import('@tabula/components/TableActionModal.vue'))
+const TableBatchEditBar = defineAsyncComponent(() => import('@tabula/components/TableBatchEditBar.vue'))
+const TableFilters = defineAsyncComponent(() => import('@tabula/components/TableFilters.vue'))
+const TableManagedModal = defineAsyncComponent(() => import('@tabula/components/TableManagedModal.vue'))
+const TableMobileCards = defineAsyncComponent(() => import('@tabula/components/TableMobileCards.vue'))
+const TableQuickCreateRow = defineAsyncComponent(() => import('@tabula/components/TableQuickCreateRow.vue'))
+const TableViewsBar = defineAsyncComponent(() => import('@tabula/components/TableViewsBar.vue'))
+const TableExportModal = defineAsyncComponent(() => import('@tabula/components/TableExportModal.vue'))
+const TableImportModal = defineAsyncComponent(() => import('@tabula/components/TableImportModal.vue'))
+const TableSlideOverDrawer = defineAsyncComponent(() => import('@tabula/components/TableSlideOverDrawer.vue'))
+const TableChartStrip = defineAsyncComponent(() => import('@tabula/components/TableChartStrip.vue'))
+const TableCommandPalette = defineAsyncComponent(() => import('@tabula/components/TableCommandPalette.vue'))
+const TableRealtimeBanner = defineAsyncComponent(() => import('@tabula/components/TableRealtimeBanner.vue'))
+const TableRowContextMenu = defineAsyncComponent(() => import('@tabula/components/TableRowContextMenu.vue'))
+const TableCompareRowsModal = defineAsyncComponent(() => import('@tabula/components/TableCompareRowsModal.vue'))
 
 const BREAKPOINT_MAX_WIDTH: Record<string, number> = {
     sm: 639,
@@ -97,6 +99,8 @@ const slots = defineSlots<DataTableSlots<TCells>>()
 const plugin = useTabulaContext()
 
 const resolvedOptions: UseServerTableOptions<TCells> = {
+    builtInCellComponents,
+    builtInViewModes,
     ...(props.options ?? {}),
     ...(props.transport !== undefined ? { transport: props.transport } : {}),
     ...(props.components !== undefined ? { components: props.components } : {}),
@@ -131,6 +135,11 @@ const infiniteSentinelRef = useTemplateRef<HTMLDivElement>('infiniteSentinelEl')
 const isExportModalOpen = shallowRef(false)
 const isImportModalOpen = shallowRef(false)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
+const hasOpenedActionModal = shallowRef(
+    tableState.pendingInteractionConfirm.value !== null ||
+        tableState.pendingActionDialog.value !== null,
+)
+const hasOpenedManagedModal = shallowRef(tableState.managedModal.value !== null)
 const hasOpenedExport = shallowRef(false)
 const hasOpenedImport = shallowRef(false)
 const hasOpenedCommandPalette = shallowRef(false)
@@ -149,6 +158,28 @@ watch(
     (nextKey) => {
         if (nextKey !== null) {
             hasOpenedDrawer.value = true
+        }
+    },
+    { flush: 'sync' },
+)
+
+watch(
+    () =>
+        tableState.pendingInteractionConfirm.value !== null ||
+        tableState.pendingActionDialog.value !== null,
+    (isOpen) => {
+        if (isOpen) {
+            hasOpenedActionModal.value = true
+        }
+    },
+    { flush: 'sync' },
+)
+
+watch(
+    () => tableState.managedModal.value !== null,
+    (isOpen) => {
+        if (isOpen) {
+            hasOpenedManagedModal.value = true
         }
     },
     { flush: 'sync' },
@@ -278,6 +309,15 @@ const useMobileCards = computed(() => {
         return isMobileViewport.value
     }
     return false
+})
+
+const showViewsBar = computed(() => {
+    const caps = tableState.schema.value.capabilities
+    return (
+        caps.saved_views ||
+        caps.shareable_snapshots ||
+        tableState.views.value.length > 0
+    )
 })
 
 const themeName = computed(() => tableState.schema.value.theme ?? 'default')
@@ -472,7 +512,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             {{ liveStatusText }}
         </p>
 
-        <TableViewsBar :table="tableState" :ui="effectiveUi" />
+        <TableViewsBar v-if="showViewsBar" :table="tableState" :ui="effectiveUi" />
 
         <TableRealtimeBanner
             v-if="tableState.pendingUpdatesCount.value > 0"
@@ -777,8 +817,9 @@ function onRootKeydown(event: KeyboardEvent): void {
             :ui="effectiveUi"
         />
 
-        <TableActionModal :table="tableState" :ui="effectiveUi" />
+        <TableActionModal v-if="hasOpenedActionModal" :table="tableState" :ui="effectiveUi" />
         <TableManagedModal
+            v-if="hasOpenedManagedModal"
             :table="tableState"
             :components="resolvedOptions.components"
             :ui="effectiveUi"

@@ -177,7 +177,8 @@ describe('useComponentInteractions & inline cell mutation pipeline', () => {
 
         // Cancel first click
         await wrapper.find('button[role="switch"]').trigger('click')
-        await nextTick()
+        await vi.dynamicImportSettled()
+        await flushPromises()
         const confirmDialog = wrapper.find('[data-tabula-action="confirm-interaction"]')
         expect(confirmDialog.exists()).toBe(true)
         expect(confirmDialog.text()).toContain('Confirm toggle')

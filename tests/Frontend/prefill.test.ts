@@ -739,6 +739,8 @@ describe('Pre-filled tables (dynamic.prefill & Vue option overrides)', () => {
         const wrapper = mount(DataTable, {
             props: { initial: payload, transport, options: { syncUrl: false } },
         })
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
         const qcForm = wrapper.find('[data-tabula-quick-create]')
         expect(qcForm.exists()).toBe(true)
@@ -913,7 +915,14 @@ describe('Pre-filled tables (dynamic.prefill & Vue option overrides)', () => {
             attachTo: document.body,
         })
 
-        // First paint assertions — NO waiting for dynamic imports or user click!
+        // Navigation guards & staged draft state attach synchronously on setup with 0 GETs
+        expect(transport.getCalls).toHaveLength(0)
+        expect(inertiaBeforeListeners.size).toBe(1)
+
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        // First paint assertions after async bar/cell chunks resolve — NO user click or GET fetch
         const batchBar = wrapper.find('[data-tabula-batch-bar]')
         expect(batchBar.exists()).toBe(true)
         expect(batchBar.text()).toContain('2 unsaved changes')
@@ -992,6 +1001,8 @@ describe('Pre-filled tables (dynamic.prefill & Vue option overrides)', () => {
         const discardWrapper = mount(DataTable, {
             props: { initial: payload, transport: createMockTransport(), options: { syncUrl: false } },
         })
+        await vi.dynamicImportSettled()
+        await flushPromises()
         expect(discardWrapper.find('[data-tabula-batch-count]').text()).toContain('2 unsaved changes')
         await discardWrapper.find('[data-tabula-batch-discard]').trigger('click')
         await flushPromises()

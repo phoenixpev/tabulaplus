@@ -502,6 +502,7 @@ describe('Demo UX Polish showcase pages', () => {
                 ],
             },
         })
+        await vi.dynamicImportSettled()
         await flushPromises()
 
         const callout = wrapper.get('[data-testid="components-ux-callout"]')

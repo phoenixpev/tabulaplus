@@ -1,7 +1,9 @@
-import { computed, shallowRef, toValue, watch } from 'vue'
+import { computed, onScopeDispose, shallowRef, toValue, watch } from 'vue'
 import {
     buildTableGetUrl,
+    createPayloadBindings,
     insertRowIntoPayload,
+    patchRowsInPayload,
     serializeQueryStateKey,
 } from '../transports/types'
 import type { TransportMode } from '../types/schema'
@@ -318,14 +320,46 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
     let activeImportCommitHandler: MockImportCommitHandler | undefined = options.importCommitHandler
     let activeImportStatusHandler: MockImportStatusHandler | undefined = options.importStatusHandler
 
-    let activeRefresh:
-        | ((refreshOptions?: {
-              forceWriteConnection?: boolean | undefined
-              include?: readonly IncludeSection[] | undefined
-          }) => Promise<void>)
-        | null = null
-    let activePrefetch: ((state: TableQueryState) => void) | null = null
+    const activeConnections = new Set<{
+        refresh: (refreshOptions?: {
+            forceWriteConnection?: boolean | undefined
+            include?: readonly IncludeSection[] | undefined
+        }) => Promise<void>
+        prefetchPage: (state: TableQueryState) => void
+        prefetchRowDetails: (endpoint: string) => void
+    }>()
     let activeEndpoint = '/tabula/mock/data'
+
+    async function resolveRowDetails(
+        endpoint: string,
+        signal?: AbortSignal,
+    ): Promise<RowDetailPayload> {
+        rowDetailsCalls.push({ endpoint })
+
+        if (signal?.aborted) {
+            throw new DOMException('Aborted', 'AbortError')
+        }
+
+        if (rowDetailsQueue.length > 0) {
+            const queued = rowDetailsQueue.shift()
+            if (queued instanceof Error) {
+                throw queued
+            }
+            if (queued !== undefined) {
+                return queued
+            }
+        }
+
+        if (activeRowDetailsHandler !== undefined) {
+            return await awaitWithAbort(Promise.resolve(activeRowDetailsHandler(endpoint)), signal)
+        }
+
+        return {
+            row_key: '1',
+            sections: [],
+            actions: [],
+        }
+    }
 
     return {
         mode: options.mode ?? 'fetch',
@@ -602,8 +636,27 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
                 prefetchCalls.push({ state: snapshotState, url })
             }
 
-            activeRefresh = refresh
-            activePrefetch = prefetchPage
+            function prefetchRowDetails(endpoint: string): void {
+                prefetchRowDetailsCalls.push(endpoint)
+            }
+
+            const connectionHandle = {
+                refresh,
+                prefetchPage,
+                prefetchRowDetails,
+            }
+            activeConnections.add(connectionHandle)
+
+            function dispose(): void {
+                disposed = true
+                activeConnections.delete(connectionHandle)
+            }
+
+            onScopeDispose(dispose)
+
+            function patchRows(nextRows: readonly TBoundRow[]): void {
+                currentPayload.value = patchRowsInPayload(currentPayload.value, nextRows)
+            }
 
             async function fetchRange(
                 range: { offset: number; limit: number },
@@ -666,14 +719,7 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             }
 
             return {
-                rows: computed(() => currentPayload.value.data),
-                dynamic: computed(() => currentPayload.value.dynamic),
-                meta: computed(() => currentPayload.value.meta),
-                summaries: computed(() => currentPayload.value.summaries),
-                groups: computed(() => currentPayload.value.groups),
-                charts: computed(() => currentPayload.value.charts),
-                debug: computed(() => currentPayload.value.debug),
-                serverState: computed(() => currentPayload.value.state),
+                ...createPayloadBindings(currentPayload),
                 isFetching: computed(() => isFetching.value),
                 isPlaceholderData: computed(
                     () => isFetching.value && currentPayload.value.data.length > 0,
@@ -681,6 +727,10 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
                 isError: computed(() => error.value !== null),
                 error: computed(() => error.value),
                 patchRow(rowKey, nextRow) {
+                    if (nextRow._key === rowKey) {
+                        patchRows([nextRow])
+                        return
+                    }
                     currentPayload.value = {
                         ...currentPayload.value,
                         data: currentPayload.value.data.map((row) =>
@@ -688,21 +738,16 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
                         ),
                     }
                 },
+                patchRows,
                 insertRow(row, position = 'top') {
                     currentPayload.value = insertRowIntoPayload(currentPayload.value, row, position)
                 },
                 refresh,
                 fetchRange,
                 prefetchPage,
-                dispose() {
-                    disposed = true
-                    if (activeRefresh === refresh) {
-                        activeRefresh = null
-                    }
-                    if (activePrefetch === prefetchPage) {
-                        activePrefetch = null
-                    }
-                },
+                fetchRowDetails: resolveRowDetails,
+                prefetchRowDetails,
+                dispose,
             }
         },
 
@@ -999,28 +1044,8 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             return { options: [], has_more: false }
         },
 
-        async fetchRowDetails(endpoint: string, _signal?: AbortSignal): Promise<RowDetailPayload> {
-            rowDetailsCalls.push({ endpoint })
-
-            if (rowDetailsQueue.length > 0) {
-                const queued = rowDetailsQueue.shift()
-                if (queued instanceof Error) {
-                    throw queued
-                }
-                if (queued !== undefined) {
-                    return queued
-                }
-            }
-
-            if (activeRowDetailsHandler !== undefined) {
-                return await activeRowDetailsHandler(endpoint)
-            }
-
-            return {
-                row_key: '1',
-                sections: [],
-                actions: [],
-            }
+        async fetchRowDetails(endpoint: string, signal?: AbortSignal): Promise<RowDetailPayload> {
+            return await resolveRowDetails(endpoint, signal)
         },
 
         async importPreview(
@@ -1129,8 +1154,10 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
         },
 
         prefetchPage(state: TableQueryState): void {
-            if (activePrefetch) {
-                activePrefetch(state)
+            if (activeConnections.size > 0) {
+                for (const conn of activeConnections) {
+                    conn.prefetchPage(state)
+                }
                 return
             }
             const snapshotState = cloneQueryState(state)
@@ -1141,6 +1168,12 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
         },
 
         prefetchRowDetails(endpoint: string): void {
+            if (activeConnections.size > 0) {
+                for (const conn of activeConnections) {
+                    conn.prefetchRowDetails(endpoint)
+                }
+                return
+            }
             prefetchRowDetailsCalls.push(endpoint)
         },
 
@@ -1148,8 +1181,10 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             forceWriteConnection?: boolean | undefined
             include?: readonly IncludeSection[] | undefined
         }): Promise<void> {
-            if (activeRefresh) {
-                await activeRefresh(refreshOptions)
+            if (activeConnections.size > 0) {
+                await Promise.all(
+                    Array.from(activeConnections, (conn) => conn.refresh(refreshOptions)),
+                )
                 return
             }
             refreshCalls.push({

@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed } from 'vue'
+import { computed, defineAsyncComponent } from 'vue'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
@@ -10,7 +10,6 @@ import type {
 } from '../types/components'
 import type { ActionSchema, ColumnSchema, EmptyStateSchema } from '../types/schema'
 import type { RowDetailPayload, TableRow } from '../types/wire'
-import TableExpandableRow from '@tabula/components/TableExpandableRow.vue'
 import {
     ACTION_VARIANT_CLASSES,
     ROW_TONE_CLASSES,
@@ -18,6 +17,8 @@ import {
     isInteractiveRowClickTarget,
     navigateToRowUrl,
 } from './rowHelpers'
+
+const TableExpandableRow = defineAsyncComponent(() => import('@tabula/components/TableExpandableRow.vue'))
 
 const {
     table: tableState,
