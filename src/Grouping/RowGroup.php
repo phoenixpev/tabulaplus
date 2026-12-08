@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace Tabula\Grouping;
 
-use BackedEnum;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Support\Traits\Macroable;
 use Tabula\Enums\DateBucket;
 use Tabula\Support\JsonPathSql;
+use Tabula\Support\ScalarNormalizer;
 use UnitEnum;
 
 /**
@@ -179,11 +179,7 @@ class RowGroup
 
     public function formatGroupLabel(mixed $rawKey): string
     {
-        if ($rawKey instanceof BackedEnum) {
-            $rawKey = $rawKey->value;
-        } elseif ($rawKey instanceof UnitEnum) {
-            $rawKey = $rawKey->name;
-        }
+        $rawKey = ScalarNormalizer::enumValue($rawKey);
 
         if ($this->labelResolver !== null) {
             return (string) ($this->labelResolver)($rawKey);
@@ -201,7 +197,7 @@ class RowGroup
 
         if ($this->enumClass !== null && enum_exists($this->enumClass)) {
             foreach ($this->enumClass::cases() as $case) {
-                $caseVal = $case instanceof BackedEnum ? (string) $case->value : $case->name;
+                $caseVal = ScalarNormalizer::toString($case);
 
                 if ($caseVal === $strKey) {
                     return method_exists($case, 'label')

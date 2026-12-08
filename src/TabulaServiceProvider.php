@@ -37,7 +37,7 @@ use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableRequestValidator;
 use Tabula\Query\TableResponseCache;
-use Tabula\Routing\RouteMacroRegistrar;
+use Tabula\Routing\PendingTableRoute;
 use Tabula\Routing\ScopedTableResolver;
 use Tabula\Routing\SubTableScopeToken;
 use Tabula\Routing\TableRouteRegistry;
@@ -216,7 +216,13 @@ final class TabulaServiceProvider extends ServiceProvider
         if ($this->app->bound('router')) {
             /** @var Router $router */
             $router = $this->app->make('router');
-            (new RouteMacroRegistrar)->register($router, $this->app->make(TableRouteRegistry::class));
+            $registry = $this->app->make(TableRouteRegistry::class);
+
+            $router::macro('table', function (string $uri, string $tableClass) use ($registry): PendingTableRoute {
+                /** @var Router $this */
+                /** @var class-string<AbstractTable> $tableClass */
+                return new PendingTableRoute($this, $registry, $uri, $tableClass);
+            });
         }
 
         if ($this->app->runningInConsole()) {

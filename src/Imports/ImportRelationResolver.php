@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Imports;
 
-use BackedEnum;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -24,8 +23,8 @@ use ReflectionFunction;
 use ReflectionNamedType;
 use ReflectionParameter;
 use Tabula\Columns\Column;
+use Tabula\Support\ScalarNormalizer;
 use Throwable;
-use UnitEnum;
 
 /**
  * Batched dry-run lookup validator and transactional pre-save/post-save Eloquent relationship resolver for imports.
@@ -211,7 +210,7 @@ final class ImportRelationResolver
                 ];
 
                 foreach ($parents as $parent) {
-                    $parentKey = $this->normalizeScalarLookupValue($parent->getAttribute($spec->parentLookup));
+                    $parentKey = ScalarNormalizer::toNullableString($parent->getAttribute($spec->parentLookup));
 
                     if ($parentKey === null) {
                         continue;
@@ -233,7 +232,7 @@ final class ImportRelationResolver
                                     continue;
                                 }
 
-                                $childKey = $this->normalizeScalarLookupValue($child->getAttribute($spec->childLookup));
+                                $childKey = ScalarNormalizer::toNullableString($child->getAttribute($spec->childLookup));
 
                                 if ($childKey !== null) {
                                     $lookup['children_by_parent'][$parentKey][$childKey] = true;
@@ -599,7 +598,7 @@ final class ImportRelationResolver
             $idByToken = [];
 
             foreach ($query->whereIn($qualifiedLookup, $tokens)->get() as $found) {
-                $normalized = $this->normalizeScalarLookupValue($found->getAttribute($spec->lookupColumn));
+                $normalized = ScalarNormalizer::toNullableString($found->getAttribute($spec->lookupColumn));
 
                 if ($normalized !== null) {
                     $idByToken[$normalized] = $found->getKey();
@@ -773,7 +772,7 @@ final class ImportRelationResolver
         $parentsByToken = [];
 
         foreach ($existingParents as $foundParent) {
-            $norm = $this->normalizeScalarLookupValue($foundParent->getAttribute($spec->parentLookup));
+            $norm = ScalarNormalizer::toNullableString($foundParent->getAttribute($spec->parentLookup));
 
             if ($norm !== null) {
                 $parentsByToken[$norm] = $foundParent;
@@ -851,7 +850,7 @@ final class ImportRelationResolver
             $attachedByToken = [];
 
             foreach ($attachedChildren as $foundChild) {
-                $norm = $this->normalizeScalarLookupValue($foundChild->getAttribute($spec->childLookup));
+                $norm = ScalarNormalizer::toNullableString($foundChild->getAttribute($spec->childLookup));
 
                 if ($norm !== null) {
                     $attachedByToken[$norm] = $foundChild;
@@ -882,7 +881,7 @@ final class ImportRelationResolver
                     $globalByToken = [];
 
                     foreach ($existingGlobalChildren as $existingChild) {
-                        $norm = $this->normalizeScalarLookupValue($existingChild->getAttribute($spec->childLookup));
+                        $norm = ScalarNormalizer::toNullableString($existingChild->getAttribute($spec->childLookup));
 
                         if ($norm !== null) {
                             $globalByToken[$norm] = $existingChild;
@@ -1095,7 +1094,7 @@ final class ImportRelationResolver
         $found = [];
 
         foreach ($query->whereIn($qualified, $tokens)->pluck($qualified) as $val) {
-            $normalized = $this->normalizeScalarLookupValue($val);
+            $normalized = ScalarNormalizer::toNullableString($val);
 
             if ($normalized !== null) {
                 $found[$normalized] = true;
@@ -1326,23 +1325,6 @@ final class ImportRelationResolver
         } else {
             $detachQuery->delete();
         }
-    }
-
-    private function normalizeScalarLookupValue(mixed $val): ?string
-    {
-        if ($val instanceof BackedEnum) {
-            return (string) $val->value;
-        }
-
-        if ($val instanceof UnitEnum) {
-            return $val->name;
-        }
-
-        if (is_scalar($val)) {
-            return (string) $val;
-        }
-
-        return null;
     }
 
     /**

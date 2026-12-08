@@ -7,31 +7,28 @@ namespace Tabula\Jobs;
 use Carbon\CarbonImmutable;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Bus\Queueable;
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Cache\Factory as CacheFactory;
-use Illuminate\Contracts\Cache\Repository as CacheRepository;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
-use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionContext;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\ActionResult;
 use Tabula\Actions\BulkEditAction;
-use Tabula\DataSources\EloquentDataSource;
 use Tabula\Events\TableActionExecuted;
 use Tabula\Filters\Filter;
+use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Query\TableExecutionContext;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableResponseCache;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
+use Tabula\Support\ContainerConfig;
+use Tabula\Support\IndexedCacheStore;
 use Tabula\TableBuilder;
 use Throwable;
 
@@ -40,10 +37,9 @@ use Throwable;
  */
 final class RunBulkActionJob implements ShouldQueue
 {
-    private const string INDEX_KEY = 'tabula:bulk_batches:index';
-
     use Dispatchable;
     use InteractsWithQueue;
+    use InteractsWithTableRequests;
     use Queueable;
 
     /**
@@ -198,21 +194,17 @@ final class RunBulkActionJob implements ShouldQueue
                 ? $action->extractChangedAttributes($this->validatedInput)
                 : [];
 
-            $container = Container::getInstance();
-
-            if ($container->bound('events')) {
-                $container->make('events')->dispatch(new TableActionExecuted(
-                    tableClass: $table::class,
-                    tableName: $table->name(),
-                    actionKey: $action->getKey(),
-                    scope: 'bulk',
-                    affectedCount: $processed,
-                    affectedKeys: $affectedKeys,
-                    changedFields: $changedFields,
-                    user: $request->user(),
-                    ip: $request->ip(),
-                ));
-            }
+            $this->dispatchEvent(new TableActionExecuted(
+                tableClass: $table::class,
+                tableName: $table->name(),
+                actionKey: $action->getKey(),
+                scope: 'bulk',
+                affectedCount: $processed,
+                affectedKeys: $affectedKeys,
+                changedFields: $changedFields,
+                user: $request->user(),
+                ip: $request->ip(),
+            ));
 
             $finalResult = $lastResult
                 ->clearSelection()
@@ -243,26 +235,15 @@ final class RunBulkActionJob implements ShouldQueue
      */
     public static function writeBatchState(string $batchId, array $attributes): void
     {
-        $cache = self::resolveCacheRepository();
-        $key = self::cacheKey($batchId);
-        $ttlMinutes = self::batchTtlMinutes();
+        $ttlMinutes = ContainerConfig::int('tabula.exports.queue.ttl_minutes', 60, min: 1);
 
-        $existing = $cache->get($key);
-        $merged = is_array($existing) ? array_merge($existing, $attributes) : $attributes;
-        $expiresAt = is_string($merged['expires_at'] ?? null)
-            ? $merged['expires_at']
-            : CarbonImmutable::now()->addMinutes($ttlMinutes)->toIso8601String();
-        $merged['expires_at'] = $expiresAt;
-
-        $cache->put($key, $merged, now()->addMinutes($ttlMinutes));
-
-        $index = $cache->get(self::INDEX_KEY);
-        $entries = is_array($index) ? $index : [];
-        $entries[$batchId] = [
-            'status' => (string) ($merged['status'] ?? 'pending'),
-            'expires_at' => $expiresAt,
-        ];
-        $cache->forever(self::INDEX_KEY, $entries);
+        self::batchStore()->update(
+            $batchId,
+            static fn (?array $existing): array => $existing !== null
+                ? array_merge($existing, $attributes)
+                : $attributes,
+            CarbonImmutable::now()->addMinutes($ttlMinutes),
+        );
     }
 
     /**
@@ -270,61 +251,27 @@ final class RunBulkActionJob implements ShouldQueue
      */
     public static function readBatchState(string $batchId): ?array
     {
-        $entry = self::resolveCacheRepository()->get(self::cacheKey($batchId));
-
-        if (! is_array($entry)) {
-            return null;
-        }
-
-        if (is_string($entry['expires_at'] ?? null) && CarbonImmutable::parse($entry['expires_at'])->isPast()) {
-            return null;
-        }
-
-        return $entry;
+        return self::batchStore()->get($batchId, evictExpired: false);
     }
 
     public static function pruneBatches(bool $includeCompleted = true): int
     {
-        $cache = self::resolveCacheRepository();
-        $index = $cache->get(self::INDEX_KEY);
+        return self::batchStore()->pruneExpired(
+            static function (string $batchId, array $meta, ?array $record, CarbonImmutable $now) use ($includeCompleted): bool {
+                $status = is_array($record)
+                    ? (string) ($record['status'] ?? ($meta['status'] ?? 'pending'))
+                    : (string) ($meta['status'] ?? 'pending');
+                $expiresIso = is_array($record) && is_string($record['expires_at'] ?? null)
+                    ? $record['expires_at']
+                    : (is_string($meta['expires_at'] ?? null) ? $meta['expires_at'] : null);
+                $expiresAt = $expiresIso !== null ? CarbonImmutable::parse($expiresIso) : null;
 
-        if (! is_array($index) || $index === []) {
-            return 0;
-        }
+                $isExpired = $expiresAt === null || $expiresAt->lte($now);
+                $isCompleted = $includeCompleted && $status === 'completed';
 
-        $now = CarbonImmutable::now();
-        $pruned = 0;
-        $remaining = [];
-
-        foreach ($index as $batchId => $meta) {
-            $idStr = (string) $batchId;
-            $metaArr = is_array($meta) ? $meta : [];
-            $record = $cache->get(self::cacheKey($idStr));
-            $status = is_array($record)
-                ? (string) ($record['status'] ?? ($metaArr['status'] ?? 'pending'))
-                : (string) ($metaArr['status'] ?? 'pending');
-            $expiresIso = is_array($record) && is_string($record['expires_at'] ?? null)
-                ? $record['expires_at']
-                : (is_string($metaArr['expires_at'] ?? null) ? $metaArr['expires_at'] : null);
-            $expiresAt = $expiresIso !== null ? CarbonImmutable::parse($expiresIso) : null;
-
-            $isExpired = $expiresAt === null || $expiresAt->lte($now);
-            $isCompleted = $includeCompleted && $status === 'completed';
-
-            if ($isExpired || $isCompleted) {
-                $cache->forget(self::cacheKey($idStr));
-                $pruned++;
-            } else {
-                $remaining[$idStr] = [
-                    'status' => $status,
-                    'expires_at' => $expiresIso,
-                ];
-            }
-        }
-
-        $cache->forever(self::INDEX_KEY, $remaining);
-
-        return $pruned;
+                return $isExpired || $isCompleted;
+            },
+        );
     }
 
     /**
@@ -335,59 +282,16 @@ final class RunBulkActionJob implements ShouldQueue
         self::writeBatchState($this->batchId, $attributes);
     }
 
-    private static function cacheKey(string $batchId): string
+    private static function batchStore(): IndexedCacheStore
     {
-        return "tabula:bulk_batch:{$batchId}";
-    }
-
-    private static function resolveCacheRepository(): CacheRepository
-    {
-        $container = Container::getInstance();
-
-        /** @var CacheFactory $factory */
-        $factory = $container->make('cache');
-        $storeName = null;
-
-        if ($container->bound('config')) {
-            /** @var ConfigRepository $config */
-            $config = $container->make('config');
-            $configured = $config->get('tabula.exports.queue.cache_store');
-
-            if (is_string($configured) && $configured !== '') {
-                $storeName = $configured;
-            }
-        }
-
-        return $factory->store($storeName);
-    }
-
-    private static function batchTtlMinutes(): int
-    {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return 60;
-        }
-
-        /** @var ConfigRepository $config */
-        $config = $container->make('config');
-        $ttl = $config->get('tabula.exports.queue.ttl_minutes', 60);
-
-        return is_int($ttl) || is_numeric($ttl) ? max(1, (int) $ttl) : 60;
-    }
-
-    private function resolveTransactionConnectionName(AbstractTable $table): ?string
-    {
-        $dataSource = $table->dataSource();
-
-        if ($dataSource !== null && ! $dataSource instanceof EloquentDataSource) {
-            return null;
-        }
-
-        try {
-            return $table->query()->getConnection()->getName();
-        } catch (Throwable) {
-            return null;
-        }
+        return new IndexedCacheStore(
+            indexKey: 'tabula:bulk_batches:index',
+            entryPrefix: 'tabula:bulk_batch:',
+            cacheStore: ContainerConfig::nullableString('tabula.exports.queue.cache_store'),
+            indexMetaResolver: static fn (array $record, CarbonImmutable $expiresAt): array => [
+                'status' => (string) ($record['status'] ?? 'pending'),
+                'expires_at' => $expiresAt->toIso8601String(),
+            ],
+        );
     }
 }

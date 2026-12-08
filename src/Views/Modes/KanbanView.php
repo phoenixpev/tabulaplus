@@ -6,7 +6,6 @@ namespace Tabula\Views\Modes;
 
 use BackedEnum;
 use Closure;
-use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use ReflectionFunction;
@@ -15,6 +14,7 @@ use Tabula\AbstractTable;
 use Tabula\Components\ComponentInteractionResult;
 use Tabula\Enums\Aggregate;
 use Tabula\Security\PolicyResolver;
+use Tabula\Support\ScalarNormalizer;
 use Tabula\TableConfig;
 use UnitEnum;
 
@@ -211,28 +211,7 @@ class KanbanView extends TableViewMode
 
     public function isMoveAuthorized(Request $request, mixed $row = null): bool
     {
-        if (is_bool($this->authorizeMove)) {
-            return $this->authorizeMove;
-        }
-
-        $reflection = new ReflectionFunction($this->authorizeMove);
-        $params = $reflection->getParameters();
-
-        if ($row === null) {
-            if (count($params) <= 1) {
-                return (bool) ($this->authorizeMove)($request);
-            }
-
-            return true;
-        }
-
-        $firstType = $params[0]->getType();
-
-        if ($firstType instanceof ReflectionNamedType && is_a($firstType->getName(), Model::class, true)) {
-            return (bool) ($this->authorizeMove)($row, $request);
-        }
-
-        return (bool) ($this->authorizeMove)($request, $row);
+        return $this->authorizeRowCallback($this->authorizeMove, $request, $row);
     }
 
     /**
@@ -249,7 +228,7 @@ class KanbanView extends TableViewMode
 
         if ($this->enumClass !== null && enum_exists($this->enumClass)) {
             return array_values(array_map(
-                static fn (UnitEnum $case): string => $case instanceof BackedEnum ? (string) $case->value : $case->name,
+                static fn (UnitEnum $case): string => ScalarNormalizer::toString($case),
                 $this->enumClass::cases(),
             ));
         }
@@ -273,6 +252,18 @@ class KanbanView extends TableViewMode
         }
 
         return ComponentInteractionResult::updated($row);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>|null  $table
+     * @return array<string, mixed>
+     */
+    protected function resolveSchemaProps(
+        Request $request,
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
+    ): array {
+        return $this->schemaProps($request, $table, $config);
     }
 
     /**
@@ -311,7 +302,7 @@ class KanbanView extends TableViewMode
         $columns = [];
 
         foreach ($enumClass::cases() as $case) {
-            $key = $case instanceof BackedEnum ? (string) $case->value : $case->name;
+            $key = ScalarNormalizer::toString($case);
             $label = method_exists($case, 'label')
                 ? (string) $case->label()
                 : Str::headline($case->name);
@@ -320,7 +311,7 @@ class KanbanView extends TableViewMode
 
             if (method_exists($case, 'tone')) {
                 $rawTone = $case->tone();
-                $tone = $rawTone instanceof BackedEnum ? (string) $rawTone->value : (is_string($rawTone) ? $rawTone : null);
+                $tone = $rawTone instanceof BackedEnum ? ScalarNormalizer::toString($rawTone) : (is_string($rawTone) ? $rawTone : null);
             }
 
             $columns[] = [

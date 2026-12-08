@@ -4,41 +4,37 @@ declare(strict_types=1);
 
 namespace Tabula\Security;
 
-use BackedEnum;
 use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use InvalidArgumentException;
 use Tabula\AbstractTable;
 use Tabula\Contracts\RowKeyEncoder;
+use Tabula\Support\AbstractDriverManager;
+use Tabula\Support\ScalarNormalizer;
 use Tabula\TabulaManager;
-use UnitEnum;
 
 /**
  * Resolves configured or custom RowKeyEncoder drivers and canonical row-key scope identifiers.
  */
-final class RowKeyEncoderManager
+final class RowKeyEncoderManager extends AbstractDriverManager
 {
-    public function __construct(
-        private readonly TabulaManager $tabula,
-    ) {}
+    public function __construct(?TabulaManager $tabula = null)
+    {
+        parent::__construct($tabula);
+    }
 
     public function encoder(string $driver): RowKeyEncoder
     {
-        $extensions = $this->tabula->rowKeyEncoderExtensions();
+        $custom = $this->resolveCustomExtension(
+            $this->resolveTabulaManager()->rowKeyEncoderExtensions(),
+            $driver,
+            RowKeyEncoder::class,
+            'row key encoder',
+        );
 
-        if (isset($extensions[$driver])) {
-            $resolved = ($extensions[$driver])(Container::getInstance());
-
-            if (! $resolved instanceof RowKeyEncoder) {
-                throw new InvalidArgumentException(sprintf(
-                    'Custom row key encoder [%s] must implement %s.',
-                    $driver,
-                    RowKeyEncoder::class,
-                ));
-            }
-
-            return $resolved;
+        if ($custom !== null) {
+            return $custom;
         }
 
         $container = Container::getInstance();
@@ -52,7 +48,7 @@ final class RowKeyEncoderManager
 
     public function tableScope(AbstractTable $table): string
     {
-        if ($this->tabula->config('security.bind_row_keys_to_table', true) !== true) {
+        if ($this->resolveTabulaManager()->config('security.bind_row_keys_to_table', true) !== true) {
             return '';
         }
 
@@ -61,7 +57,7 @@ final class RowKeyEncoderManager
 
     public function routeScope(AbstractTable $table): string
     {
-        if ($this->tabula->config('security.bind_row_keys_to_route_scope', true) !== true) {
+        if ($this->resolveTabulaManager()->config('security.bind_row_keys_to_route_scope', true) !== true) {
             return '';
         }
 
@@ -84,7 +80,7 @@ final class RowKeyEncoderManager
 
     public function actorScope(?Request $request): ?string
     {
-        if ($this->tabula->config('security.bind_row_keys_to_user', false) !== true) {
+        if ($this->resolveTabulaManager()->config('security.bind_row_keys_to_user', false) !== true) {
             return null;
         }
 
@@ -109,14 +105,6 @@ final class RowKeyEncoderManager
             return $value->getRouteKey();
         }
 
-        if ($value instanceof BackedEnum) {
-            return $value->value;
-        }
-
-        if ($value instanceof UnitEnum) {
-            return $value->name;
-        }
-
         if (is_array($value)) {
             $out = [];
 
@@ -127,6 +115,6 @@ final class RowKeyEncoderManager
             return $out;
         }
 
-        return $value;
+        return ScalarNormalizer::enumValue($value);
     }
 }

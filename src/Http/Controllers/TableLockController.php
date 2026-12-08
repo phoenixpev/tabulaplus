@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace Tabula\Http\Controllers;
 
+use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\URL;
+use Symfony\Component\HttpFoundation\Response;
 use Tabula\AbstractTable;
 use Tabula\Exceptions\InvalidRowKeyException;
+use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
@@ -18,23 +21,25 @@ use Tabula\Security\RowLockManager;
  */
 final class TableLockController
 {
+    use InteractsWithTableRequests;
+
     public function __construct(
         private readonly TableRouteRegistry $registry,
         private readonly RowKeyEncoderManager $rowKeyEncoders,
         private readonly RowLockManager $locks,
     ) {}
 
-    public function release(Request $request): JsonResponse
+    public function release(Request $request): Response|Responsable
     {
         if (! URL::hasValidSignature($request, false) && ! URL::hasValidSignature($request, true)) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
-            ], 403);
+            return $this->unauthorizedResponse();
         }
 
-        [, $table] = $this->registry->resolveAuthorizedTable($request);
-
-        return $this->handleReleaseForTable($table, $request);
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->handleReleaseForTable($table, $request),
+            checkContract: false,
+        );
     }
 
     /**
@@ -43,15 +48,11 @@ final class TableLockController
     public function handleReleaseForTable(AbstractTable $table, Request $request): JsonResponse
     {
         if (! URL::hasValidSignature($request, false) && ! URL::hasValidSignature($request, true)) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
-            ], 403);
+            return $this->unauthorizedResponse();
         }
 
         if ($request->user() === null) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
-            ], 403);
+            return $this->unauthorizedResponse();
         }
 
         $config = $table->resolveConfig();
@@ -67,16 +68,9 @@ final class TableLockController
         }
 
         try {
-            $rawId = $this->rowKeyEncoders->encoder($config->getRowKeyEncoder())->decode(
-                $rowKey,
-                $this->rowKeyEncoders->tableScope($table),
-                $this->rowKeyEncoders->routeScope($table),
-                $this->rowKeyEncoders->actorScope($request),
-            );
+            $rawId = $this->decodeRowKey($table, $config, $request, $rowKey);
         } catch (InvalidRowKeyException) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
-            ], 403);
+            return $this->unauthorizedResponse();
         }
 
         $released = $this->locks->release($table->name(), $rawId, $request);

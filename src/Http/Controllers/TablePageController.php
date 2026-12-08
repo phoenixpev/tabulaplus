@@ -6,15 +6,19 @@ namespace Tabula\Http\Controllers;
 
 use Closure;
 use Illuminate\Container\Container;
+use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response as InertiaResponse;
 use ReflectionFunction;
 use ReflectionNamedType;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Exceptions\InvalidRowKeyException;
+use Tabula\Http\Concerns\InteractsWithTableRequests;
+use Tabula\Routing\TableRouteDefinition;
 use Tabula\Routing\TableRouteRegistry;
 
 /**
@@ -22,47 +26,41 @@ use Tabula\Routing\TableRouteRegistry;
  */
 final class TablePageController
 {
+    use InteractsWithTableRequests;
+
     public function __construct(
         private readonly TableRouteRegistry $registry,
     ) {}
 
-    public function __invoke(Request $request): InertiaResponse|JsonResponse
+    public function __invoke(Request $request): Response|Responsable
     {
-        $mismatch = $this->registry->contractMismatchResponse($request);
+        return $this->registry->dispatchAuthorized($request, function (AbstractTable $table, TableRouteDefinition $definition) use ($request): InertiaResponse|JsonResponse {
+            if (! $definition->hasPage || $definition->inertiaComponent === null) {
+                throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+            }
 
-        if ($mismatch !== null) {
-            return $mismatch;
-        }
+            $table = $this->registry->applyRoutePrefill($definition, $table, $request);
 
-        [$definition, $table] = $this->registry->resolveAuthorizedTable($request);
+            try {
+                $payload = $table->toInertiaProp($request);
+            } catch (InvalidRowKeyException) {
+                return $this->unauthorizedResponse();
+            }
 
-        if (! $definition->hasPage || $definition->inertiaComponent === null) {
-            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
-        }
+            $config = $table->resolveConfig();
+            $propKey = $definition->inertiaPropKey
+                ?? $config->getInertiaPropName()
+                ?? "{$table->name()}Table";
 
-        $table = $this->registry->applyRoutePrefill($definition, $table, $request);
+            $extraProps = $definition->pageProps !== null
+                ? $this->evaluatePageProps($definition->pageProps, $request, $table)
+                : [];
 
-        try {
-            $payload = $table->toInertiaProp($request);
-        } catch (InvalidRowKeyException) {
-            return response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
-            ], 403);
-        }
-
-        $config = $table->resolveConfig();
-        $propKey = $definition->inertiaPropKey
-            ?? $config->getInertiaPropName()
-            ?? "{$table->name()}Table";
-
-        $extraProps = $definition->pageProps !== null
-            ? $this->evaluatePageProps($definition->pageProps, $request, $table)
-            : [];
-
-        return Inertia::render($definition->inertiaComponent, [
-            ...$extraProps,
-            $propKey => $payload,
-        ]);
+            return Inertia::render($definition->inertiaComponent, [
+                ...$extraProps,
+                $propKey => $payload,
+            ]);
+        });
     }
 
     /**

@@ -27,6 +27,8 @@ use Tabula\Enums\TableDensity;
 use Tabula\Enums\TransportMode;
 use Tabula\Security\TableGuardrails;
 use Tabula\Summaries\Summarizer;
+use Tabula\Support\ContainerConfig;
+use Tabula\Support\ScalarNormalizer;
 use Throwable;
 
 /**
@@ -257,7 +259,7 @@ class TableConfig
 
     public function __construct()
     {
-        $config = $this->resolveConfigRepository();
+        $config = ContainerConfig::config();
 
         $this->rowKeyEncoder = $this->configString($config, 'tabula.security.row_key_encoder', 'encrypted');
         $this->paginationMode = $this->configEnum($config, 'tabula.defaults.pagination_mode', PaginationMode::class, PaginationMode::Offset);
@@ -739,7 +741,7 @@ class TableConfig
 
     public function theme(string|BackedEnum $theme): self
     {
-        $this->theme = $theme instanceof BackedEnum ? (string) $theme->value : $theme;
+        $this->theme = ScalarNormalizer::toString($theme);
 
         return $this;
     }
@@ -1541,19 +1543,6 @@ class TableConfig
     public function getCacheStore(): ?string
     {
         return $this->cacheStore;
-    }
-
-    private function resolveConfigRepository(): ?ConfigRepository
-    {
-        $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return null;
-        }
-
-        $repository = $container->make('config');
-
-        return $repository instanceof ConfigRepository ? $repository : null;
     }
 
     private function configString(?ConfigRepository $config, string $key, string $default): string

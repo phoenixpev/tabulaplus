@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tabula;
 
 use Illuminate\Container\Container;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use InvalidArgumentException;
@@ -19,6 +18,7 @@ use Tabula\Contracts\TablePlugin;
 use Tabula\Filters\Filter;
 use Tabula\Filters\FilterPreset;
 use Tabula\Grouping\RowGroup;
+use Tabula\Support\ContainerConfig;
 use Tabula\Tabs\TableTab;
 use Tabula\Views\Modes\TableViewMode;
 use Tabula\Views\PresetView;
@@ -641,20 +641,13 @@ final class TableBuilder
      */
     private static function resolveGlobalPlugins(): array
     {
+        $configured = ContainerConfig::array('tabula.plugins');
+
+        if ($configured === []) {
+            return [];
+        }
+
         $container = Container::getInstance();
-
-        if (! $container->bound('config')) {
-            return [];
-        }
-
-        /** @var ConfigRepository $repo */
-        $repo = $container->make('config');
-        $configured = $repo->get('tabula.plugins', []);
-
-        if (! is_array($configured)) {
-            return [];
-        }
-
         $plugins = [];
 
         foreach ($configured as $entry) {

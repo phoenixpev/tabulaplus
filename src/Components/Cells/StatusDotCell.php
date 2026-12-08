@@ -7,7 +7,7 @@ namespace Tabula\Components\Cells;
 use BackedEnum;
 use Closure;
 use Illuminate\Http\Request;
-use UnitEnum;
+use Tabula\Support\ScalarNormalizer;
 
 /**
  * Compact status dot + label cell component ("tabula:status-dot") with optional pulse animation.
@@ -41,17 +41,10 @@ class StatusDotCell extends BadgeCell
         }
 
         $this->pulseResolver = null;
-        $this->pulseValues = array_values(array_map(static function (mixed $item): string {
-            if ($item instanceof BackedEnum) {
-                return (string) $item->value;
-            }
-
-            if ($item instanceof UnitEnum) {
-                return $item->name;
-            }
-
-            return (string) $item;
-        }, $values));
+        $this->pulseValues = array_values(array_map(
+            static fn (mixed $item): string => ScalarNormalizer::toString($item),
+            $values,
+        ));
 
         return $this;
     }

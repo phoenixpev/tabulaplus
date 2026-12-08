@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\DataSources;
 
-use BackedEnum;
 use Carbon\CarbonImmutable;
 use Closure;
 use DateTimeInterface;
@@ -26,7 +25,6 @@ use Tabula\Enums\PaginationMode;
 use Tabula\Filters\BooleanFilter;
 use Tabula\Filters\DateRangeFilter;
 use Tabula\Filters\Filter;
-use Tabula\Filters\MultiSelectFilter;
 use Tabula\Filters\NumberRangeFilter;
 use Tabula\Filters\QueryBuilderFilter;
 use Tabula\Filters\SelectFilter;
@@ -34,10 +32,10 @@ use Tabula\Grouping\RowGroup;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Search\SearchQueryApplier;
+use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\Tabs\TableTab;
 use Throwable;
-use UnitEnum;
 
 /**
  * In-memory DataSource wrapping an Illuminate Collection, array, or lazy Closure(): iterable.
@@ -261,7 +259,7 @@ class CollectionDataSource implements DataSource
             : $group->getColumn();
 
         foreach ($rows as $row) {
-            $raw = $this->normalizeScalarGroupValue(data_get($row, $dotPath));
+            $raw = ScalarNormalizer::enumValue(data_get($row, $dotPath));
 
             if ($group->getDateBucket() !== null) {
                 $groupKey = $this->formatDateBucketKey($raw, $group->getDateBucket(), $tz);
@@ -386,7 +384,7 @@ class CollectionDataSource implements DataSource
             $buckets = [];
 
             foreach ($rows as $row) {
-                $raw = $this->normalizeScalarGroupValue(data_get($row, $dotCol));
+                $raw = ScalarNormalizer::enumValue(data_get($row, $dotCol));
                 $bucketKey = $series->getDateBucket() !== null
                     ? $this->formatDateBucketKey($raw, $series->getDateBucket(), $tz)
                     : ($raw === null ? '' : (string) $raw);
@@ -452,7 +450,7 @@ class CollectionDataSource implements DataSource
         $seen = [];
 
         foreach ($this->resolveScopedCollection($queryContext, applyTab: true) as $row) {
-            $raw = $this->normalizeScalarGroupValue(data_get($row, $dotCol));
+            $raw = ScalarNormalizer::enumValue(data_get($row, $dotCol));
 
             if ($raw === null || $raw === '') {
                 continue;
@@ -605,8 +603,8 @@ class CollectionDataSource implements DataSource
         usort($items, function (mixed $a, mixed $b) use ($activeGroup, $sorts, $sortableByKey, $tz, $rowKeyAttr): int {
             if ($activeGroup !== null) {
                 $dotCol = str_replace('->', '.', $activeGroup->getColumn());
-                $va = $this->normalizeScalarGroupValue(data_get($a, $dotCol));
-                $vb = $this->normalizeScalarGroupValue(data_get($b, $dotCol));
+                $va = ScalarNormalizer::enumValue(data_get($a, $dotCol));
+                $vb = ScalarNormalizer::enumValue(data_get($b, $dotCol));
 
                 if ($activeGroup->getDateBucket() !== null) {
                     $va = $this->formatDateBucketKey($va, $activeGroup->getDateBucket(), $tz);
@@ -631,8 +629,8 @@ class CollectionDataSource implements DataSource
                     ? str_replace('->', '.', (string) $column->getJsonPath())
                     : $column->getAttribute();
 
-                $va = $this->normalizeScalarGroupValue(data_get($a, $attr));
-                $vb = $this->normalizeScalarGroupValue(data_get($b, $attr));
+                $va = ScalarNormalizer::enumValue(data_get($a, $attr));
+                $vb = ScalarNormalizer::enumValue(data_get($b, $attr));
                 $cmp = $this->compareValues($va, $vb, $clause->direction, $column->getNullsPosition() ?? NullsPosition::Last);
 
                 if ($cmp !== 0) {
@@ -650,7 +648,7 @@ class CollectionDataSource implements DataSource
     {
         if ($tab->hasMatchesValue() && $tab->getMatchColumn() !== null) {
             $dotCol = str_replace('->', '.', $tab->getMatchColumn());
-            $actual = $this->normalizeScalarGroupValue(data_get($row, $dotCol));
+            $actual = ScalarNormalizer::enumValue(data_get($row, $dotCol));
 
             return $actual === $tab->getMatchValue();
         }
@@ -681,16 +679,20 @@ class CollectionDataSource implements DataSource
             ? str_replace('->', '.', (string) $filter->getJsonPath())
             : $filter->getColumn();
 
-        $actual = $this->normalizeScalarGroupValue(data_get($row, $dotCol));
+        $actual = ScalarNormalizer::enumValue(data_get($row, $dotCol));
 
         if ($filter instanceof SelectFilter) {
+            if ($filter->isMultiple()) {
+                if (! is_array($value)) {
+                    return true;
+                }
+
+                $expected = array_map('strval', $value);
+
+                return $actual !== null && in_array((string) $actual, $expected, true);
+            }
+
             return $actual !== null && (string) $actual === (string) $value;
-        }
-
-        if ($filter instanceof MultiSelectFilter && is_array($value)) {
-            $expected = array_map('strval', $value);
-
-            return $actual !== null && in_array((string) $actual, $expected, true);
         }
 
         if ($filter instanceof BooleanFilter) {
@@ -830,19 +832,6 @@ class CollectionDataSource implements DataSource
         };
 
         return fmod((float) $res, 1.0) === 0.0 ? (int) $res : round((float) $res, 6);
-    }
-
-    private function normalizeScalarGroupValue(mixed $value): mixed
-    {
-        if ($value instanceof BackedEnum) {
-            return $value->value;
-        }
-
-        if ($value instanceof UnitEnum) {
-            return $value->name;
-        }
-
-        return $value;
     }
 
     private function formatDateBucketKey(mixed $raw, DateBucket $bucket, string $tz): string

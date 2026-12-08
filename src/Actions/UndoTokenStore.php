@@ -5,13 +5,10 @@ declare(strict_types=1);
 namespace Tabula\Actions;
 
 use Carbon\CarbonImmutable;
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Cache\LockProvider;
-use Illuminate\Contracts\Cache\Repository as CacheRepository;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Support\Str;
 use Tabula\Exceptions\InvalidUndoTokenException;
+use Tabula\Support\ContainerConfig;
 
 /**
  * Single-use, actor- and table-bound undo token store coordinated atomically via Cache::lock().
@@ -36,7 +33,7 @@ final class UndoTokenStore
         $token = (string) Str::ulid();
         $expiresAt = CarbonImmutable::now('UTC')->addSeconds($ttl)->toIso8601String();
 
-        $cache = $this->resolveCacheRepository();
+        $cache = ContainerConfig::cacheStore(configKey: 'tabula.undo.cache_store');
         $cache->put($this->entryKey($token), [
             'actor_id' => $actorId,
             'table_name' => $tableName,
@@ -73,7 +70,7 @@ final class UndoTokenStore
             throw InvalidUndoTokenException::missingOrExpired();
         }
 
-        $cache = $this->resolveCacheRepository();
+        $cache = ContainerConfig::cacheStore(configKey: 'tabula.undo.cache_store');
         $entryKey = $this->entryKey($token);
         $store = $cache->getStore();
         $lock = $store instanceof LockProvider ? $store->lock("tabula:undo:lock:{$token}", 10) : null;
@@ -105,26 +102,5 @@ final class UndoTokenStore
     private function entryKey(string $token): string
     {
         return "tabula:undo:{$token}";
-    }
-
-    private function resolveCacheRepository(): CacheRepository
-    {
-        $container = Container::getInstance();
-
-        /** @var CacheFactory $factory */
-        $factory = $container->make('cache');
-        $storeName = null;
-
-        if ($container->bound('config')) {
-            /** @var ConfigRepository $config */
-            $config = $container->make('config');
-            $configured = $config->get('tabula.undo.cache_store');
-
-            if (is_string($configured) && $configured !== '') {
-                $storeName = $configured;
-            }
-        }
-
-        return $factory->store($storeName);
     }
 }

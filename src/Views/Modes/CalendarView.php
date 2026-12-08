@@ -7,7 +7,6 @@ namespace Tabula\Views\Modes;
 use Carbon\CarbonImmutable;
 use Closure;
 use DateTimeInterface;
-use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use InvalidArgumentException;
 use ReflectionFunction;
@@ -146,28 +145,7 @@ class CalendarView extends TableViewMode
 
     public function isRescheduleAuthorized(Request $request, mixed $row = null): bool
     {
-        if (is_bool($this->authorizeReschedule)) {
-            return $this->authorizeReschedule;
-        }
-
-        $reflection = new ReflectionFunction($this->authorizeReschedule);
-        $params = $reflection->getParameters();
-
-        if ($row === null) {
-            if (count($params) <= 1) {
-                return (bool) ($this->authorizeReschedule)($request);
-            }
-
-            return true;
-        }
-
-        $firstType = $params[0]->getType();
-
-        if ($firstType instanceof ReflectionNamedType && is_a($firstType->getName(), Model::class, true)) {
-            return (bool) ($this->authorizeReschedule)($row, $request);
-        }
-
-        return (bool) ($this->authorizeReschedule)($request, $row);
+        return $this->authorizeRowCallback($this->authorizeReschedule, $request, $row);
     }
 
     public function executeReschedule(mixed $row, string $startDate, ?string $endDate, Request $request): ComponentInteractionResult
@@ -230,6 +208,18 @@ class CalendarView extends TableViewMode
     public function modifyQuery(TableQueryContext $context): void
     {
         DateWindowResolver::applyRangeToQuery($context->query(), $context, $this);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>|null  $table
+     * @return array<string, mixed>
+     */
+    protected function resolveSchemaProps(
+        Request $request,
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
+    ): array {
+        return $this->schemaProps($request, $table, $config);
     }
 
     /**
