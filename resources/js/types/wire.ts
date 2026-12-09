@@ -760,11 +760,22 @@ export interface AiQueryUiStatePayload {
     column_wrap?: Record<string, WrapMode> | undefined
 }
 
+export interface AiPinnedRowsInput {
+    top: string[]
+    bottom: string[]
+}
+
 export interface AiQueryRequestPayload {
     prompt: string
     state: Partial<TableQueryState>
     merge_mode?: 'merge' | 'replace' | undefined
     ui_state?: AiQueryUiStatePayload | undefined
+    /**
+     * Sent ONLY when schema.capabilities.ai_pin_rows === true and top.length + bottom.length > 0.
+     * Client caps each array at 50 entries; Laravel validates max:50 items, each string max:128.
+     * Used ONLY on PHP server for live unpin resolution and current_pin indicators; NEVER sent to LLM drivers.
+     */
+    pinned_rows?: AiPinnedRowsInput | undefined
 }
 
 export interface AiUiPatch {
@@ -829,13 +840,122 @@ export interface AiQueryPatch {
     date_period?: DatePeriod | null | undefined
 }
 
-export interface AiQueryProposalResponse {
+export interface AiRowPinSummaryCell {
+    key: string
+    label: string
+    value: string
+}
+
+export interface AiRowPinPreviewRow<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    key: string
+    primary_label: string
+    summary_cells: AiRowPinSummaryCell[]
+    current_pin: 'top' | 'bottom' | null
+    row?: TableRow<TCells> | null | undefined
+}
+
+export interface AiRowPinRuleSummary {
+    unpin: boolean
+    unpin_all: boolean
+    position: 'top' | 'bottom' | null
+    limit: number
+    requested_limit: number
+    clamped: boolean
+    rule_chips: AiProposedChip[]
+}
+
+export interface AiRowPinProposalPayload<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    action: 'pin' | 'unpin'
+    position: 'top' | 'bottom' | null
+    rule: AiRowPinRuleSummary
+    rows: AiRowPinPreviewRow<TCells>[]
+    matched_count: number
+    has_more_matches: boolean
+    max_rows: number
+}
+
+export interface AiCompareRuleChip {
+    type:
+        | 'filter'
+        | 'sort'
+        | 'search'
+        | 'search_terms'
+        | 'tab'
+        | 'preset'
+        | 'date_window'
+        | 'limit'
+        | 'differences_only'
+        | 'focus_columns'
+        | (string & {})
+    key: string
+    label: string
+    value_label: string
+}
+
+export interface AiCompareRowsRulePayload {
+    filter_state: Record<string, FilterValue>
+    search: string | null
+    search_terms: string[]
+    sort: SortClause[]
+    tab: string | null
+    filter_presets: string[]
+    date_start: string | null
+    date_end: string | null
+    date_period: DatePeriod | null
+    limit: number
+    requested_limit: number
+    min_rows: number
+    max_rows: number
+    clamped: boolean
+    highlight_differences_only: boolean
+    focus_columns: string[]
+    rule_chips: AiCompareRuleChip[]
+}
+
+export interface AiCompareRowsSummaryCell {
+    key: string
+    label: string
+    value: string
+}
+
+export interface AiCompareRowsPreviewRow<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    key: string
+    primary_label: string
+    summary_cells: AiCompareRowsSummaryCell[]
+    row: TableRow<TCells>
+    matched_term?: string | null | undefined
+}
+
+export interface AiCompareRowsProposalPayload<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    status: 'ready' | 'insufficient_rows'
+    rule: AiCompareRowsRulePayload
+    rows: AiCompareRowsPreviewRow<TCells>[]
+    matched_count: number
+    has_more_matches: boolean
+    compare_columns?: string[] | null | undefined
+    resolution_notes: string[]
+    error?: string | null | undefined
+}
+
+export interface AiQueryProposalResponse<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
     proposal_id: string
     schema_hash: string
     patch: AiQueryPatch
     ui_patch?: AiUiPatch | null | undefined
     validated_state: TableQueryState
     applied_chips: AiProposedChip[]
+    row_pinning?: AiRowPinProposalPayload<TCells> | null | undefined
+    compare_rows?: AiCompareRowsProposalPayload<TCells> | null | undefined
     explanation: string
     confidence: number
     ambiguities: string[]
@@ -919,6 +1039,8 @@ export interface TabulaErrorPayload {
     conflicts?: BatchVersionConflictItem[] | undefined
     expected_count?: number | undefined
     actual_count?: number | undefined
+    matched_count?: number | undefined
+    min_rows?: number | undefined
     ambiguities?: string[] | undefined
     dropped_fields?: string[] | undefined
 }

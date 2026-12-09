@@ -7,21 +7,34 @@ namespace Tabula\Tests\Unit\Ai;
 use Illuminate\Auth\GenericUser;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Route;
+use stdClass;
 use Tabula\AbstractTable;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\AiSchemaSanitizer;
+use Tabula\Ai\Drivers\GeminiAiDriver;
+use Tabula\Ai\DTO\AiCompareRowsProposal;
+use Tabula\Ai\DTO\AiCompareRowsRule;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
+use Tabula\Ai\DTO\AiRowPinProposal;
+use Tabula\Ai\DTO\AiRowPinRule;
 use Tabula\Ai\DTO\AiTableSchema;
+use Tabula\Columns\ColumnSet;
 use Tabula\Columns\MoneyColumn;
 use Tabula\Columns\TextColumn;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Enums\PinPosition;
 use Tabula\Enums\TableDensity;
 use Tabula\Enums\WrapMode;
+use Tabula\Events\TableAiQueryExecuted;
+use Tabula\Filters\SelectFilter;
 use Tabula\Query\TableQueryState;
 use Tabula\TableConfig;
+use Tabula\Tabula;
 use Tabula\Tests\Fixtures\Models\Order;
 use Tabula\Tests\Fixtures\TestSchema;
 use Tabula\Tests\TestCase;
@@ -105,10 +118,12 @@ final class AiColumnLayoutSchemaTest extends TestCase
         }
 
         // Disabled query(false) prevents columnLayout even when columnLayout(true) is called.
+        $noQueryBaseline = $sanitizer->buildSchema($table, $config, AiConfig::make()->query(false), Request::create('/orders'));
         $noQueryAi = AiConfig::make()->query(false)->columnLayout(true);
         $noQuerySchema = $sanitizer->buildSchema($table, $config, $noQueryAi, Request::create('/orders'));
+        $this->assertFalse($noQuerySchema->queryEnabled);
         $this->assertFalse($noQuerySchema->columnLayoutEnabled);
-        $this->assertSame($disabledSchema->schemaHash, $noQuerySchema->schemaHash);
+        $this->assertSame($noQueryBaseline->schemaHash, $noQuerySchema->schemaHash);
     }
 
     public function test_individual_per_capability_gating_and_all_disabled_auto_disable(): void
@@ -293,6 +308,257 @@ final class AiColumnLayoutSchemaTest extends TestCase
         $cachedProposal = $proposalWithUi->withCached(true);
         $this->assertTrue($cachedProposal->cached);
         $this->assertSame(['density' => 'compact'], $cachedProposal->uiPatch);
+
+        $pinRule = new AiRowPinRule(false, false, 'top', 2, 2, false, ['filter_state' => ['status' => 'paid']], $state, []);
+        $pinProposal = new AiRowPinProposal($pinRule, [], 0, false, 5);
+        $compareRule = new AiCompareRowsRule(['status' => 'paid'], null, [], [], null, [], null, null, null, 2, 2, 2, 4, false, false, [], []);
+        $compareProposal = new AiCompareRowsProposal('ready', $compareRule, [], 0, false);
+
+        $compoundProposal = (new AiQueryProposal(
+            'p3',
+            $state,
+            [],
+            [],
+            'ok',
+            1.0,
+            [],
+            [],
+            false,
+            'h1',
+            null,
+            ['density' => 'compact'],
+            $pinRule,
+            null,
+            $compareRule,
+            null,
+        ))
+            ->withRowPinning($pinProposal)
+            ->withCompareRows($compareProposal)
+            ->withCached(true);
+
+        $this->assertSame(['density' => 'compact'], $compoundProposal->uiPatch);
+        $this->assertSame(['density' => 'compact'], $compoundProposal->toCacheArray()['ui_patch']);
+        $this->assertArrayHasKey('row_pin_rule', $compoundProposal->toCacheArray());
+        $this->assertArrayHasKey('compare_rows_rule', $compoundProposal->toCacheArray());
+        $this->assertSame(['density' => 'compact'], $compoundProposal->toArray()['ui_patch']);
+        $this->assertNotNull($compoundProposal->toArray()['row_pinning']);
+        $this->assertArrayHasKey('compare_rows', $compoundProposal->toArray());
+    }
+
+    public function test_unifies_all_four_ai_channels_across_schema_driver_service_and_cache_hydration(): void
+    {
+        Order::query()->create(['order_number' => 'ORD-U1', 'status' => 'paid', 'amount_cents' => 5000, 'currency' => 'USD']);
+        Order::query()->create(['order_number' => 'ORD-U2', 'status' => 'paid', 'amount_cents' => 9000, 'currency' => 'USD']);
+
+        $table = new class extends AbstractTable
+        {
+            public function query(): Builder
+            {
+                return Order::query();
+            }
+
+            public function configure(TableConfig $config): void
+            {
+                $config
+                    ->allowColumnVisibility(true)
+                    ->allowRowPinning(true)
+                    ->allowRowComparison(true)
+                    ->ai(static function (AiConfig $ai): void {
+                        $ai->query(true)
+                            ->columnVisibility(true)
+                            ->columnLayout(true)
+                            ->pinRows(true, maxRows: 5)
+                            ->compareRows(true)
+                            ->cacheTtlSeconds(300);
+                    });
+            }
+
+            public function columns(): array
+            {
+                return [
+                    TextColumn::make('order_number', 'Order #')->toggleable(false)->sortable(),
+                    MoneyColumn::make('amount_cents', 'Amount')->sortable(),
+                    TextColumn::make('notes', 'Notes'),
+                ];
+            }
+
+            public function filters(): array
+            {
+                return [
+                    SelectFilter::make('status')->options(['paid' => 'Paid', 'pending' => 'Pending']),
+                ];
+            }
+
+            public function columnSets(): array
+            {
+                return [
+                    ColumnSet::make('compact', 'Compact', ['order_number', 'amount_cents']),
+                ];
+            }
+        };
+
+        $config = $table->resolveConfig();
+        $aiConfig = $config->getAiConfig();
+        $this->assertNotNull($aiConfig);
+        $schema = (new AiSchemaSanitizer)->buildSchema($table, $config, $aiConfig, Request::create('/orders-unified'));
+
+        $jsonSchema = $schema->toOutputJsonSchema();
+        $this->assertArrayHasKey('ui_patch', $jsonSchema['properties']);
+        $this->assertArrayHasKey('row_pinning', $jsonSchema['properties']);
+        $this->assertArrayHasKey('compare_rows', $jsonSchema['properties']);
+
+        // GeminiAiDriver numbers all 4 optional rule blocks cleanly and extracts all 3 auxiliary channels.
+        Http::fake([
+            '*' => Http::response([
+                'candidates' => [[
+                    'finishReason' => 'STOP',
+                    'content' => ['parts' => [[
+                        'text' => json_encode([
+                            'explanation' => 'Compact density, pin top 2, compare 2 paid orders.',
+                            'proposed_state' => new stdClass,
+                            'ui_patch' => ['density' => 'compact'],
+                            'row_pinning' => ['unpin' => false, 'position' => 'top', 'limit' => 2, 'filter_state' => ['status' => 'paid']],
+                            'compare_rows' => ['filter_state' => ['status' => 'paid'], 'limit' => 2, 'highlight_differences_only' => false],
+                            'confidence' => 0.95,
+                            'ambiguities' => [],
+                        ], JSON_THROW_ON_ERROR),
+                    ]]],
+                ]],
+            ], 200),
+        ]);
+
+        $gemini = new GeminiAiDriver(apiKey: 'secret-unified-key');
+        $driverResponse = $gemini->translateQuery(new AiQueryRequest(
+            tableName: 'orders',
+            prompt: 'Compact, pin top 2, compare 2',
+            schema: $schema,
+            currentState: [],
+            mergeMode: 'merge',
+            maxOutputTokens: 1024,
+            currentUiState: ['density' => 'comfortable'],
+            pinnedTopCount: 1,
+            pinnedBottomCount: 0,
+        ));
+        $this->assertSame(['density' => 'compact'], $driverResponse->uiPatch);
+        $this->assertSame('top', $driverResponse->proposedRowPinning['position'] ?? null);
+        $this->assertSame(2, $driverResponse->proposedCompareRows['limit'] ?? null);
+
+        $sentPayload = Http::recorded()[0][0]->data();
+        $systemText = (string) ($sentPayload['systemInstruction']['parts'][0]['text'] ?? '');
+        $userText = (string) ($sentPayload['contents'][0]['parts'][0]['text'] ?? '');
+        $this->assertStringContainsString('5. Column visibility', $systemText);
+        $this->assertStringContainsString('6. Column layout', $systemText);
+        $this->assertStringContainsString('7. Row pinning', $systemText);
+        $this->assertStringContainsString('8. Row comparison', $systemText);
+        $this->assertStringContainsString('"current_ui_state":{"density":"comfortable"}', $userText);
+        $this->assertStringContainsString('"pinned_counts":{"top":1,"bottom":0}', $userText);
+
+        // Endpoint caches compound ui_patch + row_pin_rule + compare_rows_rule and hydrates all channels;
+        // ui_patch also prevents 422 ai_compare_insufficient_rows when compare matches < min_rows.
+        Route::table('/orders-unified', $table::class)->name('orders.unified');
+        Event::fake([TableAiQueryExecuted::class]);
+
+        $fake = Tabula::fakeAi()->respondWithQuery([
+            'proposed_state' => [],
+            'ui_patch' => ['hide_columns' => ['notes'], 'density' => 'compact'],
+            'row_pinning' => ['unpin' => false, 'position' => 'top', 'limit' => 2, 'filter_state' => ['status' => 'paid']],
+            'compare_rows' => ['filter_state' => ['status' => 'pending'], 'limit' => 2, 'highlight_differences_only' => false],
+            'explanation' => 'Applied UI, pin, and compare.',
+        ]);
+
+        $first = $this->postJson('/orders-unified/ai/query', [
+            'prompt' => 'Hide notes, compact, pin top 2 paid, compare pending',
+            'ui_state' => ['density' => 'comfortable', 'column_visibility' => ['notes' => true]],
+            'pinned_rows' => ['top' => [], 'bottom' => []],
+        ])->assertOk();
+
+        $first->assertJsonPath('ui_patch.hide_columns', ['notes'])
+            ->assertJsonPath('ui_patch.density', 'compact')
+            ->assertJsonPath('row_pinning.matched_count', 2)
+            ->assertJsonPath('compare_rows.status', 'insufficient_rows')
+            ->assertJsonPath('cached', false);
+
+        $second = $this->postJson('/orders-unified/ai/query', [
+            'prompt' => 'Hide notes, compact, pin top 2 paid, compare pending',
+            'ui_state' => ['density' => 'comfortable', 'column_visibility' => ['notes' => true]],
+            'pinned_rows' => ['top' => [], 'bottom' => []],
+        ])->assertOk();
+
+        $second->assertJsonPath('ui_patch.hide_columns', ['notes'])
+            ->assertJsonPath('ui_patch.density', 'compact')
+            ->assertJsonPath('row_pinning.matched_count', 2)
+            ->assertJsonPath('compare_rows.status', 'insufficient_rows')
+            ->assertJsonPath('cached', true);
+
+        $this->assertCount(1, $fake->recordedQueries());
+        Event::assertDispatched(TableAiQueryExecuted::class, static fn (TableAiQueryExecuted $e): bool => $e->capability === 'query');
+
+        // Initial GET payload emits all unified AI schema & capability flags.
+        $this->getJson('/orders-unified')->assertOk()
+            ->assertJsonPath('schema.capabilities.ai_query', true)
+            ->assertJsonPath('schema.capabilities.ai_column_visibility', true)
+            ->assertJsonPath('schema.capabilities.ai_column_layout', true)
+            ->assertJsonPath('schema.capabilities.ai_pin_rows', true)
+            ->assertJsonPath('schema.capabilities.ai_compare_rows', true)
+            ->assertJsonPath('schema.ai.column_visibility', true)
+            ->assertJsonPath('schema.ai.column_layout', true)
+            ->assertJsonPath('schema.ai.pin_rows', true)
+            ->assertJsonPath('schema.ai.compare_rows', true);
+
+        // When query(false) is active alongside pinRows(true) + compareRows(true), ui_patch is stripped cleanly while pinning & comparison survive.
+        $noQueryTable = new class extends AbstractTable
+        {
+            public function query(): Builder
+            {
+                return Order::query();
+            }
+
+            public function configure(TableConfig $config): void
+            {
+                $config
+                    ->allowColumnVisibility(true)
+                    ->allowRowPinning(true)
+                    ->allowRowComparison(true)
+                    ->ai(static function (AiConfig $ai): void {
+                        $ai->query(false)
+                            ->columnVisibility(true)
+                            ->columnLayout(true)
+                            ->pinRows(true, maxRows: 5)
+                            ->compareRows(true);
+                    });
+            }
+
+            public function columns(): array
+            {
+                return [
+                    TextColumn::make('order_number', 'Order #'),
+                    MoneyColumn::make('amount_cents', 'Amount'),
+                    TextColumn::make('notes', 'Notes'),
+                ];
+            }
+
+            public function filters(): array
+            {
+                return [
+                    SelectFilter::make('status')->options(['paid' => 'Paid']),
+                ];
+            }
+        };
+
+        Route::table('/orders-no-query-unified', $noQueryTable::class)->name('orders.no_query_unified');
+        Tabula::fakeAi()->respondWithQuery([
+            'proposed_state' => [],
+            'ui_patch' => ['density' => 'compact'],
+            'row_pinning' => ['unpin' => false, 'position' => 'top', 'limit' => 2, 'filter_state' => ['status' => 'paid']],
+            'explanation' => 'Pinned paid orders.',
+        ]);
+
+        $noQueryRes = $this->postJson('/orders-no-query-unified/ai/query', [
+            'prompt' => 'Compact and pin paid orders',
+        ])->assertOk();
+        $noQueryRes->assertJsonMissingPath('ui_patch')
+            ->assertJsonPath('row_pinning.matched_count', 2);
+        $this->assertContains('ui_patch', $noQueryRes->json('dropped_fields'));
     }
 
     private function makeLayoutTable(): AbstractTable

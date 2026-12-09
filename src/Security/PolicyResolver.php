@@ -19,6 +19,7 @@ use ReflectionUnionType;
 use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\QuickCreateConfig;
+use Tabula\Ai\AiCompareRowsSettingsResolver;
 use Tabula\Ai\AiConfig;
 use Tabula\Columns\Column;
 use Tabula\Components\ComponentInteraction;
@@ -420,6 +421,10 @@ final class PolicyResolver
         TableConfig $config,
         Request $request,
     ): bool {
+        if ($capability === 'pin_rows' && ! $config->allowsRowPinning()) {
+            return false;
+        }
+
         if (! $aiConfig->isCapabilityEnabled($capability)) {
             return false;
         }
@@ -428,6 +433,16 @@ final class PolicyResolver
             $importConfig = $table->import();
 
             if (! $importConfig instanceof ImportConfig || ! self::authorizeImport($importConfig, $table, $config, $request)) {
+                return false;
+            }
+        }
+
+        if ($capability === 'compare_rows') {
+            $resolver = Container::getInstance()->bound(AiCompareRowsSettingsResolver::class)
+                ? Container::getInstance()->make(AiCompareRowsSettingsResolver::class)
+                : new AiCompareRowsSettingsResolver;
+
+            if ($resolver->resolve($table, $config, $request) === null) {
                 return false;
             }
         }
@@ -447,6 +462,8 @@ final class PolicyResolver
                 'query' => 'aiQuery',
                 'summarize' => 'aiSummarize',
                 'import_assist' => 'aiImportAssist',
+                'pin_rows' => 'aiPinRows',
+                'compare_rows' => 'aiCompareRows',
                 default => null,
             };
 
@@ -741,7 +758,7 @@ final class PolicyResolver
         }
 
         if (! self::resolvePolicyMethodMeta($policy::class, $ability)['exists']) {
-            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist'], true)) {
+            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiPinRows', 'aiCompareRows'], true)) {
                 return Gate::has($ability)
                     ? Gate::forUser($user)->allows($ability, $target)
                     : true;

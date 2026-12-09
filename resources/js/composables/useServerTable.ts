@@ -94,6 +94,8 @@ import type {
     AiUiSnapshot,
     ClipboardFormat,
     ClipboardScope,
+    RowPinningBatchOperation,
+    RowPinningUndoSnapshot,
     SaveViewInput,
     ServerTableColumnMeta,
     ServerTableFeatures,
@@ -1663,7 +1665,74 @@ export function useServerTable<
         }
     }
 
-    const ai = useTableAi({
+    function captureRowPinningSnapshot(): RowPinningUndoSnapshot<TCells> {
+        return {
+            rowPinning: {
+                top: [...rowPinning.value.top],
+                bottom: [...rowPinning.value.bottom],
+            },
+            pinnedRowCache: { ...pinnedRowCache.value },
+            manuallyUnpinnedKeys: Array.from(manuallyUnpinnedKeys),
+        }
+    }
+
+    function applyRowPinningBatch(operation: RowPinningBatchOperation<TCells>): void {
+        if (operation.rows.length === 0) {
+            return
+        }
+
+        const targetKeys = new Set(operation.rows.map((item) => item.key))
+        const nextTop = rowPinning.value.top.filter((key) => !targetKeys.has(key))
+        const nextBottom = rowPinning.value.bottom.filter((key) => !targetKeys.has(key))
+        const nextCache = { ...pinnedRowCache.value }
+
+        if (operation.action === 'pin') {
+            const position = operation.position ?? 'top'
+            const seenBatchKeys = new Set<string>()
+            for (const item of operation.rows) {
+                if (seenBatchKeys.has(item.key)) {
+                    continue
+                }
+                seenBatchKeys.add(item.key)
+                if (position === 'top') {
+                    nextTop.push(item.key)
+                } else {
+                    nextBottom.push(item.key)
+                }
+                manuallyUnpinnedKeys.delete(item.key)
+                const resolvedRow =
+                    item.row ??
+                    rows.value.find((row) => row._key === item.key) ??
+                    tableActions.selectedRowCache.value[item.key] ??
+                    nextCache[item.key]
+                if (resolvedRow) {
+                    nextCache[item.key] = resolvedRow
+                }
+            }
+        } else {
+            for (const item of operation.rows) {
+                manuallyUnpinnedKeys.add(item.key)
+                delete nextCache[item.key]
+            }
+        }
+
+        pinnedRowCache.value = nextCache
+        rowPinning.value = { top: nextTop, bottom: nextBottom }
+    }
+
+    function restoreRowPinningSnapshot(snapshot: RowPinningUndoSnapshot<TCells>): void {
+        manuallyUnpinnedKeys.clear()
+        for (const key of snapshot.manuallyUnpinnedKeys) {
+            manuallyUnpinnedKeys.add(key)
+        }
+        pinnedRowCache.value = { ...snapshot.pinnedRowCache }
+        rowPinning.value = {
+            top: [...snapshot.rowPinning.top],
+            bottom: [...snapshot.rowPinning.bottom],
+        }
+    }
+
+    const ai = useTableAi<TCells>({
         schema,
         endpoints,
         queryState: readonlyQueryState,
@@ -1671,6 +1740,11 @@ export function useServerTable<
         applyQueryState: applyAiStatePatch,
         getUiSnapshot: captureAiUiSnapshot,
         applyUiSnapshot: applyAiUiSnapshot,
+        getRowPinning: () => rowPinning.value,
+        captureRowPinningSnapshot,
+        applyRowPinningBatch,
+        restoreRowPinningSnapshot,
+        openCompareModal: tableActions.openCompareModal,
         getImportMapping: () => tableImport.importState.value.mapping,
         setImportMapping: tableImport.setImportMapping,
         pluginTranslator: pluginContext.t,
@@ -4508,6 +4582,7 @@ export function useServerTable<
         triggerRowAction,
         copyRowsToClipboard,
         compareModalRows: tableActions.compareModalRows,
+        compareModalOptions: tableActions.compareModalOptions,
         openCompareModal: tableActions.openCompareModal,
         closeCompareModal: tableActions.closeCompareModal,
         virtualWindow,

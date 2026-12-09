@@ -16,6 +16,7 @@ use stdClass;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
+use Tabula\Ai\AiCompareRowsSettingsResolver;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\TableAiService;
 use Tabula\Enums\TableDensity;
@@ -38,6 +39,7 @@ final class TableAiController
     public function __construct(
         private readonly TableRouteRegistry $registry,
         private readonly TableAiService $aiService,
+        private readonly ?AiCompareRowsSettingsResolver $compareSettingsResolver = null,
     ) {}
 
     public function query(Request $request): Response|Responsable
@@ -58,11 +60,24 @@ final class TableAiController
             $config = $table->resolveConfig();
             $aiConfig = $config->getAiConfig();
 
-            if (! $aiConfig instanceof AiConfig || ! $aiConfig->allowsQuery()) {
+            if (! $aiConfig instanceof AiConfig) {
                 return $this->aiNotFoundResponse();
             }
 
-            if (! PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request)) {
+            $queryEnabled = $aiConfig->allowsQuery();
+            $pinRowsEnabled = $config->allowsRowPinning() && $aiConfig->allowsPinRows();
+            $compareConfigured = $aiConfig->allowsCompareRows()
+                && ($this->compareSettingsResolver ?? new AiCompareRowsSettingsResolver)->isConfigured($table, $config, $request);
+
+            if (! $queryEnabled && ! $pinRowsEnabled && ! $compareConfigured) {
+                return $this->aiNotFoundResponse();
+            }
+
+            $canQuery = $queryEnabled && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
+            $canPinRows = $pinRowsEnabled && PolicyResolver::authorizeAi($aiConfig, 'pin_rows', $table, $config, $request);
+            $canCompareRows = $compareConfigured && PolicyResolver::authorizeAi($aiConfig, 'compare_rows', $table, $config, $request);
+
+            if (! $canQuery && ! $canPinRows && ! $canCompareRows) {
                 return $this->aiUnauthorizedResponse();
             }
 
@@ -87,6 +102,11 @@ final class TableAiController
                 'ui_state.wrap' => ['sometimes', 'nullable', 'string', Rule::in($wrapModes)],
                 'ui_state.column_wrap' => ['sometimes', 'array'],
                 'ui_state.column_wrap.*' => ['string', Rule::in($wrapModes)],
+                'pinned_rows' => ['sometimes', 'array'],
+                'pinned_rows.top' => ['sometimes', 'array', 'max:50'],
+                'pinned_rows.top.*' => ['string', 'max:128'],
+                'pinned_rows.bottom' => ['sometimes', 'array', 'max:50'],
+                'pinned_rows.bottom.*' => ['string', 'max:128'],
             ]);
 
             if ($validator->fails()) {
@@ -100,6 +120,17 @@ final class TableAiController
             /** @var array<string, mixed> $uiState */
             $uiState = is_array($validated['ui_state'] ?? null) ? $validated['ui_state'] : [];
             $mergeMode = is_string($validated['merge_mode'] ?? null) ? $validated['merge_mode'] : null;
+            $rawPinnedRows = is_array($validated['pinned_rows'] ?? null) ? $validated['pinned_rows'] : [];
+            $clientPinnedRows = [
+                'top' => array_values(array_map(
+                    'strval',
+                    is_array($rawPinnedRows['top'] ?? null) ? $rawPinnedRows['top'] : [],
+                )),
+                'bottom' => array_values(array_map(
+                    'strval',
+                    is_array($rawPinnedRows['bottom'] ?? null) ? $rawPinnedRows['bottom'] : [],
+                )),
+            ];
 
             $proposal = $this->aiService->query(
                 table: $table,
@@ -110,6 +141,7 @@ final class TableAiController
                 rawCurrentState: $state,
                 mergeMode: $mergeMode,
                 rawUiState: $uiState,
+                clientPinnedRows: $clientPinnedRows,
             );
 
             $payload = $proposal->toArray();

@@ -31,6 +31,10 @@ final readonly class AiQueryProposal
         public string $schemaHash,
         public ?AiTokenUsage $usage = null,
         public array $uiPatch = [],
+        public ?AiRowPinRule $rowPinRule = null,
+        public ?AiRowPinProposal $rowPinning = null,
+        public ?AiCompareRowsRule $compareRowsRule = null,
+        public ?AiCompareRowsProposal $compareRows = null,
     ) {}
 
     public function withCached(bool $cached): self
@@ -48,7 +52,86 @@ final readonly class AiQueryProposal
             schemaHash: $this->schemaHash,
             usage: $this->usage,
             uiPatch: $this->uiPatch,
+            rowPinRule: $this->rowPinRule,
+            rowPinning: $this->rowPinning,
+            compareRowsRule: $this->compareRowsRule,
+            compareRows: $this->compareRows,
         );
+    }
+
+    public function withRowPinning(?AiRowPinProposal $rowPinning): self
+    {
+        return new self(
+            proposalId: $this->proposalId,
+            validatedState: $this->validatedState,
+            patch: $this->patch,
+            appliedChips: $this->appliedChips,
+            explanation: $this->explanation,
+            confidence: $this->confidence,
+            ambiguities: $this->ambiguities,
+            droppedFields: $this->droppedFields,
+            cached: $this->cached,
+            schemaHash: $this->schemaHash,
+            usage: $this->usage,
+            uiPatch: $this->uiPatch,
+            rowPinRule: $this->rowPinRule,
+            rowPinning: $rowPinning,
+            compareRowsRule: $this->compareRowsRule,
+            compareRows: $this->compareRows,
+        );
+    }
+
+    public function withCompareRows(?AiCompareRowsProposal $compareRows): self
+    {
+        return new self(
+            proposalId: $this->proposalId,
+            validatedState: $this->validatedState,
+            patch: $this->patch,
+            appliedChips: $this->appliedChips,
+            explanation: $this->explanation,
+            confidence: $this->confidence,
+            ambiguities: $this->ambiguities,
+            droppedFields: $this->droppedFields,
+            cached: $this->cached,
+            schemaHash: $this->schemaHash,
+            usage: $this->usage,
+            uiPatch: $this->uiPatch,
+            rowPinRule: $this->rowPinRule,
+            rowPinning: $this->rowPinning,
+            compareRowsRule: $this->compareRowsRule,
+            compareRows: $compareRows,
+        );
+    }
+
+    /**
+     * Cacheable payload containing only validated query state and pure pinning/comparison rules (never resolved rows).
+     *
+     * @return array<string, mixed>
+     */
+    public function toCacheArray(): array
+    {
+        $payload = [
+            'proposal_id' => $this->proposalId,
+            'schema_hash' => $this->schemaHash,
+            'patch' => $this->patch,
+            'validated_state' => $this->validatedState->toArray(),
+            'applied_chips' => $this->appliedChips,
+            'row_pin_rule' => $this->rowPinRule?->toCacheArray(),
+            'explanation' => $this->explanation,
+            'confidence' => $this->confidence,
+            'ambiguities' => $this->ambiguities,
+            'dropped_fields' => $this->droppedFields,
+        ];
+
+        if ($this->uiPatch !== []) {
+            $payload['ui_patch'] = $this->uiPatch;
+        }
+
+        if ($this->compareRowsRule !== null) {
+            $payload['compare_rows_rule'] = $this->compareRowsRule->toArray();
+        }
+
+        return $payload;
     }
 
     /**
@@ -56,12 +139,13 @@ final readonly class AiQueryProposal
      */
     public function toArray(): array
     {
-        $data = [
+        $payload = [
             'proposal_id' => $this->proposalId,
             'schema_hash' => $this->schemaHash,
             'patch' => $this->patch,
             'validated_state' => $this->validatedState->toArray(),
             'applied_chips' => $this->appliedChips,
+            'row_pinning' => $this->rowPinning?->toArray(),
             'explanation' => $this->explanation,
             'confidence' => $this->confidence,
             'ambiguities' => $this->ambiguities,
@@ -70,9 +154,13 @@ final readonly class AiQueryProposal
         ];
 
         if ($this->uiPatch !== []) {
-            $data['ui_patch'] = $this->uiPatch;
+            $payload['ui_patch'] = $this->uiPatch;
         }
 
-        return $data;
+        if ($this->compareRows !== null) {
+            $payload['compare_rows'] = $this->compareRows->toArray();
+        }
+
+        return $payload;
     }
 }

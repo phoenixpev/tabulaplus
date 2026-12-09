@@ -28,6 +28,7 @@ final readonly class AiTableSchema
      * @param  array{ordering?: bool, pinning?: bool, density?: bool, wrap?: bool}  $columnLayoutCapabilities
      * @param  list<string>  $orderableColumns
      * @param  list<string>  $pinnableColumns
+     * @param  list<string>|null  $compareColumns
      */
     public function __construct(
         public string $tableName,
@@ -62,6 +63,14 @@ final readonly class AiTableSchema
         public array $pinnableColumns = [],
         public ?string $defaultDensity = null,
         public ?string $defaultWrapMode = null,
+        public bool $pinRowsEnabled = false,
+        public int $maxPinRows = 0,
+        public bool $queryEnabled = true,
+        public bool $compareRowsEnabled = false,
+        public int $compareRowsMin = 2,
+        public int $compareRowsMax = 4,
+        public ?array $compareColumns = null,
+        public bool $compareDefaultHighlightDifferencesOnly = false,
     ) {}
 
     /**
@@ -103,6 +112,23 @@ final readonly class AiTableSchema
             $data['pinnable_columns'] = $this->pinnableColumns;
             $data['default_density'] = $this->defaultDensity;
             $data['default_wrap_mode'] = $this->defaultWrapMode;
+        }
+
+        if ($this->pinRowsEnabled || $this->compareRowsEnabled || ! $this->queryEnabled) {
+            $data['query_enabled'] = $this->queryEnabled;
+        }
+
+        if ($this->pinRowsEnabled) {
+            $data['pin_rows_enabled'] = true;
+            $data['max_pin_rows'] = $this->maxPinRows;
+        }
+
+        if ($this->compareRowsEnabled) {
+            $data['compare_rows_enabled'] = true;
+            $data['compare_rows_min'] = $this->compareRowsMin;
+            $data['compare_rows_max'] = $this->compareRowsMax;
+            $data['compare_columns'] = $this->compareColumns;
+            $data['compare_default_highlight_differences_only'] = $this->compareDefaultHighlightDifferencesOnly;
         }
 
         return $data;
@@ -237,8 +263,8 @@ final readonly class AiTableSchema
             'enum' => [...DateWindowResolver::PERIODS, null],
         ];
 
-        $visibilityUiProps = $this->buildVisibilityUiPatchJsonProperties();
-        $layoutUiProps = $this->buildLayoutUiPatchJsonProperties();
+        $visibilityUiProps = $this->queryEnabled ? $this->buildVisibilityUiPatchJsonProperties() : [];
+        $layoutUiProps = $this->queryEnabled ? $this->buildLayoutUiPatchJsonProperties() : [];
         $uiPatchProps = array_merge($visibilityUiProps, $layoutUiProps);
 
         $proposedStateDescription = 'Target table state patch implementing every filter, sort, search, tab, group_by, mode, or per_page mentioned in explanation; in merge mode, include only fields requested by the user.';
@@ -251,32 +277,90 @@ final readonly class AiTableSchema
             $proposedStateDescription .= ' For layout-only prompts (column order, pinning, density, text wrap, or layout reset), leave proposed_state as {} and populate ui_patch.';
         }
 
+        $proposedStateSchema = $this->queryEnabled
+            ? [
+                'type' => 'object',
+                'description' => $proposedStateDescription,
+                'additionalProperties' => false,
+                'properties' => $proposedStateProps === [] ? new stdClass : $proposedStateProps,
+            ]
+            : [
+                'type' => 'object',
+                'description' => 'Query state changes are disabled for this table; always emit an empty object {}.',
+                'additionalProperties' => false,
+                'properties' => new stdClass,
+            ];
+
+        $rootRequired = ['explanation', 'proposed_state'];
+
+        if ($this->pinRowsEnabled && ! $this->queryEnabled) {
+            $rootRequired[] = 'row_pinning';
+        }
+
+        $rootRequired[] = 'confidence';
+        $rootRequired[] = 'ambiguities';
+
         $rootProperties = [
             'explanation' => [
                 'type' => 'string',
                 'maxLength' => 500,
             ],
-            'proposed_state' => [
-                'type' => 'object',
-                'description' => $proposedStateDescription,
-                'additionalProperties' => false,
-                'properties' => $proposedStateProps === [] ? new stdClass : $proposedStateProps,
-            ],
-            'confidence' => [
-                'type' => 'number',
-                'minimum' => 0,
-                'maximum' => 1,
-            ],
-            'ambiguities' => [
-                'type' => 'array',
-                'items' => [
-                    'type' => 'string',
-                    'maxLength' => 240,
+            'proposed_state' => $proposedStateSchema,
+        ];
+
+        if ($this->pinRowsEnabled) {
+            $maxPin = max(1, $this->maxPinRows);
+            $rowPinningProps = [
+                'unpin' => [
+                    'type' => 'boolean',
+                    'description' => 'Set true to unpin matching (or all) pinned rows; false to pin rows.',
                 ],
+                'unpin_all' => [
+                    'type' => 'boolean',
+                    'description' => 'Only when unpin is true: set true to unpin all currently pinned rows (or all rows in the specified position band).',
+                ],
+                'position' => [
+                    'type' => ['string', 'null'],
+                    'enum' => ['top', 'bottom', null],
+                    'description' => 'Target band ("top" or "bottom") when pinning; optional band filter when unpinning.',
+                ],
+                'limit' => [
+                    'type' => 'integer',
+                    'minimum' => 1,
+                    'maximum' => $maxPin,
+                    'description' => "Maximum number of matching rows to pin (1..{$maxPin}).",
+                ],
+                'filter_state' => $proposedStateProps['filters'],
+            ];
+
+            foreach (['search', 'sort', 'tab', 'filter_presets', 'date_start', 'date_end', 'date_period'] as $sharedKey) {
+                if (isset($proposedStateProps[$sharedKey])) {
+                    $rowPinningProps[$sharedKey] = $proposedStateProps[$sharedKey];
+                }
+            }
+
+            $rootProperties['row_pinning'] = [
+                'type' => ['object', 'null'],
+                'description' => "Optional row-matching rule to pin up to {$maxPin} matching rows to 'top' or 'bottom', or unpin matching/all currently pinned rows. Emit null when the user is not asking to pin or unpin rows. NEVER invent row IDs; express matching strictly via filter_state, search, sort, tab, filter_presets, date fields, and limit.",
+                'additionalProperties' => false,
+                'properties' => $rowPinningProps,
+            ];
+        }
+
+        $rootProperties['confidence'] = [
+            'type' => 'number',
+            'minimum' => 0,
+            'maximum' => 1,
+        ];
+        $rootProperties['ambiguities'] = [
+            'type' => 'array',
+            'items' => [
+                'type' => 'string',
+                'maxLength' => 240,
             ],
         ];
 
-        if ($uiPatchProps !== []) {
+        if ($this->queryEnabled && $uiPatchProps !== []) {
             $uiPatchDescription = match (true) {
                 $visibilityUiProps !== [] && $layoutUiProps !== [] => 'Optional UI column visibility, ColumnSet, and layout patch (show/hide columns, ColumnSet presets, column ordering, pinning, row density, cell text wrap, or layout reset). Include only fields requested by the user.',
                 $visibilityUiProps !== [] => 'Optional UI column visibility / ColumnSet patch. Include ONLY when the user explicitly asks to hide/show columns, display a specific subset of columns, or switch to a ColumnSet.',
@@ -291,12 +375,104 @@ final readonly class AiTableSchema
             ];
         }
 
+        if ($this->compareRowsEnabled) {
+            $rootRequired[] = 'compare_rows';
+            $rootProperties['compare_rows'] = $this->compareRowsJsonSchema($proposedStateProps);
+        }
+
         return [
             '$schema' => 'https://json-schema.org/draft/2020-12/schema',
             'type' => 'object',
             'additionalProperties' => false,
-            'required' => ['explanation', 'proposed_state', 'confidence', 'ambiguities'],
+            'required' => $rootRequired,
             'properties' => $rootProperties,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $proposedStateProps
+     * @return array<string, mixed>
+     */
+    private function compareRowsJsonSchema(array $proposedStateProps): array
+    {
+        $focusColumnKeys = array_values(array_map(
+            static fn (array $col): string => (string) $col['key'],
+            $this->columns,
+        ));
+
+        if ($this->compareColumns !== null) {
+            $allowedCompare = array_flip($this->compareColumns);
+            $focusColumnKeys = array_values(array_filter(
+                $focusColumnKeys,
+                static fn (string $k): bool => isset($allowedCompare[$k]),
+            ));
+        }
+
+        $compareProps = [
+            'filter_state' => $proposedStateProps['filters'],
+            'limit' => [
+                'type' => 'integer',
+                'minimum' => $this->compareRowsMin,
+                'maximum' => $this->compareRowsMax,
+                'description' => "Number of rows to compare (between {$this->compareRowsMin} and {$this->compareRowsMax}).",
+            ],
+            'highlight_differences_only' => [
+                'type' => 'boolean',
+                'description' => 'Set true when the user asks to show/highlight only differences, changes, or contrasting fields.',
+            ],
+        ];
+
+        if ($this->searchEnabled) {
+            $compareProps['search'] = [
+                'type' => ['string', 'null'],
+                'maxLength' => max(1, $this->searchMaxLength),
+                'description' => 'Single search query for ranked/filtered row comparison.',
+            ];
+            $compareProps['search_terms'] = [
+                'type' => 'array',
+                'description' => "Use ONLY when the user names 2..{$this->compareRowsMax} specific records to compare (e.g. ['ORD-2026-0042', 'ORD-2026-0081']). Omit or leave empty for ranked comparisons.",
+                'maxItems' => $this->compareRowsMax,
+                'items' => [
+                    'type' => 'string',
+                    'maxLength' => max(1, $this->searchMaxLength),
+                ],
+            ];
+        }
+
+        if (isset($proposedStateProps['sort'])) {
+            $compareProps['sort'] = $proposedStateProps['sort'];
+        }
+
+        if (isset($proposedStateProps['tab'])) {
+            $compareProps['tab'] = $proposedStateProps['tab'];
+        }
+
+        if (isset($proposedStateProps['filter_presets'])) {
+            $compareProps['filter_presets'] = $proposedStateProps['filter_presets'];
+        }
+
+        $compareProps['date_start'] = $proposedStateProps['date_start'];
+        $compareProps['date_end'] = $proposedStateProps['date_end'];
+        $compareProps['date_period'] = $proposedStateProps['date_period'];
+
+        if ($focusColumnKeys !== []) {
+            $compareProps['focus_columns'] = [
+                'type' => 'array',
+                'description' => 'Optional subset of column keys the user explicitly asked to compare (e.g. ["total", "status"]). Omit or empty to show all comparison columns.',
+                'maxItems' => min(12, count($focusColumnKeys)),
+                'items' => [
+                    'type' => 'string',
+                    'enum' => $focusColumnKeys,
+                ],
+            ];
+        }
+
+        return [
+            'type' => ['object', 'null'],
+            'description' => 'Populate ONLY when the user explicitly asks to compare rows side by side. Set null for normal filter/sort/search queries.',
+            'additionalProperties' => false,
+            'required' => ['limit', 'highlight_differences_only'],
+            'properties' => $compareProps,
         ];
     }
 

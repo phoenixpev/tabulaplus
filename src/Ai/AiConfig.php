@@ -16,6 +16,10 @@ use Tabula\Support\ContainerConfig;
  */
 class AiConfig
 {
+    public const int HARD_MAX_PIN_ROWS = 25;
+
+    public const int HARD_MAX_COMPARE_ROWS = 6;
+
     protected ?string $driver = null;
 
     protected bool $query = true;
@@ -28,6 +32,12 @@ class AiConfig
 
     protected bool $columnLayout = false;
 
+    protected bool $pinRows = false;
+
+    protected int $maxPinRows = 10;
+
+    protected bool $compareRows = false;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -37,6 +47,16 @@ class AiConfig
     protected bool|Closure|null $authorizeSummarize = null;
 
     protected bool|Closure|null $authorizeImportAssist = null;
+
+    protected bool|Closure|null $authorizePinRows = null;
+
+    protected bool|Closure|null $authorizeCompareRows = null;
+
+    /** @var list<string>|null */
+    protected ?array $pinRowSummaryColumns = null;
+
+    /** @var list<string>|null */
+    protected ?array $compareRowSummaryColumns = null;
 
     protected ?string $throttle = null;
 
@@ -94,6 +114,11 @@ class AiConfig
             $maxTokens = $repo->get('tabula.ai.max_output_tokens', 1024);
             if (is_numeric($maxTokens)) {
                 $this->maxOutputTokens = max(128, min(4096, (int) $maxTokens));
+            }
+
+            $maxPinRows = $repo->get('tabula.ai.max_pin_rows', 10);
+            if (is_numeric($maxPinRows)) {
+                $this->maxPinRows = max(1, min(self::HARD_MAX_PIN_ROWS, (int) $maxPinRows));
             }
 
             $cacheTtl = $repo->get('tabula.ai.cache_ttl_seconds', 300);
@@ -168,6 +193,21 @@ class AiConfig
         return $this;
     }
 
+    public function pinRows(bool $enabled = true, int $maxRows = 10): static
+    {
+        $this->pinRows = $enabled;
+        $this->maxPinRows = max(1, min(self::HARD_MAX_PIN_ROWS, $maxRows));
+
+        return $this;
+    }
+
+    public function compareRows(bool $enabled = true): static
+    {
+        $this->compareRows = $enabled;
+
+        return $this;
+    }
+
     public function authorize(bool|Closure $callback): static
     {
         $this->authorize = $callback;
@@ -193,6 +233,40 @@ class AiConfig
     public function authorizeImportAssist(bool|Closure $callback): static
     {
         $this->authorizeImportAssist = $callback;
+
+        return $this;
+    }
+
+    public function authorizePinRows(bool|Closure $callback): static
+    {
+        $this->authorizePinRows = $callback;
+
+        return $this;
+    }
+
+    public function authorizeCompareRows(bool|Closure $callback): static
+    {
+        $this->authorizeCompareRows = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>|null  $keys
+     */
+    public function pinRowSummaryColumns(?array $keys): static
+    {
+        $this->pinRowSummaryColumns = $this->sanitizeSummaryColumns($keys);
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>|null  $keys
+     */
+    public function compareRowSummaryColumns(?array $keys): static
+    {
+        $this->compareRowSummaryColumns = $this->sanitizeSummaryColumns($keys);
 
         return $this;
     }
@@ -394,12 +468,45 @@ class AiConfig
         return $this->columnLayout;
     }
 
+    public function allowsPinRows(): bool
+    {
+        return $this->pinRows;
+    }
+
+    public function getMaxPinRows(): int
+    {
+        return $this->maxPinRows;
+    }
+
+    public function allowsCompareRows(): bool
+    {
+        return $this->compareRows;
+    }
+
+    /**
+     * @return list<string>|null
+     */
+    public function getPinRowSummaryColumns(): ?array
+    {
+        return $this->pinRowSummaryColumns;
+    }
+
+    /**
+     * @return list<string>|null
+     */
+    public function getCompareRowSummaryColumns(): ?array
+    {
+        return $this->compareRowSummaryColumns;
+    }
+
     public function isCapabilityEnabled(string $capability): bool
     {
         return match ($capability) {
             'query' => $this->query,
             'summarize' => $this->summarize,
             'import_assist' => $this->importAssist,
+            'pin_rows' => $this->pinRows,
+            'compare_rows' => $this->compareRows,
             default => false,
         };
     }
@@ -537,12 +644,47 @@ class AiConfig
         return $this->systemContext;
     }
 
+    /**
+     * @param  list<string>|null  $keys
+     * @return list<string>|null
+     */
+    private function sanitizeSummaryColumns(?array $keys): ?array
+    {
+        if ($keys === null) {
+            return null;
+        }
+
+        $sanitized = [];
+
+        foreach ($keys as $key) {
+            if (! is_scalar($key)) {
+                continue;
+            }
+
+            $clean = trim((string) $key);
+
+            if ($clean === '' || in_array($clean, $sanitized, true)) {
+                continue;
+            }
+
+            $sanitized[] = $clean;
+
+            if (count($sanitized) >= 3) {
+                break;
+            }
+        }
+
+        return $sanitized;
+    }
+
     private function resolveCapabilityAuth(string $capability): bool|Closure|null
     {
         return match ($capability) {
             'query' => $this->authorizeQuery,
             'summarize' => $this->authorizeSummarize,
             'import_assist' => $this->authorizeImportAssist,
+            'pin_rows' => $this->authorizePinRows,
+            'compare_rows' => $this->authorizeCompareRows,
             default => null,
         };
     }
