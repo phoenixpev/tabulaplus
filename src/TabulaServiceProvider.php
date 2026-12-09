@@ -10,10 +10,13 @@ use Illuminate\Routing\Router;
 use Illuminate\Support\ServiceProvider;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\UndoTokenStore;
+use Tabula\Ai\AiChartComposerService;
+use Tabula\Ai\AiChartProposalValidator;
 use Tabula\Ai\AiManager;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Ai\TableAiService;
+use Tabula\Charts\ChartDataResolver;
 use Tabula\Console\DiffComponentsCommand;
 use Tabula\Console\DoctorCommand;
 use Tabula\Console\ExportSchemaCommand;
@@ -206,11 +209,21 @@ final class TabulaServiceProvider extends ServiceProvider
         );
 
         $this->app->singleton(AiSchemaSanitizer::class);
+        $this->app->singleton(AiChartProposalValidator::class);
+
+        $this->app->singleton(
+            AiChartComposerService::class,
+            static fn (Container $app): AiChartComposerService => new AiChartComposerService(
+                new ChartDataResolver,
+                $app->make(TableQueryEngine::class),
+            ),
+        );
 
         $this->app->singleton(
             AiQueryProposalValidator::class,
             static fn (Container $app): AiQueryProposalValidator => new AiQueryProposalValidator(
                 $app->make(TableRequestValidator::class),
+                $app->make(AiChartProposalValidator::class),
             ),
         );
 
@@ -225,6 +238,8 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(ImportPreviewService::class),
                 $app->make(ActorResolver::class),
                 $app->make(PreferenceManager::class),
+                $app->make(AiChartProposalValidator::class),
+                $app->make(AiChartComposerService::class),
             ),
         );
     }

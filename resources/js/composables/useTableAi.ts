@@ -9,12 +9,18 @@ import {
 } from '../utils/queryState'
 import type {
     AiAsyncStatus,
+    AiChartSnapshot,
     AiQueryStatus,
+    ComposedAiChartEntry,
     UseTableAiOptions,
     UseTableAiReturn,
 } from '../types/components'
 import type { FilterValue, TableQueryState } from '../types/state'
 import type {
+    AiChartProposalSpec,
+    AiChartResolveRequestPayload,
+    AiChartResolveResponse,
+    AiChartType,
     AiImportAssistRequestPayload,
     AiImportAssistResponse,
     AiProposedChip,
@@ -24,6 +30,8 @@ import type {
     AiSummaryRequestPayload,
     AiSummaryResponse,
 } from '../types/wire'
+
+const MAX_COMPOSED_CHARTS = 4
 
 const GENERIC_HTTP_STATUS_MESSAGES = new Set([
     'bad gateway',
@@ -88,6 +96,78 @@ function isAbortError(err: unknown): boolean {
 
 function buildProposalChipKey(chip: Pick<AiProposedChip, 'type' | 'key'>): string {
     return `${chip.type}:${chip.key}`
+}
+
+function hasNonEmptyQueryPatch(patch: AiQueryPatch): boolean {
+    return (
+        patch.search !== undefined ||
+        (patch.filters !== undefined && Object.keys(patch.filters).length > 0) ||
+        patch.sort !== undefined ||
+        patch.tab !== undefined ||
+        patch.filter_presets !== undefined ||
+        patch.group_by !== undefined ||
+        patch.mode !== undefined ||
+        patch.per_page !== undefined ||
+        patch.date_start !== undefined ||
+        patch.date_end !== undefined ||
+        patch.date_period !== undefined
+    )
+}
+
+function toWireChartSpec(
+    spec: AiChartProposalSpec,
+    patch?: Partial<AiChartResolveRequestPayload['spec']>,
+): AiChartResolveRequestPayload['spec'] {
+    const baseChartType: AiChartType | 'pie' = spec.pie_style ? 'pie' : spec.chart_type
+    const nextChartType = patch?.chart_type ?? baseChartType
+    const nextDateBucket =
+        patch && 'date_bucket' in patch ? (patch.date_bucket ?? null) : spec.date_bucket
+    const nextSortDirection =
+        nextDateBucket !== null ? 'asc' : (patch?.sort_direction ?? spec.sort_direction)
+
+    return {
+        chart_type: nextChartType,
+        title: patch?.title ?? spec.title,
+        x_column: patch?.x_column ?? spec.x_column,
+        date_bucket: nextDateBucket,
+        aggregate: patch?.aggregate ?? spec.aggregate,
+        metric_column:
+            patch && 'metric_column' in patch ? (patch.metric_column ?? null) : spec.metric_column,
+        series_column:
+            patch && 'series_column' in patch ? (patch.series_column ?? null) : spec.series_column,
+        limit: patch?.limit ?? spec.limit,
+        include_other: patch?.include_other ?? spec.include_other,
+        sort_direction: nextSortDirection,
+    }
+}
+
+function buildCandidateState(
+    currentProposal: AiQueryProposalResponse,
+    currentState: TableQueryState,
+    excluded: ReadonlySet<string>,
+    mergeMode: 'merge' | 'replace',
+    defaultSort: TableQueryState['sort'],
+    defaultTab: string | null,
+    stagedFilters: Record<string, FilterValue>,
+): Partial<TableQueryState> {
+    const base = cloneQueryState(currentState)
+    const patch = buildAppliedPatch(
+        currentProposal.patch,
+        base,
+        excluded,
+        mergeMode,
+        defaultSort,
+        defaultTab,
+    )
+    const mergedState: TableQueryState = {
+        ...base,
+        ...patch,
+        filters: cleanFilterMap({
+            ...(patch.filters ?? base.filters),
+            ...stagedFilters,
+        }),
+    }
+    return toNonPaginatedQueryState(mergedState)
 }
 
 function buildAppliedPatch(
@@ -231,6 +311,10 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const proposal = shallowRef<AiQueryProposalResponse | null>(null)
     const excludedChipKeys = shallowRef<ReadonlySet<string>>(new Set())
     const previousStateSnapshot = shallowRef<TableQueryState | null>(null)
+    const previousChartSnapshot = shallowRef<AiChartSnapshot | null>(null)
+    const stagedChartFilters = shallowRef<Record<string, FilterValue>>({})
+    const chartPreviewStatus = shallowRef<'idle' | 'loading' | 'error'>('idle')
+    const chartPreviewOverride = shallowRef<AiChartResolveResponse | null>(null)
     const lastAppliedExplanation = shallowRef<string | null>(null)
     const queryError = shallowRef<string | null>(null)
     const queryErrorDetail = shallowRef<string | null>(null)
@@ -247,9 +331,12 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
 
     let lastProposalMergeMode: 'merge' | 'replace' | null = null
     let queryController: AbortController | null = null
+    let previewController: AbortController | null = null
     let summaryController: AbortController | null = null
     let importController: AbortController | null = null
+    const resolveControllers = new Map<string, { controller: AbortController; seq: number }>()
     let querySeq = 0
+    let previewSeq = 0
     let summarySeq = 0
     let importSeq = 0
 
@@ -261,6 +348,16 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
                 s.ai.query &&
                 s.capabilities.ai_query &&
                 options.endpoints.value.ai_query,
+        )
+    })
+
+    const canChartComposer = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            canQuery.value &&
+                s.ai?.chart_composer &&
+                s.capabilities.ai_chart_composer &&
+                options.endpoints.value.ai_chart_resolve,
         )
     })
 
@@ -337,6 +434,22 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         }
     }
 
+    function abortPreviewRequest(): void {
+        previewSeq++
+        if (previewController !== null) {
+            previewController.abort()
+            previewController = null
+        }
+    }
+
+    function abortAllChartResolves(): void {
+        for (const entry of resolveControllers.values()) {
+            entry.seq++
+            entry.controller.abort()
+        }
+        resolveControllers.clear()
+    }
+
     function abortSummaryRequest(): void {
         summarySeq++
         if (summaryController !== null) {
@@ -365,6 +478,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         }
 
         abortQueryRequest()
+        abortPreviewRequest()
         const seq = querySeq
         const controller = new AbortController()
         queryController = controller
@@ -377,6 +491,9 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         queryError.value = null
         queryErrorDetail.value = null
         excludedChipKeys.value = new Set()
+        chartPreviewOverride.value = null
+        chartPreviewStatus.value = 'idle'
+        stagedChartFilters.value = {}
 
         const body: AiQueryRequestPayload = {
             prompt: trimmed,
@@ -398,6 +515,9 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
 
             queryController = null
             proposal.value = response.data
+            chartPreviewOverride.value = null
+            chartPreviewStatus.value = 'idle'
+            stagedChartFilters.value = {}
             excludedChipKeys.value = new Set()
             queryError.value = null
             queryErrorDetail.value = null
@@ -412,9 +532,138 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             const errObj = err instanceof Error ? err : new Error(String(err))
             const primaryMessage = formatAiError(err)
             proposal.value = null
+            chartPreviewOverride.value = null
+            chartPreviewStatus.value = 'idle'
+            stagedChartFilters.value = {}
             queryError.value = primaryMessage
             queryErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
             queryStatus.value = 'error'
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    async function resolveChartForState(
+        spec: AiChartProposalSpec,
+        state: Partial<TableQueryState>,
+    ): Promise<AiChartResolveResponse | null> {
+        const endpoint = options.endpoints.value.ai_chart_resolve
+        if (!canChartComposer.value || !endpoint) {
+            return null
+        }
+
+        const existing = resolveControllers.get(spec.key)
+        const nextSeq = (existing?.seq ?? 0) + 1
+        existing?.controller.abort()
+
+        const controller = new AbortController()
+        resolveControllers.set(spec.key, { controller, seq: nextSeq })
+
+        const body: AiChartResolveRequestPayload = {
+            spec: toWireChartSpec(spec),
+            state,
+        }
+
+        try {
+            const response = await options.httpClient.request<AiChartResolveResponse>({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            const latest = resolveControllers.get(spec.key)
+            if (!latest || latest.seq !== nextSeq || controller.signal.aborted) {
+                return null
+            }
+
+            resolveControllers.delete(spec.key)
+            return response.data
+        } catch (err) {
+            const latest = resolveControllers.get(spec.key)
+            if (isAbortError(err) || !latest || latest.seq !== nextSeq || controller.signal.aborted) {
+                return null
+            }
+
+            resolveControllers.delete(spec.key)
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    async function updateProposedChartSpec(
+        patch: Partial<AiChartResolveRequestPayload['spec']>,
+        filterOverride?: Record<string, FilterValue>,
+    ): Promise<AiChartResolveResponse | null> {
+        const currentProposal = proposal.value
+        const currentSpec =
+            chartPreviewOverride.value?.chart_proposal ?? currentProposal?.chart_proposal ?? null
+        const endpoint = options.endpoints.value.ai_chart_resolve
+        if (!currentProposal || !currentSpec || !canChartComposer.value || !endpoint) {
+            return null
+        }
+
+        if (filterOverride !== undefined) {
+            const nextStaged: Record<string, FilterValue> = { ...stagedChartFilters.value }
+            for (const [key, value] of Object.entries(filterOverride)) {
+                if (value === null || isEmptyFilterValue(value)) {
+                    delete nextStaged[key]
+                } else {
+                    nextStaged[key] = value
+                }
+            }
+            stagedChartFilters.value = nextStaged
+        }
+
+        abortPreviewRequest()
+        const seq = previewSeq
+        const controller = new AbortController()
+        previewController = controller
+        chartPreviewStatus.value = 'loading'
+
+        const mergeMode =
+            lastProposalMergeMode ?? options.schema.value.ai?.merge_mode ?? 'merge'
+        const defaultTab = options.schema.value.tabs[0]?.key ?? null
+        const candidateState = buildCandidateState(
+            currentProposal,
+            options.queryState.value,
+            excludedChipKeys.value,
+            mergeMode,
+            options.schema.value.default_sort,
+            defaultTab,
+            stagedChartFilters.value,
+        )
+
+        const body: AiChartResolveRequestPayload = {
+            spec: toWireChartSpec(currentSpec, patch),
+            state: candidateState,
+        }
+
+        try {
+            const response = await options.httpClient.request<AiChartResolveResponse>({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            if (seq !== previewSeq || controller.signal.aborted) {
+                return null
+            }
+
+            previewController = null
+            chartPreviewOverride.value = response.data
+            chartPreviewStatus.value = 'idle'
+            return response.data
+        } catch (err) {
+            if (isAbortError(err) || seq !== previewSeq || controller.signal.aborted) {
+                return null
+            }
+
+            previewController = null
+            chartPreviewStatus.value = 'error'
+            const errObj = err instanceof Error ? err : new Error(String(err))
             options.onError?.(errObj)
             return null
         }
@@ -428,6 +677,19 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             next.add(chipKey)
         }
         excludedChipKeys.value = next
+
+        const currentProposal = proposal.value
+        const effectiveSpec =
+            chartPreviewOverride.value?.chart_proposal ?? currentProposal?.chart_proposal ?? null
+        if (!currentProposal || !effectiveSpec || !canChartComposer.value || chipKey.startsWith('chart:')) {
+            return
+        }
+
+        const chartChip = currentProposal.applied_chips.find((chip) => chip.type === 'chart')
+        const chartChipKey = chartChip ? buildProposalChipKey(chartChip) : `chart:${effectiveSpec.key}`
+        if (!next.has(chartChipKey)) {
+            void updateProposedChartSpec({})
+        }
     }
 
     function applyAiProposal(): void {
@@ -436,6 +698,40 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             return
         }
 
+        const excluded = excludedChipKeys.value
+        const stagedFilters = stagedChartFilters.value
+        const hasStagedFilters = Object.keys(stagedFilters).length > 0
+        const hasNonChartChip = currentProposal.applied_chips.some(
+            (chip) => chip.type !== 'chart' && !excluded.has(buildProposalChipKey(chip)),
+        )
+        const hasUnchippedPatch =
+            currentProposal.applied_chips.every((chip) => chip.type === 'chart') &&
+            hasNonEmptyQueryPatch(currentProposal.patch)
+        const hasEffectiveQueryPatch = hasNonChartChip || hasStagedFilters || hasUnchippedPatch
+
+        const effectiveSpec =
+            chartPreviewOverride.value?.chart_proposal ?? currentProposal.chart_proposal ?? null
+        const effectivePreview =
+            chartPreviewOverride.value?.chart_preview ?? currentProposal.chart_preview ?? null
+        const chartChip = currentProposal.applied_chips.find((chip) => chip.type === 'chart')
+        const isChartExcluded = chartChip
+            ? excluded.has(buildProposalChipKey(chartChip))
+            : effectiveSpec
+              ? excluded.has(`chart:${effectiveSpec.key}`)
+              : false
+        const activeChartEntry: ComposedAiChartEntry | null =
+            effectiveSpec &&
+            effectivePreview &&
+            !isChartExcluded &&
+            effectivePreview.currency_status !== 'blocked'
+                ? { spec: effectiveSpec, preview: effectivePreview }
+                : null
+
+        if (!hasEffectiveQueryPatch && activeChartEntry === null) {
+            return
+        }
+
+        abortPreviewRequest()
         const currentState = options.queryState.value
         const snapshot = cloneQueryState(currentState)
         const mergeMode =
@@ -445,59 +741,118 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         const appliedPatch = buildAppliedPatch(
             currentProposal.patch,
             snapshot,
-            excludedChipKeys.value,
+            excluded,
             mergeMode,
             options.schema.value.default_sort,
             defaultTab,
         )
+        if (hasStagedFilters) {
+            appliedPatch.filters = cleanFilterMap({
+                ...(appliedPatch.filters ?? snapshot.filters),
+                ...stagedFilters,
+            })
+        }
 
-        previousStateSnapshot.value = snapshot
+        let nextChartSnapshot: AiChartSnapshot | null = null
+        let capturedPrevCharts: AiChartSnapshot | null = null
+        if (activeChartEntry !== null && options.getChartSnapshot && options.applyChartSnapshot) {
+            const prior = options.getChartSnapshot()
+            capturedPrevCharts = {
+                composedCharts: [...prior.composedCharts],
+                isChartsExpanded: prior.isChartsExpanded,
+            }
+            const withoutDup = prior.composedCharts.filter(
+                (entry) => entry.spec.key !== activeChartEntry.spec.key,
+            )
+            const combined = [...withoutDup, activeChartEntry]
+            const bounded =
+                combined.length > MAX_COMPOSED_CHARTS
+                    ? combined.slice(combined.length - MAX_COMPOSED_CHARTS)
+                    : combined
+            nextChartSnapshot = {
+                composedCharts: bounded,
+                isChartsExpanded: true,
+            }
+        }
+
+        previousStateSnapshot.value = hasEffectiveQueryPatch ? snapshot : null
+        previousChartSnapshot.value = capturedPrevCharts
         lastAppliedExplanation.value = currentProposal.explanation
         proposal.value = null
+        chartPreviewOverride.value = null
+        chartPreviewStatus.value = 'idle'
+        stagedChartFilters.value = {}
         excludedChipKeys.value = new Set()
         queryError.value = null
         queryErrorDetail.value = null
         queryStatus.value = 'applied'
 
-        options.applyQueryState(appliedPatch)
+        if (hasEffectiveQueryPatch) {
+            options.applyQueryState(appliedPatch)
+        }
+        if (nextChartSnapshot !== null && options.applyChartSnapshot) {
+            options.applyChartSnapshot(nextChartSnapshot)
+        }
     }
 
     function discardAiProposal(): void {
         abortQueryRequest()
+        abortPreviewRequest()
         proposal.value = null
+        chartPreviewOverride.value = null
+        chartPreviewStatus.value = 'idle'
+        stagedChartFilters.value = {}
         excludedChipKeys.value = new Set()
         queryError.value = null
         queryErrorDetail.value = null
-        queryStatus.value = previousStateSnapshot.value !== null ? 'applied' : 'idle'
+        queryStatus.value =
+            previousStateSnapshot.value !== null || previousChartSnapshot.value !== null
+                ? 'applied'
+                : 'idle'
     }
 
     function undoLastAiQuery(): void {
         const snapshot = previousStateSnapshot.value
-        if (!snapshot) {
+        const chartSnapshot = previousChartSnapshot.value
+        if (!snapshot && !chartSnapshot) {
             return
         }
 
-        const currentState = options.queryState.value
-        const restored = cloneQueryState(snapshot)
-        if (currentState.date_start !== undefined && snapshot.date_start === undefined) {
-            restored.date_start = undefined
-        }
-        if (currentState.date_end !== undefined && snapshot.date_end === undefined) {
-            restored.date_end = undefined
-        }
-        if (currentState.date_period !== undefined && snapshot.date_period === undefined) {
-            restored.date_period = undefined
-        }
-
+        abortPreviewRequest()
         previousStateSnapshot.value = null
+        previousChartSnapshot.value = null
         lastAppliedExplanation.value = null
         proposal.value = null
+        chartPreviewOverride.value = null
+        chartPreviewStatus.value = 'idle'
+        stagedChartFilters.value = {}
         excludedChipKeys.value = new Set()
         queryError.value = null
         queryErrorDetail.value = null
         queryStatus.value = 'idle'
 
-        options.applyQueryState(restored)
+        if (snapshot) {
+            const currentState = options.queryState.value
+            const restored = cloneQueryState(snapshot)
+            if (currentState.date_start !== undefined && snapshot.date_start === undefined) {
+                restored.date_start = undefined
+            }
+            if (currentState.date_end !== undefined && snapshot.date_end === undefined) {
+                restored.date_end = undefined
+            }
+            if (currentState.date_period !== undefined && snapshot.date_period === undefined) {
+                restored.date_period = undefined
+            }
+
+            options.applyQueryState(restored)
+        }
+
+        if (chartSnapshot && options.applyChartSnapshot) {
+            options.applyChartSnapshot({
+                composedCharts: [...chartSnapshot.composedCharts],
+                isChartsExpanded: chartSnapshot.isChartsExpanded,
+            })
+        }
     }
 
     async function requestAiSummary(
@@ -646,14 +1001,19 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
 
     function cancelAiRequests(): void {
         abortQueryRequest()
+        abortPreviewRequest()
+        abortAllChartResolves()
         abortSummaryRequest()
         abortImportRequest()
 
+        if (chartPreviewStatus.value === 'loading') {
+            chartPreviewStatus.value = 'idle'
+        }
         if (queryStatus.value === 'loading') {
             queryStatus.value =
                 proposal.value !== null
                     ? 'proposal'
-                    : previousStateSnapshot.value !== null
+                    : previousStateSnapshot.value !== null || previousChartSnapshot.value !== null
                       ? 'applied'
                       : 'idle'
         }
@@ -671,6 +1031,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
 
     return {
         canQuery,
+        canChartComposer,
         canSummarize,
         canImportAssist,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
@@ -678,6 +1039,10 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         proposal: proposal as Readonly<Ref<AiQueryProposalResponse | null>>,
         excludedChipKeys: excludedChipKeys as Readonly<Ref<ReadonlySet<string>>>,
         previousStateSnapshot: previousStateSnapshot as Readonly<Ref<TableQueryState | null>>,
+        previousChartSnapshot: previousChartSnapshot as Readonly<Ref<AiChartSnapshot | null>>,
+        stagedChartFilters: stagedChartFilters as Readonly<Ref<Record<string, FilterValue>>>,
+        chartPreviewStatus: chartPreviewStatus as Readonly<Ref<'idle' | 'loading' | 'error'>>,
+        chartPreviewOverride: chartPreviewOverride as Readonly<Ref<AiChartResolveResponse | null>>,
         lastAppliedExplanation: lastAppliedExplanation as Readonly<Ref<string | null>>,
         queryError: queryError as Readonly<Ref<string | null>>,
         queryErrorDetail: queryErrorDetail as Readonly<Ref<string | null>>,
@@ -695,6 +1060,8 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         applyAiProposal,
         discardAiProposal,
         undoLastAiQuery,
+        updateProposedChartSpec,
+        resolveChartForState,
         requestAiSummary,
         clearAiSummary,
         requestAiImportAssist,

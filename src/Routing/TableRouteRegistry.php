@@ -18,6 +18,7 @@ use ReflectionNamedType;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
+use Tabula\Ai\AiChartCapabilityGate;
 use Tabula\Ai\AiConfig;
 use Tabula\Exceptions\AmbiguousTableRouteException;
 use Tabula\Query\TablePrefill;
@@ -178,6 +179,7 @@ final class TableRouteRegistry
                 'filter.options' => 'filter_options',
                 'row.details' => 'row_details',
                 'ai.query' => 'ai_query',
+                'ai.chart_resolve' => 'ai_chart_resolve',
                 'ai.summarize' => 'ai_summarize',
                 'ai.import_assist' => 'ai_import_assist',
                 'scoped.get' => 'scoped',
@@ -204,6 +206,7 @@ final class TableRouteRegistry
             'row_details' => $urls['row_details'] ?? null,
             'scoped' => $urls['scoped'] ?? null,
             'ai_query' => $aiUrls['ai_query'],
+            'ai_chart_resolve' => $aiUrls['ai_chart_resolve'],
             'ai_summarize' => $aiUrls['ai_summarize'],
             'ai_import_assist' => $aiUrls['ai_import_assist'],
         ];
@@ -247,6 +250,7 @@ final class TableRouteRegistry
                 'filter.options' => 'filter_options',
                 'row.details' => 'row_details',
                 'ai.query' => 'ai_query',
+                'ai.chart_resolve' => 'ai_chart_resolve',
                 'ai.summarize' => 'ai_summarize',
                 'ai.import_assist' => 'ai_import_assist',
                 default => $short,
@@ -275,6 +279,7 @@ final class TableRouteRegistry
             'row_details' => $urls['row_details'] ?? null,
             'scoped' => $scopedTemplate,
             'ai_query' => $aiUrls['ai_query'],
+            'ai_chart_resolve' => $aiUrls['ai_chart_resolve'],
             'ai_summarize' => $aiUrls['ai_summarize'],
             'ai_import_assist' => $aiUrls['ai_import_assist'],
         ];
@@ -283,7 +288,7 @@ final class TableRouteRegistry
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, string>  $urls
-     * @return array{ai_query: string|null, ai_summarize: string|null, ai_import_assist: string|null}
+     * @return array{ai_query: string|null, ai_chart_resolve: string|null, ai_summarize: string|null, ai_import_assist: string|null}
      */
     private function resolveAiEndpointUrls(
         AbstractTable $table,
@@ -296,6 +301,7 @@ final class TableRouteRegistry
         if (! $aiConfig instanceof AiConfig) {
             return [
                 'ai_query' => null,
+                'ai_chart_resolve' => null,
                 'ai_summarize' => null,
                 'ai_import_assist' => null,
             ];
@@ -304,6 +310,9 @@ final class TableRouteRegistry
         $canQuery = isset($urls['ai_query'])
             && $aiConfig->allowsQuery()
             && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
+
+        $canChartResolve = isset($urls['ai_chart_resolve'])
+            && AiChartCapabilityGate::isEnabled($table, $config, $aiConfig, $request);
 
         $canSummarize = isset($urls['ai_summarize'])
             && $aiConfig->allowsSummarize()
@@ -315,6 +324,7 @@ final class TableRouteRegistry
 
         return [
             'ai_query' => $canQuery ? $urls['ai_query'] : null,
+            'ai_chart_resolve' => $canChartResolve ? $urls['ai_chart_resolve'] : null,
             'ai_summarize' => $canSummarize ? $urls['ai_summarize'] : null,
             'ai_import_assist' => $canImportAssist ? $urls['ai_import_assist'] : null,
         ];

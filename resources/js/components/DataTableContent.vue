@@ -608,7 +608,7 @@ function onRootKeydown(event: KeyboardEvent): void {
         />
 
         <TableChartStrip
-            v-if="tableState.schema.value.charts_enabled"
+            v-if="tableState.schema.value.charts_enabled || tableState.composedCharts.value.length > 0"
             :table="tableState"
             :ui="effectiveUi"
         >

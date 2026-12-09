@@ -76,6 +76,7 @@ import {
     cloneQueryState,
     isEmptyFilterValue,
     resetFingerprint,
+    toNonPaginatedQueryState,
 } from '../utils/queryState'
 import { sanitizeSafeUrl } from '../utils/url'
 import {
@@ -90,6 +91,7 @@ import {
 import type {
     ClipboardFormat,
     ClipboardScope,
+    ComposedAiChartEntry,
     SaveViewInput,
     ServerTableColumnMeta,
     ServerTableFeatures,
@@ -119,6 +121,9 @@ import type {
 } from '../types/state'
 import type { TransportConnection } from '../types/transport'
 import type {
+    AiChartPreviewPayload,
+    AiChartProposalSpec,
+    AiChartType,
     CreateSnapshotResponse,
     DeleteViewResponse,
     FilterOptionsResponse,
@@ -308,6 +313,21 @@ export function useServerTable<
     const isChartsExpanded = shallowRef<boolean>(
         initialSnapshot.schema.charts_enabled &&
             Object.keys(initialSnapshot.charts ?? {}).length > 0,
+    )
+    const composedCharts = shallowRef<readonly ComposedAiChartEntry[]>([])
+    const resolvedFingerprintByPreview = new WeakMap<AiChartPreviewPayload, string>()
+    let chartRefreshEpoch = 0
+    const chartAffectingFingerprint = computed<string>(() =>
+        JSON.stringify({
+            search: queryState.value.search,
+            filters: queryState.value.filters,
+            tab: queryState.value.tab,
+            filter_presets: queryState.value.filter_presets,
+            group_by: queryState.value.group_by,
+            date_start: queryState.value.date_start ?? null,
+            date_end: queryState.value.date_end ?? null,
+            date_period: queryState.value.date_period ?? null,
+        }),
     )
     const isCommandPaletteOpen = shallowRef(false)
     const localOrderedKeys = shallowRef<readonly string[] | null>(null)
@@ -1095,6 +1115,8 @@ export function useServerTable<
                 manuallyUnpinnedKeys.clear()
                 rowPinning.value = extractInitialRowPinning(nextInitial.data)
                 pinnedRowCache.value = extractInitialPinnedRowCache(nextInitial.data)
+                composedCharts.value = []
+                chartRefreshEpoch++
             }
             prevRowSnapshots =
                 options.flashUpdatedRows === false
@@ -1594,9 +1616,72 @@ export function useServerTable<
         applyQueryState: applyAiStatePatch,
         getImportMapping: () => tableImport.importState.value.mapping,
         setImportMapping: tableImport.setImportMapping,
+        getChartSnapshot: () => ({
+            composedCharts: composedCharts.value,
+            isChartsExpanded: isChartsExpanded.value,
+        }),
+        applyChartSnapshot: (snapshot) => {
+            const currentFingerprint = chartAffectingFingerprint.value
+            for (const entry of snapshot.composedCharts) {
+                if (!resolvedFingerprintByPreview.has(entry.preview)) {
+                    resolvedFingerprintByPreview.set(entry.preview, currentFingerprint)
+                }
+            }
+            composedCharts.value = snapshot.composedCharts
+            isChartsExpanded.value = snapshot.isChartsExpanded
+        },
         pluginTranslator: pluginContext.t,
         onError: options.onError,
     })
+
+    watch(
+        [chartAffectingFingerprint, isChartsExpanded],
+        ([fingerprint, expanded]) => {
+            if (!expanded || composedCharts.value.length === 0) {
+                return
+            }
+            const staleEntries = composedCharts.value.filter(
+                (entry) => resolvedFingerprintByPreview.get(entry.preview) !== fingerprint,
+            )
+            if (staleEntries.length === 0) {
+                return
+            }
+            const epoch = ++chartRefreshEpoch
+            const staleKeys = new Set(staleEntries.map((entry) => entry.spec.key))
+            composedCharts.value = composedCharts.value.map((entry) =>
+                staleKeys.has(entry.spec.key) ? { ...entry, isRefreshing: true } : entry,
+            )
+            const targetState = toNonPaginatedQueryState(queryState.value)
+
+            for (const entry of staleEntries) {
+                const originalKey = entry.spec.key
+                void ai.resolveChartForState(entry.spec, targetState).then((resolved) => {
+                    if (epoch !== chartRefreshEpoch) {
+                        return
+                    }
+                    if (!resolved) {
+                        composedCharts.value = composedCharts.value.map((current) =>
+                            current.spec.key === originalKey && current.isRefreshing
+                                ? { spec: current.spec, preview: current.preview }
+                                : current,
+                        )
+                        return
+                    }
+                    const nextSpec: AiChartProposalSpec = {
+                        ...resolved.chart_proposal,
+                        key: originalKey,
+                    }
+                    resolvedFingerprintByPreview.set(resolved.chart_preview, fingerprint)
+                    composedCharts.value = composedCharts.value.map((current) =>
+                        current.spec.key === originalKey
+                            ? { spec: nextSpec, preview: resolved.chart_preview }
+                            : current,
+                    )
+                })
+            }
+        },
+        { flush: 'post' },
+    )
 
     watch(error, (nextErr) => {
         if (nextErr) {
@@ -3843,6 +3928,58 @@ export function useServerTable<
         }
     }
 
+    function removeComposedChart(key: string): void {
+        const next = composedCharts.value.filter((entry) => entry.spec.key !== key)
+        if (next.length === composedCharts.value.length) {
+            return
+        }
+        composedCharts.value = next
+        if (next.length === 0 && !liveSchema.value.charts_enabled) {
+            isChartsExpanded.value = false
+        }
+    }
+
+    async function updateComposedChartType(
+        key: string,
+        nextType: AiChartType | 'pie',
+    ): Promise<void> {
+        const target = composedCharts.value.find((entry) => entry.spec.key === key)
+        if (!target) {
+            return
+        }
+        const targetSpec: AiChartProposalSpec = {
+            ...target.spec,
+            chart_type: nextType === 'pie' ? 'donut' : nextType,
+            pie_style: nextType === 'pie',
+        }
+        composedCharts.value = composedCharts.value.map((entry) =>
+            entry.spec.key === key ? { ...entry, isRefreshing: true } : entry,
+        )
+        const fingerprint = chartAffectingFingerprint.value
+        const resolved = await ai.resolveChartForState(
+            targetSpec,
+            toNonPaginatedQueryState(queryState.value),
+        )
+        if (!resolved) {
+            composedCharts.value = composedCharts.value.map((entry) =>
+                entry.spec.key === key && entry.isRefreshing
+                    ? { spec: entry.spec, preview: entry.preview }
+                    : entry,
+            )
+            return
+        }
+        const updatedSpec: AiChartProposalSpec = {
+            ...resolved.chart_proposal,
+            key,
+        }
+        resolvedFingerprintByPreview.set(resolved.chart_preview, fingerprint)
+        composedCharts.value = composedCharts.value.map((entry) =>
+            entry.spec.key === key
+                ? { spec: updatedSpec, preview: resolved.chart_preview }
+                : entry,
+        )
+    }
+
     const activeFilterPresets = computed<readonly string[]>(() => queryState.value.filter_presets)
 
     function toggleFilterPreset(key: string): void {
@@ -4367,8 +4504,11 @@ export function useServerTable<
         setGroupBy,
         groups,
         charts,
+        composedCharts: composedCharts as Readonly<Ref<readonly ComposedAiChartEntry[]>>,
         isChartsExpanded: isChartsExpanded as Readonly<Ref<boolean>>,
         toggleCharts,
+        removeComposedChart,
+        updateComposedChartType,
         activeFilterPresets,
         toggleFilterPreset,
         isBatchEditMode: batchEditing.isBatchEditMode,
