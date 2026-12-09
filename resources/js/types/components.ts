@@ -143,6 +143,8 @@ export type TableIconName =
     | 'sparkles'
     | 'barChart'
     | 'command'
+    | 'microphone'
+    | 'stop'
     | (string & {})
 
 export type TabulaIconEntry = Component
@@ -211,6 +213,8 @@ export interface DataTableUiClasses {
     aiBar?: string | undefined
     aiProposal?: string | undefined
     aiSummaryDrawer?: string | undefined
+    aiVoiceToggle?: string | undefined
+    aiVoiceStatus?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -523,6 +527,7 @@ export interface UseTableAiReturn {
     canQuery: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
+    canVoiceInput: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse | null>>
