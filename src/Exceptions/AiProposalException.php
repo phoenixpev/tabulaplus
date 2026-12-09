@@ -63,6 +63,161 @@ final class AiProposalException extends RuntimeException
         );
     }
 
+    /**
+     * @param  list<string>  $ambiguities
+     * @param  list<string>  $droppedFields
+     */
+    public static function simulationError(
+        string $message,
+        string $errorCode = 'ai_simulation_error',
+        array $ambiguities = [],
+        array $droppedFields = [],
+        ?string $provider = null,
+        ?string $model = null,
+        ?string $reason = null,
+        ?string $detail = null,
+    ): self {
+        return new self(
+            message: $message,
+            httpStatus: 422,
+            errorCode: $errorCode,
+            ambiguities: array_values(array_map('strval', $ambiguities)),
+            droppedFields: array_values(array_map('strval', $droppedFields)),
+            provider: $provider,
+            model: $model,
+            reason: $reason,
+            detail: $detail,
+        );
+    }
+
+    /**
+     * @param  list<string>  $ambiguities
+     * @param  list<string>  $droppedFields
+     */
+    public static function simulationNoColumns(
+        array $ambiguities = [],
+        array $droppedFields = [],
+        ?string $provider = null,
+        ?string $model = null,
+        ?string $detail = null,
+    ): self {
+        return self::simulationError(
+            message: 'No visible, non-sensitive numeric or money columns are available for What-If simulation.',
+            errorCode: 'ai_simulation_no_columns',
+            ambiguities: $ambiguities,
+            droppedFields: $droppedFields,
+            provider: $provider,
+            model: $model,
+            reason: 'no_simulatable_columns',
+            detail: $detail,
+        );
+    }
+
+    /**
+     * @param  list<string>  $ambiguities
+     * @param  list<string>  $droppedFields
+     */
+    public static function simulationInvalidTarget(
+        string $targetColumn = '',
+        array $ambiguities = [],
+        array $droppedFields = [],
+        ?string $provider = null,
+        ?string $model = null,
+        ?string $detail = null,
+    ): self {
+        $cleanTarget = mb_substr(trim($targetColumn), 0, 128);
+        $message = $cleanTarget !== ''
+            ? "Target column [{$cleanTarget}] is not authorized or eligible for What-If simulation."
+            : 'Target column is not authorized or eligible for What-If simulation.';
+
+        return self::simulationError(
+            message: $message,
+            errorCode: 'ai_simulation_invalid_target',
+            ambiguities: $ambiguities,
+            droppedFields: $droppedFields,
+            provider: $provider,
+            model: $model,
+            reason: 'invalid_target',
+            detail: $detail,
+        );
+    }
+
+    /**
+     * @param  list<string>  $ambiguities
+     * @param  list<string>  $droppedFields
+     */
+    public static function simulationInvalidOperation(
+        string $operation = '',
+        array $ambiguities = [],
+        array $droppedFields = [],
+        ?string $provider = null,
+        ?string $model = null,
+        ?string $detail = null,
+    ): self {
+        $cleanOp = mb_substr(trim($operation), 0, 64);
+        $message = $cleanOp !== ''
+            ? "Simulation operation [{$cleanOp}] is not supported."
+            : 'Simulation operation is not supported.';
+
+        return self::simulationError(
+            message: $message,
+            errorCode: 'ai_simulation_invalid_operation',
+            ambiguities: $ambiguities,
+            droppedFields: $droppedFields,
+            provider: $provider,
+            model: $model,
+            reason: 'invalid_operation',
+            detail: $detail,
+        );
+    }
+
+    /**
+     * @param  list<string>  $ambiguities
+     * @param  list<string>  $droppedFields
+     */
+    public static function simulationInvalidOperand(
+        string $message = 'Simulation operand is outside allowed bounds.',
+        array $ambiguities = [],
+        array $droppedFields = [],
+        ?string $provider = null,
+        ?string $model = null,
+        ?string $detail = null,
+    ): self {
+        return self::simulationError(
+            message: $message,
+            errorCode: 'ai_simulation_invalid_operand',
+            ambiguities: $ambiguities,
+            droppedFields: $droppedFields,
+            provider: $provider,
+            model: $model,
+            reason: 'invalid_operand',
+            detail: $detail,
+        );
+    }
+
+    /**
+     * @param  list<string>  $ambiguities
+     * @param  list<string>  $droppedFields
+     */
+    public static function simulationInvalidScope(
+        array $ambiguities = [],
+        array $droppedFields = [],
+        ?string $provider = null,
+        ?string $model = null,
+        ?string $detail = null,
+    ): self {
+        return self::simulationError(
+            message: 'Simulation scope filters are invalid or unauthorized.',
+            errorCode: 'ai_simulation_invalid_scope',
+            ambiguities: $ambiguities,
+            droppedFields: $droppedFields,
+            provider: $provider,
+            model: $model,
+            reason: 'invalid_scope',
+            detail: $detail,
+        );
+    }
+
     public static function driverError(
         string $message = '',
         ?Throwable $previous = null,
@@ -109,7 +264,7 @@ final class AiProposalException extends RuntimeException
     {
         $extra = [];
 
-        if ($this->errorCode === 'ai_proposal_empty') {
+        if ($this->errorCode === 'ai_proposal_empty' || str_starts_with($this->errorCode, 'ai_simulation_')) {
             $extra['ambiguities'] = $this->ambiguities;
             $extra['dropped_fields'] = $this->droppedFields;
         }

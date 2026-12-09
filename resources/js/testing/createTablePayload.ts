@@ -137,6 +137,7 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_summarize: false,
         ai_import_assist: false,
         ai_outlier_investigation: false,
+        ai_what_if_simulation: false,
     }
 }
 
@@ -735,6 +736,7 @@ export function createTablePayload(
         ai_summarize: '/tabula/test-table/ai/summarize',
         ai_import_assist: '/tabula/test-table/ai/import-assist',
         ai_investigate: '/tabula/test-table/ai/investigate',
+        ai_what_if: '/tabula/test-table/ai/what-if',
         ...(overrides.endpoints ?? {}),
     }
 

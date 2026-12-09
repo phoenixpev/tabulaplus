@@ -153,3 +153,6 @@ export const TableAiImportSuggestions = defineAsyncComponent(
 export const TableAiOutlierCards = defineAsyncComponent(
     () => import('@tabula/components/TableAiOutlierCards.vue'),
 )
+export const TableAiWhatIfDrawer = defineAsyncComponent(
+    () => import('@tabula/components/TableAiWhatIfDrawer.vue'),
+)

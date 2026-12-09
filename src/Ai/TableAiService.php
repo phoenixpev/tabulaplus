@@ -22,8 +22,12 @@ use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTokenUsage;
+use Tabula\Ai\DTO\AiWhatIfSimulationDriverResponse;
+use Tabula\Ai\DTO\AiWhatIfSimulationRequest;
+use Tabula\Ai\DTO\AiWhatIfSimulationResult;
 use Tabula\Contracts\OutlierInvestigationAiDriver;
 use Tabula\Contracts\TableAiDriver;
+use Tabula\Contracts\TableAiSimulationDriver;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Events\TableAiQueryExecuted;
 use Tabula\Exceptions\AiDriverUnavailableException;
@@ -75,6 +79,8 @@ final class TableAiService
         private readonly ?PreferenceManager $preferenceManager = null,
         ?AiOutlierProfiler $outlierProfiler = null,
         ?AiOutlierInvestigationValidator $outlierValidator = null,
+        private readonly ?AiWhatIfSimulationValidator $whatIfValidator = null,
+        private readonly ?AiWhatIfSimulationEngine $whatIfEngine = null,
     ) {
         $this->outlierProfiler = $outlierProfiler ?? new AiOutlierProfiler($this->engine, $this->sanitizer);
         $this->outlierValidator = $outlierValidator ?? new AiOutlierInvestigationValidator($this->proposalValidator, $this->engine);
@@ -865,6 +871,257 @@ final class TableAiService
         return $result;
     }
 
+    /**
+     * Translate or recalculate a read-only What-If impact simulation without mutating database state.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $rawCurrentState
+     * @param  array<string, mixed>|null  $specOverride
+     */
+    public function simulateWhatIf(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+        ?string $rawPrompt = null,
+        array $rawCurrentState = [],
+        ?array $specOverride = null,
+    ): AiWhatIfSimulationResult {
+        $start = hrtime(true);
+
+        AiWhatIfSimulationValidator::assertNoPrototypePollution($rawCurrentState, 'state');
+
+        if ($specOverride !== null) {
+            AiWhatIfSimulationValidator::assertNoPrototypePollution($specOverride, 'spec_override');
+        }
+
+        $actorId = $this->actorResolver->resolve($request);
+        $driverName = $this->aiManager->resolveDriverName($config);
+        $hasOverride = is_array($specOverride) && $specOverride !== [];
+
+        $prompt = $hasOverride
+            ? ($rawPrompt !== null && trim($this->stripControlBytes($rawPrompt)) !== ''
+                ? $this->sanitizePrompt($rawPrompt, $aiConfig, required: false)
+                : '')
+            : $this->sanitizePrompt((string) ($rawPrompt ?? ''), $aiConfig, required: true);
+
+        $promptHash = hash(
+            'sha256',
+            $hasOverride
+                ? (string) json_encode($specOverride, JSON_THROW_ON_ERROR)
+                : $prompt,
+        );
+
+        $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request);
+        $catalog = $this->sanitizer->buildWhatIfCatalog($table, $config, $aiConfig, $request);
+
+        if ($catalog->isEmpty()) {
+            $this->dispatchEvent($table, 'what_if_simulation', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw AiProposalException::simulationNoColumns();
+        }
+
+        $validator = $this->resolveWhatIfValidator();
+        $engine = $this->resolveWhatIfEngine();
+
+        if ($hasOverride) {
+            $driverResponse = $this->buildDriverResponseFromOverride($specOverride);
+
+            try {
+                $spec = $validator->validate(
+                    table: $table,
+                    config: $config,
+                    aiConfig: $aiConfig,
+                    schema: $schema,
+                    catalog: $catalog,
+                    response: $driverResponse,
+                    rawCurrentState: $rawCurrentState,
+                    request: $request,
+                    isOverride: true,
+                );
+            } catch (AiProposalException $e) {
+                $this->dispatchEvent($table, 'what_if_simulation', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, 'error', $request);
+
+                throw $e->withContext(
+                    provider: $e->provider ?? $driverName,
+                    model: $e->model ?? $this->resolveDriverModel($driverName),
+                );
+            }
+
+            $result = $engine->compute(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                schema: $schema,
+                catalog: $catalog,
+                spec: $spec,
+                request: $request,
+                cached: false,
+                usage: null,
+            );
+
+            $this->dispatchEvent(
+                table: $table,
+                capability: 'what_if_simulation',
+                driver: $driverName,
+                actorId: $actorId,
+                promptHash: $promptHash,
+                cacheHit: false,
+                startHrTime: $start,
+                droppedFields: $result->droppedFields,
+                usage: null,
+                status: 'ok',
+                request: $request,
+            );
+
+            return $result;
+        }
+
+        $driver = $this->resolveNonNullSimulationDriver($driverName, $table, $actorId, $promptHash, $start, $request);
+        $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
+
+        $cacheTtl = $aiConfig->getWhatIfSimulationCacheTtlSeconds();
+        $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
+        $cacheKey = $cacheRepo !== null
+            ? $this->buildWhatIfCacheKey(
+                table: $table,
+                driverName: $driverName,
+                schemaHash: $schema->schemaHash,
+                catalogHash: $catalog->catalogHash,
+                prompt: $prompt,
+                currentState: $currentState,
+                locale: $schema->locale,
+                timezone: $schema->timezone,
+                request: $request,
+            )
+            : null;
+
+        if ($cacheRepo !== null && $cacheKey !== null) {
+            $cachedPayload = $cacheRepo->get($cacheKey);
+
+            if (is_array($cachedPayload)) {
+                $cachedDriverResponse = $this->hydrateCachedWhatIfDriverResponse($cachedPayload);
+
+                $spec = $validator->validate(
+                    table: $table,
+                    config: $config,
+                    aiConfig: $aiConfig,
+                    schema: $schema,
+                    catalog: $catalog,
+                    response: $cachedDriverResponse,
+                    rawCurrentState: $rawCurrentState,
+                    request: $request,
+                );
+
+                $result = $engine->compute(
+                    table: $table,
+                    config: $config,
+                    aiConfig: $aiConfig,
+                    schema: $schema,
+                    catalog: $catalog,
+                    spec: $spec,
+                    request: $request,
+                    cached: true,
+                    usage: null,
+                );
+
+                $this->dispatchEvent(
+                    table: $table,
+                    capability: 'what_if_simulation',
+                    driver: $driverName,
+                    actorId: $actorId,
+                    promptHash: $promptHash,
+                    cacheHit: true,
+                    startHrTime: $start,
+                    droppedFields: $result->droppedFields,
+                    usage: null,
+                    status: 'ok',
+                    request: $request,
+                );
+
+                return $result;
+            }
+        }
+
+        $this->enforceDailyLimit($table, $aiConfig, 'what_if_simulation', $driverName, $actorId, $promptHash, $start, $request);
+
+        $simRequest = new AiWhatIfSimulationRequest(
+            tableName: $table->name(),
+            prompt: $prompt,
+            schema: $schema,
+            catalog: $catalog,
+            currentState: $currentState,
+            maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+        );
+
+        try {
+            $driverResponse = $driver->proposeWhatIfSimulation($simRequest);
+        } catch (AiDriverUnavailableException|AiRateLimitException|AiProposalException $e) {
+            $this->dispatchEvent($table, 'what_if_simulation', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (Throwable $e) {
+            $this->dispatchEvent($table, 'what_if_simulation', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $this->wrapDriverFailure($e, $driverName);
+        }
+
+        try {
+            $spec = $validator->validate(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                schema: $schema,
+                catalog: $catalog,
+                response: $driverResponse,
+                rawCurrentState: $rawCurrentState,
+                request: $request,
+            );
+        } catch (AiProposalException $e) {
+            $this->dispatchEvent($table, 'what_if_simulation', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, 'error', $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $driverResponse->model ?? $this->resolveDriverModel($driverName),
+            );
+        }
+
+        if ($cacheRepo !== null && $cacheKey !== null && $cacheTtl > 0) {
+            $cacheRepo->put($cacheKey, $this->serializeWhatIfDriverResponseForCache($driverResponse), now()->addSeconds($cacheTtl));
+        }
+
+        $result = $engine->compute(
+            table: $table,
+            config: $config,
+            aiConfig: $aiConfig,
+            schema: $schema,
+            catalog: $catalog,
+            spec: $spec,
+            request: $request,
+            cached: false,
+            usage: $driverResponse->usage,
+        );
+
+        $this->dispatchEvent(
+            table: $table,
+            capability: 'what_if_simulation',
+            driver: $driverName,
+            actorId: $actorId,
+            promptHash: $promptHash,
+            cacheHit: false,
+            startHrTime: $start,
+            droppedFields: $result->droppedFields,
+            usage: $result->usage,
+            status: 'ok',
+            request: $request,
+        );
+
+        return $result;
+    }
+
     public function sanitizePrompt(string $rawPrompt, AiConfig $aiConfig, bool $required = true): string
     {
         $clean = trim($this->stripControlBytes($rawPrompt));
@@ -948,6 +1205,99 @@ final class TableAiService
         }
 
         return $driver;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function resolveNonNullSimulationDriver(
+        string $driverName,
+        AbstractTable $table,
+        string $actorId,
+        string $promptHash,
+        int $startHrTime,
+        Request $request,
+    ): TableAiSimulationDriver {
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'what_if_simulation', $actorId, $promptHash, $startHrTime, $request);
+
+        if (! $driver instanceof TableAiSimulationDriver) {
+            $this->dispatchEvent($table, 'what_if_simulation', $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'error', $request);
+
+            throw AiDriverUnavailableException::unsupportedCapability(
+                driver: $driverName,
+                capability: 'what_if_simulation',
+                model: $this->resolveDriverModel($driverName),
+            );
+        }
+
+        return $driver;
+    }
+
+    private function resolveWhatIfValidator(): AiWhatIfSimulationValidator
+    {
+        return $this->whatIfValidator ?? new AiWhatIfSimulationValidator($this->requestValidator);
+    }
+
+    private function resolveWhatIfEngine(): AiWhatIfSimulationEngine
+    {
+        return $this->whatIfEngine ?? new AiWhatIfSimulationEngine($this->engine);
+    }
+
+    /**
+     * @param  array<string, mixed>  $specOverride
+     */
+    private function buildDriverResponseFromOverride(array $specOverride): AiWhatIfSimulationDriverResponse
+    {
+        /** @var array<string, mixed> $scopePatch */
+        $scopePatch = is_array($specOverride['scope_patch'] ?? null) ? $specOverride['scope_patch'] : [];
+
+        return new AiWhatIfSimulationDriverResponse(
+            targetColumn: is_string($specOverride['target_column'] ?? null) ? $specOverride['target_column'] : '',
+            operation: is_string($specOverride['operation'] ?? null) ? $specOverride['operation'] : '',
+            value: $this->toNumericScalar($specOverride['value'] ?? 0),
+            clampMin: array_key_exists('clamp_min', $specOverride) && $specOverride['clamp_min'] !== null
+                ? $this->toNumericScalar($specOverride['clamp_min'])
+                : null,
+            clampMax: array_key_exists('clamp_max', $specOverride) && $specOverride['clamp_max'] !== null
+                ? $this->toNumericScalar($specOverride['clamp_max'])
+                : null,
+            scopeApplication: is_string($specOverride['scope_application'] ?? null) ? $specOverride['scope_application'] : 'active_view',
+            scopePatch: $scopePatch,
+            groupBy: is_string($specOverride['group_by'] ?? null) && trim($specOverride['group_by']) !== ''
+                ? $specOverride['group_by']
+                : null,
+            scenarioLabel: is_string($specOverride['scenario_label'] ?? null) ? $specOverride['scenario_label'] : '',
+            explanation: '',
+            confidence: 1.0,
+            ambiguities: [],
+            usage: null,
+            model: null,
+        );
+    }
+
+    private function toNumericScalar(mixed $value): int|float
+    {
+        if (is_int($value) || is_float($value)) {
+            return $value;
+        }
+
+        if (is_string($value)) {
+            $trimmed = trim($value);
+
+            if ($trimmed !== '' && is_numeric($trimmed)) {
+                if (preg_match('/^-?\d+$/', $trimmed) === 1) {
+                    $asInt = (int) $trimmed;
+
+                    if ((string) $asInt === ltrim($trimmed, '+') || ($trimmed[0] === '-' && (string) $asInt === $trimmed)) {
+                        return $asInt;
+                    }
+                }
+
+                return (float) $trimmed;
+            }
+        }
+
+        return NAN;
     }
 
     /**
@@ -1145,6 +1495,43 @@ final class TableAiService
     }
 
     /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $currentState
+     */
+    private function buildWhatIfCacheKey(
+        AbstractTable $table,
+        string $driverName,
+        string $schemaHash,
+        string $catalogHash,
+        string $prompt,
+        array $currentState,
+        string $locale,
+        string $timezone,
+        Request $request,
+    ): string {
+        $stateForHash = $currentState;
+        unset($stateForHash['now']);
+
+        $components = [
+            'table_class' => $table::class,
+            'table_name' => $table->name(),
+            'capability' => 'what_if_spec',
+            'driver' => $driverName,
+            'actor_schema_hash' => $schemaHash,
+            'catalog_hash' => $catalogHash,
+            'tenant' => $this->resolveTenantScope($request),
+            'scope' => $table->context()->scopeToken(),
+            'route_params' => $table->context()->routeParameters(),
+            'prompt' => $prompt,
+            'context_state_hash' => hash('sha256', json_encode($stateForHash, JSON_THROW_ON_ERROR)),
+            'locale' => $locale,
+            'timezone' => $timezone,
+        ];
+
+        return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
+    }
+
+    /**
      * @param  array<mixed>  $value
      * @return array<mixed>
      */
@@ -1165,6 +1552,62 @@ final class TableAiService
         }
 
         return $normalized;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function serializeWhatIfDriverResponseForCache(AiWhatIfSimulationDriverResponse $response): array
+    {
+        return [
+            'target_column' => $response->targetColumn,
+            'operation' => $response->operation,
+            'value' => $response->value,
+            'clamp_min' => $response->clampMin,
+            'clamp_max' => $response->clampMax,
+            'scope_application' => $response->scopeApplication,
+            'scope_patch' => $response->scopePatch,
+            'group_by' => $response->groupBy,
+            'scenario_label' => $response->scenarioLabel,
+            'explanation' => $response->explanation,
+            'confidence' => $response->confidence,
+            'ambiguities' => $response->ambiguities,
+            'model' => $response->model,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $cachedPayload
+     */
+    private function hydrateCachedWhatIfDriverResponse(array $cachedPayload): AiWhatIfSimulationDriverResponse
+    {
+        /** @var array<string, mixed> $scopePatch */
+        $scopePatch = is_array($cachedPayload['scope_patch'] ?? null) ? $cachedPayload['scope_patch'] : [];
+        /** @var list<string> $ambiguities */
+        $ambiguities = is_array($cachedPayload['ambiguities'] ?? null)
+            ? array_values(array_map('strval', $cachedPayload['ambiguities']))
+            : [];
+
+        return new AiWhatIfSimulationDriverResponse(
+            targetColumn: is_string($cachedPayload['target_column'] ?? null) ? $cachedPayload['target_column'] : '',
+            operation: is_string($cachedPayload['operation'] ?? null) ? $cachedPayload['operation'] : '',
+            value: $this->toNumericScalar($cachedPayload['value'] ?? 0),
+            clampMin: array_key_exists('clamp_min', $cachedPayload) && $cachedPayload['clamp_min'] !== null
+                ? $this->toNumericScalar($cachedPayload['clamp_min'])
+                : null,
+            clampMax: array_key_exists('clamp_max', $cachedPayload) && $cachedPayload['clamp_max'] !== null
+                ? $this->toNumericScalar($cachedPayload['clamp_max'])
+                : null,
+            scopeApplication: is_string($cachedPayload['scope_application'] ?? null) ? $cachedPayload['scope_application'] : 'active_view',
+            scopePatch: $scopePatch,
+            groupBy: is_string($cachedPayload['group_by'] ?? null) && $cachedPayload['group_by'] !== '' ? $cachedPayload['group_by'] : null,
+            scenarioLabel: is_string($cachedPayload['scenario_label'] ?? null) ? $cachedPayload['scenario_label'] : '',
+            explanation: is_string($cachedPayload['explanation'] ?? null) ? $cachedPayload['explanation'] : '',
+            confidence: is_numeric($cachedPayload['confidence'] ?? null) ? (float) $cachedPayload['confidence'] : 1.0,
+            ambiguities: $ambiguities,
+            usage: null,
+            model: is_string($cachedPayload['model'] ?? null) ? $cachedPayload['model'] : null,
+        );
     }
 
     private function resolveTenantScope(Request $request): ?string
@@ -1314,7 +1757,7 @@ final class TableAiService
 
     /**
      * @param  AbstractTable<mixed>  $table
-     * @param  'query'|'summarize'|'import_assist'|'outlier_investigation'  $capability
+     * @param  'query'|'summarize'|'import_assist'|'outlier_investigation'|'what_if_simulation'  $capability
      * @param  list<string>  $droppedFields
      * @param  'ok'|'empty'|'error'|'rate_limited'  $status
      */
