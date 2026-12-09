@@ -22,6 +22,7 @@ use Tabula\Http\Controllers\TablePageController;
 use Tabula\Http\Controllers\TableRowDetailController;
 use Tabula\Http\Controllers\TableSetController;
 use Tabula\Http\Controllers\TableSubTableController;
+use Tabula\Http\Controllers\TableTreeChildrenController;
 use Tabula\Query\TablePrefill;
 use Tabula\Support\ContainerConfig;
 
@@ -244,6 +245,7 @@ final class PendingTableRoute
         $importStatusUri = "{$importUri}/{importId}";
         $filterOptionsUri = $baseUri === '' ? 'filters/{filter}/options' : "{$baseUri}/filters/{filter}/options";
         $rowDetailsUri = $baseUri === '' ? 'row/{rowKey}/details' : "{$baseUri}/row/{rowKey}/details";
+        $treeChildrenUri = $baseUri === '' ? 'tree/{rowKey}/children' : "{$baseUri}/tree/{rowKey}/children";
         $scopedUri = $baseUri === '' ? 'scoped/{scope}' : "{$baseUri}/scoped/{scope}";
 
         $enabled = $this->resolveEnabledEndpoints();
@@ -275,6 +277,7 @@ final class PendingTableRoute
             $importStatusUri,
             $filterOptionsUri,
             $rowDetailsUri,
+            $treeChildrenUri,
             $scopedUri,
             $getThrottle,
             &$endpoints,
@@ -389,6 +392,12 @@ final class PendingTableRoute
                 $endpoints['row.details'] = (string) $rowDetailsRoute->getName();
             }
 
+            if ($enabled['tree.children']) {
+                $treeChildrenRoute = $this->router->get($treeChildrenUri, TableTreeChildrenController::class)->name('tree.children');
+                $this->applyRouteOptions($treeChildrenRoute, 'tree.children', $getThrottle);
+                $endpoints['tree.children'] = (string) $treeChildrenRoute->getName();
+            }
+
             $this->registerScopedRoutes($scopedUri, $enabled, $getThrottle, $endpoints);
         });
 
@@ -440,6 +449,7 @@ final class PendingTableRoute
             'scoped.import.status' => ['get', "{$scopedUri}/import/{importId}", 'importStatus'],
             'scoped.filter.options' => ['get', "{$scopedUri}/filters/{filter}/options", 'filterOptions'],
             'scoped.row.details' => ['get', "{$scopedUri}/row/{rowKey}/details", 'rowDetails'],
+            'scoped.tree.children' => ['get', "{$scopedUri}/tree/{rowKey}/children", 'treeChildren'],
         ];
 
         foreach ($definitions as $key => [$method, $uri, $actionMethod]) {
@@ -480,6 +490,7 @@ final class PendingTableRoute
             'import.status' => true,
             'filter.options' => true,
             'row.details' => true,
+            'tree.children' => true,
             'scoped.get' => true,
             'scoped.set' => true,
             'scoped.lock.release' => true,
@@ -496,6 +507,7 @@ final class PendingTableRoute
             'scoped.import.status' => true,
             'scoped.filter.options' => true,
             'scoped.row.details' => true,
+            'scoped.tree.children' => true,
         ];
 
         if ($this->only !== null) {
@@ -506,6 +518,7 @@ final class PendingTableRoute
             $enabled['lock.release'] = $enabled['set'] || in_array('lock.release', $this->only, true);
             $enabled['filter.options'] = in_array('filter.options', $this->only, true);
             $enabled['row.details'] = in_array('row.details', $this->only, true);
+            $enabled['tree.children'] = in_array('tree.children', $this->only, true);
 
             $actionGroupEnabled = in_array('action', $this->only, true);
             $enabled['action'] = $actionGroupEnabled;
@@ -599,7 +612,7 @@ final class PendingTableRoute
             $enabled['scoped.import.status'] = false;
         }
 
-        foreach (['import.template', 'import.preview', 'import.errors', 'import.status', 'filter.options', 'row.details'] as $sub) {
+        foreach (['import.template', 'import.preview', 'import.errors', 'import.status', 'filter.options', 'row.details', 'tree.children'] as $sub) {
             if (in_array($sub, $this->except, true)) {
                 $enabled[$sub] = false;
             }
@@ -671,7 +684,7 @@ final class PendingTableRoute
             $route->scopeBindings();
         }
 
-        if (in_array($endpoint, ['get', 'scoped.get'], true) && $getThrottle !== null) {
+        if (in_array($endpoint, ['get', 'scoped.get', 'tree.children', 'scoped.tree.children'], true) && $getThrottle !== null) {
             $route->middleware("throttle:{$getThrottle}");
         }
 

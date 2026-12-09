@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
@@ -54,6 +55,7 @@ use Tabula\Support\ContainerConfig;
 use Tabula\Support\FriendlyValidationMessages;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
+use Tabula\Tree\TreeReparentService;
 use Tabula\Views\ColumnPreferences;
 use Tabula\Views\Modes\CalendarView;
 use Tabula\Views\Modes\KanbanView;
@@ -80,6 +82,7 @@ final class TableSetController
         private readonly ?StateManager $stateManager = null,
         private readonly ?SnapshotManager $snapshotManager = null,
         private readonly ?RowLockManager $rowLocks = null,
+        private readonly ?TreeReparentService $treeReparentService = null,
     ) {}
 
     public function __invoke(Request $request): Response|Responsable
@@ -117,6 +120,7 @@ final class TableSetController
             'batch_component_interaction',
             'view_mode_action',
             'create_row',
+            'reparent_row',
             'acquire_lock',
             'heartbeat_lock',
             'release_lock',
@@ -145,6 +149,7 @@ final class TableSetController
                 'batch_component_interaction' => $this->handleBatchComponentInteraction($table, $config, $builder, $request),
                 'view_mode_action' => $this->handleViewModeAction($table, $config, $builder, $request),
                 'create_row' => $this->handleCreateRow($table, $config, $request),
+                'reparent_row' => $this->resolveTreeReparentService()->handleReparent($table, $config, $builder, $request),
                 'acquire_lock' => $this->handleAcquireLock($table, $config, $request),
                 'heartbeat_lock' => $this->handleHeartbeatLock($table, $config, $request),
                 'release_lock' => $this->handleReleaseLock($table, $config, $request),
@@ -305,6 +310,8 @@ final class TableSetController
         }
 
         $serializedRow = null;
+        $treeView = TreeReparentService::resolveAuthorizedTreeView($builder, $request);
+        $reloadedModel = null;
 
         if ($result->getRefresh() === 'row' && $result->getRow() !== null) {
             $rowModel = $result->getRow();
@@ -312,12 +319,39 @@ final class TableSetController
             if ($rowModel instanceof Model) {
                 $reloaded = $this->loadScopedModel($table, $config, $rowModel->getAttribute($config->getRowKey()), $request, $builder);
                 $rowModel = $reloaded ?? $rowModel;
+                $reloadedModel = $rowModel;
             }
 
-            $serializedRow = $this->serializer->serializeRow($table, $config, $rowModel, $request);
+            if ($treeView !== null && $rowModel instanceof Model) {
+                $serializedList = $this->resolveTreeReparentService()->serializeTreeModels(
+                    $table,
+                    $config,
+                    $builder,
+                    $treeView,
+                    new Collection([$rowModel]),
+                    $request,
+                );
+                $serializedRow = $serializedList[0] ?? $this->serializer->serializeRow($table, $config, $rowModel, $request);
+            } else {
+                $serializedRow = $this->serializer->serializeRow($table, $config, $rowModel, $request);
+            }
         }
 
-        return response()->json($result->toArray($serializedRow, $serializedUndo));
+        $responsePayload = $result->toArray($serializedRow, $serializedUndo);
+
+        if ($treeView !== null && $treeView->hasRollups()) {
+            $seedModel = $reloadedModel ?? $model;
+            $responsePayload['affected_rows'] = $this->resolveTreeReparentService()->resolveAffectedAncestorRows(
+                $table,
+                $config,
+                $builder,
+                $treeView,
+                [$seedModel],
+                $request,
+            );
+        }
+
+        return response()->json($responsePayload);
     }
 
     private function handleBatchComponentInteraction(AbstractTable $table, TableConfig $config, TableBuilder $builder, Request $request): Response
@@ -572,12 +606,31 @@ final class TableSetController
         }
 
         $updatedRows = $this->serializeTouchedRows($table, $config, $touchedIds, $request, $builder, $locks);
-
-        return response()->json([
+        $response = [
             'ok' => true,
             'updated_rows' => $updatedRows,
             'count' => count($updatedRows),
-        ]);
+        ];
+
+        $treeView = TreeReparentService::resolveAuthorizedTreeView($builder, $request);
+
+        if ($treeView !== null && $treeView->hasRollups() && $touchedIds !== []) {
+            $touchedModels = $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request, $builder);
+
+            if ($touchedModels !== []) {
+                $response['affected_rows'] = $this->resolveTreeReparentService()->resolveAffectedAncestorRows(
+                    $table,
+                    $config,
+                    $builder,
+                    $treeView,
+                    array_values($touchedModels),
+                    $request,
+                    array_values($touchedIds),
+                );
+            }
+        }
+
+        return response()->json($response);
     }
 
     /**
@@ -755,7 +808,7 @@ final class TableSetController
             throw $ex;
         }
 
-        return response()->json([
+        $response = [
             'ok' => $conflicts === [] && $cellErrors === [],
             'partial' => $conflicts !== [] || $cellErrors !== [],
             'updated_rows' => $updatedRows,
@@ -763,7 +816,27 @@ final class TableSetController
             'errors' => $validationErrors,
             'cell_errors' => $cellErrors,
             'conflicts' => $conflicts,
-        ]);
+        ];
+
+        $treeView = TreeReparentService::resolveAuthorizedTreeView($builder, $request);
+
+        if ($treeView !== null && $treeView->hasRollups() && $touchedIds !== []) {
+            $touchedModels = $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request, $builder);
+
+            if ($touchedModels !== []) {
+                $response['affected_rows'] = $this->resolveTreeReparentService()->resolveAffectedAncestorRows(
+                    $table,
+                    $config,
+                    $builder,
+                    $treeView,
+                    array_values($touchedModels),
+                    $request,
+                    array_values($touchedIds),
+                );
+            }
+        }
+
+        return response()->json($response);
     }
 
     /**
@@ -794,6 +867,20 @@ final class TableSetController
 
         if ($orderedModels === []) {
             return [];
+        }
+
+        $treeView = $builder !== null ? TreeReparentService::resolveAuthorizedTreeView($builder, $request) : null;
+
+        if ($treeView !== null) {
+            return $this->resolveTreeReparentService()->serializeTreeModels(
+                table: $table,
+                config: $config,
+                builder: $builder,
+                treeView: $treeView,
+                models: new Collection($orderedModels),
+                request: $request,
+                rowLockMap: $rowLockMap,
+            );
         }
 
         $state = new TableQueryState(
@@ -1310,6 +1397,8 @@ final class TableSetController
         }
 
         $serializedRow = null;
+        $treeView = TreeReparentService::resolveAuthorizedTreeView($builder, $request);
+        $reloadedModel = null;
 
         if ($result->getRefresh() === 'row' && $result->getRow() !== null) {
             $rowModel = $result->getRow();
@@ -1317,12 +1406,39 @@ final class TableSetController
             if ($rowModel instanceof Model) {
                 $reloaded = $this->loadScopedModel($table, $config, $rowModel->getAttribute($config->getRowKey()), $request, $builder);
                 $rowModel = $reloaded ?? $rowModel;
+                $reloadedModel = $rowModel;
             }
 
-            $serializedRow = $this->serializer->serializeRow($table, $config, $rowModel, $request);
+            if ($treeView !== null && $rowModel instanceof Model) {
+                $serializedList = $this->resolveTreeReparentService()->serializeTreeModels(
+                    $table,
+                    $config,
+                    $builder,
+                    $treeView,
+                    new Collection([$rowModel]),
+                    $request,
+                );
+                $serializedRow = $serializedList[0] ?? $this->serializer->serializeRow($table, $config, $rowModel, $request);
+            } else {
+                $serializedRow = $this->serializer->serializeRow($table, $config, $rowModel, $request);
+            }
         }
 
-        return response()->json($result->toArray($serializedRow, $serializedUndo));
+        $responsePayload = $result->toArray($serializedRow, $serializedUndo);
+
+        if ($treeView !== null && $treeView->hasRollups()) {
+            $seedModel = $reloadedModel ?? $model;
+            $responsePayload['affected_rows'] = $this->resolveTreeReparentService()->resolveAffectedAncestorRows(
+                $table,
+                $config,
+                $builder,
+                $treeView,
+                [$seedModel],
+                $request,
+            );
+        }
+
+        return response()->json($responsePayload);
     }
 
     /**
@@ -2196,6 +2312,19 @@ final class TableSetController
         return $container->bound(RowLockManager::class)
             ? $container->make(RowLockManager::class)
             : new RowLockManager($this->actorResolver);
+    }
+
+    private function resolveTreeReparentService(): TreeReparentService
+    {
+        if ($this->treeReparentService !== null) {
+            return $this->treeReparentService;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(TreeReparentService::class)
+            ? $container->make(TreeReparentService::class)
+            : new TreeReparentService($this->rowKeyEncoders, $this->serializer, $this->undoStore, $this->actorResolver);
     }
 
     private function checkRowLockResponse(

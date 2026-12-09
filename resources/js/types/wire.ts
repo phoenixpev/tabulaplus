@@ -5,6 +5,8 @@ import type {
     SemanticTone,
     TableDensity,
     TableSchema,
+    TreeLoadStrategy,
+    TreeRollupScope,
     WrapMode,
 } from './schema'
 import type {
@@ -33,6 +35,14 @@ export interface GridPaginationMeta {
     items_per_page: number
 }
 
+export interface TreePaginationMeta {
+    strategy: TreeLoadStrategy
+    max_depth: number
+    truncated: boolean
+    total_nodes?: number | null | undefined
+    matched_count?: number | null | undefined
+}
+
 export interface OffsetPaginationMeta {
     mode: 'offset'
     current_page: number
@@ -49,6 +59,7 @@ export interface OffsetPaginationMeta {
     has_previous: boolean
     date_window?: DateWindowMeta | null | undefined
     grid_pagination?: GridPaginationMeta | null | undefined
+    tree?: TreePaginationMeta | null | undefined
 }
 
 export interface SimplePaginationMeta {
@@ -67,6 +78,7 @@ export interface SimplePaginationMeta {
     has_previous: boolean
     date_window?: DateWindowMeta | null | undefined
     grid_pagination?: GridPaginationMeta | null | undefined
+    tree?: TreePaginationMeta | null | undefined
 }
 
 export interface CursorPaginationMeta {
@@ -85,6 +97,7 @@ export interface CursorPaginationMeta {
     has_previous: boolean
     date_window?: DateWindowMeta | null | undefined
     grid_pagination?: GridPaginationMeta | null | undefined
+    tree?: TreePaginationMeta | null | undefined
 }
 
 export interface VirtualRangeMeta {
@@ -110,6 +123,7 @@ export interface NonePaginationMeta {
     virtual?: VirtualRangeMeta | null | undefined
     date_window?: DateWindowMeta | null | undefined
     grid_pagination?: GridPaginationMeta | null | undefined
+    tree?: TreePaginationMeta | null | undefined
 }
 
 export type PaginationMeta =
@@ -205,6 +219,7 @@ export interface TableEndpoints {
     import: string | null
     filter_options: string | null
     row_details: string | null
+    tree_children?: string | null | undefined
     scoped: string | null
 }
 
@@ -231,6 +246,30 @@ export interface CellMetaEntry {
 
 export type CellMeta = CellMetaEntry
 
+export interface TreeRollupCellValue {
+    value: number | string | null
+    formatted?: string | null | undefined
+    aggregate: 'sum' | 'count' | 'min' | 'max' | 'avg' | 'custom'
+    label?: string | null | undefined
+    scope: TreeRollupScope
+}
+
+export interface TreeRowMeta {
+    parent_key: string | null
+    depth: number
+    has_children: boolean
+    children_count: number | null
+    is_leaf: boolean
+    expanded: boolean
+    matched: boolean
+    is_ancestor_context: boolean
+    depth_capped: boolean
+    can_reparent: boolean
+    can_accept_children: boolean
+    ancestor_keys?: readonly string[] | undefined
+    rollups?: Record<string, TreeRollupCellValue> | undefined
+}
+
 export interface TableRow<TCells extends Record<string, unknown> = Record<string, unknown>> {
     _key: string
     _ref?: string | null | undefined
@@ -249,6 +288,7 @@ export interface TableRow<TCells extends Record<string, unknown> = Record<string
     _interactions?: Record<string, readonly string[]> | undefined
     _component_props?: Record<string, Record<string, unknown>> | undefined
     _cell_meta?: Record<string, CellMetaEntry> | undefined
+    _tree?: TreeRowMeta | undefined
     cells: TCells
     meta: Record<string, unknown>
 }
@@ -339,6 +379,7 @@ export interface BatchComponentInteractionResponse<
     ok: boolean
     partial?: boolean | undefined
     updated_rows: TableRow<TCells>[]
+    affected_rows?: TableRow<TCells>[] | undefined
     count: number
     errors?: Record<string, string[]> | undefined
     cell_errors?: Record<string, string[]> | undefined
@@ -452,6 +493,14 @@ export type SetOperationPayload =
           operation: 'create_row'
           values: Record<string, unknown>
       }
+    | {
+          operation: 'reparent_row'
+          row_key: string
+          target_parent_key: string | null
+          position?: 'inside' | 'before' | 'after' | undefined
+          sibling_key?: string | null | undefined
+          version?: string | null | undefined
+      }
 
 export interface UndoTokenSchema {
     token: string
@@ -469,7 +518,35 @@ export interface ComponentInteractionResponse<
     message?: string | null | undefined
     refresh: 'row' | 'table' | 'none'
     row?: TableRow<TCells> | null | undefined
+    affected_rows?: TableRow<TCells>[] | undefined
     undo?: UndoTokenSchema | null | undefined
+    meta: Record<string, unknown>
+}
+
+export interface TreeChildrenResponse<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    parent_key: string
+    depth: number
+    data: TableRow<TCells>[]
+    meta: {
+        current_page: number
+        per_page: number
+        total: number | null
+        has_more: boolean
+    }
+}
+
+export interface ReparentRowResponse<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    ok: true
+    status: 'success' | 'info' | 'warning'
+    message: string | null
+    refresh: 'row' | 'table' | 'none'
+    row: TableRow<TCells> | null
+    affected_rows: TableRow<TCells>[]
+    undo: UndoTokenSchema | null
     meta: Record<string, unknown>
 }
 

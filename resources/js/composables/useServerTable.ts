@@ -56,6 +56,8 @@ import {
     buildRowDetailsUrl,
     buildTableGetUrl,
     generateIdempotencyKey,
+    registerServerTableRuntimeBridge,
+    type ExternalRowSource,
 } from '../transports/types'
 import {
     mergeColumnOrder,
@@ -903,6 +905,28 @@ export function useServerTable<
         }
     }
 
+    const externalRowSources = new Set<ExternalRowSource<TCells>>()
+    let keydownDelegate: ((event: KeyboardEvent) => boolean | void) | null = null
+
+    function findExternalRow(rowKey: string): TableRow<TCells> | undefined {
+        for (const source of externalRowSources) {
+            const match = source.findRow?.(rowKey)
+            if (match !== undefined) {
+                return match
+            }
+        }
+        return undefined
+    }
+
+    function notifyExternalRowSources(nextRows: readonly TableRow<TCells>[]): void {
+        if (nextRows.length === 0 || externalRowSources.size === 0) {
+            return
+        }
+        for (const source of externalRowSources) {
+            source.patchRows?.(nextRows)
+        }
+    }
+
     function patchRows(nextRows: readonly TableRow<TCells>[]): void {
         if (nextRows.length === 0) {
             return
@@ -919,6 +943,7 @@ export function useServerTable<
             updatesByKey.set(nextRow._key, nextRow)
         }
         applyPatchedRowsLocally(updatesByKey)
+        notifyExternalRowSources(nextRows)
     }
 
     const connection: TransportConnection<TableRow<TCells>> = {
@@ -930,6 +955,7 @@ export function useServerTable<
             }
             rawConnection.patchRow(rowKey, nextRow)
             applyPatchedRowsLocally(new Map([[rowKey, nextRow]]))
+            notifyExternalRowSources([nextRow])
         },
         patchRows,
         insertRow(row, position = 'top') {
@@ -1388,6 +1414,10 @@ export function useServerTable<
         )
     }
 
+    function findRowAcrossSources(rowKey: string): TableRow<TCells> | undefined {
+        return rows.value.find((row) => row._key === rowKey) ?? findExternalRow(rowKey)
+    }
+
     async function fetchRowDetailsInternal(
         rowKey: string,
         force = false,
@@ -1398,7 +1428,7 @@ export function useServerTable<
             return
         }
 
-        const existingRow = rows.value.find((row) => row._key === rowKey)
+        const existingRow = findRowAcrossSources(rowKey)
         const cached = rowDetailsCache.value[rowKey]
         const isVersionStale = isRowDetailVersionMismatch(cached, existingRow?._version ?? null)
         if (!force && cached !== undefined && !isVersionStale) {
@@ -1438,7 +1468,7 @@ export function useServerTable<
                 return
             }
             if (!bypassCache && connection.fetchRowDetails) {
-                const latestRow = rows.value.find((row) => row._key === rowKey)
+                const latestRow = findRowAcrossSources(rowKey)
                 if (isRowDetailVersionMismatch(detail, latestRow?._version ?? null)) {
                     detail = await connection.fetchRowDetails(url, controller.signal, { force: true })
                     if (detailControllers.get(rowKey) !== controller) {
@@ -1525,6 +1555,8 @@ export function useServerTable<
         transport: resolvedTransport,
         connection,
         precognitionEnabled,
+        findExternalRow,
+        onExternalPatchRows: notifyExternalRowSources,
         onUndoToken: tableActions.registerUndoToast,
         onInteractionResult: options.onInteractionResult,
         onInteractionError: options.onInteractionError,
@@ -1533,6 +1565,7 @@ export function useServerTable<
     const batchEditing = useBatchCellEditing<TCells>({
         schema,
         rows,
+        findExternalRow,
         pluginTranslator: pluginContext.t,
         clearCellError: interactions.clearCellError,
         invokeBatchCellInteractions: interactions.invokeBatchCellInteractions,
@@ -1543,6 +1576,7 @@ export function useServerTable<
         schema,
         endpoints,
         rows,
+        findExternalRow,
         transport: resolvedTransport,
     })
 
@@ -2956,7 +2990,7 @@ export function useServerTable<
                 return
             }
             if (focusedKey !== null) {
-                const focused = rows.value.find((row) => row._key === focusedKey) ?? null
+                const focused = findRowAcrossSources(focusedKey) ?? null
                 if (focused) {
                     tableLinkBus.publish(tableName, focused)
                     hasPublishedLinkSelection = true
@@ -3307,6 +3341,10 @@ export function useServerTable<
         event: KeyboardEvent,
         navOptions?: { focusSearch?: () => void },
     ): void {
+        if (event.defaultPrevented) {
+            return
+        }
+
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
             if (
                 liveSchema.value.command_palette === true ||
@@ -3355,6 +3393,10 @@ export function useServerTable<
                 )
                 input?.focus()
             }
+            return
+        }
+
+        if (keydownDelegate?.(event) === true) {
             return
         }
 
@@ -4405,6 +4447,31 @@ export function useServerTable<
             return () => {
                 if (registeredScroller === scroller) {
                     registeredScroller = null
+                }
+            }
+        },
+    })
+
+    registerServerTableRuntimeBridge<TCells>(result, {
+        endpoints,
+        httpClient,
+        transport: resolvedTransport,
+        patchRows,
+        refresh: (refreshOptions) => connection.refresh(refreshOptions),
+        registerUndoToast: tableActions.registerUndoToast,
+        pushActionToast: tableActions.pushActionToast,
+        setRowsSelection: tableActions.setRowsSelection,
+        registerExternalRowSource(source) {
+            externalRowSources.add(source)
+            return () => {
+                externalRowSources.delete(source)
+            }
+        },
+        registerKeydownDelegate(delegate) {
+            keydownDelegate = delegate
+            return () => {
+                if (keydownDelegate === delegate) {
+                    keydownDelegate = null
                 }
             }
         },

@@ -29,6 +29,7 @@ use Tabula\Security\TableGuardrails;
 use Tabula\Summaries\Summarizer;
 use Tabula\Support\ContainerConfig;
 use Tabula\Support\ScalarNormalizer;
+use Tabula\Views\Modes\TreeGridView;
 use Throwable;
 
 /**
@@ -257,6 +258,8 @@ class TableConfig
     private ?string $rowActionsMenuLabel = null;
 
     private string $rowActionsMenuTriggerStyle = 'ellipsis';
+
+    private ?TreeGridView $treeView = null;
 
     private string $urlHistoryMode;
 
@@ -1546,6 +1549,26 @@ class TableConfig
     public function getCacheStore(): ?string
     {
         return $this->cacheStore;
+    }
+
+    public function tree(TreeGridView|Closure $tree): self
+    {
+        if ($tree instanceof Closure) {
+            $instance = $this->treeView !== null ? clone $this->treeView : TreeGridView::make();
+            $result = $tree($instance);
+            $this->treeView = $result instanceof TreeGridView ? $result : $instance;
+
+            return $this;
+        }
+
+        $this->treeView = $tree;
+
+        return $this;
+    }
+
+    public function getTreeView(): ?TreeGridView
+    {
+        return $this->treeView;
     }
 
     private function configString(?ConfigRepository $config, string $key, string $default): string

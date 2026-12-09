@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tabula\Query;
 
 use Tabula\Contracts\DataSourceResult;
+use Tabula\Tree\TreeExecutionState;
 
 /**
  * Typed result returned by TableQueryEngine::execute().
@@ -27,5 +28,6 @@ final readonly class TableExecutionResult
         public array $charts = [],
         public ?array $debug = null,
         public array $tabCounts = [],
+        public ?TreeExecutionState $treeState = null,
     ) {}
 }

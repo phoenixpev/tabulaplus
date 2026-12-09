@@ -81,6 +81,7 @@ describe('M5.1 & M5.2: Lazy View Modes, Charts Strip, QueryBuilderFilter & Serve
             'tabula:view-calendar',
             'tabula:view-timeline',
             'tabula:view-map',
+            'tabula:view-tree',
         ])
 
         const CustomInvoiceStrip = defineComponent({

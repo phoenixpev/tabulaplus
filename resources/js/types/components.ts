@@ -778,6 +778,10 @@ export interface ViewModeComponentProps<
     resolveCellComponent: (col: ColumnSchema) => Component | null
     invokeCellInteraction: UseServerTableReturn<TCells>['invokeCellInteraction']
     triggerRowAction: UseServerTableReturn<TCells>['triggerRowAction']
+    components?: Record<string, TableComponentEntry> | undefined
+    ui?: DataTableUiClasses | undefined
+    topScrollbar?: boolean | undefined
+    maxHeight?: string | number | null | undefined
 }
 
 export interface CellSlotProps<

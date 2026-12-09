@@ -48,9 +48,11 @@ use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\TabulaManager;
+use Tabula\Tree\TreeExecutionState;
 use Tabula\Views\ColumnPreferences;
 use Tabula\Views\Modes\TableView;
 use Tabula\Views\Modes\TableViewMode;
+use Tabula\Views\Modes\TreeGridView;
 use Throwable;
 use WeakMap;
 
@@ -120,6 +122,7 @@ final class TablePayloadSerializer
             builder: $builder,
             visibleColumns: $context->visibleColumns,
             visibleFilters: $context->visibleFilters,
+            endpoint: $context->endpoint,
         );
         $schema = $resolvedSchema['schema'];
         $schemaHash = $resolvedSchema['hash'];
@@ -200,6 +203,7 @@ final class TablePayloadSerializer
         ?TableBuilder $builder = null,
         ?array $visibleColumns = null,
         ?array $visibleFilters = null,
+        ?string $endpoint = null,
     ): array {
         self::$schemaCache ??= new WeakMap;
 
@@ -253,6 +257,7 @@ final class TablePayloadSerializer
             $colSig,
             $filterSig,
             $asyncFilterHash,
+            $endpoint === 'embed' ? 'embed' : '',
         ]);
 
         $bucket = self::$schemaCache[$request] ?? [];
@@ -264,7 +269,7 @@ final class TablePayloadSerializer
             ];
         }
 
-        $schema = $this->buildSchema($table, $config, $builder, $state, $visibleColumns, $visibleFilters, $request);
+        $schema = $this->buildSchema($table, $config, $builder, $state, $visibleColumns, $visibleFilters, $request, $endpoint);
         $hash = hash('sha256', json_encode($schema, JSON_THROW_ON_ERROR));
 
         $bucket = self::$schemaCache[$request] ?? [];
@@ -298,11 +303,23 @@ final class TablePayloadSerializer
         $sensitiveKeys = [];
         $sensitiveAttributes = [];
         $sensitiveChartKeys = [];
+        $sensitiveRollupKeys = [];
+
+        $treeView = null;
+
+        foreach ($builder->viewModes() as $viewMode) {
+            if ($viewMode instanceof TreeGridView && $viewMode->isAuthorized($request)) {
+                $treeView = $viewMode;
+
+                break;
+            }
+        }
 
         if ($config->shouldEmbedStripSensitiveColumns()) {
             $targets = TableQueryEngine::resolveSensitiveColumnTargets($builder);
             $sensitiveKeys = $targets['keys'];
             $sensitiveAttributes = $targets['attributes'];
+            $sensitiveRollupKeys = $sensitiveKeys;
 
             if ($sensitiveAttributes !== []) {
                 foreach ($builder->charts() as $chart) {
@@ -314,6 +331,19 @@ final class TablePayloadSerializer
                         || TableQueryEngine::matchesSensitiveTarget($chart->getAggregateColumn(), $sensitiveAttributes)
                         || TableQueryEngine::matchesSensitiveTarget($chart->getJsonPath(), $sensitiveAttributes)) {
                         $sensitiveChartKeys[$chart->getKey()] = true;
+                    }
+                }
+
+                foreach ($builder->viewModes() as $viewMode) {
+                    if (! $viewMode instanceof TreeGridView) {
+                        continue;
+                    }
+
+                    foreach ($viewMode->getRollups() as $rollupColKey => $rollupDef) {
+                        if (TableQueryEngine::matchesSensitiveTarget($rollupColKey, $sensitiveAttributes)
+                            || TableQueryEngine::matchesSensitiveTarget($rollupDef->getSourceColumn(), $sensitiveAttributes)) {
+                            $sensitiveRollupKeys[$rollupColKey] = true;
+                        }
                     }
                 }
             }
@@ -497,6 +527,15 @@ final class TablePayloadSerializer
                     if (array_key_exists('can_reschedule', $mode['props']) || $modeKey === 'calendar') {
                         $mode['props']['can_reschedule'] = false;
                     }
+
+                    if (array_key_exists('can_reparent', $mode['props']) || $modeKey === 'tree') {
+                        $mode['props']['can_reparent'] = false;
+
+                        if ($treeView instanceof TreeGridView && is_array($mode['props']['rollups'] ?? null)) {
+                            $authorizedTreeRollups = $treeView->resolveAuthorizedRollups($builder, $request, 'embed', $config);
+                            $mode['props']['rollups'] = array_intersect_key($mode['props']['rollups'], $authorizedTreeRollups);
+                        }
+                    }
                 }
                 unset($mode);
             }
@@ -573,6 +612,33 @@ final class TablePayloadSerializer
                 $row['_locked_by'] = null;
                 $row['_ref'] = null;
                 $row['_version'] = null;
+
+                if (is_array($row['_tree'] ?? null)) {
+                    $row['_tree']['can_reparent'] = false;
+
+                    if (is_array($row['_tree']['rollups'] ?? null)) {
+                        if ($treeView instanceof TreeGridView) {
+                            $row['_tree']['rollups'] = $treeView->filterAuthorizedRollupValues(
+                                $row['_tree']['rollups'],
+                                $builder,
+                                $request,
+                                'embed',
+                                $config,
+                            );
+                        }
+
+                        if ($sensitiveRollupKeys !== []) {
+                            foreach ($sensitiveRollupKeys as $sKey => $_) {
+                                unset($row['_tree']['rollups'][$sKey]);
+                            }
+                        }
+
+                        if ($row['_tree']['rollups'] === []) {
+                            unset($row['_tree']['rollups']);
+                        }
+                    }
+                }
+
                 $cleanedRows[] = $row;
             }
 
@@ -691,6 +757,7 @@ final class TablePayloadSerializer
             'import' => null,
             'filter_options' => null,
             'row_details' => null,
+            'tree_children' => null,
             'scoped' => null,
         ];
 
@@ -708,6 +775,7 @@ final class TablePayloadSerializer
         mixed $row,
         Request $request,
         ?TableQueryContext $context = null,
+        ?TreeExecutionState $treeState = null,
     ): array {
         $builder = TableBuilder::resolve($table, $config, $request);
         $visibleColumns = $context?->visibleColumns ?? array_values(array_filter(
@@ -741,6 +809,7 @@ final class TablePayloadSerializer
             actionAuthManyMaps: [],
             interactionAuthManyMaps: [],
             rowComponent: $table->rowComponent(),
+            treeState: $treeState,
         );
 
         return $this->serializeSingleRow(
@@ -768,6 +837,7 @@ final class TablePayloadSerializer
         Request $request,
         ?TableBuilder $builder = null,
         ?array $rowLockMap = null,
+        ?TreeExecutionState $treeState = null,
     ): array {
         $pageModels = $models instanceof Collection ? $models : Collection::make($models);
 
@@ -791,7 +861,7 @@ final class TablePayloadSerializer
             endpoint: 'set',
         );
 
-        return $this->serializeBatchRows($table, $config, $builder, $context, $pageModels, $request, rowLockMap: $rowLockMap);
+        return $this->serializeBatchRows($table, $config, $builder, $context, $pageModels, $request, rowLockMap: $rowLockMap, treeState: $treeState);
     }
 
     public function resolveRowVersion(TableConfig $config, mixed $row): ?string
@@ -831,6 +901,7 @@ final class TablePayloadSerializer
         array $visibleColumns,
         array $visibleFilters,
         Request $request,
+        ?string $endpoint = null,
     ): array {
         $searchConfig = $table->search();
         $rowComponent = $table->rowComponent();
@@ -1038,7 +1109,7 @@ final class TablePayloadSerializer
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',
             'timezone' => $state->timezone,
             'i18n' => [],
-            'view_modes' => $this->serializeViewModesSchema($builder, $request, $table, $config),
+            'view_modes' => $this->serializeViewModesSchema($builder, $request, $table, $config, $endpoint),
             'group_by_options' => $this->serializeGroupByOptionsSchema($builder, $request),
             'column_sets' => $columnSetSchemas,
             'charts_enabled' => $this->hasAuthorizedCharts($builder, $request),
@@ -1142,6 +1213,7 @@ final class TablePayloadSerializer
         Request $request,
         ?AbstractTable $table = null,
         ?TableConfig $config = null,
+        ?string $endpoint = null,
     ): array {
         $authorized = array_values(array_filter(
             $builder->viewModes(),
@@ -1163,7 +1235,15 @@ final class TablePayloadSerializer
         }
 
         return array_map(
-            static fn (TableViewMode $mode): array => $mode->toSchema($request, $mode->key() === $defaultKey, $table, $config),
+            static function (TableViewMode $mode) use ($request, $defaultKey, $table, $config, $endpoint, $builder): array {
+                $schema = $mode->toSchema($request, $mode->key() === $defaultKey, $table, $config);
+
+                if ($mode instanceof TreeGridView && $endpoint !== null) {
+                    $schema['props'] = $mode->schemaProps($request, $table, $config, $endpoint, $builder);
+                }
+
+                return $schema;
+            },
             $authorized,
         );
     }
@@ -1631,6 +1711,7 @@ final class TablePayloadSerializer
             pageModels: $execution->result->rows,
             request: $request,
             broadcastEnabled: $broadcastEnabled,
+            treeState: $execution->treeState,
         );
     }
 
@@ -1648,6 +1729,7 @@ final class TablePayloadSerializer
         Request $request,
         ?bool $broadcastEnabled = null,
         ?array $rowLockMap = null,
+        ?TreeExecutionState $treeState = null,
     ): array {
         if ($pageModels->isEmpty()) {
             return [];
@@ -1714,6 +1796,7 @@ final class TablePayloadSerializer
             rowComponent: $rowComponent,
             rowLockMap: $rowLockMap,
             broadcastEnabled: $broadcastEnabled,
+            treeState: $treeState,
         );
 
         $rows = [];
@@ -1740,6 +1823,8 @@ final class TablePayloadSerializer
      * @param  RowComponent<mixed>|null  $rowComponent
      * @param  array<string, array{user_id: string|int, name: string, expires_at: string}|null>|null  $rowLockMap
      * @return array{
+     *     builder: TableBuilder,
+     *     endpoint: string,
      *     encoder: RowKeyEncoder,
      *     tableName: string,
      *     tableScope: string,
@@ -1769,6 +1854,7 @@ final class TablePayloadSerializer
      *     rowActions: list<array{action: Action<mixed>, key: string, batchMap: array<string|int, bool>|null}>,
      *     bulkActions: list<Action<mixed>>,
      *     cohortBulkActions: list<Action<mixed>>,
+     *     treeState: TreeExecutionState|null,
      * }
      */
     private function buildRowContext(
@@ -1784,6 +1870,7 @@ final class TablePayloadSerializer
         ?RowComponent $rowComponent = null,
         ?array $rowLockMap = null,
         ?bool $broadcastEnabled = null,
+        ?TreeExecutionState $treeState = null,
     ): array {
         $columns = [];
 
@@ -1854,6 +1941,8 @@ final class TablePayloadSerializer
             : CarbonImmutable::now($timezone);
 
         return [
+            'builder' => $builder,
+            'endpoint' => $context->endpoint,
             'encoder' => $this->rowKeyEncoders->encoder($config->getRowKeyEncoder()),
             'tableName' => $table->name(),
             'tableScope' => $this->rowKeyEncoders->tableScope($table),
@@ -1878,11 +1967,14 @@ final class TablePayloadSerializer
             'rowActions' => $rowActionDescriptors,
             'bulkActions' => $bulkActions,
             'cohortBulkActions' => $cohortBulkActions,
+            'treeState' => $treeState,
         ];
     }
 
     /**
      * @param  array{
+     *     builder: TableBuilder,
+     *     endpoint: string,
      *     encoder: RowKeyEncoder,
      *     tableName: string,
      *     tableScope: string,
@@ -1912,6 +2004,7 @@ final class TablePayloadSerializer
      *     rowActions: list<array{action: Action<mixed>, key: string, batchMap: array<string|int, bool>|null}>,
      *     bulkActions: list<Action<mixed>>,
      *     cohortBulkActions: list<Action<mixed>>,
+     *     treeState: TreeExecutionState|null,
      * }  $rowCtx
      * @return array<string, mixed>
      */
@@ -2096,6 +2189,75 @@ final class TablePayloadSerializer
             'cells' => $cells,
             'meta' => [],
         ];
+
+        $treeState = $rowCtx['treeState'];
+
+        if ($treeState instanceof TreeExecutionState) {
+            $treeNode = $treeState->getNode($rawKey);
+
+            if ($treeNode !== null) {
+                $treeView = $treeState->view;
+                $parentRawId = $treeNode['parent_id'];
+                $parentKey = $parentRawId !== null
+                    ? $rowCtx['encoder']->encode(
+                        $parentRawId,
+                        $rowCtx['tableScope'],
+                        $rowCtx['routeScope'],
+                        $rowCtx['actorScope'],
+                    )
+                    : null;
+
+                $ancestorKeys = [];
+
+                foreach ($treeNode['ancestor_ids'] as $ancRawId) {
+                    $ancestorKeys[] = $rowCtx['encoder']->encode(
+                        $ancRawId,
+                        $rowCtx['tableScope'],
+                        $rowCtx['routeScope'],
+                        $rowCtx['actorScope'],
+                    );
+                }
+
+                $canReparent = $treeView->isReparentable()
+                    && PolicyResolver::authorizeTreeReparentForRow($treeView, $table, $config, $request, $row);
+                $canAcceptChildren = ! $treeNode['depth_capped']
+                    && $treeView->evaluatesAcceptChildren($row, $request);
+
+                $treeMeta = [
+                    'parent_key' => $parentKey,
+                    'depth' => $treeNode['depth'],
+                    'has_children' => $treeNode['has_children'],
+                    'children_count' => $treeNode['children_count'],
+                    'is_leaf' => ! $treeNode['has_children'],
+                    'expanded' => $treeNode['expanded'],
+                    'matched' => $treeNode['matched'],
+                    'is_ancestor_context' => $treeNode['is_ancestor_context'],
+                    'depth_capped' => $treeNode['depth_capped'],
+                    'can_reparent' => $canReparent,
+                    'can_accept_children' => $canAcceptChildren,
+                ];
+
+                if ($ancestorKeys !== []) {
+                    $treeMeta['ancestor_keys'] = $ancestorKeys;
+                }
+
+                if ($treeNode['rollups'] !== []) {
+                    $authorizedRollups = $treeView->filterAuthorizedRollupValues(
+                        $treeNode['rollups'],
+                        $rowCtx['builder'],
+                        $request,
+                        $rowCtx['endpoint'],
+                        $config,
+                    );
+
+                    if ($authorizedRollups !== []) {
+                        $treeMeta['rollups'] = $authorizedRollups;
+                    }
+                }
+
+                $serializedRow['_tree'] = $treeMeta;
+            }
+        }
 
         return $table->transformRow($serializedRow, $row, $context);
     }

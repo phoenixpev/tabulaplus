@@ -102,6 +102,19 @@ final class TableBuilder
 
         $this->columnSets = array_values($setsByKey);
         $this->viewModes = array_values($table->viewModes());
+
+        $configTree = $config->getTreeView();
+
+        if ($configTree !== null && ! $this->hasViewMode('tree')) {
+            $treeMode = clone $configTree;
+
+            if ($this->viewModes === []) {
+                $treeMode->default(true);
+            }
+
+            $this->viewModes[] = $treeMode;
+        }
+
         $this->groupByOptions = array_values($table->groupByOptions());
         $this->charts = array_values($table->charts());
         $this->filterPresets = array_values($table->filterPresets());
