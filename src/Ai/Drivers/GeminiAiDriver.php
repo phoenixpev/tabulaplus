@@ -15,6 +15,10 @@ use Tabula\Ai\DTO\AiActionRequest;
 use Tabula\Ai\DTO\AiBatchEditDriverResponse;
 use Tabula\Ai\DTO\AiBatchEditRequest;
 use Tabula\Ai\DTO\AiEditableColumnDescriptor;
+use Tabula\Ai\DTO\AiFormattingDriverResponse;
+use Tabula\Ai\DTO\AiFormattingRequest;
+use Tabula\Ai\DTO\AiFormulaDriverResponse;
+use Tabula\Ai\DTO\AiFormulaRequest;
 use Tabula\Ai\DTO\AiImportAssistDriverResponse;
 use Tabula\Ai\DTO\AiImportAssistRequest;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
@@ -22,8 +26,10 @@ use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTokenUsage;
+use Tabula\Contracts\ConditionalFormattingAiDriver;
 use Tabula\Contracts\TableAiActionDriver;
 use Tabula\Contracts\TableAiBatchEditDriver;
+use Tabula\Contracts\TableAiFormulaDriver;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\AiRateLimitException;
@@ -33,7 +39,7 @@ use Throwable;
 /**
  * Opt-in Google Gemini REST driver using x-goog-api-key authentication and structured Draft 2020-12 JSON schemas.
  */
-final readonly class GeminiAiDriver implements TableAiActionDriver, TableAiBatchEditDriver
+final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, TableAiActionDriver, TableAiBatchEditDriver, TableAiFormulaDriver
 {
     /** @var list<string> */
     private const array BLOCKED_FINISH_REASONS = [
@@ -491,6 +497,169 @@ final readonly class GeminiAiDriver implements TableAiActionDriver, TableAiBatch
             targetScope: $data['target_scope'],
             targetQuery: $targetQuery,
             edits: $edits,
+            explanation: $data['explanation'],
+            confidence: max(0.0, min(1.0, (float) $data['confidence'])),
+            ambiguities: $ambiguities,
+            usage: $result['usage'],
+            model: $result['model'],
+        );
+    }
+
+    public function proposeFormattingRules(AiFormattingRequest $request): AiFormattingDriverResponse
+    {
+        $systemText = implode("\n\n", [
+            'You are a schema-constrained conditional formatting rule author for a Tabula data table.',
+            'Translate the untrusted user prompt into valid ConditionalFormattingRule entries strictly adhering to the trusted schema below.',
+            'Rules:',
+            implode("\n", [
+                '1. Use ONLY field keys present in schema.fields and ONLY operators listed in that field\'s operators (for value_type: "literal") or column_compare_operators (for value_type: "column" when schema.allow_column_comparison is true).',
+                '2. Use ONLY allowlisted style tokens (tone OR palette, never both; never raw CSS, hex codes, or Tailwind classes). Map natural color requests to semantic tones or curated palettes (e.g. red -> tone "danger" or palette "rose", amber/yellow/orange -> tone "warning" or palette "amber", green -> tone "success" or palette "emerald", blue -> tone "info" or palette "sky").',
+                '3. Map relative age/date phrases to date operators rather than hardcoding stale dates when appropriate (e.g. older than 30 days -> "before" with current_date minus 30 days, or "in_last_days" / "within_days" / "is_today" / "is_past" / "is_future" matching schema.fields[*].operators and schema.current_date / schema.timezone).',
+                '4. Respect schema.fields[*].multiplier (align numeric threshold values to the field\'s value scale described in the schema).',
+                '5. Respect schema.allow_row_scope, schema.allow_cell_scope, schema.max_condition_depth, schema.max_predicates_per_rule, and max_proposed_rules. Never invent column names; if the prompt mentions a column not in schema.fields, omit it and explain in ambiguities.',
+            ]),
+            'Trusted formatting context: '.$this->encodeJson([
+                'table_name' => $request->tableName,
+                'merge_mode' => $request->mergeMode,
+                'max_proposed_rules' => $request->maxProposedRules,
+                'schema' => $request->schema->toArray(),
+            ]),
+        ]);
+
+        $userText = $this->encodeJson([
+            'prompt' => $request->prompt,
+            'merge_mode' => $request->mergeMode,
+            'existing_rules' => $request->existingRules,
+        ]);
+
+        $result = $this->requestStructuredOutput(
+            systemText: $systemText,
+            userText: $userText,
+            responseJsonSchema: $request->schema->toOutputJsonSchema($request->maxProposedRules),
+            requestMaxOutputTokens: $request->maxOutputTokens,
+        );
+
+        $data = $result['data'];
+
+        if (! array_key_exists('proposed_rules', $data)
+            || ! is_array($data['proposed_rules'])
+            || ! array_key_exists('explanation', $data)
+            || ! is_string($data['explanation'])
+            || ! array_key_exists('confidence', $data)
+            || ! is_numeric($data['confidence'])
+            || ! array_key_exists('ambiguities', $data)
+            || ! is_array($data['ambiguities'])
+        ) {
+            throw $this->invalidStructuredResponse($result['model'], 'Gemini formatting response is missing required fields.');
+        }
+
+        /** @var list<array<string, mixed>> $proposedRules */
+        $proposedRules = array_values(array_filter($data['proposed_rules'], 'is_array'));
+
+        $ambiguities = [];
+        foreach ($data['ambiguities'] as $item) {
+            if (is_scalar($item)) {
+                $ambiguities[] = (string) $item;
+            }
+        }
+
+        return new AiFormattingDriverResponse(
+            proposedRules: $proposedRules,
+            explanation: $data['explanation'],
+            confidence: max(0.0, min(1.0, (float) $data['confidence'])),
+            ambiguities: $ambiguities,
+            usage: $result['usage'],
+            model: $result['model'],
+        );
+    }
+
+    public function authorFormula(AiFormulaRequest $request): AiFormulaDriverResponse
+    {
+        $systemText = implode("\n\n", [
+            'You are a schema-constrained safe formula column author for a Tabula data table.',
+            'Translate the untrusted user prompt into a candidate calculated formula column definition constrained strictly to schema.formula_schema.',
+            'Rules:',
+            implode("\n", [
+                '1. Use ONLY column keys present in schema.formula_schema.referenceable_columns. Never invent keys or reference hidden, masked, or excluded columns.',
+                '2. Use ONLY functions listed in schema.formula_schema.functions (IF, COALESCE, ROUND, ABS, MIN, MAX, DAYS_BETWEEN, CONCAT, LOWER, UPPER) and standard operators (+, -, *, /, %, =, !=, <, <=, >, >=, AND, OR, NOT, ??).',
+                '3. Guard division denominators safely (e.g., IF(quantity > 0, total_price / quantity, NULL)) and stay within max_expression_length, max_ast_depth, and max_ast_nodes.',
+                '4. Choose appropriate format ("number" | "money" | "text" | "boolean" | "date"), decimals (0..6 for number/money, null otherwise), currency_code (uppercase 3-letter ISO-4217 code when format is "money", null otherwise), prefix, suffix, and set sql_sortable true ONLY when formula_schema.allow_sql_sort is true, CONCAT is unused, and every referenced column has sql_compilable true.',
+                '5. When existing_formula is provided in the user payload, refine it according to the user instruction while preserving unrelated formatting choices.',
+            ]),
+            'Trusted table context: '.$this->encodeJson([
+                'table_name' => $request->tableName,
+                'schema' => $request->schema->toArray(),
+            ]),
+        ]);
+
+        $userPayload = [
+            'prompt' => $request->prompt,
+        ];
+
+        if ($request->existingFormula !== null) {
+            $userPayload['existing_formula'] = $request->existingFormula;
+        }
+
+        $result = $this->requestStructuredOutput(
+            systemText: $systemText,
+            userText: $this->encodeJson($userPayload),
+            responseJsonSchema: $request->schema->toFormulaOutputJsonSchema(),
+            requestMaxOutputTokens: $request->maxOutputTokens,
+        );
+
+        $data = $result['data'];
+
+        if (! array_key_exists('label', $data)
+            || ! is_string($data['label'])
+            || ! array_key_exists('expression', $data)
+            || ! is_string($data['expression'])
+            || ! array_key_exists('format', $data)
+            || ! is_string($data['format'])
+            || ! array_key_exists('sql_sortable', $data)
+            || ! is_bool($data['sql_sortable'])
+            || ! array_key_exists('explanation', $data)
+            || ! is_string($data['explanation'])
+            || ! array_key_exists('confidence', $data)
+            || ! is_numeric($data['confidence'])
+            || ! array_key_exists('ambiguities', $data)
+            || ! is_array($data['ambiguities'])
+        ) {
+            throw $this->invalidStructuredResponse($result['model'], 'Gemini formula response is missing required fields.');
+        }
+
+        $decimals = null;
+
+        if (array_key_exists('decimals', $data) && $data['decimals'] !== null) {
+            if (! is_int($data['decimals']) && ! (is_float($data['decimals']) && floor($data['decimals']) === $data['decimals'])) {
+                throw $this->invalidStructuredResponse($result['model'], 'Gemini formula response has invalid decimals field.');
+            }
+
+            $decimals = (int) $data['decimals'];
+        }
+
+        foreach (['currency_code', 'prefix', 'suffix'] as $nullableStrField) {
+            if (array_key_exists($nullableStrField, $data) && $data[$nullableStrField] !== null && ! is_string($data[$nullableStrField])) {
+                throw $this->invalidStructuredResponse($result['model'], "Gemini formula response has invalid {$nullableStrField} field.");
+            }
+        }
+
+        $ambiguities = [];
+
+        foreach ($data['ambiguities'] as $item) {
+            if (is_scalar($item)) {
+                $ambiguities[] = (string) $item;
+            }
+        }
+
+        return new AiFormulaDriverResponse(
+            label: $data['label'],
+            expression: $data['expression'],
+            format: $data['format'],
+            decimals: $decimals,
+            currencyCode: $data['currency_code'] ?? null,
+            prefix: $data['prefix'] ?? null,
+            suffix: $data['suffix'] ?? null,
+            sqlSortable: $data['sql_sortable'],
             explanation: $data['explanation'],
             confidence: max(0.0, min(1.0, (float) $data['confidence'])),
             ambiguities: $ambiguities,

@@ -156,3 +156,15 @@ export const TableAiSummaryDrawer = defineAsyncComponent(
 export const TableAiImportSuggestions = defineAsyncComponent(
     () => import('@tabula/components/TableAiImportSuggestions.vue'),
 )
+export const TableAiFormattingPrompt = defineAsyncComponent(
+    () => import('@tabula/components/TableAiFormattingPrompt.vue'),
+)
+export const TableAiFormattingPreviewBanner = defineAsyncComponent(
+    () => import('@tabula/components/TableAiFormattingPreviewBanner.vue'),
+)
+export const TableAiFormulaPrompt = defineAsyncComponent(
+    () => import('@tabula/components/TableAiFormulaPrompt.vue'),
+)
+export const TableAiFormulaModal = defineAsyncComponent(
+    () => import('@tabula/components/TableAiFormulaModal.vue'),
+)

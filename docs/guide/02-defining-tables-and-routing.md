@@ -173,7 +173,9 @@ Every mounted `Route::table('/orders', OrdersTable::class)` registers the follow
 | `ai.action.propose` | `POST {uri}/ai/action/propose` | `TableAiController@proposeAction` (throttled via `tabula.routing.ai_action_propose_throttle` or `AiConfig::throttle()`; requires `AiConfig::actions(true)` or `bulkActions(true)` plus at least one `aiCallable()` function action) |
 | `ai.action.items` | `POST {uri}/ai/action/items` | `TableAiController@actionItems` (throttled via `tabula.routing.ai_action_items_throttle` or `AiConfig::throttle()`; paginated, searchable & zero-LLM refresh inspection for `tb_ai_act_` tokens) |
 | `ai.batch_edits` | `POST {uri}/ai/batch-edits` | `TableAiController@batchEdits` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
-| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `action`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details`, `ai.query`, `ai.summarize`, `ai.import_assist`, `ai.action.propose`, `ai.action.items`, `ai.batch_edits` |
+| `ai.conditional_formatting` | `POST {uri}/ai/conditional-formatting` | `TableAiController@conditionalFormatting` (dual-gated on `FEAT-06` + `AiConfig::conditionalFormatting(true)`, throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
+| `ai.formula` | `POST {uri}/ai/formula` | `TableAiController@formula` (dual-gated on formula config + `AiConfig::formulaColumns(true)`, throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
+| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `action`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details`, `ai.query`, `ai.summarize`, `ai.import_assist`, `ai.action.propose`, `ai.action.items`, `ai.batch_edits`, `ai.conditional_formatting`, `ai.formula` |
 
 </details>
 

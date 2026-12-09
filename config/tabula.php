@@ -259,6 +259,7 @@ return [
         'cache_store' => null,
         'cache_ttl_seconds' => 300,
         'summary_cache_ttl_seconds' => 120,
+        'formula_preview_rows' => (int) env('TABULA_AI_FORMULA_PREVIEW_ROWS', 5),
         'daily_limit' => null,
         'actions' => [
             'ttl_seconds' => 300,

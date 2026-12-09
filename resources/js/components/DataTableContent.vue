@@ -21,6 +21,7 @@ import { useTabulaContext } from '../plugin'
 import { builtInCellComponents } from '../registry/componentRegistry'
 import { builtInViewModes } from '../registry/viewModeRegistry'
 import { normalizeMaxHeight, resolveMobileBreakpointMaxPx } from '../utils/layout'
+import { resolveComponentFromRegistries } from '../registry/unwrapComponent'
 import { getFilterSlotNames, getPrefixedSlotNames } from '../utils/slots'
 import type {
     AiAssistantMode,
@@ -32,7 +33,11 @@ import type {
 import type { TransportMode } from '../types/schema'
 import type { FilterValue } from '../types/state'
 import type { TableTransport } from '../types/transport'
-import type { TableInitialPayload, TableRow } from '../types/wire'
+import type {
+    AiFormulaProposalResponse,
+    TableInitialPayload,
+    TableRow,
+} from '../types/wire'
 import TableBulkBar from '@tabula/components/TableBulkBar.vue'
 import TableDebugFooter from '@tabula/components/TableDebugFooter.vue'
 import TableErrorBanner from '@tabula/components/TableErrorBanner.vue'
@@ -63,6 +68,13 @@ const TableAiActionConfirmModal = defineAsyncComponent(
     () => import('@tabula/components/TableAiActionConfirmModal.vue'),
 )
 const TableAiSummaryDrawer = defineAsyncComponent(() => import('@tabula/components/TableAiSummaryDrawer.vue'))
+const TableAiFormattingPrompt = defineAsyncComponent(
+    () => import('@tabula/components/TableAiFormattingPrompt.vue'),
+)
+const TableAiFormattingPreviewBanner = defineAsyncComponent(
+    () => import('@tabula/components/TableAiFormattingPreviewBanner.vue'),
+)
+const TableAiFormulaModal = defineAsyncComponent(() => import('@tabula/components/TableAiFormulaModal.vue'))
 
 const props = withDefaults(
     defineProps<{
@@ -128,8 +140,16 @@ const isImportModalOpen = shallowRef(false)
 const isAiBarOpen = shallowRef(false)
 const hasOpenedAiBar = shallowRef(false)
 const aiBarMode = shallowRef<AiAssistantMode>('query')
+const aiBarInitialMode = shallowRef<AiAssistantMode>('query')
 const isAiSummaryOpen = shallowRef(false)
 const hasOpenedAiSummary = shallowRef(false)
+const isAiFormattingPromptOpen = shallowRef(false)
+const hasOpenedAiFormattingPrompt = shallowRef(false)
+const isFormattingModalOpen = shallowRef(false)
+const hasOpenedFormattingModal = shallowRef(false)
+const isAiFormulaModalOpen = shallowRef(false)
+const hasOpenedAiFormulaModal = shallowRef(false)
+const activeFormulaProposal = shallowRef<AiFormulaProposalResponse | null>(null)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
 const hasOpenedActionModal = shallowRef(
     tableState.pendingInteractionConfirm.value !== null ||
@@ -243,15 +263,25 @@ function openAiAssistantBar(initialPrompt?: string, mode?: AiAssistantMode): voi
             return
         }
         resolvedMode = 'batch_edits'
+    } else if (mode === 'formula') {
+        if (!tableState.ai.canAuthorFormula.value) {
+            return
+        }
+        resolvedMode = 'formula'
+    } else if (mode === 'query') {
+        if (!tableState.ai.canQuery.value) {
+            return
+        }
+        resolvedMode = 'query'
     } else {
         resolvedMode = tableState.ai.canQuery.value
             ? 'query'
-            : mode === undefined && tableState.ai.canProposeAction.value
+            : tableState.ai.canProposeAction.value
               ? 'action'
               : tableState.ai.canBatchEdit.value
                 ? 'batch_edits'
-                : tableState.ai.canProposeAction.value
-                  ? 'action'
+                : tableState.ai.canAuthorFormula.value
+                  ? 'formula'
                   : null
         if (resolvedMode === null) {
             return
@@ -259,6 +289,7 @@ function openAiAssistantBar(initialPrompt?: string, mode?: AiAssistantMode): voi
     }
 
     aiBarMode.value = resolvedMode
+    aiBarInitialMode.value = resolvedMode
     tableState.ai.setAssistantMode(resolvedMode)
     hasOpenedAiBar.value = true
     isAiBarOpen.value = true
@@ -271,7 +302,7 @@ function openAiAssistantBar(initialPrompt?: string, mode?: AiAssistantMode): voi
         } else if (resolvedMode === 'batch_edits') {
             tableState.ai.setBatchEditPrompt(trimmed)
             void tableState.ai.requestAiBatchEdits(trimmed)
-        } else {
+        } else if (resolvedMode === 'query') {
             tableState.ai.setPrompt(trimmed)
             void tableState.ai.submitAiQuery(trimmed)
         }
@@ -285,20 +316,53 @@ function closeAiAssistantBar(): void {
     isAiBarOpen.value = false
     if (wasFocusInside) {
         void nextTick(() => {
-            const primarySelector =
+            const selectorsByPriority =
                 aiBarMode.value === 'batch_edits'
-                    ? '[data-tabula-ai-batch-trigger]'
-                    : '[data-tabula-ai-query-trigger]'
-            const fallbackSelector =
-                aiBarMode.value === 'batch_edits'
-                    ? '[data-tabula-ai-query-trigger]'
-                    : '[data-tabula-ai-batch-trigger]'
-            const trigger =
-                rootRef.value?.querySelector<HTMLElement>(primarySelector) ??
-                rootRef.value?.querySelector<HTMLElement>(fallbackSelector)
+                    ? [
+                          '[data-tabula-ai-batch-trigger]',
+                          '[data-tabula-ai-query-trigger]',
+                          '[data-tabula-ai-formula-trigger]',
+                      ]
+                    : aiBarMode.value === 'formula'
+                      ? [
+                            '[data-tabula-ai-formula-trigger]',
+                            '[data-tabula-ai-query-trigger]',
+                            '[data-tabula-ai-batch-trigger]',
+                        ]
+                      : [
+                            '[data-tabula-ai-query-trigger]',
+                            '[data-tabula-ai-batch-trigger]',
+                            '[data-tabula-ai-formula-trigger]',
+                        ]
+
+            let trigger: HTMLElement | null = null
+            for (const selector of selectorsByPriority) {
+                trigger = rootRef.value?.querySelector<HTMLElement>(selector) ?? null
+                if (trigger !== null) {
+                    break
+                }
+            }
             trigger?.focus()
         })
     }
+}
+
+function onOpenFormulaProposal(proposal: AiFormulaProposalResponse): void {
+    activeFormulaProposal.value = proposal
+    hasOpenedAiFormulaModal.value = true
+    isAiFormulaModalOpen.value = true
+}
+
+function closeAiFormulaModal(): void {
+    isAiFormulaModalOpen.value = false
+    activeFormulaProposal.value = null
+    tableState.ai.clearFormulaProposal()
+}
+
+function onFormulaSaved(): void {
+    isAiFormulaModalOpen.value = false
+    activeFormulaProposal.value = null
+    tableState.ai.clearFormulaProposal()
 }
 
 function openAiSummaryDrawer(): void {
@@ -322,6 +386,49 @@ function onRunSummaryFollowUp(followUpPrompt: string): void {
         openAiAssistantBar(followUpPrompt, 'query')
     }
 }
+
+const registeredFormattingModal = computed(() =>
+    resolveComponentFromRegistries('tabula:formatting-modal', {
+        local: props.components ?? props.options?.components,
+        global: plugin.components,
+    }),
+)
+
+function openAiFormattingPrompt(): void {
+    if (!tableState.ai.canFormatRules.value) {
+        return
+    }
+    hasOpenedAiFormattingPrompt.value = true
+    isAiFormattingPromptOpen.value = true
+}
+
+function closeAiFormattingPrompt(): void {
+    if (tableState.ai.formattingStatus.value === 'loading') {
+        tableState.ai.cancelAiRequests()
+    }
+    isAiFormattingPromptOpen.value = false
+}
+
+function openFormattingModal(): void {
+    if (!tableState.schema.value.capabilities.conditional_formatting) {
+        return
+    }
+    hasOpenedFormattingModal.value = true
+    isFormattingModalOpen.value = true
+}
+
+function closeFormattingModal(): void {
+    isFormattingModalOpen.value = false
+}
+
+watch(
+    () => tableState.ai.canFormatRules.value,
+    (allowed) => {
+        if (!allowed) {
+            isAiFormattingPromptOpen.value = false
+        }
+    },
+)
 
 watch(
     () => tableState.schema.value.filter_layout,
@@ -623,6 +730,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-ai-query="openAiAssistantBar()"
             @open-ai-summary="openAiSummaryDrawer()"
             @open-ai-batch-edits="openAiAssistantBar(undefined, 'batch_edits')"
+            @open-ai-formula="openAiAssistantBar(undefined, 'formula')"
         >
             <template v-if="slots.filters" #filters="slotProps">
                 <slot name="filters" v-bind="slotProps" />
@@ -646,16 +754,59 @@ function onRootKeydown(event: KeyboardEvent): void {
                 hasOpenedAiBar &&
                 tableState.schema.value.ai !== null &&
                 tableState.schema.value.ai !== undefined &&
-                (tableState.schema.value.capabilities.ai_query ||
-                    tableState.schema.value.capabilities.ai_actions ||
-                    tableState.schema.value.capabilities.ai_bulk_actions ||
-                    tableState.schema.value.capabilities.ai_batch_edits)
+                (tableState.ai.canQuery.value ||
+                    tableState.ai.canProposeAction.value ||
+                    tableState.ai.canBatchEdit.value ||
+                    tableState.ai.canAuthorFormula.value)
             "
             v-model:mode="aiBarMode"
             :table="tableState"
             :open="isAiBarOpen"
+            :initial-mode="aiBarInitialMode"
             :ui="effectiveUi"
             @close="closeAiAssistantBar"
+            @open-formula-proposal="onOpenFormulaProposal"
+        />
+
+        <slot
+            v-if="slots['ai-formatting-prompt']"
+            name="ai-formatting-prompt"
+            :table="tableState"
+            :ai="tableState.ai"
+            :open="isAiFormattingPromptOpen"
+            :close="closeAiFormattingPrompt"
+        />
+        <TableAiFormattingPrompt
+            v-else-if="
+                hasOpenedAiFormattingPrompt &&
+                isAiFormattingPromptOpen &&
+                tableState.ai.canFormatRules.value
+            "
+            :table="tableState"
+            :open="isAiFormattingPromptOpen"
+            :show-proposal="false"
+            :ui="effectiveUi"
+            @close="closeAiFormattingPrompt"
+            @edit-in-modal="openFormattingModal()"
+        />
+
+        <slot
+            v-if="slots['ai-formatting-preview']"
+            name="ai-formatting-preview"
+            :table="tableState"
+            :ai="tableState.ai"
+            :edit-in-modal="openFormattingModal"
+        />
+        <TableAiFormattingPreviewBanner
+            v-else-if="
+                tableState.ai.canFormatRules.value &&
+                (tableState.ai.formattingStatus.value === 'preview' ||
+                    tableState.ai.formattingStatus.value === 'saving' ||
+                    tableState.ai.formattingStatus.value === 'saved')
+            "
+            :table="tableState"
+            :ui="effectiveUi"
+            @edit-in-modal="openFormattingModal()"
         />
 
         <slot
@@ -988,6 +1139,23 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-ai-action="openAiAssistantBar(undefined, 'action')"
             @open-ai-summary="openAiSummaryDrawer()"
             @open-ai-batch-edits="openAiAssistantBar(undefined, 'batch_edits')"
+            @open-ai-formatting="openAiFormattingPrompt()"
+            @open-ai-formula="openAiAssistantBar(undefined, 'formula')"
+        />
+        <slot
+            v-if="slots['formatting-modal']"
+            name="formatting-modal"
+            :table="tableState"
+            :open="isFormattingModalOpen"
+            :close="closeFormattingModal"
+        />
+        <component
+            :is="registeredFormattingModal"
+            v-else-if="hasOpenedFormattingModal && registeredFormattingModal !== null"
+            :table="tableState"
+            :open="isFormattingModalOpen"
+            :ui="effectiveUi"
+            @close="closeFormattingModal"
         />
         <slot
             v-if="slots['ai-summary']"
@@ -1020,6 +1188,15 @@ function onRootKeydown(event: KeyboardEvent): void {
             v-if="hasOpenedCompareModal"
             :table="tableState"
             :ui="effectiveUi"
+        />
+        <TableAiFormulaModal
+            v-if="hasOpenedAiFormulaModal"
+            :table="tableState"
+            :open="isAiFormulaModalOpen"
+            :initial-proposal="activeFormulaProposal"
+            :ui="effectiveUi"
+            @close="closeAiFormulaModal"
+            @saved="onFormulaSaved"
         />
     </section>
 </template>

@@ -68,12 +68,16 @@ export interface TableCapabilities {
     reorderable: boolean
     shareable_snapshots: boolean
     clipboard_copy?: boolean | undefined
+    conditional_formatting?: boolean | undefined
     ai_query?: boolean | undefined
     ai_summarize?: boolean | undefined
     ai_import_assist?: boolean | undefined
     ai_actions?: boolean | undefined
     ai_bulk_actions?: boolean | undefined
     ai_batch_edits?: boolean | undefined
+    ai_conditional_formatting?: boolean | undefined
+    formula_columns_manage?: boolean | undefined
+    ai_formula_columns?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -467,6 +471,134 @@ export interface GroupByOptionSchema {
     label: string
 }
 
+export type FormattingPrecedence = 'php_wins' | 'user_wins'
+export type FormattingMergeStrategy = 'first_match' | 'merge'
+export type FormattingScope = 'cell' | 'row'
+export type FormattingEmphasis = 'subtle' | 'tinted' | 'border_start'
+export type FormattingFontWeight = 'normal' | 'medium' | 'semibold' | 'bold'
+export type FormattingTextDecoration = 'none' | 'line_through' | 'underline'
+
+export type CuratedPaletteToken =
+    | 'emerald'
+    | 'sky'
+    | 'amber'
+    | 'rose'
+    | 'indigo'
+    | 'violet'
+    | 'teal'
+    | 'slate'
+
+export type FormattingIndicatorIcon =
+    | 'alertCircle'
+    | 'check'
+    | 'info'
+    | 'clock'
+    | 'sparkles'
+    | 'lock'
+    | 'pin'
+    | 'arrowUp'
+    | 'arrowDown'
+
+export type FormattingOperator =
+    | 'equals'
+    | 'not_equals'
+    | 'gt'
+    | 'gte'
+    | 'lt'
+    | 'lte'
+    | 'between'
+    | 'contains'
+    | 'not_contains'
+    | 'starts_with'
+    | 'ends_with'
+    | 'in'
+    | 'not_in'
+    | 'is_null'
+    | 'is_not_null'
+    | 'is_empty'
+    | 'is_not_empty'
+    | 'is_true'
+    | 'is_false'
+    | 'on'
+    | 'before'
+    | 'after'
+    | 'within_days'
+    | 'in_last_days'
+    | 'in_next_days'
+    | 'is_today'
+    | 'is_past'
+    | 'is_future'
+
+export interface FormattingFieldSchema {
+    key: string
+    label: string
+    type: QueryBuilderFieldType
+    operators: FormattingOperator[]
+    column_compare_operators: FormattingOperator[]
+    options?: FilterOption[] | undefined
+    multiplier?: number | undefined
+}
+
+export interface ConditionalFormattingConfigSchema {
+    can_manage: boolean
+    max_rules: number
+    max_condition_depth: number
+    max_predicates_per_rule: number
+    precedence: FormattingPrecedence
+    merge_strategy: FormattingMergeStrategy
+    allow_row_scope: boolean
+    allow_cell_scope: boolean
+    allow_column_comparison: boolean
+    allow_curated_palette: boolean
+    allow_export_styling: boolean
+    fields: FormattingFieldSchema[]
+}
+
+export type FormulaOutputFormat = 'number' | 'money' | 'text' | 'boolean' | 'date'
+
+export interface FormulaReferenceColumnSchema {
+    key: string
+    label: string
+    value_type: 'number' | 'money' | 'text' | 'boolean' | 'date' | 'unknown' | (string & {})
+    sql_compilable: boolean
+    description?: string | null | undefined
+    unit?: string | null | undefined
+}
+
+export interface FormulaFunctionDocSchema {
+    name: string
+    signature: string
+    description: string
+    sql_compilable: boolean
+    min_args?: number | undefined
+    max_args?: number | undefined
+}
+
+export interface FormulaColumnMetaSchema {
+    id: string
+    key: string
+    label: string
+    expression: string
+    format: FormulaOutputFormat
+    decimals?: number | null | undefined
+    currency?: string | null | undefined
+    currency_code?: string | null | undefined
+    prefix?: string | null | undefined
+    suffix?: string | null | undefined
+    sql_sortable: boolean
+    can_edit: boolean
+    can_delete: boolean
+}
+
+export interface TableFormulasSchema {
+    max_columns: number
+    max_expression_length: number
+    allow_sql_sort: boolean
+    referenceable_columns: FormulaReferenceColumnSchema[]
+    functions: FormulaFunctionDocSchema[]
+    definitions: FormulaColumnMetaSchema[]
+}
+
 export interface TableAiSchema {
     query: boolean
     summarize: boolean
@@ -477,9 +609,14 @@ export interface TableAiSchema {
     batch_edits?: boolean | undefined
     batch_edit_max_changes?: number | undefined
     batch_edit_example_prompts?: string[] | undefined
+    conditional_formatting?: boolean | undefined
+    formula_columns?: boolean | undefined
     max_prompt_length: number
     merge_mode: 'merge' | 'replace'
+    formatting_merge_mode?: 'merge' | 'replace' | undefined
     example_prompts: string[]
+    formatting_example_prompts?: string[] | undefined
+    formula_example_prompts?: string[] | undefined
     allow_row_sample: boolean
 }
 
@@ -539,5 +676,7 @@ export interface TableSchema {
     command_palette?: boolean | undefined
     lock_config?: RowLockConfigSchema | null | undefined
     reorder_config?: ReorderConfigSchema | null | undefined
+    conditional_formatting?: ConditionalFormattingConfigSchema | null | undefined
+    formulas?: TableFormulasSchema | null | undefined
     ai?: TableAiSchema | null | undefined
 }
