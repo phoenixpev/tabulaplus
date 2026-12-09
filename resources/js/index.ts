@@ -115,6 +115,7 @@ export const TableGridView = defineAsyncComponent(() => import('./views/TableGri
 export const TableKanbanView = defineAsyncComponent(() => import('./views/TableKanbanView.vue'))
 export const TableCalendarView = defineAsyncComponent(() => import('./views/TableCalendarView.vue'))
 export const TableTimelineView = defineAsyncComponent(() => import('./views/TableTimelineView.vue'))
+export const TableGanttView = defineAsyncComponent(() => import('./views/TableGanttView.vue'))
 export const TableMapView = defineAsyncComponent(() => import('./views/TableMapView.vue'))
 
 export const TableChartStrip = defineAsyncComponent(

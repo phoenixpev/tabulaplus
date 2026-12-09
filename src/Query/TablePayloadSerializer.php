@@ -49,6 +49,7 @@ use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\TabulaManager;
 use Tabula\Views\ColumnPreferences;
+use Tabula\Views\Modes\GanttView;
 use Tabula\Views\Modes\TableView;
 use Tabula\Views\Modes\TableViewMode;
 use Throwable;
@@ -497,6 +498,12 @@ final class TablePayloadSerializer
                     if (array_key_exists('can_reschedule', $mode['props']) || $modeKey === 'calendar') {
                         $mode['props']['can_reschedule'] = false;
                     }
+
+                    if ($modeKey === 'gantt') {
+                        $mode['props']['can_reschedule'] = false;
+                        $mode['props']['can_resize'] = false;
+                        $mode['props']['can_reassign'] = false;
+                    }
                 }
                 unset($mode);
             }
@@ -573,6 +580,13 @@ final class TablePayloadSerializer
                 $row['_locked_by'] = null;
                 $row['_ref'] = null;
                 $row['_version'] = null;
+
+                if (is_array($row['meta']['gantt'] ?? null)) {
+                    $row['meta']['gantt']['can_reschedule'] = false;
+                    $row['meta']['gantt']['can_resize'] = false;
+                    $row['meta']['gantt']['can_reassign'] = false;
+                }
+
                 $cleanedRows[] = $row;
             }
 
@@ -1769,6 +1783,8 @@ final class TablePayloadSerializer
      *     rowActions: list<array{action: Action<mixed>, key: string, batchMap: array<string|int, bool>|null}>,
      *     bulkActions: list<Action<mixed>>,
      *     cohortBulkActions: list<Action<mixed>>,
+     *     ganttView: GanttView|null,
+     *     ganttResourceLabels: array<string, string>,
      * }
      */
     private function buildRowContext(
@@ -1853,6 +1869,10 @@ final class TablePayloadSerializer
             ? CarbonImmutable::parse($now)->setTimezone($timezone)
             : CarbonImmutable::now($timezone);
 
+        $activeMode = TableQueryEngine::resolveActiveViewMode($context);
+        $ganttView = $activeMode instanceof GanttView ? $activeMode : null;
+        $ganttResourceLabels = $ganttView !== null ? $ganttView->resolveResourceLabelMap($request) : [];
+
         return [
             'encoder' => $this->rowKeyEncoders->encoder($config->getRowKeyEncoder()),
             'tableName' => $table->name(),
@@ -1878,6 +1898,8 @@ final class TablePayloadSerializer
             'rowActions' => $rowActionDescriptors,
             'bulkActions' => $bulkActions,
             'cohortBulkActions' => $cohortBulkActions,
+            'ganttView' => $ganttView,
+            'ganttResourceLabels' => $ganttResourceLabels,
         ];
     }
 
@@ -1912,6 +1934,8 @@ final class TablePayloadSerializer
      *     rowActions: list<array{action: Action<mixed>, key: string, batchMap: array<string|int, bool>|null}>,
      *     bulkActions: list<Action<mixed>>,
      *     cohortBulkActions: list<Action<mixed>>,
+     *     ganttView: GanttView|null,
+     *     ganttResourceLabels: array<string, string>,
      * }  $rowCtx
      * @return array<string, mixed>
      */
@@ -2096,6 +2120,25 @@ final class TablePayloadSerializer
             'cells' => $cells,
             'meta' => [],
         ];
+
+        if ($rowCtx['ganttView'] instanceof GanttView) {
+            $serializedRow['meta']['gantt'] = $rowCtx['ganttView']->serializeRowMeta(
+                row: $row,
+                request: $request,
+                rowCtx: [
+                    'encoder' => $rowCtx['encoder'],
+                    'tableScope' => $rowCtx['tableScope'],
+                    'routeScope' => $rowCtx['routeScope'],
+                    'actorScope' => $rowCtx['actorScope'],
+                    'timezone' => $rowCtx['timezone'],
+                    'rowRawKey' => $rawKey,
+                    'rowEncodedKey' => $encodedKey,
+                    'resourceLabels' => $rowCtx['ganttResourceLabels'],
+                ],
+                table: $table,
+                config: $config,
+            );
+        }
 
         return $table->transformRow($serializedRow, $row, $context);
     }

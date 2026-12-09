@@ -65,6 +65,7 @@ final class DoctorCommand extends Command
         'tabula:view-calendar',
         'tabula:view-timeline',
         'tabula:view-map',
+        'tabula:view-gantt',
     ];
 
     protected $signature = 'tabula:doctor

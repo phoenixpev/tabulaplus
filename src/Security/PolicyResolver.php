@@ -26,6 +26,7 @@ use Tabula\Exports\ExportConfig;
 use Tabula\Imports\ImportConfig;
 use Tabula\TableConfig;
 use Tabula\Views\Modes\CalendarView;
+use Tabula\Views\Modes\GanttView;
 use Tabula\Views\Modes\KanbanView;
 use Throwable;
 use WeakMap;
@@ -494,6 +495,111 @@ final class PolicyResolver
         }
 
         if ($view->hasExplicitAuthorizeReschedule() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        return self::allows($request, $config, $table, 'update', $row);
+    }
+
+    public static function authorizeGanttRescheduleForSchema(
+        GanttView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if (! $view->isRescheduleAuthorized($request)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeReschedule() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        return self::allowsSchemaLevel($request, $config, $table, 'update');
+    }
+
+    public static function authorizeGanttReschedule(
+        GanttView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $row,
+    ): bool {
+        if (! $view->isRescheduleAuthorized($request, $row)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeReschedule() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        return self::allows($request, $config, $table, 'update', $row);
+    }
+
+    public static function authorizeGanttResizeForSchema(
+        GanttView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if (! $view->isResizeAuthorized($request)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeResize() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        return self::allowsSchemaLevel($request, $config, $table, 'update');
+    }
+
+    public static function authorizeGanttResize(
+        GanttView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $row,
+    ): bool {
+        if (! $view->isResizeAuthorized($request, $row)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeResize() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        return self::allows($request, $config, $table, 'update', $row);
+    }
+
+    public static function authorizeGanttReassignForSchema(
+        GanttView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if (! $view->isReassignAuthorized($request)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeReassign() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        return self::allowsSchemaLevel($request, $config, $table, 'update');
+    }
+
+    public static function authorizeGanttReassign(
+        GanttView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $row,
+    ): bool {
+        if (! $view->isReassignAuthorized($request, $row)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeReassign() || ! $config->usesPolicy()) {
             return true;
         }
 
