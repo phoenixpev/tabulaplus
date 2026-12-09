@@ -10,6 +10,8 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Traits\Macroable;
 use stdClass;
+use Tabula\AbstractTable;
+use Tabula\Alerts\TableAlert;
 use Tabula\Contracts\DataSourceCapabilities;
 use Tabula\Contracts\DataSourceResult;
 use Tabula\Enums\ActionType;
@@ -79,6 +81,9 @@ final class ServiceProviderTest extends TestCase
             'exports',
             'security',
             'routing',
+            'automations',
+            'scheduled_reports',
+            'alerts',
         ] as $topLevelKey) {
             $this->assertArrayHasKey($topLevelKey, $config);
         }
@@ -88,6 +93,11 @@ final class ServiceProviderTest extends TestCase
         $this->assertSame('encrypted', Tabula::config('security.row_key_encoder'));
         $this->assertSame('fallback', Tabula::config('defaults.invalid_web_query_behavior'));
         $this->assertSame('fallback_default', Tabula::config('missing.key', 'fallback_default'));
+        $this->assertNull(Tabula::config('queue.tenancy_finalizer'));
+        $this->assertSame('null', Tabula::config('scheduled_reports.driver'));
+        $this->assertSame('null', Tabula::config('alerts.driver'));
+        $this->assertSame(5, Tabula::config('automations.max_consecutive_failures'));
+        $this->assertSame(5, Tabula::config('automations.test_throttle_per_minute'));
     }
 
     public function test_registers_driver_extensions_on_tabula_manager(): void
@@ -96,16 +106,25 @@ final class ServiceProviderTest extends TestCase
         $stateCallback = static fn (): string => 'state';
         $exportCallback = static fn (): string => 'export';
         $encoderCallback = static fn (): string => 'encoder';
+        $schedCallback = static fn (): string => 'sched';
+        $alertCallback = static fn (): string => 'alert';
+        $channelCallback = static fn (): string => 'channel';
 
         Tabula::extendPreferenceDriver('redis', $prefCallback);
         Tabula::extendStateDriver('cookie', $stateCallback);
         Tabula::extendExportDriver('pdf', $exportCallback);
         Tabula::extendRowKeyEncoder('custom', $encoderCallback);
+        Tabula::extendScheduledExportDriver('custom_sched', $schedCallback);
+        Tabula::extendAlertDriver('custom_alert', $alertCallback);
+        Tabula::extendDeliveryChannel('slack', $channelCallback);
 
         $this->assertSame(['redis' => $prefCallback], Tabula::preferenceDriverExtensions());
         $this->assertSame(['cookie' => $stateCallback], Tabula::stateDriverExtensions());
         $this->assertSame(['pdf' => $exportCallback], Tabula::exportDriverExtensions());
         $this->assertSame(['custom' => $encoderCallback], Tabula::rowKeyEncoderExtensions());
+        $this->assertSame(['custom_sched' => $schedCallback], Tabula::scheduledExportDriverExtensions());
+        $this->assertSame(['custom_alert' => $alertCallback], Tabula::alertDriverExtensions());
+        $this->assertSame(['slack' => $channelCallback], Tabula::deliveryChannelExtensions());
     }
 
     public function test_loads_english_translations_under_tabula_namespace(): void
@@ -133,6 +152,33 @@ final class ServiceProviderTest extends TestCase
             $paths = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, $group);
             $this->assertNotEmpty($paths, "Publish group [{$group}] was not registered.");
         }
+
+        $baseMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-migrations');
+        $this->assertCount(4, $baseMigrations);
+
+        $automationMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-automations-migrations');
+        $this->assertCount(3, $automationMigrations);
+
+        $joined = implode('|', array_keys($automationMigrations));
+        $this->assertStringContainsString('create_tabula_scheduled_exports_table.php.stub', $joined);
+        $this->assertStringContainsString('create_tabula_table_alerts_table.php.stub', $joined);
+        $this->assertStringContainsString('create_tabula_alert_runs_table.php.stub', $joined);
+
+        $dummyTableClass = (new class extends AbstractTable
+        {
+            public function columns(): array
+            {
+                return [];
+            }
+        })::class;
+
+        $dummyAlert = TableAlert::make('test_code_alert', $dummyTableClass);
+        $this->assertInstanceOf(TableAlert::class, $dummyAlert);
+
+        Tabula::registerAlert($dummyAlert);
+        $this->assertArrayHasKey('test_code_alert', Tabula::registeredAlerts());
+        Tabula::clearRegisteredAlerts();
+        $this->assertSame([], Tabula::registeredAlerts());
     }
 
     public function test_table_context_is_immutable_and_extracts_route_parameters(): void

@@ -44,7 +44,7 @@ import type {
     WrapMode,
 } from './schema'
 import type { ActiveFilterChip, FilterValue, TableQueryState } from './state'
-import type { TableHttpClient, TableTransport } from './transport'
+import type { TableHttpClient, TableTransport, WriteRequestOptions } from './transport'
 import type {
     ActionResult,
     BatchComponentInteractionItem,
@@ -61,9 +61,11 @@ import type {
     SavedViewSchema,
     SavedViewStateSchema,
     SelectionDriftConflict,
+    SetOperationPayload,
     TableChartSeries,
     TableDebugTelemetry,
     TableDynamicPayload,
+    TableEndpoints,
     TableGroupItem,
     TableInitialPayload,
     TablePrefillDraftEdit,
@@ -139,6 +141,7 @@ export type TableIconName =
     | 'sparkles'
     | 'barChart'
     | 'command'
+    | 'bell'
     | (string & {})
 
 export type TabulaIconEntry = Component
@@ -204,6 +207,8 @@ export interface DataTableUiClasses {
     realtimeBanner?: string | undefined
     globalSearch?: string | undefined
     compareModal?: string | undefined
+    scheduleModal?: string | undefined
+    alertsModal?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -501,6 +506,11 @@ export interface UseServerTableReturn<
 > {
     table: VueTable<ServerTableFeatures, TableRow<TCells>>
     schema: ComputedRef<TableSchema>
+    endpoints: ComputedRef<TableEndpoints>
+    mutateSet: <TResponse = unknown>(
+        payload: SetOperationPayload,
+        options?: WriteRequestOptions,
+    ) => Promise<TResponse>
     dynamic: ComputedRef<TableDynamicPayload>
     rows: ComputedRef<readonly TableRow<TCells>[]>
     isPrefilledRows: ComputedRef<boolean>
