@@ -54,6 +54,8 @@ class ActionField
     /** @var array{field: string, operator: string, value: mixed}|null */
     protected ?array $requiredWhen = null;
 
+    protected ?string $aiHint = null;
+
     protected function __construct(
         protected readonly string $name,
         protected readonly string $type,
@@ -266,6 +268,108 @@ class ActionField
         return $this;
     }
 
+    public function aiHint(?string $hint): static
+    {
+        if ($hint === null) {
+            $this->aiHint = null;
+
+            return $this;
+        }
+
+        $cleaned = preg_replace('/[\x00-\x1F\x7F]+/u', ' ', $hint);
+
+        if ($cleaned === null) {
+            $cleaned = preg_replace('/[\x00-\x1F\x7F]+/', ' ', $hint);
+        }
+
+        $trimmed = trim((string) $cleaned);
+        $this->aiHint = $trimmed !== '' ? mb_substr($trimmed, 0, 200) : null;
+
+        return $this;
+    }
+
+    public function getAiHint(): ?string
+    {
+        return $this->aiHint;
+    }
+
+    public function getPlaceholder(): ?string
+    {
+        return $this->placeholder;
+    }
+
+    public function isNullable(): bool
+    {
+        return $this->nullable;
+    }
+
+    public function getMin(): int|float|null
+    {
+        return $this->min;
+    }
+
+    public function getMax(): int|float|null
+    {
+        return $this->max;
+    }
+
+    /**
+     * @return list<mixed>
+     */
+    public function getRules(): array
+    {
+        return $this->rules;
+    }
+
+    /**
+     * @return array{field: string, operator: string, value: mixed}|null
+     */
+    public function getVisibleWhen(): ?array
+    {
+        return $this->visibleWhen;
+    }
+
+    /**
+     * @return array{field: string, operator: string, value: mixed}|null
+     */
+    public function getRequiredWhen(): ?array
+    {
+        return $this->requiredWhen;
+    }
+
+    /**
+     * @return list<array{value: string, label: string}>
+     */
+    public function resolveOptions(Request $request): array
+    {
+        $source = $this->options instanceof Closure ? ($this->options)($request) : $this->options;
+
+        return $this->normalizeOptionsList($source);
+    }
+
+    public function getOptionsMapField(): ?string
+    {
+        return $this->optionsMapField;
+    }
+
+    /**
+     * @return array<string, list<array{value: string, label: string}>>
+     */
+    public function resolveOptionsMap(): array
+    {
+        if ($this->optionsMapField === null || $this->optionsMap === []) {
+            return [];
+        }
+
+        $normalizedMap = [];
+
+        foreach ($this->optionsMap as $parentValue => $opts) {
+            $normalizedMap[(string) $parentValue] = $this->normalizeOptionsList($opts);
+        }
+
+        return $normalizedMap;
+    }
+
     /**
      * @param  array<string, mixed>  $values
      */
@@ -474,19 +578,13 @@ class ActionField
         }
 
         if ($this->type === 'select') {
-            $schema['options'] = $this->normalizeOptionsList($this->options instanceof Closure ? ($this->options)($request) : $this->options);
+            $schema['options'] = $this->resolveOptions($request);
         }
 
         if ($this->optionsMapField !== null && $this->optionsMap !== []) {
-            $normalizedMap = [];
-
-            foreach ($this->optionsMap as $parentValue => $opts) {
-                $normalizedMap[(string) $parentValue] = $this->normalizeOptionsList($opts);
-            }
-
             $schema['options_map'] = [
                 'field' => $this->optionsMapField,
-                'options' => $normalizedMap,
+                'options' => $this->resolveOptionsMap(),
             ];
         }
 

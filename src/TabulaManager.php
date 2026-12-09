@@ -7,7 +7,15 @@ namespace Tabula;
 use Closure;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Http\Request;
+use Tabula\Ai\Drivers\ArrayFakeAiDriver;
+use Tabula\Ai\Prompts\AiPromptLibraryManager;
+use Tabula\Ai\Prompts\Stores\ArrayAiPromptLibraryStore;
+use Tabula\Ai\TokenBudgets\ArrayAiTokenBudgetStore;
 use Tabula\Alerts\TableAlert;
+use Tabula\Contracts\AiPromptLibraryStore;
+use Tabula\Contracts\AiTokenBudgetStore;
+use Tabula\Contracts\TableAiDriver;
 use Tabula\Exports\ScheduledExport;
 
 /**
@@ -43,6 +51,17 @@ class TabulaManager
 
     /** @var array<string, Closure> */
     private array $approvalSubmissionDriverExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $aiDriverExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $aiPromptLibraryStoreExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $aiTokenBudgetStoreExtensions = [];
+
+    private Closure|string|null $tenantResolver = null;
 
     /** @var array<string, ScheduledExport> */
     private array $scheduledExports = [];
@@ -196,6 +215,122 @@ class TabulaManager
     public function approvalSubmissionDriverExtensions(): array
     {
         return $this->approvalSubmissionDriverExtensions;
+    }
+
+    public function extendAiDriver(string $driver, Closure $callback): static
+    {
+        $this->aiDriverExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function aiDriverExtensions(): array
+    {
+        return $this->aiDriverExtensions;
+    }
+
+    public function fakeAi(?ArrayFakeAiDriver $fake = null): ArrayFakeAiDriver
+    {
+        $instance = $fake ?? new ArrayFakeAiDriver;
+        $this->extendAiDriver('fake', static fn (): TableAiDriver => $instance);
+
+        if ($this->app->bound('config')) {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $repository->set('tabula.ai.driver', 'fake');
+        }
+
+        return $instance;
+    }
+
+    public function extendAiPromptLibraryStore(string $driver, Closure $callback): static
+    {
+        $this->aiPromptLibraryStoreExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function aiPromptLibraryStoreExtensions(): array
+    {
+        return $this->aiPromptLibraryStoreExtensions;
+    }
+
+    public function fakeAiPromptLibrary(?ArrayAiPromptLibraryStore $fake = null): ArrayAiPromptLibraryStore
+    {
+        $instance = $fake ?? new ArrayAiPromptLibraryStore(
+            scopeResolver: function (Request $request): ?string {
+                if ($this->app->bound(AiPromptLibraryManager::class)) {
+                    return $this->app->make(AiPromptLibraryManager::class)->resolveTenantScope($request);
+                }
+
+                return null;
+            },
+        );
+        $this->extendAiPromptLibraryStore('fake', static fn (): AiPromptLibraryStore => $instance);
+
+        if ($this->app->bound('config')) {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $repository->set('tabula.ai.prompt_library.driver', 'fake');
+        }
+
+        return $instance;
+    }
+
+    public function extendAiTokenBudgetStore(string $driver, Closure $callback): static
+    {
+        $this->aiTokenBudgetStoreExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function aiTokenBudgetStoreExtensions(): array
+    {
+        return $this->aiTokenBudgetStoreExtensions;
+    }
+
+    public function resolveTenantUsing(Closure|string|null $resolver): static
+    {
+        $this->tenantResolver = is_string($resolver)
+            ? (trim($resolver) !== '' ? trim($resolver) : null)
+            : $resolver;
+
+        return $this;
+    }
+
+    public function tenantResolver(): Closure|string|null
+    {
+        return $this->tenantResolver;
+    }
+
+    public function clearTenantResolver(): static
+    {
+        $this->tenantResolver = null;
+
+        return $this;
+    }
+
+    public function fakeAiTokenBudgetStore(?ArrayAiTokenBudgetStore $store = null): ArrayAiTokenBudgetStore
+    {
+        $instance = $store ?? new ArrayAiTokenBudgetStore;
+        $this->extendAiTokenBudgetStore('array', static fn (): AiTokenBudgetStore => $instance);
+
+        if ($this->app->bound('config')) {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $repository->set('tabula.ai.token_budgets.store', 'array');
+        }
+
+        return $instance;
     }
 
     public function scheduleExport(ScheduledExport $schedule): static

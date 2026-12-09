@@ -11,7 +11,10 @@ use Illuminate\Support\Traits\Macroable;
 use ReflectionFunction;
 use ReflectionNamedType;
 use Tabula\AbstractTable;
+use Tabula\Components\Cells\MaskedTextCell;
+use Tabula\Query\DateWindowResolver;
 use Tabula\Query\TableQueryContext;
+use Tabula\Query\TableQueryEngine;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\Tabs\TableTab;
@@ -183,6 +186,123 @@ abstract class TableViewMode
     public function getUndoHandler(string $name): ?Closure
     {
         return $this->undoHandlers[$name] ?? null;
+    }
+
+    /**
+     * Canonical semantic view type exposed to AI schema introspection.
+     * Built-in values: table|kanban|calendar|timeline|gantt|tree|grid|list|split_inbox|map|custom
+     */
+    public function viewType(): string
+    {
+        return 'custom';
+    }
+
+    /**
+     * Supported date-window granularities when isDatePaginated() is true.
+     *
+     * @return list<string>
+     */
+    public function supportedDatePeriods(): array
+    {
+        return $this->isDatePaginated() ? DateWindowResolver::PERIODS : [];
+    }
+
+    /**
+     * Sanitized mode-specific metadata exposed inside AiTableSchema::$viewModes when FEAT-22 is enabled.
+     *
+     * @param  array{
+     *     sensitive_keys: array<string, true>,
+     *     sensitive_attributes: array<string, true>,
+     *     excluded_columns: array<string, true>,
+     *     hidden_columns?: array<string, true>,
+     *     visible_columns: array<string, string>,
+     * }  $sensitivityContext
+     * @return array<string, mixed>
+     */
+    public function aiViewMetadata(
+        Request $request,
+        array $sensitivityContext,
+        int $maxEnumOptions = 50,
+    ): array {
+        return [];
+    }
+
+    /**
+     * Optional Laravel validation rules for runtime `view_options.<key>` parameters validated by TableRequestValidator.
+     *
+     * @return array<string, list<mixed>>
+     */
+    public function viewOptionValidationRules(TableBuilder $builder, Request $request): array
+    {
+        return [];
+    }
+
+    /**
+     * Optional Draft 2020-12 JSON Schema property definitions for this mode's allowed `view_options`.
+     *
+     * @param  array{
+     *     sensitive_keys: array<string, true>,
+     *     sensitive_attributes: array<string, true>,
+     *     excluded_columns: array<string, true>,
+     *     hidden_columns?: array<string, true>,
+     *     visible_columns: array<string, string>,
+     * }  $sensitivityContext
+     * @return array<string, array<string, mixed>>
+     */
+    public function aiViewOptionSchema(
+        TableBuilder $builder,
+        Request $request,
+        array $sensitivityContext,
+        int $maxEnumOptions = 50,
+    ): array {
+        return [];
+    }
+
+    /**
+     * @param  array{
+     *     sensitive_keys?: array<string, true>,
+     *     sensitive_attributes?: array<string, true>,
+     *     excluded_columns?: array<string, true>,
+     *     hidden_columns?: array<string, true>,
+     * }  $sensitivityContext
+     */
+    protected function isColumnSensitiveOrHidden(?string $column, array $sensitivityContext): bool
+    {
+        if ($column === null || $column === '') {
+            return false;
+        }
+
+        if (isset($sensitivityContext['sensitive_keys'][$column])
+            || isset($sensitivityContext['excluded_columns'][$column])
+            || isset($sensitivityContext['hidden_columns'][$column])) {
+            return true;
+        }
+
+        return TableQueryEngine::matchesSensitiveTarget($column, $sensitivityContext['sensitive_attributes'] ?? []);
+    }
+
+    /**
+     * @return list<string>
+     */
+    protected function resolveSafeVisibleColumnKeys(TableBuilder $builder, Request $request): array
+    {
+        $targets = TableQueryEngine::resolveSensitiveColumnTargets($builder);
+        $sensitiveKeys = $targets['keys'];
+        $keys = [];
+
+        foreach ($builder->columns() as $column) {
+            if (! $column->isVisible($request) || $column->getComponent() instanceof MaskedTextCell) {
+                continue;
+            }
+
+            $key = $column->getKey();
+
+            if (! isset($sensitiveKeys[$key])) {
+                $keys[] = $key;
+            }
+        }
+
+        return $keys;
     }
 
     /**

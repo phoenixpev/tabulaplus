@@ -67,7 +67,7 @@ class DemoFullShowcaseTest extends TestCase
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Orders/Index', shouldExist: is_file(resource_path('js/Pages/Orders/Index.vue')))
                 ->where('initialData.meta.total', 238)
-                ->has('demoNav', 17)
+                ->has('demoNav', 18)
                 ->where('demoNav.0.status', 'live')
                 ->where('demoNav.1.status', 'live')
                 ->where('demoNav.2.status', 'live')
@@ -93,6 +93,8 @@ class DemoFullShowcaseTest extends TestCase
                 ->where('demoNav.15.href', '/demo/infinite-scroll')
                 ->where('demoNav.16.status', 'live')
                 ->where('demoNav.16.href', '/demo/unpaginated')
+                ->where('demoNav.17.status', 'live')
+                ->where('demoNav.17.href', '/demo/ai-assistant')
             );
     }
 

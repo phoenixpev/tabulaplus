@@ -39,6 +39,74 @@ export const BADGE_TONE_CLASSES: Record<SemanticTone, string> = {
         'bg-slate-100/70 text-slate-700 ring-slate-200 dark:bg-slate-800/70 dark:text-slate-300 dark:ring-slate-700',
 }
 
+/** Ring-bordered pill classes shared by curated formatting palette tokens (WCAG AA contrast). */
+export const CURATED_PALETTE_BADGE_CLASSES: Record<CuratedPaletteToken, string> = {
+    emerald:
+        'bg-emerald-50 text-emerald-900 ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-100 dark:ring-emerald-700/60',
+    sky: 'bg-sky-50 text-sky-900 ring-sky-200 dark:bg-sky-950/60 dark:text-sky-100 dark:ring-sky-700/60',
+    amber:
+        'bg-amber-50 text-amber-950 ring-amber-200 dark:bg-amber-950/60 dark:text-amber-100 dark:ring-amber-700/60',
+    rose: 'bg-rose-50 text-rose-900 ring-rose-200 dark:bg-rose-950/60 dark:text-rose-100 dark:ring-rose-700/60',
+    indigo:
+        'bg-indigo-50 text-indigo-900 ring-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-100 dark:ring-indigo-700/60',
+    violet:
+        'bg-violet-50 text-violet-900 ring-violet-200 dark:bg-violet-950/60 dark:text-violet-100 dark:ring-violet-700/60',
+    teal: 'bg-teal-50 text-teal-900 ring-teal-200 dark:bg-teal-950/60 dark:text-teal-100 dark:ring-teal-700/60',
+    slate:
+        'bg-slate-100 text-slate-900 ring-slate-300/80 dark:bg-slate-800 dark:text-slate-100 dark:ring-slate-600/70',
+}
+
+/** Swatch dot classes for curated formatting palette tokens. */
+export const CURATED_PALETTE_DOT_CLASSES: Record<CuratedPaletteToken, string> = {
+    emerald: 'bg-emerald-500 dark:bg-emerald-400',
+    sky: 'bg-sky-500 dark:bg-sky-400',
+    amber: 'bg-amber-500 dark:bg-amber-400',
+    rose: 'bg-rose-500 dark:bg-rose-400',
+    indigo: 'bg-indigo-500 dark:bg-indigo-400',
+    violet: 'bg-violet-500 dark:bg-violet-400',
+    teal: 'bg-teal-500 dark:bg-teal-400',
+    slate: 'bg-slate-500 dark:bg-slate-400',
+}
+
+export const VALID_CURATED_PALETTE_TOKENS = new Set<CuratedPaletteToken>([
+    'emerald',
+    'sky',
+    'amber',
+    'rose',
+    'indigo',
+    'violet',
+    'teal',
+    'slate',
+])
+
+/** Resolves static badge classes for a conditional formatting style's palette or semantic tone. */
+export function resolveFormattingBadgeClasses(style: {
+    tone?: SemanticTone | null | undefined
+    palette?: CuratedPaletteToken | null | undefined
+}): string {
+    if (style.palette && VALID_CURATED_PALETTE_TOKENS.has(style.palette)) {
+        return CURATED_PALETTE_BADGE_CLASSES[style.palette]
+    }
+    if (style.tone && isSemanticTone(style.tone)) {
+        return BADGE_TONE_CLASSES[style.tone]
+    }
+    return BADGE_TONE_CLASSES.neutral
+}
+
+/** Resolves static swatch dot classes for a conditional formatting style's palette or semantic tone. */
+export function resolveFormattingDotClasses(style: {
+    tone?: SemanticTone | null | undefined
+    palette?: CuratedPaletteToken | null | undefined
+}): string {
+    if (style.palette && VALID_CURATED_PALETTE_TOKENS.has(style.palette)) {
+        return CURATED_PALETTE_DOT_CLASSES[style.palette]
+    }
+    if (style.tone && isSemanticTone(style.tone)) {
+        return DOT_TONE_CLASSES[style.tone]
+    }
+    return DOT_TONE_CLASSES.neutral
+}
+
 /** Softer badge classes used by TableTabsBar count pills. */
 export const TAB_BADGE_TONE_CLASSES: Record<SemanticTone, string> = {
     neutral: 'bg-tabula-surface-subtle text-tabula-muted',
@@ -609,34 +677,6 @@ export function resolveCellFormattingPresentation(
         textDecoration,
         contentClasses: parts.join(' '),
     }
-}
-
-/** Resolves indicator badge classes from a resolved or raw formatting style's tone/palette. */
-export function resolveFormattingBadgeClasses(style: {
-    tone?: SemanticTone | null | undefined
-    palette?: CuratedPaletteToken | null | undefined
-}): string {
-    if (style.palette && FORMATTING_PALETTE_BADGE_CLASSES[style.palette]) {
-        return FORMATTING_PALETTE_BADGE_CLASSES[style.palette]
-    }
-    if (style.tone && BADGE_TONE_CLASSES[style.tone]) {
-        return BADGE_TONE_CLASSES[style.tone]
-    }
-    return BADGE_TONE_CLASSES.neutral
-}
-
-/** Resolves indicator dot classes from a resolved or raw formatting style's tone/palette. */
-export function resolveFormattingDotClasses(style: {
-    tone?: SemanticTone | null | undefined
-    palette?: CuratedPaletteToken | null | undefined
-}): string {
-    if (style.palette && FORMATTING_PALETTE_DOT_CLASSES[style.palette]) {
-        return FORMATTING_PALETTE_DOT_CLASSES[style.palette]
-    }
-    if (style.tone && DOT_TONE_CLASSES[style.tone]) {
-        return DOT_TONE_CLASSES[style.tone]
-    }
-    return DOT_TONE_CLASSES.neutral
 }
 
 /** Outline/subtle button variant classes shared across row actions, mobile cards, and views. */

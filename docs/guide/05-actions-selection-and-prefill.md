@@ -23,6 +23,7 @@ Place actions in `headerActions()`, `rowActions()`, `bulkActions()`, or `RowDeta
 - **`HeaderAction`**, **`RowAction`**, **`BulkAction`**: Explicit placement wrappers around `Action`.
 - **`ActionGroup`**: Groups nested items as a dropdown button (`ActionGroup::make('more', 'Actions', [...])`) or compact `⋯` ellipsis menu (`ActionGroup::ellipsis('more', [...])`).
 - **`TableConfig::rowActionsMenu(bool $asDropdown = true, ?string $label = null, string $triggerStyle = 'ellipsis')`**: Automatically collapses flat `rowActions()` into one dropdown menu per row without manually wrapping in `ActionGroup`.
+- **AI-Callable Action Opt-In (Strict Double Opt-In):** All actions default to `aiCallable(false)`. Only `ActionType::Function` actions opted in via `aiCallable(true)` can be proposed by the AI assistant when `$aiConfig->actions(true)` (row actions) or `$aiConfig->bulkActions(true)` (bulk actions) is enabled. Non-function actions (`RouteAction`, `FrontendAction`, `ModalAction`, `TableModalAction`, `DownloadAction`) never become AI-callable. Annotate callable actions with `aiDescription(?string)`, `aiExamples(array)` (max 3 × 120 chars), `aiPreviewColumns(?array)`, and `aiRequireDangerConfirm(bool $required = true, ?string $phrase = null)`. `ForceDeleteAction` sets `$aiRequiresDangerAck = true` and phrase `'DELETE'` by default while remaining non-callable unless explicitly chained with `->aiCallable(true)`. See [Schema-Constrained AI Assistant](07-details-view-modes-and-power-ux.md#schema-constrained-ai-assistant-tableconfigai).
 
 ### Built-In Presets (CRUD, Ops, Workflow & Utilities)
 
@@ -282,14 +283,15 @@ public function quickCreate(): ?QuickCreateConfig
         ->triggerLabel('Quick add order')
         ->authorize(fn (Request $req): bool => $req->user()?->can('create', Order::class) === true)
         ->fields([
-            QuickCreateField::text('customer_name', 'Customer')->required(),
-            QuickCreateField::money('amount_cents', 'Amount (cents)')->default(15000)->required(),
+            QuickCreateField::text('customer_name', 'Customer')->required()->aiHint('Customer or company name'),
+            QuickCreateField::select('currency', 'Currency', ['USD' => 'USD', 'EUR' => 'EUR', 'JPY' => 'JPY'])->default('USD'),
+            QuickCreateField::money('amount_cents', 'Amount (cents)')->currencyField('currency')->inMinorUnits()->default(15000)->required(),
         ])
         ->createUsing(fn (array $input): Order => Order::query()->create($input));
 }
 ```
 
-Submissions post to `POST {uri}/set` (`operation: 'create_row'`), validating each field against Laravel rules + Precognition before running `createUsing()`.
+Submissions post to `POST {uri}/set` (`operation: 'create_row'`), validating each field against Laravel rules + Precognition before running `createUsing()`. For opt-in AI draft pre-fill from unstructured text (`$ai->quickCreate(true)` on `POST {uri}/ai/quick-create`), see [Schema-Constrained AI Assistant](07-details-view-modes-and-power-ux.md#schema-constrained-ai-assistant-tableconfigai) — AI only pre-fills the draft and runs dry-run validation; records are never created until a human clicks Create.
 
 ---
 

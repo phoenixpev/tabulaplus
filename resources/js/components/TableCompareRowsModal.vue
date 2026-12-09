@@ -18,6 +18,7 @@ const plugin = useTabulaContext()
 const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const modalRef = useTemplateRef<HTMLElement>('modalEl')
 const differencesOnly = shallowRef(false)
+const showAllFocusedColumns = shallowRef(false)
 
 const comparedRows = computed<readonly TableRow<TCells>[]>(
     () => props.table.compareModalRows.value ?? [],
@@ -32,11 +33,12 @@ useDialogFocusTrap(
 )
 
 watch(
-    isOpen,
-    (open) => {
+    [isOpen, () => props.table.compareModalOptions.value] as const,
+    ([open, modalOptions]) => {
         props.table.registerActiveOverlay('compare-modal', open)
         if (open) {
-            differencesOnly.value = false
+            differencesOnly.value = Boolean(modalOptions?.highlightDifferencesOnly ?? false)
+            showAllFocusedColumns.value = false
         }
     },
     { immediate: true },
@@ -52,6 +54,42 @@ const visibleColumns = computed<ColumnSchema[]>(() =>
     ),
 )
 
+const baseColumns = computed<ColumnSchema[]>(() => {
+    const allowed = props.table.compareModalOptions.value?.compareColumns
+    if (!allowed || allowed.length === 0) {
+        return visibleColumns.value
+    }
+    const allowedSet = new Set(allowed)
+    const filtered = visibleColumns.value.filter((col) => allowedSet.has(col.key))
+    return filtered.length > 0 ? filtered : visibleColumns.value
+})
+
+const activeFocusKeys = computed<readonly string[] | null>(() => {
+    const focus = props.table.compareModalOptions.value?.focusColumns
+    if (!focus || focus.length === 0) {
+        return null
+    }
+    const baseKeySet = new Set(baseColumns.value.map((col) => col.key))
+    const valid = focus.filter((key) => baseKeySet.has(key))
+    return valid.length > 0 ? valid : null
+})
+
+const hiddenFocusedCount = computed<number>(() => {
+    if (activeFocusKeys.value === null) {
+        return 0
+    }
+    const focusSet = new Set(activeFocusKeys.value)
+    return baseColumns.value.filter((col) => !focusSet.has(col.key)).length
+})
+
+const displayedColumns = computed<ColumnSchema[]>(() => {
+    if (activeFocusKeys.value === null || showAllFocusedColumns.value) {
+        return baseColumns.value
+    }
+    const focusSet = new Set(activeFocusKeys.value)
+    return baseColumns.value.filter((col) => focusSet.has(col.key))
+})
+
 interface ComparisonRow {
     column: ColumnSchema
     values: string[]
@@ -62,7 +100,7 @@ const comparisonRows = computed<ComparisonRow[]>(() => {
     const schema = props.table.schema.value
     const list: ComparisonRow[] = []
 
-    for (const column of visibleColumns.value) {
+    for (const column of displayedColumns.value) {
         const values = comparedRows.value.map((row) =>
             formatCellDisplayValue(row, column, schema, plugin.formatters),
         )
@@ -77,7 +115,7 @@ const comparisonRows = computed<ComparisonRow[]>(() => {
 })
 
 function resolveRowHeader(row: TableRow<TCells>): string {
-    const firstCol = visibleColumns.value[0]
+    const firstCol = baseColumns.value[0] ?? visibleColumns.value[0]
     if (firstCol) {
         const formatted = formatCellDisplayValue(
             row,
@@ -154,6 +192,38 @@ function onToggleDifferences(event: Event): void {
             </div>
 
             <div class="flex-1 overflow-auto p-4 sm:p-5">
+                <div
+                    v-if="hiddenFocusedCount > 0"
+                    data-tabula-compare-focus-bar
+                    class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-tabula-border bg-tabula-surface-subtle/60 px-3 py-2 text-xs"
+                >
+                    <span class="text-tabula-muted">
+                        {{
+                            showAllFocusedColumns
+                                ? translate(props.table.schema.value, plugin.t, 'compare.show_all_fields', {
+                                      total: baseColumns.length,
+                                  })
+                                : translate(props.table.schema.value, plugin.t, 'compare.focused_fields', {
+                                      shown: activeFocusKeys?.length ?? baseColumns.length,
+                                  })
+                        }}
+                    </span>
+                    <button
+                        type="button"
+                        data-tabula-compare-show-all-cols
+                        class="inline-flex min-h-7 items-center rounded border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click="showAllFocusedColumns = !showAllFocusedColumns"
+                    >
+                        {{
+                            showAllFocusedColumns
+                                ? translate(props.table.schema.value, plugin.t, 'compare.show_focused_fields')
+                                : translate(props.table.schema.value, plugin.t, 'compare.show_all_fields', {
+                                      total: baseColumns.length,
+                                  })
+                        }}
+                    </button>
+                </div>
+
                 <p
                     v-if="comparisonRows.length === 0"
                     class="py-6 text-center text-xs text-tabula-muted"

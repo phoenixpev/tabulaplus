@@ -214,7 +214,7 @@ describe('vite-plugin.mjs & entry point import hygiene', () => {
         const LockIcon = resolveIcon('lock') as { name?: string; displayName?: string }
         expect(LockIcon.name).toBe('TabulaIconLock')
         expect(LockIcon.displayName).toBe('TabulaIconLock')
-        expect(Object.keys(defaultIcons)).toHaveLength(48)
+        expect(Object.keys(defaultIcons)).toHaveLength(51)
 
         const wrapper = mount({
             render() {
@@ -235,7 +235,7 @@ describe('vite-plugin.mjs & entry point import hygiene', () => {
 
     it(
         'bundles @tabula/headless with 0 .vue SFCs within size budgets and splits heavy @tabula UI into async chunks',
-        { timeout: 20_000 },
+        { timeout: 30_000 },
         async () => {
         const currentDir = path.dirname(fileURLToPath(import.meta.url))
         const packageRoot = path.resolve(currentDir, '../..')

@@ -32,6 +32,7 @@ import {
     parseStoredPreferences,
     reconcileColumnPreferences,
     resolveDefaultWrapMode,
+    sanitizeWrapModes,
     type StoredPreferencesEnvelope,
 } from '../utils/columnPreferences'
 
@@ -55,6 +56,7 @@ export interface UseClientPreferencesOptions {
     columnSizing: Ref<ColumnSizingState>
     density: Ref<TableDensity>
     wrapMode: Ref<WrapMode>
+    columnWrapModes?: Ref<Record<string, WrapMode>> | undefined
     perPage: ComputedRef<number>
     onPerPageChange: (size: number) => void
     formattingRules?: Ref<readonly ConditionalFormattingRule[]> | undefined
@@ -82,9 +84,12 @@ type ClientPrefsTuple = readonly [
     ColumnSizingState,
     TableDensity,
     WrapMode,
+    Record<string, WrapMode> | undefined,
     number,
     readonly ConditionalFormattingRule[],
 ]
+
+type WrapTuple = readonly [WrapMode, Record<string, WrapMode> | undefined]
 
 function tuplesEqual(a: ClientPrefsTuple, b: ClientPrefsTuple): boolean {
     for (let i = 0; i < a.length; i++) {
@@ -93,6 +98,10 @@ function tuplesEqual(a: ClientPrefsTuple, b: ClientPrefsTuple): boolean {
         }
     }
     return true
+}
+
+function wrapTuplesEqual(a: WrapTuple, b: WrapTuple): boolean {
+    return a[0] === b[0] && a[1] === b[1]
 }
 function getSafeLocalStorage(): Storage | null {
     if (typeof window === 'undefined') {
@@ -117,7 +126,7 @@ export function useClientPreferences(
     let hasPendingPersist = false
     let unloadListenerAttached = false
     let suppressedClientTuple: ClientPrefsTuple | null = null
-    let suppressedWrapMode: WrapMode | null = null
+    let suppressedWrapTuple: WrapTuple | null = null
 
     function readClientPrefsTuple(): ClientPrefsTuple {
         return [
@@ -127,9 +136,14 @@ export function useClientPreferences(
             options.columnSizing.value,
             options.density.value,
             options.wrapMode.value,
+            options.columnWrapModes?.value,
             options.perPage.value,
             options.formattingRules?.value ?? EMPTY_FORMATTING_RULES,
         ]
+    }
+
+    function readWrapTuple(): WrapTuple {
+        return [options.wrapMode.value, options.columnWrapModes?.value] as const
     }
 
     function syncUnloadListener(attached: boolean): void {
@@ -280,7 +294,6 @@ export function useClientPreferences(
                 options.onPerPageChange(reconciled.perPage)
             }
             suppressedClientTuple = readClientPrefsTuple()
-            suppressedWrapMode = options.wrapMode.value
         } finally {
             isApplyingHydration = false
         }
@@ -329,23 +342,32 @@ export function useClientPreferences(
             }
         }
 
-        const shouldPersistFormatting =
-            options.schema.value.capabilities.conditional_formatting === true &&
-            options.formattingRules !== undefined &&
-            options.formattingRules.value.length > 0
+        const nextWrapModes = sanitizeWrapModes(options.columnWrapModes?.value)
 
+        const canPersistFormatting =
+            options.schema.value.capabilities.conditional_formatting === true &&
+            options.formattingRules !== undefined
+        const formattingRulesToPersist =
+            canPersistFormatting &&
+            (options.formattingRules!.value.length > 0 ||
+                (options.dynamic.value.preferences.formatting_rules?.length ?? 0) > 0)
+                ? (JSON.parse(
+                      JSON.stringify(options.formattingRules!.value),
+                  ) as ConditionalFormattingRule[])
+                : undefined
         const envelope: StoredPreferencesEnvelope = {
             density: options.density.value,
             ...(persistedPerPage !== undefined ? { per_page: persistedPerPage } : {}),
             wrap_mode: options.wrapMode.value,
-            ...(shouldPersistFormatting && options.formattingRules
-                ? { formatting_rules: [...options.formattingRules.value] }
+            ...(formattingRulesToPersist !== undefined
+                ? { formatting_rules: formattingRulesToPersist }
                 : {}),
             columns: {
                 visible: colState.visible,
                 order: colState.order,
                 pinned: colState.pinned,
                 ...(colState.widths !== undefined ? { widths: colState.widths } : {}),
+                ...(Object.keys(nextWrapModes).length > 0 ? { wrap_modes: nextWrapModes } : {}),
             },
         }
 
@@ -425,7 +447,7 @@ export function useClientPreferences(
         const storage = getSafeLocalStorage()
         const driver = options.schema.value.preference_driver
 
-        if (storage) {
+        if (storage && driver !== 'null') {
             const raw = storage.getItem(getStorageKey())
             if (raw) {
                 const parsed = parseStoredPreferences(raw)
@@ -443,11 +465,15 @@ export function useClientPreferences(
                             options.columnSizing.value = reconciled.sizing
                             options.density.value = reconciled.density
                             options.wrapMode.value = reconciled.wrapMode
+                            if (options.columnWrapModes) {
+                                options.columnWrapModes.value = reconciled.wrapModes
+                            }
                             if (options.formattingRules !== undefined) {
-                                options.formattingRules.value =
-                                    options.schema.value.capabilities.conditional_formatting === true
-                                        ? reconciled.formattingRules
-                                        : []
+                                if (options.schema.value.capabilities.conditional_formatting !== true) {
+                                    options.formattingRules.value = []
+                                } else if (parsed.formatting_rules !== undefined) {
+                                    options.formattingRules.value = reconciled.formattingRules
+                                }
                             }
                             if (
                                 options.schema.value.pagination_mode !== 'none' &&
@@ -458,8 +484,20 @@ export function useClientPreferences(
                             ) {
                                 options.onPerPageChange(reconciled.perPage)
                             }
-                        } else if (parsed.wrap_mode !== undefined) {
-                            options.wrapMode.value = parsed.wrap_mode
+                        } else {
+                            if (parsed.wrap_mode !== undefined) {
+                                options.wrapMode.value = parsed.wrap_mode
+                            }
+                            if (
+                                options.columnWrapModes &&
+                                parsed.columns?.wrap_modes !== undefined
+                            ) {
+                                const reconciled = reconcileColumnPreferences(
+                                    parsed,
+                                    options.schema.value,
+                                )
+                                options.columnWrapModes.value = reconciled.wrapModes
+                            }
                         }
                     } finally {
                         isApplyingHydration = false
@@ -469,7 +507,7 @@ export function useClientPreferences(
         }
 
         suppressedClientTuple = readClientPrefsTuple()
-        suppressedWrapMode = options.wrapMode.value
+        suppressedWrapTuple = readWrapTuple()
         loadClientViewsFromStorage()
         isHydrated.value = true
     }
@@ -495,6 +533,7 @@ export function useClientPreferences(
                 options.columnSizing.value,
                 options.density.value,
                 options.wrapMode.value,
+                options.columnWrapModes?.value,
                 options.perPage.value,
                 options.formattingRules?.value ?? EMPTY_FORMATTING_RULES,
             ] as const,
@@ -516,36 +555,51 @@ export function useClientPreferences(
     )
 
     watch(
-        () => options.wrapMode.value,
-        (nextWrapMode) => {
+        () => [options.wrapMode.value, options.columnWrapModes?.value] as const,
+        (nextWrapTuple) => {
             if (!isHydrated.value || isApplyingHydration) {
                 return
             }
             const driver = options.schema.value.preference_driver
             if (driver === 'client' || driver === 'null') {
-                suppressedWrapMode = null
+                suppressedWrapTuple = null
                 return
             }
-            if (suppressedWrapMode !== null) {
-                const isSuppressed = nextWrapMode === suppressedWrapMode
-                suppressedWrapMode = null
+            if (suppressedWrapTuple !== null) {
+                const isSuppressed = wrapTuplesEqual(nextWrapTuple, suppressedWrapTuple)
+                suppressedWrapTuple = null
                 if (isSuppressed) {
                     return
                 }
             }
-            // Keep wrap_mode locally without hitting server for wrap toggles alone.
+            // Keep wrap_mode and columns.wrap_modes locally without hitting server for wrap changes alone.
+            const [nextWrapMode, nextColumnWrapModes] = nextWrapTuple
             const storage = getSafeLocalStorage()
             if (storage) {
                 try {
                     const existingRaw = storage.getItem(getStorageKey())
                     const existing = existingRaw ? parseStoredPreferences(existingRaw) : null
-                    storage.setItem(
-                        getStorageKey(),
-                        JSON.stringify({
-                            ...(existing ?? {}),
-                            wrap_mode: nextWrapMode,
-                        }),
-                    )
+                    const sanitizedWrapModes = sanitizeWrapModes(nextColumnWrapModes)
+                    const hasWrapModes = Object.keys(sanitizedWrapModes).length > 0
+                    const nextColumns = existing?.columns ? { ...existing.columns } : undefined
+                    if (nextColumns) {
+                        delete nextColumns.wrap_modes
+                    }
+                    const nextEnvelope: StoredPreferencesEnvelope = {
+                        ...(existing ?? {}),
+                        wrap_mode: nextWrapMode,
+                        ...(hasWrapModes
+                            ? {
+                                  columns: {
+                                      ...(nextColumns ?? {}),
+                                      wrap_modes: sanitizedWrapModes,
+                                  },
+                              }
+                            : nextColumns !== undefined
+                              ? { columns: nextColumns }
+                              : {}),
+                    }
+                    storage.setItem(getStorageKey(), JSON.stringify(nextEnvelope))
                 } catch {
                     // Ignore storage errors.
                 }
@@ -582,10 +636,15 @@ export function useClientPreferences(
                     ? candidatePerPage
                     : options.schema.value.default_per_page
 
-            const canSendFormatting =
+            const includeFormattingRules =
                 options.schema.value.capabilities.conditional_formatting === true &&
-                options.schema.value.conditional_formatting?.can_manage === true &&
+                options.schema.value.conditional_formatting?.can_manage !== false &&
                 options.formattingRules !== undefined
+            const serializedFormattingRules = includeFormattingRules
+                ? (JSON.parse(
+                      JSON.stringify(options.formattingRules!.value),
+                  ) as ConditionalFormattingRule[])
+                : undefined
 
             const response = await options.transport.mutateSet<SavePreferencesResponse>(
                 setEndpoint,
@@ -599,8 +658,8 @@ export function useClientPreferences(
                     },
                     density: options.density.value,
                     per_page: validPerPage,
-                    ...(canSendFormatting && options.formattingRules
-                        ? { formatting_rules: [...options.formattingRules.value] }
+                    ...(serializedFormattingRules !== undefined
+                        ? { formatting_rules: serializedFormattingRules }
                         : {}),
                 },
                 { idempotencyKey: generateIdempotencyKey() },
@@ -633,6 +692,9 @@ export function useClientPreferences(
                 options.columnSizing.value = defaults.sizing
                 options.density.value = defaults.density
                 options.wrapMode.value = defaults.wrapMode
+                if (options.columnWrapModes && Object.keys(options.columnWrapModes.value).length > 0) {
+                    options.columnWrapModes.value = {}
+                }
                 if (options.formattingRules !== undefined) {
                     options.formattingRules.value = []
                 }
@@ -643,7 +705,7 @@ export function useClientPreferences(
                     options.onPerPageChange(resetPerPageTarget)
                 }
                 suppressedClientTuple = readClientPrefsTuple()
-                suppressedWrapMode = options.wrapMode.value
+                suppressedWrapTuple = readWrapTuple()
             } finally {
                 isApplyingHydration = false
             }
@@ -679,6 +741,13 @@ export function useClientPreferences(
             isApplyingHydration = true
             try {
                 options.wrapMode.value = defaults.wrapMode
+                if (options.columnWrapModes && Object.keys(options.columnWrapModes.value).length > 0) {
+                    options.columnWrapModes.value = {}
+                }
+                if (options.formattingRules !== undefined) {
+                    options.formattingRules.value = []
+                }
+                suppressedWrapTuple = readWrapTuple()
             } finally {
                 isApplyingHydration = false
             }

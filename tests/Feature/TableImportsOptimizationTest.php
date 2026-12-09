@@ -307,7 +307,7 @@ final class TableImportsOptimizationTest extends TestCase
         $retryTable = (new OptFailOnceRetryOrdersTable)->withRouteParams(['team' => $team]);
         OptFailOnceRetryOrdersTable::$shouldFailOnThirdRow = true;
 
-        $queueJobAttempt1 = $this->createMock(QueueJobContract::class);
+        $queueJobAttempt1 = $this->createStub(QueueJobContract::class);
         $queueJobAttempt1->method('maxTries')->willReturn(null);
         $queueJobAttempt1->method('attempts')->willReturn(1);
 
@@ -339,7 +339,7 @@ final class TableImportsOptimizationTest extends TestCase
             $this->assertSame(2, $midMeta['next_offset'] ?? null);
             $this->assertSame(2, Order::query()->where('team_id', $team->id)->count());
 
-            $queueJobAttempt2 = $this->createMock(QueueJobContract::class);
+            $queueJobAttempt2 = $this->createStub(QueueJobContract::class);
             $queueJobAttempt2->method('maxTries')->willReturn(null);
             $queueJobAttempt2->method('attempts')->willReturn(2);
 

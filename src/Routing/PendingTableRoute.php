@@ -12,6 +12,7 @@ use Illuminate\Routing\Router;
 use Illuminate\Support\Str;
 use Tabula\AbstractTable;
 use Tabula\Http\Controllers\TableActionController;
+use Tabula\Http\Controllers\TableAiController;
 use Tabula\Http\Controllers\TableEmbedController;
 use Tabula\Http\Controllers\TableExportController;
 use Tabula\Http\Controllers\TableFilterOptionsController;
@@ -211,6 +212,11 @@ final class PendingTableRoute
         return $this->except(['import']);
     }
 
+    public function withoutAi(): self
+    {
+        return $this->except(['ai']);
+    }
+
     public function register(): void
     {
         if ($this->registered) {
@@ -223,6 +229,7 @@ final class PendingTableRoute
         $table = Container::getInstance()->make($this->tableClass);
         $tableConfig = $table->resolveConfig();
         $getThrottle = $tableConfig->resolveGuardrails()->getThrottle();
+        $aiThrottle = $tableConfig->getAiConfig()?->getThrottle();
         $localName = $this->namePrefix !== null && $this->namePrefix !== ''
             ? rtrim($this->namePrefix, '.')
             : 'tables.'.$table->name();
@@ -249,6 +256,23 @@ final class PendingTableRoute
         $filterOptionsUri = $baseUri === '' ? 'filters/{filter}/options' : "{$baseUri}/filters/{filter}/options";
         $rowDetailsUri = $baseUri === '' ? 'row/{rowKey}/details' : "{$baseUri}/row/{rowKey}/details";
         $treeChildrenUri = $baseUri === '' ? 'tree/{rowKey}/children' : "{$baseUri}/tree/{rowKey}/children";
+        $aiQueryUri = $baseUri === '' ? 'ai/query' : "{$baseUri}/ai/query";
+        $aiChartResolveUri = $baseUri === '' ? 'ai/chart-resolve' : "{$baseUri}/ai/chart-resolve";
+        $aiSummarizeUri = $baseUri === '' ? 'ai/summarize' : "{$baseUri}/ai/summarize";
+        $aiImportAssistUri = $baseUri === '' ? 'ai/import-assist' : "{$baseUri}/ai/import-assist";
+        $aiActionProposeUri = $baseUri === '' ? 'ai/action/propose' : "{$baseUri}/ai/action/propose";
+        $aiActionItemsUri = $baseUri === '' ? 'ai/action/items' : "{$baseUri}/ai/action/items";
+        $aiBatchEditsUri = $baseUri === '' ? 'ai/batch-edits' : "{$baseUri}/ai/batch-edits";
+        $aiConditionalFormattingUri = $baseUri === '' ? 'ai/conditional-formatting' : "{$baseUri}/ai/conditional-formatting";
+        $aiFormulaUri = $baseUri === '' ? 'ai/formula' : "{$baseUri}/ai/formula";
+        $aiSavedViewsUri = $baseUri === '' ? 'ai/saved-views' : "{$baseUri}/ai/saved-views";
+        $aiQuickCreateUri = $baseUri === '' ? 'ai/quick-create' : "{$baseUri}/ai/quick-create";
+        $aiInvestigateUri = $baseUri === '' ? 'ai/investigate' : "{$baseUri}/ai/investigate";
+        $aiWhatIfUri = $baseUri === '' ? 'ai/what-if' : "{$baseUri}/ai/what-if";
+        $aiApprovalTriageUri = $baseUri === '' ? 'ai/approval-triage' : "{$baseUri}/ai/approval-triage";
+        $aiDiagnoseUri = $baseUri === '' ? 'ai/diagnose' : "{$baseUri}/ai/diagnose";
+        $aiPromptsUri = $baseUri === '' ? 'ai/prompts' : "{$baseUri}/ai/prompts";
+        $aiPromptItemUri = "{$aiPromptsUri}/{promptId}";
         $scopedUri = $baseUri === '' ? 'scoped/{scope}' : "{$baseUri}/scoped/{scope}";
 
         $enabled = $this->resolveEnabledEndpoints();
@@ -284,8 +308,26 @@ final class PendingTableRoute
             $filterOptionsUri,
             $rowDetailsUri,
             $treeChildrenUri,
+            $aiQueryUri,
+            $aiChartResolveUri,
+            $aiSummarizeUri,
+            $aiImportAssistUri,
+            $aiActionProposeUri,
+            $aiActionItemsUri,
+            $aiBatchEditsUri,
+            $aiConditionalFormattingUri,
+            $aiFormulaUri,
+            $aiSavedViewsUri,
+            $aiQuickCreateUri,
+            $aiInvestigateUri,
+            $aiWhatIfUri,
+            $aiApprovalTriageUri,
+            $aiDiagnoseUri,
+            $aiPromptsUri,
+            $aiPromptItemUri,
             $scopedUri,
             $getThrottle,
+            $aiThrottle,
             &$endpoints,
         ): void {
             if ($enabled['page']) {
@@ -422,7 +464,121 @@ final class PendingTableRoute
                 $endpoints['tree.children'] = (string) $treeChildrenRoute->getName();
             }
 
-            $this->registerScopedRoutes($scopedUri, $enabled, $getThrottle, $endpoints);
+            if ($enabled['ai.query']) {
+                $aiQueryRoute = $this->router->post($aiQueryUri, [TableAiController::class, 'query'])->name('ai.query');
+                $this->applyRouteOptions($aiQueryRoute, 'ai.query', $getThrottle, $aiThrottle);
+                $endpoints['ai.query'] = (string) $aiQueryRoute->getName();
+            }
+
+            if ($enabled['ai.chart_resolve']) {
+                $aiChartResolveRoute = $this->router->post($aiChartResolveUri, [TableAiController::class, 'resolveChart'])->name('ai.chart_resolve');
+                $this->applyRouteOptions($aiChartResolveRoute, 'ai.chart_resolve', $getThrottle, $aiThrottle);
+                $endpoints['ai.chart_resolve'] = (string) $aiChartResolveRoute->getName();
+            }
+
+            if ($enabled['ai.summarize']) {
+                $aiSummarizeRoute = $this->router->post($aiSummarizeUri, [TableAiController::class, 'summarize'])->name('ai.summarize');
+                $this->applyRouteOptions($aiSummarizeRoute, 'ai.summarize', $getThrottle, $aiThrottle);
+                $endpoints['ai.summarize'] = (string) $aiSummarizeRoute->getName();
+            }
+
+            if ($enabled['ai.import_assist']) {
+                $aiImportAssistRoute = $this->router->post($aiImportAssistUri, [TableAiController::class, 'importAssist'])->name('ai.import_assist');
+                $this->applyRouteOptions($aiImportAssistRoute, 'ai.import_assist', $getThrottle, $aiThrottle);
+                $endpoints['ai.import_assist'] = (string) $aiImportAssistRoute->getName();
+            }
+
+            if ($enabled['ai.action.propose']) {
+                $aiActionProposeRoute = $this->router->post($aiActionProposeUri, [TableAiController::class, 'proposeAction'])->name('ai.action.propose');
+                $this->applyRouteOptions($aiActionProposeRoute, 'ai.action.propose', $getThrottle, $aiThrottle);
+                $endpoints['ai.action.propose'] = (string) $aiActionProposeRoute->getName();
+            }
+
+            if ($enabled['ai.action.items']) {
+                $aiActionItemsRoute = $this->router->post($aiActionItemsUri, [TableAiController::class, 'actionItems'])->name('ai.action.items');
+                $this->applyRouteOptions($aiActionItemsRoute, 'ai.action.items', $getThrottle, $aiThrottle);
+                $endpoints['ai.action.items'] = (string) $aiActionItemsRoute->getName();
+            }
+
+            if ($enabled['ai.batch_edits']) {
+                $aiBatchEditsRoute = $this->router->post($aiBatchEditsUri, [TableAiController::class, 'batchEdits'])->name('ai.batch_edits');
+                $this->applyRouteOptions($aiBatchEditsRoute, 'ai.batch_edits', $getThrottle, $aiThrottle);
+                $endpoints['ai.batch_edits'] = (string) $aiBatchEditsRoute->getName();
+            }
+
+            if ($enabled['ai.conditional_formatting']) {
+                $aiFormattingRoute = $this->router->post($aiConditionalFormattingUri, [TableAiController::class, 'conditionalFormatting'])->name('ai.conditional_formatting');
+                $this->applyRouteOptions($aiFormattingRoute, 'ai.conditional_formatting', $getThrottle, $aiThrottle);
+                $endpoints['ai.conditional_formatting'] = (string) $aiFormattingRoute->getName();
+            }
+
+            if ($enabled['ai.formula']) {
+                $aiFormulaRoute = $this->router->post($aiFormulaUri, [TableAiController::class, 'formula'])->name('ai.formula');
+                $this->applyRouteOptions($aiFormulaRoute, 'ai.formula', $getThrottle, $aiThrottle);
+                $endpoints['ai.formula'] = (string) $aiFormulaRoute->getName();
+            }
+
+            if ($enabled['ai.saved_views']) {
+                $aiSavedViewsRoute = $this->router->post($aiSavedViewsUri, [TableAiController::class, 'savedViews'])->name('ai.saved_views');
+                $this->applyRouteOptions($aiSavedViewsRoute, 'ai.saved_views', $getThrottle, $aiThrottle);
+                $endpoints['ai.saved_views'] = (string) $aiSavedViewsRoute->getName();
+            }
+
+            if ($enabled['ai.quick_create']) {
+                $aiQuickCreateRoute = $this->router->post($aiQuickCreateUri, [TableAiController::class, 'quickCreate'])->name('ai.quick_create');
+                $this->applyRouteOptions($aiQuickCreateRoute, 'ai.quick_create', $getThrottle, $aiThrottle);
+                $endpoints['ai.quick_create'] = (string) $aiQuickCreateRoute->getName();
+            }
+
+            if ($enabled['ai.investigate']) {
+                $aiInvestigateRoute = $this->router->post($aiInvestigateUri, [TableAiController::class, 'investigate'])->name('ai.investigate');
+                $this->applyRouteOptions($aiInvestigateRoute, 'ai.investigate', $getThrottle, $aiThrottle);
+                $endpoints['ai.investigate'] = (string) $aiInvestigateRoute->getName();
+            }
+
+            if ($enabled['ai.what_if']) {
+                $aiWhatIfRoute = $this->router->post($aiWhatIfUri, [TableAiController::class, 'whatIf'])->name('ai.what_if');
+                $this->applyRouteOptions($aiWhatIfRoute, 'ai.what_if', $getThrottle, $aiThrottle);
+                $endpoints['ai.what_if'] = (string) $aiWhatIfRoute->getName();
+            }
+
+            if ($enabled['ai.approval_triage']) {
+                $aiApprovalTriageRoute = $this->router->post($aiApprovalTriageUri, [TableAiController::class, 'approvalTriage'])->name('ai.approval_triage');
+                $this->applyRouteOptions($aiApprovalTriageRoute, 'ai.approval_triage', $getThrottle, $aiThrottle);
+                $endpoints['ai.approval_triage'] = (string) $aiApprovalTriageRoute->getName();
+            }
+
+            if ($enabled['ai.diagnose']) {
+                $aiDiagnoseRoute = $this->router->post($aiDiagnoseUri, [TableAiController::class, 'diagnose'])->name('ai.diagnose');
+                $this->applyRouteOptions($aiDiagnoseRoute, 'ai.diagnose', $getThrottle, $aiThrottle);
+                $endpoints['ai.diagnose'] = (string) $aiDiagnoseRoute->getName();
+            }
+
+            if ($enabled['ai.prompts.index']) {
+                $aiPromptsIndexRoute = $this->router->get($aiPromptsUri, [TableAiController::class, 'listPrompts'])->name('ai.prompts.index');
+                $this->applyRouteOptions($aiPromptsIndexRoute, 'ai.prompts.index', $getThrottle, $aiThrottle);
+                $endpoints['ai.prompts.index'] = (string) $aiPromptsIndexRoute->getName();
+            }
+
+            if ($enabled['ai.prompts.store']) {
+                $aiPromptsStoreRoute = $this->router->post($aiPromptsUri, [TableAiController::class, 'storePrompt'])->name('ai.prompts.store');
+                $this->applyRouteOptions($aiPromptsStoreRoute, 'ai.prompts.store', $getThrottle, $aiThrottle);
+                $endpoints['ai.prompts.store'] = (string) $aiPromptsStoreRoute->getName();
+            }
+
+            if ($enabled['ai.prompts.update']) {
+                $aiPromptsUpdateRoute = $this->router->patch($aiPromptItemUri, [TableAiController::class, 'updatePrompt'])->name('ai.prompts.update');
+                $this->applyRouteOptions($aiPromptsUpdateRoute, 'ai.prompts.update', $getThrottle, $aiThrottle);
+                $endpoints['ai.prompts.update'] = (string) $aiPromptsUpdateRoute->getName();
+            }
+
+            if ($enabled['ai.prompts.destroy']) {
+                $aiPromptsDestroyRoute = $this->router->delete($aiPromptItemUri, [TableAiController::class, 'destroyPrompt'])->name('ai.prompts.destroy');
+                $this->applyRouteOptions($aiPromptsDestroyRoute, 'ai.prompts.destroy', $getThrottle, $aiThrottle);
+                $endpoints['ai.prompts.destroy'] = (string) $aiPromptsDestroyRoute->getName();
+            }
+
+            $this->registerScopedRoutes($scopedUri, $enabled, $getThrottle, $aiThrottle, $endpoints);
         });
 
         $this->router->getRoutes()->refreshNameLookups();
@@ -454,6 +610,7 @@ final class PendingTableRoute
         string $scopedUri,
         array $enabled,
         ?string $getThrottle,
+        ?string $aiThrottle,
         array &$endpoints,
     ): void {
         $definitions = [
@@ -477,6 +634,25 @@ final class PendingTableRoute
             'scoped.filter.options' => ['get', "{$scopedUri}/filters/{filter}/options", 'filterOptions'],
             'scoped.row.details' => ['get', "{$scopedUri}/row/{rowKey}/details", 'rowDetails'],
             'scoped.tree.children' => ['get', "{$scopedUri}/tree/{rowKey}/children", 'treeChildren'],
+            'scoped.ai.query' => ['post', "{$scopedUri}/ai/query", 'aiQuery'],
+            'scoped.ai.chart_resolve' => ['post', "{$scopedUri}/ai/chart-resolve", 'aiChartResolve'],
+            'scoped.ai.summarize' => ['post', "{$scopedUri}/ai/summarize", 'aiSummarize'],
+            'scoped.ai.import_assist' => ['post', "{$scopedUri}/ai/import-assist", 'aiImportAssist'],
+            'scoped.ai.action.propose' => ['post', "{$scopedUri}/ai/action/propose", 'aiActionPropose'],
+            'scoped.ai.action.items' => ['post', "{$scopedUri}/ai/action/items", 'aiActionItems'],
+            'scoped.ai.batch_edits' => ['post', "{$scopedUri}/ai/batch-edits", 'aiBatchEdits'],
+            'scoped.ai.conditional_formatting' => ['post', "{$scopedUri}/ai/conditional-formatting", 'aiConditionalFormatting'],
+            'scoped.ai.formula' => ['post', "{$scopedUri}/ai/formula", 'aiFormula'],
+            'scoped.ai.saved_views' => ['post', "{$scopedUri}/ai/saved-views", 'aiSavedViews'],
+            'scoped.ai.quick_create' => ['post', "{$scopedUri}/ai/quick-create", 'aiQuickCreate'],
+            'scoped.ai.investigate' => ['post', "{$scopedUri}/ai/investigate", 'aiInvestigate'],
+            'scoped.ai.what_if' => ['post', "{$scopedUri}/ai/what-if", 'aiWhatIf'],
+            'scoped.ai.approval_triage' => ['post', "{$scopedUri}/ai/approval-triage", 'aiApprovalTriage'],
+            'scoped.ai.diagnose' => ['post', "{$scopedUri}/ai/diagnose", 'aiDiagnose'],
+            'scoped.ai.prompts.index' => ['get', "{$scopedUri}/ai/prompts", 'aiPromptsIndex'],
+            'scoped.ai.prompts.store' => ['post', "{$scopedUri}/ai/prompts", 'aiPromptsStore'],
+            'scoped.ai.prompts.update' => ['patch', "{$scopedUri}/ai/prompts/{promptId}", 'aiPromptsUpdate'],
+            'scoped.ai.prompts.destroy' => ['delete', "{$scopedUri}/ai/prompts/{promptId}", 'aiPromptsDestroy'],
         ];
 
         foreach ($definitions as $key => [$method, $uri, $actionMethod]) {
@@ -488,7 +664,7 @@ final class PendingTableRoute
             if ($key === 'scoped.lock.release') {
                 $this->withoutCsrfMiddleware($route);
             }
-            $this->applyRouteOptions($route, $key, $getThrottle);
+            $this->applyRouteOptions($route, $key, $getThrottle, $aiThrottle);
             $endpoints[$key] = (string) $route->getName();
         }
     }
@@ -521,6 +697,25 @@ final class PendingTableRoute
             'filter.options' => true,
             'row.details' => true,
             'tree.children' => true,
+            'ai.query' => true,
+            'ai.chart_resolve' => true,
+            'ai.summarize' => true,
+            'ai.import_assist' => true,
+            'ai.action.propose' => true,
+            'ai.action.items' => true,
+            'ai.batch_edits' => true,
+            'ai.conditional_formatting' => true,
+            'ai.formula' => true,
+            'ai.saved_views' => true,
+            'ai.quick_create' => true,
+            'ai.investigate' => true,
+            'ai.what_if' => true,
+            'ai.approval_triage' => true,
+            'ai.diagnose' => true,
+            'ai.prompts.index' => true,
+            'ai.prompts.store' => true,
+            'ai.prompts.update' => true,
+            'ai.prompts.destroy' => true,
             'scoped.get' => true,
             'scoped.set' => true,
             'scoped.lock.release' => true,
@@ -541,6 +736,25 @@ final class PendingTableRoute
             'scoped.filter.options' => true,
             'scoped.row.details' => true,
             'scoped.tree.children' => true,
+            'scoped.ai.query' => true,
+            'scoped.ai.chart_resolve' => true,
+            'scoped.ai.summarize' => true,
+            'scoped.ai.import_assist' => true,
+            'scoped.ai.action.propose' => true,
+            'scoped.ai.action.items' => true,
+            'scoped.ai.batch_edits' => true,
+            'scoped.ai.conditional_formatting' => true,
+            'scoped.ai.formula' => true,
+            'scoped.ai.saved_views' => true,
+            'scoped.ai.quick_create' => true,
+            'scoped.ai.investigate' => true,
+            'scoped.ai.what_if' => true,
+            'scoped.ai.approval_triage' => true,
+            'scoped.ai.diagnose' => true,
+            'scoped.ai.prompts.index' => true,
+            'scoped.ai.prompts.store' => true,
+            'scoped.ai.prompts.update' => true,
+            'scoped.ai.prompts.destroy' => true,
         ];
 
         if ($this->only !== null) {
@@ -573,11 +787,36 @@ final class PendingTableRoute
             $enabled['import.errors'] = $importGroupEnabled || in_array('import.errors', $this->only, true);
             $enabled['import.status'] = $importGroupEnabled || in_array('import.status', $this->only, true);
 
+            $aiGroupEnabled = in_array('ai', $this->only, true);
+            $aiPromptsGroupEnabled = $aiGroupEnabled || in_array('ai.prompts', $this->only, true);
+            $enabled['ai.query'] = $aiGroupEnabled || in_array('ai.query', $this->only, true);
+            $enabled['ai.chart_resolve'] = $aiGroupEnabled || in_array('ai.chart_resolve', $this->only, true);
+            $enabled['ai.summarize'] = $aiGroupEnabled || in_array('ai.summarize', $this->only, true);
+            $enabled['ai.import_assist'] = $aiGroupEnabled || in_array('ai.import_assist', $this->only, true);
+            $enabled['ai.action.propose'] = $aiGroupEnabled || in_array('ai.action.propose', $this->only, true);
+            $enabled['ai.action.items'] = $aiGroupEnabled || in_array('ai.action.items', $this->only, true);
+            $enabled['ai.batch_edits'] = $aiGroupEnabled || in_array('ai.batch_edits', $this->only, true);
+            $enabled['ai.conditional_formatting'] = $aiGroupEnabled || in_array('ai.conditional_formatting', $this->only, true);
+            $enabled['ai.formula'] = $aiGroupEnabled || in_array('ai.formula', $this->only, true);
+            $enabled['ai.saved_views'] = $aiGroupEnabled || in_array('ai.saved_views', $this->only, true);
+            $enabled['ai.quick_create'] = $aiGroupEnabled || in_array('ai.quick_create', $this->only, true);
+            $enabled['ai.investigate'] = $aiGroupEnabled || in_array('ai.investigate', $this->only, true);
+            $enabled['ai.what_if'] = $aiGroupEnabled || in_array('ai.what_if', $this->only, true);
+            $enabled['ai.approval_triage'] = $aiGroupEnabled || in_array('ai.approval_triage', $this->only, true);
+            $enabled['ai.diagnose'] = $aiGroupEnabled || in_array('ai.diagnose', $this->only, true);
+            $enabled['ai.prompts.index'] = $aiPromptsGroupEnabled || in_array('ai.prompts.index', $this->only, true);
+            $enabled['ai.prompts.store'] = $aiPromptsGroupEnabled || in_array('ai.prompts.store', $this->only, true);
+            $enabled['ai.prompts.update'] = $aiPromptsGroupEnabled || in_array('ai.prompts.update', $this->only, true);
+            $enabled['ai.prompts.destroy'] = $aiPromptsGroupEnabled || in_array('ai.prompts.destroy', $this->only, true);
+
             $scopedEnabled = in_array('scoped', $this->only, true);
+            $scopedAiWildcard = in_array('scoped.ai.*', $this->only, true);
 
             foreach (array_keys($enabled) as $ep) {
                 if (str_starts_with($ep, 'scoped.')) {
-                    $enabled[$ep] = $scopedEnabled || in_array($ep, $this->only, true);
+                    $enabled[$ep] = $scopedEnabled
+                        || ($scopedAiWildcard && str_starts_with($ep, 'scoped.ai.'))
+                        || in_array($ep, $this->only, true);
                 }
             }
         }
@@ -610,6 +849,10 @@ final class PendingTableRoute
             $enabled['scoped.action.preview'] = false;
             $enabled['scoped.action.modal'] = false;
             $enabled['scoped.action.status'] = false;
+            $enabled['ai.action.propose'] = false;
+            $enabled['ai.action.items'] = false;
+            $enabled['scoped.ai.action.propose'] = false;
+            $enabled['scoped.ai.action.items'] = false;
         }
 
         if (in_array('action.preview', $this->except, true)) {
@@ -666,10 +909,111 @@ final class PendingTableRoute
             $enabled['scoped.import.status'] = false;
         }
 
-        foreach (['import.template', 'import.preview', 'import.errors', 'import.status', 'filter.options', 'row.details', 'tree.children'] as $sub) {
+        foreach ([
+            'import.template',
+            'import.preview',
+            'import.errors',
+            'import.status',
+            'filter.options',
+            'row.details',
+            'tree.children',
+            'ai.query',
+            'ai.chart_resolve',
+            'ai.summarize',
+            'ai.import_assist',
+            'ai.action.propose',
+            'ai.action.items',
+            'ai.batch_edits',
+            'ai.conditional_formatting',
+            'ai.formula',
+            'ai.saved_views',
+            'ai.quick_create',
+            'ai.investigate',
+            'ai.what_if',
+            'ai.approval_triage',
+            'ai.diagnose',
+            'ai.prompts.index',
+            'ai.prompts.store',
+            'ai.prompts.update',
+            'ai.prompts.destroy',
+        ] as $sub) {
             if (in_array($sub, $this->except, true)) {
                 $enabled[$sub] = false;
             }
+        }
+
+        if (in_array('ai.prompts', $this->except, true)) {
+            $enabled['ai.prompts.index'] = false;
+            $enabled['ai.prompts.store'] = false;
+            $enabled['ai.prompts.update'] = false;
+            $enabled['ai.prompts.destroy'] = false;
+            $enabled['scoped.ai.prompts.index'] = false;
+            $enabled['scoped.ai.prompts.store'] = false;
+            $enabled['scoped.ai.prompts.update'] = false;
+            $enabled['scoped.ai.prompts.destroy'] = false;
+        }
+
+        if (in_array('ai', $this->except, true)) {
+            $enabled['ai.query'] = false;
+            $enabled['ai.chart_resolve'] = false;
+            $enabled['ai.summarize'] = false;
+            $enabled['ai.import_assist'] = false;
+            $enabled['ai.action.propose'] = false;
+            $enabled['ai.action.items'] = false;
+            $enabled['ai.batch_edits'] = false;
+            $enabled['ai.conditional_formatting'] = false;
+            $enabled['ai.formula'] = false;
+            $enabled['ai.saved_views'] = false;
+            $enabled['ai.quick_create'] = false;
+            $enabled['ai.investigate'] = false;
+            $enabled['ai.what_if'] = false;
+            $enabled['ai.approval_triage'] = false;
+            $enabled['ai.diagnose'] = false;
+            $enabled['ai.prompts.index'] = false;
+            $enabled['ai.prompts.store'] = false;
+            $enabled['ai.prompts.update'] = false;
+            $enabled['ai.prompts.destroy'] = false;
+            $enabled['scoped.ai.query'] = false;
+            $enabled['scoped.ai.chart_resolve'] = false;
+            $enabled['scoped.ai.summarize'] = false;
+            $enabled['scoped.ai.import_assist'] = false;
+            $enabled['scoped.ai.action.propose'] = false;
+            $enabled['scoped.ai.action.items'] = false;
+            $enabled['scoped.ai.batch_edits'] = false;
+            $enabled['scoped.ai.conditional_formatting'] = false;
+            $enabled['scoped.ai.formula'] = false;
+            $enabled['scoped.ai.saved_views'] = false;
+            $enabled['scoped.ai.quick_create'] = false;
+            $enabled['scoped.ai.investigate'] = false;
+            $enabled['scoped.ai.what_if'] = false;
+            $enabled['scoped.ai.approval_triage'] = false;
+            $enabled['scoped.ai.diagnose'] = false;
+            $enabled['scoped.ai.prompts.index'] = false;
+            $enabled['scoped.ai.prompts.store'] = false;
+            $enabled['scoped.ai.prompts.update'] = false;
+            $enabled['scoped.ai.prompts.destroy'] = false;
+        }
+
+        if (in_array('scoped.ai.*', $this->except, true)) {
+            $enabled['scoped.ai.query'] = false;
+            $enabled['scoped.ai.chart_resolve'] = false;
+            $enabled['scoped.ai.summarize'] = false;
+            $enabled['scoped.ai.import_assist'] = false;
+            $enabled['scoped.ai.action.propose'] = false;
+            $enabled['scoped.ai.action.items'] = false;
+            $enabled['scoped.ai.batch_edits'] = false;
+            $enabled['scoped.ai.conditional_formatting'] = false;
+            $enabled['scoped.ai.formula'] = false;
+            $enabled['scoped.ai.saved_views'] = false;
+            $enabled['scoped.ai.quick_create'] = false;
+            $enabled['scoped.ai.investigate'] = false;
+            $enabled['scoped.ai.what_if'] = false;
+            $enabled['scoped.ai.approval_triage'] = false;
+            $enabled['scoped.ai.diagnose'] = false;
+            $enabled['scoped.ai.prompts.index'] = false;
+            $enabled['scoped.ai.prompts.store'] = false;
+            $enabled['scoped.ai.prompts.update'] = false;
+            $enabled['scoped.ai.prompts.destroy'] = false;
         }
 
         if (in_array('scoped', $this->except, true)) {
@@ -728,7 +1072,7 @@ final class PendingTableRoute
         return array_values(array_filter(array_map('strval', $configured)));
     }
 
-    private function applyRouteOptions(Route $route, string $endpoint, ?string $getThrottle = null): void
+    private function applyRouteOptions(Route $route, string $endpoint, ?string $getThrottle = null, ?string $aiThrottle = null): void
     {
         if ($this->wheres !== []) {
             $route->where($this->wheres);
@@ -766,6 +1110,75 @@ final class PendingTableRoute
             }
         }
 
+        if (in_array($endpoint, ['ai.approval_triage', 'scoped.ai.approval_triage'], true)) {
+            $throttle = $aiThrottle
+                ?? $this->resolveConfiguredThrottle('tabula.routing.ai_approval_triage_throttle', '')
+                ?? $this->resolveConfiguredThrottle('tabula.routing.ai_throttle', '20,1');
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
+        } elseif (in_array($endpoint, ['ai.chart_resolve', 'scoped.ai.chart_resolve'], true)) {
+            $throttle = $getThrottle ?? $aiThrottle ?? $this->resolveConfiguredThrottle('tabula.routing.ai_throttle', '20,1');
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
+        } elseif (in_array($endpoint, [
+            'ai.query',
+            'ai.summarize',
+            'ai.import_assist',
+            'ai.batch_edits',
+            'ai.conditional_formatting',
+            'ai.formula',
+            'ai.saved_views',
+            'ai.quick_create',
+            'ai.investigate',
+            'ai.what_if',
+            'ai.diagnose',
+            'ai.prompts.index',
+            'ai.prompts.store',
+            'ai.prompts.update',
+            'ai.prompts.destroy',
+            'scoped.ai.query',
+            'scoped.ai.summarize',
+            'scoped.ai.import_assist',
+            'scoped.ai.batch_edits',
+            'scoped.ai.conditional_formatting',
+            'scoped.ai.formula',
+            'scoped.ai.saved_views',
+            'scoped.ai.quick_create',
+            'scoped.ai.investigate',
+            'scoped.ai.what_if',
+            'scoped.ai.diagnose',
+            'scoped.ai.prompts.index',
+            'scoped.ai.prompts.store',
+            'scoped.ai.prompts.update',
+            'scoped.ai.prompts.destroy',
+        ], true)) {
+            $throttle = $aiThrottle ?? $this->resolveConfiguredThrottle('tabula.routing.ai_throttle', '20,1');
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
+        }
+
+        if (in_array($endpoint, ['ai.action.propose', 'scoped.ai.action.propose'], true)) {
+            $throttle = $aiThrottle ?? $this->resolveConfiguredThrottle('tabula.routing.ai_action_propose_throttle', '20,1');
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
+        }
+
+        if (in_array($endpoint, ['ai.action.items', 'scoped.ai.action.items'], true)) {
+            $throttle = $this->resolveConfiguredThrottle('tabula.routing.ai_action_items_throttle', '60,1');
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
+        }
+
         if (isset($this->endpointMiddleware[$endpoint]) && $this->endpointMiddleware[$endpoint] !== []) {
             $route->middleware($this->endpointMiddleware[$endpoint]);
         }
@@ -792,6 +1205,20 @@ final class PendingTableRoute
     {
         $throttle = ContainerConfig::get($configKey, $default);
 
-        return is_string($throttle) && trim($throttle) !== '' ? trim($throttle) : null;
+        if (is_int($throttle) || is_float($throttle)) {
+            return max(1, (int) $throttle).',1';
+        }
+
+        if (! is_string($throttle)) {
+            return null;
+        }
+
+        $trimmed = trim($throttle);
+
+        if ($trimmed === '') {
+            return null;
+        }
+
+        return ctype_digit($trimmed) ? "{$trimmed},1" : $trimmed;
     }
 }

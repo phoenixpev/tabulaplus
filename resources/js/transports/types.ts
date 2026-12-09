@@ -1,14 +1,19 @@
 import { computed, type ComputedRef, type Ref } from 'vue'
-import { appendSerializedQueryEntry } from '../utils/queryState'
+import { appendSerializedQueryEntry, sanitizeViewOptions } from '../utils/queryState'
 import { sanitizeSafeUrl } from '../utils/url'
 import type { ActionToastTone } from '../types/components'
 import type { PaginationMode } from '../types/schema'
-import type { TableQueryState } from '../types/state'
+import type { NonPaginatedTableQueryState, TableQueryState } from '../types/state'
 import type {
     ActionExecutionPayload,
     ActionExecutionResponse,
     BulkActionDryRunPayload,
     BulkActionDryRunResponse,
+    AiActionItemsRequestPayload,
+    AiActionItemsResponse,
+    AiActionProposalResponse,
+    AiActionProposeRequestPayload,
+    AiTokenBudgetScope,
     BulkActionStatusResponse,
     ExportInitResponse,
     ExportRequestPayload,
@@ -56,12 +61,51 @@ export type {
     WriteRequestOptions,
 } from '../types/transport'
 
+function readNonEmptyString(value: unknown): string | null {
+    return typeof value === 'string' && value.trim() !== '' ? value : null
+}
+
+function resolveErrorField(explicit: string | null | undefined, fallback: unknown): string | null {
+    return readNonEmptyString(explicit !== undefined ? explicit : fallback)
+}
+
+const AI_TOKEN_BUDGET_SCOPES: ReadonlySet<string> = new Set<AiTokenBudgetScope>([
+    'user_daily',
+    'user_monthly',
+    'tenant_daily',
+    'tenant_monthly',
+])
+
+export function parseAiTokenBudgetScope(value: unknown): AiTokenBudgetScope | null {
+    return typeof value === 'string' && AI_TOKEN_BUDGET_SCOPES.has(value)
+        ? (value as AiTokenBudgetScope)
+        : null
+}
+
+export function parsePositiveFiniteNumber(value: unknown): number | null {
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+}
+
+function asErrorPayload(data: unknown): TabulaErrorPayload | null {
+    if (data !== null && typeof data === 'object' && !Array.isArray(data)) {
+        return data as TabulaErrorPayload
+    }
+    return null
+}
+
 export class TableHttpError extends Error {
     override readonly name = 'TableHttpError'
     readonly status: number
     readonly code: string | null
     readonly errors: Record<string, string[]>
     readonly data: unknown
+    readonly provider: string | null
+    readonly model: string | null
+    readonly reason: string | null
+    readonly detail: string | null
+    readonly retryAfter: number | null
+    readonly resetAt: string | null
+    readonly budgetScope: AiTokenBudgetScope | null
 
     constructor(options: {
         message: string
@@ -69,12 +113,32 @@ export class TableHttpError extends Error {
         code?: string | null | undefined
         errors?: Record<string, string[]> | undefined
         data?: unknown
+        provider?: string | null | undefined
+        model?: string | null | undefined
+        reason?: string | null | undefined
+        detail?: string | null | undefined
+        retryAfter?: number | null | undefined
+        resetAt?: string | null | undefined
+        budgetScope?: AiTokenBudgetScope | null | undefined
     }) {
         super(options.message)
         this.status = options.status
         this.code = options.code ?? null
         this.errors = options.errors ?? {}
         this.data = options.data ?? null
+
+        const payload = asErrorPayload(this.data)
+        this.provider = resolveErrorField(options.provider, payload?.provider)
+        this.model = resolveErrorField(options.model, payload?.model)
+        this.reason = resolveErrorField(options.reason, payload?.reason)
+        this.detail = resolveErrorField(options.detail, payload?.detail)
+        this.retryAfter = parsePositiveFiniteNumber(
+            options.retryAfter !== undefined ? options.retryAfter : payload?.retry_after,
+        )
+        this.resetAt = resolveErrorField(options.resetAt, payload?.reset_at)
+        this.budgetScope = parseAiTokenBudgetScope(
+            options.budgetScope !== undefined ? options.budgetScope : payload?.scope,
+        )
     }
 
     get isContractMismatch(): boolean {
@@ -106,11 +170,20 @@ export class TableHttpError extends Error {
         return this.status === 409 && this.code === 'approval_state_conflict'
     }
 
+    get isAiActionExpired(): boolean {
+        return this.status === 409 && this.code === 'ai_action_expired'
+    }
+
+    get isRowLocked(): boolean {
+        return this.status === 409 && this.code === 'row_locked'
+    }
+
+    get isTokenBudgetExceeded(): boolean {
+        return this.status === 429 && this.code === 'ai_token_budget_exceeded'
+    }
+
     get payload(): TabulaErrorPayload | null {
-        if (this.data !== null && typeof this.data === 'object') {
-            return this.data as TabulaErrorPayload
-        }
-        return null
+        return asErrorPayload(this.data)
     }
 }
 
@@ -143,7 +216,9 @@ function canonicalizeJsonValue(value: unknown): unknown {
     return value
 }
 
-export function serializeQueryStateKey(state: TableQueryState): string {
+export function serializeQueryStateKey(
+    state: TableQueryState | NonPaginatedTableQueryState,
+): string {
     const normalized: Record<string, unknown> = { ...state }
     if (
         normalized['date_start'] === null ||
@@ -165,6 +240,12 @@ export function serializeQueryStateKey(state: TableQueryState): string {
         normalized['date_period'] === ''
     ) {
         delete normalized['date_period']
+    }
+    const sanitizedViewOptions = sanitizeViewOptions(state.view_options)
+    if (sanitizedViewOptions === undefined) {
+        delete normalized['view_options']
+    } else {
+        normalized['view_options'] = sanitizedViewOptions
     }
     return JSON.stringify(canonicalizeJsonValue(normalized))
 }
@@ -249,6 +330,13 @@ export function buildFlatQueryParams(
 
     if (state.date_period !== undefined && state.date_period !== null) {
         params.set('date_period', state.date_period)
+    }
+
+    const sanitizedViewOptions = sanitizeViewOptions(state.view_options)
+    if (sanitizedViewOptions !== undefined) {
+        for (const [optKey, optVal] of Object.entries(sanitizedViewOptions)) {
+            appendSerializedQueryEntry(params, `view_options[${optKey}]`, optVal)
+        }
     }
 
     if (options?.rangeOffset !== undefined && Number.isFinite(options.rangeOffset) && options.rangeOffset >= 0) {
@@ -772,6 +860,34 @@ export function createBaseTransportWriteMethods(
             const response = await httpClient.request<ImportStatusResponse>({
                 url: statusUrl,
                 method: 'GET',
+            })
+            return response.data
+        },
+
+        async aiProposeAction(
+            endpoint: string,
+            payload: AiActionProposeRequestPayload,
+            options?: Pick<WriteRequestOptions, 'signal'>,
+        ): Promise<AiActionProposalResponse> {
+            const response = await httpClient.request<AiActionProposalResponse>({
+                url: endpoint,
+                method: 'POST',
+                body: payload,
+                ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+            })
+            return response.data
+        },
+
+        async aiActionItems(
+            endpoint: string,
+            payload: AiActionItemsRequestPayload,
+            options?: Pick<WriteRequestOptions, 'signal'>,
+        ): Promise<AiActionItemsResponse> {
+            const response = await httpClient.request<AiActionItemsResponse>({
+                url: endpoint,
+                method: 'POST',
+                body: payload,
+                ...(options?.signal !== undefined ? { signal: options.signal } : {}),
             })
             return response.data
         },

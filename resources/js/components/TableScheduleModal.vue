@@ -27,24 +27,26 @@ import type {
     ScheduledReportsSchema,
 } from '../types/automations'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
-import type { SavedViewStateSchema } from '../types/wire'
+import type { AiSchedulePrefill, SavedViewStateSchema } from '../types/wire'
+
+type ScheduleModalPrefill =
+    | {
+          savedViewId?: string | null | undefined
+          format?: string | undefined
+          columns?: string[] | undefined
+      }
+    | (AiSchedulePrefill & { savedViewId?: string | null | undefined })
 
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
     open: boolean
-    prefill?:
-        | {
-              savedViewId?: string | null | undefined
-              format?: string | undefined
-              columns?: string[] | undefined
-          }
-        | null
-        | undefined
+    prefill?: ScheduleModalPrefill | null | undefined
     ui?: DataTableUiClasses | undefined
 }>()
 
 const emit = defineEmits<{
     close: []
+    'clear-prefill': []
 }>()
 
 const plugin = useTabulaContext()
@@ -55,6 +57,7 @@ const plusIcon = computed(() => resolveIcon('plus', plugin.icons))
 const pencilIcon = computed(() => resolveIcon('pencil', plugin.icons))
 const trashIcon = computed(() => resolveIcon('trash', plugin.icons))
 const refreshIcon = computed(() => resolveIcon('refresh', plugin.icons))
+const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 
 const dialogRef = useTemplateRef<HTMLElement>('scheduleDialogEl')
 const automations = useTableAutomations(props.table)
@@ -62,7 +65,7 @@ const automations = useTableAutomations(props.table)
 useDialogFocusTrap(
     computed(() => props.open),
     dialogRef,
-    () => emit('close'),
+    () => onClose(),
 )
 
 const activeTab = shallowRef<'list' | 'form'>('list')
@@ -72,6 +75,7 @@ const editingOriginalState = shallowRef<SavedViewStateSchema | null>(null)
 const statusMessage = shallowRef<string | null>(null)
 const localRecipientError = shallowRef<string | null>(null)
 const localNameError = shallowRef<string | null>(null)
+const isPrefillBannerVisible = shallowRef(false)
 
 const formName = shallowRef('')
 const formSavedViewId = shallowRef<string>('')
@@ -144,25 +148,43 @@ function visibleColumnKeys(): string[] {
     return props.table.table.getVisibleLeafColumns().map((col) => col.id)
 }
 
-function resetForm(prefill?: {
-    savedViewId?: string | null | undefined
-    format?: string | undefined
-    columns?: string[] | undefined
-} | null): void {
+function isAiSchedulePrefill(
+    prefill: ScheduleModalPrefill | null | undefined,
+): prefill is AiSchedulePrefill & { savedViewId?: string | null | undefined } {
+    return Boolean(prefill && 'cadence' in prefill && prefill.cadence !== undefined)
+}
+
+function hasSchedulePrefillValues(
+    prefill: ScheduleModalPrefill | null | undefined,
+): prefill is ScheduleModalPrefill {
+    if (!prefill) {
+        return false
+    }
+    return Boolean(
+        isAiSchedulePrefill(prefill) ||
+            prefill.savedViewId !== undefined ||
+            prefill.format !== undefined ||
+            prefill.columns !== undefined,
+    )
+}
+
+function resetForm(prefill?: ScheduleModalPrefill | null): void {
     const cfg = scheduleConfig.value
+    const aiPrefill = isAiSchedulePrefill(prefill) ? prefill : null
     editingScheduleId.value = null
     originalSavedViewId.value = null
     editingOriginalState.value = null
     localRecipientError.value = null
     localNameError.value = null
+    isPrefillBannerVisible.value = aiPrefill !== null
     automations.clearErrors()
 
     const defaultViewId =
-        prefill?.savedViewId !== undefined
+        prefill && 'savedViewId' in prefill && prefill.savedViewId !== undefined
             ? (prefill.savedViewId ?? '')
             : (props.table.activeViewId.value ?? '')
 
-    formName.value = ''
+    formName.value = aiPrefill?.name ?? ''
     formSavedViewId.value = defaultViewId
 
     const defaultFormat =
@@ -171,17 +193,48 @@ function resetForm(prefill?: {
             : (cfg.formats[0]?.key ?? 'csv')
     formFormat.value = defaultFormat
 
-    const initialCols =
+    const validSchemaKeys = new Set(props.table.schema.value.columns.map((col) => col.key))
+    const intersectedCols =
         prefill?.columns && prefill.columns.length > 0
-            ? [...prefill.columns]
-            : visibleColumnKeys()
-    formColumns.value = initialCols
+            ? prefill.columns.filter((key) => validSchemaKeys.has(key))
+            : []
+    formColumns.value = intersectedCols.length > 0 ? intersectedCols : visibleColumnKeys()
 
-    formCadence.value = buildDefaultCadence(cfg.presets)
-    formTimezone.value = cfg.default_timezone || props.table.schema.value.timezone || 'UTC'
-    formChannel.value = cfg.channels[0]?.key ?? 'mail'
-    formRecipients.value = []
+    if (aiPrefill) {
+        const preset = cfg.presets.includes(aiPrefill.cadence.preset)
+            ? aiPrefill.cadence.preset
+            : (cfg.presets[0] ?? 'daily')
+        formCadence.value = {
+            preset,
+            hour: aiPrefill.cadence.hour ?? (preset === 'hourly' ? null : 9),
+            minute: aiPrefill.cadence.minute ?? 0,
+            day_of_week: aiPrefill.cadence.day_of_week ?? 1,
+            day_of_month: aiPrefill.cadence.day_of_month ?? 1,
+        }
+        formTimezone.value =
+            aiPrefill.timezone || cfg.default_timezone || props.table.schema.value.timezone || 'UTC'
+        formChannel.value = cfg.channels.some((c) => c.key === aiPrefill.channel)
+            ? aiPrefill.channel
+            : (cfg.channels[0]?.key ?? 'mail')
+        formRecipients.value = aiPrefill.recipients.filter((r) => r !== 'self')
+    } else {
+        formCadence.value = buildDefaultCadence(cfg.presets)
+        formTimezone.value = cfg.default_timezone || props.table.schema.value.timezone || 'UTC'
+        formChannel.value = cfg.channels[0]?.key ?? 'mail'
+        formRecipients.value = []
+    }
     recipientDraft.value = ''
+}
+
+function onResetPrefill(): void {
+    resetForm(null)
+    emit('clear-prefill')
+}
+
+function onClose(): void {
+    isPrefillBannerVisible.value = false
+    emit('clear-prefill')
+    emit('close')
 }
 
 function showListTab(): void {
@@ -229,24 +282,29 @@ function startEdit(item: ScheduledReportRecordSchema): void {
 }
 
 watch(
-    () => props.open,
-    (isOpen) => {
+    [() => props.open, () => props.prefill],
+    ([isOpen, prefill], prev) => {
+        const wasOpen = prev?.[0] ?? false
+        const prevPrefill = prev?.[1] ?? null
         props.table.registerActiveOverlay('schedule-modal', isOpen)
-        if (isOpen) {
+        if (!isOpen) {
+            return
+        }
+        if (!wasOpen) {
             statusMessage.value = null
             void automations.fetchSchedules()
-            if (
-                props.prefill &&
-                (props.prefill.savedViewId !== undefined ||
-                    props.prefill.format !== undefined ||
-                    props.prefill.columns !== undefined)
-            ) {
-                resetForm(props.prefill)
+            if (hasSchedulePrefillValues(prefill)) {
+                resetForm(prefill)
                 activeTab.value = 'form'
             } else {
                 resetForm(null)
                 activeTab.value = 'list'
             }
+            return
+        }
+        if (prefill !== prevPrefill && hasSchedulePrefillValues(prefill)) {
+            resetForm(prefill)
+            activeTab.value = 'form'
         }
     },
     { immediate: true },
@@ -480,8 +538,8 @@ async function onRunNow(id: string): Promise<void> {
         v-if="props.open"
         data-tabula-schedule-modal
         class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-        @click.self="emit('close')"
-        @keydown.escape.prevent.stop="emit('close')"
+        @click.self="onClose"
+        @keydown.escape.prevent.stop="onClose"
     >
         <div
             ref="scheduleDialogEl"
@@ -514,7 +572,7 @@ async function onRunNow(id: string): Promise<void> {
                     type="button"
                     :aria-label="translate(props.table.schema.value, plugin.t, 'accessibility.close_modal')"
                     class="inline-flex min-h-7 min-w-7 items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    @click="emit('close')"
+                    @click="onClose"
                 >
                     <component :is="closeIcon" class="h-4 w-4" />
                 </button>
@@ -758,6 +816,37 @@ async function onRunNow(id: string): Promise<void> {
                 class="mt-4 space-y-4"
                 @submit.prevent="onSubmit"
             >
+                <div
+                    v-if="isPrefillBannerVisible"
+                    data-tabula-ai-prefill-banner
+                    role="status"
+                    class="rounded-md border border-tabula-accent/40 bg-tabula-accent/10 px-3 py-2 text-xs text-tabula-text"
+                >
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex items-center gap-1.5 font-medium">
+                            <component :is="sparklesIcon" class="h-3.5 w-3.5 shrink-0 text-tabula-accent" />
+                            <span>{{ translate(props.table.schema.value, plugin.t, 'ai.prefill_modal_banner') }}</span>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <button
+                                type="button"
+                                data-tabula-ai-prefill-reset
+                                class="inline-flex min-h-7 items-center rounded border border-tabula-border bg-tabula-surface px-2 py-0.5 text-[11px] font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                @click="onResetPrefill"
+                            >
+                                {{ translate(props.table.schema.value, plugin.t, 'ai.prefill_reset') }}
+                            </button>
+                            <button
+                                type="button"
+                                :aria-label="translate(props.table.schema.value, plugin.t, 'ai.dismiss')"
+                                class="inline-flex min-h-7 min-w-7 items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                @click="isPrefillBannerVisible = false"
+                            >
+                                <component :is="closeIcon" class="h-3.5 w-3.5" />
+                            </button>
+                        </div>
+                    </div>
+                </div>
                 <div class="flex flex-col gap-1">
                     <label
                         :for="`tabula-schedule-name-${tableName}`"

@@ -67,6 +67,33 @@ function getChartSlotNames(): Array<`chart-${string}`> {
         <template v-if="slots['toolbar-actions']" #toolbar-actions="slotProps">
             <slot name="toolbar-actions" v-bind="slotProps" />
         </template>
+        <template v-if="slots['ai-bar']" #ai-bar="slotProps">
+            <slot name="ai-bar" v-bind="slotProps" />
+        </template>
+        <template v-if="slots['ai-summary']" #ai-summary="slotProps">
+            <slot name="ai-summary" v-bind="slotProps" />
+        </template>
+        <template v-if="slots['ai-action-confirm-modal']" #ai-action-confirm-modal="slotProps">
+            <slot name="ai-action-confirm-modal" v-bind="slotProps" />
+        </template>
+        <template v-if="slots['ai-formatting-prompt']" #ai-formatting-prompt="slotProps">
+            <slot name="ai-formatting-prompt" v-bind="slotProps" />
+        </template>
+        <template v-if="slots['ai-formatting-preview']" #ai-formatting-preview="slotProps">
+            <slot name="ai-formatting-preview" v-bind="slotProps" />
+        </template>
+        <template v-if="slots['formatting-modal']" #formatting-modal="slotProps">
+            <slot name="formatting-modal" v-bind="slotProps" />
+        </template>
+        <template v-if="slots['ai-saved-view']" #ai-saved-view="slotProps">
+            <slot name="ai-saved-view" v-bind="slotProps" />
+        </template>
+        <template v-if="slots['ai-what-if']" #ai-what-if="slotProps">
+            <slot name="ai-what-if" v-bind="slotProps" />
+        </template>
+        <template v-if="slots['ai-diagnostics']" #ai-diagnostics="slotProps">
+            <slot name="ai-diagnostics" v-bind="slotProps" />
+        </template>
         <template v-if="slots.filters" #filters="slotProps">
             <slot name="filters" v-bind="slotProps" />
         </template>

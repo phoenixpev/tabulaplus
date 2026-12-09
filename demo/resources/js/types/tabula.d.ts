@@ -25,6 +25,30 @@ export interface ActionsShowcaseTableFilters {
 export type ActionsShowcaseTableRow = TableRow<ActionsShowcaseTableCells>;
 export type ActionsShowcaseTablePayload = TableInitialPayload<ActionsShowcaseTableCells, ActionsShowcaseTableRow>;
 
+export interface AiAssistantShowcaseTableCells {
+    order_number: string | null;
+    customer_name: string | null;
+    team_name: string | null;
+    status: string | null;
+    tax_id: string | null;
+    category: string | null;
+    currency: string | null;
+    amount_cents: number | null;
+    items_count: number | null;
+    ordered_at: string | null;
+}
+
+export interface AiAssistantShowcaseTableFilters {
+    status?: string | null | undefined;
+    category?: string | null | undefined;
+    currency?: string | null | undefined;
+    amount_cents?: { min?: number; max?: number } | null | undefined;
+    ordered_at?: { from?: string; to?: string } | { preset: string } | null | undefined;
+}
+
+export type AiAssistantShowcaseTableRow = TableRow<AiAssistantShowcaseTableCells>;
+export type AiAssistantShowcaseTablePayload = TableInitialPayload<AiAssistantShowcaseTableCells, AiAssistantShowcaseTableRow>;
+
 export interface ComponentsCatalogTableCells {
     order_number: string | null;
     items_count: number | null;

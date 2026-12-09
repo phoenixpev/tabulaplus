@@ -19,6 +19,7 @@ const {
 const emit = defineEmits<{
     'open-schedule': [viewId: string]
     'open-alerts': [viewId: string]
+    'open-ai-saved-view': []
 }>()
 
 const plugin = useTabulaContext()
@@ -31,6 +32,7 @@ const trashIcon = computed(() => resolveIcon('trash', plugin.icons))
 const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const clockIcon = computed(() => resolveIcon('clock', plugin.icons))
 const bellIcon = computed(() => resolveIcon('bell', plugin.icons))
+const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 
 const isModalOpen = shallowRef(false)
 const editingViewId = shallowRef<string | null>(null)
@@ -70,7 +72,8 @@ const showViewsBar = computed(() => {
     return (
         caps.saved_views ||
         caps.shareable_snapshots ||
-        tableState.views.value.length > 0
+        tableState.views.value.length > 0 ||
+        Boolean(tableState.ai?.canSavedViews.value)
     )
 })
 
@@ -390,6 +393,17 @@ async function onCopySnapshot(): Promise<void> {
             >
                 <component :is="plusIcon" class="h-3.5 w-3.5 text-tabula-muted" />
                 <span>{{ translate(tableState.schema.value, plugin.t, 'views.save') }}</span>
+            </button>
+
+            <button
+                v-if="tableState.ai?.canSavedViews.value"
+                type="button"
+                data-tabula-ai-saved-view-trigger
+                class="inline-flex min-h-8 items-center gap-1 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                @click="emit('open-ai-saved-view')"
+            >
+                <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                <span>{{ translate(tableState.schema.value, plugin.t, 'ai.saved_view_label') }}</span>
             </button>
         </div>
     </div>

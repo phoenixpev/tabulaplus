@@ -15,6 +15,7 @@ export interface UseCellBatchStateReturn<TValue> {
     cellDirtyKey: ComputedRef<string>
     stagedEntry: ComputedRef<DirtyCellChange | undefined>
     isDirty: ComputedRef<boolean>
+    isAiStaged: ComputedRef<boolean>
     effectiveValue: ComputedRef<TValue>
     commitOrStage: (
         nextValue: unknown,
@@ -38,6 +39,7 @@ export function useCellBatchState<TValue = unknown>(
     const cellDirtyKey = computed(() => `${props.row._key}:${props.column.key}`)
     const stagedEntry = computed(() => env.dirtyCells.value.get(cellDirtyKey.value))
     const isDirty = computed(() => stagedEntry.value !== undefined)
+    const isAiStaged = computed(() => stagedEntry.value?.source === 'ai')
     const effectiveValue = computed<TValue>(() =>
         stagedEntry.value !== undefined
             ? (stagedEntry.value.value as TValue)
@@ -86,6 +88,7 @@ export function useCellBatchState<TValue = unknown>(
         cellDirtyKey,
         stagedEntry,
         isDirty,
+        isAiStaged,
         effectiveValue,
         commitOrStage,
     }

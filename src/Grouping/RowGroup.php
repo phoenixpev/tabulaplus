@@ -167,6 +167,14 @@ class RowGroup
         return $this->dateBucket;
     }
 
+    /**
+     * @return class-string<UnitEnum>|null
+     */
+    public function getEnumClass(): ?string
+    {
+        return $this->enumClass;
+    }
+
     public function getDirection(): string
     {
         return $this->direction;

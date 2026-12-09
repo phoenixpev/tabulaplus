@@ -66,9 +66,9 @@ const {
                 Number(currentValue) === nextValue)),
 })
 
-const formatted = computed(() =>
-    formatNumber(
-        effectiveValue.value,
+function formatDisplayNumber(val: number | string | null | undefined): string {
+    return formatNumber(
+        val,
         {
             locale: props.componentProps.locale ?? env.locale.value,
             timezone: env.timezone.value,
@@ -80,7 +80,17 @@ const formatted = computed(() =>
             emptyText: props.componentProps.empty_text ?? undefined,
         },
         env.formatters,
-    ),
+    )
+}
+
+const formatted = computed(() => formatDisplayNumber(effectiveValue.value))
+const stagedOriginalValue = computed(
+    () => env.dirtyCells.value.get(`${props.row._key}:${props.column.key}`)?.originalValue,
+)
+const fallbackBeforeDisplay = computed(() =>
+    stagedOriginalValue.value !== undefined
+        ? formatDisplayNumber(stagedOriginalValue.value as number | string | null)
+        : '—',
 )
 </script>
 
@@ -93,6 +103,10 @@ const formatted = computed(() =>
         :is-dirty="isDirty"
         :column-label="column.label"
         :display-error="displayError"
+        :row-key="row._key"
+        :column-key="column.key"
+        :fallback-before-display="fallbackBeforeDisplay"
+        :fallback-after-display="formatted"
         :trigger-class="[
             'font-mono text-xs tabular-nums',
             isEmpty ? 'text-tabula-muted' : 'text-tabula-text',

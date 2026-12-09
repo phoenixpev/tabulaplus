@@ -285,7 +285,17 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
                 : exportOptions.scope
 
         const governance = options.schema.value.exports?.governance ?? null
-        const columnRedactions = governance?.column_redactions
+        const rawColumnRedactions =
+            governance && 'column_redactions' in governance
+                ? governance.column_redactions
+                : undefined
+        const columnRedactions =
+            rawColumnRedactions !== null &&
+            rawColumnRedactions !== undefined &&
+            typeof rawColumnRedactions === 'object' &&
+            !Array.isArray(rawColumnRedactions)
+                ? (rawColumnRedactions as Record<string, unknown>)
+                : undefined
         const allowColumnSelection = options.schema.value.exports?.allow_column_selection !== false
         const columns = allowColumnSelection
             ? exportOptions.columns && exportOptions.columns.length > 0
@@ -305,6 +315,7 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
                   }
                 : baseQuery
 
+        const resolvedXlsxLayout = exportOptions.xlsxLayout ?? exportOptions.xlsx_layout
         const hasReasonGovernance = Boolean(governance?.reason)
         const payload: ExportRequestPayload = {
             format: exportOptions.format,
@@ -319,8 +330,8 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
             ...(exportOptions.scope === 'selected' && options.selectAllMatching.value
                 ? { expected_count: options.selectedCount.value }
                 : {}),
-            ...(exportOptions.format === 'xlsx' && exportOptions.xlsxLayout !== undefined
-                ? { xlsx_layout: exportOptions.xlsxLayout }
+            ...(exportOptions.format === 'xlsx' && resolvedXlsxLayout !== undefined
+                ? { xlsx_layout: resolvedXlsxLayout }
                 : {}),
             query,
             ...(hasReasonGovernance && exportOptions.reasonCode !== undefined

@@ -60,7 +60,7 @@ class DemoEnterpriseShowcaseTest extends TestCase
             ->assertOk()
             ->assertInertia(function (Assert $page) use ($shouldExist, &$props): void {
                 $page->component('Demo/Enterprise', shouldExist: $shouldExist)
-                    ->has('demoNav', 17)
+                    ->has('demoNav', 18)
                     ->where('demoNav.12', [
                         'key' => 'enterprise',
                         'label' => 'Enterprise & Policy',
@@ -78,6 +78,8 @@ class DemoEnterpriseShowcaseTest extends TestCase
                     ->where('demoNav.15.active', false)
                     ->where('demoNav.16.key', 'unpaginated')
                     ->where('demoNav.16.active', false)
+                    ->where('demoNav.17.key', 'ai-assistant')
+                    ->where('demoNav.17.active', false)
                     ->where('encoderMode', 'encrypted')
                     ->where('guardrailsConfig', [
                         'max_execution_ms' => 5000,

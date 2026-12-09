@@ -19,6 +19,7 @@ import DemoFeatureChecklist, {
 } from '@/components/DemoFeatureChecklist.vue'
 import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import ActionsPage from '@/Pages/Demo/Actions.vue'
+import AiAssistantPage from '@/Pages/Demo/AiAssistant.vue'
 import ComponentsPage from '@/Pages/Demo/Components.vue'
 import DetailsAndQueryingPage from '@/Pages/Demo/DetailsAndQuerying.vue'
 import EnterprisePage from '@/Pages/Demo/Enterprise.vue'
@@ -50,6 +51,7 @@ import {
 } from '@/types/demo'
 import type {
     ActionsShowcaseTableCells,
+    AiAssistantShowcaseTableCells,
     AutoColumnsOrdersTableCells,
     ComponentsCatalogTableCells,
     CustomersDashboardTableCells,
@@ -157,6 +159,7 @@ const ALL_DEMO_PAGE_KEYS: readonly DemoPageKey[] = [
     'stressTest',
     'infiniteScroll',
     'unpaginated',
+    'aiAssistant',
 ]
 
 function createTestQueryClient(): QueryClient {
@@ -341,7 +344,7 @@ describe('DemoFeatureChecklist.vue', () => {
 })
 
 describe('DEMO_PAGE_FEATURES catalog and Headless isolation', () => {
-    it('defines non-empty verified feature groups for all 18 demo pages', () => {
+    it('defines non-empty verified feature groups for all 19 demo pages', () => {
         expect(Object.keys(DEMO_PAGE_FEATURES).sort()).toEqual([...ALL_DEMO_PAGE_KEYS].sort())
 
         for (const key of ALL_DEMO_PAGE_KEYS) {
@@ -384,7 +387,7 @@ describe('DEMO_PAGE_FEATURES catalog and Headless isolation', () => {
     })
 })
 
-describe('All 18 Demo pages render DemoFeatureChecklist', () => {
+describe('All 19 Demo pages render DemoFeatureChecklist', () => {
     beforeEach(() => {
         window.history.replaceState({}, '', '/demo/orders')
         resetPaginatedPagesShowcaseState()
@@ -855,6 +858,23 @@ describe('All 18 Demo pages render DemoFeatureChecklist', () => {
             wrapper,
             'unpaginated',
             '[data-tabula-table="unpaginated_orders"]',
+        )
+    })
+
+    it('renders retracted checklist on AiAssistant.vue', async () => {
+        type Cells = TabulaCellRecord<AiAssistantShowcaseTableCells>
+        const wrapper = mountWithPlugins(AiAssistantPage, {
+            aiAssistantTable: makeSmokePayload<Cells>(
+                'ai_assistant_showcase',
+                'aiAssistantTable',
+                '/demo/ai-assistant',
+            ),
+            transport: createMockTransport<TableRow<Cells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            wrapper,
+            'aiAssistant',
+            '[data-tabula-table="ai_assistant_showcase"]',
         )
     })
 })

@@ -16,6 +16,14 @@ export { useTableExport } from './composables/useTableExport'
 export type { UseTableExportOptions, UseTableExportReturn } from './composables/useTableExport'
 export { useTableImport } from './composables/useTableImport'
 export type { UseTableImportOptions, UseTableImportReturn } from './composables/useTableImport'
+export { buildAppliedUiSnapshot, buildProposalChipKey, useTableAi } from './composables/useTableAi'
+export {
+    combineVoicePrompt,
+    isSpeechRecognitionSupported,
+    normalizeSpeechLocale,
+    resolveSpeechRecognitionConstructor,
+    useAiVoiceInput,
+} from './composables/useAiVoiceInput'
 export {
     useComponentInteractions,
 } from './composables/useComponentInteractions'
@@ -153,4 +161,20 @@ export {
     formatSlaRemaining,
 } from './utils/approvals'
 export type { FormatSlaRemainingOptions } from './utils/approvals'
+export {
+    formatTriageCurrencyTotals,
+    formatTriageHours,
+} from './utils/aiApprovalTriage'
+export {
+    copyAiExecutiveBrief,
+    extractBriefScopeChips,
+    formatAiExecutiveBrief,
+    formatBriefTimestamp,
+    resolveBriefTitle,
+    sanitizeBriefSnapshotUrl,
+} from './utils/aiBriefFormatter'
+export type {
+    AiExecutiveBriefInput,
+    CopyAiBriefResult,
+} from './utils/aiBriefFormatter'
 export type * from './types/index'

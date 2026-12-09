@@ -39,12 +39,104 @@ export interface StoredPreferencesEnvelope {
                     }
                   | undefined
               widths?: Record<string, number> | undefined
+              wrap_modes?: Record<string, WrapMode> | undefined
           }
         | undefined
 }
 
+const FORBIDDEN_PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function hasForbiddenPrototypeKey(value: unknown, depth = 0): boolean {
+    if (depth > 20 || value === null || typeof value !== 'object') {
+        return false
+    }
+    if (Array.isArray(value)) {
+        return value.some((item) => hasForbiddenPrototypeKey(item, depth + 1))
+    }
+    for (const key of Object.getOwnPropertyNames(value)) {
+        if (FORBIDDEN_PROTOTYPE_KEYS.has(key)) {
+            return true
+        }
+        const entry = (value as Record<string, unknown>)[key]
+        if (hasForbiddenPrototypeKey(entry, depth + 1)) {
+            return true
+        }
+    }
+    return false
+}
+
+function sanitizeStoredFormattingRules(raw: unknown): ConditionalFormattingRule[] | undefined {
+    if (!Array.isArray(raw)) {
+        return undefined
+    }
+    const rules: ConditionalFormattingRule[] = []
+    for (const entry of raw) {
+        if (rules.length >= 50) {
+            break
+        }
+        if (
+            !isPlainRecord(entry) ||
+            hasForbiddenPrototypeKey(entry) ||
+            typeof entry['id'] !== 'string' ||
+            entry['id'].trim() === '' ||
+            typeof entry['name'] !== 'string' ||
+            entry['name'].trim() === '' ||
+            (entry['scope'] !== 'cell' && entry['scope'] !== 'row') ||
+            !isPlainRecord(entry['condition']) ||
+            !isPlainRecord(entry['style'])
+        ) {
+            continue
+        }
+        const cloned = JSON.parse(JSON.stringify(entry)) as ConditionalFormattingRule
+        rules.push({
+            ...cloned,
+            enabled: Boolean(cloned.enabled),
+            priority:
+                typeof cloned.priority === 'number' && Number.isFinite(cloned.priority)
+                    ? cloned.priority
+                    : rules.length,
+            target_column:
+                cloned.scope === 'row'
+                    ? null
+                    : typeof cloned.target_column === 'string' && cloned.target_column !== ''
+                      ? cloned.target_column
+                      : null,
+        })
+    }
+    return rules
+}
+
 export const VALID_DENSITIES = new Set<string>(['compact', 'comfortable', 'spacious'])
 export const VALID_WRAP_MODES = new Set<string>(['truncate', 'wrap', 'nowrap'])
+const DANGEROUS_PROPERTY_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype'])
+
+/** Returns true when a key is safe against prototype pollution. */
+export function isSafePreferenceKey(key: string): boolean {
+    return key !== '' && !DANGEROUS_PROPERTY_KEYS.has(key)
+}
+
+/** Sanitizes a per-column wrap mode record against prototype-pollution keys, allowed column keys, and valid WrapMode values. */
+export function sanitizeWrapModes(
+    raw: unknown,
+    allowedKeys?: ReadonlySet<string>,
+): Record<string, WrapMode> {
+    if (!isPlainRecord(raw)) {
+        return {}
+    }
+    const result: Record<string, WrapMode> = {}
+    for (const [key, value] of Object.entries(raw)) {
+        if (!isSafePreferenceKey(key)) {
+            continue
+        }
+        if (allowedKeys !== undefined && !allowedKeys.has(key)) {
+            continue
+        }
+        if (typeof value === 'string' && VALID_WRAP_MODES.has(value)) {
+            result[key] = value as WrapMode
+        }
+    }
+    return result
+}
 
 /** Converts an unknown value into a deduplicated array of non-empty strings. */
 export function toStringArray(value: unknown): string[] {
@@ -60,28 +152,8 @@ export function toStringArray(value: unknown): string[] {
     return result
 }
 
-const PROTOTYPE_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
-
-function hasPrototypePollutionKeys(value: unknown, depth = 0): boolean {
-    if (depth > 20 || value === null || typeof value !== 'object') {
-        return false
-    }
-    if (Array.isArray(value)) {
-        return value.some((item) => hasPrototypePollutionKeys(item, depth + 1))
-    }
-    for (const key of Object.keys(value as Record<string, unknown>)) {
-        if (PROTOTYPE_POLLUTION_KEYS.has(key)) {
-            return true
-        }
-        if (hasPrototypePollutionKeys((value as Record<string, unknown>)[key], depth + 1)) {
-            return true
-        }
-    }
-    return false
-}
-
 function isStoredFormattingRuleCandidate(entry: unknown): entry is ConditionalFormattingRule {
-    if (!isPlainRecord(entry) || hasPrototypePollutionKeys(entry)) {
+    if (!isPlainRecord(entry) || hasForbiddenPrototypeKey(entry)) {
         return false
     }
     if (
@@ -218,7 +290,7 @@ export function reconcileFormattingRules(
 export function parseStoredPreferences(raw: string): StoredPreferencesEnvelope | null {
     try {
         const parsed: unknown = JSON.parse(raw)
-        if (!isPlainRecord(parsed) || hasPrototypePollutionKeys(parsed)) {
+        if (!isPlainRecord(parsed)) {
             return null
         }
 
@@ -229,19 +301,17 @@ export function parseStoredPreferences(raw: string): StoredPreferencesEnvelope |
         const widths: Record<string, number> = {}
         if (widthsRaw) {
             for (const [k, v] of Object.entries(widthsRaw)) {
-                if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+                if (isSafePreferenceKey(k) && typeof v === 'number' && Number.isFinite(v) && v > 0) {
                     widths[k] = v
                 }
             }
         }
+        const wrapModes = sanitizeWrapModes(columnsRaw['wrap_modes'])
 
         const rawDensity = parsed['density']
         const rawWrap = parsed['wrap_mode'] ?? columnsRaw['wrap_mode']
         const rawPerPage = parsed['per_page']
-        const rawFormattingRules = parsed['formatting_rules']
-        const formattingRules = Array.isArray(rawFormattingRules)
-            ? rawFormattingRules.filter(isStoredFormattingRuleCandidate)
-            : undefined
+        const formattingRules = sanitizeStoredFormattingRules(parsed['formatting_rules'])
 
         return {
             ...(typeof rawDensity === 'string' && VALID_DENSITIES.has(rawDensity)
@@ -262,6 +332,7 @@ export function parseStoredPreferences(raw: string): StoredPreferencesEnvelope |
                     right: pinnedRaw ? toStringArray(pinnedRaw['right']) : [],
                 },
                 widths,
+                ...(Object.keys(wrapModes).length > 0 ? { wrap_modes: wrapModes } : {}),
             },
         }
     } catch {
@@ -287,6 +358,7 @@ export function buildSchemaDefaultColumnState(schema: TableSchema): {
     sizing: ColumnSizingMap
     density: TableDensity
     wrapMode: WrapMode
+    wrapModes: Record<string, WrapMode>
     perPage: number
 } {
     const visibility: ColumnVisibilityMap = {}
@@ -313,6 +385,7 @@ export function buildSchemaDefaultColumnState(schema: TableSchema): {
         sizing: {},
         density: schema.default_density,
         wrapMode: resolveDefaultWrapMode(schema),
+        wrapModes: {} as Record<string, WrapMode>,
         perPage: schema.default_per_page,
     }
 }
@@ -328,6 +401,7 @@ export function reconcileColumnPreferences(
     sizing: ColumnSizingMap
     density: TableDensity
     wrapMode: WrapMode
+    wrapModes: Record<string, WrapMode>
     perPage: number | null
     formattingRules: ConditionalFormattingRule[]
 } {
@@ -404,6 +478,7 @@ export function reconcileColumnPreferences(
         sizing,
         density: stored.density ?? schema.default_density,
         wrapMode: stored.wrap_mode ?? resolveDefaultWrapMode(schema),
+        wrapModes: sanitizeWrapModes(stored.columns?.wrap_modes, allowedSet),
         perPage,
         formattingRules: reconcileFormattingRules(stored.formatting_rules, schema),
     }

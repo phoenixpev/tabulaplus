@@ -167,3 +167,69 @@ export const TableApprovalTrail = defineAsyncComponent(
 export const TableBulkPartialFailureNotice = defineAsyncComponent(
     () => import('@tabula/components/TableBulkPartialFailureNotice.vue'),
 )
+export const TableAiAssistantBar = defineAsyncComponent(
+    () => import('@tabula/components/TableAiAssistantBar.vue'),
+)
+export const TableAiComparePreview = defineAsyncComponent(
+    () => import('@tabula/components/TableAiComparePreview.vue'),
+)
+export const TableAiActionConfirmModal = defineAsyncComponent(
+    () => import('@tabula/components/TableAiActionConfirmModal.vue'),
+)
+export const TableAiBatchEditReview = defineAsyncComponent(
+    () => import('@tabula/components/TableAiBatchEditReview.vue'),
+)
+export const TableAiRowDrillDownPreview = defineAsyncComponent(
+    () => import('@tabula/components/TableAiRowDrillDownPreview.vue'),
+)
+export const TableAiDiagnosticsPanel = defineAsyncComponent(
+    () => import('@tabula/components/TableAiDiagnosticsPanel.vue'),
+)
+export const TableAiChartPreview = defineAsyncComponent(
+    () => import('@tabula/components/TableAiChartPreview.vue'),
+)
+export const TableChartRenderer = defineAsyncComponent(
+    () => import('@tabula/components/TableChartRenderer.vue'),
+)
+export const TableAiPromptLibraryPopover = defineAsyncComponent(
+    () => import('@tabula/components/TableAiPromptLibraryPopover.vue'),
+)
+export const TableAiPromptParamForm = defineAsyncComponent(
+    () => import('@tabula/components/TableAiPromptParamForm.vue'),
+)
+export const TableAiSummaryDrawer = defineAsyncComponent(
+    () => import('@tabula/components/TableAiSummaryDrawer.vue'),
+)
+export const TableAiApprovalTriagePanel = defineAsyncComponent(
+    () => import('@tabula/components/TableAiApprovalTriagePanel.vue'),
+)
+export const TableAiImportSuggestions = defineAsyncComponent(
+    () => import('@tabula/components/TableAiImportSuggestions.vue'),
+)
+export const TableAiRowPinPreview = defineAsyncComponent(
+    () => import('@tabula/components/TableAiRowPinPreview.vue'),
+)
+export const TableAiFormattingPrompt = defineAsyncComponent(
+    () => import('@tabula/components/TableAiFormattingPrompt.vue'),
+)
+export const TableAiFormattingPreviewBanner = defineAsyncComponent(
+    () => import('@tabula/components/TableAiFormattingPreviewBanner.vue'),
+)
+export const TableAiFormulaPrompt = defineAsyncComponent(
+    () => import('@tabula/components/TableAiFormulaPrompt.vue'),
+)
+export const TableAiFormulaModal = defineAsyncComponent(
+    () => import('@tabula/components/TableAiFormulaModal.vue'),
+)
+export const TableAiSavedViewPreview = defineAsyncComponent(
+    () => import('@tabula/components/TableAiSavedViewPreview.vue'),
+)
+export const TableAiQuickCreatePopover = defineAsyncComponent(
+    () => import('@tabula/components/TableAiQuickCreatePopover.vue'),
+)
+export const TableAiOutlierCards = defineAsyncComponent(
+    () => import('@tabula/components/TableAiOutlierCards.vue'),
+)
+export const TableAiWhatIfDrawer = defineAsyncComponent(
+    () => import('@tabula/components/TableAiWhatIfDrawer.vue'),
+)

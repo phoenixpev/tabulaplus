@@ -69,10 +69,40 @@ export interface TableCapabilities {
     reorderable: boolean
     shareable_snapshots: boolean
     clipboard_copy?: boolean | undefined
+    wrap_toggle?: boolean | undefined
     scheduled_reports?: boolean | undefined
     table_alerts?: boolean | undefined
     conditional_formatting?: boolean | undefined
     formula_columns_manage?: boolean | undefined
+    ai_query?: boolean | undefined
+    ai_summarize?: boolean | undefined
+    ai_import_assist?: boolean | undefined
+    ai_column_visibility?: boolean | undefined
+    ai_column_layout?: boolean | undefined
+    ai_pin_rows?: boolean | undefined
+    ai_compare_rows?: boolean | undefined
+    ai_actions?: boolean | undefined
+    ai_bulk_actions?: boolean | undefined
+    ai_batch_edits?: boolean | undefined
+    ai_conditional_formatting?: boolean | undefined
+    ai_formula_columns?: boolean | undefined
+    ai_saved_views?: boolean | undefined
+    ai_quick_create?: boolean | undefined
+    ai_export_prefill?: boolean | undefined
+    ai_schedule_prefill?: boolean | undefined
+    ai_alert_prefill?: boolean | undefined
+    ai_view_navigation?: boolean | undefined
+    ai_multi_turn?: boolean | undefined
+    ai_multi_language?: boolean | undefined
+    ai_outlier_investigation?: boolean | undefined
+    ai_what_if_simulation?: boolean | undefined
+    ai_row_drill_down?: boolean | undefined
+    ai_approval_triage?: boolean | undefined
+    ai_diagnostics?: boolean | undefined
+    ai_chart_composer?: boolean | undefined
+    ai_copyable_brief?: boolean | undefined
+    ai_voice_input?: boolean | undefined
+    ai_prompt_library?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -81,6 +111,8 @@ export interface ActionConfirmSchema {
     confirm_label?: string | undefined
     cancel_label?: string | undefined
 }
+
+export type ActionConfirmConfig = ActionConfirmSchema
 
 export interface ActionFieldOption {
     value: string
@@ -98,6 +130,12 @@ export interface ActionFieldOptionsMap {
     options: Record<string, ActionFieldOption[]>
 }
 
+export interface ActionFieldMoneyMeta {
+    currency: string | null
+    currency_field: string | null
+    in_minor_units: boolean | null
+}
+
 export interface ActionFieldSchema {
     name: string
     label: string
@@ -111,6 +149,7 @@ export interface ActionFieldSchema {
     visible_when?: ActionFieldCondition | null | undefined
     required_when?: ActionFieldCondition | null | undefined
     bulk_edit?: boolean | undefined
+    money?: ActionFieldMoneyMeta | undefined
 }
 
 export interface ActionRouteSchema {
@@ -159,6 +198,7 @@ interface ActionSchemaBase {
     icon_only?: boolean | undefined
     dry_run?: ActionDryRunSchema | null | undefined
     allow_partial_failures?: boolean | undefined
+    ai_callable?: boolean | undefined
 }
 
 export interface FunctionActionSchema extends ActionSchemaBase {
@@ -502,6 +542,14 @@ export interface ExportXlsxLayoutOption {
     description?: string | undefined
 }
 
+export interface ExportGovernanceHintSchema {
+    reason?: {
+        required: boolean
+        [key: string]: unknown
+    } | null | undefined
+    [key: string]: unknown
+}
+
 export interface ExportFormatSchema {
     key: string
     label: string
@@ -559,9 +607,9 @@ export interface ExportSchema {
     formats: ExportFormatSchema[]
     allow_column_selection: boolean
     allow_scope_selection: boolean
-    governance?: ExportGovernanceSchema | null | undefined
     xlsx_layouts?: ExportXlsxLayoutOption[] | undefined
     default_xlsx_layout?: XlsxMultiSelectMode | undefined
+    governance?: ExportGovernanceSchema | ExportGovernanceHintSchema | null | undefined
 }
 
 export interface ImportColumnSchema {
@@ -722,8 +770,10 @@ export type FormulaOutputFormat = 'number' | 'money' | 'text' | 'boolean' | 'dat
 export interface FormulaReferenceColumnSchema {
     key: string
     label: string
-    value_type: 'number' | 'money' | 'text' | 'boolean' | 'date' | 'unknown'
+    value_type: 'number' | 'money' | 'text' | 'boolean' | 'date' | 'unknown' | (string & {})
     sql_compilable: boolean
+    description?: string | null | undefined
+    unit?: string | null | undefined
 }
 
 export interface FormulaFunctionDocSchema {
@@ -731,6 +781,8 @@ export interface FormulaFunctionDocSchema {
     signature: string
     description: string
     sql_compilable: boolean
+    min_args?: number | undefined
+    max_args?: number | undefined
 }
 
 export interface FormulaColumnMetaSchema {
@@ -739,8 +791,10 @@ export interface FormulaColumnMetaSchema {
     label: string
     expression: string
     format: FormulaOutputFormat
-    decimals?: number | undefined
+    decimals?: number | null | undefined
     currency?: string | null | undefined
+    currency_code?: string | null | undefined
+    prefix?: string | null | undefined
     suffix?: string | null | undefined
     sql_sortable: boolean
     can_edit: boolean
@@ -756,6 +810,89 @@ export interface TableFormulasSchema {
     definitions: FormulaColumnMetaSchema[]
 }
 
+export type AiResponseLocaleMode = 'table_locale' | 'match_prompt'
+
+export interface TableAiDrillDownOptionSchema {
+    key: string
+    label: string
+}
+
+export interface TableAiRowDrillDownSchema {
+    enabled: boolean
+    can_open_detail: boolean
+    link_bus_mode: 'auto' | 'enabled' | 'disabled'
+    presentation: 'inline' | 'slide_over' | null
+    detail_tabs: TableAiDrillDownOptionSchema[]
+    sub_tables: TableAiDrillDownOptionSchema[]
+    linked_tables: TableAiDrillDownOptionSchema[]
+}
+
+export interface TableAiPromptLibrarySchema {
+    enabled: boolean
+    can_save: boolean
+    can_share: boolean
+    max_saved_prompts: number
+    code_prompt_count: number
+}
+export interface TableAiSchema {
+    query: boolean
+    summarize: boolean
+    import_assist: boolean
+    column_visibility?: boolean | undefined
+    column_layout?: boolean | undefined
+    pin_rows?: boolean | undefined
+    pin_rows_max?: number | undefined
+    compare_rows?: boolean | undefined
+    compare_rows_min?: number | undefined
+    compare_rows_max?: number | undefined
+    actions?: boolean | undefined
+    bulk_actions?: boolean | undefined
+    require_typed_confirm_for_danger?: boolean | undefined
+    batch_edits?: boolean | undefined
+    batch_edit_max_changes?: number | undefined
+    batch_edit_example_prompts?: string[] | undefined
+    conditional_formatting?: boolean | undefined
+    formula_columns?: boolean | undefined
+    saved_views?: boolean | undefined
+    quick_create?: boolean | undefined
+    export_prefill?: boolean | undefined
+    schedule_prefill?: boolean | undefined
+    alert_prefill?: boolean | undefined
+    view_navigation?: boolean | undefined
+    multi_language?: boolean | undefined
+    response_locale_mode?: AiResponseLocaleMode | undefined
+    outlier_investigation?: boolean | undefined
+    what_if_simulation?: boolean | undefined
+    diagnostics?: boolean | undefined
+    chart_composer?: boolean | undefined
+    chart_types?: readonly ('bar' | 'line' | 'area' | 'donut')[] | undefined
+    copyable_brief?: boolean | undefined
+    copyable_brief_default_snapshot?: boolean | undefined
+    copyable_brief_audit?: boolean | undefined
+    brief_title?: string | null | undefined
+    snapshot_ttl_days?: number | null | undefined
+    voice_input?: boolean | undefined
+    voice_auto_submit_to_preview?: boolean | undefined
+    voice_max_duration_seconds?: number | undefined
+    prompt_library?: TableAiPromptLibrarySchema | null | undefined
+    max_prompt_length: number
+    max_quick_create_snippet_length?: number | undefined
+    merge_mode: 'merge' | 'replace'
+    formatting_merge_mode?: 'merge' | 'replace' | undefined
+    example_prompts: string[]
+    formatting_example_prompts?: string[] | undefined
+    formula_example_prompts?: string[] | undefined
+    quick_create_example_snippets?: readonly string[] | undefined
+    what_if_example_prompts?: readonly string[] | undefined
+    allow_row_sample: boolean
+    multi_turn?: boolean | undefined
+    max_turns?: number | undefined
+    row_drill_down?: TableAiRowDrillDownSchema | null | undefined
+    approval_triage?: boolean | undefined
+    approval_triage_chain_key?: string | null | undefined
+    approval_triage_handoff_mode?: 'feat14_confirm_modal' | 'feat03_filter_and_select' | null | undefined
+    approval_triage_example_prompts?: string[] | undefined
+}
 export interface TableSchema {
     name: string
     schema_version: number
@@ -816,4 +953,5 @@ export interface TableSchema {
     alerts?: TableAlertsSchema | null | undefined
     conditional_formatting?: ConditionalFormattingConfigSchema | null | undefined
     formulas?: TableFormulasSchema | null | undefined
+    ai?: TableAiSchema | null | undefined
 }

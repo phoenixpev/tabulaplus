@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { useCellBatchState } from '../composables/useCellBatchState'
 import type { CellComponentProps } from '../types/components'
 import { isTruthyCellValue } from '../utils/cellValues'
+import CellDirtyDiffStrip from './CellDirtyDiffStrip.vue'
 import { useTabulaCellEnv } from './cellEnv'
 
 interface ToggleCellProps {
@@ -17,17 +18,31 @@ const env = useTabulaCellEnv()
 
 const {
     canInteract: canToggle,
+    stagedEntry,
     isDirty,
+    isAiStaged,
     effectiveValue,
     commitOrStage,
 } = useCellBatchState(props, env, 'toggle')
 
 const isChecked = computed(() => isTruthyCellValue(effectiveValue.value))
 
-const stateLabel = computed(() =>
-    isChecked.value
+function formatToggleDisplay(val: unknown): string {
+    return isTruthyCellValue(val)
         ? (props.componentProps.on_label ?? props.componentProps.true_label ?? 'On')
-        : (props.componentProps.off_label ?? props.componentProps.false_label ?? 'Off'),
+        : (props.componentProps.off_label ?? props.componentProps.false_label ?? 'Off')
+}
+
+const stateLabel = computed(() => formatToggleDisplay(effectiveValue.value))
+const beforeDisplay = computed(
+    () => stagedEntry.value?.currentDisplay ?? formatToggleDisplay(stagedEntry.value?.originalValue),
+)
+const afterDisplay = computed(() => stagedEntry.value?.proposedDisplay ?? stateLabel.value)
+const showDiffStrip = computed(
+    () =>
+        isDirty.value &&
+        stagedEntry.value !== undefined &&
+        stagedEntry.value.originalValue !== undefined,
 )
 
 async function onToggle(): Promise<void> {
@@ -42,6 +57,7 @@ async function onToggle(): Promise<void> {
     <div
         class="flex flex-col gap-1"
         :data-tabula-cell-dirty="isDirty ? 'true' : undefined"
+        :data-tabula-cell-ai-staged="isAiStaged ? 'true' : undefined"
         :class="isDirty ? 'rounded ring-2 ring-amber-400/70 bg-amber-50/40 dark:bg-amber-950/20' : ''"
     >
         <button
@@ -65,6 +81,15 @@ async function onToggle(): Promise<void> {
             </span>
             <span class="text-xs font-medium text-tabula-text">{{ stateLabel }}</span>
         </button>
+
+        <CellDirtyDiffStrip
+            v-if="showDiffStrip"
+            :row-key="row._key"
+            :column-key="column.key"
+            :column-label="column.label"
+            :before-display="beforeDisplay"
+            :after-display="afterDisplay"
+        />
 
         <p v-if="error !== null" role="alert" class="text-xs text-tabula-danger">
             {{ error }}

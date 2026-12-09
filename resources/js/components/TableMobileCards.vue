@@ -49,6 +49,7 @@ const {
 
 const emit = defineEmits<{
     'row-click': [row: TableRow<TCells>, event: MouseEvent]
+    'open-ai-diagnostics': []
 }>()
 
 const slots = defineSlots<{
@@ -248,6 +249,20 @@ function onCardClick(row: TableRow<TCells>, event: MouseEvent): void {
         onRowClick: (clickedRow, clickedEvent) => emit('row-click', clickedRow, clickedEvent),
     })
 }
+
+function onDiagnoseRowSelection(row: TableRow<TCells>): void {
+    const selectedForCohort = tableState.selectAllMatching.value
+        ? tableState.selectedRowsOnPage.value.map((entry) => entry._key)
+        : tableState.selectedKeys.value
+    const rowKeys =
+        row._selectable !== false && tableState.activeSelectionCohort.value !== null
+            ? Array.from(new Set([row._key, ...selectedForCohort.slice(0, 5)]))
+            : [row._key]
+    void tableState.ai.diagnoseActionEligibility({
+        rowKeys,
+        actionScope: 'selection',
+    })
+}
 </script>
 
 <template>
@@ -262,6 +277,8 @@ function onCardClick(row: TableRow<TCells>, event: MouseEvent): void {
                 :has-active-filters="tableState.hasActiveFilters.value"
                 :empty-state="tableState.schema.value.empty_state"
                 :on-clear-filters="tableState.clearAllFilters"
+                :on-open-diagnostics="() => emit('open-ai-diagnostics')"
+                :show-actions="Boolean(tableState.schema.value.capabilities.ai_diagnostics)"
                 inner-class="space-y-2"
             >
                 <template v-if="slots.empty" #empty="slotProps">
@@ -296,21 +313,54 @@ function onCardClick(row: TableRow<TCells>, event: MouseEvent): void {
             <template v-else>
                 <div class="flex items-start justify-between gap-2">
                     <div class="flex min-w-0 flex-1 items-start gap-2.5">
-                        <input
+                        <div
                             v-if="selectionEnabled"
-                            type="checkbox"
-                            data-tabula-stop-row-click
-                            :checked="tableState.isRowSelected(row)"
-                            :disabled="!tableState.isRowSelectable(row)"
-                            :aria-label="
-                                translate(tableState.schema.value, plugin.t, 'accessibility.select_row', {
-                                    key: row._key,
-                                })
-                            "
-                            class="mt-0.5 h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                            @click.stop
-                            @change="tableState.toggleRowSelection(row)"
-                        />
+                            class="mt-0.5 flex shrink-0 items-center gap-1"
+                        >
+                            <input
+                                type="checkbox"
+                                data-tabula-stop-row-click
+                                :checked="tableState.isRowSelected(row)"
+                                :disabled="!tableState.isRowSelectable(row)"
+                                :title="tableState.getRowDisabledReason(row) ?? undefined"
+                                :aria-label="
+                                    translate(tableState.schema.value, plugin.t, 'accessibility.select_row', {
+                                        key: row._key,
+                                    })
+                                "
+                                class="h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                @click.stop
+                                @change="tableState.toggleRowSelection(row)"
+                            />
+                            <button
+                                v-if="
+                                    tableState.ai?.canDiagnose.value &&
+                                    !tableState.isRowSelectable(row)
+                                "
+                                type="button"
+                                data-tabula-stop-row-click
+                                data-tabula-ai-diagnose-row-selection
+                                :data-tabula-ai-row-key="row._key"
+                                :aria-label="
+                                    translate(
+                                        tableState.schema.value,
+                                        plugin.t,
+                                        'ai.diagnose_row_selection_label',
+                                    )
+                                "
+                                :title="
+                                    translate(
+                                        tableState.schema.value,
+                                        plugin.t,
+                                        'ai.diagnose_row_selection_label',
+                                    )
+                                "
+                                class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-tabula-border bg-tabula-surface text-[11px] font-semibold text-tabula-muted hover:border-tabula-accent hover:text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                @click.stop="onDiagnoseRowSelection(row)"
+                            >
+                                <span aria-hidden="true">?</span>
+                            </button>
+                        </div>
 
                         <div
                             v-if="primaryColumn"

@@ -1,12 +1,14 @@
 import type {
     ColumnComponentSchema,
     ColumnSchema,
+    ConditionalFormattingConfigSchema,
     EmptyStateSchema,
     FilterSchema,
     MobileLayoutSchema,
     PaginationMode,
     SearchSchema,
     SelectionConfigSchema,
+    TableAiSchema,
     TableCapabilities,
     TableSchema,
     VirtualizationSchema,
@@ -50,6 +52,8 @@ export type TableSchemaOverrides = Partial<
         | 'virtualization'
         | 'columns'
         | 'filters'
+        | 'conditional_formatting'
+        | 'ai'
     >
 > & {
     capabilities?: Partial<TableCapabilities> | undefined
@@ -60,6 +64,8 @@ export type TableSchemaOverrides = Partial<
     virtualization?: Partial<VirtualizationSchema> | null | undefined
     columns?: ColumnSchema[] | undefined
     filters?: FilterSchema[] | undefined
+    conditional_formatting?: Partial<ConditionalFormattingConfigSchema> | null | undefined
+    ai?: Partial<TableAiSchema> | null | undefined
 }
 
 export type TableDynamicOverrides = Partial<Omit<TableDynamicPayload, 'preferences'>> & {
@@ -130,9 +136,107 @@ function createDefaultCapabilities(): TableCapabilities {
         reorderable: false,
         shareable_snapshots: false,
         clipboard_copy: false,
+        wrap_toggle: true,
         scheduled_reports: false,
         table_alerts: false,
         conditional_formatting: false,
+        formula_columns_manage: false,
+        ai_query: false,
+        ai_summarize: false,
+        ai_import_assist: false,
+        ai_column_visibility: false,
+        ai_column_layout: false,
+        ai_pin_rows: false,
+        ai_compare_rows: false,
+        ai_actions: false,
+        ai_bulk_actions: false,
+        ai_batch_edits: false,
+        ai_conditional_formatting: false,
+        ai_formula_columns: false,
+        ai_saved_views: false,
+        ai_quick_create: false,
+        ai_export_prefill: false,
+        ai_schedule_prefill: false,
+        ai_alert_prefill: false,
+        ai_view_navigation: false,
+        ai_multi_turn: false,
+        ai_multi_language: false,
+        ai_outlier_investigation: false,
+        ai_what_if_simulation: false,
+        ai_row_drill_down: false,
+        ai_approval_triage: false,
+        ai_diagnostics: false,
+        ai_chart_composer: false,
+        ai_copyable_brief: false,
+        ai_voice_input: false,
+        ai_prompt_library: false,
+    }
+}
+
+function createDefaultConditionalFormattingSchema(): ConditionalFormattingConfigSchema {
+    return {
+        can_manage: true,
+        max_rules: 20,
+        max_condition_depth: 2,
+        max_predicates_per_rule: 10,
+        max_in_values: 50,
+        precedence: 'php_wins',
+        merge_strategy: 'first_match',
+        allow_row_scope: true,
+        allow_cell_scope: true,
+        allow_column_comparison: true,
+        allow_curated_palette: true,
+        allow_export_styling: false,
+        fields: [],
+    }
+}
+
+function createDefaultAiSchema(): TableAiSchema {
+    return {
+        query: true,
+        summarize: false,
+        import_assist: false,
+        column_visibility: false,
+        column_layout: false,
+        pin_rows: false,
+        pin_rows_max: 10,
+        compare_rows: false,
+        compare_rows_min: 2,
+        compare_rows_max: 4,
+        actions: false,
+        bulk_actions: false,
+        require_typed_confirm_for_danger: true,
+        batch_edits: false,
+        conditional_formatting: false,
+        saved_views: false,
+        quick_create: false,
+        export_prefill: false,
+        schedule_prefill: false,
+        alert_prefill: false,
+        view_navigation: false,
+        multi_language: false,
+        outlier_investigation: false,
+        what_if_simulation: false,
+        diagnostics: false,
+        chart_composer: false,
+        chart_types: [],
+        copyable_brief: false,
+        voice_input: false,
+        voice_auto_submit_to_preview: false,
+        voice_max_duration_seconds: 30,
+        prompt_library: null,
+        max_prompt_length: 500,
+        max_quick_create_snippet_length: 2000,
+        merge_mode: 'merge',
+        formatting_merge_mode: 'merge',
+        example_prompts: [],
+        formatting_example_prompts: [],
+        quick_create_example_snippets: [],
+        what_if_example_prompts: [],
+        allow_row_sample: false,
+        multi_turn: false,
+        max_turns: 0,
+        row_drill_down: null,
     }
 }
 
@@ -504,6 +608,24 @@ export function createTablePayload(
                   row_height: rawVirtualization?.row_height ?? null,
               }
     const isVirtualized = resolvedVirtualization?.enabled === true
+    const resolvedConditionalFormatting: ConditionalFormattingConfigSchema | null | undefined =
+        schemaOverride?.conditional_formatting === undefined
+            ? schemaOverride?.capabilities?.conditional_formatting === true
+                ? createDefaultConditionalFormattingSchema()
+                : null
+            : schemaOverride.conditional_formatting === null
+              ? null
+              : {
+                    ...createDefaultConditionalFormattingSchema(),
+                    ...schemaOverride.conditional_formatting,
+                }
+    const resolvedAi: TableAiSchema | null =
+        schemaOverride?.ai === undefined || schemaOverride.ai === null
+            ? null
+            : {
+                  ...createDefaultAiSchema(),
+                  ...schemaOverride.ai,
+              }
 
     const resolvedPaginationMode: PaginationMode =
         overrides.meta?.mode ??
@@ -611,9 +733,9 @@ export function createTablePayload(
             : {}),
         scheduled_reports: schemaOverride?.scheduled_reports ?? null,
         alerts: schemaOverride?.alerts ?? null,
-        ...(schemaOverride?.conditional_formatting !== undefined
-            ? { conditional_formatting: schemaOverride.conditional_formatting }
-            : {}),
+        conditional_formatting: resolvedConditionalFormatting,
+        ...(schemaOverride?.formulas !== undefined ? { formulas: schemaOverride.formulas } : {}),
+        ai: resolvedAi,
     }
 
     const data = overrides.data ?? overrides.rows ?? createDefaultRows()
@@ -647,6 +769,9 @@ export function createTablePayload(
         ...(stateOverride?.date_period !== undefined
             ? { date_period: stateOverride.date_period }
             : {}),
+        ...(stateOverride?.view_options !== undefined
+            ? { view_options: { ...stateOverride.view_options } }
+            : {}),
     }
 
     const dynamicOverride = overrides.dynamic
@@ -671,6 +796,12 @@ export function createTablePayload(
                 },
                 ...(colPrefOverride?.widths !== undefined
                     ? { widths: colPrefOverride.widths }
+                    : {}),
+                ...(colPrefOverride?.wrap_mode !== undefined
+                    ? { wrap_mode: colPrefOverride.wrap_mode }
+                    : {}),
+                ...(colPrefOverride?.wrap_modes !== undefined
+                    ? { wrap_modes: colPrefOverride.wrap_modes }
                     : {}),
             },
             ...(dynamicOverride?.preferences?.formatting_rules !== undefined
@@ -698,6 +829,23 @@ export function createTablePayload(
         filter_options: '/tabula/test-table/filters/{filter}/options',
         row_details: '/tabula/test-table/row/{rowKey}/details',
         scoped: null,
+        ai_query: '/tabula/test-table/ai/query',
+        ai_summarize: '/tabula/test-table/ai/summarize',
+        ai_import_assist: '/tabula/test-table/ai/import-assist',
+        ai_action_propose: null,
+        ai_action_items: null,
+        ai_batch_edits: '/tabula/test-table/ai/batch-edits',
+        ai_conditional_formatting: '/tabula/test-table/ai/conditional-formatting',
+        ai_formula: '/tabula/test-table/ai/formula',
+        ai_saved_views: '/tabula/test-table/ai/saved-views',
+        ai_quick_create: '/tabula/test-table/ai/quick-create',
+        ai_investigate: '/tabula/test-table/ai/investigate',
+        ai_what_if: '/tabula/test-table/ai/what-if',
+        ai_approval_triage: '/tabula/test-table/ai/approval-triage',
+        ai_diagnose: '/tabula/test-table/ai/diagnose',
+        ai_chart_resolve: '/tabula/test-table/ai/chart-resolve',
+        ai_prompts: '/tabula/test-table/ai/prompts',
+        ai_prompt_item: '/tabula/test-table/ai/prompts/{promptId}',
         ...(overrides.endpoints ?? {}),
     }
 
