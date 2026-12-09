@@ -258,6 +258,43 @@ $config->ai(static function (AiConfig $ai): void {
 - **Aggregate executive summary (`POST {uri}/ai/summarize`):** Runs `TableQueryEngine` for counts, summaries, grouped subtotals, charts, and tab counts into `AiAggregateSnapshot` (sending zero raw rows unless `allowRowSample(true, maxRows: 5)` and optional `redactSampleRow()` are opted in). `<TableAiSummaryDrawer>` renders the headline, bullets, privacy badge, severity-tagged anomalies (`info` | `warning` | `critical`), and clickable `suggested_follow_ups` that pre-fill `<TableAiAssistantBar>`.
 - **Smart import mapping (`POST {uri}/ai/import-assist`):** Analyzes uploaded CSV/XLSX headers against `ImportColumn` definitions (without sending cell values unless `allowImportSampleValues(true)` is opted in). Inside `<TableImportModal>`, `<TableAiImportSuggestions>` displays confidence-scored header mappings, normalization hints (`trim`, `lowercase`, `uppercase`, `date_format`, `currency_strip`, `boolean_map`, `enum_map`, `custom`), and one-click application to the column mapping state.
 
+### Opt-In AI Prompt Library & Parameterized Shortcuts (`AiConfig::promptLibrary()` / `prompts()`)
+
+Disabled by default (unless `promptLibrary(true)`, `prompts([...])`, or `promptLibraryStore(...)` is configured, and force-disabled via `promptLibrary(false)`), the AI Prompt Library lets teams expose curated code-defined shortcuts (`AiPromptTemplate`) or user/team persisted prompts (`AiPromptLibraryStore`) with typed `{param_key}` placeholders (`string`, `number`, `date`, `enum` / `select`, and actor-safe `optionsFromFilter()`):
+
+```php
+use Tabula\Ai\AiConfig;
+use Tabula\Ai\Prompts\AiPromptParameter;
+use Tabula\Ai\Prompts\AiPromptTemplate;
+
+$config->ai(
+    AiConfig::make()
+        ->query(true)
+        ->summarize(true)
+        ->promptLibrary(true)        // Opt-in saved library; omit for code-only zero-migration templates
+        ->promptLibraryStore('cache') // Or set TABULA_AI_PROMPT_LIBRARY_DRIVER=database|cache (defaults to 'null')
+        ->allowSharedPrompts(true)   // Opt-in team sharing (default: false)
+        ->manageSharedPrompts(fn ($user): bool => (bool) ($user?->isAdmin() ?? false))
+        ->maxSavedPrompts(25)
+        ->prompts([
+            AiPromptTemplate::make('orders_by_status_customer', 'Orders by Status & Customer')
+                ->category('Sales')
+                ->pinned(true)
+                ->template('Show {status} orders for {customer} over {amount}')
+                ->parameters([
+                    AiPromptParameter::fromFilter('status', 'Status')->default('paid'),
+                    AiPromptParameter::string('customer', 'Customer')->maxLength(80),
+                    AiPromptParameter::number('amount', 'Minimum Amount')->min(0)->default(5000),
+                ])
+                ->visible(fn ($user): bool => $user !== null),
+        ]),
+);
+```
+
+- **Code-only zero-migration mode:** Declaring `$ai->prompts([...])` alone enables read-only code templates (`can_save: false`, `can_share: false`) with zero storage I/O and zero migrations.
+- **Pluggable persistence (`AiPromptLibraryStore`):** Built-in drivers are `'null'` (default), `'array'`, `'cache'`, and optional `'database'` (publishable under `--tag=tabula-ai-prompt-library-migrations`), or register custom drivers via `Tabula::extendAiPromptLibraryStore()`.
+- **Lazy UX & Command Palette (`⌘K`):** Prompts are fetched on demand via `GET {uri}/ai/prompts` when opening `<TableAiAssistantBar>` or `<TableCommandPalette>`, and rendered prompts always pass through `AiPromptInterpolator` (single-pass non-recursive substitution + `maxPromptLength` enforcement) and standard human-confirmed `/ai/query` or `/ai/summarize` pipelines.
+
 > **Security, Events & Testing:** See [AI Assistant Privacy & Proposal Validation](09-security-datasources-cli-and-testing.md#ai-assistant-privacy--proposal-validation) and [Testing AI Tables (`Tabula::fakeAi()`)](09-security-datasources-cli-and-testing.md#testing-ai-tables-tabulafakeai).
 
 ---

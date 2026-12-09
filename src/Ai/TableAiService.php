@@ -78,6 +78,7 @@ final class TableAiService
         string $rawPrompt,
         array $rawCurrentState = [],
         ?string $mergeMode = null,
+        ?string $promptTemplateId = null,
     ): AiQueryProposal {
         $start = hrtime(true);
         $prompt = $this->sanitizePrompt($rawPrompt, $aiConfig, required: true);
@@ -126,14 +127,15 @@ final class TableAiService
                     usage: null,
                     status: 'ok',
                     request: $request,
+                    promptTemplateId: $promptTemplateId,
                 );
 
                 return $proposal;
             }
         }
 
-        $driver = $this->resolveNonNullDriver($driverName, $table, 'query', $actorId, $promptHash, $start, $request);
-        $this->enforceDailyLimit($table, $aiConfig, 'query', $driverName, $actorId, $promptHash, $start, $request);
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'query', $actorId, $promptHash, $start, $request, $promptTemplateId);
+        $this->enforceDailyLimit($table, $aiConfig, 'query', $driverName, $actorId, $promptHash, $start, $request, $promptTemplateId);
 
         $aiRequest = new AiQueryRequest(
             tableName: $table->name(),
@@ -147,7 +149,7 @@ final class TableAiService
         try {
             $driverResponse = $driver->translateQuery($aiRequest);
         } catch (AiDriverUnavailableException|AiRateLimitException $e) {
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request, $promptTemplateId);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
@@ -155,14 +157,14 @@ final class TableAiService
             );
         } catch (AiProposalException $e) {
             $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, $status, $request);
+            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, $status, $request, $promptTemplateId);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
                 model: $e->model ?? $this->resolveDriverModel($driverName),
             );
         } catch (Throwable $e) {
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request, $promptTemplateId);
 
             throw $this->wrapDriverFailure($e, $driverName);
         }
@@ -181,7 +183,7 @@ final class TableAiService
             );
         } catch (AiProposalException $e) {
             $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, $status, $request);
+            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, $status, $request, $promptTemplateId);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
@@ -205,6 +207,7 @@ final class TableAiService
             usage: $proposal->usage,
             status: 'ok',
             request: $request,
+            promptTemplateId: $promptTemplateId,
         );
 
         return $proposal;
@@ -222,6 +225,7 @@ final class TableAiService
         Request $request,
         array $rawState = [],
         ?string $rawPrompt = null,
+        ?string $promptTemplateId = null,
     ): array {
         $start = hrtime(true);
         $prompt = ($rawPrompt !== null && trim($this->stripControlBytes($rawPrompt)) !== '')
@@ -232,7 +236,7 @@ final class TableAiService
         $driverName = $this->aiManager->resolveDriverName($config);
 
         // Fail fast before running aggregate SQL queries when no AI driver is configured.
-        $driver = $this->resolveNonNullDriver($driverName, $table, 'summarize', $actorId, $promptHash, $start, $request);
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'summarize', $actorId, $promptHash, $start, $request, $promptTemplateId);
 
         $state = $this->requestValidator->validateQueryStateArray($table, $config, $rawState, $request);
         $execution = $this->engine->execute($table, $config, $state, $request, [
@@ -283,13 +287,14 @@ final class TableAiService
                     usage: null,
                     status: 'ok',
                     request: $request,
+                    promptTemplateId: $promptTemplateId,
                 );
 
                 return $cached;
             }
         }
 
-        $this->enforceDailyLimit($table, $aiConfig, 'summarize', $driverName, $actorId, $promptHash, $start, $request);
+        $this->enforceDailyLimit($table, $aiConfig, 'summarize', $driverName, $actorId, $promptHash, $start, $request, $promptTemplateId);
 
         $summaryRequest = new AiSummaryRequest(
             tableName: $table->name(),
@@ -304,14 +309,14 @@ final class TableAiService
         try {
             $driverResponse = $driver->summarizeAggregates($summaryRequest);
         } catch (AiDriverUnavailableException|AiRateLimitException|AiProposalException $e) {
-            $this->dispatchEvent($table, 'summarize', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+            $this->dispatchEvent($table, 'summarize', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request, $promptTemplateId);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
                 model: $e->model ?? $this->resolveDriverModel($driverName),
             );
         } catch (Throwable $e) {
-            $this->dispatchEvent($table, 'summarize', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+            $this->dispatchEvent($table, 'summarize', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request, $promptTemplateId);
 
             throw $this->wrapDriverFailure($e, $driverName);
         }
@@ -418,6 +423,7 @@ final class TableAiService
             usage: $driverResponse->usage,
             status: 'ok',
             request: $request,
+            promptTemplateId: $promptTemplateId,
         );
 
         return $response;
@@ -706,11 +712,12 @@ final class TableAiService
         string $promptHash,
         int $startHrTime,
         Request $request,
+        ?string $promptTemplateId = null,
     ): TableAiDriver {
         try {
             $driver = $this->aiManager->driver($driverName);
         } catch (AiDriverUnavailableException $e) {
-            $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'error', $request);
+            $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'error', $request, $promptTemplateId);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
@@ -719,7 +726,7 @@ final class TableAiService
         }
 
         if ($driver instanceof NullAiDriver) {
-            $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'error', $request);
+            $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'error', $request, $promptTemplateId);
 
             throw AiDriverUnavailableException::unconfigured($driverName);
         }
@@ -739,6 +746,7 @@ final class TableAiService
         string $promptHash,
         int $startHrTime,
         Request $request,
+        ?string $promptTemplateId = null,
     ): void {
         $limit = $aiConfig->getDailyLimit();
 
@@ -758,7 +766,7 @@ final class TableAiService
 
         if ($limiter->tooManyAttempts($rateKey, $limit)) {
             $retryAfter = max(1, (int) $limiter->availableIn($rateKey));
-            $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'rate_limited', $request);
+            $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'rate_limited', $request, $promptTemplateId);
 
             throw AiRateLimitException::exceeded(
                 retryAfter: $retryAfter,
@@ -974,6 +982,7 @@ final class TableAiService
         ?AiTokenUsage $usage,
         string $status,
         Request $request,
+        ?string $promptTemplateId = null,
     ): void {
         $container = Container::getInstance();
         $configRepo = ContainerConfig::config();
@@ -1001,6 +1010,7 @@ final class TableAiService
             usage: $usage,
             status: $status,
             user: $request->user(),
+            promptTemplateId: $promptTemplateId,
         ));
     }
 

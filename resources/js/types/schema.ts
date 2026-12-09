@@ -71,6 +71,7 @@ export interface TableCapabilities {
     ai_query?: boolean | undefined
     ai_summarize?: boolean | undefined
     ai_import_assist?: boolean | undefined
+    ai_prompt_library?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -461,10 +462,19 @@ export interface GroupByOptionSchema {
     label: string
 }
 
+export interface TableAiPromptLibrarySchema {
+    enabled: boolean
+    can_save: boolean
+    can_share: boolean
+    max_saved_prompts: number
+    code_prompt_count: number
+}
+
 export interface TableAiSchema {
     query: boolean
     summarize: boolean
     import_assist: boolean
+    prompt_library?: TableAiPromptLibrarySchema | null | undefined
     max_prompt_length: number
     merge_mode: 'merge' | 'replace'
     example_prompts: string[]

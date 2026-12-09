@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, shallowRef, type Ref } from 'vue'
+import { computed, onScopeDispose, shallowRef, watch, type Ref } from 'vue'
 import { translate } from '../formatters'
 import { TableHttpError } from '../transports/types'
 import {
@@ -17,6 +17,11 @@ import type { FilterValue, TableQueryState } from '../types/state'
 import type {
     AiImportAssistRequestPayload,
     AiImportAssistResponse,
+    AiPromptDeleteResponse,
+    AiPromptLibraryListResponse,
+    AiPromptMutationResponse,
+    AiPromptSavePayload,
+    AiPromptTemplateSchema,
     AiProposedChip,
     AiQueryPatch,
     AiQueryProposalResponse,
@@ -225,6 +230,68 @@ function buildAppliedPatch(
     return nextPatch
 }
 
+const DANGEROUS_PAYLOAD_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function hasDangerousPayloadKeys(value: unknown): boolean {
+    if (value === null || typeof value !== 'object') {
+        return false
+    }
+    if (Array.isArray(value)) {
+        return value.some(hasDangerousPayloadKeys)
+    }
+    for (const key of Object.getOwnPropertyNames(value)) {
+        if (DANGEROUS_PAYLOAD_KEYS.has(key)) {
+            return true
+        }
+        const entry = (value as Record<string, unknown>)[key]
+        if (hasDangerousPayloadKeys(entry)) {
+            return true
+        }
+    }
+    return false
+}
+
+function sanitizeTemplateParamsObject(
+    params: Record<string, string | number | null>,
+): Record<string, string | number | null> {
+    const clean: Record<string, string | number | null> = {}
+    for (const key of Object.getOwnPropertyNames(params)) {
+        if (DANGEROUS_PAYLOAD_KEYS.has(key)) {
+            continue
+        }
+        const val = params[key]
+        if (val !== undefined) {
+            clean[key] = val
+        }
+    }
+    return clean
+}
+
+function promptScopeRank(tpl: AiPromptTemplateSchema): number {
+    if (tpl.source === 'code' || tpl.scope === 'code') {
+        return 0
+    }
+    if (tpl.scope === 'team') {
+        return 1
+    }
+    return 2
+}
+
+function sortPromptTemplatesList(
+    list: readonly AiPromptTemplateSchema[],
+): AiPromptTemplateSchema[] {
+    return [...list].sort((a, b) => {
+        if (a.is_pinned !== b.is_pinned) {
+            return a.is_pinned ? -1 : 1
+        }
+        const rankDiff = promptScopeRank(a) - promptScopeRank(b)
+        if (rankDiff !== 0) {
+            return rankDiff
+        }
+        return a.title.localeCompare(b.title, undefined, { sensitivity: 'base' })
+    })
+}
+
 export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const queryStatus = shallowRef<AiQueryStatus>('idle')
     const prompt = shallowRef('')
@@ -245,13 +312,26 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const importAssistError = shallowRef<string | null>(null)
     const importAssistErrorDetail = shallowRef<string | null>(null)
 
+    const promptLibraryStatus = shallowRef<AiAsyncStatus>('idle')
+    const promptTemplates = shallowRef<readonly AiPromptTemplateSchema[]>([])
+    const promptLibraryError = shallowRef<string | null>(null)
+    const promptOwnedCount = shallowRef(0)
+    const activePromptTemplateId = shallowRef<string | null>(null)
+
     let lastProposalMergeMode: 'merge' | 'replace' | null = null
     let queryController: AbortController | null = null
     let summaryController: AbortController | null = null
     let importController: AbortController | null = null
+    let promptLibraryController: AbortController | null = null
+    let promptMutationController: AbortController | null = null
     let querySeq = 0
     let summarySeq = 0
     let importSeq = 0
+    let promptLibrarySeq = 0
+    let promptMutationSeq = 0
+    let loadedPromptSchemaKey: string | null = null
+    let inFlightPromptLibraryPromise: Promise<readonly AiPromptTemplateSchema[]> | null = null
+    let inFlightPromptLibrarySchemaKey: string | null = null
 
     const canQuery = computed<boolean>(() => {
         const s = options.schema.value
@@ -284,6 +364,43 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
                 s.capabilities.ai_import_assist &&
                 options.endpoints.value.ai_import_assist,
         )
+    })
+
+    const canPromptLibrary = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            s.ai !== null &&
+                s.ai !== undefined &&
+                s.ai.prompt_library?.enabled &&
+                s.capabilities.ai_prompt_library &&
+                options.endpoints.value.ai_prompts &&
+                (canQuery.value || canSummarize.value),
+        )
+    })
+
+    const canSavePrompts = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(canPromptLibrary.value && s.ai?.prompt_library?.can_save)
+    })
+
+    const canSharePrompts = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(canSavePrompts.value && s.ai?.prompt_library?.can_share)
+    })
+
+    const currentSchemaSignature = computed<string>(() => {
+        if (options.schemaHash) {
+            return options.schemaHash.value
+        }
+        const s = options.schema.value
+        const ep = options.endpoints.value
+        return JSON.stringify({
+            name: s.name,
+            version: s.schema_version,
+            ai_prompts: ep.ai_prompts ?? null,
+            cap: Boolean(s.capabilities.ai_prompt_library),
+            pl: s.ai?.prompt_library ?? null,
+        })
     })
 
     function formatAiError(err: unknown): string {
@@ -353,37 +470,55 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         }
     }
 
-    async function submitAiQuery(
-        rawPrompt: string,
-        requestOptions?: { mergeMode?: 'merge' | 'replace' | undefined },
+    function abortPromptLibraryRequest(): void {
+        promptLibrarySeq++
+        inFlightPromptLibraryPromise = null
+        inFlightPromptLibrarySchemaKey = null
+        if (promptLibraryController !== null) {
+            promptLibraryController.abort()
+            promptLibraryController = null
+        }
+    }
+
+    function abortPromptMutationRequest(): void {
+        promptMutationSeq++
+        if (promptMutationController !== null) {
+            promptMutationController.abort()
+            promptMutationController = null
+        }
+    }
+
+    watch(
+        [canPromptLibrary, currentSchemaSignature],
+        ([enabled, nextSig]) => {
+            if (!enabled) {
+                abortPromptLibraryRequest()
+                abortPromptMutationRequest()
+                loadedPromptSchemaKey = null
+                promptTemplates.value = []
+                promptOwnedCount.value = 0
+                activePromptTemplateId.value = null
+                promptLibraryError.value = null
+                promptLibraryStatus.value = 'idle'
+                return
+            }
+            if (loadedPromptSchemaKey !== null && loadedPromptSchemaKey !== nextSig) {
+                abortPromptLibraryRequest()
+                loadedPromptSchemaKey = null
+                promptLibraryStatus.value = 'idle'
+            }
+        },
+        { flush: 'sync' },
+    )
+
+    async function executeAiQueryRequest(
+        endpoint: string,
+        body: AiQueryRequestPayload,
+        mergeMode: 'merge' | 'replace',
+        seq: number,
+        controller: AbortController,
     ): Promise<AiQueryProposalResponse | null> {
-        prompt.value = rawPrompt
-        const trimmed = rawPrompt.trim()
-        const endpoint = options.endpoints.value.ai_query
-        if (trimmed === '' || !canQuery.value || !endpoint) {
-            return null
-        }
-
-        abortQueryRequest()
-        const seq = querySeq
-        const controller = new AbortController()
-        queryController = controller
-
-        const mergeMode =
-            requestOptions?.mergeMode ?? options.schema.value.ai?.merge_mode ?? 'merge'
         lastProposalMergeMode = mergeMode
-
-        queryStatus.value = 'loading'
-        queryError.value = null
-        queryErrorDetail.value = null
-        excludedChipKeys.value = new Set()
-
-        const body: AiQueryRequestPayload = {
-            prompt: trimmed,
-            state: toNonPaginatedQueryState(options.queryState.value),
-            merge_mode: mergeMode,
-        }
-
         try {
             const response = await options.httpClient.request<AiQueryProposalResponse>({
                 url: endpoint,
@@ -418,6 +553,39 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             options.onError?.(errObj)
             return null
         }
+    }
+
+    async function submitAiQuery(
+        rawPrompt: string,
+        requestOptions?: { mergeMode?: 'merge' | 'replace' | undefined },
+    ): Promise<AiQueryProposalResponse | null> {
+        prompt.value = rawPrompt
+        const trimmed = rawPrompt.trim()
+        const endpoint = options.endpoints.value.ai_query
+        if (trimmed === '' || !canQuery.value || !endpoint) {
+            return null
+        }
+
+        abortQueryRequest()
+        const seq = querySeq
+        const controller = new AbortController()
+        queryController = controller
+
+        const mergeMode =
+            requestOptions?.mergeMode ?? options.schema.value.ai?.merge_mode ?? 'merge'
+
+        queryStatus.value = 'loading'
+        queryError.value = null
+        queryErrorDetail.value = null
+        excludedChipKeys.value = new Set()
+
+        const body: AiQueryRequestPayload = {
+            prompt: trimmed,
+            state: toNonPaginatedQueryState(options.queryState.value),
+            merge_mode: mergeMode,
+        }
+
+        return executeAiQueryRequest(endpoint, body, mergeMode, seq, controller)
     }
 
     function toggleProposalChip(chipKey: string): void {
@@ -500,29 +668,12 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         options.applyQueryState(restored)
     }
 
-    async function requestAiSummary(
-        focusPrompt?: string,
+    async function executeAiSummaryRequest(
+        endpoint: string,
+        body: AiSummaryRequestPayload,
+        seq: number,
+        controller: AbortController,
     ): Promise<AiSummaryResponse | null> {
-        const endpoint = options.endpoints.value.ai_summarize
-        if (!canSummarize.value || !endpoint) {
-            return null
-        }
-
-        abortSummaryRequest()
-        const seq = summarySeq
-        const controller = new AbortController()
-        summaryController = controller
-
-        summaryStatus.value = 'loading'
-        summaryError.value = null
-        summaryErrorDetail.value = null
-
-        const trimmedFocus = focusPrompt?.trim()
-        const body: AiSummaryRequestPayload = {
-            state: toNonPaginatedQueryState(options.queryState.value),
-            ...(trimmedFocus ? { prompt: trimmedFocus } : {}),
-        }
-
         try {
             const response = await options.httpClient.request<AiSummaryResponse>({
                 url: endpoint,
@@ -555,6 +706,32 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             options.onError?.(errObj)
             return null
         }
+    }
+
+    async function requestAiSummary(
+        focusPrompt?: string,
+    ): Promise<AiSummaryResponse | null> {
+        const endpoint = options.endpoints.value.ai_summarize
+        if (!canSummarize.value || !endpoint) {
+            return null
+        }
+
+        abortSummaryRequest()
+        const seq = summarySeq
+        const controller = new AbortController()
+        summaryController = controller
+
+        summaryStatus.value = 'loading'
+        summaryError.value = null
+        summaryErrorDetail.value = null
+
+        const trimmedFocus = focusPrompt?.trim()
+        const body: AiSummaryRequestPayload = {
+            state: toNonPaginatedQueryState(options.queryState.value),
+            ...(trimmedFocus ? { prompt: trimmedFocus } : {}),
+        }
+
+        return executeAiSummaryRequest(endpoint, body, seq, controller)
     }
 
     function clearAiSummary(): void {
@@ -644,10 +821,356 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         return mergedMapping
     }
 
+    function buildPromptItemUrl(templateId: string): string | null {
+        const template = options.endpoints.value.ai_prompt_item
+        if (!template) {
+            return null
+        }
+        return template.replace(/\{promptId\}|%7BpromptId%7D/gi, encodeURIComponent(templateId))
+    }
+
+    async function loadPromptLibrary(
+        force = false,
+    ): Promise<readonly AiPromptTemplateSchema[]> {
+        const endpoint = options.endpoints.value.ai_prompts
+        if (!canPromptLibrary.value || !endpoint) {
+            return []
+        }
+
+        const sig = currentSchemaSignature.value
+        if (!force && loadedPromptSchemaKey === sig && promptLibraryStatus.value === 'ready') {
+            return promptTemplates.value
+        }
+
+        if (
+            !force &&
+            inFlightPromptLibraryPromise !== null &&
+            inFlightPromptLibrarySchemaKey === sig
+        ) {
+            return inFlightPromptLibraryPromise
+        }
+
+        abortPromptLibraryRequest()
+        const seq = promptLibrarySeq
+        const controller = new AbortController()
+        promptLibraryController = controller
+
+        promptLibraryStatus.value = 'loading'
+        promptLibraryError.value = null
+
+        const requestPromise = (async (): Promise<readonly AiPromptTemplateSchema[]> => {
+            try {
+                const response = await options.httpClient.request<AiPromptLibraryListResponse>({
+                    url: endpoint,
+                    method: 'GET',
+                    signal: controller.signal,
+                })
+
+                if (seq !== promptLibrarySeq || controller.signal.aborted) {
+                    return promptTemplates.value
+                }
+
+                promptLibraryController = null
+                loadedPromptSchemaKey = sig
+                promptTemplates.value = sortPromptTemplatesList(response.data.prompts)
+                promptOwnedCount.value = response.data.owned_count
+                promptLibraryError.value = null
+                promptLibraryStatus.value = 'ready'
+
+                if (
+                    activePromptTemplateId.value !== null &&
+                    !promptTemplates.value.some((tpl) => tpl.id === activePromptTemplateId.value)
+                ) {
+                    activePromptTemplateId.value = null
+                }
+
+                return promptTemplates.value
+            } catch (err) {
+                if (isAbortError(err) || seq !== promptLibrarySeq || controller.signal.aborted) {
+                    return promptTemplates.value
+                }
+
+                promptLibraryController = null
+                const errObj = err instanceof Error ? err : new Error(String(err))
+                promptLibraryError.value = formatAiError(err)
+                promptLibraryStatus.value = 'error'
+                options.onError?.(errObj)
+                return promptTemplates.value
+            } finally {
+                if (seq === promptLibrarySeq) {
+                    inFlightPromptLibraryPromise = null
+                    inFlightPromptLibrarySchemaKey = null
+                }
+            }
+        })()
+
+        inFlightPromptLibraryPromise = requestPromise
+        inFlightPromptLibrarySchemaKey = sig
+        return requestPromise
+    }
+
+    function selectPromptTemplate(templateId: string | null): void {
+        activePromptTemplateId.value = templateId
+    }
+
+    async function runPromptTemplate(
+        template: AiPromptTemplateSchema,
+        params: Record<string, string | number | null>,
+        requestOptions?: { mergeMode?: 'merge' | 'replace' | undefined },
+    ): Promise<AiQueryProposalResponse | AiSummaryResponse | null> {
+        if (template.target === 'summarize') {
+            const endpoint = options.endpoints.value.ai_summarize
+            if (!canSummarize.value || !endpoint) {
+                return null
+            }
+
+            abortSummaryRequest()
+            const seq = summarySeq
+            const controller = new AbortController()
+            summaryController = controller
+
+            summaryStatus.value = 'loading'
+            summaryError.value = null
+            summaryErrorDetail.value = null
+
+            const { validatePromptParams } = await import('../utils/aiPromptTemplates')
+            if (seq !== summarySeq || controller.signal.aborted) {
+                return null
+            }
+
+            const maxPromptLength = options.schema.value.ai?.max_prompt_length ?? 500
+            const validation = validatePromptParams(template, params, maxPromptLength)
+            if (!validation.valid) {
+                summaryController = null
+                const firstErr =
+                    Object.values(validation.errors)[0] ??
+                    translate(options.schema.value, options.pluginTranslator, 'errors.generic')
+                summaryError.value = firstErr
+                summaryErrorDetail.value = null
+                summaryStatus.value = 'error'
+                return null
+            }
+
+            const body: AiSummaryRequestPayload = {
+                state: toNonPaginatedQueryState(options.queryState.value),
+                template_id: template.id,
+                template_params: sanitizeTemplateParamsObject(params),
+            }
+            return executeAiSummaryRequest(endpoint, body, seq, controller)
+        }
+
+        const endpoint = options.endpoints.value.ai_query
+        if (!canQuery.value || !endpoint) {
+            return null
+        }
+
+        abortQueryRequest()
+        const seq = querySeq
+        const controller = new AbortController()
+        queryController = controller
+
+        const mergeMode =
+            requestOptions?.mergeMode ??
+            template.merge_mode ??
+            options.schema.value.ai?.merge_mode ??
+            'merge'
+
+        queryStatus.value = 'loading'
+        queryError.value = null
+        queryErrorDetail.value = null
+        excludedChipKeys.value = new Set()
+
+        const { validatePromptParams } = await import('../utils/aiPromptTemplates')
+        if (seq !== querySeq || controller.signal.aborted) {
+            return null
+        }
+
+        const maxPromptLength = options.schema.value.ai?.max_prompt_length ?? 500
+        const validation = validatePromptParams(template, params, maxPromptLength)
+        if (!validation.valid) {
+            queryController = null
+            const firstErr =
+                Object.values(validation.errors)[0] ??
+                translate(options.schema.value, options.pluginTranslator, 'errors.generic')
+            proposal.value = null
+            queryError.value = firstErr
+            queryErrorDetail.value = null
+            queryStatus.value = 'error'
+            return null
+        }
+
+        prompt.value = validation.rendered
+        const body: AiQueryRequestPayload = {
+            template_id: template.id,
+            template_params: sanitizeTemplateParamsObject(params),
+            state: toNonPaginatedQueryState(options.queryState.value),
+            merge_mode: mergeMode,
+        }
+        return executeAiQueryRequest(endpoint, body, mergeMode, seq, controller)
+    }
+
+    async function savePromptTemplate(
+        payload: AiPromptSavePayload,
+    ): Promise<AiPromptTemplateSchema | null> {
+        const endpoint = options.endpoints.value.ai_prompts
+        if (!canSavePrompts.value || !endpoint) {
+            return null
+        }
+        if (hasDangerousPayloadKeys(payload)) {
+            promptLibraryError.value = 'Invalid parameter key.'
+            return null
+        }
+
+        abortPromptMutationRequest()
+        const seq = promptMutationSeq
+        const controller = new AbortController()
+        promptMutationController = controller
+        promptLibraryError.value = null
+
+        try {
+            const response = await options.httpClient.request<AiPromptMutationResponse>({
+                url: endpoint,
+                method: 'POST',
+                body: payload,
+                signal: controller.signal,
+            })
+
+            if (seq !== promptMutationSeq || controller.signal.aborted) {
+                return null
+            }
+
+            promptMutationController = null
+            const created = response.data.prompt
+            promptTemplates.value = sortPromptTemplatesList([
+                ...promptTemplates.value.filter((item) => item.id !== created.id),
+                created,
+            ])
+            promptOwnedCount.value += 1
+            promptLibraryStatus.value = 'ready'
+            return created
+        } catch (err) {
+            if (isAbortError(err) || seq !== promptMutationSeq || controller.signal.aborted) {
+                return null
+            }
+
+            promptMutationController = null
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            promptLibraryError.value = formatAiError(err)
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    async function updatePromptTemplate(
+        templateId: string,
+        payload: Partial<AiPromptSavePayload>,
+    ): Promise<AiPromptTemplateSchema | null> {
+        const endpoint = buildPromptItemUrl(templateId)
+        if (!canPromptLibrary.value || !endpoint) {
+            return null
+        }
+        if (hasDangerousPayloadKeys(payload)) {
+            promptLibraryError.value = 'Invalid parameter key.'
+            return null
+        }
+
+        abortPromptMutationRequest()
+        const seq = promptMutationSeq
+        const controller = new AbortController()
+        promptMutationController = controller
+        promptLibraryError.value = null
+
+        try {
+            const response = await options.httpClient.request<AiPromptMutationResponse>({
+                url: endpoint,
+                method: 'PATCH',
+                body: payload,
+                signal: controller.signal,
+            })
+
+            if (seq !== promptMutationSeq || controller.signal.aborted) {
+                return null
+            }
+
+            promptMutationController = null
+            const updated = response.data.prompt
+            promptTemplates.value = sortPromptTemplatesList(
+                promptTemplates.value.some((item) => item.id === updated.id)
+                    ? promptTemplates.value.map((item) =>
+                          item.id === updated.id ? updated : item,
+                      )
+                    : [...promptTemplates.value, updated],
+            )
+            promptLibraryStatus.value = 'ready'
+            return updated
+        } catch (err) {
+            if (isAbortError(err) || seq !== promptMutationSeq || controller.signal.aborted) {
+                return null
+            }
+
+            promptMutationController = null
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            promptLibraryError.value = formatAiError(err)
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    async function deletePromptTemplate(templateId: string): Promise<boolean> {
+        const endpoint = buildPromptItemUrl(templateId)
+        if (!canPromptLibrary.value || !endpoint) {
+            return false
+        }
+
+        abortPromptMutationRequest()
+        const seq = promptMutationSeq
+        const controller = new AbortController()
+        promptMutationController = controller
+        promptLibraryError.value = null
+
+        try {
+            const response = await options.httpClient.request<AiPromptDeleteResponse>({
+                url: endpoint,
+                method: 'DELETE',
+                signal: controller.signal,
+            })
+
+            if (seq !== promptMutationSeq || controller.signal.aborted) {
+                return false
+            }
+
+            promptMutationController = null
+            const deletedId = response.data.deleted_id || templateId
+            const existing = promptTemplates.value.find((item) => item.id === deletedId)
+            promptTemplates.value = promptTemplates.value.filter(
+                (item) => item.id !== deletedId,
+            )
+            if (activePromptTemplateId.value === deletedId) {
+                activePromptTemplateId.value = null
+            }
+            if (existing && existing.source !== 'code') {
+                promptOwnedCount.value = Math.max(0, promptOwnedCount.value - 1)
+            }
+            return true
+        } catch (err) {
+            if (isAbortError(err) || seq !== promptMutationSeq || controller.signal.aborted) {
+                return false
+            }
+
+            promptMutationController = null
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            promptLibraryError.value = formatAiError(err)
+            options.onError?.(errObj)
+            return false
+        }
+    }
+
     function cancelAiRequests(): void {
         abortQueryRequest()
         abortSummaryRequest()
         abortImportRequest()
+        abortPromptLibraryRequest()
+        abortPromptMutationRequest()
 
         if (queryStatus.value === 'loading') {
             queryStatus.value =
@@ -663,6 +1186,9 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         if (importAssistStatus.value === 'loading') {
             importAssistStatus.value = importAssist.value !== null ? 'ready' : 'idle'
         }
+        if (promptLibraryStatus.value === 'loading') {
+            promptLibraryStatus.value = loadedPromptSchemaKey !== null ? 'ready' : 'idle'
+        }
     }
 
     onScopeDispose(() => {
@@ -673,6 +1199,9 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         canQuery,
         canSummarize,
         canImportAssist,
+        canPromptLibrary,
+        canSavePrompts,
+        canSharePrompts,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
         prompt: prompt as Readonly<Ref<string>>,
         proposal: proposal as Readonly<Ref<AiQueryProposalResponse | null>>,
@@ -689,6 +1218,11 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         importAssist: importAssist as Readonly<Ref<AiImportAssistResponse | null>>,
         importAssistError: importAssistError as Readonly<Ref<string | null>>,
         importAssistErrorDetail: importAssistErrorDetail as Readonly<Ref<string | null>>,
+        promptLibraryStatus: promptLibraryStatus as Readonly<Ref<AiAsyncStatus>>,
+        promptTemplates: promptTemplates as Readonly<Ref<readonly AiPromptTemplateSchema[]>>,
+        promptLibraryError: promptLibraryError as Readonly<Ref<string | null>>,
+        promptOwnedCount: promptOwnedCount as Readonly<Ref<number>>,
+        activePromptTemplateId: activePromptTemplateId as Readonly<Ref<string | null>>,
         setPrompt,
         submitAiQuery,
         toggleProposalChip,
@@ -699,6 +1233,12 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         clearAiSummary,
         requestAiImportAssist,
         applyAiImportSuggestions,
+        loadPromptLibrary,
+        selectPromptTemplate,
+        runPromptTemplate,
+        savePromptTemplate,
+        updatePromptTemplate,
+        deletePromptTemplate,
         cancelAiRequests,
     }
 }

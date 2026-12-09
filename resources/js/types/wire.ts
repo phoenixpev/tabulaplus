@@ -209,6 +209,8 @@ export interface TableEndpoints {
     ai_query?: string | null | undefined
     ai_summarize?: string | null | undefined
     ai_import_assist?: string | null | undefined
+    ai_prompts?: string | null | undefined
+    ai_prompt_item?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -745,8 +747,104 @@ export interface ImportStatusResponse {
     error: string | null
 }
 
+export type AiPromptParameterType = 'string' | 'number' | 'date' | 'enum'
+
+export interface AiPromptParameterOption {
+    value: string
+    label: string
+}
+
+export interface AiPromptParameterSchema {
+    key: string
+    label: string
+    type: AiPromptParameterType
+    required: boolean
+    description?: string | null | undefined
+    placeholder?: string | null | undefined
+    default?: string | number | null | undefined
+    min_length?: number | null | undefined
+    max_length?: number | null | undefined
+    min?: number | string | null | undefined
+    max?: number | string | null | undefined
+    step?: number | null | undefined
+    options?: AiPromptParameterOption[] | undefined
+    options_source?: { type: 'filter'; filter_key: string } | null | undefined
+}
+
+export interface AiPromptTemplateSchema {
+    id: string
+    title: string
+    description: string | null
+    category: string | null
+    target: 'query' | 'summarize'
+    template: string
+    merge_mode: 'merge' | 'replace' | null
+    parameters: AiPromptParameterSchema[]
+    source: 'code' | 'stored'
+    scope: 'code' | 'personal' | 'team'
+    is_pinned: boolean
+    can_edit: boolean
+    can_delete: boolean
+    owner_name: string | null
+    visible_to_roles?: string[] | null | undefined
+    shared_with_teams?: string[] | null | undefined
+    shared_with_users?: string[] | null | undefined
+    created_at?: string | null | undefined
+    updated_at?: string | null | undefined
+}
+
+export interface AiPromptLibraryListResponse {
+    prompts: AiPromptTemplateSchema[]
+    can_save: boolean
+    can_share: boolean
+    max_saved_prompts: number
+    owned_count: number
+}
+
+export interface AiPromptSavePayload {
+    title: string
+    description?: string | null | undefined
+    category?: string | null | undefined
+    target: 'query' | 'summarize'
+    template: string
+    merge_mode?: 'merge' | 'replace' | null | undefined
+    parameters: Array<{
+        key: string
+        label?: string | undefined
+        type: AiPromptParameterType
+        required?: boolean | undefined
+        description?: string | null | undefined
+        placeholder?: string | null | undefined
+        default?: string | number | null | undefined
+        min_length?: number | null | undefined
+        max_length?: number | null | undefined
+        min?: number | string | null | undefined
+        max?: number | string | null | undefined
+        step?: number | null | undefined
+        options?: AiPromptParameterOption[] | undefined
+        options_source?: { type: 'filter'; filter_key: string } | null | undefined
+    }>
+    scope?: 'personal' | 'team' | undefined
+    is_pinned?: boolean | undefined
+    visible_to_roles?: string[] | null | undefined
+    shared_with_teams?: string[] | null | undefined
+    shared_with_users?: string[] | null | undefined
+}
+
+export interface AiPromptMutationResponse {
+    ok: boolean
+    prompt: AiPromptTemplateSchema
+}
+
+export interface AiPromptDeleteResponse {
+    ok: boolean
+    deleted_id: string
+}
+
 export interface AiQueryRequestPayload {
-    prompt: string
+    prompt?: string | undefined
+    template_id?: string | undefined
+    template_params?: Record<string, string | number | null> | undefined
     state: Partial<TableQueryState>
     merge_mode?: 'merge' | 'replace' | undefined
 }
@@ -788,6 +886,8 @@ export interface AiQueryProposalResponse {
 export interface AiSummaryRequestPayload {
     state: NonPaginatedTableQueryState
     prompt?: string | null | undefined
+    template_id?: string | undefined
+    template_params?: Record<string, string | number | null> | undefined
 }
 
 export interface AiSummaryAnomaly {

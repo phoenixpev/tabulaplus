@@ -12,6 +12,7 @@ interface CommandItem {
     category: string
     label: string
     keywords: string
+    badges?: readonly string[] | undefined
     execute: () => void | Promise<void>
 }
 
@@ -27,6 +28,7 @@ const emit = defineEmits<{
     'open-import': []
     'open-ai-query': [prompt?: string]
     'open-ai-summary': []
+    'open-ai-prompt': [templateId: string]
 }>()
 
 const plugin = useTabulaContext()
@@ -52,6 +54,9 @@ watch(
         if (isOpen) {
             searchQuery.value = ''
             activeIndex.value = 0
+            if (props.table.ai?.canPromptLibrary.value) {
+                void props.table.ai.loadPromptLibrary()
+            }
         }
     },
     { immediate: true },
@@ -249,6 +254,30 @@ const allCommands = computed<CommandItem[]>(() => {
         })
     }
 
+    if (props.table.ai?.canPromptLibrary.value) {
+        for (const tpl of props.table.ai.promptTemplates.value) {
+            const badges: string[] = []
+            if (tpl.parameters.length > 0) {
+                badges.push(
+                    translate(schema, plugin.t, 'ai.prompts_inputs_count', {
+                        count: tpl.parameters.length,
+                    }),
+                )
+            }
+            if (tpl.scope === 'team') {
+                badges.push(translate(schema, plugin.t, 'ai.prompts_scope_team'))
+            }
+            list.push({
+                id: `ai-prompt:${tpl.id}`,
+                category: tpl.category ? `AI Prompt · ${tpl.category}` : 'AI Prompt',
+                label: tpl.title,
+                keywords: `ai prompt shortcut ${tpl.scope} ${tpl.target} ${tpl.category ?? ''} ${tpl.title} ${tpl.description ?? ''} ${tpl.template} ${tpl.parameters.map((p) => p.key).join(' ')}`,
+                badges,
+                execute: () => emit('open-ai-prompt', tpl.id),
+            })
+        }
+    }
+
     return list
 })
 
@@ -428,8 +457,17 @@ function onSearchInput(event: Event): void {
                         <component :is="commandIcon" class="h-3.5 w-3.5 shrink-0 text-tabula-muted" />
                         <span class="truncate">{{ item.label }}</span>
                     </span>
-                    <span class="shrink-0 rounded bg-tabula-surface-subtle px-1.5 py-0.5 text-[10px] font-medium text-tabula-muted">
-                        {{ item.category }}
+                    <span class="flex shrink-0 items-center gap-1">
+                        <span
+                            v-for="badge in item.badges ?? []"
+                            :key="badge"
+                            class="rounded bg-tabula-surface px-1.5 py-0.5 text-[10px] font-medium text-tabula-accent"
+                        >
+                            {{ badge }}
+                        </span>
+                        <span class="rounded bg-tabula-surface-subtle px-1.5 py-0.5 text-[10px] font-medium text-tabula-muted">
+                            {{ item.category }}
+                        </span>
                     </span>
                 </button>
             </div>

@@ -34,5 +34,6 @@ final class TableAiQueryExecuted
         public readonly ?AiTokenUsage $usage,
         public readonly string $status,
         public readonly mixed $user = null,
+        public readonly ?string $promptTemplateId = null,
     ) {}
 }

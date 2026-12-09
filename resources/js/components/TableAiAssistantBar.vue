@@ -4,8 +4,10 @@ import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import { buildProposalChipKey } from '../composables/useTableAi'
+import TableAiPromptLibraryPopover from '@tabula/components/TableAiPromptLibraryPopover.vue'
+import TableAiPromptParamForm from '@tabula/components/TableAiPromptParamForm.vue'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
-import type { AiProposedChip } from '../types/wire'
+import type { AiPromptTemplateSchema, AiProposedChip } from '../types/wire'
 
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
@@ -15,17 +17,41 @@ const props = defineProps<{
 
 const emit = defineEmits<{
     close: []
+    'open-ai-summary': []
 }>()
 
 const plugin = useTabulaContext()
 const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
+const listIcon = computed(() => resolveIcon('list', plugin.icons))
 const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const undoIcon = computed(() => resolveIcon('arrowUturnLeft', plugin.icons))
 const checkIcon = computed(() => resolveIcon('check', plugin.icons))
 const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
 
 const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
+const promptsTriggerRef = useTemplateRef<HTMLButtonElement>('promptsTriggerEl')
 const localPrompt = shallowRef(props.table.ai.prompt.value)
+const isPromptPopoverOpen = shallowRef(false)
+const draftPromptForEditor = shallowRef('')
+const draftEditorNonce = shallowRef(0)
+
+const canQuery = computed<boolean>(() => props.table.ai.canQuery.value)
+const canPromptLibrary = computed<boolean>(() => props.table.ai.canPromptLibrary.value)
+const canSavePrompts = computed<boolean>(() => props.table.ai.canSavePrompts.value)
+
+const pinnedPrompts = computed<readonly AiPromptTemplateSchema[]>(() =>
+    canPromptLibrary.value
+        ? props.table.ai.promptTemplates.value.filter((tpl) => tpl.is_pinned)
+        : [],
+)
+
+const activeTemplate = computed<AiPromptTemplateSchema | null>(() => {
+    const activeId = props.table.ai.activePromptTemplateId.value
+    if (!activeId || !canPromptLibrary.value) {
+        return null
+    }
+    return props.table.ai.promptTemplates.value.find((tpl) => tpl.id === activeId) ?? null
+})
 
 watch(
     () => props.table.ai.prompt.value,
@@ -41,8 +67,20 @@ watch(
     () => props.open,
     async (isOpen) => {
         if (isOpen) {
+            if (canPromptLibrary.value) {
+                void props.table.ai.loadPromptLibrary()
+            }
             await nextTick()
-            promptInputRef.value?.focus()
+            if (activeTemplate.value === null) {
+                if (canQuery.value) {
+                    promptInputRef.value?.focus()
+                } else {
+                    promptsTriggerRef.value?.focus()
+                }
+            }
+        } else {
+            isPromptPopoverOpen.value = false
+            draftPromptForEditor.value = ''
         }
     },
     { immediate: true },
@@ -134,11 +172,101 @@ function onDismissProposal(): void {
     props.table.ai.discardAiProposal()
 }
 
+function togglePromptPopover(): void {
+    draftPromptForEditor.value = ''
+    isPromptPopoverOpen.value = !isPromptPopoverOpen.value
+}
+
+function onOpenSavePrompt(): void {
+    const trimmed = localPrompt.value.trim()
+    if (!canSavePrompts.value || trimmed === '') {
+        return
+    }
+    draftPromptForEditor.value = trimmed
+    draftEditorNonce.value += 1
+    isPromptPopoverOpen.value = true
+}
+
+async function executePromptTemplate(
+    template: AiPromptTemplateSchema,
+    params: Record<string, string | number | null>,
+): Promise<void> {
+    const runPromise = props.table.ai.runPromptTemplate(template, params)
+    if (template.target === 'summarize' && props.table.ai.canSummarize.value) {
+        emit('open-ai-summary')
+    }
+    await runPromise
+}
+
+async function onSelectPromptTemplate(template: AiPromptTemplateSchema): Promise<void> {
+    const wasPopoverOpen = isPromptPopoverOpen.value
+    isPromptPopoverOpen.value = false
+    if (template.parameters.length > 0) {
+        props.table.ai.selectPromptTemplate(template.id)
+        return
+    }
+    props.table.ai.selectPromptTemplate(null)
+    if (wasPopoverOpen && template.target === 'summarize' && props.table.ai.canSummarize.value) {
+        promptsTriggerRef.value?.focus()
+    }
+    await executePromptTemplate(template, {})
+}
+
+async function onRunActiveTemplate(
+    params: Record<string, string | number | null>,
+): Promise<void> {
+    const tpl = activeTemplate.value
+    if (!tpl) {
+        return
+    }
+    await executePromptTemplate(tpl, params)
+}
+
+async function onInsertTemplateText(renderedPrompt: string): Promise<void> {
+    const maxLen = maxPromptLength.value
+    const clamped =
+        maxLen > 0 && renderedPrompt.length > maxLen
+            ? renderedPrompt.slice(0, maxLen)
+            : renderedPrompt
+    localPrompt.value = clamped
+    props.table.ai.setPrompt(clamped)
+    props.table.ai.selectPromptTemplate(null)
+    await nextTick()
+    promptInputRef.value?.focus()
+}
+
+async function onCancelParamForm(): Promise<void> {
+    props.table.ai.selectPromptTemplate(null)
+    await nextTick()
+    if (canQuery.value) {
+        promptInputRef.value?.focus()
+    } else {
+        promptsTriggerRef.value?.focus()
+    }
+}
+
 function onClose(): void {
+    isPromptPopoverOpen.value = false
+    draftPromptForEditor.value = ''
+    props.table.ai.selectPromptTemplate(null)
     if (isLoading.value || props.table.ai.queryStatus.value === 'proposal') {
         props.table.ai.discardAiProposal()
     }
     emit('close')
+}
+
+async function onEscape(): Promise<void> {
+    if (isPromptPopoverOpen.value) {
+        isPromptPopoverOpen.value = false
+        await nextTick()
+        promptsTriggerRef.value?.focus()
+        return
+    }
+    if (activeTemplate.value !== null) {
+        await onCancelParamForm()
+        return
+    }
+    onClose()
 }
 </script>
 
@@ -146,19 +274,37 @@ function onClose(): void {
     <div
         v-if="props.open"
         role="region"
-        :aria-label="translate(props.table.schema.value, plugin.t, 'ai.ask_label')"
+        :aria-label="
+            canQuery
+                ? translate(props.table.schema.value, plugin.t, 'ai.ask_label')
+                : translate(props.table.schema.value, plugin.t, 'ai.prompts_title')
+        "
         data-tabula-ai-assistant-bar
         data-tabula-no-print
         class="border-b border-tabula-border bg-tabula-surface-subtle/60 px-4 py-3 text-start text-tabula-text sm:px-5"
         :class="props.ui?.aiBar"
-        @keydown.escape.prevent.stop="onClose"
+        @keydown.escape.prevent.stop="onEscape"
     >
         <p class="sr-only" aria-live="polite">
             {{ liveAnnouncement }}
         </p>
 
         <form class="flex flex-wrap items-center gap-2" @submit.prevent="onSubmit">
-            <div class="relative min-w-60 flex-1">
+            <button
+                v-if="canPromptLibrary"
+                ref="promptsTriggerEl"
+                type="button"
+                data-tabula-ai-prompts-trigger
+                aria-haspopup="dialog"
+                :aria-expanded="isPromptPopoverOpen"
+                class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                @click.stop="togglePromptPopover"
+            >
+                <component :is="listIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                <span>{{ translate(props.table.schema.value, plugin.t, 'ai.prompts_label') }}</span>
+            </button>
+
+            <div v-if="canQuery" class="relative min-w-60 flex-1">
                 <span
                     class="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-3 text-tabula-accent"
                 >
@@ -183,24 +329,36 @@ function onClose(): void {
                 </span>
             </div>
 
+            <template v-if="canQuery">
+                <button
+                    v-if="isLoading"
+                    type="button"
+                    data-tabula-ai-cancel
+                    class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="props.table.ai.cancelAiRequests()"
+                >
+                    {{ translate(props.table.schema.value, plugin.t, 'ai.cancel') }}
+                </button>
+                <button
+                    v-else
+                    type="submit"
+                    data-tabula-ai-submit
+                    :disabled="localPrompt.trim() === ''"
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                >
+                    <component :is="sparklesIcon" class="h-3.5 w-3.5" />
+                    <span>{{ translate(props.table.schema.value, plugin.t, 'ai.submit') }}</span>
+                </button>
+            </template>
+
             <button
-                v-if="isLoading"
+                v-if="canSavePrompts && canQuery && localPrompt.trim() !== ''"
                 type="button"
-                data-tabula-ai-cancel
+                data-tabula-ai-save-prompt-trigger
                 class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                @click="props.table.ai.cancelAiRequests()"
+                @click.stop="onOpenSavePrompt"
             >
-                {{ translate(props.table.schema.value, plugin.t, 'ai.cancel') }}
-            </button>
-            <button
-                v-else
-                type="submit"
-                data-tabula-ai-submit
-                :disabled="localPrompt.trim() === ''"
-                class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
-            >
-                <component :is="sparklesIcon" class="h-3.5 w-3.5" />
-                <span>{{ translate(props.table.schema.value, plugin.t, 'ai.submit') }}</span>
+                {{ translate(props.table.schema.value, plugin.t, 'ai.prompts_save') }}
             </button>
 
             <button
@@ -208,30 +366,73 @@ function onClose(): void {
                 data-tabula-ai-close
                 :aria-label="translate(props.table.schema.value, plugin.t, 'actions.close')"
                 class="inline-flex min-h-9 min-w-9 items-center justify-center rounded-md text-tabula-muted hover:bg-tabula-surface hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                :class="!canQuery ? 'ms-auto' : ''"
                 @click="onClose"
             >
                 <component :is="closeIcon" class="h-4 w-4" />
             </button>
         </form>
 
+        <TableAiPromptLibraryPopover
+            v-if="canPromptLibrary"
+            :table="props.table"
+            :open="isPromptPopoverOpen"
+            :initial-draft-prompt="draftPromptForEditor"
+            :draft-nonce="draftEditorNonce"
+            :ui="props.ui"
+            @close="isPromptPopoverOpen = false"
+            @select-template="onSelectPromptTemplate"
+            @clear-draft="draftPromptForEditor = ''"
+        />
+
+        <TableAiPromptParamForm
+            v-if="activeTemplate !== null && activeTemplate.parameters.length > 0"
+            :template="activeTemplate"
+            :schema="props.table.schema.value"
+            :max-prompt-length="maxPromptLength"
+            :is-loading="
+                activeTemplate.target === 'summarize'
+                    ? props.table.ai.summaryStatus.value === 'loading'
+                    : isLoading
+            "
+            :can-insert-text="canQuery"
+            :ui="props.ui"
+            @run="onRunActiveTemplate"
+            @insert-text="onInsertTemplateText"
+            @cancel="onCancelParamForm"
+        />
+
         <div
             v-if="
-                localPrompt.trim() === '' &&
-                examplePrompts.length > 0 &&
-                props.table.ai.queryStatus.value !== 'proposal'
+                (!canQuery || localPrompt.trim() === '') &&
+                activeTemplate === null &&
+                props.table.ai.queryStatus.value !== 'proposal' &&
+                (pinnedPrompts.length > 0 || (canQuery && examplePrompts.length > 0))
             "
             class="mt-2 flex flex-wrap items-center gap-1.5"
         >
             <button
-                v-for="example in examplePrompts"
-                :key="example"
+                v-for="pinned in pinnedPrompts"
+                :key="pinned.id"
                 type="button"
-                data-tabula-ai-example-prompt
-                class="inline-flex min-h-7 items-center rounded-full border border-tabula-border bg-tabula-surface px-2.5 py-0.5 text-xs text-tabula-muted transition-colors hover:border-tabula-accent hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                @click="onSelectExample(example)"
+                :data-tabula-ai-pinned-prompt="pinned.id"
+                class="inline-flex min-h-7 items-center rounded-full border border-tabula-accent/40 bg-tabula-accent/10 px-2.5 py-0.5 text-xs font-medium text-tabula-accent transition-colors hover:border-tabula-accent hover:bg-tabula-accent/15 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                @click="onSelectPromptTemplate(pinned)"
             >
-                {{ example }}
+                {{ pinned.title }}
             </button>
+            <template v-if="canQuery">
+                <button
+                    v-for="example in examplePrompts"
+                    :key="example"
+                    type="button"
+                    data-tabula-ai-example-prompt
+                    class="inline-flex min-h-7 items-center rounded-full border border-tabula-border bg-tabula-surface px-2.5 py-0.5 text-xs text-tabula-muted transition-colors hover:border-tabula-accent hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="onSelectExample(example)"
+                >
+                    {{ example }}
+                </button>
+            </template>
         </div>
 
         <p

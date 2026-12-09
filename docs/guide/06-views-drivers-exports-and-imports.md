@@ -36,7 +36,7 @@ Publish the config file via `php artisan vendor:publish --tag=tabula-config`:
 | `tabula.typegen.*` | `paths: [app_path('Tables')]`, `output: resource_path('js/types/tabula.d.ts')` | `php artisan tabula:types` defaults |
 | `tabula.debug` | `false` (`TABULA_DEBUG`) | Emits `TableDebugFooter` query/timing telemetry |
 | `tabula.security.*` | `row_key_encoder: 'encrypted'`, `bind_row_keys_to_table: true`, `bind_row_keys_to_route_scope: true`, `bind_row_keys_to_user: false`, `encrypt_inertia_history: 'auto'` | HMAC-SIV row key scoping and Inertia history encryption |
-| `tabula.ai.*` | `driver: 'null'` (`TABULA_AI_DRIVER`), `max_prompt_length: 500`, `max_output_tokens: 1024`, `cache_store: null`, `cache_ttl_seconds: 300`, `summary_cache_ttl_seconds: 120`, `daily_limit: null`, `drivers.null`, `drivers.array`, `drivers.gemini` (`GEMINI_API_KEY`, `GEMINI_MODEL: 'gemini-3.5-flash-lite'`, `GEMINI_BASE_URL`, `GEMINI_NAME`, `GEMINI_PROJECT_NAME`, `GEMINI_PROJECT_NUMBER`, `TABULA_AI_GEMINI_TIMEOUT: 20`, `TABULA_AI_GEMINI_CONNECT_TIMEOUT: 5`, `TABULA_AI_GEMINI_TEMPERATURE: 0.1`, `TABULA_AI_GEMINI_MAX_OUTPUT_TOKENS: 2048`) | Opt-in schema-constrained AI assistant adapter defaults (`'null'`, `'array'`, `'gemini'`, or custom via `Tabula::extendAiDriver()`) |
+| `tabula.ai.*` | `driver: 'null'` (`TABULA_AI_DRIVER`), `max_prompt_length: 500`, `max_output_tokens: 1024`, `cache_store: null`, `cache_ttl_seconds: 300`, `summary_cache_ttl_seconds: 120`, `daily_limit: null`, `prompt_library` (`driver: 'null'`, `allow_shared_prompts: false`, `max_prompts_per_user_per_table: 25`, `max_shared_prompts_per_table: 50`), `drivers.null`, `drivers.array`, `drivers.gemini` (`GEMINI_API_KEY`, `GEMINI_MODEL: 'gemini-3.5-flash-lite'`, `GEMINI_BASE_URL`, `GEMINI_NAME`, `GEMINI_PROJECT_NAME`, `GEMINI_PROJECT_NUMBER`, `TABULA_AI_GEMINI_TIMEOUT: 20`, `TABULA_AI_GEMINI_CONNECT_TIMEOUT: 5`, `TABULA_AI_GEMINI_TEMPERATURE: 0.1`, `TABULA_AI_GEMINI_MAX_OUTPUT_TOKENS: 2048`) | Opt-in schema-constrained AI assistant adapter and prompt library defaults |
 | `tabula.routing.*` | `middleware: ['web']`, `export_throttle: '10,1'`, `filter_options_throttle: '60,1'`, `ai_throttle: '20,1'` | Base route middleware and built-in rate limits |
 
 </details>
@@ -117,9 +117,10 @@ Run `php artisan vendor:publish --tag=tabula-migrations` to publish these 4 migr
 | `tabula_shareable_snapshots` | `ulid('id')`, `table_name`, `owner_type`, `owner_id`, `tenant_scope`, `json('state')`, `timestamp('expires_at')` |
 
 <details>
-<summary>Optional database table for queued export tracking</summary>
+<summary>Optional database tables for queued exports and saved AI prompt templates</summary>
 
-When setting `config('tabula.exports.queue.status_store')` to `'database'` (default is `'cache'`), `DatabaseExportStatusStore` reads/writes `tabula_exports` (`id`, `table_name`, `owner_id`, `status`, `format`, `disk`, `path`, `filename`, `processed_rows`, `total_rows`, `download_url`, `error`, `expires_at`, timestamps). Create this table in your app migration if you choose database status tracking instead of cache.
+- **Queued export tracking (`tabula_exports`):** When setting `config('tabula.exports.queue.status_store')` to `'database'` (default is `'cache'`), `DatabaseExportStatusStore` reads/writes `tabula_exports` (`id`, `table_name`, `owner_id`, `status`, `format`, `disk`, `path`, `filename`, `processed_rows`, `total_rows`, `download_url`, `error`, `expires_at`, timestamps). Create this table in your app migration if you choose database status tracking instead of cache.
+- **AI Prompt Library (`tabula_ai_prompt_templates`):** Code-defined `AiConfig::prompts([...])` and the `'array'`/`'cache'` `AiPromptLibraryStore` drivers require zero migrations. If you opt into `tabula.ai.prompt_library.driver = 'database'` (or `$ai->promptLibraryStore('database')`), publish the optional migration separately via `php artisan vendor:publish --tag=tabula-ai-prompt-library-migrations`.
 
 </details>
 
