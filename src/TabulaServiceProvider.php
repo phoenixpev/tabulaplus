@@ -12,6 +12,7 @@ use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\UndoTokenStore;
 use Tabula\Ai\AiManager;
 use Tabula\Ai\AiQueryProposalValidator;
+use Tabula\Ai\AiSavedViewProposalValidator;
 use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Ai\TableAiService;
 use Tabula\Console\DiffComponentsCommand;
@@ -215,6 +216,14 @@ final class TabulaServiceProvider extends ServiceProvider
         );
 
         $this->app->singleton(
+            AiSavedViewProposalValidator::class,
+            static fn (Container $app): AiSavedViewProposalValidator => new AiSavedViewProposalValidator(
+                $app->make(AiQueryProposalValidator::class),
+                $app->make(PreferenceManager::class),
+            ),
+        );
+
+        $this->app->singleton(
             TableAiService::class,
             static fn (Container $app): TableAiService => new TableAiService(
                 $app->make(AiManager::class),
@@ -225,6 +234,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(ImportPreviewService::class),
                 $app->make(ActorResolver::class),
                 $app->make(PreferenceManager::class),
+                $app->make(AiSavedViewProposalValidator::class),
             ),
         );
     }

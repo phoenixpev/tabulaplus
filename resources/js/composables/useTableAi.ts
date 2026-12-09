@@ -10,6 +10,10 @@ import {
 import type {
     AiAsyncStatus,
     AiQueryStatus,
+    AiSavedViewDraft,
+    AiSavedViewStatus,
+    SaveViewInput,
+    UpdateViewInput,
     UseTableAiOptions,
     UseTableAiReturn,
 } from '../types/components'
@@ -21,8 +25,13 @@ import type {
     AiQueryPatch,
     AiQueryProposalResponse,
     AiQueryRequestPayload,
+    AiSavedViewClientViewSummary,
+    AiSavedViewProposalResponse,
+    AiSavedViewRequestPayload,
     AiSummaryRequestPayload,
     AiSummaryResponse,
+    SavedViewSchema,
+    SavedViewStateSchema,
 } from '../types/wire'
 
 const GENERIC_HTTP_STATUS_MESSAGES = new Set([
@@ -88,6 +97,272 @@ function isAbortError(err: unknown): boolean {
 
 function buildProposalChipKey(chip: Pick<AiProposedChip, 'type' | 'key'>): string {
     return `${chip.type}:${chip.key}`
+}
+
+function clonePlainValue<T>(value: T): T {
+    if (Array.isArray(value)) {
+        return value.map((item) => clonePlainValue(item)) as unknown as T
+    }
+    if (value !== null && typeof value === 'object') {
+        const copy: Record<string, unknown> = {}
+        for (const [key, entry] of Object.entries(value)) {
+            if (entry !== undefined) {
+                copy[key] = clonePlainValue(entry)
+            }
+        }
+        return copy as T
+    }
+    return value
+}
+
+function cloneSavedViewColumns(
+    columns: SavedViewStateSchema['columns'],
+): NonNullable<SavedViewStateSchema['columns']> {
+    if (!columns) {
+        return {}
+    }
+    return {
+        ...(columns.visible !== undefined ? { visible: [...columns.visible] } : {}),
+        ...(columns.order !== undefined ? { order: [...columns.order] } : {}),
+        ...(columns.pinned !== undefined
+            ? {
+                  pinned: {
+                      left: [...columns.pinned.left],
+                      right: [...columns.pinned.right],
+                  },
+              }
+            : {}),
+        ...(columns.widths !== undefined ? { widths: { ...columns.widths } } : {}),
+    }
+}
+
+function cloneSavedViewState(state: SavedViewStateSchema): SavedViewStateSchema {
+    return {
+        ...(state.filters !== undefined
+            ? { filters: clonePlainValue(state.filters) }
+            : {}),
+        ...(state.search !== undefined ? { search: state.search } : {}),
+        ...(state.sort !== undefined
+            ? { sort: state.sort.map((clause) => ({ ...clause })) }
+            : {}),
+        ...(state.per_page !== undefined ? { per_page: state.per_page } : {}),
+        ...(state.tab !== undefined ? { tab: state.tab } : {}),
+        ...(state.filter_presets !== undefined
+            ? { filter_presets: [...state.filter_presets] }
+            : {}),
+        ...(state.group_by !== undefined ? { group_by: state.group_by } : {}),
+        ...(state.mode !== undefined ? { mode: state.mode } : {}),
+        ...(state.columns !== undefined
+            ? { columns: cloneSavedViewColumns(state.columns) }
+            : {}),
+    }
+}
+
+function buildFallbackViewState(queryState: TableQueryState): SavedViewStateSchema {
+    return {
+        filters: cleanFilterMap(clonePlainValue(queryState.filters)),
+        search: queryState.search,
+        sort: queryState.sort.map((clause) => ({ ...clause })),
+        per_page: queryState.per_page,
+        tab: queryState.tab,
+        filter_presets: [...queryState.filter_presets],
+        group_by: queryState.group_by,
+        mode: queryState.mode,
+    }
+}
+
+function buildEffectiveSavedViewState(
+    proposal: AiSavedViewProposalResponse,
+    baseState: SavedViewStateSchema,
+    excluded: ReadonlySet<string>,
+): SavedViewStateSchema {
+    const next = cloneSavedViewState(proposal.proposed_state)
+    if (excluded.size === 0) {
+        return next
+    }
+
+    if (excluded.has('search:search')) {
+        if (baseState.search !== undefined) {
+            next.search = baseState.search
+        } else {
+            delete next.search
+        }
+    }
+
+    const excludedFilterChips = proposal.applied_chips.filter(
+        (chip) => chip.type === 'filter' && excluded.has(buildProposalChipKey(chip)),
+    )
+    if (excludedFilterChips.length > 0) {
+        const nextFilters: Record<string, FilterValue> = { ...(next.filters ?? {}) }
+        for (const chip of excludedFilterChips) {
+            if (
+                baseState.filters !== undefined &&
+                Object.hasOwn(baseState.filters, chip.key) &&
+                baseState.filters[chip.key] !== undefined
+            ) {
+                nextFilters[chip.key] = clonePlainValue(baseState.filters[chip.key]) as FilterValue
+            } else {
+                delete nextFilters[chip.key]
+            }
+        }
+        next.filters = cleanFilterMap(nextFilters)
+    }
+
+    if (
+        proposal.applied_chips.some(
+            (chip) => chip.type === 'sort' && excluded.has(buildProposalChipKey(chip)),
+        )
+    ) {
+        const keptSorts = (next.sort ?? []).filter(
+            (clause) => !excluded.has(`sort:${clause.column}`),
+        )
+        if (keptSorts.length > 0) {
+            next.sort = keptSorts.map((clause) => ({ ...clause }))
+        } else if (baseState.sort !== undefined) {
+            next.sort = baseState.sort.map((clause) => ({ ...clause }))
+        } else {
+            next.sort = []
+        }
+    }
+
+    if (
+        proposal.applied_chips.some(
+            (chip) => chip.type === 'tab' && excluded.has(buildProposalChipKey(chip)),
+        )
+    ) {
+        if (baseState.tab !== undefined) {
+            next.tab = baseState.tab
+        } else {
+            delete next.tab
+        }
+    }
+
+    const excludedPresetKeys = new Set(
+        proposal.applied_chips
+            .filter((chip) => chip.type === 'preset' && excluded.has(buildProposalChipKey(chip)))
+            .map((chip) => chip.key),
+    )
+    if (excludedPresetKeys.size > 0) {
+        const remaining = (next.filter_presets ?? []).filter(
+            (key) => !excludedPresetKeys.has(key),
+        )
+        if (remaining.length > 0) {
+            next.filter_presets = remaining
+        } else if (baseState.filter_presets !== undefined) {
+            next.filter_presets = [...baseState.filter_presets]
+        } else {
+            next.filter_presets = []
+        }
+    }
+
+    if (
+        proposal.applied_chips.some(
+            (chip) => chip.type === 'group_by' && excluded.has(buildProposalChipKey(chip)),
+        )
+    ) {
+        if (baseState.group_by !== undefined) {
+            next.group_by = baseState.group_by
+        } else {
+            delete next.group_by
+        }
+    }
+
+    if (
+        proposal.applied_chips.some(
+            (chip) => chip.type === 'mode' && excluded.has(buildProposalChipKey(chip)),
+        )
+    ) {
+        if (baseState.mode !== undefined) {
+            next.mode = baseState.mode
+        } else {
+            delete next.mode
+        }
+    }
+
+    if (excluded.has('per_page:per_page')) {
+        if (baseState.per_page !== undefined) {
+            next.per_page = baseState.per_page
+        } else {
+            delete next.per_page
+        }
+    }
+
+    if (excluded.has('columns_visible:columns.visible')) {
+        if (baseState.columns?.visible !== undefined) {
+            next.columns = { ...(next.columns ?? {}), visible: [...baseState.columns.visible] }
+        } else if (next.columns) {
+            delete next.columns.visible
+        }
+    }
+
+    if (excluded.has('columns_order:columns.order')) {
+        if (baseState.columns?.order !== undefined) {
+            next.columns = { ...(next.columns ?? {}), order: [...baseState.columns.order] }
+        } else if (next.columns) {
+            delete next.columns.order
+        }
+    }
+
+    if (excluded.has('columns_pinned:columns.pinned')) {
+        if (baseState.columns?.pinned !== undefined) {
+            next.columns = {
+                ...(next.columns ?? {}),
+                pinned: {
+                    left: [...baseState.columns.pinned.left],
+                    right: [...baseState.columns.pinned.right],
+                },
+            }
+        } else if (next.columns) {
+            delete next.columns.pinned
+        }
+    } else {
+        if (excluded.has('columns_pinned:columns.pinned.left')) {
+            if (baseState.columns?.pinned?.left !== undefined) {
+                next.columns = {
+                    ...(next.columns ?? {}),
+                    pinned: {
+                        left: [...baseState.columns.pinned.left],
+                        right: [...(next.columns?.pinned?.right ?? [])],
+                    },
+                }
+            } else if (next.columns?.pinned) {
+                next.columns = {
+                    ...next.columns,
+                    pinned: { left: [], right: [...next.columns.pinned.right] },
+                }
+            }
+        }
+        if (excluded.has('columns_pinned:columns.pinned.right')) {
+            if (baseState.columns?.pinned?.right !== undefined) {
+                next.columns = {
+                    ...(next.columns ?? {}),
+                    pinned: {
+                        left: [...(next.columns?.pinned?.left ?? [])],
+                        right: [...baseState.columns.pinned.right],
+                    },
+                }
+            } else if (next.columns?.pinned) {
+                next.columns = {
+                    ...next.columns,
+                    pinned: { left: [...next.columns.pinned.left], right: [] },
+                }
+            }
+        }
+    }
+
+    if (excluded.has('columns_widths:columns.widths')) {
+        if (baseState.columns?.widths !== undefined) {
+            next.columns = { ...(next.columns ?? {}), widths: { ...baseState.columns.widths } }
+        } else if (next.columns) {
+            delete next.columns.widths
+        }
+    }
+
+    if (next.columns && Object.keys(next.columns).length === 0) {
+        delete next.columns
+    }
+
+    return next
 }
 
 function buildAppliedPatch(
@@ -245,13 +520,25 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const importAssistError = shallowRef<string | null>(null)
     const importAssistErrorDetail = shallowRef<string | null>(null)
 
+    const savedViewStatus = shallowRef<AiSavedViewStatus>('idle')
+    const savedViewPrompt = shallowRef('')
+    const savedViewProposal = shallowRef<AiSavedViewProposalResponse | null>(null)
+    const savedViewDraft = shallowRef<AiSavedViewDraft | null>(null)
+    const excludedSavedViewChipKeys = shallowRef<ReadonlySet<string>>(new Set())
+    const savedViewError = shallowRef<string | null>(null)
+    const savedViewErrorDetail = shallowRef<string | null>(null)
+    const lastSavedView = shallowRef<SavedViewSchema | null>(null)
+
     let lastProposalMergeMode: 'merge' | 'replace' | null = null
     let queryController: AbortController | null = null
     let summaryController: AbortController | null = null
     let importController: AbortController | null = null
+    let savedViewController: AbortController | null = null
+    let savedViewBaseStateSnapshot: SavedViewStateSchema | null = null
     let querySeq = 0
     let summarySeq = 0
     let importSeq = 0
+    let savedViewSeq = 0
 
     const canQuery = computed<boolean>(() => {
         const s = options.schema.value
@@ -286,6 +573,17 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         )
     })
 
+    const canSavedViews = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            s.ai !== null &&
+                s.ai !== undefined &&
+                s.ai.saved_views &&
+                s.capabilities.ai_saved_views &&
+                options.endpoints.value.ai_saved_views,
+        )
+    })
+
     function formatAiError(err: unknown): string {
         const s = options.schema.value
         const t = options.pluginTranslator
@@ -303,6 +601,13 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
                 return serverMessage
             }
 
+            if (err.code === 'ai_view_quota_exceeded') {
+                const quota = err.payload?.quota
+                return translate(s, t, 'ai.saved_view_quota_exceeded', {
+                    used: typeof quota?.used === 'number' ? quota.used : 0,
+                    max: typeof quota?.max === 'number' ? quota.max : 0,
+                })
+            }
             if (err.code === 'ai_proposal_empty') {
                 return translate(s, t, 'ai.proposal_empty')
             }
@@ -350,6 +655,14 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         if (importController !== null) {
             importController.abort()
             importController = null
+        }
+    }
+
+    function abortSavedViewRequest(): void {
+        savedViewSeq++
+        if (savedViewController !== null) {
+            savedViewController.abort()
+            savedViewController = null
         }
     }
 
@@ -644,10 +957,252 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         return mergedMapping
     }
 
+    function setSavedViewPrompt(value: string): void {
+        savedViewPrompt.value = value
+    }
+
+    async function submitAiSavedView(
+        rawPrompt: string,
+    ): Promise<AiSavedViewProposalResponse | null> {
+        savedViewPrompt.value = rawPrompt
+        const trimmed = rawPrompt.trim()
+        const endpoint = options.endpoints.value.ai_saved_views
+        if (trimmed === '' || !canSavedViews.value || !endpoint) {
+            return null
+        }
+
+        abortSavedViewRequest()
+        const seq = savedViewSeq
+        const controller = new AbortController()
+        savedViewController = controller
+
+        savedViewStatus.value = 'loading'
+        savedViewError.value = null
+        savedViewErrorDetail.value = null
+        excludedSavedViewChipKeys.value = new Set()
+
+        const currentViewState = cloneSavedViewState(
+            options.getCurrentViewState
+                ? options.getCurrentViewState()
+                : buildFallbackViewState(options.queryState.value),
+        )
+        const activeViewId = options.getActiveViewId
+            ? options.getActiveViewId()
+            : (options.queryState.value.view ?? null)
+        const allViews = options.getViews?.() ?? []
+        const clientViews: AiSavedViewClientViewSummary[] | undefined =
+            options.schema.value.preference_driver === 'client'
+                ? allViews
+                      .filter((view) => !view.is_preset)
+                      .slice(0, 50)
+                      .map((view) => ({
+                          id: view.id,
+                          name: view.name,
+                          group: view.group,
+                      }))
+                : undefined
+
+        const body: AiSavedViewRequestPayload = {
+            prompt: trimmed,
+            active_view_id: activeViewId,
+            state: {
+                ...toNonPaginatedQueryState(options.queryState.value),
+                per_page: options.queryState.value.per_page,
+            },
+            ...(currentViewState.columns !== undefined
+                ? { ui_state: { columns: cloneSavedViewColumns(currentViewState.columns) } }
+                : {}),
+            ...(clientViews !== undefined ? { client_views: clientViews } : {}),
+        }
+
+        try {
+            const response = await options.httpClient.request<AiSavedViewProposalResponse>({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            if (seq !== savedViewSeq || controller.signal.aborted) {
+                return null
+            }
+
+            savedViewController = null
+            const data = response.data
+            const sourceViewId = data.target_view_id ?? data.duplicate_source_view_id
+            const matchedView = sourceViewId
+                ? (options.getViews?.() ?? []).find((view) => view.id === sourceViewId)
+                : undefined
+
+            savedViewBaseStateSnapshot = matchedView
+                ? cloneSavedViewState(matchedView.state)
+                : currentViewState
+            savedViewProposal.value = data
+            savedViewDraft.value = {
+                name: data.name,
+                group: data.group ?? '',
+                is_default: data.is_default,
+                is_pinned: data.is_pinned,
+                is_shared: data.permissions.can_share ? data.is_shared : false,
+                is_locked:
+                    data.permissions.can_share && data.permissions.can_lock && data.is_shared
+                        ? data.is_locked
+                        : false,
+                apply_after_save: true,
+            }
+            excludedSavedViewChipKeys.value = new Set()
+            savedViewError.value = null
+            savedViewErrorDetail.value = null
+            savedViewStatus.value = 'proposal'
+            return data
+        } catch (err) {
+            if (isAbortError(err) || seq !== savedViewSeq || controller.signal.aborted) {
+                return null
+            }
+
+            savedViewController = null
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err)
+            savedViewProposal.value = null
+            savedViewDraft.value = null
+            savedViewBaseStateSnapshot = null
+            savedViewError.value = primaryMessage
+            savedViewErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            savedViewStatus.value = 'error'
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    function updateSavedViewDraft(patch: Partial<AiSavedViewDraft>): void {
+        const current = savedViewDraft.value
+        if (!current) {
+            return
+        }
+        const canShare = savedViewProposal.value?.permissions.can_share ?? true
+        const canLock = savedViewProposal.value?.permissions.can_lock ?? true
+        const nextIsShared = canShare
+            ? (patch.is_shared !== undefined ? patch.is_shared : current.is_shared)
+            : false
+        const rawIsLocked = canLock
+            ? (patch.is_locked !== undefined ? patch.is_locked : current.is_locked)
+            : false
+
+        savedViewDraft.value = {
+            ...current,
+            ...patch,
+            is_shared: nextIsShared,
+            is_locked: nextIsShared ? rawIsLocked : false,
+        }
+    }
+
+    function toggleSavedViewProposalChip(chipKey: string): void {
+        const next = new Set(excludedSavedViewChipKeys.value)
+        if (next.has(chipKey)) {
+            next.delete(chipKey)
+        } else {
+            next.add(chipKey)
+        }
+        excludedSavedViewChipKeys.value = next
+    }
+
+    async function confirmAiSavedView(): Promise<SavedViewSchema | null> {
+        const currentProposal = savedViewProposal.value
+        const currentDraft = savedViewDraft.value
+        if (!currentProposal || !currentDraft) {
+            return null
+        }
+
+        const trimmedName = currentDraft.name.trim()
+        if (trimmedName === '') {
+            savedViewError.value = 'Please enter a view name.'
+            savedViewErrorDetail.value = null
+            return null
+        }
+
+        const finalState = buildEffectiveSavedViewState(
+            currentProposal,
+            savedViewBaseStateSnapshot ?? currentProposal.proposed_state,
+            excludedSavedViewChipKeys.value,
+        )
+        const trimmedGroup = currentDraft.group.trim()
+        const canShare = currentProposal.permissions.can_share
+        const canLock = canShare && currentProposal.permissions.can_lock
+        const input: SaveViewInput | UpdateViewInput = {
+            name: trimmedName,
+            group: trimmedGroup !== '' ? trimmedGroup : null,
+            is_default: currentDraft.is_default,
+            is_pinned: currentDraft.is_pinned,
+            ...(canShare
+                ? {
+                      is_shared: currentDraft.is_shared,
+                      is_locked: canLock && currentDraft.is_shared && currentDraft.is_locked,
+                  }
+                : {}),
+            state: finalState,
+        }
+
+        savedViewStatus.value = 'saving'
+        savedViewError.value = null
+        savedViewErrorDetail.value = null
+
+        try {
+            const saved =
+                currentProposal.operation === 'update' && currentProposal.target_view_id !== null
+                    ? await (options.updateView?.(
+                          currentProposal.target_view_id,
+                          input as UpdateViewInput,
+                      ) ?? Promise.resolve(null))
+                    : await (options.saveView?.(input as SaveViewInput) ?? Promise.resolve(null))
+
+            if (!saved) {
+                savedViewError.value =
+                    options.getViewError?.() ??
+                    translate(options.schema.value, options.pluginTranslator, 'errors.generic')
+                savedViewStatus.value = 'proposal'
+                return null
+            }
+
+            if (currentDraft.apply_after_save) {
+                options.applyView?.(saved.id)
+            }
+
+            lastSavedView.value = saved
+            savedViewProposal.value = null
+            savedViewDraft.value = null
+            excludedSavedViewChipKeys.value = new Set()
+            savedViewBaseStateSnapshot = null
+            savedViewError.value = null
+            savedViewErrorDetail.value = null
+            savedViewStatus.value = 'saved'
+            return saved
+        } catch (err) {
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err)
+            savedViewError.value = primaryMessage
+            savedViewErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            savedViewStatus.value = 'proposal'
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    function discardAiSavedViewProposal(): void {
+        abortSavedViewRequest()
+        savedViewProposal.value = null
+        savedViewDraft.value = null
+        excludedSavedViewChipKeys.value = new Set()
+        savedViewBaseStateSnapshot = null
+        savedViewError.value = null
+        savedViewErrorDetail.value = null
+        savedViewStatus.value = 'idle'
+    }
+
     function cancelAiRequests(): void {
         abortQueryRequest()
         abortSummaryRequest()
         abortImportRequest()
+        abortSavedViewRequest()
 
         if (queryStatus.value === 'loading') {
             queryStatus.value =
@@ -663,6 +1218,9 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         if (importAssistStatus.value === 'loading') {
             importAssistStatus.value = importAssist.value !== null ? 'ready' : 'idle'
         }
+        if (savedViewStatus.value === 'loading') {
+            savedViewStatus.value = savedViewProposal.value !== null ? 'proposal' : 'idle'
+        }
     }
 
     onScopeDispose(() => {
@@ -673,6 +1231,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         canQuery,
         canSummarize,
         canImportAssist,
+        canSavedViews,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
         prompt: prompt as Readonly<Ref<string>>,
         proposal: proposal as Readonly<Ref<AiQueryProposalResponse | null>>,
@@ -689,6 +1248,14 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         importAssist: importAssist as Readonly<Ref<AiImportAssistResponse | null>>,
         importAssistError: importAssistError as Readonly<Ref<string | null>>,
         importAssistErrorDetail: importAssistErrorDetail as Readonly<Ref<string | null>>,
+        savedViewStatus: savedViewStatus as Readonly<Ref<AiSavedViewStatus>>,
+        savedViewPrompt: savedViewPrompt as Readonly<Ref<string>>,
+        savedViewProposal: savedViewProposal as Readonly<Ref<AiSavedViewProposalResponse | null>>,
+        savedViewDraft: savedViewDraft as Readonly<Ref<AiSavedViewDraft | null>>,
+        excludedSavedViewChipKeys: excludedSavedViewChipKeys as Readonly<Ref<ReadonlySet<string>>>,
+        savedViewError: savedViewError as Readonly<Ref<string | null>>,
+        savedViewErrorDetail: savedViewErrorDetail as Readonly<Ref<string | null>>,
+        lastSavedView: lastSavedView as Readonly<Ref<SavedViewSchema | null>>,
         setPrompt,
         submitAiQuery,
         toggleProposalChip,
@@ -699,6 +1266,12 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         clearAiSummary,
         requestAiImportAssist,
         applyAiImportSuggestions,
+        setSavedViewPrompt,
+        submitAiSavedView,
+        updateSavedViewDraft,
+        toggleSavedViewProposalChip,
+        confirmAiSavedView,
+        discardAiSavedViewProposal,
         cancelAiRequests,
     }
 }

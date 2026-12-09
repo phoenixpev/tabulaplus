@@ -11,23 +11,28 @@ use Tabula\Ai\DTO\AiImportAssistDriverResponse;
 use Tabula\Ai\DTO\AiImportAssistRequest;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
 use Tabula\Ai\DTO\AiQueryRequest;
+use Tabula\Ai\DTO\AiSavedViewDriverResponse;
+use Tabula\Ai\DTO\AiSavedViewRequest;
 use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
+use Tabula\Contracts\SupportsAiSavedViews;
 use Tabula\Contracts\TableAiDriver;
 use Throwable;
 
 /**
  * Deterministic in-memory test double for TableAiDriver with fluent stubbing, request recording, and privacy assertions.
  */
-final class ArrayFakeAiDriver implements TableAiDriver
+final class ArrayFakeAiDriver implements SupportsAiSavedViews, TableAiDriver
 {
     private AiQueryDriverResponse|Closure|null $queryResponder = null;
 
     private AiSummaryDriverResponse|Closure|null $summaryResponder = null;
 
     private AiImportAssistDriverResponse|Closure|null $importAssistResponder = null;
+
+    private AiSavedViewDriverResponse|Closure|null $savedViewResponder = null;
 
     private ?Throwable $globalFailure = null;
 
@@ -42,6 +47,9 @@ final class ArrayFakeAiDriver implements TableAiDriver
 
     /** @var list<AiImportAssistRequest> */
     private array $recordedImportAssists = [];
+
+    /** @var list<AiSavedViewRequest> */
+    private array $recordedSavedViews = [];
 
     /**
      * @param  AiQueryDriverResponse|Closure(AiQueryRequest): (AiQueryDriverResponse|array<string, mixed>)|array<string, mixed>  $response
@@ -100,6 +108,25 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this;
     }
 
+    /**
+     * @param  AiSavedViewDriverResponse|Closure(AiSavedViewRequest): (AiSavedViewDriverResponse|array<string, mixed>)|array<string, mixed>  $response
+     */
+    public function respondWithSavedView(AiSavedViewDriverResponse|Closure|array $response): self
+    {
+        unset($this->capabilityFailures['saved_views']);
+        $this->globalFailure = null;
+
+        if ($response instanceof AiSavedViewDriverResponse || $response instanceof Closure) {
+            $this->savedViewResponder = $response;
+
+            return $this;
+        }
+
+        $this->savedViewResponder = $this->normalizeSavedViewResponse($response);
+
+        return $this;
+    }
+
     public function failWith(Throwable|string $exception, ?string $capability = null): self
     {
         $throwable = is_string($exception) ? new RuntimeException($exception) : $exception;
@@ -120,11 +147,13 @@ final class ArrayFakeAiDriver implements TableAiDriver
         $this->queryResponder = null;
         $this->summaryResponder = null;
         $this->importAssistResponder = null;
+        $this->savedViewResponder = null;
         $this->globalFailure = null;
         $this->capabilityFailures = [];
         $this->recordedQueries = [];
         $this->recordedSummaries = [];
         $this->recordedImportAssists = [];
+        $this->recordedSavedViews = [];
 
         return $this;
     }
@@ -196,6 +225,30 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return new AiImportAssistDriverResponse(suggestions: []);
     }
 
+    public function proposeSavedView(AiSavedViewRequest $request): AiSavedViewDriverResponse
+    {
+        $this->recordedSavedViews[] = $request;
+        $this->throwIfFailing('saved_views');
+
+        if ($this->savedViewResponder instanceof Closure) {
+            $result = ($this->savedViewResponder)($request);
+
+            return $result instanceof AiSavedViewDriverResponse
+                ? $result
+                : $this->normalizeSavedViewResponse(is_array($result) ? $result : []);
+        }
+
+        if ($this->savedViewResponder instanceof AiSavedViewDriverResponse) {
+            return $this->savedViewResponder;
+        }
+
+        return new AiSavedViewDriverResponse(
+            operation: 'create',
+            explanation: 'No saved view proposal configured.',
+            confidence: 0.0,
+        );
+    }
+
     /**
      * @return list<AiQueryRequest>
      */
@@ -220,6 +273,14 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this->recordedImportAssists;
     }
 
+    /**
+     * @return list<AiSavedViewRequest>
+     */
+    public function recordedSavedViews(): array
+    {
+        return $this->recordedSavedViews;
+    }
+
     public function lastQueryRequest(): ?AiQueryRequest
     {
         return $this->recordedQueries === [] ? null : $this->recordedQueries[array_key_last($this->recordedQueries)];
@@ -233,6 +294,52 @@ final class ArrayFakeAiDriver implements TableAiDriver
     public function lastImportAssistRequest(): ?AiImportAssistRequest
     {
         return $this->recordedImportAssists === [] ? null : $this->recordedImportAssists[array_key_last($this->recordedImportAssists)];
+    }
+
+    public function lastSavedViewRequest(): ?AiSavedViewRequest
+    {
+        return $this->recordedSavedViews === [] ? null : $this->recordedSavedViews[array_key_last($this->recordedSavedViews)];
+    }
+
+    public function assertSavedViewProposed(int $times = 1): self
+    {
+        Assert::assertCount($times, $this->recordedSavedViews, "Expected {$times} saved view AI proposal request(s) to be recorded.");
+
+        return $this;
+    }
+
+    public function assertNoSensitiveColumnInSavedViewContext(string $columnKey): self
+    {
+        Assert::assertNotEmpty($this->recordedSavedViews, 'Expected at least one AI saved view request to be recorded.');
+
+        foreach ($this->recordedSavedViews as $savedViewRequest) {
+            foreach ($savedViewRequest->schema->columns as $col) {
+                Assert::assertNotSame($columnKey, $col['key'] ?? null, "Column [{$columnKey}] must be excluded from AI saved-view schema.");
+            }
+
+            Assert::assertNotContains($columnKey, $savedViewRequest->schema->sortableColumns, "Sortable column [{$columnKey}] must be excluded from AI saved-view schema.");
+
+            $uiCols = is_array($savedViewRequest->currentUiState['columns'] ?? null)
+                ? $savedViewRequest->currentUiState['columns']
+                : [];
+            $this->assertColumnAbsentFromColumnState($columnKey, $uiCols, 'currentUiState');
+
+            $activeState = is_array($savedViewRequest->viewContext->activeViewState)
+                ? $savedViewRequest->viewContext->activeViewState
+                : [];
+            $activeCols = is_array($activeState['columns'] ?? null) ? $activeState['columns'] : [];
+            $this->assertColumnAbsentFromColumnState($columnKey, $activeCols, 'activeViewState');
+
+            if (is_array($activeState['filters'] ?? null)) {
+                Assert::assertArrayNotHasKey($columnKey, $activeState['filters'], "Filter [{$columnKey}] must be excluded from activeViewState.");
+            }
+
+            if ($savedViewRequest->viewContext->pinnableColumns !== null) {
+                Assert::assertNotContains($columnKey, $savedViewRequest->viewContext->pinnableColumns, "Pinnable column [{$columnKey}] must be excluded from AI saved-view context.");
+            }
+        }
+
+        return $this;
     }
 
     public function assertNoRowDataSent(): self
@@ -314,6 +421,10 @@ final class ArrayFakeAiDriver implements TableAiDriver
         }
 
         foreach ($this->recordedSummaries as $req) {
+            $schemas[] = $req->schema;
+        }
+
+        foreach ($this->recordedSavedViews as $req) {
             $schemas[] = $req->schema;
         }
 
@@ -413,5 +524,65 @@ final class ArrayFakeAiDriver implements TableAiDriver
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
         );
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function normalizeSavedViewResponse(array $data): AiSavedViewDriverResponse
+    {
+        $statePatch = is_array($data['state_patch'] ?? null)
+            ? $data['state_patch']
+            : (is_array($data['proposed_state'] ?? null) ? $data['proposed_state'] : []);
+        $uiPatch = is_array($data['ui_patch'] ?? null) ? $data['ui_patch'] : [];
+
+        /** @var list<string> $ambiguities */
+        $ambiguities = is_array($data['ambiguities'] ?? null)
+            ? array_values(array_map('strval', $data['ambiguities']))
+            : [];
+
+        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+
+        return new AiSavedViewDriverResponse(
+            operation: is_string($data['operation'] ?? null) ? $data['operation'] : 'create',
+            targetViewId: is_string($data['target_view_id'] ?? null) ? $data['target_view_id'] : null,
+            name: is_string($data['name'] ?? null) ? $data['name'] : null,
+            group: is_string($data['group'] ?? null) ? $data['group'] : null,
+            isShared: array_key_exists('is_shared', $data) && $data['is_shared'] !== null ? (bool) $data['is_shared'] : null,
+            isDefault: array_key_exists('is_default', $data) && $data['is_default'] !== null ? (bool) $data['is_default'] : null,
+            isPinned: array_key_exists('is_pinned', $data) && $data['is_pinned'] !== null ? (bool) $data['is_pinned'] : null,
+            isLocked: array_key_exists('is_locked', $data) && $data['is_locked'] !== null ? (bool) $data['is_locked'] : null,
+            statePatch: $statePatch,
+            uiPatch: $uiPatch,
+            explanation: is_string($data['explanation'] ?? null) ? $data['explanation'] : 'Proposed saved view.',
+            confidence: is_numeric($data['confidence'] ?? null) ? (float) $data['confidence'] : 1.0,
+            ambiguities: $ambiguities,
+            usage: $usage,
+            model: is_string($data['model'] ?? null) ? $data['model'] : null,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $columns
+     */
+    private function assertColumnAbsentFromColumnState(string $columnKey, array $columns, string $contextLabel): void
+    {
+        foreach (['visible', 'order'] as $listKey) {
+            if (is_array($columns[$listKey] ?? null)) {
+                Assert::assertNotContains($columnKey, $columns[$listKey], "Column [{$columnKey}] must be excluded from {$contextLabel}.columns.{$listKey}.");
+            }
+        }
+
+        if (is_array($columns['pinned'] ?? null)) {
+            foreach (['left', 'right'] as $side) {
+                if (is_array($columns['pinned'][$side] ?? null)) {
+                    Assert::assertNotContains($columnKey, $columns['pinned'][$side], "Column [{$columnKey}] must be excluded from {$contextLabel}.columns.pinned.{$side}.");
+                }
+            }
+        }
+
+        if (is_array($columns['widths'] ?? null)) {
+            Assert::assertArrayNotHasKey($columnKey, $columns['widths'], "Column [{$columnKey}] must be excluded from {$contextLabel}.columns.widths.");
+        }
     }
 }

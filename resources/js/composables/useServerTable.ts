@@ -1594,6 +1594,13 @@ export function useServerTable<
         applyQueryState: applyAiStatePatch,
         getImportMapping: () => tableImport.importState.value.mapping,
         setImportMapping: tableImport.setImportMapping,
+        getActiveViewId: () => activeViewId.value,
+        getViews: () => views.value,
+        getCurrentViewState: () => buildCurrentViewState(),
+        saveView: (input) => saveView(input),
+        updateView: (viewId, input) => updateView(viewId, input),
+        applyView: (viewId) => applyView(viewId),
+        getViewError: () => viewError.value,
         pluginTranslator: pluginContext.t,
         onError: options.onError,
     })

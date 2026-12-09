@@ -102,7 +102,7 @@ const {
     scrollToRow,
     remeasure,
     virtualChunkStats,
-    // Schema-constrained AI assistant (submitAiQuery, applyAiProposal, requestAiSummary, ...)
+    // Schema-constrained AI assistant (submitAiQuery, applyAiProposal, requestAiSummary, submitAiSavedView, confirmAiSavedView, ...)
     ai,
 } = useServerTable(() => props.ordersTable, {
     syncUrl: true,
@@ -112,7 +112,7 @@ const {
 ```
 
 All supporting composables (`useTableActions`, `useComponentInteractions`, `useBatchCellEditing`, `useRowLocking`, `useEchoBroadcast`, `useTableExport`, `useTableImport`, `useTableAi`, `useTableLinkBus`, `useFederatedTableSearch`, `useClientPreferences`, `useUrlStateCoordinator`, `UrlStateCoordinator`, `useDialogFocusTrap`) and Intl/currency formatters (`formatDate`, `formatMoney`, `formatNumber`, `getCurrencyExponent`, `majorToMinorUnits`, `minorToMajorInputString`) are re-exported directly from `@tabula/headless`.
-`<DataTable>` also lazy-loads `<TableAiAssistantBar>`, `<TableAiSummaryDrawer>`, and `<TableAiImportSuggestions>` on demand (also exported lazily from `@tabula`) and exposes `DataTableUiClasses` keys `aiBar`, `aiProposal`, and `aiSummaryDrawer`.
+`<DataTable>` also lazy-loads `<TableAiAssistantBar>`, `<TableAiSummaryDrawer>`, `<TableAiImportSuggestions>`, and `<TableAiSavedViewPreview>` on demand (also exported lazily from `@tabula`) and exposes `DataTableUiClasses` keys `aiBar`, `aiProposal`, `aiSummaryDrawer`, and `aiSavedViewModal`.
 
 - **Virtualized table helpers:** `virtualWindow` tracks the visible `{ start, end, total }` window, `scrollToRow(index)` scrolls even in proportional/scaled mode, `remeasure()` forces immediate re-measurement after un-observed height changes (such as late-loading images or external CSS), and `virtualChunkStats` exposes `{ loadedChunks, inflight, cachedRows }`.
 - **Schema-drift column reconciliation (`reconcileColumnState`):** Whenever `onPayload` receives an updated `payload.schema`, `useServerTable` reconciles client `columnVisibility`, `columnOrder`, `columnPinning`, and `columnSizing` against incoming columns—keeping non-toggleable visible columns visible (`!col.toggleable && !col.hidden_by_default`), initializing newly added columns from `!col.hidden_by_default`, dropping deleted columns from `columnOrder`, filtering `columnPinning` to `pinnable === true`, and clamping persisted widths to `[col.min_width ?? 40, col.max_width ?? 2000]`.
@@ -149,11 +149,11 @@ All supporting composables (`useTableActions`, `useComponentInteractions`, `useB
 ### Typed Scoped Slots
 
 - **Dynamic per-key slots:** `#cell-{columnKey}`, `#header-{columnKey}`, `#filter-{filterKey}`, `#summary-{columnKey}`, `#chart-{seriesKey}`.
-- **Structural slots:** `#loading`, `#tabs`, `#toolbar`, `#toolbar-actions`, `#ai-bar`, `#ai-summary`, `#filters`, `#filter-chips`, `#bulk-bar`, `#quick-create`, `#mobile-card`, `#row-detail`, `#row-actions`, `#empty`, `#error`, `#pagination` *(note: `#scroll-footer` is defined on internal `<TableGrid>` to host the infinite-scroll sentinel inside `DataTableContent`, not forwarded on `<DataTable>`)*.
+- **Structural slots:** `#loading`, `#tabs`, `#toolbar`, `#toolbar-actions`, `#ai-bar`, `#ai-summary`, `#ai-saved-view`, `#filters`, `#filter-chips`, `#bulk-bar`, `#quick-create`, `#mobile-card`, `#row-detail`, `#row-actions`, `#empty`, `#error`, `#pagination` *(note: `#scroll-footer` is defined on internal `<TableGrid>` to host the infinite-scroll sentinel inside `DataTableContent`, not forwarded on `<DataTable>`)*.
 
 ### Drag Column Resize, Drag Reorder & Stable `data-tabula-*` Hooks
 
-`<TableGrid>` wires native pointer drag-resize handles (`data-tabula-resize-handle`), drag column reordering (`data-tabula-draggable-column`), and deterministic DOM attributes across every widget (`data-tabula-table`, `data-tabula-scroll-container`, `data-tabula-theme`, `data-tabula-pin-edge="start|end"`, `data-tabula-row`, `data-tabula-cell`, `data-tabula-row-flash`, `data-tabula-loading-rows="true"` with `inert`/`opacity-0` live cell wrappers and `[data-tabula-cell-skeleton]` overlays during row refetches, `[data-tabula-skeleton-row]`, `[data-tabula-load-more-skeleton]`, `data-tabula-virtual-index`, `data-tabula-virtual-skeleton`, `data-tabula-infinite-sentinel`, `data-tabula-multiselect-overflow-trigger`, `data-tabula-multiselect-modal`, `data-tabula-toolbar`, `data-tabula-filter`, `data-tabula-bulk-bar`, `data-tabula-batch-bar`, `data-tabula-pagination`, `data-tabula-stop-row-click`, `data-tabula-ai-query-trigger`, `data-tabula-ai-summarize-trigger`, `data-tabula-ai-assistant-bar`, `data-tabula-ai-summary-drawer`, `data-tabula-ai-import-suggestions`, and more) for styling and Playwright E2E selectors.
+`<TableGrid>` wires native pointer drag-resize handles (`data-tabula-resize-handle`), drag column reordering (`data-tabula-draggable-column`), and deterministic DOM attributes across every widget (`data-tabula-table`, `data-tabula-scroll-container`, `data-tabula-theme`, `data-tabula-pin-edge="start|end"`, `data-tabula-row`, `data-tabula-cell`, `data-tabula-row-flash`, `data-tabula-loading-rows="true"` with `inert`/`opacity-0` live cell wrappers and `[data-tabula-cell-skeleton]` overlays during row refetches, `[data-tabula-skeleton-row]`, `[data-tabula-load-more-skeleton]`, `data-tabula-virtual-index`, `data-tabula-virtual-skeleton`, `data-tabula-infinite-sentinel`, `data-tabula-multiselect-overflow-trigger`, `data-tabula-multiselect-modal`, `data-tabula-toolbar`, `data-tabula-filter`, `data-tabula-bulk-bar`, `data-tabula-batch-bar`, `data-tabula-pagination`, `data-tabula-stop-row-click`, `data-tabula-ai-query-trigger`, `data-tabula-ai-summarize-trigger`, `data-tabula-ai-assistant-bar`, `data-tabula-ai-summary-drawer`, `data-tabula-ai-import-suggestions`, `data-tabula-ai-saved-view-trigger`, `data-tabula-ai-saved-view-modal`, `data-tabula-ai-query-to-view`, and more) for styling and Playwright E2E selectors.
 
 ### Infinite Scroll, Scaled Virtualization, Multi-Pinning & IME Guard
 

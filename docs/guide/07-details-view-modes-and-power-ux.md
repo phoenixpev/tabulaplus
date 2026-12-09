@@ -236,6 +236,7 @@ $config->ai(static function (AiConfig $ai): void {
         ->query(true)
         ->summarize(true)
         ->importAssist(true)
+        ->savedViews(true) // requires TableConfig::allowSavedViews(true) & SupportsAiSavedViews driver
         ->mergeMode('merge') // 'merge' (default) or 'replace'
         ->examplePrompts([
             'High-value pending orders from last 30 days',
@@ -246,6 +247,7 @@ $config->ai(static function (AiConfig $ai): void {
         ->maxOutputTokens(1024)
         ->cacheTtlSeconds(300)
         ->summaryCacheTtlSeconds(120)
+        ->savedViewCacheTtlSeconds(0) // 0 by default because saved-view context depends on actor views
         ->throttle('20,1')
         ->dailyLimit(100)
         ->excludeColumns(['internal_cost_cents'])
@@ -257,6 +259,7 @@ $config->ai(static function (AiConfig $ai): void {
 - **Natural-language query translation (`POST {uri}/ai/query`):** `AiSchemaSanitizer` builds `AiTableSchema` (with `toOutputJsonSchema()` generating a Draft 2020-12 JSON Schema constrained to authorized columns, filters, sorts, tabs, presets, groups, view modes, and date windows, placing `explanation` before `proposed_state` with schema field descriptions to improve structured-output adherence). `AiQueryProposalValidator` validates the driver's `AiQueryDriverResponse` through `TableRequestValidator` and returns an `AiQueryProposal` (`applied_chips`, `patch`, `validated_state`, `dropped_fields`, `ambiguities`, `confidence`). On the frontend, `<TableToolbar>` and `<TableCommandPalette>` (`Ask AI: "..."` fallback) open the lazy `<TableAiAssistantBar>` where users can toggle individual chips, click **Apply**, refine, dismiss, or **Undo** (`undoLastAiQuery()`).
 - **Aggregate executive summary (`POST {uri}/ai/summarize`):** Runs `TableQueryEngine` for counts, summaries, grouped subtotals, charts, and tab counts into `AiAggregateSnapshot` (sending zero raw rows unless `allowRowSample(true, maxRows: 5)` and optional `redactSampleRow()` are opted in). `<TableAiSummaryDrawer>` renders the headline, bullets, privacy badge, severity-tagged anomalies (`info` | `warning` | `critical`), and clickable `suggested_follow_ups` that pre-fill `<TableAiAssistantBar>`.
 - **Smart import mapping (`POST {uri}/ai/import-assist`):** Analyzes uploaded CSV/XLSX headers against `ImportColumn` definitions (without sending cell values unless `allowImportSampleValues(true)` is opted in). Inside `<TableImportModal>`, `<TableAiImportSuggestions>` displays confidence-scored header mappings, normalization hints (`trim`, `lowercase`, `uppercase`, `date_format`, `currency_strip`, `boolean_map`, `enum_map`, `custom`), and one-click application to the column mapping state.
+- **Natural-language saved view creation & updates (`POST {uri}/ai/saved-views`):** Requires both `$config->allowSavedViews(true)` (with a non-`'null'` `PreferenceStore`) and `$ai->savedViews(true)`, backed by a driver implementing `Tabula\Contracts\SupportsAiSavedViews` (`'array'` and `'gemini'` implement it; unsupported drivers fail closed with `503 ai_driver_unavailable`). `AiSchemaSanitizer::buildSavedViewContext()` and `sanitizeUiStateForAi()` send only actor-scoped view metadata (`AiSavedViewContext`, excluding owner IDs, sharing target lists, and non-active view states) plus visible, non-sensitive column layout state. `AiSavedViewProposalValidator` validates query patches via `AiQueryProposalValidator::validatePatchForSavedView()` and column/UI patches via `SavedViewData::migrateAndSanitize()`, enforces view quotas (`422 ai_view_quota_exceeded`), and automatically converts updates targeting `PresetView`, locked, or non-owned views into a safe duplicate-to-personal `create` proposal (`converted_from_update`, `blocked_target`, `duplicate_source_view_id`). Drivers never persist views directly: users review/edit view metadata and toggle query/column chips inside the lazy `<TableAiSavedViewPreview>` modal (opened from `<TableViewsBar>`, `<TableAiAssistantBar>`, or `<TableCommandPalette>`) before confirming via `POST {uri}/set` (`save_view` / `update_view`).
 
 > **Security, Events & Testing:** See [AI Assistant Privacy & Proposal Validation](09-security-datasources-cli-and-testing.md#ai-assistant-privacy--proposal-validation) and [Testing AI Tables (`Tabula::fakeAi()`)](09-security-datasources-cli-and-testing.md#testing-ai-tables-tabulafakeai).
 

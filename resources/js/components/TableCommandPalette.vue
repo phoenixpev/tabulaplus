@@ -27,6 +27,7 @@ const emit = defineEmits<{
     'open-import': []
     'open-ai-query': [prompt?: string]
     'open-ai-summary': []
+    'open-ai-saved-view': []
 }>()
 
 const plugin = useTabulaContext()
@@ -246,6 +247,16 @@ const allCommands = computed<CommandItem[]>(() => {
             label: 'Summarize current view with AI',
             keywords: 'ai summarize summary aggregates insights anomalies',
             execute: () => emit('open-ai-summary'),
+        })
+    }
+
+    if (props.table.ai?.canSavedViews.value) {
+        list.push({
+            id: 'ai:saved_view',
+            category: 'AI',
+            label: 'Create or update a saved view with AI',
+            keywords: 'ai saved view create update layout columns',
+            execute: () => emit('open-ai-saved-view'),
         })
     }
 

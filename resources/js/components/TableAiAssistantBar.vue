@@ -15,6 +15,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
     close: []
+    'open-ai-saved-view': [initialPrompt?: string]
 }>()
 
 const plugin = useTabulaContext()
@@ -134,6 +135,11 @@ function onDismissProposal(): void {
     props.table.ai.discardAiProposal()
 }
 
+function onOpenSavedView(): void {
+    const trimmed = localPrompt.value.trim()
+    emit('open-ai-saved-view', trimmed !== '' ? trimmed : undefined)
+}
+
 function onClose(): void {
     if (isLoading.value || props.table.ai.queryStatus.value === 'proposal') {
         props.table.ai.discardAiProposal()
@@ -201,6 +207,25 @@ function onClose(): void {
             >
                 <component :is="sparklesIcon" class="h-3.5 w-3.5" />
                 <span>{{ translate(props.table.schema.value, plugin.t, 'ai.submit') }}</span>
+            </button>
+
+            <button
+                v-if="props.table.ai?.canSavedViews.value"
+                type="button"
+                data-tabula-ai-query-to-view
+                class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                @click="onOpenSavedView"
+            >
+                <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                <span>
+                    {{
+                        translate(
+                            props.table.schema.value,
+                            plugin.t,
+                            'ai.saved_view_save_as_with_ai',
+                        )
+                    }}
+                </span>
             </button>
 
             <button

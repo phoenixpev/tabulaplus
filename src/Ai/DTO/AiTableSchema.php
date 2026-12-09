@@ -77,127 +77,7 @@ final readonly class AiTableSchema
      */
     public function toOutputJsonSchema(): array
     {
-        $proposedStateProps = [];
-
-        if ($this->searchEnabled) {
-            $proposedStateProps['search'] = [
-                'type' => ['string', 'null'],
-                'maxLength' => max(1, $this->searchMaxLength),
-            ];
-        }
-
-        $filterProperties = [];
-
-        foreach ($this->filters as $filter) {
-            $key = is_string($filter['key'] ?? null) ? $filter['key'] : '';
-
-            if ($key === '') {
-                continue;
-            }
-
-            $filterProperties[$key] = $this->filterJsonSchema($filter);
-        }
-
-        $proposedStateProps['filters'] = [
-            'type' => 'object',
-            'description' => 'Filter key-value map: select uses exact option value string, multi_select uses array of option strings, number_range uses {"min": number|null, "max": number|null}, date_range uses {"preset": "..."} or {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}.',
-            'additionalProperties' => false,
-            'properties' => $filterProperties === [] ? new stdClass : $filterProperties,
-        ];
-
-        if ($this->sortableColumns !== []) {
-            $proposedStateProps['sort'] = [
-                'type' => 'array',
-                'description' => 'Ordered list of sort clauses using allowed sortable_columns keys and "asc" or "desc" direction.',
-                'maxItems' => max(1, $this->maxSortColumns),
-                'items' => [
-                    'type' => 'object',
-                    'additionalProperties' => false,
-                    'required' => ['column', 'direction'],
-                    'properties' => [
-                        'column' => [
-                            'type' => 'string',
-                            'enum' => $this->sortableColumns,
-                        ],
-                        'direction' => [
-                            'type' => 'string',
-                            'enum' => ['asc', 'desc'],
-                        ],
-                    ],
-                ],
-            ];
-        }
-
-        if ($this->tabs !== []) {
-            $tabKeys = array_values(array_map(
-                static fn (array $tab): string => $tab['key'],
-                $this->tabs,
-            ));
-            $proposedStateProps['tab'] = [
-                'type' => ['string', 'null'],
-                'description' => 'Active tab key from allowed tabs, or null to clear.',
-                'enum' => [...$tabKeys, null],
-            ];
-        }
-
-        if ($this->filterPresets !== []) {
-            $presetKeys = array_values(array_map(
-                static fn (array $preset): string => $preset['key'],
-                $this->filterPresets,
-            ));
-            $proposedStateProps['filter_presets'] = [
-                'type' => 'array',
-                'items' => [
-                    'type' => 'string',
-                    'enum' => $presetKeys,
-                ],
-            ];
-        }
-
-        if ($this->groupByOptions !== []) {
-            $groupKeys = array_values(array_map(
-                static fn (array $group): string => $group['key'],
-                $this->groupByOptions,
-            ));
-            $proposedStateProps['group_by'] = [
-                'type' => ['string', 'null'],
-                'description' => 'Grouping key from allowed group_by_options, or null to clear.',
-                'enum' => [...$groupKeys, null],
-            ];
-        }
-
-        if ($this->viewModes !== []) {
-            $modeKeys = array_values(array_map(
-                static fn (array $mode): string => $mode['key'],
-                $this->viewModes,
-            ));
-            $proposedStateProps['mode'] = [
-                'type' => 'string',
-                'description' => 'View mode key from allowed view_modes; omit in merge mode unless the user explicitly asks to change view mode.',
-                'enum' => $modeKeys,
-            ];
-        }
-
-        if ($this->perPageOptions !== []) {
-            $proposedStateProps['per_page'] = [
-                'type' => 'integer',
-                'description' => 'Rows per page from allowed per_page_options; omit in merge mode unless the user explicitly asks to change page size.',
-                'enum' => $this->perPageOptions,
-            ];
-        }
-
-        $proposedStateProps['date_start'] = [
-            'type' => ['string', 'null'],
-            'format' => 'date',
-        ];
-        $proposedStateProps['date_end'] = [
-            'type' => ['string', 'null'],
-            'format' => 'date',
-        ];
-        $proposedStateProps['date_period'] = [
-            'type' => ['string', 'null'],
-            'enum' => [...DateWindowResolver::PERIODS, null],
-        ];
+        $proposedStateProps = $this->buildStatePatchProperties(includeDateWindow: true);
 
         return [
             '$schema' => 'https://json-schema.org/draft/2020-12/schema',
@@ -229,6 +109,339 @@ final readonly class AiTableSchema
                 ],
             ],
         ];
+    }
+
+    /**
+     * Generate a strict Draft 2020-12 JSON Schema for structured LLM Saved View proposals (FEAT-17).
+     *
+     * @return array<string, mixed>
+     */
+    public function toSavedViewOutputJsonSchema(AiSavedViewContext $context): array
+    {
+        $statePatchProps = $this->buildStatePatchProperties(includeDateWindow: false);
+
+        $allowedColumnKeys = array_values(array_filter(array_map(
+            static fn (array $col): string => is_string($col['key'] ?? null) ? $col['key'] : '',
+            $this->columns,
+        ), static fn (string $key): bool => $key !== ''));
+
+        $pinnableKeys = $context->pinnableColumns !== null
+            ? array_values(array_intersect($allowedColumnKeys, $context->pinnableColumns))
+            : $allowedColumnKeys;
+
+        $columnsProps = [];
+
+        if ($context->allowColumnVisibility && $allowedColumnKeys !== []) {
+            $columnsProps['visible'] = [
+                'type' => 'array',
+                'description' => 'Ordered list of visible column keys from allowed schema columns.',
+                'items' => [
+                    'type' => 'string',
+                    'enum' => $allowedColumnKeys,
+                ],
+            ];
+        }
+
+        if ($context->allowColumnOrdering && $allowedColumnKeys !== []) {
+            $columnsProps['order'] = [
+                'type' => 'array',
+                'description' => 'Ordered list of column keys from allowed schema columns.',
+                'items' => [
+                    'type' => 'string',
+                    'enum' => $allowedColumnKeys,
+                ],
+            ];
+        }
+
+        if ($context->allowColumnPinning && $pinnableKeys !== []) {
+            $columnsProps['pinned'] = [
+                'type' => 'object',
+                'additionalProperties' => false,
+                'properties' => [
+                    'left' => [
+                        'type' => 'array',
+                        'items' => [
+                            'type' => 'string',
+                            'enum' => $pinnableKeys,
+                        ],
+                    ],
+                    'right' => [
+                        'type' => 'array',
+                        'items' => [
+                            'type' => 'string',
+                            'enum' => $pinnableKeys,
+                        ],
+                    ],
+                ],
+            ];
+        }
+
+        if ($context->allowColumnResizing && $allowedColumnKeys !== []) {
+            $widthProps = [];
+
+            foreach ($allowedColumnKeys as $colKey) {
+                $widthProps[$colKey] = [
+                    'type' => ['number', 'null'],
+                    'minimum' => 40,
+                    'maximum' => 1200,
+                ];
+            }
+
+            $columnsProps['widths'] = [
+                'type' => 'object',
+                'additionalProperties' => false,
+                'properties' => $widthProps === [] ? new stdClass : $widthProps,
+            ];
+        }
+
+        $uiPatchProps = [];
+
+        if ($columnsProps !== []) {
+            $uiPatchProps['columns'] = [
+                'type' => 'object',
+                'additionalProperties' => false,
+                'properties' => $columnsProps,
+            ];
+        }
+
+        if ($context->allowColumnVisibility && $allowedColumnKeys !== []) {
+            $uiPatchProps['columns_mode'] = [
+                'type' => 'string',
+                'description' => 'Use "only" when the user explicitly asked to show ONLY the listed columns; otherwise use "merge".',
+                'enum' => ['merge', 'only'],
+            ];
+        }
+
+        $viewIds = array_values(array_unique(array_filter(array_map(
+            static fn (array $view): string => is_string($view['id'] ?? null) ? $view['id'] : '',
+            $context->existingViews,
+        ), static fn (string $id): bool => $id !== '')));
+
+        $targetViewSchema = [
+            'type' => ['string', 'null'],
+            'description' => 'Target view ID from view_context.existing_views when operation is "update"; null when creating a new view.',
+        ];
+
+        if ($viewIds !== []) {
+            $targetViewSchema['enum'] = [...$viewIds, null];
+        }
+
+        $properties = [
+            'operation' => [
+                'type' => 'string',
+                'enum' => ['create', 'update'],
+            ],
+            'target_view_id' => $targetViewSchema,
+            'name' => [
+                'type' => ['string', 'null'],
+                'maxLength' => 120,
+            ],
+            'group' => [
+                'type' => ['string', 'null'],
+                'maxLength' => 80,
+            ],
+            'is_default' => [
+                'type' => ['boolean', 'null'],
+            ],
+            'is_pinned' => [
+                'type' => ['boolean', 'null'],
+            ],
+        ];
+
+        if ($context->canShare) {
+            $properties['is_shared'] = [
+                'type' => ['boolean', 'null'],
+            ];
+        }
+
+        if ($context->canLock) {
+            $properties['is_locked'] = [
+                'type' => ['boolean', 'null'],
+            ];
+        }
+
+        $properties['state_patch'] = [
+            'type' => 'object',
+            'description' => 'Query state delta implementing every filter, sort, search, tab, preset, group_by, mode, or per_page change requested by the user.',
+            'additionalProperties' => false,
+            'properties' => $statePatchProps === [] ? new stdClass : $statePatchProps,
+        ];
+
+        $properties['ui_patch'] = [
+            'type' => 'object',
+            'description' => 'Column visibility, ordering, pinning, and width layout changes requested by the user.',
+            'additionalProperties' => false,
+            'properties' => $uiPatchProps === [] ? new stdClass : $uiPatchProps,
+        ];
+
+        $properties['explanation'] = [
+            'type' => 'string',
+            'maxLength' => 500,
+        ];
+
+        $properties['confidence'] = [
+            'type' => 'number',
+            'minimum' => 0,
+            'maximum' => 1,
+        ];
+
+        $properties['ambiguities'] = [
+            'type' => 'array',
+            'items' => [
+                'type' => 'string',
+                'maxLength' => 240,
+            ],
+        ];
+
+        return [
+            '$schema' => 'https://json-schema.org/draft/2020-12/schema',
+            'type' => 'object',
+            'additionalProperties' => false,
+            'required' => [
+                'operation',
+                'target_view_id',
+                'name',
+                'group',
+                'state_patch',
+                'ui_patch',
+                'explanation',
+                'confidence',
+                'ambiguities',
+            ],
+            'properties' => $properties,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function buildStatePatchProperties(bool $includeDateWindow): array
+    {
+        $props = [];
+
+        if ($this->searchEnabled) {
+            $props['search'] = [
+                'type' => ['string', 'null'],
+                'maxLength' => max(1, $this->searchMaxLength),
+            ];
+        }
+
+        $filterProperties = [];
+
+        foreach ($this->filters as $filter) {
+            $key = is_string($filter['key'] ?? null) ? $filter['key'] : '';
+
+            if ($key === '') {
+                continue;
+            }
+
+            $filterProperties[$key] = $this->filterJsonSchema($filter);
+        }
+
+        $props['filters'] = [
+            'type' => 'object',
+            'description' => 'Filter key-value map: select uses exact option value string, multi_select uses array of option strings, number_range uses {"min": number|null, "max": number|null}, date_range uses {"preset": "..."} or {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}.',
+            'additionalProperties' => false,
+            'properties' => $filterProperties === [] ? new stdClass : $filterProperties,
+        ];
+
+        if ($this->sortableColumns !== []) {
+            $props['sort'] = [
+                'type' => 'array',
+                'description' => 'Ordered list of sort clauses using allowed sortable_columns keys and "asc" or "desc" direction.',
+                'maxItems' => max(1, $this->maxSortColumns),
+                'items' => [
+                    'type' => 'object',
+                    'additionalProperties' => false,
+                    'required' => ['column', 'direction'],
+                    'properties' => [
+                        'column' => [
+                            'type' => 'string',
+                            'enum' => $this->sortableColumns,
+                        ],
+                        'direction' => [
+                            'type' => 'string',
+                            'enum' => ['asc', 'desc'],
+                        ],
+                    ],
+                ],
+            ];
+        }
+
+        if ($this->tabs !== []) {
+            $tabKeys = array_values(array_map(
+                static fn (array $tab): string => $tab['key'],
+                $this->tabs,
+            ));
+            $props['tab'] = [
+                'type' => ['string', 'null'],
+                'description' => 'Active tab key from allowed tabs, or null to clear.',
+                'enum' => [...$tabKeys, null],
+            ];
+        }
+
+        if ($this->filterPresets !== []) {
+            $presetKeys = array_values(array_map(
+                static fn (array $preset): string => $preset['key'],
+                $this->filterPresets,
+            ));
+            $props['filter_presets'] = [
+                'type' => 'array',
+                'items' => [
+                    'type' => 'string',
+                    'enum' => $presetKeys,
+                ],
+            ];
+        }
+
+        if ($this->groupByOptions !== []) {
+            $groupKeys = array_values(array_map(
+                static fn (array $group): string => $group['key'],
+                $this->groupByOptions,
+            ));
+            $props['group_by'] = [
+                'type' => ['string', 'null'],
+                'description' => 'Grouping key from allowed group_by_options, or null to clear.',
+                'enum' => [...$groupKeys, null],
+            ];
+        }
+
+        if ($this->viewModes !== []) {
+            $modeKeys = array_values(array_map(
+                static fn (array $mode): string => $mode['key'],
+                $this->viewModes,
+            ));
+            $props['mode'] = [
+                'type' => 'string',
+                'description' => 'View mode key from allowed view_modes; omit in merge mode unless the user explicitly asks to change view mode.',
+                'enum' => $modeKeys,
+            ];
+        }
+
+        if ($this->perPageOptions !== []) {
+            $props['per_page'] = [
+                'type' => 'integer',
+                'description' => 'Rows per page from allowed per_page_options; omit in merge mode unless the user explicitly asks to change page size.',
+                'enum' => $this->perPageOptions,
+            ];
+        }
+
+        if ($includeDateWindow) {
+            $props['date_start'] = [
+                'type' => ['string', 'null'],
+                'format' => 'date',
+            ];
+            $props['date_end'] = [
+                'type' => ['string', 'null'],
+                'format' => 'date',
+            ];
+            $props['date_period'] = [
+                'type' => ['string', 'null'],
+                'enum' => [...DateWindowResolver::PERIODS, null],
+            ];
+        }
+
+        return $props;
     }
 
     /**

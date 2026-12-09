@@ -49,6 +49,7 @@ import type {
     ActionResult,
     AiImportAssistResponse,
     AiQueryProposalResponse,
+    AiSavedViewProposalResponse,
     AiSummaryResponse,
     BatchComponentInteractionItem,
     BatchComponentInteractionResponse,
@@ -211,6 +212,7 @@ export interface DataTableUiClasses {
     aiBar?: string | undefined
     aiProposal?: string | undefined
     aiSummaryDrawer?: string | undefined
+    aiSavedViewModal?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -507,6 +509,18 @@ export type AiQueryStatus = 'idle' | 'loading' | 'proposal' | 'applied' | 'error
 
 export type AiAsyncStatus = 'idle' | 'loading' | 'ready' | 'error'
 
+export type AiSavedViewStatus = 'idle' | 'loading' | 'proposal' | 'saving' | 'saved' | 'error'
+
+export interface AiSavedViewDraft {
+    name: string
+    group: string
+    is_default: boolean
+    is_pinned: boolean
+    is_shared: boolean
+    is_locked: boolean
+    apply_after_save: boolean
+}
+
 export interface UseTableAiOptions {
     schema: ComputedRef<TableSchema> | Readonly<Ref<TableSchema>>
     endpoints: ComputedRef<TableEndpoints> | Readonly<Ref<TableEndpoints>>
@@ -515,6 +529,13 @@ export interface UseTableAiOptions {
     applyQueryState: (patch: Partial<TableQueryState>) => void
     getImportMapping?: (() => Record<string, string>) | undefined
     setImportMapping?: ((mapping: Record<string, string>) => void) | undefined
+    getActiveViewId?: (() => string | null) | undefined
+    getViews?: (() => readonly SavedViewSchema[]) | undefined
+    getCurrentViewState?: (() => SavedViewStateSchema) | undefined
+    saveView?: ((input: SaveViewInput) => Promise<SavedViewSchema | null>) | undefined
+    updateView?: ((viewId: string, input: UpdateViewInput) => Promise<SavedViewSchema | null>) | undefined
+    applyView?: ((viewId: string | null) => void) | undefined
+    getViewError?: (() => string | null) | undefined
     pluginTranslator?: TabulaTranslator | undefined
     onError?: ((error: Error) => void) | undefined
 }
@@ -523,6 +544,7 @@ export interface UseTableAiReturn {
     canQuery: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
+    canSavedViews: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse | null>>
@@ -539,6 +561,14 @@ export interface UseTableAiReturn {
     importAssist: Readonly<Ref<AiImportAssistResponse | null>>
     importAssistError: Readonly<Ref<string | null>>
     importAssistErrorDetail: Readonly<Ref<string | null>>
+    savedViewStatus: Readonly<Ref<AiSavedViewStatus>>
+    savedViewPrompt: Readonly<Ref<string>>
+    savedViewProposal: Readonly<Ref<AiSavedViewProposalResponse | null>>
+    savedViewDraft: Readonly<Ref<AiSavedViewDraft | null>>
+    excludedSavedViewChipKeys: Readonly<Ref<ReadonlySet<string>>>
+    savedViewError: Readonly<Ref<string | null>>
+    savedViewErrorDetail: Readonly<Ref<string | null>>
+    lastSavedView: Readonly<Ref<SavedViewSchema | null>>
     setPrompt: (value: string) => void
     submitAiQuery: (
         prompt: string,
@@ -552,6 +582,12 @@ export interface UseTableAiReturn {
     clearAiSummary: () => void
     requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
     applyAiImportSuggestions: (minConfidence?: number) => Record<string, string>
+    setSavedViewPrompt: (value: string) => void
+    submitAiSavedView: (prompt: string) => Promise<AiSavedViewProposalResponse | null>
+    updateSavedViewDraft: (patch: Partial<AiSavedViewDraft>) => void
+    toggleSavedViewProposalChip: (chipKey: string) => void
+    confirmAiSavedView: () => Promise<SavedViewSchema | null>
+    discardAiSavedViewProposal: () => void
     cancelAiRequests: () => void
 }
 
@@ -997,6 +1033,14 @@ export type DataTableNamedSlots<
         | ((props: {
               table: UseServerTableReturn<TCells>
               ai: UseTableAiReturn
+          }) => unknown)
+        | undefined
+    'ai-saved-view'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn
+              open: boolean
+              close: () => void
           }) => unknown)
         | undefined
 }

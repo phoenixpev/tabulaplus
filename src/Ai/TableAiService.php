@@ -17,8 +17,12 @@ use Tabula\AbstractTable;
 use Tabula\Ai\Drivers\NullAiDriver;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
+use Tabula\Ai\DTO\AiSavedViewProposal;
+use Tabula\Ai\DTO\AiSavedViewRequest;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTokenUsage;
+use Tabula\Contracts\PreferenceStore;
+use Tabula\Contracts\SupportsAiSavedViews;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Events\TableAiQueryExecuted;
@@ -64,6 +68,7 @@ final class TableAiService
         private readonly ImportPreviewService $importPreviewService,
         private readonly ActorResolver $actorResolver,
         private readonly ?PreferenceManager $preferenceManager = null,
+        private readonly ?AiSavedViewProposalValidator $savedViewProposalValidator = null,
     ) {}
 
     /**
@@ -196,6 +201,198 @@ final class TableAiService
         $this->dispatchEvent(
             table: $table,
             capability: 'query',
+            driver: $driverName,
+            actorId: $actorId,
+            promptHash: $promptHash,
+            cacheHit: false,
+            startHrTime: $start,
+            droppedFields: $proposal->droppedFields,
+            usage: $proposal->usage,
+            status: 'ok',
+            request: $request,
+        );
+
+        return $proposal;
+    }
+
+    /**
+     * Propose a natural-language Saved View creation or update without ever persisting directly (FEAT-17).
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $rawCurrentState
+     * @param  array<string, mixed>  $rawCurrentUiState
+     * @param  list<array{id: string, name: string, group?: string|null}>  $clientViews
+     */
+    public function proposeSavedView(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+        string $rawPrompt,
+        ?string $activeViewId = null,
+        array $rawCurrentState = [],
+        array $rawCurrentUiState = [],
+        array $clientViews = [],
+    ): AiSavedViewProposal {
+        $start = hrtime(true);
+        $prompt = $this->sanitizePrompt($rawPrompt, $aiConfig, required: true);
+        $promptHash = hash('sha256', $prompt);
+        $actorId = $this->actorResolver->resolve($request);
+
+        $preferenceManager = $this->resolvePreferenceManager();
+        $store = $preferenceManager?->resolveForTable($config);
+
+        $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request);
+        $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
+        $sanitizedUiState = $this->sanitizer->sanitizeUiStateForAi($table, $config, $aiConfig, $rawCurrentUiState, $request);
+        $viewContext = $this->sanitizer->buildSavedViewContext(
+            table: $table,
+            config: $config,
+            aiConfig: $aiConfig,
+            request: $request,
+            store: $store,
+            preferenceManager: $preferenceManager,
+            activeViewId: $activeViewId,
+            clientViews: $clientViews,
+        );
+
+        $driverName = $this->aiManager->resolveDriverName($config);
+
+        if ($store instanceof PreferenceStore
+            && $store->isServerBacked()
+            && $viewContext->ownedViewsCount >= $viewContext->maxViewsPerUser
+            && ! $this->actorHasEditableSavedView($store, $preferenceManager, $table, $config, $request)) {
+            $this->dispatchEvent($table, 'saved_views', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw AiProposalException::viewQuotaExceeded(
+                used: $viewContext->ownedViewsCount,
+                max: $viewContext->maxViewsPerUser,
+                provider: $driverName,
+                model: $this->resolveDriverModel($driverName),
+            );
+        }
+
+        $cacheTtl = $aiConfig->getSavedViewCacheTtlSeconds();
+        $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
+        $cacheKey = $cacheRepo !== null
+            ? $this->buildSavedViewCacheKey(
+                table: $table,
+                driverName: $driverName,
+                schemaHash: $schema->schemaHash,
+                prompt: $prompt,
+                actorId: $actorId,
+                currentState: $currentState,
+                sanitizedUiState: $sanitizedUiState,
+                viewContextArray: $viewContext->toArray(),
+                locale: $schema->locale,
+                timezone: $schema->timezone,
+                request: $request,
+            )
+            : null;
+
+        if ($cacheRepo !== null && $cacheKey !== null) {
+            $cachedPayload = $cacheRepo->get($cacheKey);
+
+            if (is_array($cachedPayload)) {
+                $proposal = $this->hydrateCachedSavedViewProposal($cachedPayload, $schema->schemaHash);
+
+                $this->dispatchEvent(
+                    table: $table,
+                    capability: 'saved_views',
+                    driver: $driverName,
+                    actorId: $actorId,
+                    promptHash: $promptHash,
+                    cacheHit: true,
+                    startHrTime: $start,
+                    droppedFields: $proposal->droppedFields,
+                    usage: null,
+                    status: 'ok',
+                    request: $request,
+                );
+
+                return $proposal;
+            }
+        }
+
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'saved_views', $actorId, $promptHash, $start, $request);
+
+        if (! $driver instanceof SupportsAiSavedViews) {
+            $this->dispatchEvent($table, 'saved_views', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw AiDriverUnavailableException::unsupportedCapability(
+                driver: $driverName,
+                capability: 'saved_views',
+                model: $this->resolveDriverModel($driverName),
+            );
+        }
+
+        $this->enforceDailyLimit($table, $aiConfig, 'saved_views', $driverName, $actorId, $promptHash, $start, $request);
+
+        $aiRequest = new AiSavedViewRequest(
+            tableName: $table->name(),
+            prompt: $prompt,
+            schema: $schema,
+            currentState: $currentState,
+            currentUiState: $sanitizedUiState,
+            viewContext: $viewContext,
+            maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+        );
+
+        try {
+            $driverResponse = $driver->proposeSavedView($aiRequest);
+        } catch (AiDriverUnavailableException|AiRateLimitException $e) {
+            $this->dispatchEvent($table, 'saved_views', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (AiProposalException $e) {
+            $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
+            $this->dispatchEvent($table, 'saved_views', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, $status, $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (Throwable $e) {
+            $this->dispatchEvent($table, 'saved_views', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $this->wrapDriverFailure($e, $driverName);
+        }
+
+        try {
+            $proposal = $this->resolveSavedViewProposalValidator()->validate(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                schema: $schema,
+                response: $driverResponse,
+                viewContext: $viewContext,
+                currentState: $currentState,
+                currentUiState: $rawCurrentUiState,
+                request: $request,
+                store: $store,
+                clientViews: $clientViews,
+                cached: false,
+            );
+        } catch (AiProposalException $e) {
+            $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
+            $this->dispatchEvent($table, 'saved_views', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, $status, $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $driverResponse->model ?? $this->resolveDriverModel($driverName),
+            );
+        }
+
+        if ($cacheRepo !== null && $cacheKey !== null && $cacheTtl > 0) {
+            $cacheRepo->put($cacheKey, $proposal->toArray(), now()->addSeconds($cacheTtl));
+        }
+
+        $this->dispatchEvent(
+            table: $table,
+            capability: 'saved_views',
             driver: $driverName,
             actorId: $actorId,
             promptHash: $promptHash,
@@ -881,6 +1078,101 @@ final class TableAiService
         return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
     }
 
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $currentState
+     * @param  array<string, mixed>  $sanitizedUiState
+     * @param  array<string, mixed>  $viewContextArray
+     */
+    private function buildSavedViewCacheKey(
+        AbstractTable $table,
+        string $driverName,
+        string $schemaHash,
+        string $prompt,
+        string $actorId,
+        array $currentState,
+        array $sanitizedUiState,
+        array $viewContextArray,
+        string $locale,
+        string $timezone,
+        Request $request,
+    ): string {
+        $stateForHash = $currentState;
+        unset($stateForHash['now']);
+
+        $components = [
+            'table_class' => $table::class,
+            'table_name' => $table->name(),
+            'capability' => 'saved_views',
+            'driver' => $driverName,
+            'actor_schema_hash' => $schemaHash,
+            'tenant' => $this->resolveTenantScope($request),
+            'actor_id' => $actorId,
+            'scope' => $table->context()->scopeToken(),
+            'route_params' => $table->context()->routeParameters(),
+            'prompt' => $prompt,
+            'active_view_id' => $viewContextArray['active_view_id'] ?? null,
+            'current_state_hash' => hash('sha256', json_encode($stateForHash, JSON_THROW_ON_ERROR)),
+            'current_ui_hash' => hash('sha256', json_encode($sanitizedUiState, JSON_THROW_ON_ERROR)),
+            'actor_views_fingerprint' => hash('sha256', json_encode($viewContextArray, JSON_THROW_ON_ERROR)),
+            'locale' => $locale,
+            'timezone' => $timezone,
+        ];
+
+        return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
+    }
+
+    private function resolvePreferenceManager(): ?PreferenceManager
+    {
+        if ($this->preferenceManager !== null) {
+            return $this->preferenceManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(PreferenceManager::class)
+            ? $container->make(PreferenceManager::class)
+            : null;
+    }
+
+    private function resolveSavedViewProposalValidator(): AiSavedViewProposalValidator
+    {
+        if ($this->savedViewProposalValidator !== null) {
+            return $this->savedViewProposalValidator;
+        }
+
+        $container = Container::getInstance();
+
+        if ($container->bound(AiSavedViewProposalValidator::class)) {
+            return $container->make(AiSavedViewProposalValidator::class);
+        }
+
+        return new AiSavedViewProposalValidator($this->proposalValidator, $this->resolvePreferenceManager());
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function actorHasEditableSavedView(
+        PreferenceStore $store,
+        ?PreferenceManager $preferenceManager,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        foreach ($store->listViews($request, $table->name()) as $view) {
+            $canEdit = $preferenceManager !== null
+                ? $preferenceManager->canEditView($view, $request, $config)
+                : $view->canEdit;
+
+            if ($canEdit && ! ($view->isLocked && ! $config->canManageLockedViews($request))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private function resolveTenantScope(Request $request): ?string
     {
         if ($this->preferenceManager !== null) {
@@ -957,8 +1249,68 @@ final class TableAiService
     }
 
     /**
+     * @param  array<string, mixed>  $cachedPayload
+     */
+    private function hydrateCachedSavedViewProposal(array $cachedPayload, string $schemaHash): AiSavedViewProposal
+    {
+        $rawBlocked = is_array($cachedPayload['blocked_target'] ?? null) ? $cachedPayload['blocked_target'] : null;
+        $blockedTarget = null;
+
+        if ($rawBlocked !== null && is_string($rawBlocked['view_id'] ?? null) && is_string($rawBlocked['name'] ?? null) && is_string($rawBlocked['reason'] ?? null)) {
+            $reason = in_array($rawBlocked['reason'], ['preset', 'locked', 'not_owner'], true)
+                ? $rawBlocked['reason']
+                : 'not_owner';
+            $blockedTarget = [
+                'view_id' => $rawBlocked['view_id'],
+                'name' => $rawBlocked['name'],
+                'reason' => $reason,
+            ];
+        }
+
+        $rawPermissions = is_array($cachedPayload['permissions'] ?? null) ? $cachedPayload['permissions'] : [];
+        $rawQuota = is_array($cachedPayload['quota'] ?? null) ? $cachedPayload['quota'] : [];
+
+        return new AiSavedViewProposal(
+            proposalId: (string) Str::ulid(),
+            schemaHash: is_string($cachedPayload['schema_hash'] ?? null) ? $cachedPayload['schema_hash'] : $schemaHash,
+            operation: ($cachedPayload['operation'] ?? 'create') === 'update' ? 'update' : 'create',
+            targetViewId: is_string($cachedPayload['target_view_id'] ?? null) ? $cachedPayload['target_view_id'] : null,
+            convertedFromUpdate: (bool) ($cachedPayload['converted_from_update'] ?? false),
+            blockedTarget: $blockedTarget,
+            duplicateSourceViewId: is_string($cachedPayload['duplicate_source_view_id'] ?? null) ? $cachedPayload['duplicate_source_view_id'] : null,
+            name: is_string($cachedPayload['name'] ?? null) ? $cachedPayload['name'] : 'Custom View',
+            group: is_string($cachedPayload['group'] ?? null) ? $cachedPayload['group'] : null,
+            isShared: (bool) ($cachedPayload['is_shared'] ?? false),
+            isDefault: (bool) ($cachedPayload['is_default'] ?? false),
+            isPinned: (bool) ($cachedPayload['is_pinned'] ?? false),
+            isLocked: (bool) ($cachedPayload['is_locked'] ?? false),
+            statePatch: is_array($cachedPayload['state_patch'] ?? null) ? $cachedPayload['state_patch'] : [],
+            uiPatch: is_array($cachedPayload['ui_patch'] ?? null) ? $cachedPayload['ui_patch'] : [],
+            proposedState: is_array($cachedPayload['proposed_state'] ?? null) ? $cachedPayload['proposed_state'] : [],
+            appliedChips: is_array($cachedPayload['applied_chips'] ?? null) ? array_values($cachedPayload['applied_chips']) : [],
+            columnChips: is_array($cachedPayload['column_chips'] ?? null) ? array_values($cachedPayload['column_chips']) : [],
+            permissions: [
+                'can_share' => (bool) ($rawPermissions['can_share'] ?? false),
+                'can_lock' => (bool) ($rawPermissions['can_lock'] ?? false),
+            ],
+            quota: [
+                'used' => (int) ($rawQuota['used'] ?? 0),
+                'max' => max(1, (int) ($rawQuota['max'] ?? 25)),
+                'remaining' => max(0, (int) ($rawQuota['remaining'] ?? 0)),
+            ],
+            explanation: is_string($cachedPayload['explanation'] ?? null) ? $cachedPayload['explanation'] : '',
+            confidence: is_numeric($cachedPayload['confidence'] ?? null) ? (float) $cachedPayload['confidence'] : 1.0,
+            ambiguities: is_array($cachedPayload['ambiguities'] ?? null) ? array_values(array_map('strval', $cachedPayload['ambiguities'])) : [],
+            droppedFields: is_array($cachedPayload['dropped_fields'] ?? null) ? array_values(array_map('strval', $cachedPayload['dropped_fields'])) : [],
+            warnings: is_array($cachedPayload['warnings'] ?? null) ? array_values(array_map('strval', $cachedPayload['warnings'])) : [],
+            cached: true,
+            usage: null,
+        );
+    }
+
+    /**
      * @param  AbstractTable<mixed>  $table
-     * @param  'query'|'summarize'|'import_assist'  $capability
+     * @param  'query'|'summarize'|'import_assist'|'saved_views'  $capability
      * @param  list<string>  $droppedFields
      * @param  'ok'|'empty'|'error'|'rate_limited'  $status
      */

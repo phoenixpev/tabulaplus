@@ -15,6 +15,7 @@ use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Ai\AiConfig;
+use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\TableAiService;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
@@ -196,6 +197,100 @@ final class TableAiController
             );
 
             return response()->json($assist);
+        });
+    }
+
+    public function savedViews(Request $request): Response|Responsable
+    {
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->handleSavedViewsForTable($table, $request),
+            checkContract: true,
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleSavedViewsForTable(AbstractTable $table, Request $request): JsonResponse
+    {
+        return $this->executeAiAction($request, function () use ($table, $request): JsonResponse {
+            $config = $table->resolveConfig();
+            $aiConfig = $config->getAiConfig();
+
+            if (! $aiConfig instanceof AiConfig
+                || ! $aiConfig->allowsSavedViews()
+                || ! $config->allowsSavedViews()
+                || $config->getPreferenceDriver() === 'null') {
+                return $this->aiNotFoundResponse();
+            }
+
+            if ($config->getPreferenceDriver() === 'database' && $request->user() === null) {
+                return $this->aiUnauthorizedResponse();
+            }
+
+            if (! PolicyResolver::authorizeAi($aiConfig, 'saved_views', $table, $config, $request)) {
+                return $this->aiUnauthorizedResponse();
+            }
+
+            $rawInput = $request->all();
+
+            if (AiQueryProposalValidator::hasPrototypePollutionKeys($rawInput)) {
+                throw ValidationException::withMessages([
+                    'state' => ['Invalid prototype key in saved view request payload.'],
+                ]);
+            }
+
+            $validator = Validator::make($rawInput, [
+                'prompt' => ['required', 'string'],
+                'active_view_id' => ['nullable', 'string', 'max:128'],
+                'state' => ['sometimes', 'array'],
+                'ui_state' => ['sometimes', 'array'],
+                'ui_state.columns' => ['sometimes', 'array'],
+                'ui_state.columns.visible' => ['sometimes', 'array'],
+                'ui_state.columns.visible.*' => ['string', 'max:128'],
+                'ui_state.columns.order' => ['sometimes', 'array'],
+                'ui_state.columns.order.*' => ['string', 'max:128'],
+                'ui_state.columns.pinned' => ['sometimes', 'array'],
+                'ui_state.columns.pinned.left' => ['sometimes', 'array'],
+                'ui_state.columns.pinned.left.*' => ['string', 'max:128'],
+                'ui_state.columns.pinned.right' => ['sometimes', 'array'],
+                'ui_state.columns.pinned.right.*' => ['string', 'max:128'],
+                'ui_state.columns.widths' => ['sometimes', 'array'],
+                'ui_state.columns.widths.*' => ['numeric'],
+                'client_views' => ['sometimes', 'array', 'max:50'],
+                'client_views.*.id' => ['required', 'string', 'max:128'],
+                'client_views.*.name' => ['required', 'string', 'max:120'],
+                'client_views.*.group' => ['nullable', 'string', 'max:80'],
+            ]);
+
+            if ($validator->fails()) {
+                throw new ValidationException($validator);
+            }
+
+            /** @var array<string, mixed> $validated */
+            $validated = $validator->validated();
+            /** @var array<string, mixed> $state */
+            $state = is_array($validated['state'] ?? null) ? $validated['state'] : [];
+            /** @var array<string, mixed> $uiState */
+            $uiState = is_array($validated['ui_state'] ?? null) ? $validated['ui_state'] : [];
+            /** @var list<array{id: string, name: string, group?: string|null}> $clientViews */
+            $clientViews = is_array($validated['client_views'] ?? null) ? array_values($validated['client_views']) : [];
+            $activeViewId = is_string($validated['active_view_id'] ?? null) ? $validated['active_view_id'] : null;
+
+            $proposal = $this->aiService->proposeSavedView(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                request: $request,
+                rawPrompt: (string) $validated['prompt'],
+                activeViewId: $activeViewId,
+                rawCurrentState: $state,
+                rawCurrentUiState: $uiState,
+                clientViews: $clientViews,
+            );
+
+            return response()->json($proposal->toWireArray());
         });
     }
 
