@@ -97,7 +97,7 @@ Inside any `AbstractTable` method, read immutable request scope via `$this->cont
 | **Selection & Batch Editing** | `allowRowSelection(false, allowSelectAllMatching: true)`, `selection(Closure $configure)`, `selectionSummaries(array $summaries)`, `allowBatchCellEditing(false, transactional: true, maxChangesPerBatch: 200)` |
 | **Navigation & History** | `urlParamPrefix(?string $prefix)`, `urlHistoryMode('replace')` (`'replace'` \| `'push'`), `paginateAsPages(false)`, `keyboardNavigation(false)`, `autoLoadOnScroll(false)`, `encryptInertiaHistory('auto')` (`true` \| `false` \| `'auto'`) |
 | **Transport & Hydration** | `transport(TransportMode::TanStackQuery)`, `routeNamePrefix(?string $prefix)`, `inertiaPropName(?string $prop)`, `timezone(string\|Closure $tz)` |
-| **Persistence & Views** | `preferenceDriver('client')`, `stateDriver('url')`, `allowSavedViews(true, allowShared: false)`, `manageLockedViews(Closure $authorize)`, `shareableSnapshots(false, ttlDays: 30)` |
+| **Persistence & Views** | `preferenceDriver('client')`, `stateDriver('url')`, `allowSavedViews(true, allowShared: false)`, `manageLockedViews(Closure $authorize)`, `shareableSnapshots(false, ttlDays: 30, ?Closure $authorize = null)` |
 | **Read/Write & Validation** | `connection(?string $readConnection, bool $forceWriteAfterMutation = true)`, `strictApiValidation(true)` *(non-page API GETs with `urlParamPrefix` fall back to flat query params when nested `?prefix[...]` params are absent)*, `debug(false)`, `guardrails(Closure $configure)`; transactional actions in `ActionExecutor` wrap execution on the table/query DB connection (`$query->getConnection()->getName()` / `resolveTransactionConnectionName()`) |
 | **Security** | `usePolicy(?string $policyClass = null)`, `allowGuestMutations(bool $allow = true)` *(default `false` — controls only the `php artisan tabula:doctor` static audit warning and is NOT a runtime block inside `PolicyResolver`; protect writes via `authorize()`, `$config->usePolicy()`, per-action/per-cell `authorize()`, or route `auth` middleware)* |
 | **Plugins & Macros** | `use(TablePlugin ...$plugins)`, `TableConfig::macro(...)` (`Macroable`) |
@@ -152,7 +152,7 @@ Every mounted `Route::table('/orders', OrdersTable::class)` registers the follow
 | `page` *(Mode B only)* | `GET {uri}` | `TablePageController` (Inertia page response) |
 | `get` | `GET {uri}` (Mode A) or `GET {uri}/data` (Mode B) | `TableGetController` (throttled via `guardrails()->throttle()`) |
 | `embed` | `GET {uri}/embed` | `TableEmbedController` (signed public read-only embeds) |
-| `set` | `POST {uri}/set` | `TableSetController` (mutations, views, locks, reorder, summaries) |
+| `set` | `POST {uri}/set` | `TableSetController` (mutations, views, snapshots, brief copy audit, locks, reorder, summaries) |
 | `lock.release` | `POST {uri}/lock/release` | `TableLockController@release` (CSRF-stripped for `navigator.sendBeacon` + signed URL) |
 | `action` | `POST {uri}/action` | `TableActionController@store` (row/bulk/table/detail/undo actions) |
 | `action.modal` | `GET {uri}/action/{action}/modal` | `TableActionController@modalProps` |
@@ -167,8 +167,9 @@ Every mounted `Route::table('/orders', OrdersTable::class)` registers the follow
 | `import.status` | `GET {uri}/import/{importId}` | `TableImportController@status` |
 | `filter.options` | `GET {uri}/filters/{filter}/options` | `TableFilterOptionsController` (`tabula.routing.filter_options_throttle`) |
 | `row.details` | `GET {uri}/row/{rowKey}/details` | `TableRowDetailController` |
-| `ai.query` | `POST {uri}/ai/query` | `TableAiController@query` (query proposals, column visibility/layout `ui_patch`, rule-based AI row pinning, and AI row comparison; throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
-| `ai.summarize` | `POST {uri}/ai/summarize` | `TableAiController@summarize` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
+| `ai.query` | `POST {uri}/ai/query` | `TableAiController@query` (query proposals, column visibility/layout `ui_patch`, rule-based AI row pinning, AI row comparison, workflow `prefill`, multi-turn history, opt-in `rowDrillDown()` proposals, opt-in `chartComposer()` specs, and raw `prompt` or `{ template_id, template_params }`; throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
+| `ai.chart_resolve` | `POST {uri}/ai/chart-resolve` | `TableAiController@resolveChart` (zero-LLM, zero daily AI quota; throttled via `guardrails()->throttle()`, `AiConfig::throttle()`, or `tabula.routing.ai_throttle`) |
+| `ai.summarize` | `POST {uri}/ai/summarize` | `TableAiController@summarize` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`; supports optional `prompt` or `{ template_id, template_params }`) |
 | `ai.import_assist` | `POST {uri}/ai/import-assist` | `TableAiController@importAssist` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
 | `ai.action.propose` | `POST {uri}/ai/action/propose` | `TableAiController@proposeAction` (throttled via `tabula.routing.ai_action_propose_throttle` or `AiConfig::throttle()`; requires `AiConfig::actions(true)` or `bulkActions(true)` plus at least one `aiCallable()` function action) |
 | `ai.action.items` | `POST {uri}/ai/action/items` | `TableAiController@actionItems` (throttled via `tabula.routing.ai_action_items_throttle` or `AiConfig::throttle()`; paginated, searchable & zero-LLM refresh inspection for `tb_ai_act_` tokens) |
@@ -179,7 +180,13 @@ Every mounted `Route::table('/orders', OrdersTable::class)` registers the follow
 | `ai.quick_create` | `POST {uri}/ai/quick-create` | `TableAiController@quickCreate` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
 | `ai.investigate` | `POST {uri}/ai/investigate` | `TableAiController@investigate` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
 | `ai.what_if` | `POST {uri}/ai/what-if` | `TableAiController@whatIf` (opt-in via `AiConfig::whatIfSimulation()`; throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
-| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `action`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details`, `ai.query`, `ai.summarize`, `ai.import_assist`, `ai.action.propose`, `ai.action.items`, `ai.batch_edits`, `ai.conditional_formatting`, `ai.formula`, `ai.saved_views`, `ai.quick_create`, `ai.investigate`, `ai.what_if` |
+| `ai.approval_triage` | `POST {uri}/ai/approval-triage` | `TableAiController@approvalTriage` (throttled via `AiConfig::throttle()`, `tabula.routing.ai_approval_triage_throttle`, or `tabula.routing.ai_throttle`) |
+| `ai.diagnose` | `POST {uri}/ai/diagnose` | `TableAiController@diagnose` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
+| `ai.prompts.index` | `GET {uri}/ai/prompts` | `TableAiController@listPrompts` (opt-in AI Prompt Library; disabled via `except(['ai.prompts'])` or `withoutAi()`) |
+| `ai.prompts.store` | `POST {uri}/ai/prompts` | `TableAiController@storePrompt` (persists personal/team saved prompt templates when writable store is enabled) |
+| `ai.prompts.update` | `PATCH {uri}/ai/prompts/{promptId}` | `TableAiController@updatePrompt` |
+| `ai.prompts.destroy` | `DELETE {uri}/ai/prompts/{promptId}` | `TableAiController@destroyPrompt` |
+| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `action`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details`, `ai.query`, `ai.chart_resolve`, `ai.summarize`, `ai.import_assist`, `ai.action.propose`, `ai.action.items`, `ai.batch_edits`, `ai.conditional_formatting`, `ai.formula`, `ai.saved_views`, `ai.quick_create`, `ai.investigate`, `ai.what_if`, `ai.approval_triage`, `ai.diagnose`, `ai.prompts.*` |
 
 </details>
 

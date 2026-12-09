@@ -111,6 +111,7 @@ const {
 const emit = defineEmits<{
     'row-click': [row: TableRow<TCells>, event: MouseEvent]
     'row-contextmenu': [row: TableRow<TCells>, event: MouseEvent]
+    'open-ai-diagnostics': []
 }>()
 
 const slots = defineSlots<{
@@ -2701,6 +2702,20 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
         onRowClick: (clickedRow, clickedEvent) => emit('row-click', clickedRow, clickedEvent),
     })
 }
+
+function onDiagnoseRowSelection(row: TableRow<TCells>): void {
+    const selectedForCohort = tableController.selectAllMatching.value
+        ? tableController.selectedRowsOnPage.value.map((entry) => entry._key)
+        : tableController.selectedKeys.value
+    const rowKeys =
+        row._selectable !== false && tableController.activeSelectionCohort.value !== null
+            ? Array.from(new Set([row._key, ...selectedForCohort.slice(0, 5)]))
+            : [row._key]
+    void tableController.ai.diagnoseActionEligibility({
+        rowKeys,
+        actionScope: 'selection',
+    })
+}
 </script>
 
 <template>
@@ -3271,6 +3286,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                             :on-trigger-action="
                                 (action) => tableController.triggerAction(action, 'table')
                             "
+                            :on-open-diagnostics="() => emit('open-ai-diagnostics')"
                             show-icon
                             show-actions
                         >
@@ -3562,31 +3578,61 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                     v-if="selectionEnabled"
                                     data-tabula-select-cell
                                     :style="utilityRenderMeta.leadingStyles.selection"
-                                    class="text-center align-middle"
+                                    class="whitespace-nowrap text-center align-middle"
                                     :class="[
                                         isMinimal ? 'w-8' : 'w-10',
                                         densitySelectionCellPadding,
                                         utilityRenderMeta.leadingPinClasses.tbody.selection,
                                     ]"
                                 >
-                                    <input
-                                        type="checkbox"
-                                        :checked="tableController.isRowSelected(block.row.original)"
-                                        :disabled="!tableController.isRowSelectable(block.row.original)"
-                                        :title="tableController.getRowDisabledReason(block.row.original) ?? undefined"
-                                        :aria-label="
-                                            translate(
-                                                tableController.schema.value,
-                                                plugin.t,
-                                                'accessibility.select_row',
-                                                { key: block.row.original._key },
-                                            )
-                                        "
-                                        data-tabula-stop-row-click
-                                        class="h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45"
-                                        @click.stop
-                                        @change="tableController.toggleRowSelection(block.row.original)"
-                                    />
+                                    <div class="inline-flex items-center justify-center gap-1">
+                                        <input
+                                            type="checkbox"
+                                            :checked="tableController.isRowSelected(block.row.original)"
+                                            :disabled="!tableController.isRowSelectable(block.row.original)"
+                                            :title="tableController.getRowDisabledReason(block.row.original) ?? undefined"
+                                            :aria-label="
+                                                translate(
+                                                    tableController.schema.value,
+                                                    plugin.t,
+                                                    'accessibility.select_row',
+                                                    { key: block.row.original._key },
+                                                )
+                                            "
+                                            data-tabula-stop-row-click
+                                            class="h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45"
+                                            @click.stop
+                                            @change="tableController.toggleRowSelection(block.row.original)"
+                                        />
+                                        <button
+                                            v-if="
+                                                tableController.ai?.canDiagnose.value &&
+                                                !tableController.isRowSelectable(block.row.original)
+                                            "
+                                            type="button"
+                                            data-tabula-stop-row-click
+                                            data-tabula-ai-diagnose-row-selection
+                                            :data-tabula-ai-row-key="block.row.original._key"
+                                            :aria-label="
+                                                translate(
+                                                    tableController.schema.value,
+                                                    plugin.t,
+                                                    'ai.diagnose_row_selection_label',
+                                                )
+                                            "
+                                            :title="
+                                                translate(
+                                                    tableController.schema.value,
+                                                    plugin.t,
+                                                    'ai.diagnose_row_selection_label',
+                                                )
+                                            "
+                                            class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-tabula-border bg-tabula-surface text-[11px] font-semibold text-tabula-muted hover:border-tabula-accent hover:text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                            @click.stop="onDiagnoseRowSelection(block.row.original)"
+                                        >
+                                            <span aria-hidden="true">?</span>
+                                        </button>
+                                    </div>
                                 </td>
 
                                 <td

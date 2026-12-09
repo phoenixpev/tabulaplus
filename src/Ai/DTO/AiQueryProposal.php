@@ -55,6 +55,10 @@ final readonly class AiQueryProposal
         ?string $responseLocale = null,
         ?string $responseDir = null,
         ?AiWorkflowPrefill $prefill = null,
+        public ?AiRowDrillDownRule $rowDrillDownRule = null,
+        public ?AiRowDrillDownProposal $rowDrillDown = null,
+        public ?AiChartProposal $chartProposal = null,
+        public ?AiChartPreviewResult $chartPreview = null,
     ) {
         $this->uiPatch = is_array($uiPatch) ? $uiPatch : [];
         $this->rowPinRule = $rowPinRule instanceof AiRowPinRule ? $rowPinRule : null;
@@ -92,6 +96,72 @@ final readonly class AiQueryProposal
             responseLocale: $this->responseLocale,
             responseDir: $this->responseDir,
             prefill: $this->prefill,
+            rowDrillDownRule: $this->rowDrillDownRule,
+            rowDrillDown: $this->rowDrillDown,
+            chartProposal: $this->chartProposal,
+            chartPreview: $this->chartPreview,
+        );
+    }
+
+    public function withRowDrillDown(?AiRowDrillDownProposal $proposal): self
+    {
+        $mergedDropped = $proposal !== null && $proposal->droppedFields !== []
+            ? array_values(array_unique([...$this->droppedFields, ...$proposal->droppedFields]))
+            : $this->droppedFields;
+
+        return new self(
+            proposalId: $this->proposalId,
+            validatedState: $this->validatedState,
+            patch: $this->patch,
+            appliedChips: $this->appliedChips,
+            explanation: $this->explanation,
+            confidence: $this->confidence,
+            ambiguities: $this->ambiguities,
+            droppedFields: $mergedDropped,
+            cached: $this->cached,
+            schemaHash: $this->schemaHash,
+            usage: $this->usage,
+            uiPatch: $this->uiPatch,
+            rowPinRule: $this->rowPinRule,
+            rowPinning: $this->rowPinning,
+            compareRowsRule: $this->compareRowsRule,
+            compareRows: $this->compareRows,
+            responseLocale: $this->responseLocale,
+            responseDir: $this->responseDir,
+            prefill: $this->prefill,
+            rowDrillDownRule: $this->rowDrillDownRule,
+            rowDrillDown: $proposal,
+            chartProposal: $this->chartProposal,
+            chartPreview: $this->chartPreview,
+        );
+    }
+
+    public function withChartPreview(?AiChartPreviewResult $chartPreview): self
+    {
+        return new self(
+            proposalId: $this->proposalId,
+            validatedState: $this->validatedState,
+            patch: $this->patch,
+            appliedChips: $this->appliedChips,
+            explanation: $this->explanation,
+            confidence: $this->confidence,
+            ambiguities: $this->ambiguities,
+            droppedFields: $this->droppedFields,
+            cached: $this->cached,
+            schemaHash: $this->schemaHash,
+            usage: $this->usage,
+            uiPatch: $this->uiPatch,
+            rowPinRule: $this->rowPinRule,
+            rowPinning: $this->rowPinning,
+            compareRowsRule: $this->compareRowsRule,
+            compareRows: $this->compareRows,
+            responseLocale: $this->responseLocale,
+            responseDir: $this->responseDir,
+            prefill: $this->prefill,
+            rowDrillDownRule: $this->rowDrillDownRule,
+            rowDrillDown: $this->rowDrillDown,
+            chartProposal: $this->chartProposal,
+            chartPreview: $chartPreview,
         );
     }
 
@@ -117,6 +187,10 @@ final readonly class AiQueryProposal
             responseLocale: $this->responseLocale,
             responseDir: $this->responseDir,
             prefill: $this->prefill,
+            rowDrillDownRule: $this->rowDrillDownRule,
+            rowDrillDown: $this->rowDrillDown,
+            chartProposal: $this->chartProposal,
+            chartPreview: $this->chartPreview,
         );
     }
 
@@ -142,11 +216,15 @@ final readonly class AiQueryProposal
             responseLocale: $this->responseLocale,
             responseDir: $this->responseDir,
             prefill: $this->prefill,
+            rowDrillDownRule: $this->rowDrillDownRule,
+            rowDrillDown: $this->rowDrillDown,
+            chartProposal: $this->chartProposal,
+            chartPreview: $this->chartPreview,
         );
     }
 
     /**
-     * Cacheable payload containing only validated query state and pure pinning/comparison/prefill rules (never resolved rows).
+     * Cache-safe payload containing only validated query state and pure rule/proposal specs (never resolved rows, tb1_ keys, or live chart_preview numbers).
      *
      * @return array<string, mixed>
      */
@@ -180,6 +258,14 @@ final readonly class AiQueryProposal
         if ($this->responseLocale !== null) {
             $payload['response_locale'] = $this->responseLocale;
             $payload['response_dir'] = $this->responseDir;
+        }
+
+        if ($this->rowDrillDownRule !== null) {
+            $payload['row_drill_down_rule'] = $this->rowDrillDownRule->toCacheArray();
+        }
+
+        if ($this->chartProposal !== null) {
+            $payload['chart_proposal'] = $this->chartProposal->toArray();
         }
 
         return $payload;
@@ -219,6 +305,18 @@ final readonly class AiQueryProposal
         if ($this->responseLocale !== null) {
             $payload['response_locale'] = $this->responseLocale;
             $payload['response_dir'] = $this->responseDir;
+        }
+
+        if ($this->rowDrillDown !== null) {
+            $payload['row_drill_down'] = $this->rowDrillDown->toArray();
+        }
+
+        if ($this->chartProposal !== null) {
+            $payload['chart_proposal'] = $this->chartProposal->toArray();
+        }
+
+        if ($this->chartPreview !== null) {
+            $payload['chart_preview'] = $this->chartPreview->toArray();
         }
 
         return $payload;

@@ -214,7 +214,7 @@ describe('vite-plugin.mjs & entry point import hygiene', () => {
         const LockIcon = resolveIcon('lock') as { name?: string; displayName?: string }
         expect(LockIcon.name).toBe('TabulaIconLock')
         expect(LockIcon.displayName).toBe('TabulaIconLock')
-        expect(Object.keys(defaultIcons)).toHaveLength(47)
+        expect(Object.keys(defaultIcons)).toHaveLength(49)
 
         const wrapper = mount({
             render() {

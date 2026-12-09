@@ -1,8 +1,8 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { effectScope, nextTick, type EffectScope } from 'vue'
-import { useTableAi } from '../../resources/js/composables/useTableAi'
+import { computed, defineComponent, effectScope, h, nextTick, ref, shallowRef, type EffectScope } from 'vue'
 import { useServerTable } from '../../resources/js/composables/useServerTable'
+import { useTableAi } from '../../resources/js/composables/useTableAi'
 import { TabulaPlugin } from '../../resources/js/plugin'
 import {
     TableHttpError,
@@ -10,16 +10,22 @@ import {
     createFilterSchema,
     createMockTransport,
     createTablePayload,
+    createTableRow,
 } from '../../resources/js/testing'
+import type { RowDrillDownExecutionResult, RowDrillDownUndoSnapshot } from '../../resources/js/types/components'
 import type { TableHttpClient, TableHttpRequest, TableHttpResponse } from '../../resources/js/types/transport'
 import type {
+    AiApprovalFilterChip,
+    AiApprovalReviewHandoff,
+    AiChartPreviewPayload,
+    AiChartProposalSpec,
+    AiDiagnosticResponse,
     AiFormulaProposalResponse,
     AiImportAssistResponse,
     AiOutlierInvestigationResponse,
     AiQueryProposalResponse,
     AiSummaryResponse,
 } from '../../resources/js/types/wire'
-import { computed, defineComponent, h, ref } from 'vue'
 import { mount } from '@vue/test-utils'
 
 vi.mock('virtual:tabula-env', () => ({
@@ -83,6 +89,7 @@ function createAiEnabledPayload(overrides?: Parameters<typeof createTablePayload
                 ai_summarize: true,
                 ai_import_assist: true,
                 ai_outlier_investigation: true,
+                ai_diagnostics: true,
                 imports: true,
                 ...(overrides?.schema?.capabilities ?? {}),
             },
@@ -91,6 +98,7 @@ function createAiEnabledPayload(overrides?: Parameters<typeof createTablePayload
                 summarize: true,
                 import_assist: true,
                 outlier_investigation: true,
+                diagnostics: true,
                 max_prompt_length: 500,
                 merge_mode: 'merge',
                 example_prompts: ['Paid orders over $10k'],
@@ -185,9 +193,11 @@ describe('useTableAi', () => {
         expect(disabledTable.ai.canImportAssist.value).toBe(false)
         expect(disabledTable.ai.canAuthorFormula.value).toBe(false)
         expect(disabledTable.ai.canInvestigateOutliers.value).toBe(false)
+        expect(disabledTable.ai.canDiagnose.value).toBe(false)
         expect(disabledTable.ai.queryStatus.value).toBe('idle')
         expect(disabledTable.ai.formulaStatus.value).toBe('idle')
         expect(disabledTable.ai.outlierStatus.value).toBe('idle')
+        expect(disabledTable.ai.diagnosticStatus.value).toBe('idle')
         expect(calls).toHaveLength(0)
 
         expect(await disabledTable.ai.submitAiQuery('paid orders')).toBeNull()
@@ -195,6 +205,15 @@ describe('useTableAi', () => {
         expect(await disabledTable.ai.requestAiImportAssist('tok_1')).toBeNull()
         expect(await disabledTable.ai.authorFormula('average price')).toBeNull()
         expect(await disabledTable.ai.requestOutlierInvestigation('outliers')).toBeNull()
+        expect(await disabledTable.ai.diagnoseMissingRecord('ORD-1')).toBeNull()
+        expect(
+            await disabledTable.ai.diagnoseActionEligibility({
+                rowKeys: ['tb1_1'],
+                actionKey: 'approve',
+                actionScope: 'bulk',
+            }),
+        ).toBeNull()
+        expect(await disabledTable.ai.diagnosePrompt('why missing?')).toBeNull()
         expect(calls).toHaveLength(0)
 
         const enabledPayload = createAiEnabledPayload()
@@ -207,6 +226,7 @@ describe('useTableAi', () => {
         expect(enabledTable.ai.canSummarize.value).toBe(true)
         expect(enabledTable.ai.canImportAssist.value).toBe(true)
         expect(enabledTable.ai.canInvestigateOutliers.value).toBe(true)
+        expect(enabledTable.ai.canDiagnose.value).toBe(true)
         expect(calls).toHaveLength(0)
         expect(transport.getCalls).toHaveLength(0)
     })
@@ -1296,5 +1316,699 @@ describe('useTableAi', () => {
         expect(table.ai.outlierStatus.value).toBe('ready')
         expect(table.ai.outlierError.value).toBeNull()
         expect(table.ai.outlierErrorDetail.value).toBeNull()
+    })
+
+    it('coordinates row drill-down and approval triage state cleanly when both capabilities coexist', async () => {
+        const transport = createMockTransport()
+        const targetRow = createTableRow({
+            _key: 'row_42',
+            _expandable: true,
+            cells: { id: 42, name: 'Acme Expense', total: 15000 },
+        })
+        const payload = createAiEnabledPayload({
+            schema: {
+                capabilities: {
+                    row_expanding: true,
+                    ai_query: false,
+                    ai_summarize: false,
+                    ai_row_drill_down: true,
+                    ai_approval_triage: true,
+                },
+                ai: {
+                    query: false,
+                    summarize: false,
+                    import_assist: false,
+                    max_prompt_length: 500,
+                    merge_mode: 'replace',
+                    example_prompts: [],
+                    allow_row_sample: false,
+                    row_drill_down: {
+                        enabled: true,
+                        can_open_detail: true,
+                        link_bus_mode: 'enabled',
+                        presentation: 'slide_over',
+                        detail_tabs: [{ key: 'overview', label: 'Overview' }],
+                        sub_tables: [],
+                        linked_tables: [{ key: 'invoices', label: 'Invoices' }],
+                    },
+                    approval_triage: true,
+                    approval_triage_chain_key: 'expense_approval',
+                    approval_triage_handoff_mode: 'feat03_filter_and_select',
+                },
+            },
+            rows: [targetRow],
+            state: { tab: 'open' },
+        })
+
+        const drillDownProposal: AiQueryProposalResponse = {
+            proposal_id: 'prop_coexist_1',
+            schema_hash: 'mock-schema-hash',
+            patch: { search: 'acme' },
+            validated_state: { ...payload.state, tab: 'all', search: 'acme' },
+            applied_chips: [{ type: 'search', key: 'search', label: 'Search', value_label: 'acme' }],
+            row_drill_down: {
+                matched: true,
+                has_more_matches: false,
+                rule: {
+                    action: 'both',
+                    detail_tab: 'overview',
+                    sub_table_key: null,
+                    target_linked_tables: ['invoices'],
+                    rule_chips: [],
+                },
+                target: {
+                    key: targetRow._key,
+                    primary_label: 'Acme Expense',
+                    summary_cells: [],
+                    presentation: 'slide_over',
+                    detail_tab: 'overview',
+                    detail_tab_label: 'Overview',
+                    sub_table_key: null,
+                    sub_table_label: null,
+                    linked_tables: [{ key: 'invoices', label: 'Invoices' }],
+                    row: targetRow,
+                },
+            },
+            explanation: 'Opened Acme Expense.',
+            confidence: 0.95,
+            ambiguities: [],
+            dropped_fields: [],
+            cached: false,
+        }
+
+        const { client } = createStubHttpClient(() => ({
+            status: 200,
+            headers: {},
+            data: drillDownProposal,
+        }))
+
+        // 1. useServerTable exposes both capabilities even when ai_query and ai_summarize are false
+        const { table } = createScopedTable(payload, {
+            transport,
+            httpClient: client,
+            syncUrl: false,
+        })
+        expect(table.ai.canQuery.value).toBe(false)
+        expect(table.ai.canRowDrillDown.value).toBe(true)
+        expect(table.ai.canOpenAssistant.value).toBe(true)
+        expect(table.ai.canTriageApprovals.value).toBe(true)
+
+        // 2. Direct useTableAi test for async applySeq race + state clearing across triage and drill-down
+        const schemaRef = computed(() => payload.schema)
+        const endpointsRef = shallowRef(payload.endpoints)
+        const queryStateRef = shallowRef(payload.state)
+        const pendingDrillDown = createAbortablePromise<RowDrillDownExecutionResult>()
+        const restoreSpy = vi.fn()
+        const emptyDrillSnapshot: RowDrillDownUndoSnapshot = {
+            expanded: {},
+            activeDrawerRowKey: null,
+            focusedRowKey: null,
+            detailFocusTarget: null,
+            linkBusSelection: null,
+            explicitLinkBusRow: null,
+            openedViaFallbackDrawer: false,
+        }
+
+        const scope = effectScope()
+        activeScopes.push(scope)
+        let ai!: ReturnType<typeof useTableAi>
+        scope.run(() => {
+            ai = useTableAi({
+                schema: schemaRef,
+                endpoints: endpointsRef,
+                queryState: queryStateRef,
+                httpClient: client,
+                applyQueryState: (patch) => {
+                    queryStateRef.value = { ...queryStateRef.value, ...patch }
+                },
+                getLinkedTargetTables: () => ['invoices'],
+                captureRowDrillDownSnapshot: () => emptyDrillSnapshot,
+                executeRowDrillDown: () => pendingDrillDown.promise,
+                restoreRowDrillDownSnapshot: restoreSpy,
+            })
+        })
+
+        const handoff: AiApprovalReviewHandoff = {
+            mode: 'feat03_filter_and_select',
+            action_key: 'approve',
+            action_label: 'Approve',
+            scope: 'bulk',
+            cta_label: 'Review overdue',
+            eligible_count_estimate: 2,
+            allows_partial_failures: true,
+            maker_checker_enforced: true,
+            target_query: { filters: { status: 'unpaid' } },
+            triage_handoff_token: null,
+        }
+        const triageChip: AiApprovalFilterChip = {
+            id: 'chip_overdue',
+            label: 'Overdue',
+            description: 'Overdue items',
+            tone: 'danger',
+            estimated_count: 2,
+            merge_mode: 'merge',
+            patch: { filters: { status: 'unpaid' } },
+            applied_chips: [],
+        }
+
+        // Handoff sets triageHandoffNotice; subsequent applyAiProposal clears it and applies defaultTab ('all')
+        await ai.handoffApprovalTriageToBulkReview(handoff)
+        expect(ai.triageHandoffNotice.value).toContain('Approve')
+
+        await ai.submitAiQuery('open acme')
+        const applyPromise = ai.applyAiProposal()
+        expect(ai.lastAppliedTriageChipId.value).toBeNull()
+        expect(ai.triageHandoffNotice.value).toBeNull()
+        expect(queryStateRef.value.tab).toBe('all')
+        expect(ai.previousRowDrillDownSnapshot.value).toEqual(emptyDrillSnapshot)
+        expect(ai.lastAppliedDrillDownSummary.value?.primaryLabel).toBe('Acme Expense')
+
+        // Applying a triage chip while executeRowDrillDown is still pending bumps applySeq & clears drill-down state
+        const staleDrillDownPromise = pendingDrillDown
+        ai.applyApprovalTriageChip(triageChip)
+        expect(ai.lastAppliedTriageChipId.value).toBe('chip_overdue')
+        expect(ai.previousRowDrillDownSnapshot.value).toBeNull()
+        expect(ai.lastAppliedDrillDownSummary.value).toBeNull()
+
+        staleDrillDownPromise.resolve({
+            openedDetail: true,
+            openedMode: 'slide_over',
+            openedViaFallbackDrawer: false,
+            publishedLinkBus: true,
+            linkedTargets: ['invoices'],
+        })
+        await applyPromise
+        expect(ai.lastAppliedDrillDownSummary.value).toBeNull()
+
+        // undoLastAiQuery resets both triage & drill-down state cleanly
+        ai.undoLastAiQuery()
+        expect(ai.lastAppliedTriageChipId.value).toBeNull()
+        expect(ai.triageHandoffNotice.value).toBeNull()
+        expect(ai.lastAppliedDrillDownSummary.value).toBeNull()
+        expect(ai.previousRowDrillDownSnapshot.value).toBeNull()
+    })
+
+    it('runs Mode 1 and Mode 2 diagnostics, cancels stale requests, handles 403/429/504 errors, and applies query_patch + Undo', async () => {
+        const transport = createMockTransport()
+        const deferreds: Array<ReturnType<typeof createAbortablePromise<TableHttpResponse>>> = []
+        const signals: AbortSignal[] = []
+        let nextError: TableHttpError | null = null
+
+        const { client, calls } = createStubHttpClient((req) => {
+            if (nextError) {
+                return Promise.reject(nextError)
+            }
+            if (req.signal) {
+                signals.push(req.signal)
+            }
+            const d = createAbortablePromise<TableHttpResponse>(req.signal)
+            deferreds.push(d)
+            return d.promise
+        })
+
+        const payload = createAiEnabledPayload({
+            schema: {
+                capabilities: {
+                    ai_query: false,
+                    ai_summarize: false,
+                    ai_import_assist: false,
+                    ai_diagnostics: true,
+                },
+                ai: {
+                    query: false,
+                    summarize: false,
+                    import_assist: false,
+                    diagnostics: true,
+                    max_prompt_length: 500,
+                    merge_mode: 'merge',
+                    example_prompts: [],
+                    allow_row_sample: false,
+                },
+            },
+            state: {
+                page: 4,
+                search: 'acme',
+                tab: 'open',
+                filters: { status: 'unpaid', country: 'US' },
+                filter_presets: ['vip', 'recent'],
+                date_start: '2026-01-01',
+                date_end: '2026-01-31',
+                date_period: 'month',
+            },
+        })
+
+        const { scope, table } = createScopedTable(payload, {
+            transport,
+            httpClient: client,
+            syncUrl: false,
+        })
+
+        expect(table.ai.canQuery.value).toBe(false)
+        expect(table.ai.canDiagnose.value).toBe(true)
+
+        const beforeState = JSON.parse(JSON.stringify(table.queryState.value))
+
+        // Skips empty inputs
+        expect(await table.ai.diagnoseMissingRecord('   ')).toBeNull()
+        expect(await table.ai.diagnoseMissingRecord([])).toBeNull()
+        expect(await table.ai.diagnoseActionEligibility({ rowKeys: [] })).toBeNull()
+        expect(await table.ai.diagnosePrompt('   ', [])).toBeNull()
+        expect(calls).toHaveLength(0)
+
+        // Mode 1 natural-language request sends non-paginated state
+        const firstPromise = table.ai.diagnoseMissingRecord('Why is ORD-99 missing?')
+        expect(table.ai.diagnosticStatus.value).toBe('loading')
+        expect(calls[0]?.url).toBe('/tabula/test-table/ai/diagnose')
+        expect(calls[0]?.method).toBe('POST')
+        expect(calls[0]?.body).toEqual({
+            mode: 'missing_record',
+            prompt: 'Why is ORD-99 missing?',
+            state: {
+                sort: [],
+                search: 'acme',
+                filters: { status: 'unpaid', country: 'US' },
+                tab: 'open',
+                filter_presets: ['vip', 'recent'],
+                group_by: null,
+                view: null,
+                mode: 'table',
+                now: '2026-01-01T00:00:00.000Z',
+                timezone: 'UTC',
+                date_start: '2026-01-01',
+                date_end: '2026-01-31',
+                date_period: 'month',
+            },
+        })
+
+        // Re-invocation aborts first request
+        const secondPromise = table.ai.diagnoseMissingRecord([
+            { column: 'order_number', operator: 'eq', value: 'ORD-99' },
+        ])
+        expect(signals[0]?.aborted).toBe(true)
+        await firstPromise
+        expect(table.ai.diagnosticStatus.value).toBe('loading')
+
+        const blockedResponse: AiDiagnosticResponse = {
+            diagnostic_id: 'diag_1',
+            mode: 'missing_record',
+            status: 'blocked',
+            headline: 'ORD-99 is blocked by 2 constraints.',
+            summary: 'Switch tab and clear Status filter.',
+            resolved_lookup: [{ column: 'order_number', operator: 'eq', value: 'ORD-99' }],
+            resolved_action: null,
+            matched_count: 1,
+            blockers: [
+                {
+                    id: 'blk_status',
+                    category: 'filter',
+                    severity: 'blocking',
+                    title: 'Active filter: Status = Unpaid',
+                    reason: 'Record has Paid.',
+                    remediation_hint: 'Clear Status filter.',
+                    target_key: 'status',
+                    expected_value: 'Unpaid',
+                    actual_value: 'Paid',
+                    redacted: false,
+                    affected_row_keys: [],
+                    meta: {},
+                },
+            ],
+            remediations: [
+                {
+                    id: 'rem_clear',
+                    kind: 'query_patch',
+                    label: 'Clear blocking constraints',
+                    primary: true,
+                    verified: true,
+                    query_patch: {
+                        tab: 'all',
+                        search: null,
+                        filters: { status: null },
+                        filter_presets: ['vip'],
+                        date_start: null,
+                        date_end: null,
+                        date_period: null,
+                    },
+                    validated_state: null,
+                    selection_patch: null,
+                },
+            ],
+            row_diagnostics: [],
+            used_ai: false,
+            cached: false,
+            generated_at: '2026-12-09T01:00:00Z',
+        }
+
+        deferreds[1]?.resolve({ status: 200, headers: {}, data: blockedResponse })
+        await secondPromise
+
+        expect(table.ai.diagnosticStatus.value).toBe('ready')
+        expect(table.ai.diagnosticResult.value).toEqual(blockedResponse)
+
+        // Apply query_patch remediation -> snapshots state & preserves unrelated filter 'country'
+        table.ai.applyDiagnosticRemediation(blockedResponse.remediations[0]!)
+        await flushPromises()
+
+        expect(table.ai.queryStatus.value).toBe('applied')
+        expect(table.ai.lastAppliedExplanation.value).toBe('Clear blocking constraints')
+        expect(table.queryState.value.page).toBe(1)
+        expect(table.queryState.value.cursor).toBeNull()
+        expect(table.queryState.value.tab).toBe('all')
+        expect(table.queryState.value.search).toBe('')
+        expect(table.searchInput.value).toBe('')
+        expect(table.queryState.value.filters).toEqual({ country: 'US' })
+        expect(table.queryState.value.filter_presets).toEqual(['vip'])
+        expect(table.queryState.value.date_start).toBeNull()
+        expect(table.queryState.value.date_end).toBeNull()
+        expect(table.queryState.value.date_period).toBeNull()
+
+        // 1-Click Undo restores exact prior TableQueryState
+        table.ai.undoLastAiQuery()
+        await flushPromises()
+
+        expect(table.ai.queryStatus.value).toBe('idle')
+        expect(table.queryState.value).toEqual(beforeState)
+        expect(table.searchInput.value).toBe('acme')
+
+        // Mode 2 action eligibility sends action_key + action_scope + row_keys
+        const mode2Promise = table.ai.diagnoseActionEligibility({
+            rowKeys: ['tb1_a', 'tb1_b'],
+            actionKey: 'approve',
+            actionScope: 'bulk',
+            selectAllMatching: false,
+        })
+        expect(calls.at(-1)?.body).toMatchObject({
+            mode: 'action_eligibility',
+            row_keys: ['tb1_a', 'tb1_b'],
+            action_key: 'approve',
+            action_scope: 'bulk',
+            select_all_matching: false,
+        })
+        deferreds[2]?.resolve({
+            status: 200,
+            headers: {},
+            data: { ...blockedResponse, mode: 'action_eligibility', status: 'eligible', blockers: [], remediations: [] },
+        })
+        await mode2Promise
+        expect(table.ai.diagnosticStatus.value).toBe('ready')
+
+        // diagnosePrompt updates prompt and supports row_keys without prompt text
+        const promptPromise = table.ai.diagnosePrompt('   ', ['tb1_a'])
+        expect(table.ai.prompt.value).toBe('   ')
+        expect(calls.at(-1)?.body).toMatchObject({
+            row_keys: ['tb1_a'],
+        })
+        expect((calls.at(-1)?.body as Record<string, unknown>)['prompt']).toBeUndefined()
+        table.ai.cancelAiRequests()
+        expect(signals[3]?.aborted).toBe(true)
+        await promptPromise
+        // Restores 'ready' because previous diagnosticResult exists
+        expect(table.ai.diagnosticStatus.value).toBe('ready')
+
+        // Error handling: 504 generic timeout falls back to localized timeout message; 403 preserves server message
+        nextError = new TableHttpError({
+            message: 'Gateway Timeout',
+            status: 504,
+            code: 'query_timeout',
+        })
+        await table.ai.diagnosePrompt('where is ord 1?')
+        expect(table.ai.diagnosticStatus.value).toBe('error')
+        expect(table.ai.diagnosticResult.value).toBeNull()
+        expect(table.ai.diagnosticError.value).toBe(
+            'Diagnostic check timed out. Please narrow your query and try again.',
+        )
+
+        nextError = new TableHttpError({
+            message: 'You are not authorized to diagnose this table.',
+            status: 403,
+            code: 'unauthorized',
+            detail: 'Policy aiDiagnostics denied',
+        })
+        await table.ai.diagnosePrompt('where is ord 1?')
+        expect(table.ai.diagnosticError.value).toBe('You are not authorized to diagnose this table.')
+        expect(table.ai.diagnosticErrorDetail.value).toBe('Policy aiDiagnostics denied')
+
+        table.ai.clearDiagnostics()
+        expect(table.ai.diagnosticStatus.value).toBe('idle')
+        expect(table.ai.diagnosticError.value).toBeNull()
+        expect(table.ai.diagnosticErrorDetail.value).toBeNull()
+
+        // Scope disposal aborts in-flight diagnostic request
+        nextError = null
+        const disposedReq = table.ai.diagnoseMissingRecord('in-flight on dispose')
+        scope.stop()
+        expect(signals.at(-1)?.aborted).toBe(true)
+        await disposedReq
+    })
+
+    it('applies selection_patch remediations (deselect_rows, keep_rows, and selectAllMatching exclusions)', async () => {
+        const transport = createMockTransport()
+        const { client } = createStubHttpClient(() => ({
+            status: 200,
+            headers: {},
+            data: {},
+        }))
+
+        const payload = createAiEnabledPayload({
+            schema: {
+                capabilities: {
+                    row_selection: true,
+                    select_all_matching: true,
+                    ai_diagnostics: true,
+                },
+                selection: {
+                    enabled: true,
+                    select_all_matching: true,
+                    match_columns: ['currency'],
+                    match_reason: 'Select rows with matching currency.',
+                },
+            },
+            rows: [
+                createTableRow({
+                    _key: 'tb1_row1',
+                    _selection_cohort: { currency: 'USD' },
+                    cells: { id: 1, name: 'Row 1', total: 100 },
+                }),
+                createTableRow({
+                    _key: 'tb1_row2',
+                    _selection_cohort: { currency: 'EUR' },
+                    cells: { id: 2, name: 'Row 2', total: 200 },
+                }),
+                createTableRow({
+                    _key: 'tb1_row3',
+                    _selection_cohort: { currency: 'USD' },
+                    cells: { id: 3, name: 'Row 3', total: 300 },
+                }),
+            ],
+        })
+
+        const { table } = createScopedTable(payload, {
+            transport,
+            httpClient: client,
+            syncUrl: false,
+            initialSelectedKeys: ['tb1_row1', 'tb1_row2', 'tb1_row3'],
+        })
+
+        expect(table.selectedKeys.value).toEqual(['tb1_row1', 'tb1_row3'])
+
+        // Select row 1 & row 3 manually via rowSelection then test deselect_rows & keep_rows
+        table.rowSelection.value = { tb1_row1: true, tb1_row2: true, tb1_row3: true }
+        await nextTick()
+
+        table.ai.applyDiagnosticRemediation({
+            id: 'rem_deselect',
+            kind: 'selection_patch',
+            label: 'Deselect blocked row',
+            primary: true,
+            verified: true,
+            query_patch: null,
+            validated_state: null,
+            selection_patch: {
+                operation: 'deselect_rows',
+                row_keys: ['tb1_row2'],
+            },
+        })
+        await nextTick()
+
+        expect(table.selectedKeys.value).toEqual(['tb1_row1', 'tb1_row3'])
+        expect(table.activeSelectionCohort.value).toEqual({ currency: 'USD' })
+
+        // selectAllMatching mode + deselect_rows records exclusions
+        table.enableSelectAllMatching()
+        await nextTick()
+        expect(table.selectAllMatching.value).toBe(true)
+
+        table.ai.applyDiagnosticRemediation({
+            id: 'rem_deselect_all',
+            kind: 'selection_patch',
+            label: 'Exclude row 3',
+            primary: false,
+            verified: true,
+            query_patch: null,
+            validated_state: null,
+            selection_patch: {
+                operation: 'deselect_rows',
+                row_keys: ['tb1_row3'],
+            },
+        })
+        await nextTick()
+        expect(table.excludedKeys.value).toEqual(['tb1_row3'])
+        expect(table.selectedCount.value).toBe(2)
+
+        // keep_rows clears selectAllMatching, sets exact kept rows, and re-derives cohort
+        table.ai.applyDiagnosticRemediation({
+            id: 'rem_keep',
+            kind: 'selection_patch',
+            label: 'Keep EUR row only',
+            primary: true,
+            verified: true,
+            query_patch: null,
+            validated_state: null,
+            selection_patch: {
+                operation: 'keep_rows',
+                row_keys: ['tb1_row2'],
+            },
+        })
+        await nextTick()
+        expect(table.selectAllMatching.value).toBe(false)
+        expect(table.excludedKeys.value).toEqual([])
+        expect(table.selectedKeys.value).toEqual(['tb1_row2'])
+        expect(table.activeSelectionCohort.value).toEqual({ currency: 'EUR' })
+    })
+
+    it('clears chart composer preview state and previousChartSnapshot when applying diagnostic query_patch remediation', async () => {
+        const transport = createMockTransport()
+        const signals: Array<AbortSignal | undefined> = []
+
+        const baseChartSpec: AiChartProposalSpec = {
+            key: 'ai_chart_status',
+            chart_type: 'bar',
+            pie_style: false,
+            title: 'Orders by Status',
+            x_column: 'status',
+            date_bucket: null,
+            aggregate: 'count',
+            metric_column: null,
+            series_column: null,
+            limit: 12,
+            include_other: false,
+            sort_direction: 'desc',
+            matched_row_group_key: null,
+        }
+        const baseChartPreview: AiChartPreviewPayload = {
+            series: {
+                key: baseChartSpec.key,
+                label: baseChartSpec.title,
+                type: 'bar',
+                points: [{ label: 'paid', value: 12 }],
+            },
+            multi_series: [],
+            currency_status: 'not_applicable',
+            currency_warning: null,
+            truncated: false,
+            bucket_count: 1,
+            based_on_row_count: 12,
+        }
+
+        const { client } = createStubHttpClient((req) => {
+            signals.push(req.signal)
+            if (req.url.endsWith('/ai/query')) {
+                const proposal: AiQueryProposalResponse = {
+                    proposal_id: 'prop_chart',
+                    schema_hash: 'mock-schema-hash',
+                    patch: { filters: { status: 'paid' } },
+                    chart_proposal: baseChartSpec,
+                    chart_preview: baseChartPreview,
+                    validated_state: createTablePayload().state,
+                    applied_chips: [
+                        { type: 'filter', key: 'status', label: 'Status', value_label: 'Paid' },
+                        { type: 'chart', key: baseChartSpec.key, label: 'Chart', value_label: 'Bar' },
+                    ],
+                    explanation: 'Filtered and charted paid orders.',
+                    confidence: 0.95,
+                    ambiguities: [],
+                    dropped_fields: [],
+                    cached: false,
+                }
+                return { status: 200, headers: {}, data: proposal }
+            }
+            if (req.url.endsWith('/ai/chart-resolve')) {
+                return createAbortablePromise<TableHttpResponse>(req.signal).promise
+            }
+            return { status: 200, headers: {}, data: {} }
+        })
+
+        const payload = createAiEnabledPayload({
+            schema: {
+                charts_enabled: true,
+                capabilities: {
+                    ai_query: true,
+                    ai_chart_composer: true,
+                    ai_diagnostics: true,
+                },
+                ai: {
+                    query: true,
+                    summarize: false,
+                    import_assist: false,
+                    diagnostics: true,
+                    chart_composer: true,
+                    chart_types: ['bar', 'line'],
+                    max_prompt_length: 500,
+                    merge_mode: 'merge',
+                    example_prompts: [],
+                    allow_row_sample: false,
+                },
+            },
+        })
+
+        const { table } = createScopedTable(payload, {
+            transport,
+            httpClient: client,
+            syncUrl: false,
+        })
+
+        // 1. Apply an AI query with a chart so composedCharts has 1 entry
+        await table.ai.submitAiQuery('Chart paid orders')
+        table.ai.applyAiProposal()
+        await flushPromises()
+        expect(table.composedCharts.value).toHaveLength(1)
+        expect(table.queryState.value.filters).toEqual({ status: 'paid' })
+
+        // 2. Start a new query proposal and trigger an in-flight chart preview resolve with staged filter
+        await table.ai.submitAiQuery('Another chart query')
+        const previewPromise = table.ai.updateProposedChartSpec(
+            { chart_type: 'line' },
+            { country: 'US' },
+        )
+        expect(table.ai.chartPreviewStatus.value).toBe('loading')
+        expect(table.ai.stagedChartFilters.value).toEqual({ country: 'US' })
+        const previewSignal = signals.at(-1)
+
+        // 3. Apply a diagnostic query_patch remediation before preview settles
+        table.ai.applyDiagnosticRemediation({
+            id: 'rem_clear_status',
+            kind: 'query_patch',
+            label: 'Clear Status filter',
+            primary: true,
+            verified: true,
+            query_patch: { filters: { status: null } },
+            validated_state: null,
+            selection_patch: null,
+        })
+        await previewPromise
+        await flushPromises()
+
+        expect(previewSignal?.aborted).toBe(true)
+        expect(table.ai.previousChartSnapshot.value).toBeNull()
+        expect(table.ai.chartPreviewOverride.value).toBeNull()
+        expect(table.ai.chartPreviewStatus.value).toBe('idle')
+        expect(table.ai.stagedChartFilters.value).toEqual({})
+        expect(table.queryState.value.filters).toEqual({})
+
+        // 4. Undoing the diagnostic remediation restores pre-diagnostic filters without reverting composedCharts
+        table.ai.undoLastAiQuery()
+        await flushPromises()
+        expect(table.queryState.value.filters).toEqual({ status: 'paid' })
+        expect(table.composedCharts.value).toHaveLength(1)
     })
 })

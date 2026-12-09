@@ -12,6 +12,7 @@ interface CommandItem {
     category: string
     label: string
     keywords: string
+    badges?: readonly string[] | undefined
     execute: () => void | Promise<void>
 }
 
@@ -35,6 +36,9 @@ const emit = defineEmits<{
     'open-ai-quick-create': []
     'open-ai-investigate': []
     'open-ai-what-if': []
+    'open-ai-triage': []
+    'open-ai-diagnose': []
+    'open-ai-prompt': [templateId: string]
 }>()
 
 const plugin = useTabulaContext()
@@ -60,6 +64,9 @@ watch(
         if (isOpen) {
             searchQuery.value = ''
             activeIndex.value = 0
+            if (props.table.ai?.canPromptLibrary.value) {
+                void props.table.ai.loadPromptLibrary()
+            }
         }
     },
     { immediate: true },
@@ -76,6 +83,7 @@ const canOpenAiBar = computed<boolean>(() => {
     }
     return Boolean(
         ai.canQuery.value ||
+            ai.canRowDrillDown.value ||
             ai.canExportPrefill.value ||
             ai.canSchedulePrefill.value ||
             ai.canAlertPrefill.value,
@@ -272,6 +280,16 @@ const allCommands = computed<CommandItem[]>(() => {
         })
     }
 
+    if (props.table.ai?.canRowDrillDown?.value) {
+        list.push({
+            id: 'ai:row-drill-down',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.drill_down_command_label'),
+            keywords: 'ai row detail subtable drill down focus linked table inspect open',
+            execute: () => emit('open-ai-query'),
+        })
+    }
+
     if (props.table.ai?.canCompareRows.value) {
         list.push({
             id: 'ai:compare-rows',
@@ -291,7 +309,6 @@ const allCommands = computed<CommandItem[]>(() => {
             execute: () => emit('open-ai-action'),
         })
     }
-
     if (props.table.ai?.canSummarize.value) {
         list.push({
             id: 'ai:summarize',
@@ -372,6 +389,50 @@ const allCommands = computed<CommandItem[]>(() => {
         })
     }
 
+    if (props.table.ai?.canTriageApprovals.value) {
+        list.push({
+            id: 'ai:approval-triage',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.triage_command_label'),
+            keywords: 'ai approval triage queue pending sla overdue maker checker',
+            execute: () => emit('open-ai-triage'),
+        })
+    }
+
+    if (props.table.ai?.canDiagnose.value) {
+        list.push({
+            id: 'ai:diagnose',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.diagnose_command_label'),
+            keywords: 'ai diagnose missing disabled blocked why record action',
+            execute: () => emit('open-ai-diagnose'),
+        })
+    }
+
+    if (props.table.ai?.canPromptLibrary.value) {
+        for (const tpl of props.table.ai.promptTemplates.value) {
+            const badges: string[] = []
+            if (tpl.parameters.length > 0) {
+                badges.push(
+                    translate(schema, plugin.t, 'ai.prompts_inputs_count', {
+                        count: tpl.parameters.length,
+                    }),
+                )
+            }
+            if (tpl.scope === 'team') {
+                badges.push(translate(schema, plugin.t, 'ai.prompts_scope_team'))
+            }
+            list.push({
+                id: `ai-prompt:${tpl.id}`,
+                category: tpl.category ? `AI Prompt · ${tpl.category}` : 'AI Prompt',
+                label: tpl.title,
+                keywords: `ai prompt shortcut ${tpl.scope} ${tpl.target} ${tpl.category ?? ''} ${tpl.title} ${tpl.description ?? ''} ${tpl.template} ${tpl.parameters.map((p) => p.key).join(' ')}`,
+                badges,
+                execute: () => emit('open-ai-prompt', tpl.id),
+            })
+        }
+    }
+
     return list
 })
 
@@ -390,7 +451,7 @@ const filteredCommands = computed<CommandItem[]>(() => {
 
 const canAiAskFallback = computed<boolean>(
     () =>
-        Boolean(props.table.ai?.canOpenAssistant.value) &&
+        Boolean(props.table.ai?.canOpenAssistant?.value ?? props.table.ai?.canQuery.value) &&
         searchQuery.value.trim() !== '' &&
         filteredCommands.value.length === 0,
 )
@@ -551,8 +612,17 @@ function onSearchInput(event: Event): void {
                         <component :is="commandIcon" class="h-3.5 w-3.5 shrink-0 text-tabula-muted" />
                         <span class="truncate">{{ item.label }}</span>
                     </span>
-                    <span class="shrink-0 rounded bg-tabula-surface-subtle px-1.5 py-0.5 text-[10px] font-medium text-tabula-muted">
-                        {{ item.category }}
+                    <span class="flex shrink-0 items-center gap-1">
+                        <span
+                            v-for="badge in item.badges ?? []"
+                            :key="badge"
+                            class="rounded bg-tabula-surface px-1.5 py-0.5 text-[10px] font-medium text-tabula-accent"
+                        >
+                            {{ badge }}
+                        </span>
+                        <span class="rounded bg-tabula-surface-subtle px-1.5 py-0.5 text-[10px] font-medium text-tabula-muted">
+                            {{ item.category }}
+                        </span>
                     </span>
                 </button>
             </div>

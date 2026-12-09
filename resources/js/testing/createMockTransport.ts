@@ -890,11 +890,18 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             }
 
             if (payload.operation === 'create_snapshot') {
+                const snapshotId = `01JMOCKSNAP${String(setCalls.length).padStart(15, '0')}`
                 return {
                     ok: true,
-                    snapshot_id: `snap_${setCalls.length}`,
-                    url: `/tabula/test-table?tb_s=snap_${setCalls.length}`,
+                    snapshot_id: snapshotId,
+                    url: `/tabula/test-table?snapshot=${snapshotId}`,
+                    expires_at: '2026-12-23T01:15:50Z',
+                    ttl_days: 14,
                 } as TResponse
+            }
+
+            if (payload.operation === 'audit_ai_brief_copy') {
+                return { ok: true } as TResponse
             }
 
             const defaultResponse: ComponentInteractionResponse = {

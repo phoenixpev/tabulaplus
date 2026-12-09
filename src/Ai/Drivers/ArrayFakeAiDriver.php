@@ -9,8 +9,12 @@ use PHPUnit\Framework\Assert;
 use RuntimeException;
 use Tabula\Ai\DTO\AiActionDriverResponse;
 use Tabula\Ai\DTO\AiActionRequest;
+use Tabula\Ai\DTO\AiApprovalTriageDriverResponse;
+use Tabula\Ai\DTO\AiApprovalTriageRequest;
 use Tabula\Ai\DTO\AiBatchEditDriverResponse;
 use Tabula\Ai\DTO\AiBatchEditRequest;
+use Tabula\Ai\DTO\AiDiagnosticIntentDriverResponse;
+use Tabula\Ai\DTO\AiDiagnosticIntentRequest;
 use Tabula\Ai\DTO\AiFormattingDriverResponse;
 use Tabula\Ai\DTO\AiFormattingRequest;
 use Tabula\Ai\DTO\AiFormulaDriverResponse;
@@ -32,10 +36,12 @@ use Tabula\Ai\DTO\AiTokenUsage;
 use Tabula\Ai\DTO\AiWhatIfSimulationDriverResponse;
 use Tabula\Ai\DTO\AiWhatIfSimulationRequest;
 use Tabula\Contracts\ConditionalFormattingAiDriver;
+use Tabula\Contracts\DiagnosticsAiDriver;
 use Tabula\Contracts\OutlierInvestigationAiDriver;
 use Tabula\Contracts\SupportsAiQuickCreate;
 use Tabula\Contracts\SupportsAiSavedViews;
 use Tabula\Contracts\TableAiActionDriver;
+use Tabula\Contracts\TableAiApprovalTriageDriver;
 use Tabula\Contracts\TableAiBatchEditDriver;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Contracts\TableAiFormulaDriver;
@@ -45,7 +51,7 @@ use Throwable;
 /**
  * Deterministic in-memory test double for TableAiDriver and extension driver contracts with fluent stubbing, request recording, and privacy assertions.
  */
-final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierInvestigationAiDriver, SupportsAiQuickCreate, SupportsAiSavedViews, TableAiActionDriver, TableAiBatchEditDriver, TableAiDriver, TableAiFormulaDriver, TableAiSimulationDriver
+final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, DiagnosticsAiDriver, OutlierInvestigationAiDriver, SupportsAiQuickCreate, SupportsAiSavedViews, TableAiActionDriver, TableAiApprovalTriageDriver, TableAiBatchEditDriver, TableAiDriver, TableAiFormulaDriver, TableAiSimulationDriver
 {
     private AiQueryDriverResponse|Closure|null $queryResponder = null;
 
@@ -68,6 +74,13 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
     private AiOutlierInvestigationDriverResponse|Closure|null $outlierResponder = null;
 
     private AiWhatIfSimulationDriverResponse|Closure|null $whatIfSimulationResponder = null;
+
+    private AiApprovalTriageDriverResponse|Closure|null $approvalTriageResponder = null;
+
+    private AiDiagnosticIntentDriverResponse|Closure|null $diagnosticResponder = null;
+
+    /** @var list<AiDiagnosticIntentDriverResponse|Closure> */
+    private array $diagnosticQueue = [];
 
     private ?Throwable $globalFailure = null;
 
@@ -108,6 +121,12 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
 
     /** @var list<AiWhatIfSimulationRequest> */
     private array $recordedWhatIfSimulations = [];
+
+    /** @var list<AiApprovalTriageRequest> */
+    private array $recordedApprovalTriages = [];
+
+    /** @var list<AiDiagnosticIntentRequest> */
+    private array $recordedDiagnostics = [];
 
     /**
      * @param  AiQueryDriverResponse|Closure(AiQueryRequest): (AiQueryDriverResponse|array<string, mixed>)|array<string, mixed>  $response
@@ -318,6 +337,72 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
         return $this;
     }
 
+    /**
+     * @param  AiApprovalTriageDriverResponse|Closure(AiApprovalTriageRequest): (AiApprovalTriageDriverResponse|array<string, mixed>)|array<string, mixed>  $response
+     */
+    public function respondWithApprovalTriage(AiApprovalTriageDriverResponse|Closure|array $response): self
+    {
+        unset($this->capabilityFailures['approval_triage']);
+        $this->globalFailure = null;
+
+        if ($response instanceof AiApprovalTriageDriverResponse || $response instanceof Closure) {
+            $this->approvalTriageResponder = $response;
+
+            return $this;
+        }
+
+        $this->approvalTriageResponder = $this->normalizeApprovalTriageResponse($response);
+
+        return $this;
+    }
+
+    /**
+     * @param  AiApprovalTriageDriverResponse|Closure(AiApprovalTriageRequest): (AiApprovalTriageDriverResponse|array<string, mixed>)|array<string, mixed>  $response
+     */
+    public function fakeApprovalTriageResponse(AiApprovalTriageDriverResponse|Closure|array $response): self
+    {
+        return $this->respondWithApprovalTriage($response);
+    }
+
+    /**
+     * @param  AiDiagnosticIntentDriverResponse|Closure(AiDiagnosticIntentRequest): (AiDiagnosticIntentDriverResponse|array<string, mixed>)|array<string, mixed>  $response
+     */
+    public function respondWithDiagnostics(AiDiagnosticIntentDriverResponse|Closure|array $response): self
+    {
+        unset($this->capabilityFailures['diagnostics']);
+        $this->globalFailure = null;
+        $this->diagnosticQueue = [];
+
+        if ($response instanceof AiDiagnosticIntentDriverResponse || $response instanceof Closure) {
+            $this->diagnosticResponder = $response;
+
+            return $this;
+        }
+
+        $this->diagnosticResponder = $this->normalizeDiagnosticResponse($response);
+
+        return $this;
+    }
+
+    /**
+     * @param  AiDiagnosticIntentDriverResponse|Closure(AiDiagnosticIntentRequest): (AiDiagnosticIntentDriverResponse|array<string, mixed>)|array<string, mixed>  $response
+     */
+    public function queueDiagnosticIntent(AiDiagnosticIntentDriverResponse|Closure|array $response): self
+    {
+        unset($this->capabilityFailures['diagnostics']);
+        $this->globalFailure = null;
+
+        if ($response instanceof AiDiagnosticIntentDriverResponse || $response instanceof Closure) {
+            $this->diagnosticQueue[] = $response;
+
+            return $this;
+        }
+
+        $this->diagnosticQueue[] = $this->normalizeDiagnosticResponse($response);
+
+        return $this;
+    }
+
     public function failWith(Throwable|string $exception, ?string $capability = null): self
     {
         $throwable = is_string($exception) ? new RuntimeException($exception) : $exception;
@@ -346,6 +431,9 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
         $this->quickCreateResponder = null;
         $this->outlierResponder = null;
         $this->whatIfSimulationResponder = null;
+        $this->approvalTriageResponder = null;
+        $this->diagnosticResponder = null;
+        $this->diagnosticQueue = [];
         $this->globalFailure = null;
         $this->capabilityFailures = [];
         $this->recordedQueries = [];
@@ -360,6 +448,8 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
         $this->lastRequestedResponseLocale = null;
         $this->recordedOutlierInvestigations = [];
         $this->recordedWhatIfSimulations = [];
+        $this->recordedApprovalTriages = [];
+        $this->recordedDiagnostics = [];
 
         return $this;
     }
@@ -644,6 +734,76 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
         );
     }
 
+    public function triageApprovals(AiApprovalTriageRequest $request): AiApprovalTriageDriverResponse
+    {
+        $this->recordedApprovalTriages[] = $request;
+        $this->throwIfFailing('approval_triage');
+
+        if ($this->approvalTriageResponder instanceof Closure) {
+            $result = ($this->approvalTriageResponder)($request);
+
+            return $result instanceof AiApprovalTriageDriverResponse
+                ? $result
+                : $this->normalizeApprovalTriageResponse(is_array($result) ? $result : []);
+        }
+
+        if ($this->approvalTriageResponder instanceof AiApprovalTriageDriverResponse) {
+            return $this->approvalTriageResponder;
+        }
+
+        $pending = $request->snapshot->pendingMyApproval;
+        $overdue = $request->snapshot->overdueSlaCount;
+        $headline = $pending === 0
+            ? 'No approvals are currently waiting on your action.'
+            : ($overdue > 0
+                ? "{$overdue} overdue approval(s) and {$pending} total item(s) awaiting your review."
+                : "{$pending} approval item(s) awaiting your review.");
+
+        return new AiApprovalTriageDriverResponse(
+            headline: $headline,
+            bullets: [],
+        );
+    }
+
+    public function extractDiagnosticIntent(AiDiagnosticIntentRequest $request): AiDiagnosticIntentDriverResponse
+    {
+        $this->recordedDiagnostics[] = $request;
+        $this->throwIfFailing('diagnostics');
+
+        if ($this->diagnosticQueue !== []) {
+            $queued = array_shift($this->diagnosticQueue);
+
+            if ($queued instanceof Closure) {
+                $result = $queued($request);
+
+                return $result instanceof AiDiagnosticIntentDriverResponse
+                    ? $result
+                    : $this->normalizeDiagnosticResponse(is_array($result) ? $result : []);
+            }
+
+            if ($queued instanceof AiDiagnosticIntentDriverResponse) {
+                return $queued;
+            }
+        }
+
+        if ($this->diagnosticResponder instanceof Closure) {
+            $result = ($this->diagnosticResponder)($request);
+
+            return $result instanceof AiDiagnosticIntentDriverResponse
+                ? $result
+                : $this->normalizeDiagnosticResponse(is_array($result) ? $result : []);
+        }
+
+        if ($this->diagnosticResponder instanceof AiDiagnosticIntentDriverResponse) {
+            return $this->diagnosticResponder;
+        }
+
+        return new AiDiagnosticIntentDriverResponse(
+            mode: $request->requestedMode ?? 'missing_record',
+            confidence: 0.0,
+        );
+    }
+
     /**
      * @return list<AiQueryRequest>
      */
@@ -732,6 +892,38 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
         return $this->recordedWhatIfSimulations;
     }
 
+    /**
+     * @return list<AiApprovalTriageRequest>
+     */
+    public function recordedApprovalTriages(): array
+    {
+        return $this->recordedApprovalTriages;
+    }
+
+    /**
+     * @return list<AiApprovalTriageRequest>
+     */
+    public function approvalTriageRequests(): array
+    {
+        return $this->recordedApprovalTriages;
+    }
+
+    /**
+     * @return list<AiDiagnosticIntentRequest>
+     */
+    public function recordedDiagnostics(): array
+    {
+        return $this->recordedDiagnostics;
+    }
+
+    /**
+     * @return list<AiDiagnosticIntentRequest>
+     */
+    public function recordedDiagnosticRequests(): array
+    {
+        return $this->recordedDiagnostics;
+    }
+
     public function lastQueryRequest(): ?AiQueryRequest
     {
         return $this->recordedQueries === [] ? null : $this->recordedQueries[array_key_last($this->recordedQueries)];
@@ -772,6 +964,45 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
 
             foreach ($batchRequest->editableColumns as $editableColumn) {
                 Assert::assertNotSame($columnKey, $editableColumn->key, "Column [{$columnKey}] must be excluded from AI editable_columns.");
+            }
+        }
+
+        return $this;
+    }
+
+    public function lastApprovalTriageRequest(): ?AiApprovalTriageRequest
+    {
+        return $this->recordedApprovalTriages === [] ? null : $this->recordedApprovalTriages[array_key_last($this->recordedApprovalTriages)];
+    }
+
+    public function lastDiagnosticRequest(): ?AiDiagnosticIntentRequest
+    {
+        return $this->recordedDiagnostics === [] ? null : $this->recordedDiagnostics[array_key_last($this->recordedDiagnostics)];
+    }
+
+    /**
+     * @param  list<string>  $forbiddenSubstrings
+     */
+    public function assertNoPiiSentInApprovalTriage(array $forbiddenSubstrings = []): self
+    {
+        Assert::assertNotEmpty($this->recordedApprovalTriages, 'Expected at least one AI approval triage request to be recorded.');
+
+        foreach ($this->recordedApprovalTriages as $triageRequest) {
+            $payload = $triageRequest->toArray();
+            Assert::assertArrayNotHasKey('sample_rows', $payload, 'Expected approval triage request to never include sample_rows.');
+
+            $stateSummary = $payload['active_state_summary'] ?? [];
+            if (is_array($stateSummary)) {
+                Assert::assertArrayNotHasKey('search', $stateSummary, 'Expected free-text search to be redacted from approval triage request.');
+            }
+
+            $json = json_encode($payload, JSON_THROW_ON_ERROR);
+            Assert::assertStringNotContainsString('tb1_', $json, 'Expected zero encoded row keys in approval triage request.');
+
+            foreach ($forbiddenSubstrings as $secret) {
+                if ($secret !== '') {
+                    Assert::assertStringNotContainsStringIgnoringCase($secret, $json, "Forbidden PII substring [{$secret}] leaked into approval triage request.");
+                }
             }
         }
 
@@ -930,8 +1161,8 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
     public function assertNoRowDataSent(): self
     {
         Assert::assertTrue(
-            $this->recordedSummaries !== [] || $this->recordedBatchEdits !== [],
-            'Expected at least one AI summary or batch-edit request to be recorded.',
+            $this->recordedSummaries !== [] || $this->recordedBatchEdits !== [] || $this->recordedDiagnostics !== [],
+            'Expected at least one AI summary, batch-edit, or diagnostic request to be recorded.',
         );
 
         foreach ($this->recordedSummaries as $summaryRequest) {
@@ -955,6 +1186,14 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
                 Assert::assertArrayNotHasKey('rows', $colArr);
                 Assert::assertArrayNotHasKey('row_key', $colArr);
                 Assert::assertArrayNotHasKey('current_value', $colArr);
+            }
+        }
+
+        foreach ($this->recordedDiagnostics as $diagRequest) {
+            $payload = $diagRequest->toArray();
+
+            foreach (['rows', 'sample_rows', 'row_data', 'records'] as $forbiddenKey) {
+                Assert::assertArrayNotHasKey($forbiddenKey, $payload, "Diagnostic request must never contain [{$forbiddenKey}].");
             }
         }
 
@@ -1108,7 +1347,10 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
         return $this;
     }
 
-    public function assertNoRowKeysOrPiiSent(): self
+    /**
+     * @param  list<string>  $forbiddenSubstrings
+     */
+    public function assertNoRowKeysOrPiiSent(array $forbiddenSubstrings = []): self
     {
         Assert::assertNotEmpty($this->recordedQueries, 'Expected at least one AI query request to be recorded.');
 
@@ -1119,11 +1361,30 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
             Assert::assertArrayNotHasKey('pinned_rows', $queryRequest->currentState, 'Client pinned_rows must never leak into currentState.');
             Assert::assertArrayNotHasKey('rows', $queryRequest->currentState, 'Raw rows must never leak into currentState.');
 
-            $encoded = json_encode($payload, JSON_THROW_ON_ERROR);
-            Assert::assertStringNotContainsString('tb1_', $encoded, 'HMAC-SIV row key token leaked into AI query request.');
-
             foreach ($queryRequest->schema->columns as $column) {
                 Assert::assertNotSame('masked', $column['type'] ?? null, 'Masked column must not appear in AI schema.');
+            }
+
+            $schemaArray = $queryRequest->schema->toArray();
+            $outputSchema = $queryRequest->schema->toOutputJsonSchema();
+
+            foreach (['rows', 'data', 'row', 'target', 'primary_key', 'row_key'] as $forbiddenKey) {
+                Assert::assertArrayNotHasKey($forbiddenKey, $schemaArray, "AI schema must never expose [{$forbiddenKey}].");
+            }
+
+            $encoded = json_encode([
+                'payload' => $payload,
+                'schema' => $schemaArray,
+                'output_schema' => $outputSchema,
+                'current_state' => $queryRequest->currentState,
+            ], JSON_THROW_ON_ERROR);
+
+            Assert::assertStringNotContainsString('tb1_', $encoded, 'Row key tokens (tb1_*) must never be sent to the AI driver.');
+
+            foreach ($forbiddenSubstrings as $needle) {
+                if ($needle !== '') {
+                    Assert::assertStringNotContainsString($needle, $encoded, "Forbidden PII/row substring [{$needle}] leaked to AI driver.");
+                }
             }
         }
 
@@ -1274,6 +1535,24 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
         return $this;
     }
 
+    public function assertChartColumnExcludedFromSchema(string $columnKey): self
+    {
+        $schemas = $this->recordedSchemas();
+        Assert::assertNotEmpty($schemas, 'Expected at least one AI query or summary request to be recorded.');
+
+        foreach ($schemas as $schema) {
+            foreach ($schema->chartDimensions as $dimension) {
+                Assert::assertNotSame($columnKey, $dimension['key'] ?? null, "Chart dimension [{$columnKey}] must be excluded from AI schema.");
+            }
+
+            foreach ($schema->chartMetrics as $metric) {
+                Assert::assertNotSame($columnKey, $metric['key'] ?? null, "Chart metric [{$columnKey}] must be excluded from AI schema.");
+            }
+        }
+
+        return $this;
+    }
+
     public function assertLastQuerySchemaHasViewMode(string $key, ?string $expectedType = null): self
     {
         $last = $this->lastQueryRequest();
@@ -1356,6 +1635,14 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
             $schemas[] = $req->schema;
         }
 
+        foreach ($this->recordedApprovalTriages as $req) {
+            $schemas[] = $req->schema;
+        }
+
+        foreach ($this->recordedDiagnostics as $req) {
+            $schemas[] = $req->schema;
+        }
+
         return $schemas;
     }
 
@@ -1399,8 +1686,14 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
         /** @var array<string, mixed> $uiPatch */
         $uiPatch = is_array($rawUiPatch) ? $rawUiPatch : [];
 
+        $rawChartProposal = $data['chart_proposal'] ?? ($data['chartProposal'] ?? null);
+        /** @var array<string, mixed>|null $chartProposal */
+        $chartProposal = is_array($rawChartProposal) ? $rawChartProposal : null;
+
         if (array_key_exists('proposed_state', $data) && is_array($data['proposed_state'])) {
             $proposedState = $data['proposed_state'];
+        } elseif (array_key_exists('proposed_state', $data)) {
+            $proposedState = [];
         } else {
             $proposedState = array_diff_key($data, array_flip([
                 'proposed_state',
@@ -1413,6 +1706,9 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
                 'proposed_prefill',
                 'response_locale',
                 'responseLocale',
+                'row_drill_down',
+                'chart_proposal',
+                'chartProposal',
                 'explanation',
                 'confidence',
                 'ambiguities',
@@ -1446,13 +1742,18 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
             ? array_values(array_map('strval', $data['ambiguities']))
             : [];
 
-        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+        $usage = $this->normalizeUsage($data['usage'] ?? null);
         $responseLocale = is_string($data['response_locale'] ?? null)
             ? $data['response_locale']
             : (is_string($data['responseLocale'] ?? null) ? $data['responseLocale'] : null);
 
         $rawPrefill = $data['prefill'] ?? $data['proposed_prefill'] ?? null;
         $proposedPrefill = is_array($rawPrefill) ? $rawPrefill : null;
+
+        /** @var array<string, mixed>|null $proposedRowDrillDown */
+        $proposedRowDrillDown = array_key_exists('row_drill_down', $data) && is_array($data['row_drill_down'])
+            ? $data['row_drill_down']
+            : null;
 
         return new AiQueryDriverResponse(
             proposedState: $proposedState,
@@ -1466,6 +1767,8 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
             proposedCompareRows: $proposedCompareRows,
             responseLocale: $responseLocale,
             proposedPrefill: $proposedPrefill,
+            proposedRowDrillDown: $proposedRowDrillDown,
+            chartProposal: $chartProposal,
         );
     }
 
@@ -1489,7 +1792,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
             ? array_values(array_map('strval', $data['suggested_follow_ups']))
             : [];
 
-        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+        $usage = $this->normalizeUsage($data['usage'] ?? null);
         $responseLocale = is_string($data['response_locale'] ?? null)
             ? $data['response_locale']
             : (is_string($data['responseLocale'] ?? null) ? $data['responseLocale'] : null);
@@ -1525,7 +1828,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
             ? array_values(array_map('strval', $data['warnings']))
             : [];
 
-        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+        $usage = $this->normalizeUsage($data['usage'] ?? null);
 
         return new AiImportAssistDriverResponse(
             suggestions: $suggestions,
@@ -1549,7 +1852,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
         $ambiguities = is_array($data['ambiguities'] ?? null)
             ? array_values(array_map('strval', $data['ambiguities']))
             : [];
-        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+        $usage = $this->normalizeUsage($data['usage'] ?? null);
 
         return new AiActionDriverResponse(
             actionKey: is_scalar($data['action_key'] ?? null) ? (string) $data['action_key'] : '',
@@ -1560,6 +1863,38 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
             explanation: is_string($data['explanation'] ?? null) ? $data['explanation'] : 'Proposed action for human confirmation.',
             confidence: is_numeric($data['confidence'] ?? null) ? (float) $data['confidence'] : 1.0,
             ambiguities: $ambiguities,
+            usage: $usage,
+            model: is_string($data['model'] ?? null) ? $data['model'] : null,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function normalizeApprovalTriageResponse(array $data): AiApprovalTriageDriverResponse
+    {
+        /** @var list<string> $bullets */
+        $bullets = is_array($data['bullets'] ?? null)
+            ? array_values(array_map('strval', $data['bullets']))
+            : [];
+
+        /** @var list<array<string, mixed>> $priorityCallouts */
+        $priorityCallouts = is_array($data['priority_callouts'] ?? null)
+            ? array_values(array_filter($data['priority_callouts'], 'is_array'))
+            : [];
+
+        /** @var list<array<string, mixed>> $filterChips */
+        $filterChips = is_array($data['filter_chips'] ?? null)
+            ? array_values(array_filter($data['filter_chips'], 'is_array'))
+            : [];
+
+        $usage = $this->normalizeUsage($data['usage'] ?? null);
+
+        return new AiApprovalTriageDriverResponse(
+            headline: is_string($data['headline'] ?? null) ? $data['headline'] : 'Approval Queue Triage',
+            bullets: $bullets,
+            priorityCallouts: $priorityCallouts,
+            filterChips: $filterChips,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
         );
@@ -1580,7 +1915,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
             ? array_values(array_map('strval', $data['ambiguities']))
             : [];
 
-        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+        $usage = $this->normalizeUsage($data['usage'] ?? null);
 
         return new AiSavedViewDriverResponse(
             operation: is_string($data['operation'] ?? null) ? $data['operation'] : 'create',
@@ -1621,7 +1956,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
         $ambiguities = is_array($data['ambiguities'] ?? null)
             ? array_values(array_map('strval', $data['ambiguities']))
             : [];
-        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+        $usage = $this->normalizeUsage($data['usage'] ?? null);
 
         return new AiBatchEditDriverResponse(
             targetScope: $targetScope,
@@ -1654,7 +1989,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
             ? $data['summary']
             : ($status === 'clean' ? 'No outliers detected.' : 'Detected potential data-quality anomalies.');
 
-        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+        $usage = $this->normalizeUsage($data['usage'] ?? null);
 
         return new AiOutlierInvestigationDriverResponse(
             status: $status,
@@ -1688,7 +2023,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
             ? array_values(array_map('strval', $data['ambiguities']))
             : [];
 
-        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+        $usage = $this->normalizeUsage($data['usage'] ?? null);
 
         return new AiFormattingDriverResponse(
             proposedRules: $proposedRules,
@@ -1716,7 +2051,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
             ? array_values(array_map('strval', $data['ambiguities']))
             : [];
 
-        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+        $usage = $this->normalizeUsage($data['usage'] ?? null);
 
         return new AiFormulaDriverResponse(
             label: is_string($data['label'] ?? null) ? $data['label'] : 'Formula',
@@ -1761,7 +2096,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
             ? array_values(array_map('strval', $data['ambiguities']))
             : [];
 
-        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+        $usage = $this->normalizeUsage($data['usage'] ?? null);
 
         return new AiWhatIfSimulationDriverResponse(
             targetColumn: is_string($data['target_column'] ?? null) ? $data['target_column'] : '',
@@ -1809,7 +2144,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
             ? array_values(array_map('strval', $data['warnings']))
             : [];
 
-        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+        $usage = $this->normalizeUsage($data['usage'] ?? null);
 
         return new AiQuickCreateDriverResponse(
             extractedValues: $extractedValues,
@@ -1817,6 +2152,46 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
             explanation: $explanation,
             confidence: $confidence,
             warnings: $warnings,
+            usage: $usage,
+            model: is_string($data['model'] ?? null) ? $data['model'] : null,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function normalizeDiagnosticResponse(array $data): AiDiagnosticIntentDriverResponse
+    {
+        $lookup = [];
+
+        if (is_array($data['lookup'] ?? null)) {
+            foreach ($data['lookup'] as $clause) {
+                if (! is_array($clause)) {
+                    continue;
+                }
+
+                $col = is_string($clause['column'] ?? null) ? trim($clause['column']) : '';
+                $op = is_string($clause['operator'] ?? null) ? strtolower(trim($clause['operator'])) : 'eq';
+                $val = is_scalar($clause['value'] ?? null) ? trim((string) $clause['value']) : '';
+
+                if ($col !== '' && $val !== '') {
+                    $lookup[] = [
+                        'column' => $col,
+                        'operator' => in_array($op, ['eq', 'contains', 'starts_with'], true) ? $op : 'eq',
+                        'value' => $val,
+                    ];
+                }
+            }
+        }
+
+        $usage = $this->normalizeUsage($data['usage'] ?? null);
+
+        return new AiDiagnosticIntentDriverResponse(
+            mode: is_string($data['mode'] ?? null) ? $data['mode'] : 'missing_record',
+            lookup: $lookup,
+            actionKey: is_string($data['action_key'] ?? null) && $data['action_key'] !== '' ? $data['action_key'] : null,
+            actionScope: is_string($data['action_scope'] ?? null) && $data['action_scope'] !== '' ? $data['action_scope'] : null,
+            confidence: is_numeric($data['confidence'] ?? null) ? (float) $data['confidence'] : 1.0,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
         );
@@ -1844,5 +2219,50 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, OutlierI
         if (is_array($columns['widths'] ?? null)) {
             Assert::assertArrayNotHasKey($columnKey, $columns['widths'], "Column [{$columnKey}] must be excluded from {$contextLabel}.columns.widths.");
         }
+    }
+
+    private function normalizeUsage(mixed $raw): ?AiTokenUsage
+    {
+        if ($raw instanceof AiTokenUsage) {
+            return $raw;
+        }
+
+        if (! is_array($raw) || $raw === []) {
+            return null;
+        }
+
+        $input = is_numeric($raw['input_tokens'] ?? null)
+            ? max(0, (int) $raw['input_tokens'])
+            : (is_numeric($raw['prompt_tokens'] ?? null) ? max(0, (int) $raw['prompt_tokens']) : 0);
+
+        $output = is_numeric($raw['output_tokens'] ?? null)
+            ? max(0, (int) $raw['output_tokens'])
+            : (is_numeric($raw['completion_tokens'] ?? null) ? max(0, (int) $raw['completion_tokens']) : 0);
+
+        $thought = is_numeric($raw['thought_tokens'] ?? null)
+            ? max(0, (int) $raw['thought_tokens'])
+            : 0;
+
+        $cached = is_numeric($raw['cached_tokens'] ?? null)
+            ? max(0, (int) $raw['cached_tokens'])
+            : 0;
+
+        $total = is_numeric($raw['total_tokens'] ?? null)
+            ? max(0, (int) $raw['total_tokens'])
+            : ($input + $output + $thought);
+
+        $cost = is_numeric($raw['estimated_cost_usd'] ?? null)
+            ? (float) $raw['estimated_cost_usd']
+            : null;
+
+        return new AiTokenUsage(
+            inputTokens: $input,
+            outputTokens: $output,
+            totalTokens: $total,
+            estimatedCostUsd: $cost,
+            thoughtTokens: $thought,
+            cachedTokens: $cached,
+            estimated: (bool) ($raw['estimated'] ?? false),
+        );
     }
 }

@@ -79,6 +79,7 @@ import {
     cloneQueryState,
     isEmptyFilterValue,
     resetFingerprint,
+    toNonPaginatedQueryState,
 } from '../utils/queryState'
 import { sanitizeSafeUrl } from '../utils/url'
 import {
@@ -98,6 +99,12 @@ import type {
     RowPinningUndoSnapshot,
     EvaluatedRowFormatting,
     FormattingEvalContext,
+    ComposedAiChartEntry,
+    CreateShareableSnapshotOptions,
+    RowDrillDownExecution,
+    RowDrillDownExecutionResult,
+    RowDrillDownFocusTarget,
+    RowDrillDownUndoSnapshot,
     SaveViewInput,
     ServerTableColumnMeta,
     ServerTableFeatures,
@@ -129,6 +136,10 @@ import type { TransportConnection } from '../types/transport'
 import type {
     BatchComponentInteractionResponse,
     ConditionalFormattingRule,
+    AiChartPreviewPayload,
+    AiChartProposalSpec,
+    AiChartType,
+    AuditAiBriefCopyResponse,
     CreateSnapshotResponse,
     DeleteViewResponse,
     FilterOptionsResponse,
@@ -310,6 +321,9 @@ export function useServerTable<
     const loadingDetailKeys = shallowRef<ReadonlySet<string>>(new Set())
     const detailErrors = shallowRef<Record<string, string>>({})
     const activeDrawerRowKey = shallowRef<string | null>(null)
+    const detailFocusTarget = shallowRef<RowDrillDownFocusTarget | null>(null)
+    const drillDownRowCache = shallowRef<Record<string, TableRow<TCells>>>({})
+    const explicitLinkBusRow = shallowRef<TableRow<TCells> | null>(null)
     const detailControllers = new Map<string, AbortController>()
 
     const filterOptionsCache = shallowRef<Record<string, readonly FilterOption[]>>({})
@@ -335,6 +349,21 @@ export function useServerTable<
         initialSnapshot.schema.charts_enabled &&
             Object.keys(initialSnapshot.charts ?? {}).length > 0,
     )
+    const composedCharts = shallowRef<readonly ComposedAiChartEntry[]>([])
+    const resolvedFingerprintByPreview = new WeakMap<AiChartPreviewPayload, string>()
+    let chartRefreshEpoch = 0
+    const chartAffectingFingerprint = computed<string>(() =>
+        JSON.stringify({
+            search: queryState.value.search,
+            filters: queryState.value.filters,
+            tab: queryState.value.tab,
+            filter_presets: queryState.value.filter_presets,
+            group_by: queryState.value.group_by,
+            date_start: queryState.value.date_start ?? null,
+            date_end: queryState.value.date_end ?? null,
+            date_period: queryState.value.date_period ?? null,
+        }),
+    )
     const isCommandPaletteOpen = shallowRef(false)
     const localOrderedKeys = shallowRef<readonly string[] | null>(null)
     const isReordering = shallowRef(false)
@@ -354,6 +383,11 @@ export function useServerTable<
     let flashTimer: ReturnType<typeof setTimeout> | undefined
     let highlightTimer: ReturnType<typeof setTimeout> | undefined
     let hasPublishedLinkSelection = false
+    let lastDrillDownViaFallbackDrawer = false
+    let skipLinkWatchSnapshot: {
+        selectedKey: string | null
+        focusedKey: string | null
+    } | null = null
     let prevRowSnapshots =
         options.flashUpdatedRows === false
             ? new Map<string, string>()
@@ -1141,6 +1175,8 @@ export function useServerTable<
                 manuallyUnpinnedKeys.clear()
                 rowPinning.value = extractInitialRowPinning(nextInitial.data)
                 pinnedRowCache.value = extractInitialPinnedRowCache(nextInitial.data)
+                composedCharts.value = []
+                chartRefreshEpoch++
             }
             prevRowSnapshots =
                 options.flashUpdatedRows === false
@@ -1447,7 +1483,8 @@ export function useServerTable<
             return
         }
 
-        const existingRow = rows.value.find((row) => row._key === rowKey)
+        const existingRow =
+            rows.value.find((row) => row._key === rowKey) ?? drillDownRowCache.value[rowKey]
         const cached = rowDetailsCache.value[rowKey]
         const isVersionStale = isRowDetailVersionMismatch(cached, existingRow?._version ?? null)
         if (!force && cached !== undefined && !isVersionStale) {
@@ -1487,7 +1524,9 @@ export function useServerTable<
                 return
             }
             if (!bypassCache && connection.fetchRowDetails) {
-                const latestRow = rows.value.find((row) => row._key === rowKey)
+                const latestRow =
+                    rows.value.find((row) => row._key === rowKey) ??
+                    drillDownRowCache.value[rowKey]
                 if (isRowDetailVersionMismatch(detail, latestRow?._version ?? null)) {
                     detail = await connection.fetchRowDetails(url, controller.signal, { force: true })
                     if (detailControllers.get(rowKey) !== controller) {
@@ -1891,9 +1930,21 @@ export function useServerTable<
         }
     }
 
+    let linkedTargetsTableName = ''
+    let linkedTargetsCache: ReturnType<typeof tableLinkBus.getLinkedTargets> | null = null
+    const getLinkedTargetTables = (): readonly string[] => {
+        const name = liveSchema.value.name
+        if (linkedTargetsCache === null || linkedTargetsTableName !== name) {
+            linkedTargetsTableName = name
+            linkedTargetsCache = tableLinkBus.getLinkedTargets(name)
+        }
+        return linkedTargetsCache.value
+    }
+
     const ai = useTableAi<TCells>({
         schema,
         endpoints,
+        schemaHash,
         queryState: readonlyQueryState,
         httpClient,
         transport: resolvedTransport,
@@ -1905,8 +1956,27 @@ export function useServerTable<
         applyRowPinningBatch,
         restoreRowPinningSnapshot,
         openCompareModal: tableActions.openCompareModal,
+        applySelectionPatch: tableActions.applySelectionPatch,
         getImportMapping: () => tableImport.importState.value.mapping,
         setImportMapping: tableImport.setImportMapping,
+        getLinkedTargetTables,
+        captureRowDrillDownSnapshot: () => captureRowDrillDownSnapshot(),
+        executeRowDrillDown: (input) => executeRowDrillDown(input),
+        restoreRowDrillDownSnapshot: (snapshot) => restoreRowDrillDownSnapshot(snapshot),
+        getChartSnapshot: () => ({
+            composedCharts: composedCharts.value,
+            isChartsExpanded: isChartsExpanded.value,
+        }),
+        applyChartSnapshot: (snapshot) => {
+            const currentFingerprint = chartAffectingFingerprint.value
+            for (const entry of snapshot.composedCharts) {
+                if (!resolvedFingerprintByPreview.has(entry.preview)) {
+                    resolvedFingerprintByPreview.set(entry.preview, currentFingerprint)
+                }
+            }
+            composedCharts.value = snapshot.composedCharts
+            isChartsExpanded.value = snapshot.isChartsExpanded
+        },
         getSelection: () => ({
             keys: tableActions.selectedKeys.value,
             excluded_keys: tableActions.excludedKeys.value,
@@ -1950,6 +2020,22 @@ export function useServerTable<
         getQuickCreateErrors: () => tableActions.quickCreateErrors.value,
         applyQuickCreatePrefill: tableActions.applyQuickCreatePrefill,
         pluginTranslator: pluginContext.t,
+        createBriefSnapshot: (state) =>
+            createShareableSnapshot({ copy: false, state, source: 'ai_brief' }),
+        auditBriefCopy: ({ format, includedSnapshot, snapshotId }) => {
+            const setEndpoint = liveEndpoints.value.set
+            if (!setEndpoint) {
+                return
+            }
+            void resolvedTransport
+                .mutateSet<AuditAiBriefCopyResponse>(setEndpoint, {
+                    operation: 'audit_ai_brief_copy',
+                    format,
+                    included_snapshot: includedSnapshot,
+                    snapshot_id: snapshotId,
+                })
+                .catch(() => {})
+        },
         onError: options.onError,
     })
     resetAiFormattingState = ai.resetFormattingState
@@ -1972,6 +2058,55 @@ export function useServerTable<
         batchEditing.discardAiStagedChanges()
         ai.clearAiBatchEdit()
     }
+
+    watch(
+        [chartAffectingFingerprint, isChartsExpanded],
+        ([fingerprint, expanded]) => {
+            if (!expanded || composedCharts.value.length === 0) {
+                return
+            }
+            const staleEntries = composedCharts.value.filter(
+                (entry) => resolvedFingerprintByPreview.get(entry.preview) !== fingerprint,
+            )
+            if (staleEntries.length === 0) {
+                return
+            }
+            const epoch = ++chartRefreshEpoch
+            const staleKeys = new Set(staleEntries.map((entry) => entry.spec.key))
+            composedCharts.value = composedCharts.value.map((entry) =>
+                staleKeys.has(entry.spec.key) ? { ...entry, isRefreshing: true } : entry,
+            )
+            const targetState = toNonPaginatedQueryState(queryState.value)
+
+            for (const entry of staleEntries) {
+                const originalKey = entry.spec.key
+                void ai.resolveChartForState(entry.spec, targetState).then((resolved) => {
+                    if (epoch !== chartRefreshEpoch) {
+                        return
+                    }
+                    if (!resolved) {
+                        composedCharts.value = composedCharts.value.map((current) =>
+                            current.spec.key === originalKey && current.isRefreshing
+                                ? { spec: current.spec, preview: current.preview }
+                                : current,
+                        )
+                        return
+                    }
+                    const nextSpec: AiChartProposalSpec = {
+                        ...resolved.chart_proposal,
+                        key: originalKey,
+                    }
+                    resolvedFingerprintByPreview.set(resolved.chart_preview, fingerprint)
+                    composedCharts.value = composedCharts.value.map((current) =>
+                        current.spec.key === originalKey
+                            ? { spec: nextSpec, preview: resolved.chart_preview }
+                            : current,
+                    )
+                })
+            }
+        },
+        { flush: 'post' },
+    )
 
     watch(error, (nextErr) => {
         if (nextErr) {
@@ -3289,31 +3424,72 @@ export function useServerTable<
         }
     }
 
-    async function createShareableSnapshot(): Promise<CreateSnapshotResponse | null> {
+    function clonePartialQueryState(state: Partial<TableQueryState>): Partial<TableQueryState> {
+        return {
+            ...(state.page !== undefined ? { page: state.page } : {}),
+            ...(state.cursor !== undefined ? { cursor: state.cursor } : {}),
+            ...(state.per_page !== undefined ? { per_page: state.per_page } : {}),
+            ...(state.sort !== undefined
+                ? { sort: state.sort.map((clause) => ({ ...clause })) }
+                : {}),
+            ...(state.search !== undefined ? { search: state.search } : {}),
+            ...(state.filters !== undefined ? { filters: { ...state.filters } } : {}),
+            ...(state.tab !== undefined ? { tab: state.tab } : {}),
+            ...(state.filter_presets !== undefined
+                ? { filter_presets: [...state.filter_presets] }
+                : {}),
+            ...(state.group_by !== undefined ? { group_by: state.group_by } : {}),
+            ...(state.view !== undefined ? { view: state.view } : {}),
+            ...(state.mode !== undefined ? { mode: state.mode } : {}),
+            ...(state.now !== undefined ? { now: state.now } : {}),
+            ...(state.timezone !== undefined ? { timezone: state.timezone } : {}),
+            ...(state.date_start !== undefined ? { date_start: state.date_start } : {}),
+            ...(state.date_end !== undefined ? { date_end: state.date_end } : {}),
+            ...(state.date_period !== undefined ? { date_period: state.date_period } : {}),
+        }
+    }
+
+    async function createShareableSnapshot(
+        snapshotOptions?: CreateShareableSnapshotOptions,
+    ): Promise<CreateSnapshotResponse | null> {
         const setEndpoint = liveEndpoints.value.set
         if (!liveSchema.value.capabilities.shareable_snapshots || !setEndpoint) {
             return null
         }
 
-        viewError.value = null
+        const shouldCopy = snapshotOptions?.copy ?? true
+        const targetState = snapshotOptions?.state
+            ? clonePartialQueryState(snapshotOptions.state)
+            : cloneQueryState(queryState.value)
+        const isAiBriefSource = snapshotOptions?.source === 'ai_brief'
+
+        if (!isAiBriefSource) {
+            viewError.value = null
+        }
         try {
             const response = await resolvedTransport.mutateSet<CreateSnapshotResponse>(
                 setEndpoint,
                 {
                     operation: 'create_snapshot',
-                    state: cloneQueryState(queryState.value),
+                    state: targetState,
+                    ...(snapshotOptions?.source ? { source: snapshotOptions.source } : {}),
                 },
                 { idempotencyKey: generateIdempotencyKey() },
             )
-            const safeUrl = sanitizeSafeUrl(response.url)
-            if (safeUrl) {
-                await copyTextToClipboard(safeUrl)
+            if (shouldCopy) {
+                const safeUrl = sanitizeSafeUrl(response.url)
+                if (safeUrl) {
+                    await copyTextToClipboard(safeUrl)
+                }
             }
             return response
         } catch (err) {
+            const errorObj = err instanceof Error ? err : new Error(String(err))
             lastViewMutationError = err
-            viewError.value = err instanceof Error ? err.message : String(err)
-            options.onError?.(err instanceof Error ? err : new Error(viewError.value))
+            if (!isAiBriefSource) {
+                viewError.value = errorObj.message
+            }
+            options.onError?.(errorObj)
             return null
         }
     }
@@ -3379,9 +3555,30 @@ export function useServerTable<
 
     watch(
         () => [tableActions.selectedRowsOnPage.value, focusedRowKey.value] as const,
-        ([selectedRows, focusedKey]) => {
+        ([selectedRows, focusedKey], [prevSelectedRows]) => {
             const tableName = liveSchema.value.name
+            const currentSelectedKey = selectedRows[0]?._key ?? null
+            if (
+                skipLinkWatchSnapshot !== null &&
+                skipLinkWatchSnapshot.selectedKey === currentSelectedKey &&
+                skipLinkWatchSnapshot.focusedKey === focusedKey
+            ) {
+                skipLinkWatchSnapshot = null
+                return
+            }
+            skipLinkWatchSnapshot = null
+
+            const prevSelectedKey = prevSelectedRows?.[0]?._key ?? null
+            const selectionChanged = currentSelectedKey !== prevSelectedKey
+
             if (selectedRows.length > 0 && selectedRows[0]) {
+                if (explicitLinkBusRow.value !== null) {
+                    if (selectedRows[0]._key !== explicitLinkBusRow.value._key) {
+                        explicitLinkBusRow.value = null
+                    } else if (!selectionChanged) {
+                        return
+                    }
+                }
                 tableLinkBus.publish(tableName, selectedRows[0])
                 hasPublishedLinkSelection = true
                 return
@@ -3389,10 +3586,19 @@ export function useServerTable<
             if (focusedKey !== null) {
                 const focused = rows.value.find((row) => row._key === focusedKey) ?? null
                 if (focused) {
+                    if (
+                        explicitLinkBusRow.value !== null &&
+                        focused._key !== explicitLinkBusRow.value._key
+                    ) {
+                        explicitLinkBusRow.value = null
+                    }
                     tableLinkBus.publish(tableName, focused)
                     hasPublishedLinkSelection = true
                     return
                 }
+            }
+            if (explicitLinkBusRow.value !== null) {
+                return
             }
             if (hasPublishedLinkSelection) {
                 tableLinkBus.clear(tableName)
@@ -3410,16 +3616,9 @@ export function useServerTable<
             .map(([key]) => key)
     })
 
-    async function toggleRowExpanded(rowKey: string): Promise<void> {
+    function expandRowOnly(rowKey: string): void {
         const currentExpanded = expanded.value === true ? {} : { ...expanded.value }
-        const willExpand = currentExpanded[rowKey] !== true
-
-        if (!willExpand) {
-            delete currentExpanded[rowKey]
-            expanded.value = currentExpanded
-            if (liveSchema.value.lock_config) {
-                void rowLocking.releaseRowLock(rowKey)
-            }
+        if (expanded.value === true || currentExpanded[rowKey] === true) {
             return
         }
 
@@ -3439,6 +3638,25 @@ export function useServerTable<
         if (liveSchema.value.lock_config) {
             void rowLocking.acquireRowLock(rowKey)
         }
+    }
+
+    async function toggleRowExpanded(rowKey: string): Promise<void> {
+        const currentExpanded = expanded.value === true ? {} : { ...expanded.value }
+        const willExpand = currentExpanded[rowKey] !== true
+
+        if (!willExpand) {
+            delete currentExpanded[rowKey]
+            expanded.value = currentExpanded
+            if (detailFocusTarget.value?.rowKey === rowKey) {
+                detailFocusTarget.value = null
+            }
+            if (liveSchema.value.lock_config) {
+                void rowLocking.releaseRowLock(rowKey)
+            }
+            return
+        }
+
+        expandRowOnly(rowKey)
 
         if (liveEndpoints.value.row_details) {
             await fetchRowDetailsInternal(rowKey, false, false)
@@ -3452,6 +3670,9 @@ export function useServerTable<
             }
         }
         expanded.value = {}
+        if (activeDrawerRowKey.value === null) {
+            detailFocusTarget.value = null
+        }
     }
 
     async function openRowDrawer(rowKey: string): Promise<void> {
@@ -3471,8 +3692,159 @@ export function useServerTable<
     function closeRowDrawer(): void {
         const prevKey = activeDrawerRowKey.value
         activeDrawerRowKey.value = null
+        if (prevKey !== null && detailFocusTarget.value?.rowKey === prevKey) {
+            detailFocusTarget.value = null
+        }
         if (prevKey !== null && liveSchema.value.lock_config) {
             void rowLocking.releaseRowLock(prevKey)
+        }
+    }
+
+    function captureRowDrillDownSnapshot(): RowDrillDownUndoSnapshot<TCells> {
+        return {
+            expanded:
+                typeof expanded.value === 'boolean' ? expanded.value : { ...expanded.value },
+            activeDrawerRowKey: activeDrawerRowKey.value,
+            focusedRowKey: focusedRowKey.value,
+            detailFocusTarget: detailFocusTarget.value
+                ? { ...detailFocusTarget.value }
+                : null,
+            linkBusSelection: tableLinkBus.getCurrentSelection(liveSchema.value.name),
+            explicitLinkBusRow: explicitLinkBusRow.value,
+            openedViaFallbackDrawer: lastDrillDownViaFallbackDrawer,
+        }
+    }
+
+    async function executeRowDrillDown(
+        input: RowDrillDownExecution<TCells>,
+    ): Promise<RowDrillDownExecutionResult> {
+        drillDownRowCache.value = {
+            ...drillDownRowCache.value,
+            [input.rowKey]: input.row,
+        }
+
+        const isOnPage = rows.value.some((r) => r._key === input.rowKey)
+        let openedDetail = false
+        let openedMode: 'inline' | 'slide_over' | null = null
+        let openedViaFallbackDrawer = false
+        let publishedLinkBus = false
+        let linkedTargets: readonly string[] = []
+        let detailPromise: Promise<void> | null = null
+
+        if (input.action === 'open_detail' || input.action === 'both') {
+            detailFocusTarget.value = {
+                rowKey: input.rowKey,
+                detailTab: input.detailTab ?? null,
+                subTableKey: input.subTableKey ?? null,
+            }
+
+            const configuredPresentation =
+                input.presentation ??
+                liveSchema.value.row_component?.presentation ??
+                (liveSchema.value.row_component?.props?.['presentation'] as
+                    | 'inline'
+                    | 'slide_over'
+                    | undefined) ??
+                'inline'
+
+            if (configuredPresentation === 'slide_over' || !isOnPage) {
+                openedDetail = true
+                openedMode = 'slide_over'
+                openedViaFallbackDrawer = configuredPresentation === 'inline' && !isOnPage
+                detailPromise = openRowDrawer(input.rowKey)
+            } else {
+                openedDetail = true
+                openedMode = 'inline'
+                openedViaFallbackDrawer = false
+                expandRowOnly(input.rowKey)
+                highlightedRowKey.value = input.rowKey
+                if (liveEndpoints.value.row_details) {
+                    detailPromise = fetchRowDetailsInternal(input.rowKey, false, false)
+                }
+            }
+        }
+
+        if (input.action === 'focus_link_bus' || input.action === 'both') {
+            explicitLinkBusRow.value = input.row
+            if (isOnPage) {
+                focusedRowKey.value = input.rowKey
+                highlightedRowKey.value = input.rowKey
+            } else {
+                focusedRowKey.value = null
+            }
+            tableLinkBus.publish(liveSchema.value.name, input.row)
+            hasPublishedLinkSelection = true
+            skipLinkWatchSnapshot = {
+                selectedKey: tableActions.selectedRowsOnPage.value[0]?._key ?? null,
+                focusedKey: focusedRowKey.value,
+            }
+            publishedLinkBus = true
+            linkedTargets = getLinkedTargetTables()
+        }
+
+        lastDrillDownViaFallbackDrawer = openedViaFallbackDrawer
+
+        if (detailPromise !== null) {
+            await detailPromise
+        }
+
+        return {
+            openedDetail,
+            openedMode,
+            openedViaFallbackDrawer,
+            publishedLinkBus,
+            linkedTargets,
+        }
+    }
+
+    function restoreRowDrillDownSnapshot(snapshot: RowDrillDownUndoSnapshot<TCells>): void {
+        if (liveSchema.value.lock_config) {
+            const snapshotExpandedSet =
+                snapshot.expanded === true
+                    ? null
+                    : new Set(
+                          Object.entries(snapshot.expanded)
+                              .filter(([, isOpen]) => isOpen === true)
+                              .map(([key]) => key),
+                      )
+            const currentDrawer = activeDrawerRowKey.value
+            if (
+                currentDrawer !== null &&
+                currentDrawer !== snapshot.activeDrawerRowKey &&
+                !(snapshotExpandedSet?.has(currentDrawer) ?? false)
+            ) {
+                void rowLocking.releaseRowLock(currentDrawer)
+            }
+            for (const key of expandedRowKeys.value) {
+                const staysExpanded =
+                    snapshot.expanded === true || (snapshotExpandedSet?.has(key) ?? false)
+                if (!staysExpanded && key !== snapshot.activeDrawerRowKey) {
+                    void rowLocking.releaseRowLock(key)
+                }
+            }
+        }
+
+        activeDrawerRowKey.value = snapshot.activeDrawerRowKey
+        expanded.value =
+            typeof snapshot.expanded === 'boolean' ? snapshot.expanded : { ...snapshot.expanded }
+        focusedRowKey.value = snapshot.focusedRowKey
+        detailFocusTarget.value = snapshot.detailFocusTarget
+            ? { ...snapshot.detailFocusTarget }
+            : null
+        explicitLinkBusRow.value = snapshot.explicitLinkBusRow
+        lastDrillDownViaFallbackDrawer = snapshot.openedViaFallbackDrawer
+        highlightedRowKey.value = null
+        clearHighlightTimer()
+
+        tableLinkBus.restoreSelection(liveSchema.value.name, snapshot.linkBusSelection)
+        hasPublishedLinkSelection =
+            snapshot.linkBusSelection !== null &&
+            (snapshot.focusedRowKey !== null ||
+                snapshot.explicitLinkBusRow !== null ||
+                tableActions.selectedRowsOnPage.value.length > 0)
+        skipLinkWatchSnapshot = {
+            selectedKey: tableActions.selectedRowsOnPage.value[0]?._key ?? null,
+            focusedKey: focusedRowKey.value,
         }
     }
 
@@ -3732,6 +4104,12 @@ export function useServerTable<
     }
 
     function setFocusedRow(rowKey: string | null): void {
+        if (
+            explicitLinkBusRow.value !== null &&
+            rowKey !== explicitLinkBusRow.value._key
+        ) {
+            explicitLinkBusRow.value = null
+        }
         focusedRowKey.value = rowKey
     }
 
@@ -4243,6 +4621,58 @@ export function useServerTable<
         if (liveSchema.value.charts_enabled) {
             await connection.refresh({ include: activeInclude.value })
         }
+    }
+
+    function removeComposedChart(key: string): void {
+        const next = composedCharts.value.filter((entry) => entry.spec.key !== key)
+        if (next.length === composedCharts.value.length) {
+            return
+        }
+        composedCharts.value = next
+        if (next.length === 0 && !liveSchema.value.charts_enabled) {
+            isChartsExpanded.value = false
+        }
+    }
+
+    async function updateComposedChartType(
+        key: string,
+        nextType: AiChartType | 'pie',
+    ): Promise<void> {
+        const target = composedCharts.value.find((entry) => entry.spec.key === key)
+        if (!target) {
+            return
+        }
+        const targetSpec: AiChartProposalSpec = {
+            ...target.spec,
+            chart_type: nextType === 'pie' ? 'donut' : nextType,
+            pie_style: nextType === 'pie',
+        }
+        composedCharts.value = composedCharts.value.map((entry) =>
+            entry.spec.key === key ? { ...entry, isRefreshing: true } : entry,
+        )
+        const fingerprint = chartAffectingFingerprint.value
+        const resolved = await ai.resolveChartForState(
+            targetSpec,
+            toNonPaginatedQueryState(queryState.value),
+        )
+        if (!resolved) {
+            composedCharts.value = composedCharts.value.map((entry) =>
+                entry.spec.key === key && entry.isRefreshing
+                    ? { spec: entry.spec, preview: entry.preview }
+                    : entry,
+            )
+            return
+        }
+        const updatedSpec: AiChartProposalSpec = {
+            ...resolved.chart_proposal,
+            key,
+        }
+        resolvedFingerprintByPreview.set(resolved.chart_preview, fingerprint)
+        composedCharts.value = composedCharts.value.map((entry) =>
+            entry.spec.key === key
+                ? { spec: updatedSpec, preview: resolved.chart_preview }
+                : entry,
+        )
     }
 
     const activeFilterPresets = computed<readonly string[]>(() => queryState.value.filter_presets)
@@ -4777,8 +5207,11 @@ export function useServerTable<
         setGroupBy,
         groups,
         charts,
+        composedCharts: composedCharts as Readonly<Ref<readonly ComposedAiChartEntry[]>>,
         isChartsExpanded: isChartsExpanded as Readonly<Ref<boolean>>,
         toggleCharts,
+        removeComposedChart,
+        updateComposedChartType,
         activeFilterPresets,
         toggleFilterPreset,
         isBatchEditMode: batchEditing.isBatchEditMode,
@@ -4821,6 +5254,8 @@ export function useServerTable<
         compareModalOptions: tableActions.compareModalOptions,
         openCompareModal: tableActions.openCompareModal,
         closeCompareModal: tableActions.closeCompareModal,
+        detailFocusTarget: detailFocusTarget as Readonly<Ref<RowDrillDownFocusTarget | null>>,
+        drillDownRowCache: drillDownRowCache as Readonly<Ref<Record<string, TableRow<TCells>>>>,
         virtualWindow,
         scrollToRow,
         remeasure,

@@ -489,6 +489,72 @@ describe('FEAT-19 AI Workflow Pre-Fill Frontend', () => {
             expect(table.ai.pendingAlertPrefill.value).toBeNull()
         })
 
+        it('does not wipe active filters, sort, or search on a merge_mode replace prefill-only proposal', async () => {
+            const transport = createMockTransport()
+            const prefillOnlyProposal = makeExportProposal({
+                patch: {},
+                applied_chips: [],
+                explanation: 'Export current filtered and sorted orders as CSV.',
+                prefill: {
+                    kind: 'export',
+                    chips: [{ key: 'format', label: 'Format', value_label: 'CSV' }],
+                    export: { format: 'csv', scope: 'filtered' },
+                },
+            })
+
+            const { client } = createStubHttpClient(() => ({
+                status: 200,
+                headers: {},
+                data: prefillOnlyProposal,
+            }))
+
+            const payload = createPrefillEnabledPayload({
+                schema: {
+                    ai: {
+                        merge_mode: 'replace',
+                    },
+                },
+                state: {
+                    page: 2,
+                    search: 'priority',
+                    filters: { status: 'completed', currency: 'EUR' },
+                    sort: [{ column: 'total_cents', direction: 'desc' }],
+                },
+            })
+
+            const { table } = createScopedTable(payload, {
+                transport,
+                httpClient: client,
+                syncUrl: false,
+            })
+
+            const initialState = JSON.parse(JSON.stringify(table.queryState.value))
+
+            await table.ai.submitAiQuery('export current view as csv', { mergeMode: 'replace' })
+            const staged = table.ai.applyAiProposalAndStagePrefill()
+            await flushPromises()
+
+            expect(staged?.kind).toBe('export')
+            expect(table.ai.pendingExportPrefill.value).toEqual({
+                format: 'csv',
+                scope: 'filtered',
+            })
+            expect(table.queryState.value).toEqual(initialState)
+            expect(table.queryState.value.filters).toEqual({
+                status: 'completed',
+                currency: 'EUR',
+            })
+            expect(table.queryState.value.sort).toEqual([
+                { column: 'total_cents', direction: 'desc' },
+            ])
+            expect(table.queryState.value.search).toBe('priority')
+            expect(table.ai.previousStateSnapshot.value).toBeNull()
+            expect(table.ai.queryStatus.value).toBe('idle')
+            expect(transport.getCalls).toHaveLength(0)
+
+            table.ai.clearPendingPrefill('export')
+        })
+
         it('forwards xlsx_layout in useTableExport only when provided', async () => {
             const transport = createMockTransport()
             const blob = new Blob(['ok'], { type: 'application/octet-stream' })

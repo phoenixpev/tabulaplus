@@ -8,6 +8,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 use ReflectionProperty;
 use Tabula\AbstractTable;
 use Tabula\Actions\ActionField;
@@ -38,6 +39,8 @@ use Tabula\Columns\NumberColumn;
 use Tabula\Columns\SumColumn;
 use Tabula\Columns\TextColumn;
 use Tabula\Components\CellComponent;
+use Tabula\Components\Cells\ActionButtonCell;
+use Tabula\Components\Cells\AvatarCell;
 use Tabula\Components\Cells\BooleanCell;
 use Tabula\Components\Cells\CheckboxCell;
 use Tabula\Components\Cells\DateCell;
@@ -53,9 +56,16 @@ use Tabula\Components\Cells\ProgressCell;
 use Tabula\Components\Cells\SelectCell;
 use Tabula\Components\Cells\TagListCell;
 use Tabula\Components\Cells\ToggleCell;
+use Tabula\Components\Cells\TruncatedTextCell;
 use Tabula\Components\ComponentInteraction;
+use Tabula\Components\CustomCell;
+use Tabula\Components\ExpandableRow;
+use Tabula\Contracts\DataSourceCapabilities;
 use Tabula\Contracts\PreferenceStore;
+use Tabula\DataSources\EloquentDataSource;
+use Tabula\DataSources\QueryBuilderDataSource;
 use Tabula\Drivers\Preferences\PreferenceManager;
+use Tabula\Enums\ChartType;
 use Tabula\Enums\WrapMode;
 use Tabula\Filters\CallbackFilter;
 use Tabula\Filters\DateRangeFilter;
@@ -135,19 +145,24 @@ final class AiSchemaSanitizer
 
     /**
      * @param  AbstractTable<mixed>  $table
+     * @param  list<string>  $clientLinkedTables
      */
     public function buildSchema(
         AbstractTable $table,
         TableConfig $config,
         AiConfig $aiConfig,
         Request $request,
-        bool|string|null $queryEnabled = null,
+        bool|string|array|null $queryEnabled = null,
         AiCompareRowsSettings|false|null $compareSettings = false,
         string $intent = 'auto',
+        array $clientLinkedTables = [],
     ): AiTableSchema {
         self::$requestSchemaCache ??= new WeakMap;
 
-        if (is_string($queryEnabled)) {
+        if (is_array($queryEnabled)) {
+            $clientLinkedTables = $queryEnabled;
+            $queryEnabled = null;
+        } elseif (is_string($queryEnabled)) {
             $intent = $queryEnabled;
             $queryEnabled = null;
         }
@@ -178,6 +193,34 @@ final class AiSchemaSanitizer
                 $resolvedCompareSettings->compareColumns !== null ? implode('|', $resolvedCompareSettings->compareColumns) : '*',
             ])
             : '0';
+
+        $sanitizedClientLinkedTables = $this->sanitizeClientLinkedTables($clientLinkedTables);
+        $rowComponent = $table->rowComponent();
+        $hasExpandableRow = $rowComponent instanceof ExpandableRow;
+        $linkBusMode = $aiConfig->getRowDrillDownLinkBusMode();
+        $mergedLinkedTables = $this->mergeLinkedTables(
+            $aiConfig->getRowDrillDownLinkedTables(),
+            $sanitizedClientLinkedTables,
+            $linkBusMode,
+        );
+        $hasLinkBus = match ($linkBusMode) {
+            'disabled' => false,
+            'enabled' => true,
+            default => $mergedLinkedTables !== [],
+        };
+
+        $drillDownAuthorized = $aiConfig->allowsRowDrillDown()
+            && ($hasExpandableRow || $hasLinkBus)
+            && PolicyResolver::authorizeAi($aiConfig, 'row_drill_down', $table, $config, $request);
+
+        $effectiveCanOpenDetail = $drillDownAuthorized && $hasExpandableRow;
+        $effectiveCanFocusLinkBus = $drillDownAuthorized && $hasLinkBus;
+        $effectiveRowDrillDown = $effectiveCanOpenDetail || $effectiveCanFocusLinkBus;
+
+        $detailPresentation = $effectiveCanOpenDetail ? $rowComponent->getPresentation()->value : null;
+        $detailTabs = $effectiveCanOpenDetail ? $this->toOptionList($aiConfig->getRowDrillDownDetailTabs()) : [];
+        $subTables = $effectiveCanOpenDetail ? $this->toOptionList($aiConfig->getRowDrillDownSubTables()) : [];
+        $linkedTables = $effectiveCanFocusLinkBus ? $mergedLinkedTables : [];
 
         [$baseCacheKey, $locale, $timezone] = $this->resolveRequestCacheIdentity($table, $config, $aiConfig, $request);
         $currentDate = CarbonImmutable::now($timezone)->toDateString();
@@ -220,6 +263,14 @@ final class AiSchemaSanitizer
             $viewNavigationEnabled ? 'vn1' : 'vn0',
             $compareSig,
             $normalizedIntent,
+            $effectiveCanOpenDetail ? '1' : '0',
+            $effectiveCanFocusLinkBus ? '1' : '0',
+            (string) ($detailPresentation ?? ''),
+            json_encode($detailTabs, JSON_THROW_ON_ERROR),
+            json_encode($subTables, JSON_THROW_ON_ERROR),
+            json_encode($linkedTables, JSON_THROW_ON_ERROR),
+            implode(',', $sanitizedClientLinkedTables),
+            (string) ContainerConfig::int('tabula.charts.max_buckets', 60, min: 1),
         ]);
 
         $bucket = self::$requestSchemaCache[$request] ?? [];
@@ -232,6 +283,8 @@ final class AiSchemaSanitizer
         $sensitiveAttributes = $targets['attributes'];
         $excludedColumns = array_fill_keys($aiConfig->getExcludedColumns(), true);
         $excludedFilters = array_flip($aiConfig->getExcludedFilters());
+        $chartComposerEnabled = AiChartCapabilityGate::isEnabled($table, $config, $aiConfig, $request, $builder);
+        $excludedChartColumns = $chartComposerEnabled ? array_flip($aiConfig->getExcludedChartColumns()) : [];
 
         $columns = [];
         $sortableColumns = [];
@@ -242,6 +295,8 @@ final class AiSchemaSanitizer
         $firstExposedWrap = null;
         $hiddenColumns = [];
         $visibleColumnMap = [];
+        /** @var list<Column<mixed>> $chartCandidateColumns */
+        $chartCandidateColumns = [];
 
         foreach ($builder->columns() as $column) {
             if (! $column->isVisible($request)) {
@@ -335,6 +390,10 @@ final class AiSchemaSanitizer
             if ($column->isSortable()) {
                 $sortableColumns[] = $colKey;
             }
+
+            if ($chartComposerEnabled) {
+                $chartCandidateColumns[] = $column;
+            }
         }
 
         $columnSets = [];
@@ -363,6 +422,8 @@ final class AiSchemaSanitizer
         }
 
         $filters = [];
+        /** @var array<string, string> $filterKeysByColumn */
+        $filterKeysByColumn = [];
 
         foreach ($builder->filters() as $filter) {
             if (! $filter->isVisible($request)) {
@@ -377,6 +438,21 @@ final class AiSchemaSanitizer
 
             if ($sanitizedFilter !== null) {
                 $filters[] = $sanitizedFilter;
+
+                if ($chartComposerEnabled && ! ($filter instanceof QueryBuilderFilter)) {
+                    $fTarget = $filter->getJsonPath() !== null
+                        ? (string) $filter->getJsonPath()
+                        : $filter->getColumn();
+                    $prefer = $filter instanceof SelectFilter && ! $filter->isMultiple();
+
+                    if ($fTarget !== '' && (! isset($filterKeysByColumn[$fTarget]) || $prefer)) {
+                        $filterKeysByColumn[$fTarget] = $filter->getKey();
+                    }
+
+                    if (! isset($filterKeysByColumn[$filter->getKey()]) || $prefer) {
+                        $filterKeysByColumn[$filter->getKey()] = $filter->getKey();
+                    }
+                }
             }
         }
 
@@ -412,6 +488,8 @@ final class AiSchemaSanitizer
         }
 
         $groupByOptions = [];
+        /** @var list<RowGroup> $authorizedRowGroups */
+        $authorizedRowGroups = [];
 
         foreach ($builder->groupByOptions() as $group) {
             if (! $group instanceof RowGroup || ! $group->isAuthorized($request)) {
@@ -430,6 +508,10 @@ final class AiSchemaSanitizer
                 'key' => $group->getKey(),
                 'label' => $group->getLabel(),
             ];
+
+            if ($chartComposerEnabled) {
+                $authorizedRowGroups[] = $group;
+            }
         }
 
         $viewModes = [];
@@ -558,6 +640,13 @@ final class AiSchemaSanitizer
         }
 
         $multiLanguageEnabled = $aiConfig->allowsMultiLanguage();
+
+        $chartDimensions = [];
+        $chartMetrics = [];
+        $allowedChartTypes = [];
+        $maxChartBuckets = 25;
+        $allowSeriesBreakdown = true;
+
         $hashPayload = [
             'table_name' => $table->name(),
             'locale' => $locale,
@@ -646,6 +735,44 @@ final class AiSchemaSanitizer
             $hashPayload['table_dir'] = $tableDirection;
         }
 
+        if ($effectiveRowDrillDown) {
+            $hashPayload['row_drill_down'] = [
+                'can_open_detail' => $effectiveCanOpenDetail,
+                'can_focus_link_bus' => $effectiveCanFocusLinkBus,
+                'presentation' => $detailPresentation,
+                'detail_tabs' => $detailTabs,
+                'sub_tables' => $subTables,
+                'linked_tables' => $linkedTables,
+            ];
+        }
+
+        if ($chartComposerEnabled) {
+            [$chartDimensions, $chartMetrics] = $this->extractChartMetadata(
+                table: $table,
+                candidateColumns: $chartCandidateColumns,
+                authorizedRowGroups: $authorizedRowGroups,
+                filterKeysByColumn: $filterKeysByColumn,
+                sensitiveKeys: $sensitiveKeys,
+                sensitiveAttributes: $sensitiveAttributes,
+                excludedColumns: $excludedColumns,
+                excludedChartColumns: $excludedChartColumns,
+            );
+            $allowedChartTypes = array_values(array_map(
+                static fn (ChartType $t): string => $t->value,
+                $aiConfig->getChartTypes(),
+            ));
+            $globalMaxBuckets = ContainerConfig::int('tabula.charts.max_buckets', 60, min: 1);
+            $maxChartBuckets = max(1, min($aiConfig->getMaxChartBuckets(), $globalMaxBuckets));
+            $allowSeriesBreakdown = $aiConfig->allowsSeriesBreakdown();
+
+            $hashPayload['chart_composer_enabled'] = true;
+            $hashPayload['chart_dimensions'] = $chartDimensions;
+            $hashPayload['chart_metrics'] = $chartMetrics;
+            $hashPayload['allowed_chart_types'] = $allowedChartTypes;
+            $hashPayload['max_chart_buckets'] = $maxChartBuckets;
+            $hashPayload['allow_series_breakdown'] = $allowSeriesBreakdown;
+        }
+
         $schemaHash = hash('sha256', json_encode($hashPayload, JSON_THROW_ON_ERROR));
 
         $schema = new AiTableSchema(
@@ -693,6 +820,19 @@ final class AiSchemaSanitizer
             alertPrefillSchema: $alertPrefillSchema,
             viewNavigationEnabled: $viewNavigationEnabled,
             viewOptionSchemas: $viewOptionSchemas,
+            rowDrillDownEnabled: $effectiveRowDrillDown,
+            canOpenDetail: $effectiveCanOpenDetail,
+            canFocusLinkBus: $effectiveCanFocusLinkBus,
+            detailPresentation: $detailPresentation,
+            detailTabs: $detailTabs,
+            subTables: $subTables,
+            linkedTables: $linkedTables,
+            chartComposerEnabled: $chartComposerEnabled,
+            chartDimensions: $chartDimensions,
+            chartMetrics: $chartMetrics,
+            allowedChartTypes: $allowedChartTypes,
+            maxChartBuckets: $maxChartBuckets,
+            allowSeriesBreakdown: $allowSeriesBreakdown,
         );
 
         $bucket = self::$requestSchemaCache[$request] ?? [];
@@ -2351,7 +2491,7 @@ final class AiSchemaSanitizer
             return 'array';
         }
 
-        if ($column instanceof BooleanColumn || $component instanceof ToggleCell || $component instanceof CheckboxCell) {
+        if ($column instanceof BooleanColumn || $component instanceof BooleanCell || $component instanceof ToggleCell || $component instanceof CheckboxCell) {
             return 'boolean';
         }
 
@@ -2550,6 +2690,318 @@ final class AiSchemaSanitizer
         }
 
         return null;
+    }
+
+    /**
+     * @param  list<string>  $clientLinkedTables
+     * @return list<string>
+     */
+    private function sanitizeClientLinkedTables(array $clientLinkedTables): array
+    {
+        $sanitized = [];
+
+        foreach ($clientLinkedTables as $slug) {
+            if (! is_string($slug)) {
+                continue;
+            }
+
+            $clean = trim($slug);
+
+            if ($clean === '' || preg_match('/^[a-zA-Z0-9_-]{1,64}$/', $clean) !== 1) {
+                continue;
+            }
+
+            if (! in_array($clean, $sanitized, true)) {
+                $sanitized[] = $clean;
+            }
+
+            if (count($sanitized) >= 10) {
+                break;
+            }
+        }
+
+        return $sanitized;
+    }
+
+    /**
+     * @param  array<string, string>  $serverLinkedTables
+     * @param  list<string>  $clientLinkedTables
+     * @return list<array{key: string, label: string}>
+     */
+    private function mergeLinkedTables(array $serverLinkedTables, array $clientLinkedTables, string $linkBusMode): array
+    {
+        if ($linkBusMode === 'disabled') {
+            return [];
+        }
+
+        $merged = [];
+        $seen = [];
+
+        foreach ($serverLinkedTables as $key => $label) {
+            $merged[] = ['key' => $key, 'label' => $label];
+            $seen[$key] = true;
+
+            if (count($merged) >= 12) {
+                return $merged;
+            }
+        }
+
+        foreach ($clientLinkedTables as $slug) {
+            if (isset($seen[$slug])) {
+                continue;
+            }
+
+            $seen[$slug] = true;
+            $merged[] = ['key' => $slug, 'label' => Str::headline($slug)];
+
+            if (count($merged) >= 12) {
+                break;
+            }
+        }
+
+        return $merged;
+    }
+
+    /**
+     * @param  array<string, string>  $map
+     * @return list<array{key: string, label: string}>
+     */
+    private function toOptionList(array $map): array
+    {
+        $options = [];
+
+        foreach ($map as $key => $label) {
+            $options[] = ['key' => $key, 'label' => $label];
+        }
+
+        return $options;
+    }
+
+    /**
+     * Extract actor-authorized, sensitivity-stripped, queryable chart dimensions and metrics.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  list<Column<mixed>>  $candidateColumns
+     * @param  list<RowGroup>  $authorizedRowGroups
+     * @param  array<string, string>  $filterKeysByColumn
+     * @param  array<string, true>  $sensitiveKeys
+     * @param  array<string, true>  $sensitiveAttributes
+     * @param  array<string, int|string>  $excludedColumns
+     * @param  array<string, int|string>  $excludedChartColumns
+     * @return array{
+     *     0: list<array{
+     *         key: string,
+     *         label: string,
+     *         kind: 'date'|'enum'|'boolean'|'category',
+     *         supports_date_bucket: bool,
+     *         supports_series: bool,
+     *         matching_row_group_key: string|null,
+     *     }>,
+     *     1: list<array{
+     *         key: string,
+     *         label: string,
+     *         type: 'number'|'money',
+     *         unit: string|null,
+     *         currency: string|null,
+     *         currency_column: string|null,
+     *         multi_currency: bool,
+     *         currency_filter_key: string|null,
+     *     }>,
+     * }
+     */
+    private function extractChartMetadata(
+        AbstractTable $table,
+        array $candidateColumns,
+        array $authorizedRowGroups,
+        array $filterKeysByColumn,
+        array $sensitiveKeys,
+        array $sensitiveAttributes,
+        array $excludedColumns,
+        array $excludedChartColumns,
+    ): array {
+        $dataSource = $table->dataSource();
+        $caps = $dataSource?->capabilities() ?? DataSourceCapabilities::all();
+        $isSqlSource = $dataSource === null
+            || $dataSource instanceof EloquentDataSource
+            || $dataSource instanceof QueryBuilderDataSource;
+        $isEloquentSource = $dataSource === null || $dataSource instanceof EloquentDataSource;
+
+        $rowGroupByColumn = [];
+
+        foreach ($authorizedRowGroups as $group) {
+            $gKey = $group->getKey();
+            $gCol = $group->getColumn();
+
+            if (isset($excludedChartColumns[$gKey]) || isset($excludedChartColumns[$gCol])) {
+                continue;
+            }
+
+            $rowGroupByColumn[$gCol] ??= $gKey;
+            $rowGroupByColumn[$gKey] ??= $gKey;
+
+            if ($group->getJsonPath() !== null) {
+                $rowGroupByColumn[(string) $group->getJsonPath()] ??= $gKey;
+            }
+        }
+
+        $dimensions = [];
+        $metrics = [];
+        $representedTargets = [];
+
+        foreach ($candidateColumns as $column) {
+            $colKey = $column->getKey();
+            $attr = $column->getAttribute();
+            $jsonPath = $column->getJsonPath();
+
+            if (isset($excludedChartColumns[$colKey])
+                || isset($excludedChartColumns[$attr])
+                || isset($excludedColumns[$attr])
+                || TableQueryEngine::matchesSensitiveTarget($colKey, $sensitiveAttributes)
+                || TableQueryEngine::matchesSensitiveTarget($attr, $sensitiveAttributes)
+                || TableQueryEngine::matchesSensitiveTarget($jsonPath, $sensitiveAttributes)) {
+                continue;
+            }
+
+            $component = $column->getComponent();
+
+            if ($component instanceof ActionButtonCell
+                || $component instanceof AvatarCell
+                || $component instanceof TagListCell
+                || $component instanceof TruncatedTextCell
+                || $component instanceof CustomCell) {
+                continue;
+            }
+
+            if (! $this->isQueryableForChart($column, $isSqlSource, $isEloquentSource, $caps->jsonPaths)) {
+                continue;
+            }
+
+            if ($column instanceof MoneyColumn || $component instanceof MoneyCell) {
+                /** @var MoneyCell<mixed> $moneyCell */
+                $moneyCell = $component;
+                $currencyCol = $moneyCell->getCurrencyColumn();
+
+                if ($currencyCol !== null && (
+                    isset($sensitiveKeys[$currencyCol])
+                    || TableQueryEngine::matchesSensitiveTarget($currencyCol, $sensitiveAttributes)
+                    || isset($excludedColumns[$currencyCol])
+                )) {
+                    continue;
+                }
+
+                $metrics[] = [
+                    'key' => $colKey,
+                    'label' => $column->getLabel(),
+                    'type' => 'money',
+                    'unit' => $column->getUnit(),
+                    'currency' => $currencyCol === null ? strtoupper($moneyCell->getCurrency()) : null,
+                    'currency_column' => $currencyCol,
+                    'multi_currency' => $currencyCol !== null,
+                    'currency_filter_key' => $currencyCol !== null ? ($filterKeysByColumn[$currencyCol] ?? null) : null,
+                ];
+
+                continue;
+            }
+
+            if ($column instanceof NumberColumn
+                || $component instanceof NumberCell
+                || $component instanceof ProgressCell
+                || ($column instanceof ComputedColumn && $column->getSelectRaw() !== null)) {
+                $metrics[] = [
+                    'key' => $colKey,
+                    'label' => $column->getLabel(),
+                    'type' => 'number',
+                    'unit' => $column->getUnit(),
+                    'currency' => null,
+                    'currency_column' => null,
+                    'multi_currency' => false,
+                    'currency_filter_key' => null,
+                ];
+
+                continue;
+            }
+
+            $kind = match (true) {
+                $column instanceof DateColumn || $component instanceof DateCell => 'date',
+                $column instanceof EnumColumn || $component instanceof EnumCell => 'enum',
+                $column instanceof BooleanColumn || $component instanceof BooleanCell || $component instanceof ToggleCell || $component instanceof CheckboxCell => 'boolean',
+                default => 'category',
+            };
+
+            $matchingGroupKey = $rowGroupByColumn[$attr]
+                ?? $rowGroupByColumn[$colKey]
+                ?? ($jsonPath !== null ? ($rowGroupByColumn[$jsonPath] ?? null) : null);
+
+            $dimensions[] = [
+                'key' => $colKey,
+                'label' => $column->getLabel(),
+                'kind' => $kind,
+                'supports_date_bucket' => $kind === 'date',
+                'supports_series' => $kind !== 'date',
+                'matching_row_group_key' => $matchingGroupKey,
+            ];
+
+            $representedTargets[$colKey] = true;
+            $representedTargets[$attr] = true;
+
+            if ($jsonPath !== null) {
+                $representedTargets[$jsonPath] = true;
+            }
+        }
+
+        foreach ($authorizedRowGroups as $group) {
+            $gKey = $group->getKey();
+            $gCol = $group->getColumn();
+            $gJsonPath = $group->getJsonPath();
+
+            if (isset($excludedChartColumns[$gKey])
+                || isset($excludedChartColumns[$gCol])
+                || ($gJsonPath !== null && isset($excludedChartColumns[$gJsonPath]))) {
+                continue;
+            }
+
+            if (isset($representedTargets[$gKey]) || isset($representedTargets[$gCol])) {
+                continue;
+            }
+
+            if ($gJsonPath !== null && isset($representedTargets[$gJsonPath])) {
+                continue;
+            }
+
+            if ($gJsonPath !== null) {
+                if (! $caps->jsonPaths) {
+                    continue;
+                }
+            } elseif ($isSqlSource) {
+                if (str_contains($gCol, '.') || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $gCol) !== 1) {
+                    continue;
+                }
+            } elseif (preg_match('/^[A-Za-z_][A-Za-z0-9_.]*$/', $gCol) !== 1) {
+                continue;
+            }
+
+            $groupKind = $group->getDateBucket() !== null
+                ? 'date'
+                : ($group->getEnumClass() !== null ? 'enum' : 'category');
+
+            $dimensions[] = [
+                'key' => $gKey,
+                'label' => $group->getLabel(),
+                'kind' => $groupKind,
+                'supports_date_bucket' => $groupKind === 'date',
+                'supports_series' => $groupKind !== 'date',
+                'matching_row_group_key' => $gKey,
+            ];
+
+            $representedTargets[$gKey] = true;
+            $representedTargets[$gCol] = true;
+
+            if ($gJsonPath !== null) {
+                $representedTargets[$gJsonPath] = true;
+            }
+        }
+
+        return [$dimensions, $metrics];
     }
 
     /**
@@ -2886,5 +3338,39 @@ final class AiSchemaSanitizer
         $clean = trim($this->stripControlBytes($value));
 
         return $clean !== '' ? mb_substr($clean, 0, $maxLength) : null;
+    }
+
+    /**
+     * @param  Column<mixed>  $column
+     */
+    private function isQueryableForChart(
+        Column $column,
+        bool $isSqlSource,
+        bool $isEloquentSource,
+        bool $supportsJsonPaths,
+    ): bool {
+        if ($column->isRelationAggregate()) {
+            return false;
+        }
+
+        if ($column instanceof ComputedColumn) {
+            return $isEloquentSource && $column->getSelectRaw() !== null;
+        }
+
+        if ($column->hasJsonPath()) {
+            return $supportsJsonPaths;
+        }
+
+        if ($column->getValueResolver() !== null) {
+            return false;
+        }
+
+        $attr = $column->getAttribute();
+
+        if ($isSqlSource) {
+            return ! str_contains($attr, '.') && preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $attr) === 1;
+        }
+
+        return preg_match('/^[A-Za-z_][A-Za-z0-9_.]*$/', $attr) === 1;
     }
 }

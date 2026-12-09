@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace Tabula\Views;
 
+use Carbon\CarbonImmutable;
+use DateTimeZone;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
 use Tabula\Filters\Filter;
+use Tabula\Query\DateWindowResolver;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\Views\Modes\TableViewMode;
+use Throwable;
 
 /**
  * Immutable saved/preset/shared view representation with schema migration and pruning helpers.
@@ -228,6 +232,10 @@ final readonly class SavedViewData
             $sanitized['mode'] = $state['mode'];
         }
 
+        foreach (self::sanitizeDateWindow($state, $config, $request ?? $builder?->request()) as $dateKey => $dateValue) {
+            $sanitized[$dateKey] = $dateValue;
+        }
+
         if (isset($state['columns']) && is_array($state['columns'])) {
             $cols = [];
 
@@ -341,6 +349,107 @@ final readonly class SavedViewData
             'can_edit' => $this->canEdit,
             'state' => $this->state,
         ];
+    }
+
+    /**
+     * Validate and normalize date_start, date_end (with date_end >= date_start), and date_period.
+     *
+     * @param  array<string, mixed>  $state
+     * @return array<string, string>
+     */
+    private static function sanitizeDateWindow(array $state, TableConfig $config, ?Request $request): array
+    {
+        $timezone = self::resolveTimezone($config, $request ?? Request::create('/'));
+        $rawStart = self::pickDateInput($state, 'date_start', 'calendar_start');
+        $rawEnd = self::pickDateInput($state, 'date_end', 'calendar_end');
+
+        $parsedStart = self::parseValidDate($rawStart, $timezone);
+        $parsedEnd = self::parseValidDate($rawEnd, $timezone);
+
+        $window = [];
+
+        if ($parsedStart !== null) {
+            $window['date_start'] = $parsedStart->toDateString();
+        }
+
+        if ($parsedEnd !== null && ($parsedStart === null || ! $parsedEnd->lt($parsedStart))) {
+            $window['date_end'] = $parsedEnd->toDateString();
+        }
+
+        if (isset($state['date_period']) && is_string($state['date_period'])) {
+            $period = strtolower(trim($state['date_period']));
+
+            if (in_array($period, DateWindowResolver::PERIODS, true)) {
+                $window['date_period'] = $period;
+            }
+        }
+
+        return $window;
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     */
+    private static function pickDateInput(array $state, string $primary, string $fallback): ?string
+    {
+        if (array_key_exists($primary, $state) && $state[$primary] !== null && $state[$primary] !== '') {
+            return is_string($state[$primary]) ? $state[$primary] : null;
+        }
+
+        if (array_key_exists($fallback, $state) && $state[$fallback] !== null && $state[$fallback] !== '') {
+            return is_string($state[$fallback]) ? $state[$fallback] : null;
+        }
+
+        return null;
+    }
+
+    private static function parseValidDate(?string $raw, string $timezone): ?CarbonImmutable
+    {
+        if ($raw === null) {
+            return null;
+        }
+
+        $trimmed = trim($raw);
+
+        if ($trimmed === '' || preg_match('/[\x00-\x1F\x7F]/', $trimmed) === 1 || strtotime($trimmed) === false) {
+            return null;
+        }
+
+        $parsed = date_parse($trimmed);
+
+        if (
+            ! is_int($parsed['year'] ?? null)
+            || ! is_int($parsed['month'] ?? null)
+            || ! is_int($parsed['day'] ?? null)
+            || ($parsed['error_count'] ?? 0) > 0
+            || ($parsed['warning_count'] ?? 0) > 0
+            || ! checkdate($parsed['month'], $parsed['day'], $parsed['year'])
+        ) {
+            return null;
+        }
+
+        try {
+            return CarbonImmutable::parse($trimmed, $timezone)->setTimezone($timezone);
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    private static function resolveTimezone(TableConfig $config, Request $request): string
+    {
+        $rawTimezone = $config->resolveTimezone($request);
+
+        if ($rawTimezone === '') {
+            return 'UTC';
+        }
+
+        try {
+            new DateTimeZone($rawTimezone);
+
+            return $rawTimezone;
+        } catch (Throwable) {
+            return 'UTC';
+        }
     }
 
     /**

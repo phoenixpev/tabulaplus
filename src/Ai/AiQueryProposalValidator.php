@@ -11,11 +11,14 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Tabula\AbstractTable;
+use Tabula\Ai\DTO\AiChartProposal;
 use Tabula\Ai\DTO\AiCompareRowsSettings;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Columns\Column;
+use Tabula\Enums\Aggregate;
+use Tabula\Enums\DateBucket;
 use Tabula\Enums\TableDensity;
 use Tabula\Enums\WrapMode;
 use Tabula\Exceptions\AiProposalException;
@@ -127,15 +130,27 @@ final class AiQueryProposalValidator
 
     private readonly AiPrefillProposalValidator $prefillValidator;
 
+    private readonly AiProposalFieldSanitizer $fieldSanitizer;
+
+    private readonly AiRowDrillDownProposalValidator $drillDownValidator;
+
+    private readonly AiChartProposalValidator $chartProposalValidator;
+
     public function __construct(
         private readonly TableRequestValidator $requestValidator,
         ?AiRowPinProposalValidator $rowPinValidator = null,
         ?AiCompareRowsProposalValidator $compareValidator = null,
         ?AiPrefillProposalValidator $prefillValidator = null,
+        ?AiRowDrillDownProposalValidator $drillDownValidator = null,
+        ?AiProposalFieldSanitizer $fieldSanitizer = null,
+        ?AiChartProposalValidator $chartProposalValidator = null,
     ) {
         $this->rowPinValidator = $rowPinValidator ?? new AiRowPinProposalValidator($this->requestValidator);
         $this->compareValidator = $compareValidator ?? new AiCompareRowsProposalValidator($this->requestValidator);
         $this->prefillValidator = $prefillValidator ?? new AiPrefillProposalValidator;
+        $this->fieldSanitizer = $fieldSanitizer ?? new AiProposalFieldSanitizer;
+        $this->drillDownValidator = $drillDownValidator ?? new AiRowDrillDownProposalValidator($this->requestValidator, $this->fieldSanitizer);
+        $this->chartProposalValidator = $chartProposalValidator ?? new AiChartProposalValidator;
     }
 
     /**
@@ -296,7 +311,29 @@ final class AiQueryProposalValidator
             }
         }
 
-        $allowEmptyFallback = $uiPatch !== [] || $rowPinRule !== null || $compareRowsRule !== null || $prefill !== null;
+        $rowDrillDownRule = $this->drillDownValidator->validate(
+            table: $table,
+            config: $config,
+            schema: $schema,
+            rawDrillDown: $response->proposedRowDrillDown,
+            request: $request,
+            droppedFields: $droppedFields,
+            ambiguities: $ambiguities,
+        );
+
+        $chartProposal = $this->chartProposalValidator->validate(
+            schema: $schema,
+            rawProposal: $response->chartProposal,
+            droppedFields: $droppedFields,
+            ambiguities: $ambiguities,
+        );
+
+        $allowEmptyFallback = $uiPatch !== []
+            || $rowPinRule !== null
+            || $compareRowsRule !== null
+            || $prefill !== null
+            || $rowDrillDownRule !== null
+            || $chartProposal !== null;
 
         $baseState = ($mergeMode === 'merge' || $patch === [] || $allowEmptyFallback)
             ? $this->sanitizeBaseState($table, $config, $currentState, $request, $schema->viewNavigationEnabled)
@@ -460,6 +497,18 @@ final class AiQueryProposalValidator
             ];
         }
 
+        if ($chartProposal !== null) {
+            $dimLabels = self::mapLabels($schema->chartDimensions);
+            $metricLabels = self::mapLabels($schema->chartMetrics);
+
+            $appliedChips[] = [
+                'type' => 'chart',
+                'key' => $chartProposal->key,
+                'label' => self::translateChip('ai.chip_chart', [], $schema->locale, 'Chart'),
+                'value_label' => $this->formatChartChipLabel($chartProposal, $dimLabels, $metricLabels),
+            ];
+        }
+
         $proposalLocale = $aiConfig->allowsMultiLanguage() ? $effectiveResponseLocale : null;
         $proposalDir = $proposalLocale !== null ? $effectiveResponseDir : null;
 
@@ -481,6 +530,8 @@ final class AiQueryProposalValidator
             responseLocale: $proposalLocale,
             responseDir: $proposalDir,
             prefill: $prefill,
+            rowDrillDownRule: $rowDrillDownRule,
+            chartProposal: $chartProposal,
         );
     }
 
@@ -1442,13 +1493,6 @@ final class AiQueryProposalValidator
         }
     }
 
-    /**
-     * @param  AbstractTable<mixed>  $table
-     * @param  array<string, mixed>  $baseState
-     * @param  array<string, mixed>  $patch
-     * @param  list<string>  $droppedFields
-     * @param  list<string>  $ambiguities
-     */
     private function validateIteratively(
         AbstractTable $table,
         TableConfig $strictConfig,
@@ -4290,6 +4334,43 @@ final class AiQueryProposalValidator
         }
 
         return array_values(array_unique($validPresets));
+    }
+
+    /**
+     * @param  array<string, string>  $dimLabels
+     * @param  array<string, string>  $metricLabels
+     */
+    private function formatChartChipLabel(
+        AiChartProposal $proposal,
+        array $dimLabels,
+        array $metricLabels,
+    ): string {
+        $typeLabel = $proposal->pieStyle ? 'Pie' : ucfirst($proposal->chartType->value);
+        $dimLabel = $dimLabels[$proposal->xColumn] ?? Str::headline($proposal->xColumn);
+        $bucketSuffix = $proposal->dateBucket !== null
+            ? ' ('.match ($proposal->dateBucket) {
+                DateBucket::Day => 'Daily',
+                DateBucket::Week => 'Weekly',
+                DateBucket::Month => 'Monthly',
+                DateBucket::Quarter => 'Quarterly',
+                DateBucket::Year => 'Yearly',
+            }.')'
+            : '';
+
+        if ($proposal->aggregate === Aggregate::Count && $proposal->metricColumn === null) {
+            $metricPhrase = "Count by {$dimLabel}{$bucketSuffix}";
+        } else {
+            $aggLabel = ucfirst($proposal->aggregate->value);
+            $metricLabel = $metricLabels[$proposal->metricColumn ?? ''] ?? Str::headline((string) $proposal->metricColumn);
+            $metricPhrase = "{$aggLabel} of {$metricLabel} by {$dimLabel}{$bucketSuffix}";
+        }
+
+        if ($proposal->seriesColumn !== null) {
+            $seriesLabel = $dimLabels[$proposal->seriesColumn] ?? Str::headline($proposal->seriesColumn);
+            $metricPhrase .= " · {$seriesLabel}";
+        }
+
+        return "{$typeLabel} — {$metricPhrase}";
     }
 
     /**

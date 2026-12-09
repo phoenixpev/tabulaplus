@@ -6,6 +6,8 @@ namespace Tabula\Ai\Drivers;
 
 use Tabula\Ai\DTO\AiActionDriverResponse;
 use Tabula\Ai\DTO\AiActionRequest;
+use Tabula\Ai\DTO\AiApprovalTriageDriverResponse;
+use Tabula\Ai\DTO\AiApprovalTriageRequest;
 use Tabula\Ai\DTO\AiBatchEditDriverResponse;
 use Tabula\Ai\DTO\AiBatchEditRequest;
 use Tabula\Ai\DTO\AiFormattingDriverResponse;
@@ -22,6 +24,7 @@ use Tabula\Ai\DTO\AiWhatIfSimulationDriverResponse;
 use Tabula\Ai\DTO\AiWhatIfSimulationRequest;
 use Tabula\Contracts\ConditionalFormattingAiDriver;
 use Tabula\Contracts\TableAiActionDriver;
+use Tabula\Contracts\TableAiApprovalTriageDriver;
 use Tabula\Contracts\TableAiBatchEditDriver;
 use Tabula\Contracts\TableAiFormulaDriver;
 use Tabula\Contracts\TableAiSimulationDriver;
@@ -30,7 +33,7 @@ use Tabula\Exceptions\AiDriverUnavailableException;
 /**
  * Default zero-dependency AI driver throwing AiDriverUnavailableException when no provider is configured.
  */
-final class NullAiDriver implements ConditionalFormattingAiDriver, TableAiActionDriver, TableAiBatchEditDriver, TableAiFormulaDriver, TableAiSimulationDriver
+final class NullAiDriver implements ConditionalFormattingAiDriver, TableAiActionDriver, TableAiApprovalTriageDriver, TableAiBatchEditDriver, TableAiFormulaDriver, TableAiSimulationDriver
 {
     public function translateQuery(AiQueryRequest $request): AiQueryDriverResponse
     {
@@ -68,6 +71,11 @@ final class NullAiDriver implements ConditionalFormattingAiDriver, TableAiAction
     }
 
     public function proposeWhatIfSimulation(AiWhatIfSimulationRequest $request): AiWhatIfSimulationDriverResponse
+    {
+        throw AiDriverUnavailableException::unconfigured('null');
+    }
+
+    public function triageApprovals(AiApprovalTriageRequest $request): AiApprovalTriageDriverResponse
     {
         throw AiDriverUnavailableException::unconfigured('null');
     }

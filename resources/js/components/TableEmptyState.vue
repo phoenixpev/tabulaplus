@@ -10,6 +10,7 @@ const {
     emptyState,
     onClearFilters,
     onTriggerAction = undefined,
+    onOpenDiagnostics = undefined,
     showIcon = false,
     showActions = false,
     innerClass = 'mx-auto max-w-md space-y-2',
@@ -19,6 +20,7 @@ const {
     emptyState: EmptyStateSchema
     onClearFilters: () => void
     onTriggerAction?: ((action: ActionSchema) => void) | undefined
+    onOpenDiagnostics?: (() => void) | undefined
     showIcon?: boolean | undefined
     showActions?: boolean | undefined
     innerClass?: string | undefined
@@ -60,13 +62,22 @@ const plugin = useTabulaContext()
             {{ hasActiveFilters ? emptyState.filtered_description : emptyState.description }}
         </p>
         <template v-if="showActions">
-            <div v-if="hasActiveFilters" class="pt-2">
+            <div v-if="hasActiveFilters" class="flex flex-wrap items-center justify-center gap-2 pt-2">
                 <button
                     type="button"
                     class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle"
                     @click="onClearFilters()"
                 >
                     {{ translate(schema, plugin.t, 'empty.clear_filters') }}
+                </button>
+                <button
+                    v-if="schema.capabilities.ai_diagnostics && onOpenDiagnostics"
+                    type="button"
+                    data-tabula-ai-diagnose-empty
+                    class="inline-flex min-h-9 items-center rounded-md px-2.5 py-1.5 text-xs font-medium text-tabula-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="onOpenDiagnostics()"
+                >
+                    {{ translate(schema, plugin.t, 'ai.diagnose_empty_link') }}
                 </button>
             </div>
             <div

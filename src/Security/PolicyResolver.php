@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Tabula\Security;
 
+use Closure;
+use Illuminate\Auth\Access\Response as AccessResponse;
 use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasOne;
@@ -19,10 +21,14 @@ use ReflectionUnionType;
 use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\QuickCreateConfig;
+use Tabula\Actions\TransitionAction;
 use Tabula\Ai\AiCompareRowsSettingsResolver;
 use Tabula\Ai\AiConfig;
+use Tabula\Ai\Bridges\AiApprovalBridge;
 use Tabula\Ai\ConditionalFormattingBridge;
 use Tabula\Ai\Formulas\AiFormulaBridge;
+use Tabula\Ai\Prompts\AiPromptLibraryManager;
+use Tabula\Ai\Prompts\AiPromptTemplateData;
 use Tabula\Columns\Column;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
@@ -42,6 +48,9 @@ final class PolicyResolver
 {
     /** @var WeakMap<Request, array<string, bool>>|null */
     private static ?WeakMap $memo = null;
+
+    /** @var WeakMap<Request, array<string, array{allowed: bool, message: ?string}>>|null */
+    private static ?WeakMap $inspectMemo = null;
 
     /** @var array<class-string<AbstractTable<mixed>>, bool> */
     private static array $overriddenAuthorizeCache = [];
@@ -145,6 +154,88 @@ final class PolicyResolver
     }
 
     /**
+     * Evaluate action authorization and capture any Laravel Gate Response::deny() message.
+     *
+     * @return array{allowed: bool, message: ?string}
+     */
+    public static function inspectActionAuthorization(
+        Action $action,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $row = null,
+        bool $skipTransitionFromStates = false,
+        bool $skipAuthorizeMany = false,
+    ): array {
+        if ($skipAuthorizeMany) {
+            $hasBoolAuthorize = (bool) Closure::bind(
+                fn (): bool => is_bool($this->authorize),
+                $action,
+                Action::class,
+            )();
+
+            if ($hasBoolAuthorize) {
+                $boolAuthorize = (bool) Closure::bind(
+                    fn (): bool => (bool) $this->authorize,
+                    $action,
+                    Action::class,
+                )();
+
+                if (! $boolAuthorize) {
+                    $actionAuthorized = false;
+                } elseif ($row !== null && ! $skipTransitionFromStates && $action instanceof TransitionAction) {
+                    $actionAuthorized = (bool) Closure::bind(
+                        fn (mixed $item): bool => $this->rowInFromStates($item),
+                        $action,
+                        TransitionAction::class,
+                    )($row);
+                } else {
+                    $actionAuthorized = true;
+                }
+            } else {
+                $actionAuthorized = $skipTransitionFromStates && $action instanceof TransitionAction
+                    ? (bool) Closure::bind(
+                        fn (Request $req, mixed $item): bool => parent::isAuthorized($req, $item),
+                        $action,
+                        TransitionAction::class,
+                    )($request, $row)
+                    : $action->isAuthorized($request, $row);
+            }
+        } else {
+            $actionAuthorized = $skipTransitionFromStates && $action instanceof TransitionAction
+                ? (bool) Closure::bind(
+                    fn (Request $req, mixed $item): bool => parent::isAuthorized($req, $item),
+                    $action,
+                    TransitionAction::class,
+                )($request, $row)
+                : $action->isAuthorized($request, $row);
+        }
+
+        if (! $actionAuthorized) {
+            return ['allowed' => false, 'message' => null];
+        }
+
+        if ($action->hasExplicitAuthorize() || ! $config->usesPolicy()) {
+            return ['allowed' => true, 'message' => null];
+        }
+
+        $ability = $action->getPolicyAbility();
+
+        if ($ability === null) {
+            return ['allowed' => true, 'message' => null];
+        }
+
+        if ($row === null && in_array($ability, ['view', 'update', 'delete', 'restore', 'forceDelete'], true)) {
+            return [
+                'allowed' => self::allowsSchemaLevel($request, $config, $table, $ability),
+                'message' => null,
+            ];
+        }
+
+        return self::inspectAbility($request, $config, $table, $ability, $row);
+    }
+
+    /**
      * @param  Column<mixed>|null  $column
      */
     public static function authorizeInteraction(
@@ -182,7 +273,7 @@ final class PolicyResolver
                     if (self::resolvePolicyBeforeMeta($rootPolicy::class)['exists']) {
                         $before = self::invokePolicyBefore($rootPolicy, $request->user(), $ability);
 
-                        if ($before === false) {
+                        if ($before === false || ($before instanceof AccessResponse && $before->denied())) {
                             return false;
                         }
                     }
@@ -549,6 +640,16 @@ final class PolicyResolver
             }
         }
 
+        if ($capability === 'approval_triage') {
+            if ($request->user() === null) {
+                return false;
+            }
+
+            if (! AiApprovalBridge::isAvailableForTable($table, $config, $aiConfig, $request)) {
+                return false;
+            }
+        }
+
         $capabilityAuth = $aiConfig->isCapabilityAuthorized($capability, $request);
 
         if ($capabilityAuth !== null) {
@@ -578,6 +679,10 @@ final class PolicyResolver
                 'alert_prefill' => 'aiAlertPrefill',
                 'outlier_investigation' => 'aiOutlierInvestigation',
                 'what_if_simulation' => 'aiWhatIfSimulation',
+                'row_drill_down' => 'aiRowDrillDown',
+                'approval_triage' => 'aiApprovalTriage',
+                'diagnostics' => 'aiDiagnostics',
+                'chart_composer' => 'aiChartComposer',
                 default => null,
             };
 
@@ -671,6 +776,75 @@ final class PolicyResolver
         return ! method_exists($alertConfig, 'isAuthorized') || (bool) $alertConfig->isAuthorized($request);
     }
 
+    public static function authorizeAiPromptLibrary(
+        AiConfig $aiConfig,
+        string $ability,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        ?AiPromptTemplateData $template = null,
+    ): bool {
+        if (! $aiConfig->allowsPromptLibrary()) {
+            return false;
+        }
+
+        if (! self::authorizeAi($aiConfig, 'query', $table, $config, $request)
+            && ! self::authorizeAi($aiConfig, 'summarize', $table, $config, $request)) {
+            return false;
+        }
+
+        if (! in_array($ability, ['list', 'create', 'update', 'delete', 'share'], true)) {
+            return false;
+        }
+
+        if ($ability !== 'list' && ! $aiConfig->allowsSavedPrompts()) {
+            return false;
+        }
+
+        if ($ability === 'share' && ! $aiConfig->allowsSharedPrompts()) {
+            return false;
+        }
+
+        if (in_array($ability, ['update', 'delete'], true) && $template !== null) {
+            if ($template->source === 'code') {
+                return false;
+            }
+
+            $container = Container::getInstance();
+            $manager = $container->bound(AiPromptLibraryManager::class)
+                ? $container->make(AiPromptLibraryManager::class)
+                : new AiPromptLibraryManager;
+
+            if (! $manager->isTemplateOwner($template, $request)) {
+                if ($template->scope !== 'team' || ! $aiConfig->canManageSharedPrompts($request)) {
+                    return false;
+                }
+            }
+        }
+
+        $explicitAbility = $aiConfig->isPromptLibraryAbilityAuthorized($ability, $request);
+
+        if ($explicitAbility !== null) {
+            return $explicitAbility;
+        }
+
+        if ($aiConfig->hasExplicitAuthorize()) {
+            return $aiConfig->isAuthorized($request);
+        }
+
+        if ($config->usesPolicy()) {
+            $policyAbility = match ($ability) {
+                'list' => 'aiPromptLibraryView',
+                'create', 'update', 'delete' => 'aiPromptLibraryManage',
+                'share' => 'aiPromptLibraryShare',
+            };
+
+            return self::allows($request, $config, $table, $policyAbility);
+        }
+
+        return $aiConfig->isAuthorized($request);
+    }
+
     public static function authorizeReorder(
         AbstractTable $table,
         TableConfig $config,
@@ -684,6 +858,28 @@ final class PolicyResolver
 
         if ($config->usesPolicy()) {
             return self::allowsSchemaLevel($request, $config, $table, 'update');
+        }
+
+        return true;
+    }
+
+    public static function authorizeShareableSnapshot(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if (! $config->allowsShareableSnapshots()) {
+            return false;
+        }
+
+        $auth = $config->getShareableSnapshotAuthorize();
+
+        if ($auth !== null) {
+            return (bool) $auth($request);
+        }
+
+        if ($config->usesPolicy()) {
+            return self::allows($request, $config, $table, 'createSnapshot');
         }
 
         return true;
@@ -844,6 +1040,10 @@ final class PolicyResolver
                     if (is_bool($before)) {
                         return $before;
                     }
+
+                    if ($before instanceof AccessResponse) {
+                        return $before->allowed();
+                    }
                 }
 
                 return true;
@@ -851,6 +1051,72 @@ final class PolicyResolver
         }
 
         return self::allows($request, $config, $table, $ability);
+    }
+
+    /**
+     * @return array{allowed: bool, message: ?string}
+     */
+    private static function inspectAbility(
+        Request $request,
+        TableConfig $config,
+        AbstractTable $table,
+        string $ability,
+        mixed $model = null,
+    ): array {
+        if (! $config->usesPolicy()) {
+            return ['allowed' => true, 'message' => null];
+        }
+
+        if ($model instanceof Model) {
+            $modelClass = $model::class;
+        } else {
+            [$modelClass, $failed] = self::resolveModelClass($table);
+
+            if ($failed) {
+                return ['allowed' => false, 'message' => null];
+            }
+        }
+
+        $explicitPolicyClass = $config->getPolicyClass();
+        $hasExplicitPolicy = is_string($explicitPolicyClass) && $explicitPolicyClass !== '';
+
+        if ($modelClass === null && ! $hasExplicitPolicy) {
+            return ['allowed' => false, 'message' => null];
+        }
+
+        $targetId = match (true) {
+            $model instanceof Model => $model::class.':'.(string) ($model->getKey() ?? spl_object_id($model)),
+            is_object($model) => $model::class.':'.spl_object_id($model),
+            $model !== null => 'val:'.hash('sha256', (string) json_encode($model, JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR)),
+            default => (string) ($modelClass ?? $explicitPolicyClass),
+        };
+
+        $policyClass = $hasExplicitPolicy ? $explicitPolicyClass : '';
+        $user = $request->user();
+        $userId = $user !== null && method_exists($user, 'getAuthIdentifier')
+            ? (string) $user->getAuthIdentifier()
+            : 'guest';
+
+        $cacheKey = "{$policyClass}|{$userId}|{$ability}|{$targetId}";
+
+        self::$inspectMemo ??= new WeakMap;
+        $bucket = self::$inspectMemo[$request] ?? [];
+
+        if (array_key_exists($cacheKey, $bucket)) {
+            return $bucket[$cacheKey];
+        }
+
+        $policy = self::resolvePolicyInstance($request, $config, $modelClass);
+        $target = $model ?? $modelClass;
+
+        $result = $policy !== null
+            ? self::inspectPolicyObject($request, $policy, $model, $modelClass, $ability)
+            : self::inspectGateAbility($user, $ability, $target);
+
+        $bucket[$cacheKey] = $result;
+        self::$inspectMemo[$request] = $bucket;
+
+        return $result;
     }
 
     private static function evaluateAbility(
@@ -940,6 +1206,19 @@ final class PolicyResolver
         ?string $modelClass,
         string $ability,
     ): bool {
+        return self::inspectPolicyObject($request, $policy, $model, $modelClass, $ability)['allowed'];
+    }
+
+    /**
+     * @return array{allowed: bool, message: ?string}
+     */
+    private static function inspectPolicyObject(
+        Request $request,
+        object $policy,
+        mixed $model,
+        ?string $modelClass,
+        string $ability,
+    ): array {
         $user = $request->user();
         $target = $model ?? $modelClass;
 
@@ -947,7 +1226,11 @@ final class PolicyResolver
             $before = self::invokePolicyBefore($policy, $user, $ability);
 
             if (is_bool($before)) {
-                return $before;
+                return ['allowed' => $before, 'message' => null];
+            }
+
+            if ($before instanceof AccessResponse) {
+                return self::normalizeAccessResponse($before);
             }
         }
 
@@ -957,6 +1240,7 @@ final class PolicyResolver
                 'import',
                 'scheduleExport',
                 'manageAlerts',
+                'createSnapshot',
                 'aiQuery',
                 'aiSummarize',
                 'aiImportAssist',
@@ -974,16 +1258,56 @@ final class PolicyResolver
                 'aiAlertPrefill',
                 'aiOutlierInvestigation',
                 'aiWhatIfSimulation',
+                'aiRowDrillDown',
+                'aiApprovalTriage',
+                'aiDiagnostics',
+                'aiChartComposer',
+                'aiPromptLibraryView',
+                'aiPromptLibraryManage',
+                'aiPromptLibraryShare',
             ], true)) {
                 return Gate::has($ability)
-                    ? Gate::forUser($user)->allows($ability, $target)
-                    : true;
+                    ? self::inspectGateAbility($user, $ability, $target)
+                    : ['allowed' => true, 'message' => null];
             }
 
-            return Gate::has($ability) && Gate::forUser($user)->allows($ability, $target);
+            return Gate::has($ability)
+                ? self::inspectGateAbility($user, $ability, $target)
+                : ['allowed' => false, 'message' => null];
         }
 
-        return self::invokePolicyMethod($policy, $ability, $user, $model, $modelClass);
+        $raw = self::invokePolicyMethodRaw($policy, $ability, $user, $model, $modelClass);
+
+        if ($raw instanceof AccessResponse) {
+            return self::normalizeAccessResponse($raw);
+        }
+
+        return ['allowed' => (bool) $raw, 'message' => null];
+    }
+
+    /**
+     * @return array{allowed: bool, message: ?string}
+     */
+    private static function inspectGateAbility(mixed $user, string $ability, mixed $target): array
+    {
+        return self::normalizeAccessResponse(Gate::forUser($user)->inspect($ability, $target));
+    }
+
+    /**
+     * @return array{allowed: bool, message: ?string}
+     */
+    private static function normalizeAccessResponse(AccessResponse $response): array
+    {
+        if ($response->allowed()) {
+            return ['allowed' => true, 'message' => null];
+        }
+
+        $message = $response->message();
+
+        return [
+            'allowed' => false,
+            'message' => is_string($message) && trim($message) !== '' ? trim($message) : null,
+        ];
     }
 
     private static function policyMethodAcceptsModel(object $policy, string $ability, Model $model): bool
@@ -1185,17 +1509,17 @@ final class PolicyResolver
         return $policy->before($user, $ability);
     }
 
-    private static function invokePolicyMethod(
+    private static function invokePolicyMethodRaw(
         object $policy,
         string $ability,
         mixed $user,
         mixed $model,
         ?string $modelClass,
-    ): bool {
+    ): mixed {
         $meta = self::resolvePolicyMethodMeta($policy::class, $ability);
 
         if ($meta['paramCount'] === 0) {
-            return (bool) $policy->{$ability}();
+            return $policy->{$ability}();
         }
 
         if ($user === null && ! $meta['firstAllowsNull']) {
@@ -1217,10 +1541,10 @@ final class PolicyResolver
                 }
             }
 
-            return (bool) $policy->{$ability}($user, $arg2);
+            return $policy->{$ability}($user, $arg2);
         }
 
-        return (bool) $policy->{$ability}($user);
+        return $policy->{$ability}($user);
     }
 
     /**

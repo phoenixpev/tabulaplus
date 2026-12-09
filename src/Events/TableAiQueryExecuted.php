@@ -17,8 +17,8 @@ final class TableAiQueryExecuted
 
     /**
      * @param  class-string<AbstractTable>  $tableClass
-     * @param  'query'|'summarize'|'import_assist'|'pin_rows'|'compare_rows'|'action_propose'|'batch_edits'|'conditional_formatting'|'formula_columns'|'saved_views'|'quick_create'|'outlier_investigation'|'what_if_simulation'  $capability
-     * @param  'ok'|'empty'|'rejected'|'error'|'rate_limited'  $status
+     * @param  'query'|'summarize'|'import_assist'|'pin_rows'|'compare_rows'|'action_propose'|'batch_edits'|'conditional_formatting'|'formula_columns'|'saved_views'|'quick_create'|'outlier_investigation'|'what_if_simulation'|'row_drill_down'|'approval_triage'|'diagnostics'  $capability
+     * @param  'ok'|'empty'|'rejected'|'error'|'rate_limited'|'budget_exceeded'  $status
      * @param  list<string>  $droppedFields
      */
     public function __construct(
@@ -36,5 +36,6 @@ final class TableAiQueryExecuted
         public readonly mixed $user = null,
         public readonly int $historyTurnCount = 0,
         public readonly ?string $prefillKind = null,
+        public readonly ?string $promptTemplateId = null,
     ) {}
 }

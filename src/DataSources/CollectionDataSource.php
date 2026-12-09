@@ -11,6 +11,7 @@ use DateTimeInterface;
 use DateTimeZone;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 use ReflectionFunction;
 use ReflectionNamedType;
@@ -20,6 +21,7 @@ use Tabula\Ai\DTO\AiDistributionProfile;
 use Tabula\Charts\ChartDataResolver;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
+use Tabula\Components\Cells\EnumCell;
 use Tabula\Contracts\DataSource;
 use Tabula\Contracts\DataSourceCapabilities;
 use Tabula\Contracts\DataSourceResult;
@@ -37,9 +39,11 @@ use Tabula\Filters\QueryBuilderFilter;
 use Tabula\Filters\SelectFilter;
 use Tabula\Grouping\RowGroup;
 use Tabula\Query\SqlOutlierProfileCompiler;
+use Tabula\Query\SqlSummaryCompiler;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Search\SearchQueryApplier;
+use Tabula\Support\Iso4217;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\Tabs\TableTab;
@@ -428,10 +432,10 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
             $buckets = [];
 
             foreach ($rows as $row) {
-                $raw = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $dotCol, $dotSegments));
+                $raw = SearchQueryApplier::readDotValue($row, $dotCol, $dotSegments);
                 $bucketKey = $dateBucket !== null
-                    ? $this->formatDateBucketKey($raw, $dateBucket, $tz)
-                    : ($raw === null ? '' : (string) $raw);
+                    ? $this->formatDateBucketKey(ScalarNormalizer::enumValue($raw), $dateBucket, $tz)
+                    : ChartSeries::normalizeBucketKey($raw);
 
                 $buckets[$bucketKey][] = $row;
             }
@@ -480,6 +484,422 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
         }
 
         return $output;
+    }
+
+    public function countScopedRows(TableQueryContext $context): int
+    {
+        return $this->resolveScopedCollection($context, applyTab: true)->count();
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function probeDistinctValues(
+        TableQueryContext $context,
+        string $column,
+        ?string $jsonPath = null,
+        int $limit = 7,
+    ): array {
+        $dotCol = str_replace('->', '.', $jsonPath ?? $column);
+        $segments = SearchQueryApplier::splitDotSegments($dotCol);
+        $seen = [];
+
+        foreach ($this->resolveScopedCollection($context, applyTab: true) as $row) {
+            $raw = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
+
+            if ($raw === null || $raw === '') {
+                continue;
+            }
+
+            $val = strtoupper(trim((string) $raw));
+
+            if ($val === '' || isset($seen[$val])) {
+                continue;
+            }
+
+            $seen[$val] = true;
+
+            if (count($seen) >= $limit) {
+                break;
+            }
+        }
+
+        $values = array_keys($seen);
+        sort($values, SORT_STRING);
+
+        return $values;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function resolveChartWithRollup(
+        TableQueryContext $context,
+        ChartSeries $series,
+        bool $includeOther,
+        string $sortDirection = 'desc',
+        string $otherLabel = 'Other',
+    ): array {
+        $groupCol = $series->getGroupColumn();
+
+        if ($groupCol === null || $groupCol === '') {
+            return [
+                'key' => $series->getKey(),
+                'label' => $series->getLabel(),
+                'type' => $series->getType()->value,
+                'labels' => [],
+                'values' => [],
+                'tones' => [],
+                'points' => [],
+                'meta' => $series->buildMeta(),
+            ];
+        }
+
+        $rows = $this->resolveScopedCollection($context, applyTab: true);
+        $tz = $context->state->timezone !== '' ? $context->state->timezone : 'UTC';
+        $defaultMax = (new ChartDataResolver)->resolveMaxBuckets();
+
+        $dotCol = str_replace('->', '.', $groupCol);
+        $dotSegments = SearchQueryApplier::splitDotSegments($dotCol);
+        $dateBucket = $series->getDateBucket();
+        $buckets = [];
+
+        foreach ($rows as $row) {
+            $raw = SearchQueryApplier::readDotValue($row, $dotCol, $dotSegments);
+            $bucketKey = $dateBucket !== null
+                ? $this->formatDateBucketKey(ScalarNormalizer::enumValue($raw), $dateBucket, $tz)
+                : ChartSeries::normalizeBucketKey($raw);
+
+            $buckets[$bucketKey][] = $row;
+        }
+
+        $agg = $series->getAggregate();
+        $aggCol = $series->getAggregateColumn() !== null
+            ? str_replace('->', '.', $series->getAggregateColumn())
+            : null;
+
+        $items = [];
+
+        foreach ($buckets as $key => $bucketRows) {
+            $value = SqlSummaryCompiler::normalizeChartNumber($this->aggregateCollection(collect($bucketRows), $agg, $aggCol) ?? 0);
+            $presentation = $series->resolveBucketPresentation($key === '' ? null : $key);
+            $items[] = [
+                'key' => (string) $key,
+                'label' => $presentation['label'],
+                'value' => $value,
+                'tone' => $presentation['tone'],
+            ];
+        }
+
+        $isAsc = strtolower($sortDirection) === 'asc';
+
+        if ($dateBucket !== null) {
+            usort($items, static fn (array $a, array $b): int => $a['key'] <=> $b['key']);
+        } else {
+            usort($items, static function (array $a, array $b) use ($isAsc): int {
+                $cmp = $isAsc ? ($a['value'] <=> $b['value']) : ($b['value'] <=> $a['value']);
+
+                return $cmp !== 0 ? $cmp : ($a['key'] <=> $b['key']);
+            });
+        }
+
+        $limit = $series->getMaxBuckets() ?? $defaultMax;
+        $truncated = count($items) > $limit;
+        $items = array_slice($items, 0, $limit);
+
+        $effectiveIncludeOther = $truncated
+            && $includeOther
+            && $dateBucket === null
+            && in_array($agg, [Aggregate::Sum, Aggregate::Count], true);
+
+        if ($effectiveIncludeOther) {
+            $totalValue = SqlSummaryCompiler::normalizeChartNumber($this->aggregateCollection($rows, $agg, $aggCol) ?? 0);
+            $topSum = array_sum(array_column($items, 'value'));
+            $remainder = $totalValue - $topSum;
+
+            if ($remainder < 0 && $totalValue >= 0 && $topSum >= 0) {
+                $remainder = 0;
+            } elseif (is_float($remainder)) {
+                $remainder = round($remainder, 6);
+            }
+
+            $items[] = [
+                'key' => '__tabula_other__',
+                'label' => $otherLabel,
+                'value' => SqlSummaryCompiler::normalizeChartNumber($remainder),
+                'tone' => 'muted',
+            ];
+        }
+
+        $meta = $series->buildMeta();
+        $meta['truncated'] = $truncated;
+
+        if ($truncated && ! $effectiveIncludeOther) {
+            $meta['truncated_notice'] = trans('tabula::tabula.ai.chart_truncated_notice', ['count' => $limit]);
+        }
+
+        return [
+            'key' => $series->getKey(),
+            'label' => $series->getLabel(),
+            'type' => $series->getType()->value,
+            'labels' => array_column($items, 'label'),
+            'values' => array_column($items, 'value'),
+            'tones' => array_column($items, 'tone'),
+            'points' => $items,
+            'meta' => $meta,
+        ];
+    }
+
+    /**
+     * @param  Column<mixed>|null  $seriesColumnDef
+     * @param  class-string<\UnitEnum>|null  $seriesEnumClass
+     * @return array{
+     *     multi_series: list<array<string, mixed>>,
+     *     truncated: bool,
+     *     bucket_count: int,
+     * }
+     */
+    public function resolveChartMultiSeries(
+        TableQueryContext $context,
+        ChartSeries $series,
+        string $seriesColumn,
+        ?string $seriesJsonPath = null,
+        int $maxSeries = 6,
+        string $sortDirection = 'desc',
+        bool $seriesIsCurrency = false,
+        ?Column $seriesColumnDef = null,
+        ?bool $inCents = null,
+        ?string $seriesEnumClass = null,
+    ): array {
+        $groupCol = $series->getGroupColumn();
+
+        if ($groupCol === null || $groupCol === '') {
+            return [
+                'multi_series' => [],
+                'truncated' => false,
+                'bucket_count' => 0,
+            ];
+        }
+
+        $rows = $this->resolveScopedCollection($context, applyTab: true);
+        $tz = $context->state->timezone !== '' ? $context->state->timezone : 'UTC';
+        $maxSeries = max(1, min(6, $maxSeries));
+        $maxBuckets = $series->getMaxBuckets() ?? (new ChartDataResolver)->resolveMaxBuckets();
+
+        $seriesDotCol = str_replace('->', '.', $seriesJsonPath ?? $seriesColumn);
+        $seriesSegments = SearchQueryApplier::splitDotSegments($seriesDotCol);
+
+        $groupDotCol = str_replace('->', '.', $groupCol);
+        $groupSegments = SearchQueryApplier::splitDotSegments($groupDotCol);
+        $dateBucket = $series->getDateBucket();
+
+        $agg = $series->getAggregate();
+        $aggCol = $series->getAggregateColumn() !== null
+            ? str_replace('->', '.', $series->getAggregateColumn())
+            : null;
+
+        $bySeries = [];
+        $parsedRows = [];
+
+        foreach ($rows as $row) {
+            $rawS = SearchQueryApplier::readDotValue($row, $seriesDotCol, $seriesSegments);
+            $sKey = ChartSeries::normalizeBucketKey($rawS);
+
+            if ($sKey === '') {
+                continue;
+            }
+
+            $rawG = SearchQueryApplier::readDotValue($row, $groupDotCol, $groupSegments);
+            $bKey = $dateBucket !== null
+                ? $this->formatDateBucketKey(ScalarNormalizer::enumValue($rawG), $dateBucket, $tz)
+                : ChartSeries::normalizeBucketKey($rawG);
+
+            $bySeries[$sKey][] = $row;
+            $parsedRows[] = [$bKey, $sKey, $row];
+        }
+
+        if ($bySeries === []) {
+            return [
+                'multi_series' => [],
+                'truncated' => false,
+                'bucket_count' => 0,
+            ];
+        }
+
+        $seriesMagnitudes = [];
+
+        foreach ($bySeries as $sKey => $sRows) {
+            $seriesMagnitudes[] = [
+                'key' => (string) $sKey,
+                'mag' => abs((float) ($this->aggregateCollection(collect($sRows), $agg, $aggCol) ?? 0)),
+            ];
+        }
+
+        usort($seriesMagnitudes, static function (array $a, array $b): int {
+            $cmp = $b['mag'] <=> $a['mag'];
+
+            return $cmp !== 0 ? $cmp : ($a['key'] <=> $b['key']);
+        });
+
+        $topSeriesKeys = array_slice(array_column($seriesMagnitudes, 'key'), 0, $maxSeries);
+        $topSeriesLookup = array_flip($topSeriesKeys);
+        $effectiveMaxBuckets = min($maxBuckets, max(1, intdiv(150, count($topSeriesKeys))));
+
+        $bucketAllRows = [];
+        $cellRows = [];
+
+        foreach ($parsedRows as [$bKey, $sKey, $row]) {
+            if (! isset($topSeriesLookup[$sKey])) {
+                continue;
+            }
+
+            $bucketAllRows[$bKey][] = $row;
+            $cellRows[$sKey][$bKey][] = $row;
+        }
+
+        $bucketStats = [];
+
+        foreach ($bucketAllRows as $bKey => $bRows) {
+            $bucketStats[] = [
+                'key' => (string) $bKey,
+                'value' => SqlSummaryCompiler::normalizeChartNumber($this->aggregateCollection(collect($bRows), $agg, $aggCol) ?? 0),
+            ];
+        }
+
+        $isAsc = strtolower($sortDirection) === 'asc';
+
+        if ($dateBucket !== null) {
+            usort($bucketStats, static fn (array $a, array $b): int => $a['key'] <=> $b['key']);
+        } else {
+            usort($bucketStats, static function (array $a, array $b) use ($isAsc): int {
+                $cmp = $isAsc ? ($a['value'] <=> $b['value']) : ($b['value'] <=> $a['value']);
+
+                return $cmp !== 0 ? $cmp : ($a['key'] <=> $b['key']);
+            });
+        }
+
+        $truncated = count($bucketStats) > $effectiveMaxBuckets;
+        $bucketStats = array_slice($bucketStats, 0, $effectiveMaxBuckets);
+        $orderedBucketKeys = array_column($bucketStats, 'key');
+
+        $bucketPresentations = [];
+
+        foreach ($orderedBucketKeys as $bKey) {
+            $bucketPresentations[$bKey] = $series->resolveBucketPresentation($bKey === '' ? null : $bKey);
+        }
+
+        $multiSeries = [];
+
+        foreach ($topSeriesKeys as $sKey) {
+            $normalizedSeriesKey = $seriesIsCurrency ? strtoupper($sKey) : $sKey;
+            $seriesLabel = $this->resolveCollectionSeriesLabel($sKey, $seriesIsCurrency, $seriesColumnDef, $seriesEnumClass);
+
+            $labels = [];
+            $values = [];
+            $tones = [];
+            $points = [];
+
+            foreach ($orderedBucketKeys as $bKey) {
+                $presentation = $bucketPresentations[$bKey];
+                $cellCollection = isset($cellRows[$sKey][$bKey]) ? collect($cellRows[$sKey][$bKey]) : null;
+                $val = $cellCollection !== null
+                    ? SqlSummaryCompiler::normalizeChartNumber($this->aggregateCollection($cellCollection, $agg, $aggCol) ?? 0)
+                    : 0;
+
+                $labels[] = $presentation['label'];
+                $values[] = $val;
+                $tones[] = $presentation['tone'];
+                $points[] = [
+                    'key' => $bKey,
+                    'label' => $presentation['label'],
+                    'value' => $val,
+                    'tone' => $presentation['tone'],
+                ];
+            }
+
+            $meta = [
+                'aggregate' => $agg->value,
+                'aggregate_column' => $series->getAggregateColumn(),
+                'group_by' => $groupCol,
+                'bucket' => $dateBucket?->value,
+                'series_column' => $seriesColumn,
+                'series_key' => $normalizedSeriesKey,
+                'composed_by_ai' => true,
+                'truncated' => $truncated,
+            ];
+
+            if ($seriesIsCurrency) {
+                $meta['format'] = 'money';
+                $meta['currency'] = $normalizedSeriesKey;
+                $meta['exponent'] = Iso4217::exponent($normalizedSeriesKey);
+
+                if ($inCents !== null) {
+                    $meta['in_cents'] = $inCents;
+                }
+            } elseif ($series->getMoneyCurrency() !== null) {
+                $currencyCode = $series->getMoneyCurrency();
+                $meta['format'] = 'money';
+                $meta['currency'] = $currencyCode;
+                $meta['exponent'] = Iso4217::exponent($currencyCode);
+
+                if ($inCents !== null) {
+                    $meta['in_cents'] = $inCents;
+                }
+            }
+
+            $multiSeries[] = [
+                'key' => $series->getKey().'__'.$normalizedSeriesKey,
+                'label' => $seriesLabel,
+                'type' => $series->getType()->value,
+                'labels' => $labels,
+                'values' => $values,
+                'tones' => $tones,
+                'points' => $points,
+                'meta' => $meta,
+            ];
+        }
+
+        return [
+            'multi_series' => $multiSeries,
+            'truncated' => $truncated,
+            'bucket_count' => count($orderedBucketKeys),
+        ];
+    }
+
+    /**
+     * @param  Column<mixed>|null  $seriesColumnDef
+     * @param  class-string<\UnitEnum>|null  $seriesEnumClass
+     */
+    private function resolveCollectionSeriesLabel(
+        string $sKey,
+        bool $seriesIsCurrency,
+        ?Column $seriesColumnDef,
+        ?string $seriesEnumClass = null,
+    ): string {
+        if ($sKey === '') {
+            return 'Unassigned';
+        }
+
+        if ($seriesIsCurrency) {
+            return strtoupper($sKey);
+        }
+
+        $component = $seriesColumnDef?->getComponent();
+        $enumClass = ($component instanceof EnumCell ? $component->getEnumClass() : null) ?? $seriesEnumClass;
+
+        if ($enumClass !== null && enum_exists($enumClass)) {
+            foreach ($enumClass::cases() as $case) {
+                if (ScalarNormalizer::toString($case) === $sKey) {
+                    return method_exists($case, 'label')
+                        ? (string) $case->label()
+                        : Str::headline($case->name);
+                }
+            }
+        }
+
+        $headline = Str::headline($sKey);
+
+        return $headline !== '' ? $headline : $sKey;
     }
 
     /**

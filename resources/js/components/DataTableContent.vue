@@ -69,6 +69,7 @@ const TableAiAssistantBar = defineAsyncComponent(() => import('@tabula/component
 const TableAiActionConfirmModal = defineAsyncComponent(
     () => import('@tabula/components/TableAiActionConfirmModal.vue'),
 )
+const TableAiDiagnosticsPanel = defineAsyncComponent(() => import('@tabula/components/TableAiDiagnosticsPanel.vue'))
 const TableAiSummaryDrawer = defineAsyncComponent(() => import('@tabula/components/TableAiSummaryDrawer.vue'))
 const TableAiFormattingPrompt = defineAsyncComponent(
     () => import('@tabula/components/TableAiFormattingPrompt.vue'),
@@ -150,6 +151,7 @@ const aiBarMode = shallowRef<AiAssistantMode>('query')
 const aiBarInitialMode = shallowRef<AiAssistantMode>('query')
 const isAiSummaryOpen = shallowRef(false)
 const hasOpenedAiSummary = shallowRef(false)
+const aiSummaryMode = shallowRef<'summary' | 'approval_triage'>('summary')
 const isAiFormattingPromptOpen = shallowRef(false)
 const hasOpenedAiFormattingPrompt = shallowRef(false)
 const isFormattingModalOpen = shallowRef(false)
@@ -259,6 +261,7 @@ function onRowContextMenu(row: TableRow<TCells>, event: MouseEvent): void {
 const canOpenAiQueryOrPrefill = computed<boolean>(() =>
     Boolean(
         tableState.ai.canQuery.value ||
+            tableState.ai.canRowDrillDown.value ||
             tableState.ai.canPinRows.value ||
             tableState.ai.canCompareRows.value ||
             tableState.ai.canExportPrefill.value ||
@@ -273,7 +276,9 @@ const canOpenAiBar = computed<boolean>(() =>
             tableState.ai.canProposeAction.value ||
             tableState.ai.canBatchEdit.value ||
             tableState.ai.canAuthorFormula.value ||
-            tableState.ai.canQuickCreatePrefill.value,
+            tableState.ai.canQuickCreatePrefill.value ||
+            tableState.ai.canDiagnose.value ||
+            tableState.ai.canPromptLibrary.value,
     ),
 )
 
@@ -339,6 +344,10 @@ function openImportModal(): void {
 }
 
 function openAiAssistantBar(initialPrompt?: string, mode?: AiAssistantMode): void {
+    const canDiagnose = tableState.ai.canDiagnose.value
+    const canAskOrPrompt =
+        tableState.ai.canOpenAssistant.value || tableState.ai.canPromptLibrary.value
+
     let resolvedMode: AiAssistantMode | null = null
     if (mode === 'action') {
         if (!tableState.ai.canProposeAction.value) {
@@ -360,13 +369,21 @@ function openAiAssistantBar(initialPrompt?: string, mode?: AiAssistantMode): voi
             return
         }
         resolvedMode = 'quick-create'
-    } else if (mode === 'query') {
-        if (!tableState.ai.canOpenAssistant.value) {
+    } else if (mode === 'diagnose') {
+        if (!canDiagnose) {
             return
         }
-        resolvedMode = 'query'
+        resolvedMode = 'diagnose'
+    } else if (mode === 'query') {
+        if (canAskOrPrompt) {
+            resolvedMode = 'query'
+        } else if (canDiagnose) {
+            resolvedMode = 'diagnose'
+        } else {
+            return
+        }
     } else {
-        resolvedMode = tableState.ai.canOpenAssistant.value
+        resolvedMode = canAskOrPrompt
             ? 'query'
             : tableState.ai.canProposeAction.value
               ? 'action'
@@ -376,7 +393,9 @@ function openAiAssistantBar(initialPrompt?: string, mode?: AiAssistantMode): voi
                   ? 'formula'
                   : tableState.ai.canQuickCreatePrefill.value
                     ? 'quick-create'
-                    : null
+                    : canDiagnose
+                      ? 'diagnose'
+                      : null
         if (resolvedMode === null) {
             return
         }
@@ -396,6 +415,12 @@ function openAiAssistantBar(initialPrompt?: string, mode?: AiAssistantMode): voi
         } else if (resolvedMode === 'batch_edits') {
             tableState.ai.setBatchEditPrompt(trimmed)
             void tableState.ai.requestAiBatchEdits(trimmed)
+        } else if (resolvedMode === 'diagnose' && canDiagnose) {
+            tableState.ai.setPrompt(trimmed)
+            const rowKeys = tableState.selectAllMatching.value
+                ? tableState.selectedRowsOnPage.value.map((row) => row._key)
+                : tableState.selectedKeys.value
+            void tableState.ai.diagnosePrompt(trimmed, rowKeys)
         } else if (resolvedMode === 'query') {
             tableState.ai.setPrompt(trimmed)
             if (canOpenAiQueryOrPrefill.value) {
@@ -433,13 +458,21 @@ function closeAiAssistantBar(): void {
                               '[data-tabula-ai-query-trigger]',
                               '[data-tabula-ai-investigate-trigger]',
                           ]
-                        : [
-                              '[data-tabula-ai-query-trigger]',
-                              '[data-tabula-ai-investigate-trigger]',
-                              '[data-tabula-quick-create-ai-trigger]',
-                              '[data-tabula-ai-batch-trigger]',
-                              '[data-tabula-ai-formula-trigger]',
-                          ]
+                        : aiBarMode.value === 'diagnose'
+                          ? [
+                                '[data-tabula-ai-diagnose-open]',
+                                '[data-tabula-ai-query-trigger]',
+                                '[data-tabula-ai-prompts-toolbar-trigger]',
+                            ]
+                          : [
+                                '[data-tabula-ai-query-trigger]',
+                                '[data-tabula-ai-diagnose-open]',
+                                '[data-tabula-ai-prompts-toolbar-trigger]',
+                                '[data-tabula-ai-investigate-trigger]',
+                                '[data-tabula-quick-create-ai-trigger]',
+                                '[data-tabula-ai-batch-trigger]',
+                                '[data-tabula-ai-formula-trigger]',
+                            ]
 
             let trigger: HTMLElement | null = null
             for (const selector of selectorsByPriority) {
@@ -480,15 +513,66 @@ async function focusQuickCreateFromAi(): Promise<void> {
     quickCreateRowRef.value?.focusRecommendedTarget?.()
 }
 
-function openAiSummaryDrawer(): void {
+function openAiSummaryDrawer(autoRequest = true): void {
     if (!tableState.ai.canSummarize.value) {
         return
     }
+    aiSummaryMode.value = 'summary'
     hasOpenedAiSummary.value = true
     isAiSummaryOpen.value = true
-    if (tableState.ai.summaryStatus.value === 'idle') {
+    if (autoRequest && tableState.ai.summaryStatus.value === 'idle') {
         void tableState.ai.requestAiSummary()
     }
+}
+
+function openAiApprovalTriage(initialPrompt?: string | null): void {
+    if (!tableState.ai.canTriageApprovals.value) {
+        return
+    }
+    const trimmed = typeof initialPrompt === 'string' ? initialPrompt.trim() : ''
+    if (trimmed !== '' || tableState.ai.triageStatus.value === 'idle') {
+        void tableState.ai.requestApprovalTriage(trimmed !== '' ? trimmed : null)
+    }
+    aiSummaryMode.value = 'approval_triage'
+    hasOpenedAiSummary.value = true
+    isAiSummaryOpen.value = true
+}
+
+function openAiPromptTemplate(templateId: string): void {
+    const tpl = tableState.ai.promptTemplates.value.find((item) => item.id === templateId)
+    if (!tpl) {
+        return
+    }
+    if (tpl.parameters.length > 0) {
+        aiBarMode.value = 'query'
+        aiBarInitialMode.value = 'query'
+        tableState.ai.setAssistantMode('query')
+        hasOpenedAiBar.value = true
+        isAiBarOpen.value = true
+        tableState.ai.selectPromptTemplate(tpl.id)
+        return
+    }
+    if (tpl.target === 'summarize') {
+        if (!tableState.ai.canSummarize.value) {
+            return
+        }
+        const runPromise = tableState.ai.runPromptTemplate(tpl, {})
+        aiSummaryMode.value = 'summary'
+        hasOpenedAiSummary.value = true
+        isAiSummaryOpen.value = true
+        void runPromise
+        return
+    }
+    if (!tableState.ai.canOpenAssistant.value) {
+        return
+    }
+    aiBarMode.value = 'query'
+    aiBarInitialMode.value = 'query'
+    tableState.ai.setAssistantMode('query')
+    hasOpenedAiBar.value = true
+    isAiBarOpen.value = true
+    tableState.ai.selectPromptTemplate(null)
+    void tableState.ai.runPromptTemplate(tpl, {})
 }
 
 function closeAiSummaryDrawer(): void {
@@ -526,7 +610,7 @@ function closeAiSavedViewPreview(): void {
 
 function onRunSummaryFollowUp(followUpPrompt: string): void {
     isAiSummaryOpen.value = false
-    if (canOpenAiQueryOrPrefill.value) {
+    if (tableState.ai.canOpenAssistant.value || canOpenAiQueryOrPrefill.value) {
         openAiAssistantBar(followUpPrompt, 'query')
     }
 }
@@ -925,6 +1009,20 @@ function onRootKeydown(event: KeyboardEvent): void {
             {{ liveStatusText }}
         </p>
 
+        <p
+            v-if="tableState.ai.canTriageApprovals.value"
+            role="status"
+            aria-live="polite"
+            data-tabula-ai-triage-handoff-notice
+            :class="
+                tableState.ai.triageHandoffNotice.value && !isAiSummaryOpen
+                    ? 'border-b border-tabula-border bg-sky-50/70 px-4 py-2 text-xs font-medium text-sky-900 dark:bg-sky-950/30 dark:text-sky-200 sm:px-5'
+                    : 'sr-only'
+            "
+        >
+            {{ tableState.ai.triageHandoffNotice.value ?? '' }}
+        </p>
+
         <TableViewsBar
             v-if="showViewsBar"
             :table="tableState"
@@ -958,12 +1056,14 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-export="openExportModal"
             @open-import="openImportModal"
             @toggle-sidebar="isSidebarOpen = !isSidebarOpen"
-            @open-ai-query="openAiAssistantBar()"
+            @open-ai-query="openAiAssistantBar(undefined, tableState.ai.canOpenAssistant.value || tableState.ai.canPromptLibrary.value ? 'query' : undefined)"
             @open-ai-summary="openAiSummaryDrawer()"
             @open-ai-batch-edits="openAiAssistantBar(undefined, 'batch_edits')"
             @open-ai-formula="openAiAssistantBar(undefined, 'formula')"
             @open-ai-investigate="openAiAssistantBar()"
             @open-ai-what-if="openAiWhatIfDrawer()"
+            @open-ai-triage="openAiApprovalTriage()"
+            @open-ai-diagnose="openAiAssistantBar(undefined, 'diagnose')"
         >
             <template v-if="slots.filters" #filters="slotProps">
                 <slot name="filters" v-bind="slotProps" />
@@ -993,12 +1093,15 @@ function onRootKeydown(event: KeyboardEvent): void {
             :table="tableState"
             :open="isAiBarOpen"
             :initial-mode="aiBarInitialMode"
+            :hide-diagnostics-panel="Boolean(slots['ai-diagnostics'])"
             :ui="effectiveUi"
             @close="closeAiAssistantBar"
             @open-formula-proposal="onOpenFormulaProposal"
             @open-ai-saved-view="(prompt) => openAiSavedViewPreview(prompt)"
             @focus-quick-create="focusQuickCreateFromAi"
             @open-prefill="onOpenAiPrefill"
+            @open-ai-triage="openAiApprovalTriage($event)"
+            @open-ai-summary="openAiSummaryDrawer(false)"
         />
 
         <slot
@@ -1043,6 +1146,27 @@ function onRootKeydown(event: KeyboardEvent): void {
         />
 
         <slot
+            v-if="slots['ai-diagnostics']"
+            name="ai-diagnostics"
+            :table="tableState"
+            :ai="tableState.ai"
+        />
+        <div
+            v-else-if="
+                !isAiBarOpen &&
+                tableState.ai.canDiagnose.value &&
+                tableState.ai.diagnosticStatus.value !== 'idle'
+            "
+            class="border-b border-tabula-border bg-tabula-surface-subtle/60 px-4 py-3 sm:px-5 [&>*:first-child]:mt-0"
+        >
+            <TableAiDiagnosticsPanel
+                :table="tableState"
+                :ui="effectiveUi"
+                :show-undo-fallback="true"
+            />
+        </div>
+
+        <slot
             v-if="slots['filter-chips']"
             name="filter-chips"
             :chips="tableState.activeFilterChips.value"
@@ -1058,7 +1182,7 @@ function onRootKeydown(event: KeyboardEvent): void {
         />
 
         <TableChartStrip
-            v-if="tableState.schema.value.charts_enabled"
+            v-if="tableState.schema.value.charts_enabled || tableState.composedCharts.value.length > 0"
             :table="tableState"
             :ui="effectiveUi"
         >
@@ -1165,6 +1289,7 @@ function onRootKeydown(event: KeyboardEvent): void {
                     :components="resolvedOptions.components"
                     :ui="effectiveUi"
                     @row-click="onRowClick"
+                    @open-ai-diagnostics="openAiAssistantBar(undefined, 'diagnose')"
                 >
                     <template v-if="slots['mobile-card']" #mobile-card="slotProps">
                         <slot name="mobile-card" v-bind="slotProps" />
@@ -1190,6 +1315,7 @@ function onRootKeydown(event: KeyboardEvent): void {
                     :max-height="props.maxHeight"
                     @row-click="onRowClick"
                     @row-contextmenu="onRowContextMenu"
+                    @open-ai-diagnostics="openAiAssistantBar(undefined, 'diagnose')"
                 >
                     <template v-for="slotName in cellSlotNames" #[slotName]="slotProps">
                         <slot :name="slotName" v-bind="slotProps" />
@@ -1401,7 +1527,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             @close="tableState.closeCommandPalette()"
             @open-export="openExportModal()"
             @open-import="openImportModal()"
-            @open-ai-query="(prompt) => openAiAssistantBar(prompt)"
+            @open-ai-query="(prompt) => openAiAssistantBar(prompt, 'query')"
             @open-ai-action="openAiAssistantBar(undefined, 'action')"
             @open-ai-summary="openAiSummaryDrawer()"
             @open-ai-batch-edits="openAiAssistantBar(undefined, 'batch_edits')"
@@ -1411,6 +1537,9 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-ai-quick-create="openAiAssistantBar(undefined, 'quick-create')"
             @open-ai-investigate="openAiAssistantBar()"
             @open-ai-what-if="openAiWhatIfDrawer()"
+            @open-ai-triage="openAiApprovalTriage()"
+            @open-ai-diagnose="openAiAssistantBar(undefined, 'diagnose')"
+            @open-ai-prompt="openAiPromptTemplate"
         />
         <slot
             v-if="slots['formatting-modal']"
@@ -1437,10 +1566,12 @@ function onRootKeydown(event: KeyboardEvent): void {
             v-else-if="
                 hasOpenedAiSummary &&
                 tableState.schema.value.ai !== null &&
-                tableState.schema.value.capabilities.ai_summarize
+                (tableState.schema.value.capabilities.ai_summarize ||
+                    tableState.schema.value.capabilities.ai_approval_triage)
             "
             :table="tableState"
             :open="isAiSummaryOpen"
+            :initial-mode="aiSummaryMode"
             :ui="effectiveUi"
             @close="closeAiSummaryDrawer"
             @run-follow-up="onRunSummaryFollowUp"

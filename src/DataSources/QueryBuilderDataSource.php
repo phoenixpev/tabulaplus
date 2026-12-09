@@ -429,6 +429,11 @@ class QueryBuilderDataSource implements DataSource, SupportsOutlierProfiling
         return (new ChartDataResolver)->resolveFromQueryBuilder($query, $validCharts);
     }
 
+    public function buildScopedQueryForCharts(TableQueryContext $context): Builder
+    {
+        return $this->buildScopedQuery($context, forListing: false, applyTab: true);
+    }
+
     /**
      * @return list<array{value: string, label: string}>
      */
