@@ -209,6 +209,7 @@ export interface TableEndpoints {
     ai_query?: string | null | undefined
     ai_summarize?: string | null | undefined
     ai_import_assist?: string | null | undefined
+    ai_chart_resolve?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -280,6 +281,7 @@ export interface TableChartPoint {
     value: number
     tone?: SemanticTone | undefined
     formatted?: string | undefined
+    currency?: string | undefined
 }
 
 export interface TableChartSeries {
@@ -751,8 +753,57 @@ export interface AiQueryRequestPayload {
     merge_mode?: 'merge' | 'replace' | undefined
 }
 
+export type AiChartType = 'bar' | 'line' | 'area' | 'donut'
+export type AiChartDateBucket = 'day' | 'week' | 'month' | 'quarter' | 'year'
+export type AiChartAggregate = 'count' | 'sum' | 'avg' | 'min' | 'max'
+
+export interface AiChartProposalSpec {
+    key: string
+    chart_type: AiChartType
+    pie_style?: boolean | undefined
+    title: string
+    x_column: string
+    date_bucket: AiChartDateBucket | null
+    aggregate: AiChartAggregate
+    metric_column: string | null
+    series_column: string | null
+    limit: number
+    include_other: boolean
+    sort_direction: 'asc' | 'desc'
+    matched_row_group_key?: string | null | undefined
+}
+
+export interface AiCurrencyWarning {
+    code: 'mixed_currencies_split' | 'mixed_currencies_blocked' | 'mixed_currencies_per_bucket'
+    message: string
+    detected_currencies: string[]
+    currency_column: string
+    currency_filter_key: string | null
+}
+
+export interface AiChartPreviewPayload {
+    series: TableChartSeries | null
+    multi_series: TableChartSeries[]
+    currency_status: 'not_applicable' | 'single' | 'split' | 'blocked' | 'per_bucket'
+    currency_warning: AiCurrencyWarning | null
+    truncated: boolean
+    bucket_count: number
+    based_on_row_count: number | null
+}
+
+export type AiProposedChipType =
+    | 'search'
+    | 'filter'
+    | 'sort'
+    | 'tab'
+    | 'preset'
+    | 'group_by'
+    | 'mode'
+    | 'date_window'
+    | 'chart'
+
 export interface AiProposedChip {
-    type: 'search' | 'filter' | 'sort' | 'tab' | 'preset' | 'group_by' | 'mode' | 'date_window'
+    type: AiProposedChipType
     key: string
     label: string
     value_label: string
@@ -776,6 +827,8 @@ export interface AiQueryProposalResponse {
     proposal_id: string
     schema_hash: string
     patch: AiQueryPatch
+    chart_proposal?: AiChartProposalSpec | null | undefined
+    chart_preview?: AiChartPreviewPayload | null | undefined
     validated_state: TableQueryState
     applied_chips: AiProposedChip[]
     explanation: string
@@ -783,6 +836,21 @@ export interface AiQueryProposalResponse {
     ambiguities: string[]
     dropped_fields: string[]
     cached: boolean
+}
+
+export interface AiChartResolveRequestPayload {
+    spec: Omit<
+        AiChartProposalSpec,
+        'key' | 'matched_row_group_key' | 'pie_style' | 'chart_type'
+    > & {
+        chart_type: AiChartType | 'pie'
+    }
+    state: Partial<TableQueryState>
+}
+
+export interface AiChartResolveResponse {
+    chart_proposal: AiChartProposalSpec
+    chart_preview: AiChartPreviewPayload
 }
 
 export interface AiSummaryRequestPayload {

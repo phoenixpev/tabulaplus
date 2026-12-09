@@ -8,9 +8,12 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Tabula\AbstractTable;
+use Tabula\Ai\DTO\AiChartProposal;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiTableSchema;
+use Tabula\Enums\Aggregate;
+use Tabula\Enums\DateBucket;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Query\DateWindowResolver;
 use Tabula\Query\TableQueryState;
@@ -40,6 +43,7 @@ final class AiQueryProposalValidator
 
     public function __construct(
         private readonly TableRequestValidator $requestValidator,
+        private readonly AiChartProposalValidator $chartProposalValidator = new AiChartProposalValidator,
     ) {}
 
     /**
@@ -383,9 +387,16 @@ final class AiQueryProposalValidator
             }
         }
 
+        $chartProposal = $this->chartProposalValidator->validate(
+            schema: $schema,
+            rawProposal: $response->chartProposal,
+            droppedFields: $droppedFields,
+            ambiguities: $ambiguities,
+        );
+
         $droppedFields = array_values(array_unique($droppedFields));
 
-        if ($patch === []) {
+        if ($patch === [] && $chartProposal === null) {
             throw AiProposalException::emptyProposal($ambiguities, $droppedFields);
         }
 
@@ -393,17 +404,31 @@ final class AiQueryProposalValidator
             ? $this->sanitizeBaseState($table, $config, $currentState, $request)
             : [];
 
-        $strictConfig = (clone $config)->strictApiValidation(true);
-        $validatedState = $this->validateIteratively(
-            table: $table,
-            strictConfig: $strictConfig,
-            baseState: $baseState,
-            patch: $patch,
-            mergeMode: $mergeMode,
-            request: $request,
-            droppedFields: $droppedFields,
-            ambiguities: $ambiguities,
-        );
+        if ($patch !== []) {
+            $strictConfig = (clone $config)->strictApiValidation(true);
+            $validatedState = $this->validateIteratively(
+                table: $table,
+                config: $config,
+                strictConfig: $strictConfig,
+                baseState: $baseState,
+                patch: $patch,
+                mergeMode: $mergeMode,
+                request: $request,
+                droppedFields: $droppedFields,
+                ambiguities: $ambiguities,
+                allowEmptyPatch: $chartProposal !== null,
+            );
+        } else {
+            $validatedState = $this->requestValidator->validateQueryStateArray(
+                $table,
+                (clone $config)->strictApiValidation(false),
+                $baseState,
+                $request,
+            );
+        }
+
+        $dimLabels = $this->mapLabels($schema->chartDimensions);
+        $metricLabels = $this->mapLabels($schema->chartMetrics);
 
         $appliedChips = $this->buildAppliedChips(
             patch: $patch,
@@ -413,6 +438,9 @@ final class AiQueryProposalValidator
             presetLabels: $presetLabels,
             groupLabels: $groupLabels,
             modeLabels: $modeLabels,
+            chartProposal: $chartProposal,
+            dimLabels: $dimLabels,
+            metricLabels: $metricLabels,
         );
 
         return new AiQueryProposal(
@@ -422,11 +450,12 @@ final class AiQueryProposalValidator
             appliedChips: $appliedChips,
             explanation: $this->sanitizeText($response->explanation, 500),
             confidence: max(0.0, min(1.0, $response->confidence)),
-            ambiguities: $ambiguities,
+            ambiguities: array_values(array_unique($ambiguities)),
             droppedFields: array_values(array_unique($droppedFields)),
             cached: $cached,
             schemaHash: $schema->schemaHash,
             usage: $response->usage,
+            chartProposal: $chartProposal,
         );
     }
 
@@ -439,6 +468,7 @@ final class AiQueryProposalValidator
      */
     private function validateIteratively(
         AbstractTable $table,
+        TableConfig $config,
         TableConfig $strictConfig,
         array $baseState,
         array &$patch,
@@ -446,11 +476,21 @@ final class AiQueryProposalValidator
         Request $request,
         array &$droppedFields,
         array $ambiguities,
+        bool $allowEmptyPatch = false,
     ): TableQueryState {
         $maxAttempts = 40;
 
         for ($attempt = 0; $attempt < $maxAttempts; $attempt++) {
             if ($patch === []) {
+                if ($allowEmptyPatch) {
+                    return $this->requestValidator->validateQueryStateArray(
+                        $table,
+                        (clone $config)->strictApiValidation(false),
+                        $baseState,
+                        $request,
+                    );
+                }
+
                 throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
             }
 
@@ -467,6 +507,15 @@ final class AiQueryProposalValidator
                         $droppedFields[] = $remainingKey;
                     }
                     $patch = [];
+
+                    if ($allowEmptyPatch) {
+                        return $this->requestValidator->validateQueryStateArray(
+                            $table,
+                            (clone $config)->strictApiValidation(false),
+                            $baseState,
+                            $request,
+                        );
+                    }
 
                     throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
                 }
@@ -785,6 +834,8 @@ final class AiQueryProposalValidator
      * @param  array<string, string>  $presetLabels
      * @param  array<string, string>  $groupLabels
      * @param  array<string, string>  $modeLabels
+     * @param  array<string, string>  $dimLabels
+     * @param  array<string, string>  $metricLabels
      * @return list<array{type: string, key: string, label: string, value_label: string}>
      */
     private function buildAppliedChips(
@@ -795,6 +846,9 @@ final class AiQueryProposalValidator
         array $presetLabels,
         array $groupLabels,
         array $modeLabels,
+        ?AiChartProposal $chartProposal = null,
+        array $dimLabels = [],
+        array $metricLabels = [],
     ): array {
         $chips = [];
 
@@ -901,7 +955,53 @@ final class AiQueryProposalValidator
             ];
         }
 
+        if ($chartProposal !== null) {
+            $chips[] = [
+                'type' => 'chart',
+                'key' => $chartProposal->key,
+                'label' => trans('tabula::tabula.ai.chip_chart'),
+                'value_label' => $this->formatChartChipLabel($chartProposal, $dimLabels, $metricLabels),
+            ];
+        }
+
         return $chips;
+    }
+
+    /**
+     * @param  array<string, string>  $dimLabels
+     * @param  array<string, string>  $metricLabels
+     */
+    private function formatChartChipLabel(
+        AiChartProposal $proposal,
+        array $dimLabels,
+        array $metricLabels,
+    ): string {
+        $typeLabel = $proposal->pieStyle ? 'Pie' : ucfirst($proposal->chartType->value);
+        $dimLabel = $dimLabels[$proposal->xColumn] ?? Str::headline($proposal->xColumn);
+        $bucketSuffix = $proposal->dateBucket !== null
+            ? ' ('.match ($proposal->dateBucket) {
+                DateBucket::Day => 'Daily',
+                DateBucket::Week => 'Weekly',
+                DateBucket::Month => 'Monthly',
+                DateBucket::Quarter => 'Quarterly',
+                DateBucket::Year => 'Yearly',
+            }.')'
+            : '';
+
+        if ($proposal->aggregate === Aggregate::Count && $proposal->metricColumn === null) {
+            $metricPhrase = "Count by {$dimLabel}{$bucketSuffix}";
+        } else {
+            $aggLabel = ucfirst($proposal->aggregate->value);
+            $metricLabel = $metricLabels[$proposal->metricColumn ?? ''] ?? Str::headline((string) $proposal->metricColumn);
+            $metricPhrase = "{$aggLabel} of {$metricLabel} by {$dimLabel}{$bucketSuffix}";
+        }
+
+        if ($proposal->seriesColumn !== null) {
+            $seriesLabel = $dimLabels[$proposal->seriesColumn] ?? Str::headline($proposal->seriesColumn);
+            $metricPhrase .= " · {$seriesLabel}";
+        }
+
+        return "{$typeLabel} — {$metricPhrase}";
     }
 
     /**

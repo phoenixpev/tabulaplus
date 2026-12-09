@@ -1,11 +1,13 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import { buildProposalChipKey } from '../composables/useTableAi'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { AiProposedChip } from '../types/wire'
+
+const TableAiChartPreview = defineAsyncComponent(() => import('./TableAiChartPreview.vue'))
 
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
@@ -23,6 +25,7 @@ const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const undoIcon = computed(() => resolveIcon('arrowUturnLeft', plugin.icons))
 const checkIcon = computed(() => resolveIcon('check', plugin.icons))
 const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
+const barChartIcon = computed(() => resolveIcon('barChart', plugin.icons))
 
 const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
 const localPrompt = shallowRef(props.table.ai.prompt.value)
@@ -60,6 +63,49 @@ const isLoading = computed<boolean>(() => props.table.ai.queryStatus.value === '
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
 
+const effectiveChartSpec = computed(
+    () =>
+        props.table.ai.chartPreviewOverride.value?.chart_proposal ??
+        activeProposal.value?.chart_proposal ??
+        null,
+)
+
+const effectiveChartPreview = computed(
+    () =>
+        props.table.ai.chartPreviewOverride.value?.chart_preview ??
+        activeProposal.value?.chart_preview ??
+        null,
+)
+
+const isChartChipExcluded = computed<boolean>(() => {
+    const current = activeProposal.value
+    const spec = effectiveChartSpec.value
+    if (!current || !spec) {
+        return false
+    }
+    const excluded = props.table.ai.excludedChipKeys.value
+    const chartChip = current.applied_chips.find((chip) => chip.type === 'chart')
+    const key = chartChip ? buildProposalChipKey(chartChip) : `chart:${spec.key}`
+    return excluded.has(key)
+})
+
+const hasActiveQueryChips = computed<boolean>(() => {
+    const current = activeProposal.value
+    if (!current) {
+        return false
+    }
+    const excluded = props.table.ai.excludedChipKeys.value
+    return (
+        current.applied_chips.some(
+            (chip) => chip.type !== 'chart' && !excluded.has(buildProposalChipKey(chip)),
+        ) || Object.keys(props.table.ai.stagedChartFilters.value).length > 0
+    )
+})
+
+const isChartBlocked = computed<boolean>(
+    () => effectiveChartPreview.value?.currency_status === 'blocked',
+)
+
 const allChipsExcluded = computed<boolean>(() => {
     const current = activeProposal.value
     if (!current || current.applied_chips.length === 0) {
@@ -68,6 +114,20 @@ const allChipsExcluded = computed<boolean>(() => {
     const excluded = props.table.ai.excludedChipKeys.value
     return current.applied_chips.every((chip) => excluded.has(buildProposalChipKey(chip)))
 })
+
+const isApplyDisabled = computed<boolean>(
+    () => allChipsExcluded.value || (isChartBlocked.value && !hasActiveQueryChips.value),
+)
+
+const promptPlaceholder = computed<string>(() =>
+    translate(
+        props.table.schema.value,
+        plugin.t,
+        props.table.ai.canChartComposer.value
+            ? 'ai.ask_placeholder_charts'
+            : 'ai.ask_placeholder',
+    ),
+)
 
 const liveAnnouncement = computed<string>(() => {
     const status = props.table.ai.queryStatus.value
@@ -170,7 +230,7 @@ function onClose(): void {
                     data-tabula-ai-prompt-input
                     :value="localPrompt"
                     :maxlength="maxPromptLength"
-                    :placeholder="translate(props.table.schema.value, plugin.t, 'ai.ask_placeholder')"
+                    :placeholder="promptPlaceholder"
                     :aria-label="translate(props.table.schema.value, plugin.t, 'ai.ask_label')"
                     class="min-h-9 w-full rounded-md border border-tabula-border bg-tabula-surface ps-9 pe-16 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-0"
                     @input="onPromptInput"
@@ -291,6 +351,7 @@ function onClose(): void {
                     :key="buildProposalChipKey(chip)"
                     type="button"
                     :data-tabula-ai-proposal-chip="buildProposalChipKey(chip)"
+                    :data-tabula-ai-chip-kind="chip.type"
                     :aria-pressed="!isChipExcluded(chip)"
                     class="inline-flex min-h-7 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     :class="
@@ -300,10 +361,26 @@ function onClose(): void {
                     "
                     @click="onToggleChip(chip)"
                 >
+                    <component
+                        :is="barChartIcon"
+                        v-if="chip.type === 'chart'"
+                        class="h-3.5 w-3.5 shrink-0 text-tabula-accent"
+                    />
                     <span class="font-medium text-tabula-muted">{{ chip.label }}:</span>
                     <span>{{ chip.value_label }}</span>
                 </button>
             </div>
+
+            <TableAiChartPreview
+                v-if="
+                    effectiveChartSpec !== null &&
+                    effectiveChartPreview !== null &&
+                    !isChartChipExcluded
+                "
+                :table="props.table"
+                :spec="effectiveChartSpec"
+                :preview="effectiveChartPreview"
+            />
 
             <div
                 v-if="activeProposal.dropped_fields.length > 0 || activeProposal.ambiguities.length > 0"
@@ -331,7 +408,7 @@ function onClose(): void {
                 <button
                     type="button"
                     data-tabula-ai-apply
-                    :disabled="allChipsExcluded"
+                    :disabled="isApplyDisabled"
                     class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     @click="props.table.ai.applyAiProposal()"
                 >

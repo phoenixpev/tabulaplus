@@ -14,6 +14,7 @@ use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
+use Tabula\Ai\AiChartCapabilityGate;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\TableAiService;
 use Tabula\Exceptions\AiDriverUnavailableException;
@@ -89,6 +90,73 @@ final class TableAiController
             );
 
             return response()->json($proposal->toArray());
+        });
+    }
+
+    public function resolveChart(Request $request): Response|Responsable
+    {
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->handleResolveChartForTable($table, $request),
+            checkContract: true,
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleResolveChartForTable(AbstractTable $table, Request $request): JsonResponse
+    {
+        return $this->executeAiAction($request, function () use ($table, $request): JsonResponse {
+            $config = $table->resolveConfig();
+            $aiConfig = $config->getAiConfig();
+
+            if (! AiChartCapabilityGate::passesConfigAndCapabilityChecks($table, $config, $aiConfig, $request)) {
+                return $this->aiNotFoundResponse();
+            }
+
+            if (! $aiConfig instanceof AiConfig
+                || ! PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request)
+                || ! PolicyResolver::authorizeAi($aiConfig, 'chart_composer', $table, $config, $request)) {
+                return $this->aiUnauthorizedResponse();
+            }
+
+            $validator = Validator::make($request->all(), [
+                'spec' => ['required', 'array'],
+                'spec.chart_type' => ['required', 'string'],
+                'spec.x_column' => ['required', 'string'],
+                'spec.aggregate' => ['required', 'string'],
+                'spec.title' => ['nullable', 'string', 'max:120'],
+                'spec.date_bucket' => ['nullable', 'string'],
+                'spec.metric_column' => ['nullable', 'string'],
+                'spec.series_column' => ['nullable', 'string'],
+                'spec.limit' => ['nullable', 'integer', 'min:1', 'max:60'],
+                'spec.include_other' => ['nullable', 'boolean'],
+                'spec.sort_direction' => ['nullable', 'string', 'in:asc,desc'],
+                'state' => ['sometimes', 'array'],
+            ]);
+
+            if ($validator->fails()) {
+                throw new ValidationException($validator);
+            }
+
+            /** @var array<string, mixed> $validated */
+            $validated = $validator->validated();
+            /** @var array<string, mixed> $spec */
+            $spec = is_array($validated['spec'] ?? null) ? $validated['spec'] : [];
+            /** @var array<string, mixed> $state */
+            $state = is_array($validated['state'] ?? null) ? $validated['state'] : [];
+
+            $resolved = $this->aiService->resolveChart(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                request: $request,
+                rawSpec: $spec,
+                rawState: $state,
+            );
+
+            return response()->json($resolved);
         });
     }
 

@@ -29,6 +29,8 @@ final readonly class AiQueryProposal
         public bool $cached,
         public string $schemaHash,
         public ?AiTokenUsage $usage = null,
+        public ?AiChartProposal $chartProposal = null,
+        public ?AiChartPreviewResult $chartPreview = null,
     ) {}
 
     public function withCached(bool $cached): self
@@ -45,6 +47,27 @@ final readonly class AiQueryProposal
             cached: $cached,
             schemaHash: $this->schemaHash,
             usage: $this->usage,
+            chartProposal: $this->chartProposal,
+            chartPreview: $this->chartPreview,
+        );
+    }
+
+    public function withChartPreview(?AiChartPreviewResult $chartPreview): self
+    {
+        return new self(
+            proposalId: $this->proposalId,
+            validatedState: $this->validatedState,
+            patch: $this->patch,
+            appliedChips: $this->appliedChips,
+            explanation: $this->explanation,
+            confidence: $this->confidence,
+            ambiguities: $this->ambiguities,
+            droppedFields: $this->droppedFields,
+            cached: $this->cached,
+            schemaHash: $this->schemaHash,
+            usage: $this->usage,
+            chartProposal: $this->chartProposal,
+            chartPreview: $chartPreview,
         );
     }
 
@@ -53,7 +76,7 @@ final readonly class AiQueryProposal
      */
     public function toArray(): array
     {
-        return [
+        $payload = [
             'proposal_id' => $this->proposalId,
             'schema_hash' => $this->schemaHash,
             'patch' => $this->patch,
@@ -65,5 +88,28 @@ final readonly class AiQueryProposal
             'dropped_fields' => $this->droppedFields,
             'cached' => $this->cached,
         ];
+
+        if ($this->chartProposal !== null) {
+            $payload['chart_proposal'] = $this->chartProposal->toArray();
+        }
+
+        if ($this->chartPreview !== null) {
+            $payload['chart_preview'] = $this->chartPreview->toArray();
+        }
+
+        return $payload;
+    }
+
+    /**
+     * Serialize validated proposal for LLM prompt cache, excluding live chart_preview numbers.
+     *
+     * @return array<string, mixed>
+     */
+    public function toCacheArray(): array
+    {
+        $payload = $this->toArray();
+        unset($payload['chart_preview']);
+
+        return $payload;
     }
 }
