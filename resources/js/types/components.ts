@@ -47,6 +47,11 @@ import type { ActiveFilterChip, FilterValue, TableQueryState } from './state'
 import type { TableHttpClient, TableTransport } from './transport'
 import type {
     ActionResult,
+    AiDiagnosticActionScope,
+    AiDiagnosticLookupClause,
+    AiDiagnosticRemediation,
+    AiDiagnosticResponse,
+    AiDiagnosticSelectionPatch,
     AiImportAssistResponse,
     AiQueryProposalResponse,
     AiSummaryResponse,
@@ -211,6 +216,7 @@ export interface DataTableUiClasses {
     aiBar?: string | undefined
     aiProposal?: string | undefined
     aiSummaryDrawer?: string | undefined
+    aiDiagnosticsPanel?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -513,6 +519,7 @@ export interface UseTableAiOptions {
     queryState: Readonly<Ref<TableQueryState>>
     httpClient: TableHttpClient
     applyQueryState: (patch: Partial<TableQueryState>) => void
+    applySelectionPatch?: ((patch: AiDiagnosticSelectionPatch) => void) | undefined
     getImportMapping?: (() => Record<string, string>) | undefined
     setImportMapping?: ((mapping: Record<string, string>) => void) | undefined
     pluginTranslator?: TabulaTranslator | undefined
@@ -523,6 +530,7 @@ export interface UseTableAiReturn {
     canQuery: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
+    canDiagnose: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse | null>>
@@ -539,6 +547,10 @@ export interface UseTableAiReturn {
     importAssist: Readonly<Ref<AiImportAssistResponse | null>>
     importAssistError: Readonly<Ref<string | null>>
     importAssistErrorDetail: Readonly<Ref<string | null>>
+    diagnosticStatus: Readonly<Ref<AiAsyncStatus>>
+    diagnosticResult: Readonly<Ref<AiDiagnosticResponse | null>>
+    diagnosticError: Readonly<Ref<string | null>>
+    diagnosticErrorDetail: Readonly<Ref<string | null>>
     setPrompt: (value: string) => void
     submitAiQuery: (
         prompt: string,
@@ -552,6 +564,22 @@ export interface UseTableAiReturn {
     clearAiSummary: () => void
     requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
     applyAiImportSuggestions: (minConfidence?: number) => Record<string, string>
+    diagnoseMissingRecord: (
+        promptOrLookup: string | AiDiagnosticLookupClause[],
+    ) => Promise<AiDiagnosticResponse | null>
+    diagnoseActionEligibility: (params: {
+        rowKeys: string[]
+        actionKey?: string | null | undefined
+        actionScope?: AiDiagnosticActionScope | null | undefined
+        prompt?: string | null | undefined
+        selectAllMatching?: boolean | undefined
+    }) => Promise<AiDiagnosticResponse | null>
+    diagnosePrompt: (
+        prompt: string,
+        selectedRowKeys?: string[],
+    ) => Promise<AiDiagnosticResponse | null>
+    applyDiagnosticRemediation: (remediation: AiDiagnosticRemediation) => void
+    clearDiagnostics: () => void
     cancelAiRequests: () => void
 }
 
@@ -994,6 +1022,12 @@ export type DataTableNamedSlots<
           }) => unknown)
         | undefined
     'ai-summary'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn
+          }) => unknown)
+        | undefined
+    'ai-diagnostics'?:
         | ((props: {
               table: UseServerTableReturn<TCells>
               ai: UseTableAiReturn

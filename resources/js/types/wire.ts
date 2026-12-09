@@ -209,6 +209,7 @@ export interface TableEndpoints {
     ai_query?: string | null | undefined
     ai_summarize?: string | null | undefined
     ai_import_assist?: string | null | undefined
+    ai_diagnose?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -845,6 +846,115 @@ export interface AiImportAssistResponse {
     unmapped_headers: string[]
     warnings: string[]
     cached: boolean
+}
+
+export type AiDiagnosticMode = 'missing_record' | 'action_eligibility'
+
+export type AiDiagnosticActionScope = 'bulk' | 'row' | 'detail' | 'selection'
+
+export interface AiDiagnosticLookupClause {
+    column: string
+    operator: 'eq' | 'contains' | 'starts_with'
+    value: string
+}
+
+export interface AiDiagnosticRequestPayload {
+    mode?: AiDiagnosticMode | null | undefined
+    prompt?: string | null | undefined
+    state?: Partial<TableQueryState> | undefined
+    lookup?: AiDiagnosticLookupClause[] | undefined
+    row_keys?: string[] | undefined
+    action_key?: string | null | undefined
+    action_scope?: AiDiagnosticActionScope | null | undefined
+    select_all_matching?: boolean | undefined
+}
+
+export type AiDiagnosticStatus =
+    | 'blocked'
+    | 'already_visible'
+    | 'not_found_in_scope'
+    | 'ambiguous_lookup'
+    | 'lookup_unresolved'
+    | 'eligible'
+    | 'action_unresolved'
+
+export type AiDiagnosticBlockerCategory =
+    | 'tab'
+    | 'search'
+    | 'filter'
+    | 'query_builder_rule'
+    | 'filter_preset'
+    | 'trashed'
+    | 'date_window'
+    | 'combined_filters'
+    | 'action_unauthorized_schema'
+    | 'row_unselectable'
+    | 'selection_cohort_mismatch'
+    | 'action_ineligible'
+    | 'action_cohort_mismatch'
+    | 'action_unauthorized_row'
+    | 'row_locked'
+    | 'maker_checker_blocked'
+    | 'approval_stage_blocked'
+    | 'approval_quorum_voted'
+    | 'approval_status_invalid'
+    | 'batch_limit_exceeded'
+    | 'record_not_in_scope'
+
+export interface AiDiagnosticBlocker {
+    id: string
+    category: AiDiagnosticBlockerCategory
+    severity: 'blocking' | 'warning' | 'info'
+    title: string
+    reason: string
+    remediation_hint: string | null
+    target_key: string | null
+    expected_value: string | null
+    actual_value: string | null
+    redacted: boolean
+    affected_row_keys: string[]
+    meta: Record<string, unknown>
+}
+
+export interface AiDiagnosticSelectionPatch {
+    operation: 'deselect_rows' | 'keep_rows'
+    row_keys: string[]
+}
+
+export interface AiDiagnosticRemediation {
+    id: string
+    kind: 'query_patch' | 'selection_patch'
+    label: string
+    primary: boolean
+    verified: boolean
+    query_patch: AiQueryPatch | null
+    validated_state: TableQueryState | null
+    selection_patch: AiDiagnosticSelectionPatch | null
+}
+
+export interface AiDiagnosticRowReport {
+    row_key: string
+    row_label: string
+    eligible: boolean
+    blocker_ids: string[]
+    reasons: string[]
+}
+
+export interface AiDiagnosticResponse {
+    diagnostic_id: string
+    mode: AiDiagnosticMode
+    status: AiDiagnosticStatus
+    headline: string
+    summary: string
+    resolved_lookup: AiDiagnosticLookupClause[]
+    resolved_action: { key: string; label: string; scope: string } | null
+    matched_count: number
+    blockers: AiDiagnosticBlocker[]
+    remediations: AiDiagnosticRemediation[]
+    row_diagnostics: AiDiagnosticRowReport[]
+    used_ai: boolean
+    cached: boolean
+    generated_at: string
 }
 
 export interface TabulaErrorPayload {

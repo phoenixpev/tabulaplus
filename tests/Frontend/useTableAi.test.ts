@@ -12,10 +12,12 @@ import {
 } from '../../resources/js/testing'
 import type { TableHttpClient, TableHttpRequest, TableHttpResponse } from '../../resources/js/types/transport'
 import type {
+    AiDiagnosticResponse,
     AiImportAssistResponse,
     AiQueryProposalResponse,
     AiSummaryResponse,
 } from '../../resources/js/types/wire'
+import { createTableRow } from '../../resources/js/testing'
 import { defineComponent, h } from 'vue'
 import { mount } from '@vue/test-utils'
 
@@ -79,6 +81,7 @@ function createAiEnabledPayload(overrides?: Parameters<typeof createTablePayload
                 ai_query: true,
                 ai_summarize: true,
                 ai_import_assist: true,
+                ai_diagnostics: true,
                 imports: true,
                 ...(overrides?.schema?.capabilities ?? {}),
             },
@@ -86,6 +89,7 @@ function createAiEnabledPayload(overrides?: Parameters<typeof createTablePayload
                 query: true,
                 summarize: true,
                 import_assist: true,
+                diagnostics: true,
                 max_prompt_length: 500,
                 merge_mode: 'merge',
                 example_prompts: ['Paid orders over $10k'],
@@ -178,12 +182,23 @@ describe('useTableAi', () => {
         expect(disabledTable.ai.canQuery.value).toBe(false)
         expect(disabledTable.ai.canSummarize.value).toBe(false)
         expect(disabledTable.ai.canImportAssist.value).toBe(false)
+        expect(disabledTable.ai.canDiagnose.value).toBe(false)
         expect(disabledTable.ai.queryStatus.value).toBe('idle')
+        expect(disabledTable.ai.diagnosticStatus.value).toBe('idle')
         expect(calls).toHaveLength(0)
 
         expect(await disabledTable.ai.submitAiQuery('paid orders')).toBeNull()
         expect(await disabledTable.ai.requestAiSummary()).toBeNull()
         expect(await disabledTable.ai.requestAiImportAssist('tok_1')).toBeNull()
+        expect(await disabledTable.ai.diagnoseMissingRecord('ORD-1')).toBeNull()
+        expect(
+            await disabledTable.ai.diagnoseActionEligibility({
+                rowKeys: ['tb1_1'],
+                actionKey: 'approve',
+                actionScope: 'bulk',
+            }),
+        ).toBeNull()
+        expect(await disabledTable.ai.diagnosePrompt('why missing?')).toBeNull()
         expect(calls).toHaveLength(0)
 
         const enabledPayload = createAiEnabledPayload()
@@ -195,6 +210,7 @@ describe('useTableAi', () => {
         expect(enabledTable.ai.canQuery.value).toBe(true)
         expect(enabledTable.ai.canSummarize.value).toBe(true)
         expect(enabledTable.ai.canImportAssist.value).toBe(true)
+        expect(enabledTable.ai.canDiagnose.value).toBe(true)
         expect(calls).toHaveLength(0)
         expect(transport.getCalls).toHaveLength(0)
     })
@@ -782,5 +798,373 @@ describe('useTableAi', () => {
         })
         expect(table.importState.value.mapping).toEqual(merged)
         expect(transport.importCommitCalls).toHaveLength(0)
+    })
+
+    it('runs Mode 1 and Mode 2 diagnostics, cancels stale requests, handles 403/429/504 errors, and applies query_patch + Undo', async () => {
+        const transport = createMockTransport()
+        const deferreds: Array<ReturnType<typeof createAbortablePromise<TableHttpResponse>>> = []
+        const signals: AbortSignal[] = []
+        let nextError: TableHttpError | null = null
+
+        const { client, calls } = createStubHttpClient((req) => {
+            if (nextError) {
+                return Promise.reject(nextError)
+            }
+            if (req.signal) {
+                signals.push(req.signal)
+            }
+            const d = createAbortablePromise<TableHttpResponse>(req.signal)
+            deferreds.push(d)
+            return d.promise
+        })
+
+        const payload = createAiEnabledPayload({
+            schema: {
+                capabilities: {
+                    ai_query: false,
+                    ai_summarize: false,
+                    ai_import_assist: false,
+                    ai_diagnostics: true,
+                },
+                ai: {
+                    query: false,
+                    summarize: false,
+                    import_assist: false,
+                    diagnostics: true,
+                    max_prompt_length: 500,
+                    merge_mode: 'merge',
+                    example_prompts: [],
+                    allow_row_sample: false,
+                },
+            },
+            state: {
+                page: 4,
+                search: 'acme',
+                tab: 'open',
+                filters: { status: 'unpaid', country: 'US' },
+                filter_presets: ['vip', 'recent'],
+                date_start: '2026-01-01',
+                date_end: '2026-01-31',
+                date_period: 'month',
+            },
+        })
+
+        const { scope, table } = createScopedTable(payload, {
+            transport,
+            httpClient: client,
+            syncUrl: false,
+        })
+
+        expect(table.ai.canQuery.value).toBe(false)
+        expect(table.ai.canDiagnose.value).toBe(true)
+
+        const beforeState = JSON.parse(JSON.stringify(table.queryState.value))
+
+        // Skips empty inputs
+        expect(await table.ai.diagnoseMissingRecord('   ')).toBeNull()
+        expect(await table.ai.diagnoseMissingRecord([])).toBeNull()
+        expect(await table.ai.diagnoseActionEligibility({ rowKeys: [] })).toBeNull()
+        expect(await table.ai.diagnosePrompt('   ', [])).toBeNull()
+        expect(calls).toHaveLength(0)
+
+        // Mode 1 natural-language request sends non-paginated state
+        const firstPromise = table.ai.diagnoseMissingRecord('Why is ORD-99 missing?')
+        expect(table.ai.diagnosticStatus.value).toBe('loading')
+        expect(calls[0]?.url).toBe('/tabula/test-table/ai/diagnose')
+        expect(calls[0]?.method).toBe('POST')
+        expect(calls[0]?.body).toEqual({
+            mode: 'missing_record',
+            prompt: 'Why is ORD-99 missing?',
+            state: {
+                sort: [],
+                search: 'acme',
+                filters: { status: 'unpaid', country: 'US' },
+                tab: 'open',
+                filter_presets: ['vip', 'recent'],
+                group_by: null,
+                view: null,
+                mode: 'table',
+                now: '2026-01-01T00:00:00.000Z',
+                timezone: 'UTC',
+                date_start: '2026-01-01',
+                date_end: '2026-01-31',
+                date_period: 'month',
+            },
+        })
+
+        // Re-invocation aborts first request
+        const secondPromise = table.ai.diagnoseMissingRecord([
+            { column: 'order_number', operator: 'eq', value: 'ORD-99' },
+        ])
+        expect(signals[0]?.aborted).toBe(true)
+        await firstPromise
+        expect(table.ai.diagnosticStatus.value).toBe('loading')
+
+        const blockedResponse: AiDiagnosticResponse = {
+            diagnostic_id: 'diag_1',
+            mode: 'missing_record',
+            status: 'blocked',
+            headline: 'ORD-99 is blocked by 2 constraints.',
+            summary: 'Switch tab and clear Status filter.',
+            resolved_lookup: [{ column: 'order_number', operator: 'eq', value: 'ORD-99' }],
+            resolved_action: null,
+            matched_count: 1,
+            blockers: [
+                {
+                    id: 'blk_status',
+                    category: 'filter',
+                    severity: 'blocking',
+                    title: 'Active filter: Status = Unpaid',
+                    reason: 'Record has Paid.',
+                    remediation_hint: 'Clear Status filter.',
+                    target_key: 'status',
+                    expected_value: 'Unpaid',
+                    actual_value: 'Paid',
+                    redacted: false,
+                    affected_row_keys: [],
+                    meta: {},
+                },
+            ],
+            remediations: [
+                {
+                    id: 'rem_clear',
+                    kind: 'query_patch',
+                    label: 'Clear blocking constraints',
+                    primary: true,
+                    verified: true,
+                    query_patch: {
+                        tab: 'all',
+                        search: null,
+                        filters: { status: null },
+                        filter_presets: ['vip'],
+                        date_start: null,
+                        date_end: null,
+                        date_period: null,
+                    },
+                    validated_state: null,
+                    selection_patch: null,
+                },
+            ],
+            row_diagnostics: [],
+            used_ai: false,
+            cached: false,
+            generated_at: '2026-12-09T01:00:00Z',
+        }
+
+        deferreds[1]?.resolve({ status: 200, headers: {}, data: blockedResponse })
+        await secondPromise
+
+        expect(table.ai.diagnosticStatus.value).toBe('ready')
+        expect(table.ai.diagnosticResult.value).toEqual(blockedResponse)
+
+        // Apply query_patch remediation -> snapshots state & preserves unrelated filter 'country'
+        table.ai.applyDiagnosticRemediation(blockedResponse.remediations[0]!)
+        await flushPromises()
+
+        expect(table.ai.queryStatus.value).toBe('applied')
+        expect(table.ai.lastAppliedExplanation.value).toBe('Clear blocking constraints')
+        expect(table.queryState.value.page).toBe(1)
+        expect(table.queryState.value.cursor).toBeNull()
+        expect(table.queryState.value.tab).toBe('all')
+        expect(table.queryState.value.search).toBe('')
+        expect(table.searchInput.value).toBe('')
+        expect(table.queryState.value.filters).toEqual({ country: 'US' })
+        expect(table.queryState.value.filter_presets).toEqual(['vip'])
+        expect(table.queryState.value.date_start).toBeNull()
+        expect(table.queryState.value.date_end).toBeNull()
+        expect(table.queryState.value.date_period).toBeNull()
+
+        // 1-Click Undo restores exact prior TableQueryState
+        table.ai.undoLastAiQuery()
+        await flushPromises()
+
+        expect(table.ai.queryStatus.value).toBe('idle')
+        expect(table.queryState.value).toEqual(beforeState)
+        expect(table.searchInput.value).toBe('acme')
+
+        // Mode 2 action eligibility sends action_key + action_scope + row_keys
+        const mode2Promise = table.ai.diagnoseActionEligibility({
+            rowKeys: ['tb1_a', 'tb1_b'],
+            actionKey: 'approve',
+            actionScope: 'bulk',
+            selectAllMatching: false,
+        })
+        expect(calls.at(-1)?.body).toMatchObject({
+            mode: 'action_eligibility',
+            row_keys: ['tb1_a', 'tb1_b'],
+            action_key: 'approve',
+            action_scope: 'bulk',
+            select_all_matching: false,
+        })
+        deferreds[2]?.resolve({
+            status: 200,
+            headers: {},
+            data: { ...blockedResponse, mode: 'action_eligibility', status: 'eligible', blockers: [], remediations: [] },
+        })
+        await mode2Promise
+        expect(table.ai.diagnosticStatus.value).toBe('ready')
+
+        // diagnosePrompt updates prompt and supports row_keys without prompt text
+        const promptPromise = table.ai.diagnosePrompt('   ', ['tb1_a'])
+        expect(table.ai.prompt.value).toBe('   ')
+        expect(calls.at(-1)?.body).toMatchObject({
+            row_keys: ['tb1_a'],
+        })
+        expect((calls.at(-1)?.body as Record<string, unknown>)['prompt']).toBeUndefined()
+        table.ai.cancelAiRequests()
+        expect(signals[3]?.aborted).toBe(true)
+        await promptPromise
+        // Restores 'ready' because previous diagnosticResult exists
+        expect(table.ai.diagnosticStatus.value).toBe('ready')
+
+        // Error handling: 504 generic timeout falls back to localized timeout message; 403 preserves server message
+        nextError = new TableHttpError({
+            message: 'Gateway Timeout',
+            status: 504,
+            code: 'query_timeout',
+        })
+        await table.ai.diagnosePrompt('where is ord 1?')
+        expect(table.ai.diagnosticStatus.value).toBe('error')
+        expect(table.ai.diagnosticResult.value).toBeNull()
+        expect(table.ai.diagnosticError.value).toBe(
+            'Diagnostic check timed out. Please narrow your query and try again.',
+        )
+
+        nextError = new TableHttpError({
+            message: 'You are not authorized to diagnose this table.',
+            status: 403,
+            code: 'unauthorized',
+            detail: 'Policy aiDiagnostics denied',
+        })
+        await table.ai.diagnosePrompt('where is ord 1?')
+        expect(table.ai.diagnosticError.value).toBe('You are not authorized to diagnose this table.')
+        expect(table.ai.diagnosticErrorDetail.value).toBe('Policy aiDiagnostics denied')
+
+        table.ai.clearDiagnostics()
+        expect(table.ai.diagnosticStatus.value).toBe('idle')
+        expect(table.ai.diagnosticError.value).toBeNull()
+        expect(table.ai.diagnosticErrorDetail.value).toBeNull()
+
+        // Scope disposal aborts in-flight diagnostic request
+        nextError = null
+        const disposedReq = table.ai.diagnoseMissingRecord('in-flight on dispose')
+        scope.stop()
+        expect(signals.at(-1)?.aborted).toBe(true)
+        await disposedReq
+    })
+
+    it('applies selection_patch remediations (deselect_rows, keep_rows, and selectAllMatching exclusions)', async () => {
+        const transport = createMockTransport()
+        const { client } = createStubHttpClient(() => ({
+            status: 200,
+            headers: {},
+            data: {},
+        }))
+
+        const payload = createAiEnabledPayload({
+            schema: {
+                capabilities: {
+                    row_selection: true,
+                    select_all_matching: true,
+                    ai_diagnostics: true,
+                },
+                selection: {
+                    enabled: true,
+                    select_all_matching: true,
+                    match_columns: ['currency'],
+                    match_reason: 'Select rows with matching currency.',
+                },
+            },
+            rows: [
+                createTableRow({
+                    _key: 'tb1_row1',
+                    _selection_cohort: { currency: 'USD' },
+                    cells: { id: 1, name: 'Row 1', total: 100 },
+                }),
+                createTableRow({
+                    _key: 'tb1_row2',
+                    _selection_cohort: { currency: 'EUR' },
+                    cells: { id: 2, name: 'Row 2', total: 200 },
+                }),
+                createTableRow({
+                    _key: 'tb1_row3',
+                    _selection_cohort: { currency: 'USD' },
+                    cells: { id: 3, name: 'Row 3', total: 300 },
+                }),
+            ],
+        })
+
+        const { table } = createScopedTable(payload, {
+            transport,
+            httpClient: client,
+            syncUrl: false,
+            initialSelectedKeys: ['tb1_row1', 'tb1_row2', 'tb1_row3'],
+        })
+
+        expect(table.selectedKeys.value).toEqual(['tb1_row1', 'tb1_row3'])
+
+        // Select row 1 & row 3 manually via rowSelection then test deselect_rows & keep_rows
+        table.rowSelection.value = { tb1_row1: true, tb1_row2: true, tb1_row3: true }
+        await nextTick()
+
+        table.ai.applyDiagnosticRemediation({
+            id: 'rem_deselect',
+            kind: 'selection_patch',
+            label: 'Deselect blocked row',
+            primary: true,
+            verified: true,
+            query_patch: null,
+            validated_state: null,
+            selection_patch: {
+                operation: 'deselect_rows',
+                row_keys: ['tb1_row2'],
+            },
+        })
+        await nextTick()
+
+        expect(table.selectedKeys.value).toEqual(['tb1_row1', 'tb1_row3'])
+        expect(table.activeSelectionCohort.value).toEqual({ currency: 'USD' })
+
+        // selectAllMatching mode + deselect_rows records exclusions
+        table.enableSelectAllMatching()
+        await nextTick()
+        expect(table.selectAllMatching.value).toBe(true)
+
+        table.ai.applyDiagnosticRemediation({
+            id: 'rem_deselect_all',
+            kind: 'selection_patch',
+            label: 'Exclude row 3',
+            primary: false,
+            verified: true,
+            query_patch: null,
+            validated_state: null,
+            selection_patch: {
+                operation: 'deselect_rows',
+                row_keys: ['tb1_row3'],
+            },
+        })
+        await nextTick()
+        expect(table.excludedKeys.value).toEqual(['tb1_row3'])
+        expect(table.selectedCount.value).toBe(2)
+
+        // keep_rows clears selectAllMatching, sets exact kept rows, and re-derives cohort
+        table.ai.applyDiagnosticRemediation({
+            id: 'rem_keep',
+            kind: 'selection_patch',
+            label: 'Keep EUR row only',
+            primary: true,
+            verified: true,
+            query_patch: null,
+            validated_state: null,
+            selection_patch: {
+                operation: 'keep_rows',
+                row_keys: ['tb1_row2'],
+            },
+        })
+        await nextTick()
+        expect(table.selectAllMatching.value).toBe(false)
+        expect(table.excludedKeys.value).toEqual([])
+        expect(table.selectedKeys.value).toEqual(['tb1_row2'])
+        expect(table.activeSelectionCohort.value).toEqual({ currency: 'EUR' })
     })
 })

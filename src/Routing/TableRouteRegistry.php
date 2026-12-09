@@ -180,6 +180,7 @@ final class TableRouteRegistry
                 'ai.query' => 'ai_query',
                 'ai.summarize' => 'ai_summarize',
                 'ai.import_assist' => 'ai_import_assist',
+                'ai.diagnose' => 'ai_diagnose',
                 'scoped.get' => 'scoped',
                 default => $capability,
             };
@@ -206,6 +207,7 @@ final class TableRouteRegistry
             'ai_query' => $aiUrls['ai_query'],
             'ai_summarize' => $aiUrls['ai_summarize'],
             'ai_import_assist' => $aiUrls['ai_import_assist'],
+            'ai_diagnose' => $aiUrls['ai_diagnose'],
         ];
     }
 
@@ -249,6 +251,7 @@ final class TableRouteRegistry
                 'ai.query' => 'ai_query',
                 'ai.summarize' => 'ai_summarize',
                 'ai.import_assist' => 'ai_import_assist',
+                'ai.diagnose' => 'ai_diagnose',
                 default => $short,
             };
 
@@ -277,13 +280,14 @@ final class TableRouteRegistry
             'ai_query' => $aiUrls['ai_query'],
             'ai_summarize' => $aiUrls['ai_summarize'],
             'ai_import_assist' => $aiUrls['ai_import_assist'],
+            'ai_diagnose' => $aiUrls['ai_diagnose'],
         ];
     }
 
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, string>  $urls
-     * @return array{ai_query: string|null, ai_summarize: string|null, ai_import_assist: string|null}
+     * @return array{ai_query: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_diagnose: string|null}
      */
     private function resolveAiEndpointUrls(
         AbstractTable $table,
@@ -298,6 +302,7 @@ final class TableRouteRegistry
                 'ai_query' => null,
                 'ai_summarize' => null,
                 'ai_import_assist' => null,
+                'ai_diagnose' => null,
             ];
         }
 
@@ -313,10 +318,15 @@ final class TableRouteRegistry
             && $aiConfig->allowsImportAssist()
             && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
 
+        $canDiagnose = isset($urls['ai_diagnose'])
+            && $aiConfig->allowsDiagnostics()
+            && PolicyResolver::authorizeAi($aiConfig, 'diagnostics', $table, $config, $request);
+
         return [
             'ai_query' => $canQuery ? $urls['ai_query'] : null,
             'ai_summarize' => $canSummarize ? $urls['ai_summarize'] : null,
             'ai_import_assist' => $canImportAssist ? $urls['ai_import_assist'] : null,
+            'ai_diagnose' => $canDiagnose ? $urls['ai_diagnose'] : null,
         ];
     }
 

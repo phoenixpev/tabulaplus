@@ -24,6 +24,8 @@ class AiConfig
 
     protected bool $importAssist = false;
 
+    protected bool $diagnostics = false;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -33,6 +35,8 @@ class AiConfig
     protected bool|Closure|null $authorizeSummarize = null;
 
     protected bool|Closure|null $authorizeImportAssist = null;
+
+    protected bool|Closure|null $authorizeDiagnostics = null;
 
     protected ?string $throttle = null;
 
@@ -49,6 +53,20 @@ class AiConfig
     protected int $summaryCacheTtlSeconds = 120;
 
     protected bool $explicitSummaryCacheTtlSeconds = false;
+
+    protected int $diagnosticsCacheTtlSeconds = 60;
+
+    protected bool $explicitDiagnosticsCacheTtlSeconds = false;
+
+    protected int $diagnosticsMaxMatches = 5;
+
+    protected int $diagnosticsMaxRowKeys = 50;
+
+    protected ?int $diagnosticsMaxExecutionMs = null;
+
+    protected bool $diagnosticsRevealLockHolders = true;
+
+    protected bool $diagnosticsRevealPolicyMessages = false;
 
     protected ?string $cacheStore = null;
 
@@ -102,6 +120,16 @@ class AiConfig
                 $this->summaryCacheTtlSeconds = max(0, (int) $summaryTtl);
             }
 
+            $diagCacheTtl = $repo->get('tabula.ai.diagnostics_cache_ttl_seconds', 60);
+            if (is_numeric($diagCacheTtl)) {
+                $this->diagnosticsCacheTtlSeconds = max(0, (int) $diagCacheTtl);
+            }
+
+            $diagMaxMs = $repo->get('tabula.ai.diagnostics_max_execution_ms', 3000);
+            if (is_numeric($diagMaxMs)) {
+                $this->diagnosticsMaxExecutionMs = max(250, min(10000, (int) $diagMaxMs));
+            }
+
             $store = $repo->get('tabula.ai.cache_store');
             if (is_string($store) && $store !== '') {
                 $this->cacheStore = $store;
@@ -150,6 +178,13 @@ class AiConfig
         return $this;
     }
 
+    public function diagnostics(bool $enabled = true): static
+    {
+        $this->diagnostics = $enabled;
+
+        return $this;
+    }
+
     public function authorize(bool|Closure $callback): static
     {
         $this->authorize = $callback;
@@ -175,6 +210,13 @@ class AiConfig
     public function authorizeImportAssist(bool|Closure $callback): static
     {
         $this->authorizeImportAssist = $callback;
+
+        return $this;
+    }
+
+    public function authorizeDiagnostics(bool|Closure $callback): static
+    {
+        $this->authorizeDiagnostics = $callback;
 
         return $this;
     }
@@ -219,6 +261,49 @@ class AiConfig
     {
         $this->summaryCacheTtlSeconds = max(0, $seconds);
         $this->explicitSummaryCacheTtlSeconds = true;
+
+        return $this;
+    }
+
+    public function diagnosticsCacheTtlSeconds(int $seconds): static
+    {
+        $this->diagnosticsCacheTtlSeconds = max(0, $seconds);
+        $this->explicitDiagnosticsCacheTtlSeconds = true;
+
+        return $this;
+    }
+
+    public function diagnosticsMaxMatches(int $max): static
+    {
+        $this->diagnosticsMaxMatches = max(1, min(10, $max));
+
+        return $this;
+    }
+
+    public function diagnosticsMaxRowKeys(int $max): static
+    {
+        $this->diagnosticsMaxRowKeys = max(1, min(100, $max));
+
+        return $this;
+    }
+
+    public function diagnosticsMaxExecutionMs(?int $ms): static
+    {
+        $this->diagnosticsMaxExecutionMs = $ms !== null ? max(250, min(10000, $ms)) : null;
+
+        return $this;
+    }
+
+    public function diagnosticsRevealLockHolders(bool $reveal = true): static
+    {
+        $this->diagnosticsRevealLockHolders = $reveal;
+
+        return $this;
+    }
+
+    public function diagnosticsRevealPolicyMessages(bool $reveal = true): static
+    {
+        $this->diagnosticsRevealPolicyMessages = $reveal;
 
         return $this;
     }
@@ -366,12 +451,18 @@ class AiConfig
         return $this->importAssist;
     }
 
+    public function allowsDiagnostics(): bool
+    {
+        return $this->diagnostics;
+    }
+
     public function isCapabilityEnabled(string $capability): bool
     {
         return match ($capability) {
             'query' => $this->query,
             'summarize' => $this->summarize,
             'import_assist' => $this->importAssist,
+            'diagnostics' => $this->diagnostics,
             default => false,
         };
     }
@@ -438,6 +529,44 @@ class AiConfig
         }
 
         return $this->summaryCacheTtlSeconds;
+    }
+
+    public function getDiagnosticsCacheTtlSeconds(): int
+    {
+        if ($this->explicitDiagnosticsCacheTtlSeconds) {
+            return $this->diagnosticsCacheTtlSeconds;
+        }
+
+        if ($this->explicitCacheTtlSeconds) {
+            return $this->cacheTtlSeconds === 0 ? 0 : $this->cacheTtlSeconds;
+        }
+
+        return $this->diagnosticsCacheTtlSeconds;
+    }
+
+    public function getDiagnosticsMaxMatches(): int
+    {
+        return $this->diagnosticsMaxMatches;
+    }
+
+    public function getDiagnosticsMaxRowKeys(): int
+    {
+        return $this->diagnosticsMaxRowKeys;
+    }
+
+    public function getDiagnosticsMaxExecutionMs(): ?int
+    {
+        return $this->diagnosticsMaxExecutionMs;
+    }
+
+    public function shouldRevealDiagnosticLockHolders(): bool
+    {
+        return $this->diagnosticsRevealLockHolders;
+    }
+
+    public function shouldRevealDiagnosticPolicyMessages(): bool
+    {
+        return $this->diagnosticsRevealPolicyMessages;
     }
 
     public function getCacheStore(): ?string
@@ -515,6 +644,7 @@ class AiConfig
             'query' => $this->authorizeQuery,
             'summarize' => $this->authorizeSummarize,
             'import_assist' => $this->authorizeImportAssist,
+            'diagnostics' => $this->authorizeDiagnostics,
             default => null,
         };
     }

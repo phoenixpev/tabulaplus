@@ -43,6 +43,7 @@ import type {
     ActionExecutionPayload,
     ActionExecutionResponse,
     ActionResult,
+    AiDiagnosticSelectionPatch,
     BulkActionBatchStatus,
     BulkActionQueuedResponse,
     CreateRowResponse,
@@ -168,6 +169,7 @@ export interface UseTableActionsReturn<
     toggleSelectAllOnPage: (checked?: boolean) => void
     enableSelectAllMatching: () => void
     clearSelection: () => void
+    applySelectionPatch: (patch: AiDiagnosticSelectionPatch) => void
     canRunBulkAction: (action: ActionSchema) => boolean
     getBulkActionDisabledReason: (action: ActionSchema) => string | null
     triggerAction: (
@@ -712,6 +714,91 @@ export function useTableActions<
         serverSelectionSummary.value = null
         serverSelectionSummaryCount.value = null
         summarySeq++
+    }
+
+    function derivePinnedCohort(
+        selection: RowSelectionState,
+        cache: Record<string, TableRow<TCells>>,
+    ): Record<string, unknown> | null {
+        for (const row of options.rows.value) {
+            if (selection[row._key] === true) {
+                const cohort = extractTableCohortFromRow(row)
+                if (cohort !== null) {
+                    return cohort
+                }
+            }
+        }
+        for (const [key, isSelected] of Object.entries(selection)) {
+            if (!isSelected) {
+                continue
+            }
+            const cachedRow = cache[key]
+            if (cachedRow) {
+                const cohort = extractTableCohortFromRow(cachedRow)
+                if (cohort !== null) {
+                    return cohort
+                }
+            }
+        }
+        return null
+    }
+
+    function applySelectionPatch(patch: AiDiagnosticSelectionPatch): void {
+        if (patch.operation === 'deselect_rows') {
+            if (selectAllMatching.value) {
+                const nextExcluded = new Set(excludedKeySet.value)
+                for (const key of patch.row_keys) {
+                    if (key !== '') {
+                        nextExcluded.add(key)
+                    }
+                }
+                excludedKeySet.value = nextExcluded
+                syncPageSelectionForAllMatching()
+                return
+            }
+
+            const nextSelection: RowSelectionState = { ...options.rowSelection.value }
+            const nextCache: Record<string, TableRow<TCells>> = { ...selectedRowCache.value }
+            for (const key of patch.row_keys) {
+                delete nextSelection[key]
+                delete nextCache[key]
+            }
+
+            const hasAny = Object.values(nextSelection).some((selected) => selected === true)
+            pinnedCohort.value = hasAny ? derivePinnedCohort(nextSelection, nextCache) : null
+            selectedRowCache.value = nextCache
+            options.rowSelection.value = nextSelection
+            return
+        }
+
+        if (patch.operation === 'keep_rows') {
+            const rowByKey = new Map<string, TableRow<TCells>>()
+            for (const row of options.rows.value) {
+                rowByKey.set(row._key, row)
+            }
+
+            const nextSelection: RowSelectionState = {}
+            const nextCache: Record<string, TableRow<TCells>> = {}
+            for (const key of patch.row_keys) {
+                if (key === '') {
+                    continue
+                }
+                nextSelection[key] = true
+                const row = rowByKey.get(key) ?? selectedRowCache.value[key]
+                if (row !== undefined) {
+                    nextCache[key] = row
+                }
+            }
+
+            excludedKeySet.value = new Set()
+            pinnedCohort.value =
+                Object.keys(nextSelection).length > 0
+                    ? derivePinnedCohort(nextSelection, nextCache)
+                    : null
+            selectedRowCache.value = nextCache
+            options.rowSelection.value = nextSelection
+            selectAllMatching.value = false
+        }
     }
 
     const isSinglePageSelection = computed(() => {
@@ -1964,6 +2051,7 @@ export function useTableActions<
         toggleSelectAllOnPage,
         enableSelectAllMatching,
         clearSelection,
+        applySelectionPatch,
         canRunBulkAction,
         getBulkActionDisabledReason,
         triggerAction,
