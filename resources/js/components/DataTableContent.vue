@@ -123,6 +123,7 @@ const isAiBarOpen = shallowRef(false)
 const hasOpenedAiBar = shallowRef(false)
 const isAiSummaryOpen = shallowRef(false)
 const hasOpenedAiSummary = shallowRef(false)
+const aiSummaryMode = shallowRef<'summary' | 'approval_triage'>('summary')
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
 const hasOpenedActionModal = shallowRef(
     tableState.pendingInteractionConfirm.value !== null ||
@@ -245,11 +246,25 @@ function openAiSummaryDrawer(): void {
     if (!tableState.ai.canSummarize.value) {
         return
     }
-    hasOpenedAiSummary.value = true
-    isAiSummaryOpen.value = true
+    aiSummaryMode.value = 'summary'
     if (tableState.ai.summaryStatus.value === 'idle') {
         void tableState.ai.requestAiSummary()
     }
+    hasOpenedAiSummary.value = true
+    isAiSummaryOpen.value = true
+}
+
+function openAiApprovalTriage(initialPrompt?: string | null): void {
+    if (!tableState.ai.canTriageApprovals.value) {
+        return
+    }
+    const trimmed = typeof initialPrompt === 'string' ? initialPrompt.trim() : ''
+    if (trimmed !== '' || tableState.ai.triageStatus.value === 'idle') {
+        void tableState.ai.requestApprovalTriage(trimmed !== '' ? trimmed : null)
+    }
+    aiSummaryMode.value = 'approval_triage'
+    hasOpenedAiSummary.value = true
+    isAiSummaryOpen.value = true
 }
 
 function closeAiSummaryDrawer(): void {
@@ -532,6 +547,20 @@ function onRootKeydown(event: KeyboardEvent): void {
             {{ liveStatusText }}
         </p>
 
+        <p
+            v-if="tableState.ai.canTriageApprovals.value"
+            role="status"
+            aria-live="polite"
+            data-tabula-ai-triage-handoff-notice
+            :class="
+                tableState.ai.triageHandoffNotice.value && !isAiSummaryOpen
+                    ? 'border-b border-tabula-border bg-sky-50/70 px-4 py-2 text-xs font-medium text-sky-900 dark:bg-sky-950/30 dark:text-sky-200 sm:px-5'
+                    : 'sr-only'
+            "
+        >
+            {{ tableState.ai.triageHandoffNotice.value ?? '' }}
+        </p>
+
         <TableViewsBar v-if="showViewsBar" :table="tableState" :ui="effectiveUi" />
 
         <TableRealtimeBanner
@@ -562,6 +591,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             @toggle-sidebar="isSidebarOpen = !isSidebarOpen"
             @open-ai-query="openAiAssistantBar()"
             @open-ai-summary="openAiSummaryDrawer()"
+            @open-ai-triage="openAiApprovalTriage()"
         >
             <template v-if="slots.filters" #filters="slotProps">
                 <slot name="filters" v-bind="slotProps" />
@@ -590,6 +620,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             :open="isAiBarOpen"
             :ui="effectiveUi"
             @close="closeAiAssistantBar"
+            @open-ai-triage="openAiApprovalTriage($event)"
         />
 
         <slot
@@ -899,6 +930,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-import="openImportModal()"
             @open-ai-query="(prompt) => openAiAssistantBar(prompt)"
             @open-ai-summary="openAiSummaryDrawer()"
+            @open-ai-triage="openAiApprovalTriage()"
         />
         <slot
             v-if="slots['ai-summary']"
@@ -910,10 +942,12 @@ function onRootKeydown(event: KeyboardEvent): void {
             v-else-if="
                 hasOpenedAiSummary &&
                 tableState.schema.value.ai !== null &&
-                tableState.schema.value.capabilities.ai_summarize
+                (tableState.schema.value.capabilities.ai_summarize ||
+                    tableState.schema.value.capabilities.ai_approval_triage)
             "
             :table="tableState"
             :open="isAiSummaryOpen"
+            :initial-mode="aiSummaryMode"
             :ui="effectiveUi"
             @close="closeAiSummaryDrawer"
             @run-follow-up="onRunSummaryFollowUp"

@@ -7,6 +7,8 @@ namespace Tabula\Ai\Drivers;
 use Closure;
 use PHPUnit\Framework\Assert;
 use RuntimeException;
+use Tabula\Ai\DTO\AiApprovalTriageDriverResponse;
+use Tabula\Ai\DTO\AiApprovalTriageRequest;
 use Tabula\Ai\DTO\AiImportAssistDriverResponse;
 use Tabula\Ai\DTO\AiImportAssistRequest;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
@@ -15,19 +17,21 @@ use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
-use Tabula\Contracts\TableAiDriver;
+use Tabula\Contracts\TableAiApprovalTriageDriver;
 use Throwable;
 
 /**
  * Deterministic in-memory test double for TableAiDriver with fluent stubbing, request recording, and privacy assertions.
  */
-final class ArrayFakeAiDriver implements TableAiDriver
+final class ArrayFakeAiDriver implements TableAiApprovalTriageDriver
 {
     private AiQueryDriverResponse|Closure|null $queryResponder = null;
 
     private AiSummaryDriverResponse|Closure|null $summaryResponder = null;
 
     private AiImportAssistDriverResponse|Closure|null $importAssistResponder = null;
+
+    private AiApprovalTriageDriverResponse|Closure|null $approvalTriageResponder = null;
 
     private ?Throwable $globalFailure = null;
 
@@ -42,6 +46,9 @@ final class ArrayFakeAiDriver implements TableAiDriver
 
     /** @var list<AiImportAssistRequest> */
     private array $recordedImportAssists = [];
+
+    /** @var list<AiApprovalTriageRequest> */
+    private array $recordedApprovalTriages = [];
 
     /**
      * @param  AiQueryDriverResponse|Closure(AiQueryRequest): (AiQueryDriverResponse|array<string, mixed>)|array<string, mixed>  $response
@@ -100,6 +107,33 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this;
     }
 
+    /**
+     * @param  AiApprovalTriageDriverResponse|Closure(AiApprovalTriageRequest): (AiApprovalTriageDriverResponse|array<string, mixed>)|array<string, mixed>  $response
+     */
+    public function respondWithApprovalTriage(AiApprovalTriageDriverResponse|Closure|array $response): self
+    {
+        unset($this->capabilityFailures['approval_triage']);
+        $this->globalFailure = null;
+
+        if ($response instanceof AiApprovalTriageDriverResponse || $response instanceof Closure) {
+            $this->approvalTriageResponder = $response;
+
+            return $this;
+        }
+
+        $this->approvalTriageResponder = $this->normalizeApprovalTriageResponse($response);
+
+        return $this;
+    }
+
+    /**
+     * @param  AiApprovalTriageDriverResponse|Closure(AiApprovalTriageRequest): (AiApprovalTriageDriverResponse|array<string, mixed>)|array<string, mixed>  $response
+     */
+    public function fakeApprovalTriageResponse(AiApprovalTriageDriverResponse|Closure|array $response): self
+    {
+        return $this->respondWithApprovalTriage($response);
+    }
+
     public function failWith(Throwable|string $exception, ?string $capability = null): self
     {
         $throwable = is_string($exception) ? new RuntimeException($exception) : $exception;
@@ -120,11 +154,13 @@ final class ArrayFakeAiDriver implements TableAiDriver
         $this->queryResponder = null;
         $this->summaryResponder = null;
         $this->importAssistResponder = null;
+        $this->approvalTriageResponder = null;
         $this->globalFailure = null;
         $this->capabilityFailures = [];
         $this->recordedQueries = [];
         $this->recordedSummaries = [];
         $this->recordedImportAssists = [];
+        $this->recordedApprovalTriages = [];
 
         return $this;
     }
@@ -196,6 +232,37 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return new AiImportAssistDriverResponse(suggestions: []);
     }
 
+    public function triageApprovals(AiApprovalTriageRequest $request): AiApprovalTriageDriverResponse
+    {
+        $this->recordedApprovalTriages[] = $request;
+        $this->throwIfFailing('approval_triage');
+
+        if ($this->approvalTriageResponder instanceof Closure) {
+            $result = ($this->approvalTriageResponder)($request);
+
+            return $result instanceof AiApprovalTriageDriverResponse
+                ? $result
+                : $this->normalizeApprovalTriageResponse(is_array($result) ? $result : []);
+        }
+
+        if ($this->approvalTriageResponder instanceof AiApprovalTriageDriverResponse) {
+            return $this->approvalTriageResponder;
+        }
+
+        $pending = $request->snapshot->pendingMyApproval;
+        $overdue = $request->snapshot->overdueSlaCount;
+        $headline = $pending === 0
+            ? 'No approvals are currently waiting on your action.'
+            : ($overdue > 0
+                ? "{$overdue} overdue approval(s) and {$pending} total item(s) awaiting your review."
+                : "{$pending} approval item(s) awaiting your review.");
+
+        return new AiApprovalTriageDriverResponse(
+            headline: $headline,
+            bullets: [],
+        );
+    }
+
     /**
      * @return list<AiQueryRequest>
      */
@@ -220,6 +287,22 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this->recordedImportAssists;
     }
 
+    /**
+     * @return list<AiApprovalTriageRequest>
+     */
+    public function recordedApprovalTriages(): array
+    {
+        return $this->recordedApprovalTriages;
+    }
+
+    /**
+     * @return list<AiApprovalTriageRequest>
+     */
+    public function approvalTriageRequests(): array
+    {
+        return $this->recordedApprovalTriages;
+    }
+
     public function lastQueryRequest(): ?AiQueryRequest
     {
         return $this->recordedQueries === [] ? null : $this->recordedQueries[array_key_last($this->recordedQueries)];
@@ -233,6 +316,40 @@ final class ArrayFakeAiDriver implements TableAiDriver
     public function lastImportAssistRequest(): ?AiImportAssistRequest
     {
         return $this->recordedImportAssists === [] ? null : $this->recordedImportAssists[array_key_last($this->recordedImportAssists)];
+    }
+
+    public function lastApprovalTriageRequest(): ?AiApprovalTriageRequest
+    {
+        return $this->recordedApprovalTriages === [] ? null : $this->recordedApprovalTriages[array_key_last($this->recordedApprovalTriages)];
+    }
+
+    /**
+     * @param  list<string>  $forbiddenSubstrings
+     */
+    public function assertNoPiiSentInApprovalTriage(array $forbiddenSubstrings = []): self
+    {
+        Assert::assertNotEmpty($this->recordedApprovalTriages, 'Expected at least one AI approval triage request to be recorded.');
+
+        foreach ($this->recordedApprovalTriages as $triageRequest) {
+            $payload = $triageRequest->toArray();
+            Assert::assertArrayNotHasKey('sample_rows', $payload, 'Expected approval triage request to never include sample_rows.');
+
+            $stateSummary = $payload['active_state_summary'] ?? [];
+            if (is_array($stateSummary)) {
+                Assert::assertArrayNotHasKey('search', $stateSummary, 'Expected free-text search to be redacted from approval triage request.');
+            }
+
+            $json = json_encode($payload, JSON_THROW_ON_ERROR);
+            Assert::assertStringNotContainsString('tb1_', $json, 'Expected zero encoded row keys in approval triage request.');
+
+            foreach ($forbiddenSubstrings as $secret) {
+                if ($secret !== '') {
+                    Assert::assertStringNotContainsStringIgnoringCase($secret, $json, "Forbidden PII substring [{$secret}] leaked into approval triage request.");
+                }
+            }
+        }
+
+        return $this;
     }
 
     public function assertNoRowDataSent(): self
@@ -314,6 +431,10 @@ final class ArrayFakeAiDriver implements TableAiDriver
         }
 
         foreach ($this->recordedSummaries as $req) {
+            $schemas[] = $req->schema;
+        }
+
+        foreach ($this->recordedApprovalTriages as $req) {
             $schemas[] = $req->schema;
         }
 
@@ -410,6 +531,38 @@ final class ArrayFakeAiDriver implements TableAiDriver
             suggestions: $suggestions,
             normalizations: $normalizations,
             warnings: $warnings,
+            usage: $usage,
+            model: is_string($data['model'] ?? null) ? $data['model'] : null,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function normalizeApprovalTriageResponse(array $data): AiApprovalTriageDriverResponse
+    {
+        /** @var list<string> $bullets */
+        $bullets = is_array($data['bullets'] ?? null)
+            ? array_values(array_map('strval', $data['bullets']))
+            : [];
+
+        /** @var list<array<string, mixed>> $priorityCallouts */
+        $priorityCallouts = is_array($data['priority_callouts'] ?? null)
+            ? array_values(array_filter($data['priority_callouts'], 'is_array'))
+            : [];
+
+        /** @var list<array<string, mixed>> $filterChips */
+        $filterChips = is_array($data['filter_chips'] ?? null)
+            ? array_values(array_filter($data['filter_chips'], 'is_array'))
+            : [];
+
+        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+
+        return new AiApprovalTriageDriverResponse(
+            headline: is_string($data['headline'] ?? null) ? $data['headline'] : 'Approval Queue Triage',
+            bullets: $bullets,
+            priorityCallouts: $priorityCallouts,
+            filterChips: $filterChips,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
         );

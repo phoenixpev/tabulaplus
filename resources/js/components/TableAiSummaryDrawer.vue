@@ -1,11 +1,15 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { AiSummaryAnomaly } from '../types/wire'
+
+const TableAiApprovalTriagePanel = defineAsyncComponent(
+    () => import('@tabula/components/TableAiApprovalTriagePanel.vue'),
+)
 
 const ANOMALY_SEVERITY_CLASSES: Record<AiSummaryAnomaly['severity'], string> = {
     info: 'border-sky-200 bg-sky-50/70 text-sky-900 dark:border-sky-800/70 dark:bg-sky-950/30 dark:text-sky-200',
@@ -18,6 +22,7 @@ const ANOMALY_SEVERITY_CLASSES: Record<AiSummaryAnomaly['severity'], string> = {
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
     open: boolean
+    initialMode?: 'summary' | 'approval_triage' | undefined
     ui?: DataTableUiClasses | undefined
 }>()
 
@@ -33,7 +38,34 @@ const refreshIcon = computed(() => resolveIcon('refresh', plugin.icons))
 const lockIcon = computed(() => resolveIcon('lock', plugin.icons))
 
 const drawerRef = useTemplateRef<HTMLElement>('drawerEl')
+const summaryTabRef = useTemplateRef<HTMLButtonElement>('summaryTabEl')
+const triageTabRef = useTemplateRef<HTMLButtonElement>('triageTabEl')
 const focusPrompt = shallowRef('')
+
+const canSummarize = computed<boolean>(() => props.table.ai.canSummarize.value)
+const canTriageApprovals = computed<boolean>(() => props.table.ai.canTriageApprovals.value)
+const hasBothModes = computed<boolean>(() => canSummarize.value && canTriageApprovals.value)
+
+function resolveMode(requested?: 'summary' | 'approval_triage'): 'summary' | 'approval_triage' {
+    if (requested === 'approval_triage' && canTriageApprovals.value) {
+        return 'approval_triage'
+    }
+    if (requested === 'summary' && canSummarize.value) {
+        return 'summary'
+    }
+    if (!canSummarize.value && canTriageApprovals.value) {
+        return 'approval_triage'
+    }
+    return 'summary'
+}
+
+const activeMode = shallowRef<'summary' | 'approval_triage'>(resolveMode(props.initialMode))
+
+const drawerTitle = computed<string>(() =>
+    activeMode.value === 'approval_triage'
+        ? translate(props.table.schema.value, plugin.t, 'ai.triage_title')
+        : translate(props.table.schema.value, plugin.t, 'ai.summary_title'),
+)
 
 useDialogFocusTrap(
     computed(() => props.open),
@@ -42,18 +74,30 @@ useDialogFocusTrap(
 )
 
 watch(
-    () => props.open,
-    (isOpen) => {
+    [() => props.open, () => props.initialMode],
+    ([isOpen, nextInitialMode], [wasOpen, prevInitialMode]) => {
         props.table.registerActiveOverlay('ai-summary', isOpen)
+        if (!isOpen) {
+            return
+        }
+        if (!wasOpen || nextInitialMode !== prevInitialMode) {
+            activeMode.value = resolveMode(nextInitialMode)
+        }
         if (
-            isOpen &&
+            activeMode.value === 'summary' &&
             props.table.ai.summaryStatus.value === 'idle' &&
-            props.table.ai.canSummarize.value
+            canSummarize.value
         ) {
             void props.table.ai.requestAiSummary()
+        } else if (
+            activeMode.value === 'approval_triage' &&
+            props.table.ai.triageStatus.value === 'idle' &&
+            canTriageApprovals.value
+        ) {
+            void props.table.ai.requestApprovalTriage()
         }
     },
-    { immediate: true },
+    { immediate: true, flush: 'sync' },
 )
 
 onScopeDispose(() => {
@@ -72,6 +116,66 @@ const privacyBadgeText = computed<string>(() =>
         ? translate(props.table.schema.value, plugin.t, 'ai.row_sample_badge')
         : translate(props.table.schema.value, plugin.t, 'ai.aggregates_only_badge'),
 )
+
+function selectMode(mode: 'summary' | 'approval_triage'): void {
+    if (mode === 'summary' && !canSummarize.value) {
+        return
+    }
+    if (mode === 'approval_triage' && !canTriageApprovals.value) {
+        return
+    }
+    activeMode.value = mode
+    if (
+        mode === 'summary' &&
+        props.table.ai.summaryStatus.value === 'idle' &&
+        canSummarize.value
+    ) {
+        void props.table.ai.requestAiSummary()
+    } else if (
+        mode === 'approval_triage' &&
+        props.table.ai.triageStatus.value === 'idle' &&
+        canTriageApprovals.value
+    ) {
+        void props.table.ai.requestApprovalTriage()
+    }
+}
+
+function onTabKeydown(event: KeyboardEvent): void {
+    if (!hasBothModes.value) {
+        return
+    }
+    const isRtl = props.table.schema.value.dir === 'rtl'
+    let nextMode: 'summary' | 'approval_triage' | null = null
+
+    if (event.key === 'Home') {
+        nextMode = 'summary'
+    } else if (event.key === 'End') {
+        nextMode = 'approval_triage'
+    } else if (
+        event.key === 'ArrowRight' ||
+        event.key === 'ArrowLeft'
+    ) {
+        const moveForward = isRtl ? event.key === 'ArrowLeft' : event.key === 'ArrowRight'
+        nextMode = moveForward
+            ? activeMode.value === 'summary'
+                ? 'approval_triage'
+                : 'summary'
+            : activeMode.value === 'approval_triage'
+              ? 'summary'
+              : 'approval_triage'
+    }
+
+    if (nextMode === null) {
+        return
+    }
+    event.preventDefault()
+    selectMode(nextMode)
+    if (nextMode === 'summary') {
+        summaryTabRef.value?.focus()
+    } else {
+        triageTabRef.value?.focus()
+    }
+}
 
 function onFocusPromptInput(event: Event): void {
     const target = event.target
@@ -106,7 +210,7 @@ function onRegenerate(): void {
                 <div class="flex min-w-0 items-center gap-2">
                     <component :is="sparklesIcon" class="h-4 w-4 shrink-0 text-tabula-accent" />
                     <h3 id="tabula-ai-summary-title" class="truncate text-base font-semibold">
-                        {{ translate(props.table.schema.value, plugin.t, 'ai.summary_title') }}
+                        {{ drawerTitle }}
                     </h3>
                 </div>
                 <button
@@ -120,17 +224,85 @@ function onRegenerate(): void {
                 </button>
             </div>
 
-            <div class="border-b border-tabula-border bg-tabula-surface-subtle/50 px-5 py-2.5">
-                <span
-                    data-tabula-ai-privacy-badge
-                    class="inline-flex items-center gap-1.5 rounded-full border border-tabula-border bg-tabula-surface px-2.5 py-0.5 text-[11px] font-medium text-tabula-muted"
+            <div
+                v-if="hasBothModes"
+                role="tablist"
+                :aria-label="drawerTitle"
+                class="flex items-center gap-1 border-b border-tabula-border bg-tabula-surface-subtle/40 px-5 py-2"
+                @keydown="onTabKeydown"
+            >
+                <button
+                    id="tabula-ai-drawer-tab-summary"
+                    ref="summaryTabEl"
+                    type="button"
+                    role="tab"
+                    data-tabula-ai-drawer-tab="summary"
+                    :aria-selected="activeMode === 'summary'"
+                    aria-controls="tabula-ai-drawer-panel-summary"
+                    :tabindex="activeMode === 'summary' ? 0 : -1"
+                    class="inline-flex min-h-9 items-center rounded-md px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    :class="
+                        activeMode === 'summary'
+                            ? 'bg-tabula-surface text-tabula-text shadow-2xs ring-1 ring-tabula-border'
+                            : 'text-tabula-muted hover:text-tabula-text'
+                    "
+                    @click="selectMode('summary')"
                 >
-                    <component :is="lockIcon" class="h-3 w-3 text-tabula-accent" />
-                    <span>{{ privacyBadgeText }}</span>
-                </span>
+                    {{ translate(props.table.schema.value, plugin.t, 'ai.triage_tab_summary') }}
+                </button>
+                <button
+                    id="tabula-ai-drawer-tab-approval_triage"
+                    ref="triageTabEl"
+                    type="button"
+                    role="tab"
+                    data-tabula-ai-drawer-tab="approval_triage"
+                    :aria-selected="activeMode === 'approval_triage'"
+                    aria-controls="tabula-ai-drawer-panel-approval_triage"
+                    :tabindex="activeMode === 'approval_triage' ? 0 : -1"
+                    class="inline-flex min-h-9 items-center rounded-md px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    :class="
+                        activeMode === 'approval_triage'
+                            ? 'bg-tabula-surface text-tabula-text shadow-2xs ring-1 ring-tabula-border'
+                            : 'text-tabula-muted hover:text-tabula-text'
+                    "
+                    @click="selectMode('approval_triage')"
+                >
+                    {{ translate(props.table.schema.value, plugin.t, 'ai.triage_tab_approvals') }}
+                </button>
             </div>
 
-            <div class="flex-1 space-y-4 overflow-y-auto p-5">
+            <template v-if="activeMode === 'approval_triage' && canTriageApprovals">
+                <div
+                    id="tabula-ai-drawer-panel-approval_triage"
+                    :role="hasBothModes ? 'tabpanel' : undefined"
+                    :aria-labelledby="hasBothModes ? 'tabula-ai-drawer-tab-approval_triage' : undefined"
+                    class="flex-1 overflow-y-auto p-5"
+                >
+                    <TableAiApprovalTriagePanel
+                        :table="props.table"
+                        :ui="props.ui"
+                        @handoff-completed="emit('close')"
+                    />
+                </div>
+            </template>
+
+            <template v-else-if="canSummarize">
+                <div class="border-b border-tabula-border bg-tabula-surface-subtle/50 px-5 py-2.5">
+                    <span
+                        data-tabula-ai-privacy-badge
+                        class="inline-flex items-center gap-1.5 rounded-full border border-tabula-border bg-tabula-surface px-2.5 py-0.5 text-[11px] font-medium text-tabula-muted"
+                    >
+                        <component :is="lockIcon" class="h-3 w-3 text-tabula-accent" />
+                        <span>{{ privacyBadgeText }}</span>
+                    </span>
+                </div>
+
+                <div
+                    id="tabula-ai-drawer-panel-summary"
+                    :role="hasBothModes ? 'tabpanel' : undefined"
+                    :aria-labelledby="hasBothModes ? 'tabula-ai-drawer-tab-summary' : undefined"
+                    class="flex-1 space-y-4 overflow-y-auto p-5"
+                >
                 <form class="flex items-center gap-2" @submit.prevent="onRegenerate">
                     <input
                         type="text"
@@ -200,7 +372,7 @@ function onRegenerate(): void {
                     </div>
 
                     <ul
-                        v-if="summary.bullets.length > 0"
+                        v-if="(summary.bullets?.length ?? 0) > 0"
                         class="list-disc space-y-1.5 ps-5 text-xs leading-relaxed text-tabula-text"
                     >
                         <li v-for="(bullet, idx) in summary.bullets" :key="idx">
@@ -208,7 +380,7 @@ function onRegenerate(): void {
                         </li>
                     </ul>
 
-                    <div v-if="summary.anomalies.length > 0" class="space-y-2">
+                    <div v-if="(summary.anomalies?.length ?? 0) > 0" class="space-y-2">
                         <h5 class="text-xs font-semibold uppercase tracking-wide text-tabula-muted">
                             {{ translate(props.table.schema.value, plugin.t, 'ai.summary_anomalies') }}
                         </h5>
@@ -234,7 +406,7 @@ function onRegenerate(): void {
                         </div>
                     </div>
 
-                    <div v-if="summary.suggested_follow_ups.length > 0" class="space-y-2">
+                    <div v-if="(summary.suggested_follow_ups?.length ?? 0) > 0" class="space-y-2">
                         <h5 class="text-xs font-semibold uppercase tracking-wide text-tabula-muted">
                             {{ translate(props.table.schema.value, plugin.t, 'ai.summary_follow_ups') }}
                         </h5>
@@ -254,6 +426,7 @@ function onRegenerate(): void {
                     </div>
                 </div>
             </div>
+            </template>
         </div>
     </div>
 </template>

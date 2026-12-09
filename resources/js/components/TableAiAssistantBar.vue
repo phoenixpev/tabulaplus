@@ -15,10 +15,12 @@ const props = defineProps<{
 
 const emit = defineEmits<{
     close: []
+    'open-ai-triage': [prompt: string | null]
 }>()
 
 const plugin = useTabulaContext()
 const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
+const inboxIcon = computed(() => resolveIcon('inbox', plugin.icons))
 const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const undoIcon = computed(() => resolveIcon('arrowUturnLeft', plugin.icons))
 const checkIcon = computed(() => resolveIcon('check', plugin.icons))
@@ -54,6 +56,12 @@ const maxPromptLength = computed<number>(
 
 const examplePrompts = computed<readonly string[]>(
     () => props.table.schema.value.ai?.example_prompts ?? [],
+)
+
+const triageExamplePrompts = computed<readonly string[]>(() =>
+    props.table.ai.canTriageApprovals.value
+        ? (props.table.schema.value.ai?.approval_triage_example_prompts ?? [])
+        : [],
 )
 
 const isLoading = computed<boolean>(() => props.table.ai.queryStatus.value === 'loading')
@@ -124,6 +132,16 @@ function onSelectExample(example: string): void {
     localPrompt.value = clamped
     props.table.ai.setPrompt(clamped)
     void props.table.ai.submitAiQuery(clamped)
+}
+
+function onSelectTriageExample(example: string): void {
+    const maxLen = maxPromptLength.value
+    const clamped = maxLen > 0 && example.length > maxLen ? example.slice(0, maxLen) : example
+    emit('open-ai-triage', clamped.trim() || null)
+}
+
+function onOpenTriage(): void {
+    emit('open-ai-triage', localPrompt.value.trim() || null)
 }
 
 function onRefine(): void {
@@ -204,6 +222,17 @@ function onClose(): void {
             </button>
 
             <button
+                v-if="props.table.ai.canTriageApprovals.value"
+                type="button"
+                data-tabula-ai-triage-trigger
+                class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                @click="onOpenTriage"
+            >
+                <component :is="inboxIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                <span>{{ translate(props.table.schema.value, plugin.t, 'ai.triage_label') }}</span>
+            </button>
+
+            <button
                 type="button"
                 data-tabula-ai-close
                 :aria-label="translate(props.table.schema.value, plugin.t, 'actions.close')"
@@ -217,7 +246,7 @@ function onClose(): void {
         <div
             v-if="
                 localPrompt.trim() === '' &&
-                examplePrompts.length > 0 &&
+                (examplePrompts.length > 0 || triageExamplePrompts.length > 0) &&
                 props.table.ai.queryStatus.value !== 'proposal'
             "
             class="mt-2 flex flex-wrap items-center gap-1.5"
@@ -231,6 +260,17 @@ function onClose(): void {
                 @click="onSelectExample(example)"
             >
                 {{ example }}
+            </button>
+            <button
+                v-for="example in triageExamplePrompts"
+                :key="`triage:${example}`"
+                type="button"
+                data-tabula-ai-triage-example-prompt
+                class="inline-flex min-h-7 items-center gap-1 rounded-full border border-tabula-accent/40 bg-tabula-accent/5 px-2.5 py-0.5 text-xs text-tabula-accent transition-colors hover:border-tabula-accent hover:bg-tabula-accent/10 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                @click="onSelectTriageExample(example)"
+            >
+                <component :is="inboxIcon" class="h-3 w-3 shrink-0" />
+                <span>{{ example }}</span>
             </button>
         </div>
 

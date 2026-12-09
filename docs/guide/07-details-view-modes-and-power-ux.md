@@ -236,6 +236,15 @@ $config->ai(static function (AiConfig $ai): void {
         ->query(true)
         ->summarize(true)
         ->importAssist(true)
+        ->approvalTriage(true) // Opt-in; auto-gated on active approval chain + authenticated actor
+        ->authorizeApprovalTriage(fn (Request $req): bool => $req->user() !== null)
+        ->approvalTriageAmountColumn('amount_cents', divisor: 100, currencyColumn: 'currency', defaultCurrency: 'USD')
+        ->approvalTriageHighValueThresholds(['USD' => 10_000, 'EUR' => 10_000])
+        ->approvalTriageDueSoonHours(24)
+        ->approvalTriageMaxScanRows(2_000)
+        ->approvalTriageCacheTtlSeconds(60)
+        ->approvalTriageHandoffTtlSeconds(300)
+        ->approvalTriageExamplePrompts(['Summarize my overdue approvals over $10k'])
         ->mergeMode('merge') // 'merge' (default) or 'replace'
         ->examplePrompts([
             'High-value pending orders from last 30 days',
@@ -257,6 +266,7 @@ $config->ai(static function (AiConfig $ai): void {
 - **Natural-language query translation (`POST {uri}/ai/query`):** `AiSchemaSanitizer` builds `AiTableSchema` (with `toOutputJsonSchema()` generating a Draft 2020-12 JSON Schema constrained to authorized columns, filters, sorts, tabs, presets, groups, view modes, and date windows, placing `explanation` before `proposed_state` with schema field descriptions to improve structured-output adherence). `AiQueryProposalValidator` validates the driver's `AiQueryDriverResponse` through `TableRequestValidator` and returns an `AiQueryProposal` (`applied_chips`, `patch`, `validated_state`, `dropped_fields`, `ambiguities`, `confidence`). On the frontend, `<TableToolbar>` and `<TableCommandPalette>` (`Ask AI: "..."` fallback) open the lazy `<TableAiAssistantBar>` where users can toggle individual chips, click **Apply**, refine, dismiss, or **Undo** (`undoLastAiQuery()`).
 - **Aggregate executive summary (`POST {uri}/ai/summarize`):** Runs `TableQueryEngine` for counts, summaries, grouped subtotals, charts, and tab counts into `AiAggregateSnapshot` (sending zero raw rows unless `allowRowSample(true, maxRows: 5)` and optional `redactSampleRow()` are opted in). `<TableAiSummaryDrawer>` renders the headline, bullets, privacy badge, severity-tagged anomalies (`info` | `warning` | `critical`), and clickable `suggested_follow_ups` that pre-fill `<TableAiAssistantBar>`.
 - **Smart import mapping (`POST {uri}/ai/import-assist`):** Analyzes uploaded CSV/XLSX headers against `ImportColumn` definitions (without sending cell values unless `allowImportSampleValues(true)` is opted in). Inside `<TableImportModal>`, `<TableAiImportSuggestions>` displays confidence-scored header mappings, normalization hints (`trim`, `lowercase`, `uppercase`, `date_format`, `currency_strip`, `boolean_map`, `enum_map`, `custom`), and one-click application to the column mapping state.
+- **Actor-scoped approval queue triage (`POST {uri}/ai/approval-triage`):** Zero-hard-coupling bridge `AiApprovalBridge` activates approval triage only when `AiConfig::approvalTriage(true)` is configured, an approval chain (`ApprovalPlugin`, `ApprovalAction`, `ApprovalFilter`, `ApprovalStatusCell`, or explicit chain) and non-null store are present, the caller is authenticated (non-embed), and `PolicyResolver::authorizeAi(..., 'approval_triage', ...)` passes. `AiApprovalTriageAggregator` runs read-only chunked queries respecting `authorizeMany()`, stage/delegation rules, already-voted quorum checks, and `MakerCheckerGuard`, sending strictly aggregate `AiApprovalTriageSnapshot` data (plus optional PHP-parsed `prompt_threshold_bucket`) to `TableAiApprovalTriageDriver::triageApprovals()` (falling back cleanly to `TableAiDriver::summarizeAggregates()` with `sampleRows: []` for third-party drivers). Validated filter chips are synthesized by `AiApprovalTriageValidator`, while lazy `<TableAiApprovalTriagePanel>` renders KPI metrics, priority callouts, chips, stage breakdowns, and conditional bulk review handoff (`feat14_confirm_modal` with signed `tb_ai_trg_...` tokens or `feat03_filter_and_select`).
 
 > **Security, Events & Testing:** See [AI Assistant Privacy & Proposal Validation](09-security-datasources-cli-and-testing.md#ai-assistant-privacy--proposal-validation) and [Testing AI Tables (`Tabula::fakeAi()`)](09-security-datasources-cli-and-testing.md#testing-ai-tables-tabulafakeai).
 

@@ -259,6 +259,14 @@ return [
         'cache_ttl_seconds' => 300,
         'summary_cache_ttl_seconds' => 120,
         'daily_limit' => null,
+        'approval_triage' => [
+            'cache_ttl_seconds' => 60,
+            'handoff_ttl_seconds' => 300,
+            'due_soon_hours' => 24,
+            'max_scan_rows' => 2000,
+            'hard_max_scan_rows' => 10000,
+            'read_only_transaction' => true,
+        ],
         'drivers' => [
             'null' => [],
             'array' => [],
@@ -287,5 +295,6 @@ return [
         'export_throttle' => '10,1',
         'filter_options_throttle' => '60,1',
         'ai_throttle' => '20,1',
+        'ai_approval_triage_throttle' => null,
     ],
 ];
