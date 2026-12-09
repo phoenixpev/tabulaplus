@@ -132,6 +132,7 @@ export type TableIconName =
     | 'grip'
     | 'calendar'
     | 'kanban'
+    | 'gantt'
     | 'list'
     | 'layoutGrid'
     | 'clock'
@@ -285,6 +286,12 @@ export interface TabulaContext {
 export interface InvokeInteractionOptions {
     optimisticValue?: unknown
     skipConfirm?: boolean | undefined
+}
+
+export interface InvokeViewModeActionOptions<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    optimisticPatch?: ((row: TableRow<TCells>) => TableRow<TCells>) | undefined
 }
 
 export interface CellComponentProps<
@@ -621,6 +628,13 @@ export interface UseServerTableReturn<
         payload?: Record<string, unknown>,
         options?: InvokeInteractionOptions,
     ) => Promise<ComponentInteractionResponse<TCells>>
+    invokeViewModeAction: (
+        mode: string,
+        rowKey: string,
+        action: string,
+        payload?: Record<string, unknown>,
+        options?: InvokeViewModeActionOptions<TCells>,
+    ) => Promise<ComponentInteractionResponse<TCells>>
     validateCellInteraction: (
         rowKey: string,
         colKey: string | null,
@@ -777,6 +791,7 @@ export interface ViewModeComponentProps<
     isPlaceholderData: boolean
     resolveCellComponent: (col: ColumnSchema) => Component | null
     invokeCellInteraction: UseServerTableReturn<TCells>['invokeCellInteraction']
+    invokeViewModeAction?: UseServerTableReturn<TCells>['invokeViewModeAction'] | undefined
     triggerRowAction: UseServerTableReturn<TCells>['triggerRowAction']
     components?: Record<string, TableComponentEntry> | undefined
     ui?: DataTableUiClasses | undefined

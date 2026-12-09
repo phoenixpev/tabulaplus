@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tabula\Actions;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Builder;
@@ -40,6 +41,8 @@ use Tabula\Security\RowKeyEncoderManager;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\Tree\TreeReparentService;
+use Tabula\Views\Modes\GanttView;
+use Tabula\Views\Modes\TableViewMode;
 use Tabula\Views\Modes\TreeGridView;
 
 /**
@@ -798,7 +801,8 @@ final class ActionExecutor
             ], $e->httpStatus);
         }
 
-        $handler = $this->resolveUndoHandler($table, $entry['action_key'], $entry['column_key'], $entry['handler'], $request, $entry['payload']);
+        $undoViewMode = $this->resolveViewModeForUndo($table, $entry['action_key'], $request);
+        $handler = $this->resolveUndoHandler($table, $entry['action_key'], $entry['column_key'], $entry['handler'], $request, $entry['payload'], $undoViewMode);
 
         if ($handler === null) {
             return $this->notFoundResponse();
@@ -828,7 +832,18 @@ final class ActionExecutor
 
         $this->dispatchActionExecuted($table, $entry['action_key'], 'undo', 1, [], [], $request);
 
-        $serializedRow = $this->serializeResultRow($table, $config, $result->getRow(), $request);
+        $resultRow = $result->getRow();
+        $serializationContext = null;
+
+        if ($undoViewMode !== null) {
+            if ($undoViewMode instanceof GanttView && $resultRow instanceof Model) {
+                $undoViewMode->reloadModelRelations($resultRow, $config->getRowKey());
+            }
+
+            $serializationContext = $this->buildViewModeUndoSerializationContext($table, $config, $request, $undoViewMode);
+        }
+
+        $serializedRow = $this->serializeResultRow($table, $config, $resultRow, $request, $serializationContext);
 
         return response()->json($result->toArray(null, $serializedRow));
     }
@@ -843,6 +858,7 @@ final class ActionExecutor
         string $handlerName,
         Request $request,
         array $undoPayload = [],
+        ?TableViewMode $resolvedViewMode = null,
     ): ?\Closure {
         if ($actionKey === 'tree:reparent') {
             if ($handlerName === 'restore_parent') {
@@ -859,6 +875,12 @@ final class ActionExecutor
             }
 
             return null;
+        }
+
+        if (str_starts_with($actionKey, 'view_mode:')) {
+            $viewMode = $resolvedViewMode ?? $this->resolveViewModeForUndo($table, $actionKey, $request);
+
+            return $viewMode?->getUndoHandler($handlerName);
         }
 
         if (str_starts_with($actionKey, 'interaction:')) {
@@ -1146,13 +1168,18 @@ final class ActionExecutor
     /**
      * @return array<string, mixed>|null
      */
-    private function serializeResultRow(AbstractTable $table, TableConfig $config, mixed $row, Request $request): ?array
-    {
+    private function serializeResultRow(
+        AbstractTable $table,
+        TableConfig $config,
+        mixed $row,
+        Request $request,
+        ?TableQueryContext $context = null,
+    ): ?array {
         if ($row === null) {
             return null;
         }
 
-        if ($row instanceof Model) {
+        if ($row instanceof Model && ($context === null || $context->state->mode === 'tree')) {
             $builder = TableBuilder::resolve($table, $config, $request);
             $treeView = TreeReparentService::resolveAuthorizedTreeView($builder, $request);
 
@@ -1172,7 +1199,61 @@ final class ActionExecutor
             }
         }
 
-        return $this->serializer->serializeRow($table, $config, $row, $request);
+        return $this->serializer->serializeRow($table, $config, $row, $request, $context);
+    }
+
+    private function resolveViewModeForUndo(AbstractTable $table, string $actionKey, Request $request): ?TableViewMode
+    {
+        if (! str_starts_with($actionKey, 'view_mode:')) {
+            return null;
+        }
+
+        $parts = explode(':', $actionKey, 3);
+        $modeKey = $parts[1] ?? '';
+
+        if ($modeKey === '') {
+            return null;
+        }
+
+        $builder = TableBuilder::resolve($table, $table->resolveConfig(), $request);
+
+        foreach ($builder->viewModes() as $viewMode) {
+            if ($viewMode->key() === $modeKey && $viewMode->isAuthorized($request)) {
+                return $viewMode;
+            }
+        }
+
+        return null;
+    }
+
+    private function buildViewModeUndoSerializationContext(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        TableViewMode $viewMode,
+    ): TableQueryContext {
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $visibleColumns = [];
+
+        foreach ($builder->columns() as $col) {
+            if ($col->isVisible($request)) {
+                $visibleColumns[] = $col;
+            }
+        }
+
+        return new TableQueryContext(
+            table: $table,
+            config: $config,
+            state: new TableQueryState(
+                mode: $viewMode->key(),
+                now: CarbonImmutable::now('UTC')->toIso8601ZuluString(),
+                timezone: $config->resolveTimezone($request),
+            ),
+            request: $request,
+            visibleColumns: $visibleColumns,
+            visibleFilters: [],
+            endpoint: 'action',
+        );
     }
 
     private function resolveTreeReparentService(): TreeReparentService

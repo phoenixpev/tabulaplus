@@ -364,6 +364,54 @@ export interface TreeGridViewProps {
     rollups: Record<string, TreeRollupColumnSchema>
 }
 
+export type GanttSnapUnit = 'day' | 'hour'
+export type GanttCapacityPeriod = 'day' | 'week'
+
+export interface GanttResourceLaneSpec {
+    key: string
+    label: string
+    capacity?: number | null | undefined
+    tone?: SemanticTone | null | undefined
+    avatar?: string | null | undefined
+    group?: string | null | undefined
+}
+
+export interface GanttCapacityConfigSchema {
+    enabled: boolean
+    effort_column: string | null
+    unit: string
+    default_capacity: number | null
+    per: GanttCapacityPeriod
+    warning_threshold: number
+    danger_threshold: number
+}
+
+export interface GanttViewModeProps {
+    date_paginated?: boolean | undefined
+    start_date_column: string
+    end_date_column?: string | null | undefined
+    title_column?: string | null | undefined
+    subtitle_column?: string | null | undefined
+    tone_column?: string | null | undefined
+    progress_column?: string | null | undefined
+    resource_column?: string | null | undefined
+    unassigned_label?: string | undefined
+    allow_unassigned_reassign?: boolean | undefined
+    collapsible_resources?: boolean | undefined
+    default_collapsed_resources?: boolean | undefined
+    resources?: readonly GanttResourceLaneSpec[] | undefined
+    default_period?: DatePeriod | undefined
+    allowed_periods?: readonly DatePeriod[] | undefined
+    snap_unit?: GanttSnapUnit | undefined
+    working_days?: readonly number[] | null | undefined
+    show_today_line?: boolean | undefined
+    has_dependencies?: boolean | undefined
+    capacity?: GanttCapacityConfigSchema | null | undefined
+    can_reschedule?: boolean | undefined
+    can_resize?: boolean | undefined
+    can_reassign?: boolean | undefined
+}
+
 export interface TableViewModeSchema {
     key: string
     label: string

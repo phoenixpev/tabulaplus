@@ -133,6 +133,82 @@ final class DateWindowResolver
         $query->where($column, '<=', $utcEnd);
     }
 
+    public static function applyOverlapRangeToQuery(
+        ?object $query,
+        TableQueryContext $context,
+        TableViewMode $viewMode,
+        string $startColumn,
+        ?string $endColumn = null,
+    ): void {
+        if (! $query instanceof EloquentBuilder && ! $query instanceof QueryBuilder) {
+            return;
+        }
+
+        if ($endColumn === null) {
+            self::applyRangeToQuery($query, $context, $viewMode);
+
+            return;
+        }
+
+        $resolved = self::resolve($context, $viewMode);
+        $utcStart = $resolved['utc_start']->toDateTimeString();
+        $utcEnd = $resolved['utc_end']->toDateTimeString();
+
+        $startIsJson = JsonPathSql::isJsonPath($startColumn);
+        $endIsJson = JsonPathSql::isJsonPath($endColumn);
+
+        $qualify = static fn (string $col): string => $query instanceof EloquentBuilder
+            ? $query->getModel()->qualifyColumn($col)
+            : $col;
+
+        if ($startIsJson) {
+            $startExpr = JsonPathSql::extract($query, $startColumn);
+            $query->whereRaw("{$startExpr} <= ?", [$utcEnd]);
+        } else {
+            $query->where($qualify($startColumn), '<=', $utcEnd);
+        }
+
+        $query->where(static function (EloquentBuilder|QueryBuilder $nested) use (
+            $query,
+            $startColumn,
+            $endColumn,
+            $startIsJson,
+            $endIsJson,
+            $qualify,
+            $utcStart,
+        ): void {
+            if ($endIsJson) {
+                $endExpr = JsonPathSql::extract($query, $endColumn);
+                $nested->whereRaw("{$endExpr} >= ?", [$utcStart])
+                    ->orWhere(static function (EloquentBuilder|QueryBuilder $open) use ($query, $endExpr, $startColumn, $startIsJson, $qualify, $utcStart): void {
+                        $open->whereRaw("{$endExpr} IS NULL");
+
+                        if ($startIsJson) {
+                            $startExpr = JsonPathSql::extract($query, $startColumn);
+                            $open->whereRaw("{$startExpr} >= ?", [$utcStart]);
+                        } else {
+                            $open->where($qualify($startColumn), '>=', $utcStart);
+                        }
+                    });
+
+                return;
+            }
+
+            $qualifiedEnd = $qualify($endColumn);
+            $nested->where($qualifiedEnd, '>=', $utcStart)
+                ->orWhere(static function (EloquentBuilder|QueryBuilder $open) use ($query, $qualifiedEnd, $startColumn, $startIsJson, $qualify, $utcStart): void {
+                    $open->whereNull($qualifiedEnd);
+
+                    if ($startIsJson) {
+                        $startExpr = JsonPathSql::extract($query, $startColumn);
+                        $open->whereRaw("{$startExpr} >= ?", [$utcStart]);
+                    } else {
+                        $open->where($qualify($startColumn), '>=', $utcStart);
+                    }
+                });
+        });
+    }
+
     /**
      * @return array{
      *     period: string,

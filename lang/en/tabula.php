@@ -343,4 +343,21 @@ return [
         'rollup_tooltip_with_own' => 'Subtree :aggregate: :value (Own: :own)',
         'unloaded_children_hint' => 'Expand to include unloaded child rows',
     ],
+
+    'gantt' => [
+        'unassigned' => 'Unassigned',
+        'capped_notice' => 'Showing first :count tasks for this date window. Narrow filters or zoom in to see all items.',
+        'overload_warning' => 'Near capacity (:pct%)',
+        'overload_danger' => 'Overallocated (:pct%)',
+        'milestone' => 'Milestone',
+        'locked_by' => 'Locked by :name',
+        'no_tasks' => 'No tasks in this date window.',
+        'collapse_lane' => 'Collapse :resource lane',
+        'expand_lane' => 'Expand :resource lane',
+        'bar_aria_label' => ':title, :resource, :start to :end',
+        'announced_moved' => 'Moved :title to :start – :end',
+        'announced_resized' => 'Resized :title to :start – :end',
+        'announced_reassigned' => 'Reassigned :title to :resource',
+        'dismiss_error' => 'Dismiss error',
+    ],
 ];

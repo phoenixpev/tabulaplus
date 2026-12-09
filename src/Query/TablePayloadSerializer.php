@@ -50,6 +50,7 @@ use Tabula\TableConfig;
 use Tabula\TabulaManager;
 use Tabula\Tree\TreeExecutionState;
 use Tabula\Views\ColumnPreferences;
+use Tabula\Views\Modes\GanttView;
 use Tabula\Views\Modes\TableView;
 use Tabula\Views\Modes\TableViewMode;
 use Tabula\Views\Modes\TreeGridView;
@@ -536,6 +537,12 @@ final class TablePayloadSerializer
                             $mode['props']['rollups'] = array_intersect_key($mode['props']['rollups'], $authorizedTreeRollups);
                         }
                     }
+
+                    if ($modeKey === 'gantt') {
+                        $mode['props']['can_reschedule'] = false;
+                        $mode['props']['can_resize'] = false;
+                        $mode['props']['can_reassign'] = false;
+                    }
                 }
                 unset($mode);
             }
@@ -637,6 +644,12 @@ final class TablePayloadSerializer
                             unset($row['_tree']['rollups']);
                         }
                     }
+                }
+
+                if (is_array($row['meta']['gantt'] ?? null)) {
+                    $row['meta']['gantt']['can_reschedule'] = false;
+                    $row['meta']['gantt']['can_resize'] = false;
+                    $row['meta']['gantt']['can_reassign'] = false;
                 }
 
                 $cleanedRows[] = $row;
@@ -1855,6 +1868,8 @@ final class TablePayloadSerializer
      *     bulkActions: list<Action<mixed>>,
      *     cohortBulkActions: list<Action<mixed>>,
      *     treeState: TreeExecutionState|null,
+     *     ganttView: GanttView|null,
+     *     ganttResourceLabels: array<string, string>,
      * }
      */
     private function buildRowContext(
@@ -1940,6 +1955,10 @@ final class TablePayloadSerializer
             ? CarbonImmutable::parse($now)->setTimezone($timezone)
             : CarbonImmutable::now($timezone);
 
+        $activeMode = TableQueryEngine::resolveActiveViewMode($context);
+        $ganttView = $activeMode instanceof GanttView ? $activeMode : null;
+        $ganttResourceLabels = $ganttView !== null ? $ganttView->resolveResourceLabelMap($request) : [];
+
         return [
             'builder' => $builder,
             'endpoint' => $context->endpoint,
@@ -1968,6 +1987,8 @@ final class TablePayloadSerializer
             'bulkActions' => $bulkActions,
             'cohortBulkActions' => $cohortBulkActions,
             'treeState' => $treeState,
+            'ganttView' => $ganttView,
+            'ganttResourceLabels' => $ganttResourceLabels,
         ];
     }
 
@@ -2005,6 +2026,8 @@ final class TablePayloadSerializer
      *     bulkActions: list<Action<mixed>>,
      *     cohortBulkActions: list<Action<mixed>>,
      *     treeState: TreeExecutionState|null,
+     *     ganttView: GanttView|null,
+     *     ganttResourceLabels: array<string, string>,
      * }  $rowCtx
      * @return array<string, mixed>
      */
@@ -2257,6 +2280,25 @@ final class TablePayloadSerializer
 
                 $serializedRow['_tree'] = $treeMeta;
             }
+        }
+
+        if ($rowCtx['ganttView'] instanceof GanttView) {
+            $serializedRow['meta']['gantt'] = $rowCtx['ganttView']->serializeRowMeta(
+                row: $row,
+                request: $request,
+                rowCtx: [
+                    'encoder' => $rowCtx['encoder'],
+                    'tableScope' => $rowCtx['tableScope'],
+                    'routeScope' => $rowCtx['routeScope'],
+                    'actorScope' => $rowCtx['actorScope'],
+                    'timezone' => $rowCtx['timezone'],
+                    'rowRawKey' => $rawKey,
+                    'rowEncodedKey' => $encodedKey,
+                    'resourceLabels' => $rowCtx['ganttResourceLabels'],
+                ],
+                table: $table,
+                config: $config,
+            );
         }
 
         return $table->transformRow($serializedRow, $row, $context);
