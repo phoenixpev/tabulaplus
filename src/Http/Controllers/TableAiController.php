@@ -11,9 +11,11 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
+use stdClass;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
+use Tabula\Actions\QuickCreateConfig;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\TableAiService;
@@ -291,6 +293,88 @@ final class TableAiController
             );
 
             return response()->json($proposal->toWireArray());
+        });
+    }
+
+    public function quickCreate(Request $request): Response|Responsable
+    {
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->handleQuickCreateForTable($table, $request),
+            checkContract: true,
+        );
+    }
+
+    /**
+     * Extract and dry-run validate Quick-Create pre-fill values without inserting any record.
+     *
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleQuickCreateForTable(AbstractTable $table, Request $request): JsonResponse
+    {
+        return $this->executeAiAction($request, function () use ($table, $request): JsonResponse {
+            $config = $table->resolveConfig();
+            $aiConfig = $config->getAiConfig();
+
+            if (! $aiConfig instanceof AiConfig || ! $aiConfig->allowsQuickCreate()) {
+                return $this->aiNotFoundResponse();
+            }
+
+            $quickCreate = $table->quickCreate();
+
+            if (! $quickCreate instanceof QuickCreateConfig || $quickCreate->getFields() === []) {
+                return $this->aiNotFoundResponse();
+            }
+
+            if (! PolicyResolver::authorizeQuickCreate($quickCreate, $table, $config, $request)) {
+                return $this->aiUnauthorizedResponse();
+            }
+
+            if (! PolicyResolver::authorizeAi($aiConfig, 'quick_create', $table, $config, $request)) {
+                return $this->aiUnauthorizedResponse();
+            }
+
+            $validator = Validator::make($request->all(), [
+                'snippet' => ['required', 'string'],
+                'existing_values' => ['sometimes', 'array'],
+                'merge_mode' => ['nullable', 'string', 'in:fill_empty,overwrite'],
+            ]);
+
+            if ($validator->fails()) {
+                throw new ValidationException($validator);
+            }
+
+            /** @var array<string, mixed> $validated */
+            $validated = $validator->validated();
+            /** @var array<string, mixed> $existingValues */
+            $existingValues = is_array($validated['existing_values'] ?? null) ? $validated['existing_values'] : [];
+            $mergeMode = is_string($validated['merge_mode'] ?? null) ? $validated['merge_mode'] : null;
+
+            $proposal = $this->aiService->quickCreatePrefill(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                request: $request,
+                rawSnippet: (string) $validated['snippet'],
+                rawExistingValues: $existingValues,
+                mergeMode: $mergeMode,
+            );
+
+            $payload = $proposal->toArray();
+
+            if ($payload['values'] === []) {
+                $payload['values'] = new stdClass;
+            }
+
+            if ($payload['fields'] === []) {
+                $payload['fields'] = new stdClass;
+            }
+
+            if ($payload['validation_errors'] === []) {
+                $payload['validation_errors'] = new stdClass;
+            }
+
+            return response()->json($payload);
         });
     }
 

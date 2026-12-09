@@ -153,3 +153,6 @@ export const TableAiImportSuggestions = defineAsyncComponent(
 export const TableAiSavedViewPreview = defineAsyncComponent(
     () => import('@tabula/components/TableAiSavedViewPreview.vue'),
 )
+export const TableAiQuickCreatePopover = defineAsyncComponent(
+    () => import('@tabula/components/TableAiQuickCreatePopover.vue'),
+)

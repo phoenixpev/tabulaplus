@@ -254,10 +254,12 @@ return [
         'driver' => env('TABULA_AI_DRIVER', 'null'),
         'expose_error_details' => (bool) env('TABULA_AI_EXPOSE_ERROR_DETAILS', false),
         'max_prompt_length' => 500,
+        'max_quick_create_snippet_length' => 2000,
         'max_output_tokens' => 1024,
         'cache_store' => null,
         'cache_ttl_seconds' => 300,
         'summary_cache_ttl_seconds' => 120,
+        'quick_create_cache_ttl_seconds' => 0,
         'daily_limit' => null,
         'drivers' => [
             'null' => [],
