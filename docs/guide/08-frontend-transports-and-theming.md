@@ -88,12 +88,15 @@ const {
     nextPage,
     previousPage,
     loadMore,
-    // Interactions, selection, actions, quick-create & batch edits
+    // Interactions, selection, actions, dry-run preview, quick-create & batch edits
     invokeCellInteraction,
     validateCellInteraction,
     selectedKeys,
     toggleRowSelection,
     triggerAction,
+    actionDryRun,
+    requestActionDryRun,
+    editActionDryRunInputs,
     submitQuickCreate,
     // Batch edits & chunked virtualization
     stageCellChange,
@@ -146,11 +149,11 @@ All supporting composables (`useTableActions`, `useComponentInteractions`, `useB
 ### Typed Scoped Slots
 
 - **Dynamic per-key slots:** `#cell-{columnKey}`, `#header-{columnKey}`, `#filter-{filterKey}`, `#summary-{columnKey}`, `#chart-{seriesKey}`.
-- **Structural slots:** `#loading`, `#tabs`, `#toolbar`, `#toolbar-actions`, `#filters`, `#filter-chips`, `#bulk-bar`, `#quick-create`, `#mobile-card`, `#row-detail`, `#row-actions`, `#empty`, `#error`, `#pagination` *(note: `#scroll-footer` is defined on internal `<TableGrid>` to host the infinite-scroll sentinel inside `DataTableContent`, not forwarded on `<DataTable>`)*.
+- **Structural slots:** `#loading`, `#tabs`, `#toolbar`, `#toolbar-actions`, `#filters`, `#filter-chips`, `#bulk-bar`, `#quick-create`, `#mobile-card`, `#row-detail`, `#row-actions`, `#action-dry-run-preview`, `#empty`, `#error`, `#pagination` *(note: `#scroll-footer` is defined on internal `<TableGrid>` to host the infinite-scroll sentinel inside `DataTableContent`, not forwarded on `<DataTable>`)*.
 
 ### Drag Column Resize, Drag Reorder & Stable `data-tabula-*` Hooks
 
-`<TableGrid>` wires native pointer drag-resize handles (`data-tabula-resize-handle`), drag column reordering (`data-tabula-draggable-column`), and deterministic DOM attributes across every widget (`data-tabula-table`, `data-tabula-scroll-container`, `data-tabula-theme`, `data-tabula-pin-edge="start|end"`, `data-tabula-row`, `data-tabula-cell`, `data-tabula-row-flash`, `data-tabula-loading-rows="true"` with `inert`/`opacity-0` live cell wrappers and `[data-tabula-cell-skeleton]` overlays during row refetches, `[data-tabula-skeleton-row]`, `[data-tabula-load-more-skeleton]`, `data-tabula-virtual-index`, `data-tabula-virtual-skeleton`, `data-tabula-infinite-sentinel`, `data-tabula-multiselect-overflow-trigger`, `data-tabula-multiselect-modal`, `data-tabula-toolbar`, `data-tabula-filter`, `data-tabula-bulk-bar`, `data-tabula-batch-bar`, `data-tabula-pagination`, `data-tabula-stop-row-click`, and more) for styling and Playwright E2E selectors.
+`<TableGrid>` wires native pointer drag-resize handles (`data-tabula-resize-handle`), drag column reordering (`data-tabula-draggable-column`), and deterministic DOM attributes across every widget (`data-tabula-table`, `data-tabula-scroll-container`, `data-tabula-theme`, `data-tabula-pin-edge="start|end"`, `data-tabula-row`, `data-tabula-cell`, `data-tabula-row-flash`, `data-tabula-loading-rows="true"` with `inert`/`opacity-0` live cell wrappers and `[data-tabula-cell-skeleton]` overlays during row refetches, `[data-tabula-skeleton-row]`, `[data-tabula-load-more-skeleton]`, `data-tabula-virtual-index`, `data-tabula-virtual-skeleton`, `data-tabula-infinite-sentinel`, `data-tabula-multiselect-overflow-trigger`, `data-tabula-multiselect-modal`, `data-tabula-toolbar`, `data-tabula-filter`, `data-tabula-bulk-bar`, `data-tabula-batch-bar`, `data-tabula-dry-run`, `data-tabula-dry-run-counts`, `data-tabula-dry-run-impacts`, `data-tabula-dry-run-skipped-reasons`, `data-tabula-dry-run-samples`, `data-tabula-selection-drift`, `data-tabula-pagination`, `data-tabula-stop-row-click`, and more) for styling and Playwright E2E selectors (`ui.dryRunPreview` also themes `<TableActionDryRunPreview>`).
 
 ### Infinite Scroll, Scaled Virtualization, Multi-Pinning & IME Guard
 

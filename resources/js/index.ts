@@ -66,6 +66,9 @@ export { default as DataTableContent } from '@tabula/components/DataTableContent
 export const TableActionModal = defineAsyncComponent(
     () => import('@tabula/components/TableActionModal.vue'),
 )
+export const TableActionDryRunPreview = defineAsyncComponent(
+    () => import('@tabula/components/TableActionDryRunPreview.vue'),
+)
 export { default as TableBulkBar } from '@tabula/components/TableBulkBar.vue'
 export const TableColumnCustomizer = defineAsyncComponent(
     () => import('@tabula/components/TableColumnCustomizer.vue'),

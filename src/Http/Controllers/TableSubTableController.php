@@ -45,6 +45,11 @@ final class TableSubTableController
         return $this->dispatch($request, fn (AbstractTable $table): Response => $this->actionController->handleStoreForTable($table, $request));
     }
 
+    public function actionPreview(Request $request): Response
+    {
+        return $this->dispatch($request, fn (AbstractTable $table): Response => $this->actionController->handlePreviewForTable($table, $request));
+    }
+
     public function actionModal(Request $request): Response
     {
         return $this->dispatch($request, fn (AbstractTable $table): JsonResponse => $this->actionController->handleModalPropsForTable($table, $request));

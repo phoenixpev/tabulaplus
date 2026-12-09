@@ -296,6 +296,35 @@ const DEFAULT_I18N: Record<string, string> = {
     'charts.title': 'Charts',
     'charts.show': 'Show charts',
     'charts.hide': 'Hide charts',
+    'dry_run.preview_action': 'Preview impact',
+    'dry_run.refresh_preview': 'Refresh preview',
+    'dry_run.edit_inputs': 'Edit inputs',
+    'dry_run.confirm_count': 'Confirm (:count rows)',
+    'dry_run.loading': 'Calculating impact preview...',
+    'dry_run.eligible_count': ':count eligible',
+    'dry_run.skipped_count': ':count skipped',
+    'dry_run.queued_notice': 'Will run in background queue',
+    'dry_run.sampled_notice':
+        'Evaluated first :evaluated of :total matching rows. Exact eligibility will be enforced during execution.',
+    'dry_run.sample_heading': 'Sample affected rows',
+    'dry_run.skipped_heading': 'Skipped rows breakdown',
+    'dry_run.reasons.unauthorized': 'Not authorized for this action',
+    'dry_run.reasons.unselectable': 'Row cannot be selected',
+    'dry_run.reasons.cohort_mismatch': 'Does not match selected cohort',
+    'dry_run.reasons.ineligible': 'Not eligible for this action',
+    'dry_run.errors.dry_run_not_enabled': 'Dry-run preview is not enabled for this action.',
+    'dry_run.errors.no_eligible_rows': 'No eligible rows match this action.',
+    'dry_run.errors.ineligible_rows_selected':
+        'Some selected rows are ineligible. Deselect ineligible rows before continuing.',
+    'dry_run.errors.max_records_exceeded': 'Matched rows (:count) exceed maximum allowed (:max).',
+    'dry_run.errors.preview_required': 'Please preview the impact before running this action.',
+    'dry_run.errors.preview_expired':
+        'This impact preview has expired. Please refresh the preview before confirming.',
+    'dry_run.errors.preview_stale':
+        'Action inputs changed after preview. Please refresh the preview before confirming.',
+    'dry_run.errors.preview_blocked':
+        'This action cannot be executed while blocking issues are present.',
+    'dry_run.errors.invalid_impact_token': 'The impact preview token is invalid.',
 }
 
 export function getCachedNumberFormatter(
@@ -534,7 +563,8 @@ export function formatMoney(
 ): string {
     const locale = ctx.locale || 'en'
     const timezone = ctx.timezone || 'UTC'
-    const normalizedCurrency = (currency || 'USD').trim().toUpperCase()
+    const rawCurrency = typeof currency === 'string' ? currency.trim().toUpperCase() : ''
+    const normalizedCurrency = rawCurrency !== '' ? rawCurrency : 'USD'
     const inCents = ctx.inCents ?? true
 
     if (overrides?.money) {
@@ -559,18 +589,29 @@ export function formatMoney(
 
     const exponent = getCurrencyExponent(normalizedCurrency)
     const majorAmount = inCents ? numeric / 10 ** exponent : numeric
+    const formatFallbackMoney = (): string =>
+        `${normalizedCurrency} ${formatNumber(majorAmount, { locale, timezone, decimals: exponent })}`
+
+    if (!/^[A-Z]{3}$/.test(normalizedCurrency)) {
+        return formatFallbackMoney()
+    }
+
     const fastKey = `${locale}|c|${normalizedCurrency}|${exponent}`
 
-    return getCachedNumberFormatter(
-        locale,
-        () => ({
-            style: 'currency',
-            currency: normalizedCurrency,
-            minimumFractionDigits: exponent,
-            maximumFractionDigits: exponent,
-        }),
-        fastKey,
-    ).format(majorAmount)
+    try {
+        return getCachedNumberFormatter(
+            locale,
+            () => ({
+                style: 'currency',
+                currency: normalizedCurrency,
+                minimumFractionDigits: exponent,
+                maximumFractionDigits: exponent,
+            }),
+            fastKey,
+        ).format(majorAmount)
+    } catch {
+        return formatFallbackMoney()
+    }
 }
 
 function parseDateValue(value: string | number | Date | null | undefined): Date | null {
