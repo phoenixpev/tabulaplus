@@ -19,6 +19,7 @@ import type { TableDensity, TableSchema, WrapMode } from '../types/schema'
 import type { TableTransport } from '../types/transport'
 import type {
     ColumnPreferencesState,
+    ConditionalFormattingRule,
     SavePreferencesResponse,
     SavedViewSchema,
     TableDynamicPayload,
@@ -58,6 +59,7 @@ export interface UseClientPreferencesOptions {
     columnWrapModes?: Ref<Record<string, WrapMode>> | undefined
     perPage: ComputedRef<number>
     onPerPageChange: (size: number) => void
+    formattingRules?: Ref<readonly ConditionalFormattingRule[]> | undefined
 }
 
 export interface UseClientPreferencesReturn {
@@ -83,6 +85,7 @@ type ClientPrefsTuple = readonly [
     WrapMode,
     Record<string, WrapMode> | undefined,
     number,
+    readonly ConditionalFormattingRule[] | null,
 ]
 
 type WrapTuple = readonly [WrapMode, Record<string, WrapMode> | undefined]
@@ -134,6 +137,7 @@ export function useClientPreferences(
             options.wrapMode.value,
             options.columnWrapModes?.value,
             options.perPage.value,
+            options.formattingRules?.value ?? null,
         ]
     }
 
@@ -246,6 +250,7 @@ export function useClientPreferences(
         columns: ColumnPreferencesState
         density: TableDensity
         per_page: number
+        formatting_rules?: ConditionalFormattingRule[] | undefined
     }): void {
         const reconciled = reconcileColumnPreferences(
             {
@@ -264,6 +269,13 @@ export function useClientPreferences(
             options.columnPinning.value = reconciled.pinning
             options.columnSizing.value = reconciled.sizing
             options.density.value = reconciled.density
+            if (
+                options.schema.value.capabilities.conditional_formatting === true &&
+                options.formattingRules !== undefined &&
+                Array.isArray(payload.formatting_rules)
+            ) {
+                options.formattingRules.value = [...payload.formatting_rules]
+            }
             if (
                 options.schema.value.pagination_mode !== 'none' &&
                 !isGridPaginationMode() &&
@@ -322,10 +334,25 @@ export function useClientPreferences(
         }
 
         const nextWrapModes = sanitizeWrapModes(options.columnWrapModes?.value)
+
+        const canPersistFormatting =
+            options.schema.value.capabilities.conditional_formatting === true &&
+            options.formattingRules !== undefined
+        const formattingRulesToPersist =
+            canPersistFormatting &&
+            (options.formattingRules!.value.length > 0 ||
+                (options.dynamic.value.preferences.formatting_rules?.length ?? 0) > 0)
+                ? (JSON.parse(
+                      JSON.stringify(options.formattingRules!.value),
+                  ) as ConditionalFormattingRule[])
+                : undefined
         const envelope: StoredPreferencesEnvelope = {
             density: options.density.value,
             ...(persistedPerPage !== undefined ? { per_page: persistedPerPage } : {}),
             wrap_mode: options.wrapMode.value,
+            ...(formattingRulesToPersist !== undefined
+                ? { formatting_rules: formattingRulesToPersist }
+                : {}),
             columns: {
                 visible: colState.visible,
                 order: colState.order,
@@ -433,6 +460,13 @@ export function useClientPreferences(
                                 options.columnWrapModes.value = reconciled.wrapModes
                             }
                             if (
+                                options.schema.value.capabilities.conditional_formatting === true &&
+                                options.formattingRules !== undefined &&
+                                parsed.formatting_rules !== undefined
+                            ) {
+                                options.formattingRules.value = [...parsed.formatting_rules]
+                            }
+                            if (
                                 options.schema.value.pagination_mode !== 'none' &&
                                 !isGridPaginationMode() &&
                                 reconciled.perPage !== null &&
@@ -492,6 +526,7 @@ export function useClientPreferences(
                 options.wrapMode.value,
                 options.columnWrapModes?.value,
                 options.perPage.value,
+                options.formattingRules?.value ?? null,
             ] as const,
         (nextTuple) => {
             if (!isHydrated.value || isApplyingHydration) {
@@ -592,6 +627,15 @@ export function useClientPreferences(
                     ? candidatePerPage
                     : options.schema.value.default_per_page
 
+            const includeFormattingRules =
+                options.schema.value.capabilities.conditional_formatting === true &&
+                options.formattingRules !== undefined
+            const serializedFormattingRules = includeFormattingRules
+                ? (JSON.parse(
+                      JSON.stringify(options.formattingRules!.value),
+                  ) as ConditionalFormattingRule[])
+                : undefined
+
             const response = await options.transport.mutateSet<SavePreferencesResponse>(
                 setEndpoint,
                 {
@@ -604,6 +648,9 @@ export function useClientPreferences(
                     },
                     density: options.density.value,
                     per_page: validPerPage,
+                    ...(serializedFormattingRules !== undefined
+                        ? { formatting_rules: serializedFormattingRules }
+                        : {}),
                 },
                 { idempotencyKey: generateIdempotencyKey() },
             )
@@ -637,6 +684,9 @@ export function useClientPreferences(
                 options.wrapMode.value = defaults.wrapMode
                 if (options.columnWrapModes && Object.keys(options.columnWrapModes.value).length > 0) {
                     options.columnWrapModes.value = {}
+                }
+                if (options.formattingRules !== undefined) {
+                    options.formattingRules.value = []
                 }
                 if (
                     options.schema.value.pagination_mode !== 'none' &&
@@ -683,6 +733,9 @@ export function useClientPreferences(
                 options.wrapMode.value = defaults.wrapMode
                 if (options.columnWrapModes && Object.keys(options.columnWrapModes.value).length > 0) {
                     options.columnWrapModes.value = {}
+                }
+                if (options.formattingRules !== undefined) {
+                    options.formattingRules.value = []
                 }
                 suppressedWrapTuple = readWrapTuple()
             } finally {

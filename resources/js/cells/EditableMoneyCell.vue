@@ -106,9 +106,9 @@ const {
                 Number(currentValue) === nextValue)),
 })
 
-const formatted = computed(() =>
-    formatMoney(
-        effectiveValue.value,
+function formatDisplayMoney(val: number | string | null | undefined): string {
+    return formatMoney(
+        val,
         activeCurrency.value,
         {
             locale: props.componentProps.locale ?? env.locale.value,
@@ -119,7 +119,17 @@ const formatted = computed(() =>
             emptyText: props.componentProps.empty_text ?? undefined,
         },
         env.formatters,
-    ),
+    )
+}
+
+const formatted = computed(() => formatDisplayMoney(effectiveValue.value))
+const stagedOriginalValue = computed(
+    () => env.dirtyCells.value.get(`${props.row._key}:${props.column.key}`)?.originalValue,
+)
+const fallbackBeforeDisplay = computed(() =>
+    stagedOriginalValue.value !== undefined
+        ? formatDisplayMoney(stagedOriginalValue.value as number | string | null)
+        : '—',
 )
 
 const inputStep = computed(() => {
@@ -167,6 +177,10 @@ const inputMax = computed(() => {
         :is-dirty="isDirty"
         :column-label="column.label"
         :display-error="displayError"
+        :row-key="row._key"
+        :column-key="column.key"
+        :fallback-before-display="fallbackBeforeDisplay"
+        :fallback-after-display="formatted"
         :trigger-class="[
             'font-mono text-sm font-medium tabular-nums',
             isEmpty ? 'text-tabula-muted' : 'text-tabula-text',

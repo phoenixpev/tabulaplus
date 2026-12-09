@@ -5,11 +5,31 @@ declare(strict_types=1);
 namespace Tabula\Tests;
 
 use Orchestra\Testbench\TestCase as Orchestra;
+use Tabula\Ai\AiFormattingSchemaBuilder;
+use Tabula\Ai\AiSchemaSanitizer;
+use Tabula\Drivers\Preferences\DatabasePreferenceStore;
+use Tabula\Query\TablePayloadSerializer;
+use Tabula\Support\SchemaColumnCache;
+use Tabula\TableBuilder;
 use Tabula\Tabula;
 use Tabula\TabulaServiceProvider;
 
 abstract class TestCase extends Orchestra
 {
+    protected function tearDown(): void
+    {
+        TableBuilder::flushRequestCache();
+        TablePayloadSerializer::flushRequestCache();
+        AiSchemaSanitizer::flushRequestCache();
+        AiFormattingSchemaBuilder::flushRequestCache();
+        DatabasePreferenceStore::flushRequestCache();
+        SchemaColumnCache::clear();
+
+        parent::tearDown();
+
+        gc_collect_cycles();
+    }
+
     /**
      * @return list<class-string>
      */

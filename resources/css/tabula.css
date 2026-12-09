@@ -1,6 +1,7 @@
 @source "../js/components/**/*.vue";
 @source "../js/cells/**/*.vue";
 @source "../js/views/**/*.vue";
+@source "../js/utils/styles.ts";
 
 @theme {
     --color-tabula-surface: #ffffff;
@@ -49,6 +50,8 @@
     [data-tabula-views-bar],
     [data-tabula-tabs-bar],
     [data-tabula-action],
+    [data-tabula-ai-formatting-prompt],
+    [data-tabula-ai-formatting-preview],
     [data-tabula-no-print] {
         display: none !important;
     }

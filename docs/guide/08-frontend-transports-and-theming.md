@@ -97,13 +97,24 @@ const {
     submitQuickCreate,
     // Batch edits & chunked virtualization
     stageCellChange,
+    revertCellChange,
+    discardAiStagedChanges,
+    aiStagedCount,
     commitBatchChanges,
     virtualWindow,
     scrollToRow,
     remeasure,
     virtualChunkStats,
-    // Schema-constrained AI assistant (submitAiQuery, applyAiProposal, requestAiSummary, ...)
+    // Schema-constrained AI assistant (submitAiQuery, applyAiProposal, proposeAiAction, requestAiBatchEdits, requestAiSummary, submitAiFormatting, authorFormula, ...)
     ai,
+    // Conditional formatting rules & live preview state
+    formattingRules,
+    draftFormattingRules,
+    effectiveFormattingRules,
+    evaluatedFormatting,
+    setDraftFormattingRules,
+    saveFormattingRules,
+    countFormattingRuleMatches,
 } = useServerTable(() => props.ordersTable, {
     syncUrl: true,
     precognition: true,
@@ -112,7 +123,7 @@ const {
 ```
 
 All supporting composables (`useTableActions`, `useComponentInteractions`, `useBatchCellEditing`, `useRowLocking`, `useEchoBroadcast`, `useTableExport`, `useTableImport`, `useTableAi` plus `buildAppliedUiSnapshot` / `buildProposalChipKey`, `useTableLinkBus`, `useFederatedTableSearch`, `useClientPreferences`, `useUrlStateCoordinator`, `UrlStateCoordinator`, `useDialogFocusTrap`) and Intl/currency formatters (`formatDate`, `formatMoney`, `formatNumber`, `getCurrencyExponent`, `majorToMinorUnits`, `minorToMajorInputString`) are re-exported directly from `@tabula/headless`.
-`<DataTable>` also lazy-loads `<TableAiAssistantBar>`, `<TableAiRowPinPreview>`, `<TableAiComparePreview>` (inside `<TableAiAssistantBar>`), `<TableCompareRowsModal>`, `<TableAiSummaryDrawer>`, and `<TableAiImportSuggestions>` on demand (also exported lazily from `@tabula`) and exposes `DataTableUiClasses` keys `aiBar`, `aiProposal`, `aiPinPreview`, `aiComparePreview`, `aiSummaryDrawer`, and `compareModal`. When `AiConfig::columnVisibility(true)` and `TableConfig::columnVisibility(true)` are enabled (`ai.canColumnVisibility`), or when `AiConfig::columnLayout(true)` and at least one layout capability (`column_ordering`, `column_pinning`, `density_toggle`, `wrap_toggle`) are enabled (`ai.canColumnLayout`), `useServerTable` supplies `getUiSnapshot` / `applyUiSnapshot` to `useTableAi` so `ui_patch` proposals apply and undo `columnVisibility`, `ColumnSet` / `columnOrder`, `columnPinning`, `density`, `wrapMode`, and per-column `columnWrapModes` (also adjustable via `setColumnWrapMode(key, mode)`) without firing redundant data fetches on pure-UI changes; visibility, order, pinning, and density persist to `PreferenceStore` when not `'client'`/`'null'`, while wrap settings persist locally without hitting `POST /set`.
+`<DataTable>` also lazy-loads `<TableAiAssistantBar>` (supporting `query`, `action`, `batch_edits`, and `formula` modes), `<TableAiRowPinPreview>`, `<TableAiComparePreview>` (inside `<TableAiAssistantBar>`), `<TableCompareRowsModal>`, `<TableAiActionConfirmModal>`, `<TableAiBatchEditReview>` (inside `<TableBatchEditBar>`), `<TableAiSummaryDrawer>`, `<TableAiImportSuggestions>`, `<TableAiFormattingPrompt>`, `<TableAiFormattingPreviewBanner>`, `<TableAiFormulaModal>`, and `<TableAiFormulaPrompt>` on demand (all exported lazily from `@tabula`) and exposes `DataTableUiClasses` keys `aiBar`, `aiProposal`, `aiPinPreview`, `aiComparePreview`, `aiSummaryDrawer`, `compareModal`, `aiActionModal`, `aiFormattingPrompt`, `aiFormattingBanner`, `aiFormulaPrompt`, `aiFormulaModal`, `batchBar`, and `batchDiffPanel`. When `AiConfig::columnVisibility(true)` and `TableConfig::columnVisibility(true)` are enabled (`ai.canColumnVisibility`), or when `AiConfig::columnLayout(true)` and at least one layout capability (`column_ordering`, `column_pinning`, `density_toggle`, `wrap_toggle`) are enabled (`ai.canColumnLayout`), `useServerTable` supplies `getUiSnapshot` / `applyUiSnapshot` to `useTableAi` so `ui_patch` proposals apply and undo `columnVisibility`, `ColumnSet` / `columnOrder`, `columnPinning`, `density`, `wrapMode`, and per-column `columnWrapModes` (also adjustable via `setColumnWrapMode(key, mode)`) without firing redundant data fetches on pure-UI changes; visibility, order, pinning, and density persist to `PreferenceStore` when not `'client'`/`'null'`, while wrap settings persist locally without hitting `POST /set`.
 
 - **Virtualized table helpers:** `virtualWindow` tracks the visible `{ start, end, total }` window, `scrollToRow(index)` scrolls even in proportional/scaled mode, `remeasure()` forces immediate re-measurement after un-observed height changes (such as late-loading images or external CSS), and `virtualChunkStats` exposes `{ loadedChunks, inflight, cachedRows }`.
 - **Schema-drift column reconciliation (`reconcileColumnState`):** Whenever `onPayload` receives an updated `payload.schema`, `useServerTable` reconciles client `columnVisibility`, `columnOrder`, `columnPinning`, `columnSizing`, and `columnWrapModes` against incoming columns—keeping non-toggleable visible columns visible (`!col.toggleable && !col.hidden_by_default`), initializing newly added columns from `!col.hidden_by_default`, dropping deleted columns from `columnOrder` and `columnWrapModes`, filtering `columnPinning` to `pinnable === true`, validating safe `WrapMode` overrides, and clamping persisted widths to `[col.min_width ?? 40, col.max_width ?? 2000]`.
@@ -149,11 +160,11 @@ All supporting composables (`useTableActions`, `useComponentInteractions`, `useB
 ### Typed Scoped Slots
 
 - **Dynamic per-key slots:** `#cell-{columnKey}`, `#header-{columnKey}`, `#filter-{filterKey}`, `#summary-{columnKey}`, `#chart-{seriesKey}`.
-- **Structural slots:** `#loading`, `#tabs`, `#toolbar`, `#toolbar-actions`, `#ai-bar`, `#ai-summary`, `#filters`, `#filter-chips`, `#bulk-bar`, `#quick-create`, `#mobile-card`, `#row-detail`, `#row-actions`, `#empty`, `#error`, `#pagination` *(note: `#scroll-footer` is defined on internal `<TableGrid>` to host the infinite-scroll sentinel inside `DataTableContent`, not forwarded on `<DataTable>`)*.
+- **Structural slots:** `#loading`, `#tabs`, `#toolbar`, `#toolbar-actions`, `#ai-bar`, `#ai-summary`, `#ai-action-confirm-modal`, `#ai-formatting-prompt`, `#ai-formatting-preview`, `#formatting-modal`, `#filters`, `#filter-chips`, `#bulk-bar`, `#quick-create`, `#mobile-card`, `#row-detail`, `#row-actions`, `#empty`, `#error`, `#pagination` *(note: `#scroll-footer` is defined on internal `<TableGrid>` to host the infinite-scroll sentinel inside `DataTableContent`, not forwarded on `<DataTable>`)*.
 
 ### Drag Column Resize, Drag Reorder & Stable `data-tabula-*` Hooks
 
-`<TableGrid>` wires native pointer drag-resize handles (`data-tabula-resize-handle`), drag column reordering (`data-tabula-draggable-column`), and deterministic DOM attributes across every widget (`data-tabula-table`, `data-tabula-scroll-container`, `data-tabula-theme`, `data-tabula-pin-edge="start|end"`, `data-tabula-row`, `data-tabula-cell`, `data-tabula-row-flash`, `data-tabula-loading-rows="true"` with `inert`/`opacity-0` live cell wrappers and `[data-tabula-cell-skeleton]` overlays during row refetches, `[data-tabula-skeleton-row]`, `[data-tabula-load-more-skeleton]`, `data-tabula-virtual-index`, `data-tabula-virtual-skeleton`, `data-tabula-infinite-sentinel`, `data-tabula-multiselect-overflow-trigger`, `data-tabula-multiselect-modal`, `data-tabula-toolbar`, `data-tabula-filter`, `data-tabula-bulk-bar`, `data-tabula-batch-bar`, `data-tabula-pagination`, `data-tabula-stop-row-click`, `data-tabula-ai-query-trigger`, `data-tabula-ai-summarize-trigger`, `data-tabula-ai-assistant-bar`, `data-tabula-ai-pin-preview`, `data-tabula-ai-pin-row`, `data-tabula-ai-compare-preview`, `data-tabula-compare-modal`, `data-tabula-ai-summary-drawer`, `data-tabula-ai-import-suggestions`, and more) for styling and Playwright E2E selectors.
+`<TableGrid>` wires native pointer drag-resize handles (`data-tabula-resize-handle`), drag column reordering (`data-tabula-draggable-column`), and deterministic DOM attributes across every widget (`data-tabula-table`, `data-tabula-scroll-container`, `data-tabula-theme`, `data-tabula-pin-edge="start|end"`, `data-tabula-row`, `data-tabula-cell`, `data-tabula-row-flash`, `data-tabula-loading-rows="true"` with `inert`/`opacity-0` live cell wrappers and `[data-tabula-cell-skeleton]` overlays during row refetches, `[data-tabula-skeleton-row]`, `[data-tabula-load-more-skeleton]`, `data-tabula-virtual-index`, `data-tabula-virtual-skeleton`, `data-tabula-infinite-sentinel`, `data-tabula-multiselect-overflow-trigger`, `data-tabula-multiselect-modal`, `data-tabula-toolbar`, `data-tabula-filter`, `data-tabula-bulk-bar`, `data-tabula-batch-bar`, `data-tabula-batch-diff-panel`, `data-tabula-cell-diff`, `data-tabula-cell-revert`, `data-tabula-cell-ai-staged`, `data-tabula-pagination`, `data-tabula-stop-row-click`, `data-tabula-ai-query-trigger`, `data-tabula-ai-formula-trigger`, `data-tabula-ai-summarize-trigger`, `data-tabula-ai-batch-trigger`, `data-tabula-ai-assistant-bar`, `data-tabula-ai-pin-preview`, `data-tabula-ai-pin-row`, `data-tabula-ai-compare-preview`, `data-tabula-compare-modal`, `data-tabula-ai-action-modal`, `data-tabula-ai-summary-drawer`, `data-tabula-ai-import-suggestions`, `data-tabula-ai-formatting-prompt`, `data-tabula-ai-formatting-preview`, `data-tabula-ai-formula-prompt`, `data-tabula-formula-modal`, and more) for styling and Playwright E2E selectors.
 
 ### Infinite Scroll, Scaled Virtualization, Multi-Pinning & IME Guard
 

@@ -26,7 +26,11 @@ const emit = defineEmits<{
     'open-export': []
     'open-import': []
     'open-ai-query': [prompt?: string]
+    'open-ai-action': []
     'open-ai-summary': []
+    'open-ai-batch-edits': []
+    'open-ai-formatting': []
+    'open-ai-formula': []
 }>()
 
 const plugin = useTabulaContext()
@@ -259,6 +263,16 @@ const allCommands = computed<CommandItem[]>(() => {
         })
     }
 
+    if (props.table.ai?.canProposeAction.value) {
+        list.push({
+            id: 'ai:action',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.actions.propose_mode'),
+            keywords: 'ai action propose bulk row confirm',
+            execute: () => emit('open-ai-action'),
+        })
+    }
+
     if (props.table.ai?.canSummarize.value) {
         list.push({
             id: 'ai:summarize',
@@ -266,6 +280,36 @@ const allCommands = computed<CommandItem[]>(() => {
             label: 'Summarize current view with AI',
             keywords: 'ai summarize summary aggregates insights anomalies',
             execute: () => emit('open-ai-summary'),
+        })
+    }
+
+    if (props.table.ai?.canBatchEdit.value) {
+        list.push({
+            id: 'ai:batch_edits',
+            category: 'AI',
+            label: 'Stage batch cell edits with AI',
+            keywords: 'ai batch edit stage bulk update cells',
+            execute: () => emit('open-ai-batch-edits'),
+        })
+    }
+
+    if (props.table.ai?.canFormatRules.value) {
+        list.push({
+            id: 'ai:conditional-formatting',
+            category: 'AI',
+            label: 'Generate conditional formatting rules with AI',
+            keywords: 'ai conditional formatting highlight color style rules',
+            execute: () => emit('open-ai-formatting'),
+        })
+    }
+
+    if (props.table.ai?.canAuthorFormula.value) {
+        list.push({
+            id: 'ai:formula',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.mode_formula'),
+            keywords: 'ai formula column calculate expression derived',
+            execute: () => emit('open-ai-formula'),
         })
     }
 

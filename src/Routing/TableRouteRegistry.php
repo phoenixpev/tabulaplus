@@ -18,7 +18,9 @@ use ReflectionNamedType;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
+use Tabula\Ai\AiActionCatalogBuilder;
 use Tabula\Ai\AiConfig;
+use Tabula\Ai\ConditionalFormattingBridge;
 use Tabula\Exceptions\AmbiguousTableRouteException;
 use Tabula\Query\TablePrefill;
 use Tabula\Security\PolicyResolver;
@@ -43,6 +45,8 @@ final class TableRouteRegistry
 
     public function __construct(
         private readonly Router $router,
+        private readonly ?AiActionCatalogBuilder $actionCatalogBuilder = null,
+        private readonly ?ConditionalFormattingBridge $formattingBridge = null,
     ) {}
 
     public function register(TableRouteDefinition $definition): void
@@ -180,6 +184,11 @@ final class TableRouteRegistry
                 'ai.query' => 'ai_query',
                 'ai.summarize' => 'ai_summarize',
                 'ai.import_assist' => 'ai_import_assist',
+                'ai.action.propose' => 'ai_action_propose',
+                'ai.action.items' => 'ai_action_items',
+                'ai.batch_edits' => 'ai_batch_edits',
+                'ai.conditional_formatting' => 'ai_conditional_formatting',
+                'ai.formula' => 'ai_formula',
                 'scoped.get' => 'scoped',
                 default => $capability,
             };
@@ -206,6 +215,11 @@ final class TableRouteRegistry
             'ai_query' => $aiUrls['ai_query'],
             'ai_summarize' => $aiUrls['ai_summarize'],
             'ai_import_assist' => $aiUrls['ai_import_assist'],
+            'ai_action_propose' => $aiUrls['ai_action_propose'],
+            'ai_action_items' => $aiUrls['ai_action_items'],
+            'ai_batch_edits' => $aiUrls['ai_batch_edits'],
+            'ai_conditional_formatting' => $aiUrls['ai_conditional_formatting'],
+            'ai_formula' => $aiUrls['ai_formula'],
         ];
     }
 
@@ -249,6 +263,11 @@ final class TableRouteRegistry
                 'ai.query' => 'ai_query',
                 'ai.summarize' => 'ai_summarize',
                 'ai.import_assist' => 'ai_import_assist',
+                'ai.action.propose' => 'ai_action_propose',
+                'ai.action.items' => 'ai_action_items',
+                'ai.batch_edits' => 'ai_batch_edits',
+                'ai.conditional_formatting' => 'ai_conditional_formatting',
+                'ai.formula' => 'ai_formula',
                 default => $short,
             };
 
@@ -277,13 +296,18 @@ final class TableRouteRegistry
             'ai_query' => $aiUrls['ai_query'],
             'ai_summarize' => $aiUrls['ai_summarize'],
             'ai_import_assist' => $aiUrls['ai_import_assist'],
+            'ai_action_propose' => $aiUrls['ai_action_propose'],
+            'ai_action_items' => $aiUrls['ai_action_items'],
+            'ai_batch_edits' => $aiUrls['ai_batch_edits'],
+            'ai_conditional_formatting' => $aiUrls['ai_conditional_formatting'],
+            'ai_formula' => $aiUrls['ai_formula'],
         ];
     }
 
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, string>  $urls
-     * @return array{ai_query: string|null, ai_summarize: string|null, ai_import_assist: string|null}
+     * @return array{ai_query: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_action_propose: string|null, ai_action_items: string|null, ai_batch_edits: string|null, ai_conditional_formatting: string|null, ai_formula: string|null}
      */
     private function resolveAiEndpointUrls(
         AbstractTable $table,
@@ -298,6 +322,11 @@ final class TableRouteRegistry
                 'ai_query' => null,
                 'ai_summarize' => null,
                 'ai_import_assist' => null,
+                'ai_action_propose' => null,
+                'ai_action_items' => null,
+                'ai_batch_edits' => null,
+                'ai_conditional_formatting' => null,
+                'ai_formula' => null,
             ];
         }
 
@@ -320,11 +349,51 @@ final class TableRouteRegistry
             && $aiConfig->allowsImportAssist()
             && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
 
+        $canAiActions = false;
+
+        if ($table->dataSource() === null && isset($urls['ai_action_propose'], $urls['ai_action_items'])) {
+            $catalogBuilder = $this->resolveActionCatalogBuilder();
+
+            $hasRow = $aiConfig->allowsActions()
+                && $catalogBuilder->hasAnyCallableAction($table, $config, $aiConfig, $request, 'row');
+            $hasBulk = $aiConfig->allowsBulkActions()
+                && $catalogBuilder->hasAnyCallableAction($table, $config, $aiConfig, $request, 'bulk');
+
+            $canAiActions = $hasRow || $hasBulk;
+        }
+
+        $canBatchEdits = isset($urls['ai_batch_edits'])
+            && $config->allowsBatchCellEditing()
+            && $aiConfig->allowsBatchEdits()
+            && PolicyResolver::authorizeAi($aiConfig, 'batch_edits', $table, $config, $request);
+
+        $formattingBridge = $this->formattingBridge ?? new ConditionalFormattingBridge;
+        $canConditionalFormatting = isset($urls['ai_conditional_formatting'])
+            && $formattingBridge->isFeaturePresent()
+            && $formattingBridge->allowsConditionalFormatting($config)
+            && $formattingBridge->canManageConditionalFormatting($config, $request)
+            && $aiConfig->allowsConditionalFormatting()
+            && PolicyResolver::authorizeAi($aiConfig, 'conditional_formatting', $table, $config, $request);
+
+        $canFormula = isset($urls['ai_formula'])
+            && $aiConfig->allowsFormulaColumns()
+            && PolicyResolver::authorizeAi($aiConfig, 'formula_columns', $table, $config, $request);
+
         return [
             'ai_query' => ($canQuery || $canPinRows) ? $urls['ai_query'] : null,
             'ai_summarize' => $canSummarize ? $urls['ai_summarize'] : null,
             'ai_import_assist' => $canImportAssist ? $urls['ai_import_assist'] : null,
+            'ai_action_propose' => $canAiActions ? $urls['ai_action_propose'] : null,
+            'ai_action_items' => $canAiActions ? $urls['ai_action_items'] : null,
+            'ai_batch_edits' => $canBatchEdits ? $urls['ai_batch_edits'] : null,
+            'ai_conditional_formatting' => $canConditionalFormatting ? $urls['ai_conditional_formatting'] : null,
+            'ai_formula' => $canFormula ? $urls['ai_formula'] : null,
         ];
+    }
+
+    private function resolveActionCatalogBuilder(): AiActionCatalogBuilder
+    {
+        return $this->actionCatalogBuilder ?? new AiActionCatalogBuilder;
     }
 
     /**

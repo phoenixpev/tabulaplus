@@ -1,7 +1,18 @@
 import type {
+    ActionConfirmConfig,
+    ActionFieldSchema,
     ActionResultStatus,
     ActionSchema,
+    ActionVariant,
+    CuratedPaletteToken,
     DatePeriod,
+    FormattingEmphasis,
+    FormattingFontWeight,
+    FormattingIndicatorIcon,
+    FormattingOperator,
+    FormattingScope,
+    FormattingTextDecoration,
+    FormulaOutputFormat,
     SemanticTone,
     TableDensity,
     TableSchema,
@@ -136,6 +147,53 @@ export interface ColumnPreferencesState {
     wrap_modes?: Record<string, WrapMode> | undefined
 }
 
+export interface ConditionalFormattingConditionLeaf {
+    field: string
+    operator: FormattingOperator
+    value_type?: 'literal' | 'column' | undefined
+    value?:
+        | string
+        | number
+        | boolean
+        | readonly string[]
+        | readonly [string | number, string | number]
+        | null
+        | undefined
+    compare_column?: string | null | undefined
+}
+
+export interface ConditionalFormattingConditionGroup {
+    combinator: 'and' | 'or'
+    rules: Array<ConditionalFormattingConditionLeaf | ConditionalFormattingConditionGroup>
+}
+
+export interface ConditionalFormattingIndicator {
+    type: 'dot' | 'icon' | 'badge'
+    icon?: FormattingIndicatorIcon | null | undefined
+    label?: string | null | undefined
+}
+
+export interface ConditionalFormattingStyle {
+    tone?: SemanticTone | null | undefined
+    palette?: CuratedPaletteToken | null | undefined
+    emphasis?: FormattingEmphasis | undefined
+    font_weight?: FormattingFontWeight | null | undefined
+    text_decoration?: FormattingTextDecoration | null | undefined
+    indicator?: ConditionalFormattingIndicator | null | undefined
+    tooltip?: string | null | undefined
+}
+
+export interface ConditionalFormattingRule {
+    id: string
+    name: string
+    enabled: boolean
+    priority: number
+    scope: FormattingScope
+    target_column: string | null
+    condition: ConditionalFormattingConditionGroup
+    style: ConditionalFormattingStyle
+}
+
 export interface SavedViewStateSchema {
     filters?: Record<string, FilterValue> | undefined
     search?: string | undefined
@@ -151,6 +209,7 @@ export interface SavedViewStateSchema {
         pinned?: ColumnPinningPreference | undefined
         widths?: Record<string, number> | undefined
     } | undefined
+    formatting_rules?: ConditionalFormattingRule[] | undefined
 }
 
 export interface SavedViewSchema {
@@ -188,6 +247,7 @@ export interface TableDynamicPayload {
         density: TableDensity
         per_page: number
         columns: ColumnPreferencesState
+        formatting_rules?: ConditionalFormattingRule[] | undefined
     }
     client_storage_scope: string
     prefill?: TablePrefillPayload | null | undefined
@@ -210,6 +270,11 @@ export interface TableEndpoints {
     ai_query?: string | null | undefined
     ai_summarize?: string | null | undefined
     ai_import_assist?: string | null | undefined
+    ai_action_propose?: string | null | undefined
+    ai_action_items?: string | null | undefined
+    ai_batch_edits?: string | null | undefined
+    ai_conditional_formatting?: string | null | undefined
+    ai_formula?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -383,6 +448,7 @@ export type SetOperationPayload =
           columns: ColumnPreferencesState
           density?: TableDensity | undefined
           per_page?: number | undefined
+          formatting_rules?: ConditionalFormattingRule[] | undefined
       }
     | {
           operation: 'reset_preferences'
@@ -456,6 +522,32 @@ export type SetOperationPayload =
           operation: 'create_row'
           values: Record<string, unknown>
       }
+    | {
+          operation: 'save_formula_column'
+          key?: string | undefined
+          label: string
+          expression: string
+          format: FormulaOutputFormat
+          decimals?: number | undefined
+          currency?: string | null | undefined
+          currency_code?: string | null | undefined
+          prefix?: string | null | undefined
+          suffix?: string | null | undefined
+          sql_sortable?: boolean | undefined
+      }
+    | {
+          operation: 'update_formula_column'
+          formula_id: string
+          label: string
+          expression: string
+          format: FormulaOutputFormat
+          decimals?: number | undefined
+          currency?: string | null | undefined
+          currency_code?: string | null | undefined
+          prefix?: string | null | undefined
+          suffix?: string | null | undefined
+          sql_sortable?: boolean | undefined
+      }
 
 export interface UndoTokenSchema {
     token: string
@@ -502,6 +594,9 @@ export type ActionExecutionPayload =
           action: string
           row_key: string
           input: Record<string, unknown>
+          ai_action_token?: string | undefined
+          danger_confirmed?: boolean | undefined
+          danger_confirm_phrase?: string | undefined
       }
     | {
           scope: 'bulk'
@@ -513,6 +608,9 @@ export type ActionExecutionPayload =
           cohort?: Record<string, unknown> | undefined
           query?: NonPaginatedTableQueryState | undefined
           input: Record<string, unknown>
+          ai_action_token?: string | undefined
+          danger_confirmed?: boolean | undefined
+          danger_confirm_phrase?: string | undefined
       }
 
 export interface ActionResult {
@@ -567,6 +665,7 @@ export interface SavePreferencesResponse {
     columns: ColumnPreferencesState
     density: TableDensity
     per_page: number
+    formatting_rules?: ConditionalFormattingRule[] | undefined
 }
 
 export interface SaveViewResponse {
@@ -1025,6 +1124,285 @@ export interface AiImportAssistResponse {
     cached: boolean
 }
 
+export interface AiActionSkippedReason {
+    code: 'unauthorized' | 'ineligible' | 'not_selectable' | 'cohort_excluded' | 'row_locked' | 'dry_run_skip'
+    label: string
+    count: number
+}
+
+export interface AiActionImpactItem {
+    key: string
+    label: string
+    value: unknown
+    format: 'number' | 'money' | 'text' | 'percent'
+    currency?: string | undefined
+    in_cents?: boolean | undefined
+    tone?: 'neutral' | 'info' | 'warning' | 'danger' | undefined
+}
+
+export interface AiActionBlockerItem {
+    code: string
+    message: string
+}
+
+export interface AiActionWarningItem {
+    code: string
+    message: string
+}
+
+export interface AiActionAffectedColumn {
+    key: string
+    label: string
+}
+
+export interface AiActionAffectedRow {
+    _key: string
+    cells: Record<string, unknown>
+}
+
+export interface AiActionAffectedItemsMeta {
+    page: number
+    per_page: number
+    total: number
+    last_page: number
+    search: string
+    has_more: boolean
+}
+
+export interface AiActionAffectedItemsPage {
+    columns: readonly AiActionAffectedColumn[]
+    rows: readonly AiActionAffectedRow[]
+    meta: AiActionAffectedItemsMeta
+}
+
+export interface AiActionProposeRequestPayload {
+    prompt: string
+    state?: Record<string, unknown> | undefined
+    context_row_key?: string | null | undefined
+    selection?: {
+        keys?: readonly string[] | undefined
+        excluded_keys?: readonly string[] | undefined
+        select_all_matching?: boolean | undefined
+    } | undefined
+    page?: number | undefined
+    per_page?: number | undefined
+}
+
+export interface AiActionItemsRequestPayload {
+    ai_action_token: string
+    page?: number | undefined
+    per_page?: number | undefined
+    search?: string | undefined
+    refresh?: boolean | undefined
+    input?: Record<string, unknown> | undefined
+    excluded_keys?: readonly string[] | undefined
+    selected_row_key?: string | null | undefined
+}
+
+export interface AiActionItemsResponse {
+    affected_items: AiActionAffectedItemsPage
+    ai_action_token?: string | undefined
+    impact_token?: string | null | undefined
+    expires_at?: string | undefined
+    state_hash?: string | undefined
+    eligible_count?: number | undefined
+    skipped_count?: number | undefined
+    skipped_reasons?: readonly AiActionSkippedReason[] | undefined
+    impacts?: readonly AiActionImpactItem[] | undefined
+    warnings?: readonly AiActionWarningItem[] | undefined
+    blockers?: readonly AiActionBlockerItem[] | undefined
+    input_errors?: Record<string, string[]> | undefined
+    can_execute?: boolean | undefined
+    will_queue?: boolean | undefined
+    excluded_keys?: readonly string[] | undefined
+    selected_row_valid?: boolean | undefined
+}
+
+export interface AiActionProposalResponse {
+    proposal_id: string
+    action_key: string
+    action_label: string
+    action_description: string | null
+    action_variant: ActionVariant
+    scope: 'row' | 'bulk'
+    is_bulk_edit: boolean
+    fields: readonly ActionFieldSchema[]
+    confirm: ActionConfirmConfig | null
+    target_mode: 'query' | 'current_selection' | 'context_row'
+    selection_mode: 'matching' | 'keys' | 'single_row'
+    explanation: string
+    confidence: number
+    ambiguities: readonly string[]
+    dropped_fields: readonly string[]
+    input_values: Record<string, unknown>
+    checked_fields: readonly string[]
+    input_errors: Record<string, string[]>
+    has_input_dependent_rules: boolean
+    requires_danger_ack: boolean
+    danger_confirm_phrase: string | null
+    requires_row_choice: boolean
+    can_execute: boolean
+    will_queue: boolean
+    eligible_count: number
+    skipped_count: number
+    skipped_reasons: readonly AiActionSkippedReason[]
+    impacts: readonly AiActionImpactItem[]
+    warnings: readonly AiActionWarningItem[]
+    blockers: readonly AiActionBlockerItem[]
+    affected_items: AiActionAffectedItemsPage
+    ai_action_token: string
+    impact_token: string | null
+    expires_at: string
+    state_hash: string
+}
+
+export interface AiBatchEditRequestPayload {
+    prompt: string
+    state: NonPaginatedTableQueryState
+    selected_row_keys?: string[] | undefined
+}
+
+export interface AiStagedCellDraft {
+    row_key: string
+    row_label: string
+    column: string
+    column_label: string
+    interaction: 'update' | 'toggle'
+    current_value: unknown
+    proposed_value: unknown
+    current_display: string
+    proposed_display: string
+    _version: string | null
+    requires_confirm?: boolean | undefined
+}
+
+export interface AiBatchEditDroppedEdit {
+    column_key: string
+    reason: 'column_not_editable' | 'invalid_interaction' | 'duplicate'
+}
+
+export interface AiBatchEditValidationSkippedItem {
+    row_key: string
+    row_label: string
+    column: string
+    column_label: string
+    messages: string[]
+}
+
+export interface AiBatchEditSkippedSummary {
+    unauthorized_count: number
+    locked_count: number
+    validation_failed_count: number
+    unchanged_count: number
+}
+
+export interface AiBatchEditStagingResponse {
+    proposal_id: string
+    schema_hash: string
+    target_scope: 'query' | 'current_view' | 'selected'
+    target_query_patch: AiQueryPatch | null
+    target_chips: AiProposedChip[]
+    drafts: AiStagedCellDraft[]
+    explanation: string
+    confidence: number
+    ambiguities: string[]
+    dropped_edits: AiBatchEditDroppedEdit[]
+    dropped_fields: string[]
+    skipped_summary: AiBatchEditSkippedSummary
+    validation_skipped: AiBatchEditValidationSkippedItem[]
+    total_matching_rows: number
+    affected_row_count: number
+    truncated: boolean
+    capped_at: number
+}
+
+export interface AiFormattingRequestPayload {
+    prompt: string
+    merge_mode?: 'merge' | 'replace' | undefined
+    existing_rules?: readonly ConditionalFormattingRule[] | undefined
+}
+
+export interface AiFormattingDroppedRule {
+    index: number
+    name?: string | null | undefined
+    reason:
+        | 'disallowed_field'
+        | 'invalid_operator'
+        | 'disallowed_style'
+        | 'depth_or_limit_exceeded'
+        | 'capacity_exceeded'
+        | 'invalid_structure'
+        | 'invalid_rule'
+}
+
+export interface AiFormattingProposalResponse {
+    proposal_id: string
+    schema_hash: string
+    merge_mode: 'merge' | 'replace'
+    proposed_rules: ConditionalFormattingRule[]
+    explanation: string
+    confidence: number
+    ambiguities: string[]
+    dropped_rules: AiFormattingDroppedRule[]
+    cached: boolean
+}
+
+export interface AiFormulaExistingDraft {
+    label?: string | null | undefined
+    expression?: string | null | undefined
+    format?: FormulaOutputFormat | null | undefined
+    decimals?: number | null | undefined
+    currency_code?: string | null | undefined
+    prefix?: string | null | undefined
+    suffix?: string | null | undefined
+    sql_sortable?: boolean | undefined
+}
+
+export interface AiFormulaRequestPayload {
+    prompt: string
+    state?: Partial<TableQueryState> | undefined
+    existing_formula?: AiFormulaExistingDraft | null | undefined
+}
+
+export interface AiFormulaPreviewRow {
+    row_key: string
+    inputs: Record<string, string | number | boolean | null>
+    value: string | number | boolean | null
+    formatted: string | null
+}
+
+export interface AiFormulaProposalResponse {
+    proposal_id: string
+    label: string
+    expression: string
+    format: FormulaOutputFormat
+    decimals: number | null
+    currency_code: string | null
+    prefix: string | null
+    suffix: string | null
+    sql_sortable: boolean
+    sql_compilable: boolean
+    sql_non_compilable_reason: string | null
+    referenced_columns: string[]
+    explanation: string
+    confidence: number
+    ambiguities: string[]
+    warnings: string[]
+    preview_rows: AiFormulaPreviewRow[]
+    cached: boolean
+    schema_hash: string
+}
+
+export type FormulaSaveSetPayload = Extract<
+    SetOperationPayload,
+    { operation: 'save_formula_column' | 'update_formula_column' }
+>
+
+export type SaveFormulaProposalInput =
+    | FormulaSaveSetPayload
+    | (Omit<Extract<SetOperationPayload, { operation: 'save_formula_column' }>, 'operation'> & {
+          operation?: undefined
+      })
 export interface TabulaErrorPayload {
     message?: string | undefined
     error?: string | undefined
@@ -1041,6 +1419,9 @@ export interface TabulaErrorPayload {
     actual_count?: number | undefined
     matched_count?: number | undefined
     min_rows?: number | undefined
+    drift_reason?: string | undefined
+    refresh_required?: boolean | undefined
+    locked_by?: RowLockInfo | null | undefined
     ambiguities?: string[] | undefined
     dropped_fields?: string[] | undefined
 }

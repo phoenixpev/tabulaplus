@@ -21,6 +21,8 @@ use Tabula\Actions\Action;
 use Tabula\Actions\QuickCreateConfig;
 use Tabula\Ai\AiCompareRowsSettingsResolver;
 use Tabula\Ai\AiConfig;
+use Tabula\Ai\ConditionalFormattingBridge;
+use Tabula\Ai\Formulas\AiFormulaBridge;
 use Tabula\Columns\Column;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
@@ -429,6 +431,10 @@ final class PolicyResolver
             return false;
         }
 
+        if ($capability === 'batch_edits' && ! $config->allowsBatchCellEditing()) {
+            return false;
+        }
+
         if ($capability === 'import_assist') {
             $importConfig = $table->import();
 
@@ -443,6 +449,25 @@ final class PolicyResolver
                 : new AiCompareRowsSettingsResolver;
 
             if ($resolver->resolve($table, $config, $request) === null) {
+                return false;
+            }
+        }
+
+        if ($capability === 'conditional_formatting') {
+            $bridge = new ConditionalFormattingBridge;
+
+            if (! $bridge->isFeaturePresent()
+                || ! $bridge->allowsConditionalFormatting($config)
+                || ! $bridge->canManageConditionalFormatting($config, $request)) {
+                return false;
+            }
+        }
+
+        if ($capability === 'formula_columns') {
+            $bridge = Container::getInstance()->make(AiFormulaBridge::class);
+            $bridgeConfig = $bridge->resolveConfig($table, $config, $request);
+
+            if ($bridgeConfig === null || ! $bridgeConfig->authorizedToManage) {
                 return false;
             }
         }
@@ -464,6 +489,11 @@ final class PolicyResolver
                 'import_assist' => 'aiImportAssist',
                 'pin_rows' => 'aiPinRows',
                 'compare_rows' => 'aiCompareRows',
+                'actions' => 'aiActions',
+                'bulk_actions' => 'aiBulkActions',
+                'batch_edits' => 'aiBatchEdits',
+                'conditional_formatting' => 'aiConditionalFormatting',
+                'formula_columns' => 'aiFormulaColumns',
                 default => null,
             };
 
@@ -622,7 +652,7 @@ final class PolicyResolver
         return $allowed;
     }
 
-    private static function allowsSchemaLevel(
+    public static function allowsSchemaLevel(
         Request $request,
         TableConfig $config,
         AbstractTable $table,
@@ -758,7 +788,7 @@ final class PolicyResolver
         }
 
         if (! self::resolvePolicyMethodMeta($policy::class, $ability)['exists']) {
-            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiPinRows', 'aiCompareRows'], true)) {
+            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiPinRows', 'aiCompareRows', 'aiActions', 'aiBulkActions', 'aiBatchEdits', 'aiConditionalFormatting', 'aiFormulaColumns'], true)) {
                 return Gate::has($ability)
                     ? Gate::forUser($user)->allows($ability, $target)
                     : true;

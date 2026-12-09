@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, useTemplateRef } from 'vue'
 import { resolveIcon } from '../icons'
+import CellDirtyDiffStrip from './CellDirtyDiffStrip.vue'
 import { useTabulaCellEnv } from './cellEnv'
 
 const {
@@ -10,6 +11,10 @@ const {
     isDirty,
     columnLabel,
     displayError,
+    rowKey,
+    columnKey,
+    fallbackBeforeDisplay,
+    fallbackAfterDisplay,
     editRowAlignClass = 'items-center',
     triggerClass = '',
     rootClass = '',
@@ -21,6 +26,10 @@ const {
     isDirty: boolean
     columnLabel: string
     displayError: string | null
+    rowKey?: string | undefined
+    columnKey?: string | undefined
+    fallbackBeforeDisplay?: string | undefined
+    fallbackAfterDisplay?: string | undefined
     editRowAlignClass?: string | undefined
     triggerClass?: string | undefined
     rootClass?: string | undefined
@@ -40,6 +49,28 @@ const pencilIcon = computed(() => resolveIcon('pencil', env.icons))
 const checkIcon = computed(() => resolveIcon('check', env.icons))
 const clearIcon = computed(() => resolveIcon('x', env.icons))
 
+const stagedEntry = computed(() =>
+    rowKey !== undefined && columnKey !== undefined
+        ? env.dirtyCells.value.get(`${rowKey}:${columnKey}`)
+        : undefined,
+)
+const isAiStaged = computed(() => stagedEntry.value?.source === 'ai')
+const beforeDisplay = computed(
+    () => stagedEntry.value?.currentDisplay ?? fallbackBeforeDisplay ?? '—',
+)
+const afterDisplay = computed(
+    () => stagedEntry.value?.proposedDisplay ?? fallbackAfterDisplay ?? '—',
+)
+const showDiffStrip = computed(
+    () =>
+        isDirty &&
+        !isEditing &&
+        rowKey !== undefined &&
+        columnKey !== undefined &&
+        stagedEntry.value !== undefined &&
+        stagedEntry.value.originalValue !== undefined,
+)
+
 defineExpose({
     triggerEl,
 })
@@ -49,6 +80,7 @@ defineExpose({
     <div
         class="flex flex-col gap-1"
         :data-tabula-cell-dirty="isDirty ? 'true' : undefined"
+        :data-tabula-cell-ai-staged="isAiStaged ? 'true' : undefined"
         :class="[
             rootClass,
             isDirty ? 'rounded ring-2 ring-amber-400/70 bg-amber-50/40 dark:bg-amber-950/20' : '',
@@ -110,6 +142,15 @@ defineExpose({
             <slot v-else name="readonly" />
             <slot name="after-display" />
         </div>
+
+        <CellDirtyDiffStrip
+            v-if="showDiffStrip && rowKey !== undefined && columnKey !== undefined"
+            :row-key="rowKey"
+            :column-key="columnKey"
+            :column-label="columnLabel"
+            :before-display="beforeDisplay"
+            :after-display="afterDisplay"
+        />
 
         <p v-if="displayError !== null" role="alert" class="text-xs text-tabula-danger">
             {{ displayError }}

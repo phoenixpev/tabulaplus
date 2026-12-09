@@ -70,6 +70,18 @@ final class AiQueryProposalValidator
         'column_wrap',
     ];
 
+    /** @var list<string> */
+    private const array TARGET_QUERY_ALLOWED_KEYS = [
+        'search',
+        'filters',
+        'sort',
+        'tab',
+        'filter_presets',
+        'date_start',
+        'date_end',
+        'date_period',
+    ];
+
     private readonly AiRowPinProposalValidator $rowPinValidator;
 
     private readonly AiCompareRowsProposalValidator $compareValidator;
@@ -253,6 +265,82 @@ final class AiQueryProposalValidator
     }
 
     /**
+     * Sanitize and validate an AI batch-edit target_query payload without throwing emptyProposal()
+     * when the target query is empty or resolves to an unfiltered state.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $targetQuery
+     * @param  array<string, mixed>  $currentState
+     * @return array{
+     *     state: TableQueryState,
+     *     patch: array<string, mixed>,
+     *     chips: list<array{type: string, key: string, label: string, value_label: string}>,
+     *     dropped_fields: list<string>,
+     * }
+     */
+    public function validateTargetQuery(
+        AbstractTable $table,
+        TableConfig $config,
+        AiTableSchema $schema,
+        array $targetQuery,
+        Request $request,
+        string $mergeMode = 'replace',
+        array $currentState = [],
+    ): array {
+        $lookups = self::buildSchemaLookups($schema);
+        $droppedFields = [];
+
+        $patch = $this->sanitizeQueryPatch(
+            schema: $schema,
+            proposedState: $targetQuery,
+            currentState: $currentState,
+            mergeMode: $mergeMode,
+            lookups: $lookups,
+            droppedFields: $droppedFields,
+            allowedKeys: self::TARGET_QUERY_ALLOWED_KEYS,
+        );
+
+        $baseState = $mergeMode === 'merge'
+            ? $this->sanitizeBaseState($table, $config, $currentState, $request)
+            : [];
+
+        $strictConfig = (clone $config)->strictApiValidation(true);
+
+        if ($patch === []) {
+            $validatedState = $this->validateFallbackBaseState($table, $strictConfig, $baseState, $mergeMode, $request);
+
+            return [
+                'state' => $validatedState,
+                'patch' => [],
+                'chips' => [],
+                'dropped_fields' => array_values(array_unique($droppedFields)),
+            ];
+        }
+
+        $validatedState = $this->validateIteratively(
+            table: $table,
+            strictConfig: $strictConfig,
+            baseState: $baseState,
+            patch: $patch,
+            mergeMode: $mergeMode,
+            request: $request,
+            droppedFields: $droppedFields,
+            ambiguities: [],
+            allowEmptyFallback: false,
+            throwOnEmpty: false,
+        );
+
+        $appliedChips = $patch !== [] ? self::buildChipsForPatch($patch, $lookups) : [];
+
+        return [
+            'state' => $validatedState,
+            'patch' => $patch,
+            'chips' => $appliedChips,
+            'dropped_fields' => array_values(array_unique($droppedFields)),
+        ];
+    }
+
+    /**
      * @return array{
      *     filtersByKey: array<string, array<string, mixed>>,
      *     qbAllowedFields: array<string, array<string, true>>,
@@ -285,6 +373,7 @@ final class AiQueryProposalValidator
      * @param  array<string, mixed>  $currentState
      * @param  array<string, mixed>  $lookups
      * @param  list<string>  $droppedFields
+     * @param  list<string>  $allowedKeys
      * @return array<string, mixed>
      */
     private function sanitizeQueryPatch(
@@ -294,6 +383,7 @@ final class AiQueryProposalValidator
         string $mergeMode,
         array $lookups,
         array &$droppedFields,
+        array $allowedKeys = self::ALLOWED_KEYS,
     ): array {
         $patch = [];
         $filtersByKey = $lookups['filtersByKey'];
@@ -307,7 +397,7 @@ final class AiQueryProposalValidator
         foreach ($proposedState as $rawKey => $value) {
             $key = (string) $rawKey;
 
-            if (self::isPrototypePollutionKey($key) || ! in_array($key, self::ALLOWED_KEYS, true)) {
+            if (self::isPrototypePollutionKey($key) || ! in_array($key, $allowedKeys, true)) {
                 $droppedFields[] = $key;
 
                 continue;
@@ -618,6 +708,26 @@ final class AiQueryProposalValidator
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, mixed>  $baseState
+     */
+    private function validateFallbackBaseState(
+        AbstractTable $table,
+        TableConfig $strictConfig,
+        array $baseState,
+        string $mergeMode,
+        Request $request,
+    ): TableQueryState {
+        try {
+            $candidate = $mergeMode === 'merge' ? $baseState : [];
+
+            return $this->requestValidator->validateQueryStateArray($table, $strictConfig, $candidate, $request);
+        } catch (ValidationException) {
+            return $this->requestValidator->validateQueryStateArray($table, $strictConfig, [], $request);
+        }
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $baseState
      * @param  array<string, mixed>  $patch
      * @param  list<string>  $droppedFields
      * @param  list<string>  $ambiguities
@@ -632,16 +742,13 @@ final class AiQueryProposalValidator
         array &$droppedFields,
         array $ambiguities,
         bool $allowEmptyFallback = false,
+        bool $throwOnEmpty = true,
     ): TableQueryState {
         $maxAttempts = 40;
 
         for ($attempt = 0; $attempt < $maxAttempts; $attempt++) {
             if ($patch === []) {
-                if ($allowEmptyFallback) {
-                    return $this->validateBaseState($table, $strictConfig, $baseState, $request);
-                }
-
-                throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
+                return $this->resolveEmptyPatchState($table, $strictConfig, $baseState, $mergeMode, $request, $ambiguities, $droppedFields, $allowEmptyFallback, $throwOnEmpty);
             }
 
             $candidate = $this->mergePatchOntoBase($baseState, $patch, $mergeMode);
@@ -657,22 +764,42 @@ final class AiQueryProposalValidator
                     }
                     $patch = [];
 
-                    if ($allowEmptyFallback) {
-                        return $this->validateBaseState($table, $strictConfig, $baseState, $request);
-                    }
-
-                    throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
+                    return $this->resolveEmptyPatchState($table, $strictConfig, $baseState, $mergeMode, $request, $ambiguities, $droppedFields, $allowEmptyFallback, $throwOnEmpty);
                 }
             }
         }
 
-        if ($allowEmptyFallback) {
-            foreach (array_keys($patch) as $remainingKey) {
-                $droppedFields[] = $remainingKey;
-            }
-            $patch = [];
+        foreach (array_keys($patch) as $remainingKey) {
+            $droppedFields[] = $remainingKey;
+        }
+        $patch = [];
 
+        return $this->resolveEmptyPatchState($table, $strictConfig, $baseState, $mergeMode, $request, $ambiguities, $droppedFields, $allowEmptyFallback, $throwOnEmpty);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $baseState
+     * @param  list<string>  $ambiguities
+     * @param  list<string>  $droppedFields
+     */
+    private function resolveEmptyPatchState(
+        AbstractTable $table,
+        TableConfig $strictConfig,
+        array $baseState,
+        string $mergeMode,
+        Request $request,
+        array $ambiguities,
+        array $droppedFields,
+        bool $allowEmptyFallback,
+        bool $throwOnEmpty,
+    ): TableQueryState {
+        if ($allowEmptyFallback) {
             return $this->validateBaseState($table, $strictConfig, $baseState, $request);
+        }
+
+        if (! $throwOnEmpty) {
+            return $this->validateFallbackBaseState($table, $strictConfig, $baseState, $mergeMode, $request);
         }
 
         throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
@@ -2703,6 +2830,11 @@ final class AiQueryProposalValidator
         return mb_substr($clean, 0, $maxLength);
     }
 
+    public static function sanitizePlainText(string $text, int $maxLength): string
+    {
+        return self::sanitizeText($text, $maxLength);
+    }
+
     /**
      * @internal
      */
@@ -2715,6 +2847,11 @@ final class AiQueryProposalValidator
         }
 
         return (string) $cleaned;
+    }
+
+    public static function stripControlChars(string $value): string
+    {
+        return self::stripControlBytes($value);
     }
 
     /**

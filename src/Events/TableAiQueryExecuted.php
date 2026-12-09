@@ -17,8 +17,8 @@ final class TableAiQueryExecuted
 
     /**
      * @param  class-string<AbstractTable>  $tableClass
-     * @param  'query'|'summarize'|'import_assist'|'pin_rows'|'compare_rows'  $capability
-     * @param  'ok'|'empty'|'error'|'rate_limited'  $status
+     * @param  'query'|'summarize'|'import_assist'|'pin_rows'|'compare_rows'|'action_propose'|'batch_edits'|'conditional_formatting'|'formula_columns'  $capability
+     * @param  'ok'|'empty'|'rejected'|'error'|'rate_limited'  $status
      * @param  list<string>  $droppedFields
      */
     public function __construct(
