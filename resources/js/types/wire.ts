@@ -2,6 +2,7 @@ import type {
     ActionResultStatus,
     ActionSchema,
     DatePeriod,
+    FormulaOutputFormat,
     SemanticTone,
     TableDensity,
     TableSchema,
@@ -209,6 +210,7 @@ export interface TableEndpoints {
     ai_query?: string | null | undefined
     ai_summarize?: string | null | undefined
     ai_import_assist?: string | null | undefined
+    ai_formula?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -454,6 +456,32 @@ export type SetOperationPayload =
     | {
           operation: 'create_row'
           values: Record<string, unknown>
+      }
+    | {
+          operation: 'save_formula_column'
+          key?: string | undefined
+          label: string
+          expression: string
+          format: FormulaOutputFormat
+          decimals?: number | undefined
+          currency?: string | null | undefined
+          currency_code?: string | null | undefined
+          prefix?: string | null | undefined
+          suffix?: string | null | undefined
+          sql_sortable?: boolean | undefined
+      }
+    | {
+          operation: 'update_formula_column'
+          formula_id: string
+          label: string
+          expression: string
+          format: FormulaOutputFormat
+          decimals?: number | undefined
+          currency?: string | null | undefined
+          currency_code?: string | null | undefined
+          prefix?: string | null | undefined
+          suffix?: string | null | undefined
+          sql_sortable?: boolean | undefined
       }
 
 export interface UndoTokenSchema {
@@ -846,6 +874,63 @@ export interface AiImportAssistResponse {
     warnings: string[]
     cached: boolean
 }
+
+export interface AiFormulaExistingDraft {
+    label?: string | null | undefined
+    expression?: string | null | undefined
+    format?: FormulaOutputFormat | null | undefined
+    decimals?: number | null | undefined
+    currency_code?: string | null | undefined
+    prefix?: string | null | undefined
+    suffix?: string | null | undefined
+    sql_sortable?: boolean | undefined
+}
+
+export interface AiFormulaRequestPayload {
+    prompt: string
+    state?: Partial<TableQueryState> | undefined
+    existing_formula?: AiFormulaExistingDraft | null | undefined
+}
+
+export interface AiFormulaPreviewRow {
+    row_key: string
+    inputs: Record<string, string | number | boolean | null>
+    value: string | number | boolean | null
+    formatted: string | null
+}
+
+export interface AiFormulaProposalResponse {
+    proposal_id: string
+    label: string
+    expression: string
+    format: FormulaOutputFormat
+    decimals: number | null
+    currency_code: string | null
+    prefix: string | null
+    suffix: string | null
+    sql_sortable: boolean
+    sql_compilable: boolean
+    sql_non_compilable_reason: string | null
+    referenced_columns: string[]
+    explanation: string
+    confidence: number
+    ambiguities: string[]
+    warnings: string[]
+    preview_rows: AiFormulaPreviewRow[]
+    cached: boolean
+    schema_hash: string
+}
+
+export type FormulaSaveSetPayload = Extract<
+    SetOperationPayload,
+    { operation: 'save_formula_column' | 'update_formula_column' }
+>
+
+export type SaveFormulaProposalInput =
+    | FormulaSaveSetPayload
+    | (Omit<Extract<SetOperationPayload, { operation: 'save_formula_column' }>, 'operation'> & {
+          operation?: undefined
+      })
 
 export interface TabulaErrorPayload {
     message?: string | undefined

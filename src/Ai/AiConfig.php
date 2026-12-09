@@ -24,6 +24,8 @@ class AiConfig
 
     protected bool $importAssist = false;
 
+    protected bool $formulaColumns = false;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -33,6 +35,8 @@ class AiConfig
     protected bool|Closure|null $authorizeSummarize = null;
 
     protected bool|Closure|null $authorizeImportAssist = null;
+
+    protected bool|Closure|null $authorizeFormulaColumns = null;
 
     protected ?string $throttle = null;
 
@@ -75,6 +79,11 @@ class AiConfig
     /** @var list<string> */
     protected array $examplePrompts = [];
 
+    protected int $maxFormulaPreviewRows = 5;
+
+    /** @var list<string> */
+    protected array $formulaExamplePrompts = [];
+
     protected ?string $systemContext = null;
 
     final protected function __construct()
@@ -114,6 +123,11 @@ class AiConfig
             if (is_numeric($dailyLimit) && (int) $dailyLimit > 0) {
                 $this->dailyLimit = (int) $dailyLimit;
             }
+
+            $formulaPreviewRows = $repo->get('tabula.ai.formula_preview_rows', 5);
+            if (is_numeric($formulaPreviewRows)) {
+                $this->maxFormulaPreviewRows = max(1, min(10, (int) $formulaPreviewRows));
+            }
         }
     }
 
@@ -150,6 +164,13 @@ class AiConfig
         return $this;
     }
 
+    public function formulaColumns(bool $enabled = true): static
+    {
+        $this->formulaColumns = $enabled;
+
+        return $this;
+    }
+
     public function authorize(bool|Closure $callback): static
     {
         $this->authorize = $callback;
@@ -175,6 +196,20 @@ class AiConfig
     public function authorizeImportAssist(bool|Closure $callback): static
     {
         $this->authorizeImportAssist = $callback;
+
+        return $this;
+    }
+
+    public function authorizeFormulaColumns(bool|Closure $callback): static
+    {
+        $this->authorizeFormulaColumns = $callback;
+
+        return $this;
+    }
+
+    public function maxFormulaPreviewRows(int $rows): static
+    {
+        $this->maxFormulaPreviewRows = max(1, min(10, $rows));
 
         return $this;
     }
@@ -307,27 +342,17 @@ class AiConfig
      */
     public function examplePrompts(array $prompts): static
     {
-        $sanitized = [];
+        $this->examplePrompts = $this->sanitizePromptList($prompts);
 
-        foreach ($prompts as $prompt) {
-            if (! is_scalar($prompt)) {
-                continue;
-            }
+        return $this;
+    }
 
-            $clean = trim((string) preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string) $prompt));
-
-            if ($clean === '') {
-                continue;
-            }
-
-            $sanitized[] = mb_substr($clean, 0, 120);
-
-            if (count($sanitized) >= 6) {
-                break;
-            }
-        }
-
-        $this->examplePrompts = $sanitized;
+    /**
+     * @param  list<string>  $prompts
+     */
+    public function formulaExamplePrompts(array $prompts): static
+    {
+        $this->formulaExamplePrompts = $this->sanitizePromptList($prompts);
 
         return $this;
     }
@@ -366,12 +391,18 @@ class AiConfig
         return $this->importAssist;
     }
 
+    public function allowsFormulaColumns(): bool
+    {
+        return $this->formulaColumns;
+    }
+
     public function isCapabilityEnabled(string $capability): bool
     {
         return match ($capability) {
             'query' => $this->query,
             'summarize' => $this->summarize,
             'import_assist' => $this->importAssist,
+            'formula_columns' => $this->formulaColumns,
             default => false,
         };
     }
@@ -504,6 +535,19 @@ class AiConfig
         return $this->examplePrompts;
     }
 
+    public function getMaxFormulaPreviewRows(): int
+    {
+        return $this->maxFormulaPreviewRows;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getFormulaExamplePrompts(): array
+    {
+        return $this->formulaExamplePrompts;
+    }
+
     public function getSystemContext(): ?string
     {
         return $this->systemContext;
@@ -515,8 +559,38 @@ class AiConfig
             'query' => $this->authorizeQuery,
             'summarize' => $this->authorizeSummarize,
             'import_assist' => $this->authorizeImportAssist,
+            'formula_columns' => $this->authorizeFormulaColumns,
             default => null,
         };
+    }
+
+    /**
+     * @param  list<mixed>  $prompts
+     * @return list<string>
+     */
+    private function sanitizePromptList(array $prompts): array
+    {
+        $sanitized = [];
+
+        foreach ($prompts as $prompt) {
+            if (! is_scalar($prompt)) {
+                continue;
+            }
+
+            $clean = trim((string) preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string) $prompt));
+
+            if ($clean === '') {
+                continue;
+            }
+
+            $sanitized[] = mb_substr($clean, 0, 120);
+
+            if (count($sanitized) >= 6) {
+                break;
+            }
+        }
+
+        return $sanitized;
     }
 
     private function evaluateAuthCallback(bool|Closure $callback, Request $request): bool

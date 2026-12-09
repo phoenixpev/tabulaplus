@@ -13,6 +13,10 @@ use Tabula\Actions\UndoTokenStore;
 use Tabula\Ai\AiManager;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\AiSchemaSanitizer;
+use Tabula\Ai\Formulas\AiFormulaBridge;
+use Tabula\Ai\Formulas\AiFormulaPreviewEvaluator;
+use Tabula\Ai\Formulas\AiFormulaProposalValidator;
+use Tabula\Ai\Formulas\SafeFormulaEngine;
 use Tabula\Ai\TableAiService;
 use Tabula\Console\DiffComponentsCommand;
 use Tabula\Console\DoctorCommand;
@@ -214,6 +218,27 @@ final class TabulaServiceProvider extends ServiceProvider
             ),
         );
 
+        $this->app->singleton(SafeFormulaEngine::class);
+        $this->app->singleton(AiFormulaBridge::class);
+
+        $this->app->singleton(
+            AiFormulaProposalValidator::class,
+            static fn (Container $app): AiFormulaProposalValidator => new AiFormulaProposalValidator(
+                $app->make(SafeFormulaEngine::class),
+                $app->make(AiFormulaBridge::class),
+            ),
+        );
+
+        $this->app->singleton(
+            AiFormulaPreviewEvaluator::class,
+            static fn (Container $app): AiFormulaPreviewEvaluator => new AiFormulaPreviewEvaluator(
+                $app->make(TableRequestValidator::class),
+                $app->make(TableQueryEngine::class),
+                $app->make(RowKeyEncoderManager::class),
+                $app->make(SafeFormulaEngine::class),
+            ),
+        );
+
         $this->app->singleton(
             TableAiService::class,
             static fn (Container $app): TableAiService => new TableAiService(
@@ -225,6 +250,9 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(ImportPreviewService::class),
                 $app->make(ActorResolver::class),
                 $app->make(PreferenceManager::class),
+                $app->make(AiFormulaBridge::class),
+                $app->make(AiFormulaProposalValidator::class),
+                $app->make(AiFormulaPreviewEvaluator::class),
             ),
         );
     }

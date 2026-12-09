@@ -31,7 +31,11 @@ import type {
 import type { TransportMode } from '../types/schema'
 import type { FilterValue } from '../types/state'
 import type { TableTransport } from '../types/transport'
-import type { TableInitialPayload, TableRow } from '../types/wire'
+import type {
+    AiFormulaProposalResponse,
+    TableInitialPayload,
+    TableRow,
+} from '../types/wire'
 import TableBulkBar from '@tabula/components/TableBulkBar.vue'
 import TableDebugFooter from '@tabula/components/TableDebugFooter.vue'
 import TableErrorBanner from '@tabula/components/TableErrorBanner.vue'
@@ -59,6 +63,7 @@ const TableRowContextMenu = defineAsyncComponent(() => import('@tabula/component
 const TableCompareRowsModal = defineAsyncComponent(() => import('@tabula/components/TableCompareRowsModal.vue'))
 const TableAiAssistantBar = defineAsyncComponent(() => import('@tabula/components/TableAiAssistantBar.vue'))
 const TableAiSummaryDrawer = defineAsyncComponent(() => import('@tabula/components/TableAiSummaryDrawer.vue'))
+const TableAiFormulaModal = defineAsyncComponent(() => import('@tabula/components/TableAiFormulaModal.vue'))
 
 const props = withDefaults(
     defineProps<{
@@ -121,8 +126,12 @@ const isExportModalOpen = shallowRef(false)
 const isImportModalOpen = shallowRef(false)
 const isAiBarOpen = shallowRef(false)
 const hasOpenedAiBar = shallowRef(false)
+const aiBarInitialMode = shallowRef<'query' | 'formula'>('query')
 const isAiSummaryOpen = shallowRef(false)
 const hasOpenedAiSummary = shallowRef(false)
+const isAiFormulaModalOpen = shallowRef(false)
+const hasOpenedAiFormulaModal = shallowRef(false)
+const activeFormulaProposal = shallowRef<AiFormulaProposalResponse | null>(null)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
 const hasOpenedActionModal = shallowRef(
     tableState.pendingInteractionConfirm.value !== null ||
@@ -213,16 +222,23 @@ function openImportModal(): void {
     isImportModalOpen.value = true
 }
 
-function openAiAssistantBar(initialPrompt?: string): void {
-    if (!tableState.ai.canQuery.value) {
+function openAiAssistantBar(initialPrompt?: string, mode?: 'query' | 'formula'): void {
+    const targetMode = mode ?? (tableState.ai.canQuery.value ? 'query' : 'formula')
+    if (targetMode === 'query' && !tableState.ai.canQuery.value) {
         return
     }
+    if (targetMode === 'formula' && !tableState.ai.canAuthorFormula.value) {
+        return
+    }
+    aiBarInitialMode.value = targetMode
     hasOpenedAiBar.value = true
     isAiBarOpen.value = true
     if (typeof initialPrompt === 'string' && initialPrompt.trim() !== '') {
         const trimmed = initialPrompt.trim()
-        tableState.ai.setPrompt(trimmed)
-        void tableState.ai.submitAiQuery(trimmed)
+        if (targetMode === 'query') {
+            tableState.ai.setPrompt(trimmed)
+            void tableState.ai.submitAiQuery(trimmed)
+        }
     }
 }
 
@@ -233,12 +249,30 @@ function closeAiAssistantBar(): void {
     isAiBarOpen.value = false
     if (wasFocusInside) {
         void nextTick(() => {
-            const trigger = rootRef.value?.querySelector<HTMLElement>(
-                '[data-tabula-ai-query-trigger]',
-            )
+            const trigger =
+                rootRef.value?.querySelector<HTMLElement>('[data-tabula-ai-query-trigger]') ??
+                rootRef.value?.querySelector<HTMLElement>('[data-tabula-ai-formula-trigger]')
             trigger?.focus()
         })
     }
+}
+
+function onOpenFormulaProposal(proposal: AiFormulaProposalResponse): void {
+    activeFormulaProposal.value = proposal
+    hasOpenedAiFormulaModal.value = true
+    isAiFormulaModalOpen.value = true
+}
+
+function closeAiFormulaModal(): void {
+    isAiFormulaModalOpen.value = false
+    activeFormulaProposal.value = null
+    tableState.ai.clearFormulaProposal()
+}
+
+function onFormulaSaved(): void {
+    isAiFormulaModalOpen.value = false
+    activeFormulaProposal.value = null
+    tableState.ai.clearFormulaProposal()
 }
 
 function openAiSummaryDrawer(): void {
@@ -562,6 +596,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             @toggle-sidebar="isSidebarOpen = !isSidebarOpen"
             @open-ai-query="openAiAssistantBar()"
             @open-ai-summary="openAiSummaryDrawer()"
+            @open-ai-formula="openAiAssistantBar(undefined, 'formula')"
         >
             <template v-if="slots.filters" #filters="slotProps">
                 <slot name="filters" v-bind="slotProps" />
@@ -584,12 +619,14 @@ function onRootKeydown(event: KeyboardEvent): void {
             v-else-if="
                 hasOpenedAiBar &&
                 tableState.schema.value.ai !== null &&
-                tableState.schema.value.capabilities.ai_query
+                (tableState.ai.canQuery.value || tableState.ai.canAuthorFormula.value)
             "
             :table="tableState"
             :open="isAiBarOpen"
+            :initial-mode="aiBarInitialMode"
             :ui="effectiveUi"
             @close="closeAiAssistantBar"
+            @open-formula-proposal="onOpenFormulaProposal"
         />
 
         <slot
@@ -899,6 +936,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-import="openImportModal()"
             @open-ai-query="(prompt) => openAiAssistantBar(prompt)"
             @open-ai-summary="openAiSummaryDrawer()"
+            @open-ai-formula="openAiAssistantBar(undefined, 'formula')"
         />
         <slot
             v-if="slots['ai-summary']"
@@ -931,6 +969,15 @@ function onRootKeydown(event: KeyboardEvent): void {
             v-if="hasOpenedCompareModal"
             :table="tableState"
             :ui="effectiveUi"
+        />
+        <TableAiFormulaModal
+            v-if="hasOpenedAiFormulaModal"
+            :table="tableState"
+            :open="isAiFormulaModalOpen"
+            :initial-proposal="activeFormulaProposal"
+            :ui="effectiveUi"
+            @close="closeAiFormulaModal"
+            @saved="onFormulaSaved"
         />
     </section>
 </template>

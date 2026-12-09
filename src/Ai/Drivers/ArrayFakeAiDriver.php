@@ -7,6 +7,8 @@ namespace Tabula\Ai\Drivers;
 use Closure;
 use PHPUnit\Framework\Assert;
 use RuntimeException;
+use Tabula\Ai\DTO\AiFormulaDriverResponse;
+use Tabula\Ai\DTO\AiFormulaRequest;
 use Tabula\Ai\DTO\AiImportAssistDriverResponse;
 use Tabula\Ai\DTO\AiImportAssistRequest;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
@@ -16,18 +18,21 @@ use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
 use Tabula\Contracts\TableAiDriver;
+use Tabula\Contracts\TableAiFormulaDriver;
 use Throwable;
 
 /**
  * Deterministic in-memory test double for TableAiDriver with fluent stubbing, request recording, and privacy assertions.
  */
-final class ArrayFakeAiDriver implements TableAiDriver
+final class ArrayFakeAiDriver implements TableAiDriver, TableAiFormulaDriver
 {
     private AiQueryDriverResponse|Closure|null $queryResponder = null;
 
     private AiSummaryDriverResponse|Closure|null $summaryResponder = null;
 
     private AiImportAssistDriverResponse|Closure|null $importAssistResponder = null;
+
+    private AiFormulaDriverResponse|Closure|null $formulaResponder = null;
 
     private ?Throwable $globalFailure = null;
 
@@ -42,6 +47,9 @@ final class ArrayFakeAiDriver implements TableAiDriver
 
     /** @var list<AiImportAssistRequest> */
     private array $recordedImportAssists = [];
+
+    /** @var list<AiFormulaRequest> */
+    private array $recordedFormulas = [];
 
     /**
      * @param  AiQueryDriverResponse|Closure(AiQueryRequest): (AiQueryDriverResponse|array<string, mixed>)|array<string, mixed>  $response
@@ -100,6 +108,25 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this;
     }
 
+    /**
+     * @param  AiFormulaDriverResponse|Closure(AiFormulaRequest): (AiFormulaDriverResponse|array<string, mixed>)|array<string, mixed>  $response
+     */
+    public function respondWithFormula(AiFormulaDriverResponse|Closure|array $response): self
+    {
+        unset($this->capabilityFailures['formula_columns']);
+        $this->globalFailure = null;
+
+        if ($response instanceof AiFormulaDriverResponse || $response instanceof Closure) {
+            $this->formulaResponder = $response;
+
+            return $this;
+        }
+
+        $this->formulaResponder = $this->normalizeFormulaResponse($response);
+
+        return $this;
+    }
+
     public function failWith(Throwable|string $exception, ?string $capability = null): self
     {
         $throwable = is_string($exception) ? new RuntimeException($exception) : $exception;
@@ -120,11 +147,13 @@ final class ArrayFakeAiDriver implements TableAiDriver
         $this->queryResponder = null;
         $this->summaryResponder = null;
         $this->importAssistResponder = null;
+        $this->formulaResponder = null;
         $this->globalFailure = null;
         $this->capabilityFailures = [];
         $this->recordedQueries = [];
         $this->recordedSummaries = [];
         $this->recordedImportAssists = [];
+        $this->recordedFormulas = [];
 
         return $this;
     }
@@ -196,6 +225,37 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return new AiImportAssistDriverResponse(suggestions: []);
     }
 
+    public function authorFormula(AiFormulaRequest $request): AiFormulaDriverResponse
+    {
+        $this->recordedFormulas[] = $request;
+        $this->throwIfFailing('formula_columns');
+
+        if ($this->formulaResponder instanceof Closure) {
+            $result = ($this->formulaResponder)($request);
+
+            return $result instanceof AiFormulaDriverResponse
+                ? $result
+                : $this->normalizeFormulaResponse(is_array($result) ? $result : []);
+        }
+
+        if ($this->formulaResponder instanceof AiFormulaDriverResponse) {
+            return $this->formulaResponder;
+        }
+
+        return new AiFormulaDriverResponse(
+            label: 'Formula',
+            expression: '0',
+            format: 'number',
+            decimals: 0,
+            currencyCode: null,
+            prefix: null,
+            suffix: null,
+            sqlSortable: false,
+            explanation: 'No formula proposal configured.',
+            confidence: 0.0,
+        );
+    }
+
     /**
      * @return list<AiQueryRequest>
      */
@@ -220,6 +280,14 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this->recordedImportAssists;
     }
 
+    /**
+     * @return list<AiFormulaRequest>
+     */
+    public function recordedFormulas(): array
+    {
+        return $this->recordedFormulas;
+    }
+
     public function lastQueryRequest(): ?AiQueryRequest
     {
         return $this->recordedQueries === [] ? null : $this->recordedQueries[array_key_last($this->recordedQueries)];
@@ -233,6 +301,62 @@ final class ArrayFakeAiDriver implements TableAiDriver
     public function lastImportAssistRequest(): ?AiImportAssistRequest
     {
         return $this->recordedImportAssists === [] ? null : $this->recordedImportAssists[array_key_last($this->recordedImportAssists)];
+    }
+
+    public function lastFormulaRequest(): ?AiFormulaRequest
+    {
+        return $this->recordedFormulas === [] ? null : $this->recordedFormulas[array_key_last($this->recordedFormulas)];
+    }
+
+    public function assertFormulaRequested(int $times = 1): self
+    {
+        Assert::assertCount(
+            $times,
+            $this->recordedFormulas,
+            sprintf('Expected %d AI formula request(s), recorded %d.', $times, count($this->recordedFormulas)),
+        );
+
+        return $this;
+    }
+
+    public function assertFormulaSchemaNeverContainsColumn(string $columnKey): self
+    {
+        Assert::assertNotEmpty($this->recordedFormulas, 'Expected at least one AI formula request to be recorded.');
+
+        foreach ($this->recordedFormulas as $formulaRequest) {
+            $refCols = $formulaRequest->schema->formulaSchema['referenceable_columns'] ?? [];
+
+            foreach ($refCols as $col) {
+                Assert::assertNotSame(
+                    $columnKey,
+                    $col['key'] ?? null,
+                    "Column [{$columnKey}] must be excluded from AI formula referenceable_columns."
+                );
+            }
+
+            foreach ($formulaRequest->schema->columns as $col) {
+                Assert::assertNotSame($columnKey, $col['key'] ?? null, "Column [{$columnKey}] must be excluded from AI schema.");
+            }
+
+            Assert::assertNotContains($columnKey, $formulaRequest->schema->sortableColumns, "Sortable column [{$columnKey}] must be excluded from AI schema.");
+        }
+
+        return $this;
+    }
+
+    public function assertFormulaRequestContainsNoRowData(): self
+    {
+        Assert::assertNotEmpty($this->recordedFormulas, 'Expected at least one AI formula request to be recorded.');
+
+        foreach ($this->recordedFormulas as $formulaRequest) {
+            Assert::assertFalse(property_exists($formulaRequest, 'sampleRows'), 'AiFormulaRequest must never define a sampleRows property.');
+            Assert::assertFalse(property_exists($formulaRequest, 'rows'), 'AiFormulaRequest must never define a rows property.');
+            $serialized = $formulaRequest->toArray();
+            Assert::assertArrayNotHasKey('sample_rows', $serialized, 'AiFormulaRequest payload must never include sample_rows.');
+            Assert::assertArrayNotHasKey('rows', $serialized, 'AiFormulaRequest payload must never include rows.');
+        }
+
+        return $this;
     }
 
     public function assertNoRowDataSent(): self
@@ -410,6 +534,41 @@ final class ArrayFakeAiDriver implements TableAiDriver
             suggestions: $suggestions,
             normalizations: $normalizations,
             warnings: $warnings,
+            usage: $usage,
+            model: is_string($data['model'] ?? null) ? $data['model'] : null,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function normalizeFormulaResponse(array $data): AiFormulaDriverResponse
+    {
+        $decimals = $data['decimals'] ?? null;
+        $currencyCode = $data['currency_code'] ?? ($data['currencyCode'] ?? null);
+        $prefix = $data['prefix'] ?? null;
+        $suffix = $data['suffix'] ?? null;
+        $sqlSortable = $data['sql_sortable'] ?? ($data['sqlSortable'] ?? false);
+
+        /** @var list<string> $ambiguities */
+        $ambiguities = is_array($data['ambiguities'] ?? null)
+            ? array_values(array_map('strval', $data['ambiguities']))
+            : [];
+
+        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+
+        return new AiFormulaDriverResponse(
+            label: is_string($data['label'] ?? null) ? $data['label'] : 'Formula',
+            expression: is_string($data['expression'] ?? null) ? $data['expression'] : '0',
+            format: is_string($data['format'] ?? null) ? $data['format'] : 'number',
+            decimals: is_int($decimals) ? $decimals : (is_numeric($decimals) ? (int) $decimals : null),
+            currencyCode: is_string($currencyCode) ? $currencyCode : null,
+            prefix: is_string($prefix) ? $prefix : null,
+            suffix: is_string($suffix) ? $suffix : null,
+            sqlSortable: (bool) $sqlSortable,
+            explanation: is_string($data['explanation'] ?? null) ? $data['explanation'] : 'Formula generated by AI.',
+            confidence: is_numeric($data['confidence'] ?? null) ? (float) $data['confidence'] : 1.0,
+            ambiguities: $ambiguities,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
         );

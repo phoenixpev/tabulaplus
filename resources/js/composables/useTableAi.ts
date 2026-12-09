@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, shallowRef, type Ref } from 'vue'
 import { translate } from '../formatters'
-import { TableHttpError } from '../transports/types'
+import { TableHttpError, generateIdempotencyKey } from '../transports/types'
 import {
     cleanFilterMap,
     cloneQueryState,
@@ -15,6 +15,9 @@ import type {
 } from '../types/components'
 import type { FilterValue, TableQueryState } from '../types/state'
 import type {
+    AiFormulaExistingDraft,
+    AiFormulaProposalResponse,
+    AiFormulaRequestPayload,
     AiImportAssistRequestPayload,
     AiImportAssistResponse,
     AiProposedChip,
@@ -23,6 +26,8 @@ import type {
     AiQueryRequestPayload,
     AiSummaryRequestPayload,
     AiSummaryResponse,
+    FormulaSaveSetPayload,
+    SaveFormulaProposalInput,
 } from '../types/wire'
 
 const GENERIC_HTTP_STATUS_MESSAGES = new Set([
@@ -245,13 +250,20 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const importAssistError = shallowRef<string | null>(null)
     const importAssistErrorDetail = shallowRef<string | null>(null)
 
+    const formulaStatus = shallowRef<AiAsyncStatus>('idle')
+    const formulaProposal = shallowRef<AiFormulaProposalResponse | null>(null)
+    const formulaError = shallowRef<string | null>(null)
+    const formulaErrorDetail = shallowRef<string | null>(null)
+
     let lastProposalMergeMode: 'merge' | 'replace' | null = null
     let queryController: AbortController | null = null
     let summaryController: AbortController | null = null
     let importController: AbortController | null = null
+    let formulaController: AbortController | null = null
     let querySeq = 0
     let summarySeq = 0
     let importSeq = 0
+    let formulaSeq = 0
 
     const canQuery = computed<boolean>(() => {
         const s = options.schema.value
@@ -286,6 +298,17 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         )
     })
 
+    const canAuthorFormula = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            s.ai !== null &&
+                s.ai !== undefined &&
+                s.ai.formula_columns !== false &&
+                s.capabilities.ai_formula_columns &&
+                options.endpoints.value.ai_formula,
+        )
+    })
+
     function formatAiError(err: unknown): string {
         const s = options.schema.value
         const t = options.pluginTranslator
@@ -305,6 +328,12 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
 
             if (err.code === 'ai_proposal_empty') {
                 return translate(s, t, 'ai.proposal_empty')
+            }
+            if (err.code === 'no_referenceable_columns') {
+                return translate(s, t, 'ai.no_referenceable_columns')
+            }
+            if (err.code === 'ai_formula_invalid') {
+                return translate(s, t, 'ai.formula_invalid')
             }
             if (err.status === 429 || err.code === 'ai_rate_limited') {
                 return translate(s, t, 'ai.rate_limited')
@@ -350,6 +379,14 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         if (importController !== null) {
             importController.abort()
             importController = null
+        }
+    }
+
+    function abortFormulaRequest(): void {
+        formulaSeq++
+        if (formulaController !== null) {
+            formulaController.abort()
+            formulaController = null
         }
     }
 
@@ -644,10 +681,125 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         return mergedMapping
     }
 
+    async function authorFormula(
+        rawPrompt: string,
+        requestOptions?: { existingFormula?: AiFormulaExistingDraft | null | undefined },
+    ): Promise<AiFormulaProposalResponse | null> {
+        const trimmed = rawPrompt.trim()
+        const endpoint = options.endpoints.value.ai_formula
+        if (trimmed === '' || !canAuthorFormula.value || !endpoint) {
+            return null
+        }
+
+        abortFormulaRequest()
+        const seq = formulaSeq
+        const controller = new AbortController()
+        formulaController = controller
+
+        formulaStatus.value = 'loading'
+        formulaError.value = null
+        formulaErrorDetail.value = null
+
+        const currentState = options.queryState.value
+        const body: AiFormulaRequestPayload = {
+            prompt: trimmed,
+            state: {
+                ...toNonPaginatedQueryState(currentState),
+                page: currentState.page,
+                per_page: currentState.per_page,
+            },
+            ...(requestOptions?.existingFormula !== undefined
+                ? { existing_formula: requestOptions.existingFormula }
+                : {}),
+        }
+
+        try {
+            const response = await options.httpClient.request<AiFormulaProposalResponse>({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            if (seq !== formulaSeq || controller.signal.aborted) {
+                return null
+            }
+
+            formulaController = null
+            formulaProposal.value = response.data
+            formulaError.value = null
+            formulaErrorDetail.value = null
+            formulaStatus.value = 'ready'
+            return response.data
+        } catch (err) {
+            if (isAbortError(err) || seq !== formulaSeq || controller.signal.aborted) {
+                return null
+            }
+
+            formulaController = null
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err)
+            formulaError.value = primaryMessage
+            formulaErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            formulaStatus.value = 'error'
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    function clearFormulaProposal(): void {
+        abortFormulaRequest()
+        formulaProposal.value = null
+        formulaError.value = null
+        formulaErrorDetail.value = null
+        formulaStatus.value = 'idle'
+    }
+
+    async function saveFormulaProposal(input: SaveFormulaProposalInput): Promise<boolean> {
+        const normalized: FormulaSaveSetPayload =
+            'operation' in input && input.operation !== undefined
+                ? input
+                : {
+                      ...input,
+                      operation: 'save_formula_column',
+                  }
+
+        formulaError.value = null
+        formulaErrorDetail.value = null
+
+        try {
+            if (options.saveFormulaColumn) {
+                const saved = await options.saveFormulaColumn(normalized)
+                return saved !== false
+            }
+
+            const setEndpoint = options.endpoints.value.set
+            if (!setEndpoint) {
+                return false
+            }
+
+            await options.httpClient.request({
+                url: setEndpoint,
+                method: 'POST',
+                body: normalized,
+                idempotencyKey: generateIdempotencyKey(),
+            })
+            return true
+        } catch (err) {
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err)
+            formulaError.value = primaryMessage
+            formulaErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            options.onError?.(errObj)
+            return false
+        }
+    }
+
     function cancelAiRequests(): void {
         abortQueryRequest()
         abortSummaryRequest()
         abortImportRequest()
+        abortFormulaRequest()
 
         if (queryStatus.value === 'loading') {
             queryStatus.value =
@@ -663,6 +815,9 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         if (importAssistStatus.value === 'loading') {
             importAssistStatus.value = importAssist.value !== null ? 'ready' : 'idle'
         }
+        if (formulaStatus.value === 'loading') {
+            formulaStatus.value = formulaProposal.value !== null ? 'ready' : 'idle'
+        }
     }
 
     onScopeDispose(() => {
@@ -673,6 +828,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         canQuery,
         canSummarize,
         canImportAssist,
+        canAuthorFormula,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
         prompt: prompt as Readonly<Ref<string>>,
         proposal: proposal as Readonly<Ref<AiQueryProposalResponse | null>>,
@@ -689,6 +845,10 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         importAssist: importAssist as Readonly<Ref<AiImportAssistResponse | null>>,
         importAssistError: importAssistError as Readonly<Ref<string | null>>,
         importAssistErrorDetail: importAssistErrorDetail as Readonly<Ref<string | null>>,
+        formulaStatus: formulaStatus as Readonly<Ref<AiAsyncStatus>>,
+        formulaProposal: formulaProposal as Readonly<Ref<AiFormulaProposalResponse | null>>,
+        formulaError: formulaError as Readonly<Ref<string | null>>,
+        formulaErrorDetail: formulaErrorDetail as Readonly<Ref<string | null>>,
         setPrompt,
         submitAiQuery,
         toggleProposalChip,
@@ -699,6 +859,9 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         clearAiSummary,
         requestAiImportAssist,
         applyAiImportSuggestions,
+        authorFormula,
+        clearFormulaProposal,
+        saveFormulaProposal,
         cancelAiRequests,
     }
 }

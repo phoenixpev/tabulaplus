@@ -27,6 +27,7 @@ const emit = defineEmits<{
     'open-import': []
     'open-ai-query': [prompt?: string]
     'open-ai-summary': []
+    'open-ai-formula': []
 }>()
 
 const plugin = useTabulaContext()
@@ -246,6 +247,16 @@ const allCommands = computed<CommandItem[]>(() => {
             label: 'Summarize current view with AI',
             keywords: 'ai summarize summary aggregates insights anomalies',
             execute: () => emit('open-ai-summary'),
+        })
+    }
+
+    if (props.table.ai?.canAuthorFormula.value) {
+        list.push({
+            id: 'ai:formula',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.mode_formula'),
+            keywords: 'ai formula column calculate expression derived',
+            execute: () => emit('open-ai-formula'),
         })
     }
 

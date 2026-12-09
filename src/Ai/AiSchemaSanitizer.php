@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace Tabula\Ai;
 
 use Carbon\CarbonImmutable;
+use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Tabula\AbstractTable;
 use Tabula\Ai\DTO\AiAggregateSnapshot;
 use Tabula\Ai\DTO\AiImportAssistRequest;
 use Tabula\Ai\DTO\AiTableSchema;
+use Tabula\Ai\Formulas\AiFormulaBridge;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\BooleanColumn;
 use Tabula\Columns\Column;
@@ -287,6 +289,84 @@ final class AiSchemaSanitizer
             viewModes: $viewModes,
             perPageOptions: $perPageOptions,
             systemContext: $systemContext,
+        );
+
+        $bucket = self::$requestSchemaCache[$request] ?? [];
+        $bucket[$cacheKey] = $schema;
+        self::$requestSchemaCache[$request] = $bucket;
+
+        return $schema;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function buildFormulaSchema(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+    ): AiTableSchema {
+        self::$requestSchemaCache ??= new WeakMap;
+
+        $locale = app()->getLocale();
+        $timezone = $config->resolveTimezone($request);
+        $user = $request->user();
+        $userKey = $user !== null
+            ? (is_object($user) ? spl_object_id($user).':' : '').(string) $user->getAuthIdentifier()
+            : 'guest';
+
+        $cacheKey = implode("\0", [
+            'formula:',
+            spl_object_id($table),
+            spl_object_id($config),
+            spl_object_id($aiConfig),
+            $locale,
+            $timezone,
+            $userKey,
+        ]);
+
+        $bucket = self::$requestSchemaCache[$request] ?? [];
+
+        if (isset($bucket[$cacheKey])) {
+            return $bucket[$cacheKey];
+        }
+
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $bridge = Container::getInstance()->make(AiFormulaBridge::class);
+        $bridgeConfig = $bridge->resolveConfig($table, $config, $request);
+        $formulaSchema = $bridge->buildFormulaSchemaPayload($builder, $table, $bridgeConfig, $aiConfig, $request);
+        $systemContext = $aiConfig->getSystemContext();
+        $currentDate = CarbonImmutable::now($timezone)->toDateString();
+
+        $schemaHash = hash('sha256', json_encode([
+            'table_name' => $table->name(),
+            'locale' => $locale,
+            'timezone' => $timezone,
+            'system_context' => $systemContext,
+            'formula_schema' => $formulaSchema,
+        ], JSON_THROW_ON_ERROR));
+
+        $schema = new AiTableSchema(
+            tableName: $table->name(),
+            schemaHash: $schemaHash,
+            locale: $locale,
+            timezone: $timezone,
+            currentDate: $currentDate,
+            searchEnabled: false,
+            structuredSearch: false,
+            searchMaxLength: 0,
+            columns: [],
+            sortableColumns: [],
+            maxSortColumns: 1,
+            filters: [],
+            tabs: [],
+            filterPresets: [],
+            groupByOptions: [],
+            viewModes: [],
+            perPageOptions: [],
+            systemContext: $systemContext,
+            formulaSchema: $formulaSchema,
         );
 
         $bucket = self::$requestSchemaCache[$request] ?? [];
