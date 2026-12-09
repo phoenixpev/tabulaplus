@@ -24,6 +24,12 @@ class AiConfig
 
     protected bool $importAssist = false;
 
+    protected bool $voiceInput = false;
+
+    protected bool $voiceAutoSubmitToPreview = false;
+
+    protected int $voiceMaxDurationSeconds = 30;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -122,6 +128,11 @@ class AiConfig
             if (is_numeric($dailyLimit) && (int) $dailyLimit > 0) {
                 $this->dailyLimit = (int) $dailyLimit;
             }
+
+            $voiceMaxDuration = $repo->get('tabula.ai.voice_max_duration_seconds', 30);
+            if (is_numeric($voiceMaxDuration)) {
+                $this->voiceMaxDurationSeconds = max(5, min(60, (int) $voiceMaxDuration));
+            }
         }
     }
 
@@ -187,6 +198,38 @@ class AiConfig
 
         $clean = trim($cleaned);
         $this->briefTitle = $clean !== '' ? mb_substr($clean, 0, 120) : null;
+
+        return $this;
+    }
+
+    public function voiceInput(
+        bool $enabled = true,
+        ?bool $autoSubmitToPreview = null,
+        ?int $maxDurationSeconds = null,
+    ): static {
+        $this->voiceInput = $enabled;
+
+        if ($autoSubmitToPreview !== null) {
+            $this->voiceAutoSubmitToPreview = $autoSubmitToPreview;
+        }
+
+        if ($maxDurationSeconds !== null) {
+            $this->voiceMaxDurationSeconds = max(5, min(60, $maxDurationSeconds));
+        }
+
+        return $this;
+    }
+
+    public function voiceAutoSubmitToPreview(bool $enabled = true): static
+    {
+        $this->voiceAutoSubmitToPreview = $enabled;
+
+        return $this;
+    }
+
+    public function voiceMaxDurationSeconds(int $seconds): static
+    {
+        $this->voiceMaxDurationSeconds = max(5, min(60, $seconds));
 
         return $this;
     }
@@ -425,6 +468,21 @@ class AiConfig
     public function getBriefTitle(): ?string
     {
         return $this->briefTitle;
+    }
+
+    public function allowsVoiceInput(): bool
+    {
+        return $this->voiceInput;
+    }
+
+    public function allowsVoiceAutoSubmitToPreview(): bool
+    {
+        return $this->voiceInput && $this->voiceAutoSubmitToPreview;
+    }
+
+    public function getVoiceMaxDurationSeconds(): int
+    {
+        return $this->voiceMaxDurationSeconds;
     }
 
     public function isCapabilityEnabled(string $capability): bool

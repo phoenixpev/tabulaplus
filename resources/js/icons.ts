@@ -85,7 +85,9 @@ export const defaultIcons: Record<
     | 'mapPin'
     | 'sparkles'
     | 'barChart'
-    | 'command',
+    | 'command'
+    | 'microphone'
+    | 'stop',
     Component
 > = {
     sortAsc: /*#__PURE__*/ createSvgIcon('SortAsc', [{ tag: 'path', attrs: { d: 'M10 15V5m0 0l-4 4m4-4l4 4' } }]),
@@ -263,6 +265,13 @@ export const defaultIcons: Record<
     ]),
     command: /*#__PURE__*/ createSvgIcon('Command', [
         { tag: 'path', attrs: { d: 'M7 7V5a2 2 0 10-2 2h2zm6 0V5a2 2 0 112 2h-2zM7 13v2a2 2 0 11-2-2h2zm6 0v2a2 2 0 102-2h-2zM7 7h6v6H7V7z' } },
+    ]),
+    microphone: /*#__PURE__*/ createSvgIcon('Microphone', [
+        { tag: 'rect', attrs: { x: '7.5', y: '3', width: '5', height: '8.5', rx: '2.5' } },
+        { tag: 'path', attrs: { d: 'M5 10a5 5 0 0010 0M10 15v2.5M7.5 17.5h5' } },
+    ]),
+    stop: /*#__PURE__*/ createSvgIcon('Stop', [
+        { tag: 'rect', attrs: { x: '5.5', y: '5.5', width: '9', height: '9', rx: '1.5' } },
     ]),
 }
 

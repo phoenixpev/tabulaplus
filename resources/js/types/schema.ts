@@ -72,6 +72,7 @@ export interface TableCapabilities {
     ai_summarize?: boolean | undefined
     ai_import_assist?: boolean | undefined
     ai_copyable_brief?: boolean | undefined
+    ai_voice_input?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -471,6 +472,9 @@ export interface TableAiSchema {
     copyable_brief_audit?: boolean | undefined
     brief_title?: string | null | undefined
     snapshot_ttl_days?: number | null | undefined
+    voice_input?: boolean | undefined
+    voice_auto_submit_to_preview?: boolean | undefined
+    voice_max_duration_seconds?: number | undefined
     max_prompt_length: number
     merge_mode: 'merge' | 'replace'
     example_prompts: string[]

@@ -71,6 +71,7 @@ final class TableAiEndpointsTest extends TestCase
             ->assertJsonPath('schema.capabilities.ai_query', false)
             ->assertJsonPath('schema.capabilities.ai_summarize', false)
             ->assertJsonPath('schema.capabilities.ai_import_assist', false)
+            ->assertJsonPath('schema.capabilities.ai_voice_input', false)
             ->assertJsonPath('endpoints.ai_query', null)
             ->assertJsonPath('endpoints.ai_summarize', null)
             ->assertJsonPath('endpoints.ai_import_assist', null);
@@ -139,6 +140,7 @@ final class TableAiEndpointsTest extends TestCase
             ->assertJsonPath('schema.capabilities.ai_query', false)
             ->assertJsonPath('schema.capabilities.ai_summarize', false)
             ->assertJsonPath('schema.capabilities.ai_import_assist', false)
+            ->assertJsonPath('schema.capabilities.ai_voice_input', false)
             ->assertJsonPath('endpoints.ai_query', null)
             ->assertJsonPath('endpoints.ai_summarize', null)
             ->assertJsonPath('endpoints.ai_import_assist', null);
@@ -388,6 +390,7 @@ final class TableAiEndpointsTest extends TestCase
             ->assertJsonPath('schema.capabilities.ai_query', false)
             ->assertJsonPath('schema.capabilities.ai_summarize', false)
             ->assertJsonPath('schema.capabilities.ai_import_assist', false)
+            ->assertJsonPath('schema.capabilities.ai_voice_input', false)
             ->assertJsonPath('endpoints.ai_query', null)
             ->assertJsonPath('endpoints.ai_summarize', null);
 
@@ -404,6 +407,7 @@ final class TableAiEndpointsTest extends TestCase
         $analystPayload->assertJsonPath('schema.capabilities.ai_query', true)
             ->assertJsonPath('schema.capabilities.ai_summarize', false)
             ->assertJsonPath('schema.capabilities.ai_import_assist', false)
+            ->assertJsonPath('schema.capabilities.ai_voice_input', false)
             ->assertJsonPath('endpoints.ai_query', '/orders-policy-ai/ai/query')
             ->assertJsonPath('endpoints.ai_summarize', null)
             ->assertJsonPath('endpoints.ai_import_assist', null);
@@ -886,6 +890,27 @@ final class TableAiEndpointsTest extends TestCase
             ->assertJsonPath('model', 'gemini-3.5-flash-lite')
             ->assertJsonPath('reason', 'upstream_error');
     }
+
+    public function test_voice_input_opt_in_emits_schema_flags_and_is_stripped_in_public_embed(): void
+    {
+        Order::create(['order_number' => 'ORD-V1', 'status' => 'paid', 'amount_cents' => 3200]);
+
+        Route::table('/orders-voice-ai', VoiceAiOrdersTable::class)->name('orders.voice_ai');
+        Tabula::fakeAi();
+
+        $res = $this->getJson('/orders-voice-ai')->assertOk();
+        $res->assertJsonPath('schema.capabilities.ai_query', true)
+            ->assertJsonPath('schema.capabilities.ai_voice_input', true)
+            ->assertJsonPath('schema.ai.voice_input', true)
+            ->assertJsonPath('schema.ai.voice_auto_submit_to_preview', true)
+            ->assertJsonPath('schema.ai.voice_max_duration_seconds', 45);
+
+        $embed = $this->getJson(VoiceAiOrdersTable::signedEmbedUrl())->assertOk();
+        $embed->assertJsonPath('schema.ai', null)
+            ->assertJsonPath('schema.capabilities.ai_query', false)
+            ->assertJsonPath('schema.capabilities.ai_voice_input', false)
+            ->assertJsonPath('endpoints.ai_query', null);
+    }
 }
 
 final class NoAiOrdersTable extends AbstractTable
@@ -1176,5 +1201,29 @@ final class ParentWithSubTableAiOrdersTable extends AbstractTable
         return ExpandableRow::make()->detail(static function (RowDetail $detail): void {
             $detail->subTable('items', SubOrderItemsAiTable::class);
         });
+    }
+}
+
+final class VoiceAiOrdersTable extends AbstractTable
+{
+    public function query(): Builder
+    {
+        return Order::query();
+    }
+
+    public function configure(TableConfig $config): void
+    {
+        $config
+            ->publicEmbed(true)
+            ->ai(
+                AiConfig::make()
+                    ->query(true)
+                    ->voiceInput(true, autoSubmitToPreview: true, maxDurationSeconds: 45),
+            );
+    }
+
+    public function columns(): array
+    {
+        return [TextColumn::make('order_number')];
     }
 }
