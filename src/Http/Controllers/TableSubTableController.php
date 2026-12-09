@@ -164,6 +164,14 @@ final class TableSubTableController
         );
     }
 
+    public function aiFormula(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleFormulaForTable($table, $request),
+        );
+    }
+
     private function resolveAiController(): TableAiController
     {
         return $this->aiController ?? Container::getInstance()->make(TableAiController::class);

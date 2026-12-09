@@ -21,6 +21,29 @@ final readonly class AiTableSchema
      * @param  list<array{key: string, label: string}>  $groupByOptions
      * @param  list<array{key: string, label: string}>  $viewModes
      * @param  list<int>  $perPageOptions
+     * @param  array{
+     *     referenceable_columns: list<array{
+     *         key: string,
+     *         label: string,
+     *         value_type: string,
+     *         sql_compilable: bool,
+     *         description?: string,
+     *         unit?: string,
+     *     }>,
+     *     functions: list<array{
+     *         name: string,
+     *         signature: string,
+     *         min_args: int,
+     *         max_args: int,
+     *         description: string,
+     *         sql_compilable: bool,
+     *     }>,
+     *     allow_sql_sort: bool,
+     *     max_expression_length: int,
+     *     max_ast_depth: int,
+     *     max_ast_nodes: int,
+     *     default_currency: string,
+     * }|null  $formulaSchema
      */
     public function __construct(
         public string $tableName,
@@ -41,6 +64,7 @@ final readonly class AiTableSchema
         public array $viewModes,
         public array $perPageOptions,
         public ?string $systemContext = null,
+        public ?array $formulaSchema = null,
     ) {}
 
     /**
@@ -48,7 +72,7 @@ final readonly class AiTableSchema
      */
     public function toArray(): array
     {
-        return [
+        $data = [
             'table_name' => $this->tableName,
             'schema_hash' => $this->schemaHash,
             'locale' => $this->locale,
@@ -67,6 +91,95 @@ final readonly class AiTableSchema
             'view_modes' => $this->viewModes,
             'per_page_options' => $this->perPageOptions,
             'system_context' => $this->systemContext,
+        ];
+
+        if ($this->formulaSchema !== null) {
+            $data['formula_schema'] = $this->formulaSchema;
+        }
+
+        return $data;
+    }
+
+    /**
+     * Generate a strict Draft 2020-12 JSON Schema for structured LLM formula authoring outputs.
+     *
+     * @return array<string, mixed>
+     */
+    public function toFormulaOutputJsonSchema(): array
+    {
+        $maxExprLen = max(1, (int) ($this->formulaSchema['max_expression_length'] ?? 1024));
+
+        return [
+            '$schema' => 'https://json-schema.org/draft/2020-12/schema',
+            'type' => 'object',
+            'additionalProperties' => false,
+            'required' => [
+                'label',
+                'expression',
+                'format',
+                'decimals',
+                'currency_code',
+                'prefix',
+                'suffix',
+                'sql_sortable',
+                'explanation',
+                'confidence',
+                'ambiguities',
+            ],
+            'properties' => [
+                'label' => [
+                    'type' => 'string',
+                    'minLength' => 1,
+                    'maxLength' => 120,
+                ],
+                'expression' => [
+                    'type' => 'string',
+                    'minLength' => 1,
+                    'maxLength' => $maxExprLen,
+                ],
+                'format' => [
+                    'type' => 'string',
+                    'enum' => ['number', 'money', 'text', 'boolean', 'date'],
+                ],
+                'decimals' => [
+                    'type' => ['integer', 'null'],
+                    'minimum' => 0,
+                    'maximum' => 6,
+                ],
+                'currency_code' => [
+                    'type' => ['string', 'null'],
+                    'pattern' => '^[A-Z]{3}$',
+                ],
+                'prefix' => [
+                    'type' => ['string', 'null'],
+                    'maxLength' => 16,
+                ],
+                'suffix' => [
+                    'type' => ['string', 'null'],
+                    'maxLength' => 16,
+                ],
+                'sql_sortable' => [
+                    'type' => 'boolean',
+                ],
+                'explanation' => [
+                    'type' => 'string',
+                    'minLength' => 1,
+                    'maxLength' => 500,
+                ],
+                'confidence' => [
+                    'type' => 'number',
+                    'minimum' => 0,
+                    'maximum' => 1,
+                ],
+                'ambiguities' => [
+                    'type' => 'array',
+                    'maxItems' => 6,
+                    'items' => [
+                        'type' => 'string',
+                        'maxLength' => 240,
+                    ],
+                ],
+            ],
         ];
     }
 

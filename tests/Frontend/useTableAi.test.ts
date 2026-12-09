@@ -1,6 +1,7 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, type EffectScope } from 'vue'
+import { useTableAi } from '../../resources/js/composables/useTableAi'
 import { useServerTable } from '../../resources/js/composables/useServerTable'
 import { TabulaPlugin } from '../../resources/js/plugin'
 import {
@@ -12,11 +13,12 @@ import {
 } from '../../resources/js/testing'
 import type { TableHttpClient, TableHttpRequest, TableHttpResponse } from '../../resources/js/types/transport'
 import type {
+    AiFormulaProposalResponse,
     AiImportAssistResponse,
     AiQueryProposalResponse,
     AiSummaryResponse,
 } from '../../resources/js/types/wire'
-import { defineComponent, h } from 'vue'
+import { computed, defineComponent, h, ref } from 'vue'
 import { mount } from '@vue/test-utils'
 
 vi.mock('virtual:tabula-env', () => ({
@@ -178,12 +180,15 @@ describe('useTableAi', () => {
         expect(disabledTable.ai.canQuery.value).toBe(false)
         expect(disabledTable.ai.canSummarize.value).toBe(false)
         expect(disabledTable.ai.canImportAssist.value).toBe(false)
+        expect(disabledTable.ai.canAuthorFormula.value).toBe(false)
         expect(disabledTable.ai.queryStatus.value).toBe('idle')
+        expect(disabledTable.ai.formulaStatus.value).toBe('idle')
         expect(calls).toHaveLength(0)
 
         expect(await disabledTable.ai.submitAiQuery('paid orders')).toBeNull()
         expect(await disabledTable.ai.requestAiSummary()).toBeNull()
         expect(await disabledTable.ai.requestAiImportAssist('tok_1')).toBeNull()
+        expect(await disabledTable.ai.authorFormula('average price')).toBeNull()
         expect(calls).toHaveLength(0)
 
         const enabledPayload = createAiEnabledPayload()
@@ -782,5 +787,308 @@ describe('useTableAi', () => {
         })
         expect(table.importState.value.mapping).toEqual(merged)
         expect(transport.importCommitCalls).toHaveLength(0)
+    })
+
+    it('authors safe formula proposals with AbortController cancellation, non-paginated+page state, error codes, and clearFormulaProposal', async () => {
+        const transport = createMockTransport()
+        const signals: AbortSignal[] = []
+        const deferreds: Array<ReturnType<typeof createAbortablePromise<TableHttpResponse<AiFormulaProposalResponse>>>> = []
+
+        const { client, calls } = createStubHttpClient((req) => {
+            if (req.signal) {
+                signals.push(req.signal)
+            }
+            const d = createAbortablePromise<TableHttpResponse<AiFormulaProposalResponse>>(req.signal)
+            deferreds.push(d)
+            return d.promise
+        })
+
+        const payload = createAiEnabledPayload({
+            schema: {
+                capabilities: {
+                    formula_columns_manage: true,
+                    ai_formula_columns: true,
+                },
+                ai: {
+                    query: true,
+                    summarize: false,
+                    import_assist: false,
+                    formula_columns: true,
+                    max_prompt_length: 500,
+                    merge_mode: 'merge',
+                    example_prompts: [],
+                    formula_example_prompts: ['Average price per item'],
+                    allow_row_sample: false,
+                },
+            },
+            state: {
+                page: 2,
+                per_page: 25,
+                search: 'acme',
+                filters: { status: 'paid' },
+            },
+        })
+
+        const { scope, table } = createScopedTable(payload, {
+            transport,
+            httpClient: client,
+            syncUrl: false,
+        })
+
+        expect(table.ai.canAuthorFormula.value).toBe(true)
+        const beforeState = JSON.parse(JSON.stringify(table.queryState.value))
+
+        const firstPromise = table.ai.authorFormula('  average price per item  ', {
+            existingFormula: {
+                label: 'Draft Avg',
+                expression: 'total / quantity',
+                format: 'number',
+                decimals: 2,
+            },
+        })
+        expect(table.ai.formulaStatus.value).toBe('loading')
+        expect(calls).toHaveLength(1)
+        expect(calls[0]?.url).toBe('/tabula/test-table/ai/formula')
+        expect(calls[0]?.method).toBe('POST')
+        expect(calls[0]?.body).toMatchObject({
+            prompt: 'average price per item',
+            state: {
+                page: 2,
+                per_page: 25,
+                search: 'acme',
+                filters: { status: 'paid' },
+            },
+            existing_formula: {
+                label: 'Draft Avg',
+                expression: 'total / quantity',
+                format: 'number',
+                decimals: 2,
+            },
+        })
+
+        // Superseding request aborts the first one
+        const secondPromise = table.ai.authorFormula('gross margin percentage')
+        expect(signals[0]?.aborted).toBe(true)
+        expect(signals[1]?.aborted).toBe(false)
+        await firstPromise
+
+        const proposalRes: AiFormulaProposalResponse = {
+            proposal_id: 'prop_formula_1',
+            label: 'Gross Margin %',
+            expression: 'ROUND(IF(total > 0, (total - cost) / total * 100, 0), 1)',
+            format: 'number',
+            decimals: 1,
+            currency_code: null,
+            prefix: null,
+            suffix: '%',
+            sql_sortable: true,
+            sql_compilable: true,
+            sql_non_compilable_reason: null,
+            referenced_columns: ['total', 'cost'],
+            explanation: 'Computes gross margin percentage safely.',
+            confidence: 0.95,
+            ambiguities: [],
+            warnings: [],
+            preview_rows: [
+                {
+                    row_key: '1',
+                    inputs: { total: 200, cost: 120 },
+                    value: 40,
+                    formatted: '40.0%',
+                },
+            ],
+            cached: false,
+            schema_hash: 'mock-schema-hash',
+        }
+
+        deferreds[1]?.resolve({ status: 200, headers: {}, data: proposalRes })
+        const returned = await secondPromise
+        expect(returned).toEqual(proposalRes)
+        expect(table.ai.formulaStatus.value).toBe('ready')
+        expect(table.ai.formulaProposal.value).toEqual(proposalRes)
+        // Must never mutate query state or call POST /set
+        expect(table.queryState.value).toEqual(beforeState)
+        expect(transport.setCalls).toHaveLength(0)
+
+        // Manual cancel during in-flight request reverts loading to 'ready' (since proposal exists)
+        const thirdPromise = table.ai.authorFormula('cancelled request')
+        expect(signals[2]?.aborted).toBe(false)
+        table.ai.cancelAiRequests()
+        expect(signals[2]?.aborted).toBe(true)
+        await thirdPromise
+        expect(table.ai.formulaStatus.value).toBe('ready')
+
+        // Clear resets state to idle
+        table.ai.clearFormulaProposal()
+        expect(table.ai.formulaProposal.value).toBeNull()
+        expect(table.ai.formulaError.value).toBeNull()
+        expect(table.ai.formulaErrorDetail.value).toBeNull()
+        expect(table.ai.formulaStatus.value).toBe('idle')
+
+        // Scope disposal aborts active formula request
+        const fourthPromise = table.ai.authorFormula('disposed request')
+        expect(signals[3]?.aborted).toBe(false)
+        scope.stop()
+        expect(signals[3]?.aborted).toBe(true)
+        await fourthPromise
+    })
+
+    it('handles formula error codes (422/429/503) and saves via useServerTable or direct httpClient fallback', async () => {
+        const transport = createMockTransport()
+        let nextErr: TableHttpError | null = null
+        const { client, calls } = createStubHttpClient(() => {
+            if (nextErr) {
+                return Promise.reject(nextErr)
+            }
+            return Promise.resolve({ status: 200, headers: {}, data: { ok: true } })
+        })
+
+        const payload = createAiEnabledPayload({
+            schema: {
+                capabilities: {
+                    formula_columns_manage: true,
+                    ai_formula_columns: true,
+                },
+                ai: {
+                    query: false,
+                    summarize: false,
+                    import_assist: false,
+                    formula_columns: true,
+                    max_prompt_length: 500,
+                    merge_mode: 'merge',
+                    example_prompts: [],
+                    allow_row_sample: false,
+                },
+            },
+        })
+
+        const { table } = createScopedTable(payload, {
+            transport,
+            httpClient: client,
+            syncUrl: false,
+        })
+
+        nextErr = new TableHttpError({
+            message: '',
+            status: 422,
+            code: 'no_referenceable_columns',
+        })
+        await table.ai.authorFormula('price per unit')
+        expect(table.ai.formulaStatus.value).toBe('error')
+        expect(table.ai.formulaError.value).toBe(
+            'No columns on this table can be referenced in formulas.',
+        )
+
+        nextErr = new TableHttpError({
+            message: 'The suggested formula references a column that is not available for formulas.',
+            status: 422,
+            code: 'ai_formula_invalid',
+            detail: 'Column validation failed',
+        })
+        await table.ai.authorFormula('secret')
+        expect(table.ai.formulaError.value).toBe(
+            'The suggested formula references a column that is not available for formulas.',
+        )
+        expect(table.ai.formulaErrorDetail.value).toBe('Column validation failed')
+
+        nextErr = new TableHttpError({
+            message: 'Too Many Requests',
+            status: 429,
+            code: 'ai_rate_limited',
+        })
+        await table.ai.authorFormula('rate limited')
+        expect(table.ai.formulaError.value).toBe(
+            'Too many AI requests. Please wait a moment and try again.',
+        )
+
+        nextErr = new TableHttpError({
+            message: 'Service Unavailable',
+            status: 503,
+            code: 'ai_driver_unavailable',
+        })
+        await table.ai.authorFormula('unavailable')
+        expect(table.ai.formulaError.value).toBe(
+            'AI assistant is currently unavailable for this table.',
+        )
+
+        // saveFormulaProposal delegates to transport.mutateSet + refresh(['schema', 'rows', 'summaries'])
+        const savedOk = await table.ai.saveFormulaProposal({
+            label: 'Unit Price',
+            expression: 'total / 2',
+            format: 'money',
+            decimals: 2,
+            currency: 'USD',
+            prefix: null,
+            suffix: null,
+            sql_sortable: true,
+        })
+        expect(savedOk).toBe(true)
+        expect(transport.setCalls).toHaveLength(1)
+        expect(transport.setCalls[0]?.payload).toEqual({
+            operation: 'save_formula_column',
+            label: 'Unit Price',
+            expression: 'total / 2',
+            format: 'money',
+            decimals: 2,
+            currency: 'USD',
+            prefix: null,
+            suffix: null,
+            sql_sortable: true,
+        })
+        expect(transport.refreshCalls.at(-1)).toEqual({
+            forceWriteConnection: true,
+            include: ['schema', 'rows', 'summaries'],
+        })
+
+        // Failed mutateSet returns false and populates formulaError
+        transport.enqueueSetResponse(
+            new TableHttpError({
+                message: 'Expression syntax error near +',
+                status: 422,
+                errors: { expression: ['Expression syntax error near +'] },
+            }),
+        )
+        const savedFail = await table.ai.saveFormulaProposal({
+            operation: 'save_formula_column',
+            label: 'Bad',
+            expression: '1 +',
+            format: 'number',
+        })
+        expect(savedFail).toBe(false)
+        expect(table.ai.formulaError.value).toBe('Expression syntax error near +')
+
+        // Direct useTableAi without useServerTable falls back to httpClient.request for saveFormulaProposal
+        nextErr = null
+        const callsBefore = calls.length
+        const directScope = effectScope()
+        activeScopes.push(directScope)
+        let directAi!: ReturnType<typeof useTableAi>
+        directScope.run(() => {
+            directAi = useTableAi({
+                schema: computed(() => payload.schema),
+                endpoints: computed(() => payload.endpoints),
+                queryState: ref(payload.state),
+                httpClient: client,
+                applyQueryState: () => {},
+            })
+        })
+        const directSaved = await directAi.saveFormulaProposal({
+            operation: 'update_formula_column',
+            formula_id: 'f_1',
+            label: 'Updated Formula',
+            expression: 'total * 1.1',
+            format: 'number',
+            decimals: 2,
+            sql_sortable: true,
+        })
+        expect(directSaved).toBe(true)
+        expect(calls.length).toBe(callsBefore + 1)
+        expect(calls.at(-1)?.url).toBe('/tabula/test-table/set')
+        expect(calls.at(-1)?.method).toBe('POST')
+        expect(calls.at(-1)?.body).toMatchObject({
+            operation: 'update_formula_column',
+            formula_id: 'f_1',
+            label: 'Updated Formula',
+        })
     })
 })

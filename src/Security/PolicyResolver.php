@@ -21,6 +21,7 @@ use Tabula\Actions\Action;
 use Tabula\Actions\QuickCreateConfig;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\ConditionalFormattingBridge;
+use Tabula\Ai\Formulas\AiFormulaBridge;
 use Tabula\Columns\Column;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
@@ -443,6 +444,15 @@ final class PolicyResolver
             }
         }
 
+        if ($capability === 'formula_columns') {
+            $bridge = Container::getInstance()->make(AiFormulaBridge::class);
+            $bridgeConfig = $bridge->resolveConfig($table, $config, $request);
+
+            if ($bridgeConfig === null || ! $bridgeConfig->authorizedToManage) {
+                return false;
+            }
+        }
+
         $capabilityAuth = $aiConfig->isCapabilityAuthorized($capability, $request);
 
         if ($capabilityAuth !== null) {
@@ -459,6 +469,7 @@ final class PolicyResolver
                 'summarize' => 'aiSummarize',
                 'import_assist' => 'aiImportAssist',
                 'conditional_formatting' => 'aiConditionalFormatting',
+                'formula_columns' => 'aiFormulaColumns',
                 default => null,
             };
 
@@ -753,7 +764,7 @@ final class PolicyResolver
         }
 
         if (! self::resolvePolicyMethodMeta($policy::class, $ability)['exists']) {
-            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiConditionalFormatting'], true)) {
+            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiConditionalFormatting', 'aiFormulaColumns'], true)) {
                 return Gate::has($ability)
                     ? Gate::forUser($user)->allows($ability, $target)
                     : true;

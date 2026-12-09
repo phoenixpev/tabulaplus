@@ -17,14 +17,21 @@ use Tabula\AbstractTable;
 use Tabula\Ai\Drivers\NullAiDriver;
 use Tabula\Ai\DTO\AiFormattingProposal;
 use Tabula\Ai\DTO\AiFormattingRequest;
+use Tabula\Ai\DTO\AiFormulaDriverResponse;
+use Tabula\Ai\DTO\AiFormulaProposal;
+use Tabula\Ai\DTO\AiFormulaRequest;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTokenUsage;
+use Tabula\Ai\Formulas\AiFormulaBridge;
+use Tabula\Ai\Formulas\AiFormulaPreviewEvaluator;
+use Tabula\Ai\Formulas\AiFormulaProposalValidator;
 use Tabula\Columns\Column;
 use Tabula\Contracts\AiFormattingRuleSanitizer;
 use Tabula\Contracts\ConditionalFormattingAiDriver;
 use Tabula\Contracts\TableAiDriver;
+use Tabula\Contracts\TableAiFormulaDriver;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Events\TableAiQueryExecuted;
 use Tabula\Exceptions\AiDriverUnavailableException;
@@ -73,6 +80,9 @@ final class TableAiService
         private readonly ?AiFormattingSchemaBuilder $formattingSchemaBuilder = null,
         private readonly ?AiFormattingProposalValidator $formattingProposalValidator = null,
         private readonly ?AiFormattingRuleSanitizer $formattingRuleSanitizer = null,
+        private readonly ?AiFormulaBridge $formulaBridge = null,
+        private readonly ?AiFormulaProposalValidator $formulaValidator = null,
+        private readonly ?AiFormulaPreviewEvaluator $formulaPreviewEvaluator = null,
     ) {}
 
     /**
@@ -880,6 +890,259 @@ final class TableAiService
         return $proposal;
     }
 
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $rawState
+     * @param  array<string, mixed>|null  $rawExistingFormula
+     */
+    public function authorFormula(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+        string $rawPrompt,
+        array $rawState = [],
+        ?array $rawExistingFormula = null,
+    ): AiFormulaProposal {
+        $start = hrtime(true);
+        $prompt = $this->sanitizePrompt($rawPrompt, $aiConfig, required: true);
+        $promptHash = hash('sha256', $prompt);
+        $actorId = $this->actorResolver->resolve($request);
+        $driverName = $this->aiManager->resolveDriverName($config);
+
+        $bridge = $this->resolveFormulaBridge();
+        $bridgeConfig = $bridge->resolveConfig($table, $config, $request);
+
+        if ($bridgeConfig === null || ! $aiConfig->allowsFormulaColumns()) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        if (! $bridgeConfig->authorizedToManage || ! PolicyResolver::authorizeAi($aiConfig, 'formula_columns', $table, $config, $request)) {
+            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
+
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $referenceContext = $bridge->resolveFilteredReferenceContext($builder, $table, $bridgeConfig, $aiConfig, $request);
+
+        if ($referenceContext->allowedColumns === []) {
+            $this->dispatchEvent($table, 'formula_columns', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw AiProposalException::noReferenceableColumns(
+                provider: $driverName,
+                model: $this->resolveDriverModel($driverName),
+            );
+        }
+
+        $existingFormula = $this->sanitizeExistingFormula($rawExistingFormula);
+        $schema = $this->sanitizer->buildFormulaSchema($table, $config, $aiConfig, $request);
+
+        $cacheTtl = $aiConfig->getCacheTtlSeconds();
+        $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
+        $cacheKey = $cacheRepo !== null
+            ? $this->buildFormulaCacheKey(
+                table: $table,
+                builder: $builder,
+                driverName: $driverName,
+                formulaSchemaHash: $schema->schemaHash,
+                prompt: $prompt,
+                existingFormula: $existingFormula,
+                locale: $schema->locale,
+                timezone: $schema->timezone,
+                request: $request,
+            )
+            : null;
+
+        $validator = $this->resolveFormulaValidator();
+        $previewEvaluator = $this->resolveFormulaPreviewEvaluator();
+
+        if ($cacheRepo !== null && $cacheKey !== null) {
+            $cachedPayload = $cacheRepo->get($cacheKey);
+
+            if (is_array($cachedPayload)) {
+                $cachedDriverResponse = $this->hydrateCachedFormulaDriverResponse($cachedPayload);
+
+                try {
+                    // Fail closed if actor permissions/visibility changed since proposal was cached.
+                    $validated = $validator->validate(
+                        table: $table,
+                        config: $config,
+                        aiConfig: $aiConfig,
+                        schema: $schema,
+                        response: $cachedDriverResponse,
+                        bridgeConfig: $bridgeConfig,
+                        referenceContext: $referenceContext,
+                        request: $request,
+                    );
+                } catch (AiProposalException $e) {
+                    $this->dispatchEvent($table, 'formula_columns', $driverName, $actorId, $promptHash, true, $start, $e->droppedFields, null, 'error', $request);
+
+                    throw $e->withContext(
+                        provider: $e->provider ?? $driverName,
+                        model: $e->model ?? $this->resolveDriverModel($driverName),
+                    );
+                }
+
+                $previewRows = $previewEvaluator->evaluate(
+                    table: $table,
+                    config: $config,
+                    aiConfig: $aiConfig,
+                    proposal: $validated,
+                    bridgeConfig: $bridgeConfig,
+                    referenceContext: $referenceContext,
+                    rawState: $rawState,
+                    request: $request,
+                );
+
+                $this->dispatchEvent(
+                    table: $table,
+                    capability: 'formula_columns',
+                    driver: $driverName,
+                    actorId: $actorId,
+                    promptHash: $promptHash,
+                    cacheHit: true,
+                    startHrTime: $start,
+                    droppedFields: $validated->droppedFields,
+                    usage: null,
+                    status: 'ok',
+                    request: $request,
+                );
+
+                return new AiFormulaProposal(
+                    proposalId: (string) Str::ulid(),
+                    label: $validated->label,
+                    expression: $validated->expression,
+                    format: $validated->format,
+                    decimals: $validated->decimals,
+                    currencyCode: $validated->currencyCode,
+                    prefix: $validated->prefix,
+                    suffix: $validated->suffix,
+                    sqlSortable: $validated->sqlSortable,
+                    sqlCompilable: $validated->sqlCompilable,
+                    sqlNonCompilableReason: $validated->sqlNonCompilableReason,
+                    referencedColumns: $validated->referencedColumns,
+                    explanation: $validated->explanation,
+                    confidence: $validated->confidence,
+                    ambiguities: $validated->ambiguities,
+                    warnings: $validated->warnings,
+                    previewRows: $previewRows,
+                    cached: true,
+                    schemaHash: $schema->schemaHash,
+                    usage: null,
+                );
+            }
+        }
+
+        $driver = $this->resolveNonNullFormulaDriver($driverName, $table, $actorId, $promptHash, $start, $request);
+        $this->enforceDailyLimit($table, $aiConfig, 'formula_columns', $driverName, $actorId, $promptHash, $start, $request);
+
+        $aiRequest = new AiFormulaRequest(
+            tableName: $table->name(),
+            prompt: $prompt,
+            schema: $schema,
+            existingFormula: $existingFormula,
+            maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+        );
+
+        try {
+            $driverResponse = $driver->authorFormula($aiRequest);
+        } catch (AiDriverUnavailableException|AiRateLimitException|AiProposalException $e) {
+            $this->dispatchEvent($table, 'formula_columns', $driverName, $actorId, $promptHash, false, $start, $e instanceof AiProposalException ? $e->droppedFields : [], null, 'error', $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (Throwable $e) {
+            $this->dispatchEvent($table, 'formula_columns', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $this->wrapDriverFailure($e, $driverName);
+        }
+
+        try {
+            $validated = $validator->validate(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                schema: $schema,
+                response: $driverResponse,
+                bridgeConfig: $bridgeConfig,
+                referenceContext: $referenceContext,
+                request: $request,
+            );
+        } catch (AiProposalException $e) {
+            $this->dispatchEvent($table, 'formula_columns', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, 'error', $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $driverResponse->model ?? $this->resolveDriverModel($driverName),
+            );
+        }
+
+        if ($cacheRepo !== null && $cacheKey !== null && $cacheTtl > 0) {
+            $cacheRepo->put($cacheKey, [
+                'label' => $validated->label,
+                'expression' => $validated->expression,
+                'format' => $validated->format,
+                'decimals' => $validated->decimals,
+                'currency_code' => $validated->currencyCode,
+                'prefix' => $validated->prefix,
+                'suffix' => $validated->suffix,
+                'sql_sortable' => $driverResponse->sqlSortable,
+                'explanation' => $validated->explanation,
+                'confidence' => $validated->confidence,
+                'ambiguities' => $validated->ambiguities,
+            ], now()->addSeconds($cacheTtl));
+        }
+
+        $previewRows = $previewEvaluator->evaluate(
+            table: $table,
+            config: $config,
+            aiConfig: $aiConfig,
+            proposal: $validated,
+            bridgeConfig: $bridgeConfig,
+            referenceContext: $referenceContext,
+            rawState: $rawState,
+            request: $request,
+        );
+
+        $this->dispatchEvent(
+            table: $table,
+            capability: 'formula_columns',
+            driver: $driverName,
+            actorId: $actorId,
+            promptHash: $promptHash,
+            cacheHit: false,
+            startHrTime: $start,
+            droppedFields: $validated->droppedFields,
+            usage: $validated->usage,
+            status: 'ok',
+            request: $request,
+        );
+
+        return new AiFormulaProposal(
+            proposalId: (string) Str::ulid(),
+            label: $validated->label,
+            expression: $validated->expression,
+            format: $validated->format,
+            decimals: $validated->decimals,
+            currencyCode: $validated->currencyCode,
+            prefix: $validated->prefix,
+            suffix: $validated->suffix,
+            sqlSortable: $validated->sqlSortable,
+            sqlCompilable: $validated->sqlCompilable,
+            sqlNonCompilableReason: $validated->sqlNonCompilableReason,
+            referencedColumns: $validated->referencedColumns,
+            explanation: $validated->explanation,
+            confidence: $validated->confidence,
+            ambiguities: $validated->ambiguities,
+            warnings: $validated->warnings,
+            previewRows: $previewRows,
+            cached: false,
+            schemaHash: $schema->schemaHash,
+            usage: $validated->usage,
+        );
+    }
+
     public function sanitizePrompt(string $rawPrompt, AiConfig $aiConfig, bool $required = true): string
     {
         $clean = trim($this->stripControlBytes($rawPrompt));
@@ -960,6 +1223,32 @@ final class TableAiService
             $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'error', $request);
 
             throw AiDriverUnavailableException::unconfigured($driverName);
+        }
+
+        return $driver;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function resolveNonNullFormulaDriver(
+        string $driverName,
+        AbstractTable $table,
+        string $actorId,
+        string $promptHash,
+        int $startHrTime,
+        Request $request,
+    ): TableAiFormulaDriver {
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'formula_columns', $actorId, $promptHash, $startHrTime, $request);
+
+        if (! $driver instanceof TableAiFormulaDriver) {
+            $this->dispatchEvent($table, 'formula_columns', $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'error', $request);
+
+            throw AiDriverUnavailableException::unsupportedCapability(
+                driver: $driverName,
+                capability: 'formula_columns',
+                model: $this->resolveDriverModel($driverName),
+            );
         }
 
         return $driver;
@@ -1306,7 +1595,7 @@ final class TableAiService
 
     /**
      * @param  AbstractTable<mixed>  $table
-     * @param  'query'|'summarize'|'import_assist'|'conditional_formatting'  $capability
+     * @param  'query'|'summarize'|'import_assist'|'conditional_formatting'|'formula_columns'  $capability
      * @param  list<string>  $droppedFields
      * @param  'ok'|'empty'|'error'|'rate_limited'  $status
      */
@@ -1366,5 +1655,141 @@ final class TableAiService
         }
 
         return (string) $cleaned;
+    }
+
+    private function resolveFormulaBridge(): AiFormulaBridge
+    {
+        return $this->formulaBridge ?? Container::getInstance()->make(AiFormulaBridge::class);
+    }
+
+    private function resolveFormulaValidator(): AiFormulaProposalValidator
+    {
+        return $this->formulaValidator ?? Container::getInstance()->make(AiFormulaProposalValidator::class);
+    }
+
+    private function resolveFormulaPreviewEvaluator(): AiFormulaPreviewEvaluator
+    {
+        return $this->formulaPreviewEvaluator ?? Container::getInstance()->make(AiFormulaPreviewEvaluator::class);
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $raw
+     * @return array{
+     *     label?: string|null,
+     *     expression?: string|null,
+     *     format?: string|null,
+     *     decimals?: int|null,
+     *     currency_code?: string|null,
+     *     prefix?: string|null,
+     *     suffix?: string|null,
+     *     sql_sortable?: bool,
+     * }|null
+     */
+    private function sanitizeExistingFormula(?array $raw): ?array
+    {
+        if ($raw === null || $raw === []) {
+            return null;
+        }
+
+        $sanitized = [];
+
+        if (array_key_exists('label', $raw)) {
+            $sanitized['label'] = is_string($raw['label']) ? $this->sanitizeText($raw['label'], 120) : null;
+        }
+
+        if (array_key_exists('expression', $raw)) {
+            $sanitized['expression'] = is_string($raw['expression']) ? $this->sanitizeText($raw['expression'], 1024) : null;
+        }
+
+        if (array_key_exists('format', $raw)) {
+            $fmt = is_string($raw['format']) ? strtolower(trim($this->stripControlBytes($raw['format']))) : '';
+            $sanitized['format'] = in_array($fmt, ['number', 'money', 'text', 'boolean', 'date'], true) ? $fmt : null;
+        }
+
+        if (array_key_exists('decimals', $raw)) {
+            $sanitized['decimals'] = is_numeric($raw['decimals']) ? max(0, min(6, (int) $raw['decimals'])) : null;
+        }
+
+        if (array_key_exists('currency_code', $raw)) {
+            $curr = is_string($raw['currency_code']) ? strtoupper(trim($this->stripControlBytes($raw['currency_code']))) : '';
+            $sanitized['currency_code'] = preg_match('/^[A-Z]{3}$/', $curr) === 1 ? $curr : null;
+        }
+
+        if (array_key_exists('prefix', $raw)) {
+            $sanitized['prefix'] = is_string($raw['prefix']) ? $this->sanitizeText($raw['prefix'], 16) : null;
+        }
+
+        if (array_key_exists('suffix', $raw)) {
+            $sanitized['suffix'] = is_string($raw['suffix']) ? $this->sanitizeText($raw['suffix'], 16) : null;
+        }
+
+        if (array_key_exists('sql_sortable', $raw)) {
+            $sanitized['sql_sortable'] = (bool) $raw['sql_sortable'];
+        }
+
+        return $sanitized === [] ? null : $sanitized;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>|null  $existingFormula
+     */
+    private function buildFormulaCacheKey(
+        AbstractTable $table,
+        TableBuilder $builder,
+        string $driverName,
+        string $formulaSchemaHash,
+        string $prompt,
+        ?array $existingFormula,
+        string $locale,
+        string $timezone,
+        Request $request,
+    ): string {
+        $pluginTenantScopes = method_exists($builder, 'tenantScopeTokens')
+            ? $builder->tenantScopeTokens()
+            : [];
+
+        $components = [
+            'table_class' => $table::class,
+            'table_name' => $table->name(),
+            'capability' => 'formula_columns',
+            'driver' => $driverName,
+            'formula_schema_hash' => $formulaSchemaHash,
+            'tenant' => $this->resolveTenantScope($request),
+            'plugin_tenant_scopes' => $pluginTenantScopes,
+            'scope' => $table->context()->scopeToken(),
+            'route_params' => $table->context()->routeParameters(),
+            'prompt' => $prompt,
+            'existing_formula_hash' => hash('sha256', json_encode($existingFormula, JSON_THROW_ON_ERROR)),
+            'locale' => $locale,
+            'timezone' => $timezone,
+        ];
+
+        return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * @param  array<string, mixed>  $cachedPayload
+     */
+    private function hydrateCachedFormulaDriverResponse(array $cachedPayload): AiFormulaDriverResponse
+    {
+        /** @var list<string> $ambiguities */
+        $ambiguities = is_array($cachedPayload['ambiguities'] ?? null)
+            ? array_values(array_map('strval', $cachedPayload['ambiguities']))
+            : [];
+
+        return new AiFormulaDriverResponse(
+            label: is_string($cachedPayload['label'] ?? null) ? $cachedPayload['label'] : '',
+            expression: is_string($cachedPayload['expression'] ?? null) ? $cachedPayload['expression'] : '',
+            format: is_string($cachedPayload['format'] ?? null) ? $cachedPayload['format'] : '',
+            decimals: is_int($cachedPayload['decimals'] ?? null) ? $cachedPayload['decimals'] : null,
+            currencyCode: is_string($cachedPayload['currency_code'] ?? null) ? $cachedPayload['currency_code'] : null,
+            prefix: is_string($cachedPayload['prefix'] ?? null) ? $cachedPayload['prefix'] : null,
+            suffix: is_string($cachedPayload['suffix'] ?? null) ? $cachedPayload['suffix'] : null,
+            sqlSortable: (bool) ($cachedPayload['sql_sortable'] ?? false),
+            explanation: is_string($cachedPayload['explanation'] ?? null) ? $cachedPayload['explanation'] : '',
+            confidence: is_numeric($cachedPayload['confidence'] ?? null) ? (float) $cachedPayload['confidence'] : 1.0,
+            ambiguities: $ambiguities,
+        );
     }
 }

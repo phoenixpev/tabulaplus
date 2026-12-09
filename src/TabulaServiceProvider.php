@@ -17,6 +17,10 @@ use Tabula\Ai\AiManager;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Ai\ConditionalFormattingBridge;
+use Tabula\Ai\Formulas\AiFormulaBridge;
+use Tabula\Ai\Formulas\AiFormulaPreviewEvaluator;
+use Tabula\Ai\Formulas\AiFormulaProposalValidator;
+use Tabula\Ai\Formulas\SafeFormulaEngine;
 use Tabula\Ai\TableAiService;
 use Tabula\Console\DiffComponentsCommand;
 use Tabula\Console\DoctorCommand;
@@ -218,20 +222,24 @@ final class TabulaServiceProvider extends ServiceProvider
             ),
         );
 
+        $this->app->singleton(SafeFormulaEngine::class);
+        $this->app->singleton(AiFormulaBridge::class);
+
         $this->app->singleton(
-            TableAiService::class,
-            static fn (Container $app): TableAiService => new TableAiService(
-                $app->make(AiManager::class),
-                $app->make(AiSchemaSanitizer::class),
-                $app->make(AiQueryProposalValidator::class),
+            AiFormulaProposalValidator::class,
+            static fn (Container $app): AiFormulaProposalValidator => new AiFormulaProposalValidator(
+                $app->make(SafeFormulaEngine::class),
+                $app->make(AiFormulaBridge::class),
+            ),
+        );
+
+        $this->app->singleton(
+            AiFormulaPreviewEvaluator::class,
+            static fn (Container $app): AiFormulaPreviewEvaluator => new AiFormulaPreviewEvaluator(
                 $app->make(TableRequestValidator::class),
                 $app->make(TableQueryEngine::class),
-                $app->make(ImportPreviewService::class),
-                $app->make(ActorResolver::class),
-                $app->make(PreferenceManager::class),
-                $app->make(AiFormattingSchemaBuilder::class),
-                $app->make(AiFormattingProposalValidator::class),
-                $app->make(ConditionalFormattingBridge::class)->resolveRuleSanitizer(),
+                $app->make(RowKeyEncoderManager::class),
+                $app->make(SafeFormulaEngine::class),
             ),
         );
 
@@ -248,6 +256,26 @@ final class TabulaServiceProvider extends ServiceProvider
             AiFormattingProposalValidator::class,
             static fn (Container $app): AiFormattingProposalValidator => new AiFormattingProposalValidator(
                 bridge: $app->make(ConditionalFormattingBridge::class),
+            ),
+        );
+
+        $this->app->singleton(
+            TableAiService::class,
+            static fn (Container $app): TableAiService => new TableAiService(
+                $app->make(AiManager::class),
+                $app->make(AiSchemaSanitizer::class),
+                $app->make(AiQueryProposalValidator::class),
+                $app->make(TableRequestValidator::class),
+                $app->make(TableQueryEngine::class),
+                $app->make(ImportPreviewService::class),
+                $app->make(ActorResolver::class),
+                $app->make(PreferenceManager::class),
+                $app->make(AiFormattingSchemaBuilder::class),
+                $app->make(AiFormattingProposalValidator::class),
+                $app->make(ConditionalFormattingBridge::class)->resolveRuleSanitizer(),
+                $app->make(AiFormulaBridge::class),
+                $app->make(AiFormulaProposalValidator::class),
+                $app->make(AiFormulaPreviewEvaluator::class),
             ),
         );
     }
