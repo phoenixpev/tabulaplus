@@ -39,8 +39,9 @@ Shipping data tables to production requires airtight row-level tenancy isolation
 
 ### AI Assistant Privacy & Proposal Validation
 
-- **Sensitivity-Stripped Schema (`AiSchemaSanitizer`):** Strips `MaskedTextCell` columns, `AiConfig::excludeColumns()` / `excludeFilters()`, unauthorized columns/filters/tabs/groups/viewModes, and sensitive targets before calling any `TableAiDriver`. Summarization sends aggregate metrics only (`AiAggregateSnapshot`) unless `allowRowSample()` is enabled; import assist sends headers and column metadata unless `allowImportSampleValues()` is enabled.
-- **Strict Proposal Validation (`AiQueryProposalValidator`):** Rejects prototype-pollution keys (`__proto__`, `constructor`, `prototype`), restricts top-level keys to allowed `TableQueryState` patch fields (`search`, `filters`, `sort`, `tab`, `filter_presets`, `group_by`, `mode`, `date_start`, `date_end`, `date_period`, `per_page`), validates through `TableRequestValidator`, records hallucinated/dropped keys in `dropped_fields`, returns HTTP `422` (`ai_proposal_empty`) when no valid state survives, and scrubs bearer/API keys, stack traces, and filesystem paths in `AiProposalException::driverError()` (`502 ai_driver_error`).
+- **Sensitivity-Stripped Schema (`AiSchemaSanitizer`):** Strips `MaskedTextCell` columns, `AiConfig::excludeColumns()` / `excludeFilters()`, unauthorized columns/filters/tabs/groups/viewModes, and sensitive targets before calling any `TableAiDriver`. Summarization sends aggregate metrics only (`AiAggregateSnapshot`) unless `allowRowSample()` is enabled (and omits `enumSynonyms` from summary schemas); import assist sends headers and column metadata unless `allowImportSampleValues()` is enabled.
+- **Strict Proposal Validation (`AiQueryProposalValidator`):** Rejects prototype-pollution keys (`__proto__`, `constructor`, `prototype`), restricts top-level keys to allowed `TableQueryState` patch fields (`search`, `filters`, `sort`, `tab`, `filter_presets`, `group_by`, `mode`, `date_start`, `date_end`, `date_period`, `per_page`), enforces canonical schema keys, sort directions (`asc`/`desc`), and enum/select option values with zero fuzzy guessing (translating `applied_chips` labels via Octane-safe explicit-locale `$translator->get(..., $schema->locale)` without mutating global `App::setLocale()`), validates through `TableRequestValidator`, records hallucinated/dropped keys in `dropped_fields`, returns HTTP `422` (`ai_proposal_empty`) when no valid state survives, and scrubs bearer/API keys, stack traces, and filesystem paths in `AiProposalException::driverError()` (`502 ai_driver_error`).
+- **BCP-47 Locale Validation, BiDi Override Stripping & Locale-Partitioned Caching:** `Tabula\Support\Bcp47Locale` enforces RFC 5646 tag syntax (`BCP47_PATTERN`, max length 35), RFC 4647 allowlist matching (where primary tags like `'ar'` match regional tags like `'ar-SA'`), script-first RTL detection (e.g., `ar-Latn` -> `'ltr'`, `ku-Arab` -> `'rtl'`), and `stripUnsafeBidiAndControl()` to remove ASCII control bytes and Unicode BiDi Trojan Source overrides/isolates (`U+202A`–`U+202E`, `U+2066`–`U+2069`) from prompts, AI replies, and `enumSynonyms`. `TableAiService` hashes `multi_language`, `response_locale_mode`, `effective_response_locale`, and `allowed_response_locales` into `tabula:ai:v1:*` query and summary cache keys so cached proposals/summaries never leak across locales.
 - **Signed Public Embeds:** `TablePayloadSerializer::stripPayloadForEmbed()` clears `schema.ai`, `capabilities.ai_*`, and `endpoints.ai_*` on read-only embeds.
 
 ---
@@ -161,10 +162,11 @@ $this->actingAs($user)
     ->assertOk();
 
 $fake->assertNoRowDataSent()
-    ->assertColumnExcludedFromSchema('internal_cost_cents');
+    ->assertColumnExcludedFromSchema('internal_cost_cents')
+    ->assertResponseLocaleRequested(null);
 ```
 
-Use `respondWithImportAssist(...)`, `failWith(...)`, `assertNoImportSampleValuesSent()`, and `assertFilterExcludedFromSchema()` to test error paths and sanitization rules.
+Use `respondWithImportAssist(...)`, `failWith(...)`, `assertNoImportSampleValuesSent()`, `assertFilterExcludedFromSchema()`, `assertResponseLocaleRequested(?string $expectedLocale)`, and `assertEnumSynonymsNotExposedForFilter(string $filterKey)` to test error paths, multi-language locale propagation, and sanitization rules (stubbing `'response_locale'` inside `respondWithQuery()` / `respondWithSummary()` as needed).
 
 ### Frontend Unit & Component Tests (`@tabula/testing`)
 

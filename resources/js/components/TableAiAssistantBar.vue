@@ -4,6 +4,12 @@ import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import { buildProposalChipKey } from '../composables/useTableAi'
+import {
+    normalizeBcp47Locale,
+    primaryLanguageSubtag,
+    resolveAiTextDirection,
+    type ResolvedAiTextDirection,
+} from '../utils/locale'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { AiProposedChip } from '../types/wire'
 
@@ -59,6 +65,68 @@ const examplePrompts = computed<readonly string[]>(
 const isLoading = computed<boolean>(() => props.table.ai.queryStatus.value === 'loading')
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
+
+const DROPPED_FIELDS_SENTINEL = '\uE000TABULA_DROPPED_FIELDS\uE001'
+
+const proposalTextMeta = computed<ResolvedAiTextDirection>(() =>
+    resolveAiTextDirection(
+        activeProposal.value?.response_dir,
+        activeProposal.value?.response_locale,
+        props.table.schema.value.dir,
+        props.table.schema.value.locale,
+    ),
+)
+
+const appliedTextMeta = computed<ResolvedAiTextDirection>(() =>
+    resolveAiTextDirection(
+        props.table.ai.lastAppliedDir.value,
+        props.table.ai.lastAppliedLocale.value,
+        props.table.schema.value.dir,
+        props.table.schema.value.locale,
+    ),
+)
+
+const liveAnnouncementMeta = computed<ResolvedAiTextDirection>(() => {
+    if (props.table.ai.queryStatus.value === 'proposal' && activeProposal.value !== null) {
+        return proposalTextMeta.value
+    }
+    return {
+        lang: normalizeBcp47Locale(props.table.schema.value.locale) ?? 'en',
+        dir: props.table.schema.value.dir,
+    }
+})
+
+const normalizedResponseLocale = computed<string | null>(() =>
+    normalizeBcp47Locale(activeProposal.value?.response_locale),
+)
+
+const responseLocalePrimary = computed<string | null>(() =>
+    primaryLanguageSubtag(normalizedResponseLocale.value),
+)
+
+const showResponseLocaleBadge = computed<boolean>(() => {
+    if (!props.table.ai.canMultiLanguage.value || responseLocalePrimary.value === null) {
+        return false
+    }
+    const schemaPrimary = primaryLanguageSubtag(props.table.schema.value.locale) ?? 'en'
+    return responseLocalePrimary.value !== schemaPrimary
+})
+
+const droppedFieldsSegments = computed<string[]>(() => {
+    const templateWithSentinel = translate(
+        props.table.schema.value,
+        plugin.t,
+        'ai.dropped_fields_notice',
+        { fields: DROPPED_FIELDS_SENTINEL },
+    )
+    if (templateWithSentinel.includes(DROPPED_FIELDS_SENTINEL)) {
+        return templateWithSentinel.split(DROPPED_FIELDS_SENTINEL)
+    }
+    if (templateWithSentinel.includes(':fields')) {
+        return templateWithSentinel.split(':fields')
+    }
+    return [templateWithSentinel]
+})
 
 const allChipsExcluded = computed<boolean>(() => {
     const current = activeProposal.value
@@ -153,7 +221,12 @@ function onClose(): void {
         :class="props.ui?.aiBar"
         @keydown.escape.prevent.stop="onClose"
     >
-        <p class="sr-only" aria-live="polite">
+        <p
+            class="sr-only"
+            aria-live="polite"
+            :lang="liveAnnouncementMeta.lang"
+            :dir="liveAnnouncementMeta.dir"
+        >
             {{ liveAnnouncement }}
         </p>
 
@@ -167,6 +240,7 @@ function onClose(): void {
                 <input
                     ref="promptInputEl"
                     type="text"
+                    dir="auto"
                     data-tabula-ai-prompt-input
                     :value="localPrompt"
                     :maxlength="maxPromptLength"
@@ -267,19 +341,38 @@ function onClose(): void {
             :class="props.ui?.aiProposal"
         >
             <div class="flex flex-wrap items-start justify-between gap-2">
-                <p class="text-xs font-medium text-tabula-text">
+                <p
+                    data-tabula-ai-explanation
+                    :lang="proposalTextMeta.lang"
+                    :dir="proposalTextMeta.dir"
+                    class="text-start text-xs font-medium text-tabula-text"
+                >
                     {{ activeProposal.explanation }}
                 </p>
-                <span
-                    data-tabula-ai-confidence
-                    class="inline-flex shrink-0 items-center rounded-full bg-tabula-accent/15 px-2 py-0.5 text-[11px] font-medium text-tabula-accent"
-                >
-                    {{
-                        translate(props.table.schema.value, plugin.t, 'ai.confidence', {
-                            percent: Math.round(activeProposal.confidence * 100),
-                        })
-                    }}
-                </span>
+                <div class="flex shrink-0 items-center gap-1.5">
+                    <span
+                        v-if="showResponseLocaleBadge && normalizedResponseLocale !== null && responseLocalePrimary !== null"
+                        data-tabula-ai-response-locale
+                        :aria-label="
+                            translate(props.table.schema.value, plugin.t, 'ai.response_locale_badge', {
+                                locale: normalizedResponseLocale,
+                            })
+                        "
+                        class="inline-flex shrink-0 items-center rounded-full border border-tabula-border bg-tabula-surface-subtle px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-tabula-muted"
+                    >
+                        {{ responseLocalePrimary.toUpperCase() }}
+                    </span>
+                    <span
+                        data-tabula-ai-confidence
+                        class="inline-flex shrink-0 items-center rounded-full bg-tabula-accent/15 px-2 py-0.5 text-[11px] font-medium text-tabula-accent"
+                    >
+                        {{
+                            translate(props.table.schema.value, plugin.t, 'ai.confidence', {
+                                percent: Math.round(activeProposal.confidence * 100),
+                            })
+                        }}
+                    </span>
+                </div>
             </div>
 
             <div
@@ -301,7 +394,7 @@ function onClose(): void {
                     @click="onToggleChip(chip)"
                 >
                     <span class="font-medium text-tabula-muted">{{ chip.label }}:</span>
-                    <span>{{ chip.value_label }}</span>
+                    <bdi dir="auto">{{ chip.value_label }}</bdi>
                 </button>
             </div>
 
@@ -310,17 +403,31 @@ function onClose(): void {
                 data-tabula-ai-dropped-warning
                 class="mt-2.5 space-y-1 rounded-md border border-amber-300 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200"
             >
-                <p v-if="activeProposal.dropped_fields.length > 0" class="flex items-start gap-1.5 font-medium">
+                <p
+                    v-if="activeProposal.dropped_fields.length > 0"
+                    :lang="props.table.schema.value.locale"
+                    :dir="props.table.schema.value.dir"
+                    class="flex items-start gap-1.5 text-start font-medium"
+                >
                     <component :is="alertIcon" class="mt-0.5 h-3.5 w-3.5 shrink-0" />
                     <span>
-                        {{
-                            translate(props.table.schema.value, plugin.t, 'ai.dropped_fields_notice', {
-                                fields: activeProposal.dropped_fields.join(', '),
-                            })
-                        }}
+                        <template v-for="(segment, segIdx) in droppedFieldsSegments" :key="segIdx">
+                            {{ segment }}<template
+                                v-if="
+                                    segIdx < droppedFieldsSegments.length - 1 ||
+                                    (droppedFieldsSegments.length === 1 && activeProposal.dropped_fields.length > 0)
+                                "
+                            ><template v-if="droppedFieldsSegments.length === 1">{{ ' ' }}</template><template v-for="(field, fieldIdx) in activeProposal.dropped_fields" :key="`${segIdx}-${fieldIdx}`"><template v-if="fieldIdx > 0">, </template><bdi dir="ltr">{{ field }}</bdi></template></template>
+                        </template>
                     </span>
                 </p>
-                <ul v-if="activeProposal.ambiguities.length > 0" class="list-disc space-y-0.5 ps-5">
+                <ul
+                    v-if="activeProposal.ambiguities.length > 0"
+                    data-tabula-ai-ambiguities
+                    :lang="proposalTextMeta.lang"
+                    :dir="proposalTextMeta.dir"
+                    class="list-disc space-y-0.5 ps-5 text-start"
+                >
                     <li v-for="(amb, idx) in activeProposal.ambiguities" :key="idx">
                         {{ amb }}
                     </li>
@@ -366,12 +473,15 @@ function onClose(): void {
                 <span class="font-medium text-tabula-text">
                     {{ translate(props.table.schema.value, plugin.t, 'ai.applied_notice') }}
                 </span>
-                <span
+                <bdi
                     v-if="props.table.ai.lastAppliedExplanation.value"
+                    data-tabula-ai-applied-explanation
+                    :lang="appliedTextMeta.lang"
+                    :dir="appliedTextMeta.dir"
                     class="ms-2 text-tabula-muted"
                 >
                     {{ props.table.ai.lastAppliedExplanation.value }}
-                </span>
+                </bdi>
             </div>
             <button
                 type="button"

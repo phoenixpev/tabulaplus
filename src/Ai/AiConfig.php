@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use InvalidArgumentException;
 use ReflectionFunction;
 use ReflectionNamedType;
+use Tabula\Support\Bcp47Locale;
 use Tabula\Support\ContainerConfig;
 
 /**
@@ -77,6 +78,16 @@ class AiConfig
 
     protected ?string $systemContext = null;
 
+    protected bool $multiLanguage = false;
+
+    protected string $responseLocaleMode = 'table_locale';
+
+    /** @var list<string> */
+    protected array $allowedResponseLocales = [];
+
+    /** @var array<string, array<string, list<string>>> */
+    protected array $enumSynonyms = [];
+
     final protected function __construct()
     {
         $repo = ContainerConfig::config();
@@ -113,6 +124,24 @@ class AiConfig
             $dailyLimit = $repo->get('tabula.ai.daily_limit');
             if (is_numeric($dailyLimit) && (int) $dailyLimit > 0) {
                 $this->dailyLimit = (int) $dailyLimit;
+            }
+
+            $multiLang = $repo->get('tabula.ai.multi_language', false);
+            $this->multiLanguage = is_bool($multiLang)
+                ? $multiLang
+                : (filter_var($multiLang, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? false);
+
+            $mode = $repo->get('tabula.ai.response_locale_mode', 'table_locale');
+            if (is_string($mode)) {
+                $normalizedMode = strtolower(trim($mode));
+                if (in_array($normalizedMode, ['table_locale', 'match_prompt'], true)) {
+                    $this->responseLocaleMode = $normalizedMode;
+                }
+            }
+
+            $allowedLocales = $repo->get('tabula.ai.allowed_response_locales', []);
+            if (is_array($allowedLocales)) {
+                $this->allowedResponseLocales = Bcp47Locale::normalizeList($allowedLocales);
             }
         }
     }
@@ -346,6 +375,116 @@ class AiConfig
         return $this;
     }
 
+    public function multiLanguage(bool $enabled = true, ?string $responseLocaleMode = null): static
+    {
+        $this->multiLanguage = $enabled;
+
+        if ($responseLocaleMode !== null) {
+            $this->responseLocaleMode($responseLocaleMode);
+        }
+
+        return $this;
+    }
+
+    public function responseLocaleMode(string $mode = 'table_locale'): static
+    {
+        $normalized = strtolower(trim($mode));
+
+        if (! in_array($normalized, ['table_locale', 'match_prompt'], true)) {
+            throw new InvalidArgumentException(
+                "Invalid AI responseLocaleMode [{$mode}]. Expected 'table_locale' or 'match_prompt'."
+            );
+        }
+
+        $this->responseLocaleMode = $normalized;
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>  $locales  BCP-47 tags (e.g. ['en', 'es', 'fr', 'ar', 'pt-BR'])
+     */
+    public function allowedResponseLocales(array $locales): static
+    {
+        $normalized = [];
+
+        foreach ($locales as $locale) {
+            if (! is_string($locale)) {
+                throw new InvalidArgumentException('Allowed AI response locales must be BCP-47 strings.');
+            }
+
+            $tag = Bcp47Locale::normalize($locale);
+
+            if ($tag === null) {
+                throw new InvalidArgumentException("Invalid BCP-47 locale [{$locale}] in allowedResponseLocales().");
+            }
+
+            if (! in_array($tag, $normalized, true)) {
+                $normalized[] = $tag;
+            }
+        }
+
+        $this->allowedResponseLocales = $normalized;
+
+        return $this;
+    }
+
+    /**
+     * Optional multilingual synonym hints for select/enum filter option values.
+     *
+     * @param  array<string, array<string, list<string>>>  $synonymsByFilter
+     */
+    public function enumSynonyms(array $synonymsByFilter): static
+    {
+        $cleaned = [];
+
+        foreach ($synonymsByFilter as $filterKey => $optionMap) {
+            if (! is_string($filterKey) || trim($filterKey) === '' || ! is_array($optionMap)) {
+                continue;
+            }
+
+            $cleanOptions = [];
+
+            foreach ($optionMap as $optionValue => $aliases) {
+                if (! is_scalar($optionValue) || ! is_array($aliases)) {
+                    continue;
+                }
+
+                $valueKey = (string) $optionValue;
+                $cleanAliases = [];
+
+                foreach ($aliases as $alias) {
+                    if (! is_scalar($alias)) {
+                        continue;
+                    }
+
+                    $text = Bcp47Locale::stripUnsafeBidiAndControl((string) $alias);
+                    $text = mb_substr(trim($text), 0, 60);
+
+                    if ($text !== '' && ! in_array($text, $cleanAliases, true)) {
+                        $cleanAliases[] = $text;
+                    }
+
+                    if (count($cleanAliases) >= 12) {
+                        break;
+                    }
+                }
+
+                if ($cleanAliases !== []) {
+                    $cleanOptions[$valueKey] = $cleanAliases;
+                }
+            }
+
+            if ($cleanOptions !== []) {
+                $cleaned[trim($filterKey)] = $cleanOptions;
+            }
+        }
+
+        $this->enumSynonyms = $cleaned;
+
+        return $this;
+    }
+
     public function getDriver(): ?string
     {
         return $this->driver;
@@ -507,6 +646,32 @@ class AiConfig
     public function getSystemContext(): ?string
     {
         return $this->systemContext;
+    }
+
+    public function allowsMultiLanguage(): bool
+    {
+        return $this->multiLanguage;
+    }
+
+    public function getResponseLocaleMode(): string
+    {
+        return $this->responseLocaleMode;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getAllowedResponseLocales(): array
+    {
+        return $this->allowedResponseLocales;
+    }
+
+    /**
+     * @return array<string, array<string, list<string>>>
+     */
+    public function getEnumSynonyms(): array
+    {
+        return $this->enumSynonyms;
     }
 
     private function resolveCapabilityAuth(string $capability): bool|Closure|null

@@ -325,6 +325,9 @@ const DEFAULT_I18N: Record<string, string> = {
     'ai.loading_query': 'Translating request...',
     'ai.loading_summary': 'Summarizing aggregates...',
     'ai.loading_import': 'Analyzing import headers...',
+    'ai.response_locale_badge': 'Response language: :locale',
+    'ai.summary_based_on_rows': 'Based on :count matching rows',
+    'ai.import_rationale': 'Rationale',
 }
 
 export function getCachedNumberFormatter(

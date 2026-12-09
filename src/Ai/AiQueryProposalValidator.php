@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tabula\Ai;
 
+use Illuminate\Container\Container;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -15,6 +16,7 @@ use Tabula\Exceptions\AiProposalException;
 use Tabula\Query\DateWindowResolver;
 use Tabula\Query\TableQueryState;
 use Tabula\Query\TableRequestValidator;
+use Tabula\Support\Bcp47Locale;
 use Tabula\TableConfig;
 
 /**
@@ -56,6 +58,8 @@ final class AiQueryProposalValidator
         string $mergeMode,
         Request $request,
         bool $cached = false,
+        ?string $effectiveResponseLocale = null,
+        ?string $effectiveResponseDir = null,
     ): AiQueryProposal {
         $ambiguities = $this->sanitizeAmbiguities($response->ambiguities);
         $droppedFields = [];
@@ -413,7 +417,11 @@ final class AiQueryProposalValidator
             presetLabels: $presetLabels,
             groupLabels: $groupLabels,
             modeLabels: $modeLabels,
+            chipLocale: $schema->locale,
         );
+
+        $proposalLocale = $aiConfig->allowsMultiLanguage() ? $effectiveResponseLocale : null;
+        $proposalDir = $proposalLocale !== null ? $effectiveResponseDir : null;
 
         return new AiQueryProposal(
             proposalId: (string) Str::ulid(),
@@ -427,6 +435,8 @@ final class AiQueryProposalValidator
             cached: $cached,
             schemaHash: $schema->schemaHash,
             usage: $response->usage,
+            responseLocale: $proposalLocale,
+            responseDir: $proposalDir,
         );
     }
 
@@ -795,27 +805,29 @@ final class AiQueryProposalValidator
         array $presetLabels,
         array $groupLabels,
         array $modeLabels,
+        string $chipLocale = 'en',
     ): array {
         $chips = [];
+        $clearedLabel = $this->translateChip('ai.chip_cleared', [], $chipLocale, 'Cleared');
 
         if (array_key_exists('search', $patch)) {
             $chips[] = [
                 'type' => 'search',
                 'key' => 'search',
-                'label' => 'Search',
-                'value_label' => is_string($patch['search']) && $patch['search'] !== '' ? $patch['search'] : 'Cleared',
+                'label' => $this->translateChip('ai.chip_search', [], $chipLocale, 'Search'),
+                'value_label' => is_string($patch['search']) && $patch['search'] !== '' ? $patch['search'] : $clearedLabel,
             ];
         }
 
         if (isset($patch['filters']) && is_array($patch['filters'])) {
             foreach ($patch['filters'] as $filterKey => $filterValue) {
-                $schema = $filtersByKey[$filterKey] ?? [];
-                $label = is_string($schema['label'] ?? null) ? $schema['label'] : Str::headline((string) $filterKey);
+                $filterSchema = $filtersByKey[$filterKey] ?? [];
+                $label = is_string($filterSchema['label'] ?? null) ? $filterSchema['label'] : Str::headline((string) $filterKey);
                 $chips[] = [
                     'type' => 'filter',
                     'key' => (string) $filterKey,
                     'label' => $label,
-                    'value_label' => $this->formatFilterChipValue($schema, $filterValue),
+                    'value_label' => $this->formatFilterChipValue($filterSchema, $filterValue, $chipLocale),
                 ];
             }
         }
@@ -827,7 +839,9 @@ final class AiQueryProposalValidator
                 }
 
                 $col = $clause['column'];
-                $dir = strtolower((string) ($clause['direction'] ?? 'asc')) === 'desc' ? 'Desc' : 'Asc';
+                $dir = strtolower((string) ($clause['direction'] ?? 'asc')) === 'desc'
+                    ? $this->translateChip('ai.chip_sort_desc', [], $chipLocale, 'Desc')
+                    : $this->translateChip('ai.chip_sort_asc', [], $chipLocale, 'Asc');
                 $chips[] = [
                     'type' => 'sort',
                     'key' => $col,
@@ -842,12 +856,14 @@ final class AiQueryProposalValidator
             $chips[] = [
                 'type' => 'tab',
                 'key' => $tabKey !== '' ? $tabKey : 'default',
-                'label' => 'Tab',
-                'value_label' => $tabKey !== '' ? ($tabLabels[$tabKey] ?? Str::headline($tabKey)) : 'Cleared',
+                'label' => $this->translateChip('ai.chip_tab', [], $chipLocale, 'Tab'),
+                'value_label' => $tabKey !== '' ? ($tabLabels[$tabKey] ?? Str::headline($tabKey)) : $clearedLabel,
             ];
         }
 
         if (isset($patch['filter_presets']) && is_array($patch['filter_presets'])) {
+            $presetLabel = $this->translateChip('ai.chip_preset', [], $chipLocale, 'Preset');
+
             foreach ($patch['filter_presets'] as $presetKey) {
                 if (! is_string($presetKey)) {
                     continue;
@@ -856,7 +872,7 @@ final class AiQueryProposalValidator
                 $chips[] = [
                     'type' => 'preset',
                     'key' => $presetKey,
-                    'label' => 'Preset',
+                    'label' => $presetLabel,
                     'value_label' => $presetLabels[$presetKey] ?? Str::headline($presetKey),
                 ];
             }
@@ -867,8 +883,8 @@ final class AiQueryProposalValidator
             $chips[] = [
                 'type' => 'group_by',
                 'key' => $groupKey !== '' ? $groupKey : 'none',
-                'label' => 'Group by',
-                'value_label' => $groupKey !== '' ? ($groupLabels[$groupKey] ?? Str::headline($groupKey)) : 'Cleared',
+                'label' => $this->translateChip('ai.chip_group_by', [], $chipLocale, 'Group by'),
+                'value_label' => $groupKey !== '' ? ($groupLabels[$groupKey] ?? Str::headline($groupKey)) : $clearedLabel,
             ];
         }
 
@@ -877,7 +893,7 @@ final class AiQueryProposalValidator
             $chips[] = [
                 'type' => 'mode',
                 'key' => $modeKey,
-                'label' => 'View',
+                'label' => $this->translateChip('ai.chip_view', [], $chipLocale, 'View'),
                 'value_label' => $modeLabels[$modeKey] ?? Str::headline($modeKey),
             ];
         }
@@ -890,14 +906,16 @@ final class AiQueryProposalValidator
             }
 
             if (is_string($patch['date_start'] ?? null) || is_string($patch['date_end'] ?? null)) {
-                $parts[] = sprintf('%s to %s', (string) ($patch['date_start'] ?? '...'), (string) ($patch['date_end'] ?? '...'));
+                $from = (string) ($patch['date_start'] ?? '...');
+                $to = (string) ($patch['date_end'] ?? '...');
+                $parts[] = $this->translateChip('ai.chip_date_range_to', ['from' => $from, 'to' => $to], $chipLocale, "{$from} to {$to}");
             }
 
             $chips[] = [
                 'type' => 'date_window',
                 'key' => 'date_window',
-                'label' => 'Date window',
-                'value_label' => $parts !== [] ? implode(' · ', $parts) : 'Cleared',
+                'label' => $this->translateChip('ai.chip_date_window', [], $chipLocale, 'Date window'),
+                'value_label' => $parts !== [] ? implode(' · ', $parts) : $clearedLabel,
             ];
         }
 
@@ -907,16 +925,18 @@ final class AiQueryProposalValidator
     /**
      * @param  array<string, mixed>  $schema
      */
-    private function formatFilterChipValue(array $schema, mixed $value): string
+    private function formatFilterChipValue(array $schema, mixed $value, string $chipLocale = 'en'): string
     {
         if ($value === null || $value === '' || $value === []) {
-            return 'Cleared';
+            return $this->translateChip('ai.chip_cleared', [], $chipLocale, 'Cleared');
         }
 
         $type = (string) ($schema['type'] ?? '');
 
         if ($type === 'boolean') {
-            return (bool) $value ? 'Yes' : 'No';
+            return (bool) $value
+                ? $this->translateChip('filters.yes', [], $chipLocale, 'Yes')
+                : $this->translateChip('filters.no', [], $chipLocale, 'No');
         }
 
         if (in_array($type, ['select', 'multi_select', 'trashed'], true)) {
@@ -961,7 +981,9 @@ final class AiQueryProposalValidator
 
         if ($type === 'date_range' && is_array($value)) {
             if (is_string($value['preset'] ?? null) && $value['preset'] !== '') {
-                return Str::headline($value['preset']);
+                $preset = $value['preset'];
+
+                return $this->translateChip("filters.presets.{$preset}", [], $chipLocale, Str::headline($preset));
             }
 
             $from = is_string($value['from'] ?? null) ? $value['from'] : '...';
@@ -977,7 +999,9 @@ final class AiQueryProposalValidator
         if ($type === 'query_builder' && is_array($value)) {
             $count = $this->countQueryBuilderLeaves($value);
 
-            return $count === 1 ? '1 rule' : "{$count} rules";
+            return $count === 1
+                ? $this->translateChip('ai.chip_rule_singular', [], $chipLocale, '1 rule')
+                : $this->translateChip('ai.chip_rule_plural', ['count' => $count], $chipLocale, "{$count} rules");
         }
 
         if (is_scalar($value)) {
@@ -987,6 +1011,31 @@ final class AiQueryProposalValidator
         $encoded = json_encode($value, JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
 
         return is_string($encoded) ? mb_substr($encoded, 0, 80) : '';
+    }
+
+    /**
+     * @param  array<string, scalar>  $replace
+     */
+    private function translateChip(string $key, array $replace, string $locale, string $fallback): string
+    {
+        $container = Container::getInstance();
+
+        if ($container->bound('translator')) {
+            $fullKey = "tabula::tabula.{$key}";
+            $translated = $container->make('translator')->get($fullKey, $replace, $locale);
+
+            if (is_string($translated) && $translated !== '' && $translated !== $fullKey) {
+                return $translated;
+            }
+        }
+
+        $result = $fallback;
+
+        foreach ($replace as $name => $value) {
+            $result = str_replace(":{$name}", (string) $value, $result);
+        }
+
+        return $result;
     }
 
     /**
@@ -1105,13 +1154,7 @@ final class AiQueryProposalValidator
 
     private function stripControlBytes(string $value): string
     {
-        $cleaned = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u', '', $value);
-
-        if ($cleaned === null) {
-            $cleaned = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $value);
-        }
-
-        return (string) $cleaned;
+        return Bcp47Locale::stripUnsafeBidiAndControl($value);
     }
 
     private static function isPrototypePollutionKey(mixed $key): bool

@@ -43,6 +43,8 @@ final class ArrayFakeAiDriver implements TableAiDriver
     /** @var list<AiImportAssistRequest> */
     private array $recordedImportAssists = [];
 
+    private ?string $lastRequestedResponseLocale = null;
+
     /**
      * @param  AiQueryDriverResponse|Closure(AiQueryRequest): (AiQueryDriverResponse|array<string, mixed>)|array<string, mixed>  $response
      */
@@ -125,6 +127,7 @@ final class ArrayFakeAiDriver implements TableAiDriver
         $this->recordedQueries = [];
         $this->recordedSummaries = [];
         $this->recordedImportAssists = [];
+        $this->lastRequestedResponseLocale = null;
 
         return $this;
     }
@@ -132,6 +135,7 @@ final class ArrayFakeAiDriver implements TableAiDriver
     public function translateQuery(AiQueryRequest $request): AiQueryDriverResponse
     {
         $this->recordedQueries[] = $request;
+        $this->lastRequestedResponseLocale = $request->responseLocale;
         $this->throwIfFailing('query');
 
         if ($this->queryResponder instanceof Closure) {
@@ -156,6 +160,7 @@ final class ArrayFakeAiDriver implements TableAiDriver
     public function summarizeAggregates(AiSummaryRequest $request): AiSummaryDriverResponse
     {
         $this->recordedSummaries[] = $request;
+        $this->lastRequestedResponseLocale = $request->responseLocale;
         $this->throwIfFailing('summarize');
 
         if ($this->summaryResponder instanceof Closure) {
@@ -179,6 +184,7 @@ final class ArrayFakeAiDriver implements TableAiDriver
     public function suggestImportMapping(AiImportAssistRequest $request): AiImportAssistDriverResponse
     {
         $this->recordedImportAssists[] = $request;
+        $this->lastRequestedResponseLocale = $request->responseLocale;
         $this->throwIfFailing('import_assist');
 
         if ($this->importAssistResponder instanceof Closure) {
@@ -291,6 +297,40 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this;
     }
 
+    public function assertResponseLocaleRequested(?string $expectedLocale): self
+    {
+        Assert::assertTrue(
+            $this->recordedQueries !== [] || $this->recordedSummaries !== [] || $this->recordedImportAssists !== [],
+            'Expected at least one AI request to be recorded.',
+        );
+
+        Assert::assertSame($expectedLocale, $this->lastRequestedResponseLocale);
+
+        return $this;
+    }
+
+    public function assertEnumSynonymsNotExposedForFilter(string $filterKey): self
+    {
+        $schemas = $this->recordedSchemas();
+        Assert::assertNotEmpty($schemas, 'Expected at least one AI query or summary request to be recorded.');
+
+        foreach ($schemas as $schema) {
+            foreach ($schema->filters as $filter) {
+                if (($filter['key'] ?? null) !== $filterKey) {
+                    continue;
+                }
+
+                foreach (is_array($filter['options'] ?? null) ? $filter['options'] : [] as $option) {
+                    if (is_array($option)) {
+                        Assert::assertArrayNotHasKey('synonyms', $option, "Filter [{$filterKey}] must not expose enum synonyms.");
+                    }
+                }
+            }
+        }
+
+        return $this;
+    }
+
     private function throwIfFailing(string $capability): void
     {
         if (isset($this->capabilityFailures[$capability])) {
@@ -341,6 +381,9 @@ final class ArrayFakeAiDriver implements TableAiDriver
             : [];
 
         $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+        $responseLocale = is_string($data['response_locale'] ?? null)
+            ? $data['response_locale']
+            : (is_string($data['responseLocale'] ?? null) ? $data['responseLocale'] : null);
 
         return new AiQueryDriverResponse(
             proposedState: $proposedState,
@@ -349,6 +392,7 @@ final class ArrayFakeAiDriver implements TableAiDriver
             ambiguities: $ambiguities,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
+            responseLocale: $responseLocale,
         );
     }
 
@@ -373,6 +417,9 @@ final class ArrayFakeAiDriver implements TableAiDriver
             : [];
 
         $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+        $responseLocale = is_string($data['response_locale'] ?? null)
+            ? $data['response_locale']
+            : (is_string($data['responseLocale'] ?? null) ? $data['responseLocale'] : null);
 
         return new AiSummaryDriverResponse(
             headline: is_string($data['headline'] ?? null) ? $data['headline'] : 'Executive Summary',
@@ -381,6 +428,7 @@ final class ArrayFakeAiDriver implements TableAiDriver
             suggestedFollowUps: $followUps,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
+            responseLocale: $responseLocale,
         );
     }
 

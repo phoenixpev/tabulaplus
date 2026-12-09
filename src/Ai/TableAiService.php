@@ -18,6 +18,7 @@ use Tabula\Ai\Drivers\NullAiDriver;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryRequest;
+use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Drivers\Preferences\PreferenceManager;
@@ -33,6 +34,7 @@ use Tabula\Query\TableRequestValidator;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
 use Tabula\Sorting\SortClause;
+use Tabula\Support\Bcp47Locale;
 use Tabula\Support\ContainerConfig;
 use Tabula\TableConfig;
 use Throwable;
@@ -78,6 +80,7 @@ final class TableAiService
         string $rawPrompt,
         array $rawCurrentState = [],
         ?string $mergeMode = null,
+        ?string $rawResponseLocale = null,
     ): AiQueryProposal {
         $start = hrtime(true);
         $prompt = $this->sanitizePrompt($rawPrompt, $aiConfig, required: true);
@@ -92,6 +95,19 @@ final class TableAiService
         $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request);
         $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
         $driverName = $this->aiManager->resolveDriverName($config);
+
+        $multiLanguage = $aiConfig->allowsMultiLanguage();
+        $targetLocale = null;
+        $fallbackLocale = null;
+        $responseLocaleMode = 'table_locale';
+        $allowedResponseLocales = [];
+
+        if ($multiLanguage) {
+            [$targetLocale, $fallbackLocale] = $this->resolveTargetResponseLocale($aiConfig, $schema, $rawResponseLocale);
+            $responseLocaleMode = $aiConfig->getResponseLocaleMode();
+            $allowedResponseLocales = $aiConfig->getAllowedResponseLocales();
+        }
+
         $cacheTtl = $aiConfig->getCacheTtlSeconds();
         $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
         $cacheKey = $cacheRepo !== null
@@ -105,6 +121,10 @@ final class TableAiService
                 locale: $schema->locale,
                 timezone: $schema->timezone,
                 request: $request,
+                multiLanguage: $multiLanguage,
+                responseLocaleMode: $responseLocaleMode,
+                effectiveResponseLocale: $targetLocale,
+                allowedResponseLocales: $allowedResponseLocales,
             )
             : null;
 
@@ -112,7 +132,7 @@ final class TableAiService
             $cachedPayload = $cacheRepo->get($cacheKey);
 
             if (is_array($cachedPayload)) {
-                $proposal = $this->hydrateCachedProposal($cachedPayload, $schema->schemaHash);
+                $proposal = $this->hydrateCachedProposal($cachedPayload, $schema->schemaHash, $multiLanguage);
 
                 $this->dispatchEvent(
                     table: $table,
@@ -142,6 +162,10 @@ final class TableAiService
             currentState: $currentState,
             mergeMode: $effectiveMergeMode,
             maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+            responseLocale: $multiLanguage ? $targetLocale : null,
+            multiLanguage: $multiLanguage,
+            responseLocaleMode: $responseLocaleMode,
+            allowedResponseLocales: $allowedResponseLocales,
         );
 
         try {
@@ -167,6 +191,19 @@ final class TableAiService
             throw $this->wrapDriverFailure($e, $driverName);
         }
 
+        $effectiveResponseLocale = null;
+        $effectiveResponseDir = null;
+
+        if ($multiLanguage && $fallbackLocale !== null) {
+            [$effectiveResponseLocale, $effectiveResponseDir] = $this->resolveEffectiveResponseLocaleAndDir(
+                aiConfig: $aiConfig,
+                schema: $schema,
+                requestedTargetLocale: $targetLocale,
+                fallbackLocale: $fallbackLocale,
+                driverResponseLocale: $driverResponse->responseLocale,
+            );
+        }
+
         try {
             $proposal = $this->proposalValidator->validate(
                 table: $table,
@@ -178,6 +215,8 @@ final class TableAiService
                 mergeMode: $effectiveMergeMode,
                 request: $request,
                 cached: false,
+                effectiveResponseLocale: $effectiveResponseLocale,
+                effectiveResponseDir: $effectiveResponseDir,
             );
         } catch (AiProposalException $e) {
             $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
@@ -222,6 +261,7 @@ final class TableAiService
         Request $request,
         array $rawState = [],
         ?string $rawPrompt = null,
+        ?string $rawResponseLocale = null,
     ): array {
         $start = hrtime(true);
         $prompt = ($rawPrompt !== null && trim($this->stripControlBytes($rawPrompt)) !== '')
@@ -248,6 +288,18 @@ final class TableAiService
         $sampleRows = $this->sanitizer->extractRedactedSampleRows($table, $config, $aiConfig, $execution, $request);
         $includedRowSample = $aiConfig->allowsRowSample() && $sampleRows !== [];
 
+        $multiLanguage = $aiConfig->allowsMultiLanguage();
+        $targetLocale = null;
+        $fallbackLocale = null;
+        $responseLocaleMode = 'table_locale';
+        $allowedResponseLocales = [];
+
+        if ($multiLanguage) {
+            [$targetLocale, $fallbackLocale] = $this->resolveTargetResponseLocale($aiConfig, $schema, $rawResponseLocale);
+            $responseLocaleMode = $aiConfig->getResponseLocaleMode();
+            $allowedResponseLocales = $aiConfig->getAllowedResponseLocales();
+        }
+
         $cacheTtl = $aiConfig->getSummaryCacheTtlSeconds();
         $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
         $cacheKey = $cacheRepo !== null
@@ -262,6 +314,10 @@ final class TableAiService
                 locale: $schema->locale,
                 timezone: $schema->timezone,
                 request: $request,
+                multiLanguage: $multiLanguage,
+                responseLocaleMode: $responseLocaleMode,
+                effectiveResponseLocale: $targetLocale,
+                allowedResponseLocales: $allowedResponseLocales,
             )
             : null;
 
@@ -299,6 +355,10 @@ final class TableAiService
             aggregates: $snapshot,
             sampleRows: $sampleRows,
             maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+            responseLocale: $multiLanguage ? $targetLocale : null,
+            multiLanguage: $multiLanguage,
+            responseLocaleMode: $responseLocaleMode,
+            allowedResponseLocales: $allowedResponseLocales,
         );
 
         try {
@@ -401,6 +461,18 @@ final class TableAiService
             'cached' => false,
             'generated_at' => CarbonImmutable::now('UTC')->toIso8601ZuluString(),
         ];
+
+        if ($multiLanguage && $fallbackLocale !== null) {
+            [$effectiveResponseLocale, $effectiveResponseDir] = $this->resolveEffectiveResponseLocaleAndDir(
+                aiConfig: $aiConfig,
+                schema: $schema,
+                requestedTargetLocale: $targetLocale,
+                fallbackLocale: $fallbackLocale,
+                driverResponseLocale: $driverResponse->responseLocale,
+            );
+            $response['response_locale'] = $effectiveResponseLocale;
+            $response['response_dir'] = $effectiveResponseDir;
+        }
 
         if ($cacheRepo !== null && $cacheKey !== null && $cacheTtl > 0) {
             $cacheRepo->put($cacheKey, $response, now()->addSeconds($cacheTtl));
@@ -632,7 +704,7 @@ final class TableAiService
             request: $request,
         );
 
-        return [
+        $response = [
             'import_token' => $importToken,
             'suggestions' => $suggestions,
             'normalizations' => $normalizations,
@@ -640,6 +712,15 @@ final class TableAiService
             'warnings' => $warnings,
             'cached' => false,
         ];
+
+        if ($aiConfig->allowsMultiLanguage()) {
+            $tableLocale = Bcp47Locale::normalize($importRequest->locale) ?? 'en';
+            $effectiveLocale = $importRequest->responseLocale ?? $tableLocale;
+            $response['response_locale'] = $effectiveLocale;
+            $response['response_dir'] = Bcp47Locale::direction($effectiveLocale);
+        }
+
+        return $response;
     }
 
     public function sanitizePrompt(string $rawPrompt, AiConfig $aiConfig, bool $required = true): string
@@ -806,6 +887,7 @@ final class TableAiService
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, mixed>  $currentState
+     * @param  list<string>  $allowedResponseLocales
      */
     private function buildQueryCacheKey(
         AbstractTable $table,
@@ -817,6 +899,10 @@ final class TableAiService
         string $locale,
         string $timezone,
         Request $request,
+        bool $multiLanguage = false,
+        string $responseLocaleMode = 'table_locale',
+        ?string $effectiveResponseLocale = null,
+        array $allowedResponseLocales = [],
     ): string {
         $stateForHash = $currentState;
         unset($stateForHash['now']);
@@ -837,6 +923,13 @@ final class TableAiService
             'timezone' => $timezone,
         ];
 
+        if ($multiLanguage) {
+            $components['multi_language'] = true;
+            $components['response_locale_mode'] = $responseLocaleMode;
+            $components['effective_response_locale'] = $effectiveResponseLocale ?? 'auto';
+            $components['allowed_response_locales'] = $allowedResponseLocales;
+        }
+
         return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
     }
 
@@ -845,6 +938,7 @@ final class TableAiService
      * @param  array<string, mixed>  $state
      * @param  array<string, mixed>  $snapshotArray
      * @param  list<array<string, mixed>>  $sampleRows
+     * @param  list<string>  $allowedResponseLocales
      */
     private function buildSummaryCacheKey(
         AbstractTable $table,
@@ -857,6 +951,10 @@ final class TableAiService
         string $locale,
         string $timezone,
         Request $request,
+        bool $multiLanguage = false,
+        string $responseLocaleMode = 'table_locale',
+        ?string $effectiveResponseLocale = null,
+        array $allowedResponseLocales = [],
     ): string {
         $stateForHash = $state;
         unset($stateForHash['now']);
@@ -878,7 +976,70 @@ final class TableAiService
             'timezone' => $timezone,
         ];
 
+        if ($multiLanguage) {
+            $components['multi_language'] = true;
+            $components['response_locale_mode'] = $responseLocaleMode;
+            $components['effective_response_locale'] = $effectiveResponseLocale ?? 'auto';
+            $components['allowed_response_locales'] = $allowedResponseLocales;
+        }
+
         return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * @return array{0: ?string, 1: string}
+     */
+    private function resolveTargetResponseLocale(
+        AiConfig $aiConfig,
+        AiTableSchema $schema,
+        ?string $rawResponseLocale,
+    ): array {
+        $allowlist = $aiConfig->getAllowedResponseLocales();
+        $fallbackLocale = Bcp47Locale::resolveAllowedFallback($schema->locale, $allowlist);
+
+        if ($aiConfig->getResponseLocaleMode() === 'table_locale') {
+            return [$fallbackLocale, $fallbackLocale];
+        }
+
+        if ($rawResponseLocale === null || trim($rawResponseLocale) === '') {
+            return [null, $fallbackLocale];
+        }
+
+        $normalizedClient = Bcp47Locale::normalize($rawResponseLocale);
+        $target = ($normalizedClient !== null && Bcp47Locale::matchesAllowlist($normalizedClient, $allowlist))
+            ? $normalizedClient
+            : $fallbackLocale;
+
+        return [$target, $fallbackLocale];
+    }
+
+    /**
+     * @return array{0: string, 1: 'ltr'|'rtl'}
+     */
+    private function resolveEffectiveResponseLocaleAndDir(
+        AiConfig $aiConfig,
+        AiTableSchema $schema,
+        ?string $requestedTargetLocale,
+        string $fallbackLocale,
+        ?string $driverResponseLocale,
+    ): array {
+        $tableLocale = Bcp47Locale::normalize($schema->locale) ?? 'en';
+        $allowlist = $aiConfig->getAllowedResponseLocales();
+
+        if ($aiConfig->getResponseLocaleMode() === 'table_locale') {
+            $effectiveLocale = $fallbackLocale;
+        } else {
+            $normalizedDriver = Bcp47Locale::normalize($driverResponseLocale);
+            $effectiveLocale = ($normalizedDriver !== null && Bcp47Locale::matchesAllowlist($normalizedDriver, $allowlist))
+                ? $normalizedDriver
+                : ($requestedTargetLocale ?? $fallbackLocale);
+        }
+
+        $effectiveDir = $effectiveLocale === $tableLocale
+            ? ($schema->tableDirection === 'rtl' ? 'rtl' : 'ltr')
+            : Bcp47Locale::direction($effectiveLocale);
+
+        return [$effectiveLocale, $effectiveDir];
     }
 
     private function resolveTenantScope(Request $request): ?string
@@ -899,7 +1060,7 @@ final class TableAiService
     /**
      * @param  array<string, mixed>  $cachedPayload
      */
-    private function hydrateCachedProposal(array $cachedPayload, string $schemaHash): AiQueryProposal
+    private function hydrateCachedProposal(array $cachedPayload, string $schemaHash, bool $multiLanguage = false): AiQueryProposal
     {
         $rawState = is_array($cachedPayload['validated_state'] ?? null) ? $cachedPayload['validated_state'] : [];
         $sorts = [];
@@ -941,6 +1102,13 @@ final class TableAiService
         /** @var list<string> $droppedFields */
         $droppedFields = is_array($cachedPayload['dropped_fields'] ?? null) ? array_values(array_map('strval', $cachedPayload['dropped_fields'])) : [];
 
+        $cachedResponseLocale = $multiLanguage && is_string($cachedPayload['response_locale'] ?? null)
+            ? Bcp47Locale::normalize($cachedPayload['response_locale'])
+            : null;
+        $cachedResponseDir = $cachedResponseLocale !== null
+            ? (($cachedPayload['response_dir'] ?? null) === 'rtl' ? 'rtl' : (($cachedPayload['response_dir'] ?? null) === 'ltr' ? 'ltr' : Bcp47Locale::direction($cachedResponseLocale)))
+            : null;
+
         return new AiQueryProposal(
             proposalId: (string) Str::ulid(),
             validatedState: $validatedState,
@@ -953,6 +1121,8 @@ final class TableAiService
             cached: true,
             schemaHash: is_string($cachedPayload['schema_hash'] ?? null) ? $cachedPayload['schema_hash'] : $schemaHash,
             usage: null,
+            responseLocale: $cachedResponseLocale,
+            responseDir: $cachedResponseDir,
         );
     }
 
@@ -1011,12 +1181,6 @@ final class TableAiService
 
     private function stripControlBytes(string $value): string
     {
-        $cleaned = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u', '', $value);
-
-        if ($cleaned === null) {
-            $cleaned = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $value);
-        }
-
-        return (string) $cleaned;
+        return Bcp47Locale::stripUnsafeBidiAndControl($value);
     }
 }

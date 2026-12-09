@@ -21,6 +21,7 @@ final readonly class AiSummaryDriverResponse
         public array $suggestedFollowUps = [],
         public ?AiTokenUsage $usage = null,
         public ?string $model = null,
+        public ?string $responseLocale = null,
     ) {}
 
     /**
@@ -28,7 +29,7 @@ final readonly class AiSummaryDriverResponse
      */
     public function toArray(): array
     {
-        return [
+        $data = [
             'headline' => $this->headline,
             'bullets' => $this->bullets,
             'anomalies' => $this->anomalies,
@@ -36,5 +37,11 @@ final readonly class AiSummaryDriverResponse
             'usage' => $this->usage?->toArray(),
             'model' => $this->model,
         ];
+
+        if ($this->responseLocale !== null) {
+            $data['response_locale'] = $this->responseLocale;
+        }
+
+        return $data;
     }
 }

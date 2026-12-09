@@ -523,12 +523,15 @@ export interface UseTableAiReturn {
     canQuery: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
+    canMultiLanguage: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse | null>>
     excludedChipKeys: Readonly<Ref<ReadonlySet<string>>>
     previousStateSnapshot: Readonly<Ref<TableQueryState | null>>
     lastAppliedExplanation: Readonly<Ref<string | null>>
+    lastAppliedLocale: Readonly<Ref<string | null>>
+    lastAppliedDir: Readonly<Ref<'ltr' | 'rtl' | null>>
     queryError: Readonly<Ref<string | null>>
     queryErrorDetail: Readonly<Ref<string | null>>
     summaryStatus: Readonly<Ref<AiAsyncStatus>>
@@ -542,13 +545,19 @@ export interface UseTableAiReturn {
     setPrompt: (value: string) => void
     submitAiQuery: (
         prompt: string,
-        options?: { mergeMode?: 'merge' | 'replace' | undefined },
+        options?: {
+            mergeMode?: 'merge' | 'replace' | undefined
+            responseLocale?: string | null | undefined
+        },
     ) => Promise<AiQueryProposalResponse | null>
     toggleProposalChip: (chipKey: string) => void
     applyAiProposal: () => void
     discardAiProposal: () => void
     undoLastAiQuery: () => void
-    requestAiSummary: (focusPrompt?: string) => Promise<AiSummaryResponse | null>
+    requestAiSummary: (
+        focusPrompt?: string,
+        options?: { responseLocale?: string | null | undefined },
+    ) => Promise<AiSummaryResponse | null>
     clearAiSummary: () => void
     requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
     applyAiImportSuggestions: (minConfidence?: number) => Record<string, string>

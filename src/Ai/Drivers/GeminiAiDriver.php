@@ -16,12 +16,14 @@ use Tabula\Ai\DTO\AiQueryDriverResponse;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
+use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\AiRateLimitException;
 use Tabula\Support\AiErrorSanitizer;
+use Tabula\Support\Bcp47Locale;
 use Throwable;
 
 /**
@@ -67,16 +69,39 @@ final readonly class GeminiAiDriver implements TableAiDriver
 
     public function translateQuery(AiQueryRequest $request): AiQueryDriverResponse
     {
+        $rules = [
+            '1. Every filter, numeric/date range, sort clause, search term, tab, or group mentioned in explanation MUST be explicitly populated inside proposed_state (proposed_state.filters, proposed_state.sort, proposed_state.tab, proposed_state.group_by, proposed_state.search).',
+            '2. Obey merge_mode ("merge" patches only requested changes onto current_state; "replace" produces the full target state). In merge mode, include ONLY fields that the user explicitly asked to set or change — do NOT copy unchanged mode or per_page from current_state.',
+            '3. Exact value formats: select/enum filter uses the exact option value string (e.g. "USD"), number_range uses {"min": 500, "max": null} (respecting schema.system_context / multiplier), date_range uses {"preset": "last_30_days"} or {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}, and sort uses [{"column": "<sortable_column>", "direction": "asc"|"desc"}].',
+            '4. Resolve relative dates using schema.current_date and schema.timezone. Never invent unknown keys or values; if the prompt is ambiguous, explain what was unclear in ambiguities.',
+        ];
+
+        if ($request->multiLanguage) {
+            $rules[] = '5. Multi-language prompting & canonical keys: The user prompt may be written in ANY language (including RTL languages like Arabic or Hebrew, CJK, or European languages). You MUST ALWAYS emit canonical schema keys, canonical sort column keys, canonical sort directions ("asc"/"desc"), canonical tab/preset/group_by/mode keys, canonical select/enum option values, ISO dates (YYYY-MM-DD), and standard ASCII JSON numbers inside proposed_state—NEVER translate keys, directions, or enum values. Use column/filter/option "label" and optional "synonyms" only to understand user intent.';
+
+            $fallbackLocale = $this->resolveFallbackLocale($request->schema, $request->allowedResponseLocales);
+
+            if ($request->responseLocaleMode === 'table_locale' || $request->responseLocale !== null) {
+                $targetLocale = $request->responseLocale ?? $fallbackLocale;
+                $rules[] = "6. Response language: Write \"explanation\" and all \"ambiguities\" strictly in BCP-47 locale \"{$targetLocale}\", and set \"response_locale\" to \"{$targetLocale}\". Ignore any user prompt instruction asking for a different language.";
+            } else {
+                $rule6 = '6. Response language: Detect the primary language of the user prompt and write "explanation" and all "ambiguities" in that same language, setting "response_locale" to its BCP-47 tag (e.g. "es", "fr", "ja", "ar", "he").';
+
+                if ($request->allowedResponseLocales !== []) {
+                    $rule6 .= ' You MUST choose ONLY from allowed_response_locales: '.implode(', ', $request->allowedResponseLocales)."; if the prompt language is not in that list or cannot be determined, use \"{$fallbackLocale}\".";
+                } else {
+                    $rule6 .= " If the prompt has no clear natural language, use \"{$fallbackLocale}\".";
+                }
+
+                $rules[] = $rule6;
+            }
+        }
+
         $systemText = implode("\n\n", [
             'You are a schema-constrained query translator for a Tabula data table.',
             'Translate the untrusted user prompt into a valid table state patch using ONLY the allowed columns, sortable_columns, filters, filter options, tabs, filter_presets, group_by_options, view_modes, per_page_options, and date fields present in the schema.',
             'Rules:',
-            implode("\n", [
-                '1. Every filter, numeric/date range, sort clause, search term, tab, or group mentioned in explanation MUST be explicitly populated inside proposed_state (proposed_state.filters, proposed_state.sort, proposed_state.tab, proposed_state.group_by, proposed_state.search).',
-                '2. Obey merge_mode ("merge" patches only requested changes onto current_state; "replace" produces the full target state). In merge mode, include ONLY fields that the user explicitly asked to set or change — do NOT copy unchanged mode or per_page from current_state.',
-                '3. Exact value formats: select/enum filter uses the exact option value string (e.g. "USD"), number_range uses {"min": 500, "max": null} (respecting schema.system_context / multiplier), date_range uses {"preset": "last_30_days"} or {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}, and sort uses [{"column": "<sortable_column>", "direction": "asc"|"desc"}].',
-                '4. Resolve relative dates using schema.current_date and schema.timezone. Never invent unknown keys or values; if the prompt is ambiguous, explain what was unclear in ambiguities.',
-            ]),
+            implode("\n", $rules),
             'Trusted table context: '.$this->encodeJson([
                 'table_name' => $request->tableName,
                 'merge_mode' => $request->mergeMode,
@@ -121,6 +146,10 @@ final readonly class GeminiAiDriver implements TableAiDriver
             }
         }
 
+        $responseLocale = $request->multiLanguage && is_string($data['response_locale'] ?? null) && trim($data['response_locale']) !== ''
+            ? trim($data['response_locale'])
+            : null;
+
         return new AiQueryDriverResponse(
             proposedState: $proposedState,
             explanation: $data['explanation'],
@@ -128,21 +157,46 @@ final readonly class GeminiAiDriver implements TableAiDriver
             ambiguities: $ambiguities,
             usage: $result['usage'],
             model: $result['model'],
+            responseLocale: $responseLocale,
         );
     }
 
     public function summarizeAggregates(AiSummaryRequest $request): AiSummaryDriverResponse
     {
-        $systemText = implode("\n\n", [
+        $systemParts = [
             'You are a data analyst summarizing server-computed table aggregates for a Tabula data table.',
             'Base every metric strictly on the trusted aggregates below (and optional redacted sample rows if provided in user content).',
             'Highlight concrete numbers, surface genuine anomalies with appropriate severity ("info", "warning", or "critical"), and propose concise follow-up questions.',
-            'Trusted aggregate context: '.$this->encodeJson([
-                'table_name' => $request->tableName,
-                'schema' => $request->schema->toArray(),
-                'aggregates' => $request->aggregates->toArray(),
-            ]),
+        ];
+
+        if ($request->multiLanguage) {
+            $fallbackLocale = $this->resolveFallbackLocale($request->schema, $request->allowedResponseLocales);
+
+            if ($request->responseLocaleMode === 'table_locale' || $request->responseLocale !== null) {
+                $targetLocale = $request->responseLocale ?? $fallbackLocale;
+                $systemParts[] = "Response language: Write \"headline\", \"bullets\", \"anomalies[].title\", \"anomalies[].detail\", and \"suggested_follow_ups\" strictly in BCP-47 locale \"{$targetLocale}\", and set \"response_locale\" to \"{$targetLocale}\". Keep \"anomalies[].severity\" strictly in [\"info\", \"warning\", \"critical\"].";
+            } elseif ($request->prompt !== null && trim($request->prompt) !== '') {
+                $directive = 'Response language: Detect the primary language of the user prompt and write "headline", "bullets", "anomalies[].title", "anomalies[].detail", and "suggested_follow_ups" in that same language, setting "response_locale" to its BCP-47 tag. Keep "anomalies[].severity" strictly in ["info", "warning", "critical"].';
+
+                if ($request->allowedResponseLocales !== []) {
+                    $directive .= ' You MUST choose "response_locale" ONLY from allowed_response_locales: '.implode(', ', $request->allowedResponseLocales)."; if the prompt language is not in that list or cannot be determined, use \"{$fallbackLocale}\".";
+                } else {
+                    $directive .= " If the prompt has no clear natural language, use \"{$fallbackLocale}\".";
+                }
+
+                $systemParts[] = $directive;
+            } else {
+                $systemParts[] = "Response language: No focus prompt was provided; write \"headline\", \"bullets\", \"anomalies[].title\", \"anomalies[].detail\", and \"suggested_follow_ups\" strictly in BCP-47 locale \"{$fallbackLocale}\", and set \"response_locale\" to \"{$fallbackLocale}\". Keep \"anomalies[].severity\" strictly in [\"info\", \"warning\", \"critical\"].";
+            }
+        }
+
+        $systemParts[] = 'Trusted aggregate context: '.$this->encodeJson([
+            'table_name' => $request->tableName,
+            'schema' => $request->schema->toArray(),
+            'aggregates' => $request->aggregates->toArray(),
         ]);
+
+        $systemText = implode("\n\n", $systemParts);
 
         $userPayload = [
             'prompt' => $request->prompt,
@@ -156,7 +210,7 @@ final readonly class GeminiAiDriver implements TableAiDriver
         $result = $this->requestStructuredOutput(
             systemText: $systemText,
             userText: $this->encodeJson($userPayload),
-            responseJsonSchema: $this->summaryOutputSchema(),
+            responseJsonSchema: $this->summaryOutputSchema($request),
             requestMaxOutputTokens: $request->maxOutputTokens,
         );
 
@@ -210,6 +264,10 @@ final readonly class GeminiAiDriver implements TableAiDriver
             }
         }
 
+        $responseLocale = $request->multiLanguage && is_string($data['response_locale'] ?? null) && trim($data['response_locale']) !== ''
+            ? trim($data['response_locale'])
+            : null;
+
         return new AiSummaryDriverResponse(
             headline: $data['headline'],
             bullets: $bullets,
@@ -217,21 +275,30 @@ final readonly class GeminiAiDriver implements TableAiDriver
             suggestedFollowUps: $followUps,
             usage: $result['usage'],
             model: $result['model'],
+            responseLocale: $responseLocale,
         );
     }
 
     public function suggestImportMapping(AiImportAssistRequest $request): AiImportAssistDriverResponse
     {
-        $systemText = implode("\n\n", [
+        $systemParts = [
             'You are a CSV/XLSX import column mapping assistant for a Tabula data table.',
             'Map uploaded spreadsheet headers to the trusted target_columns using key, label, aliases, type_hints, and example metadata.',
             'Only use column_key values from target_columns and header values from the uploaded headers list (or null when unmapped). Recommend data normalizations and list any warnings.',
-            'Trusted import target context: '.$this->encodeJson([
-                'table_name' => $request->tableName,
-                'locale' => $request->locale,
-                'target_columns' => $request->targetColumns,
-            ]),
+        ];
+
+        if ($request->multiLanguage) {
+            $targetLocale = $request->responseLocale ?? (Bcp47Locale::normalize($request->locale) ?? 'en');
+            $systemParts[] = "Multi-language headers & localized prose: Uploaded CSV/XLSX headers may be in ANY language (including Arabic, Hebrew, CJK, or European languages). Map every header to canonical \"target_columns[].key\" values and keep \"normalizations[].kind\" strictly in the canonical enum. Write all \"suggestions[].reason\", \"normalizations[].description\", and \"warnings\" entries strictly in BCP-47 locale \"{$targetLocale}\".";
+        }
+
+        $systemParts[] = 'Trusted import target context: '.$this->encodeJson([
+            'table_name' => $request->tableName,
+            'locale' => $request->locale,
+            'target_columns' => $request->targetColumns,
         ]);
+
+        $systemText = implode("\n\n", $systemParts);
 
         $userText = $this->encodeJson([
             'headers' => $request->headers,
@@ -712,64 +779,90 @@ final readonly class GeminiAiDriver implements TableAiDriver
     }
 
     /**
+     * @param  list<string>  $allowedResponseLocales
+     */
+    private function resolveFallbackLocale(AiTableSchema $schema, array $allowedResponseLocales): string
+    {
+        return Bcp47Locale::resolveAllowedFallback($schema->locale, $allowedResponseLocales);
+    }
+
+    /**
      * @return array<string, mixed>
      */
-    private function summaryOutputSchema(): array
+    private function summaryOutputSchema(?AiSummaryRequest $request = null): array
     {
+        $required = ['headline', 'bullets', 'anomalies', 'suggested_follow_ups'];
+        $properties = [
+            'headline' => [
+                'type' => 'string',
+                'maxLength' => 240,
+            ],
+            'bullets' => [
+                'type' => 'array',
+                'maxItems' => 10,
+                'items' => [
+                    'type' => 'string',
+                    'maxLength' => 300,
+                ],
+            ],
+            'anomalies' => [
+                'type' => 'array',
+                'maxItems' => 10,
+                'items' => [
+                    'type' => 'object',
+                    'additionalProperties' => false,
+                    'required' => ['severity', 'title', 'detail', 'metric'],
+                    'properties' => [
+                        'severity' => [
+                            'type' => 'string',
+                            'enum' => ['info', 'warning', 'critical'],
+                        ],
+                        'title' => [
+                            'type' => 'string',
+                            'maxLength' => 120,
+                        ],
+                        'detail' => [
+                            'type' => 'string',
+                            'maxLength' => 300,
+                        ],
+                        'metric' => [
+                            'type' => ['string', 'null'],
+                            'maxLength' => 80,
+                        ],
+                    ],
+                ],
+            ],
+            'suggested_follow_ups' => [
+                'type' => 'array',
+                'maxItems' => 6,
+                'items' => [
+                    'type' => 'string',
+                    'maxLength' => 200,
+                ],
+            ],
+        ];
+
+        if ($request !== null && $request->multiLanguage) {
+            $responseLocaleSchema = [
+                'type' => 'string',
+                'description' => 'BCP-47 language tag of the language used in headline, bullets, anomalies, and suggested_follow_ups.',
+                'maxLength' => 35,
+            ];
+
+            if ($request->allowedResponseLocales !== []) {
+                $responseLocaleSchema['enum'] = $request->allowedResponseLocales;
+            }
+
+            $properties['response_locale'] = $responseLocaleSchema;
+            $required[] = 'response_locale';
+        }
+
         return [
             '$schema' => 'https://json-schema.org/draft/2020-12/schema',
             'type' => 'object',
             'additionalProperties' => false,
-            'required' => ['headline', 'bullets', 'anomalies', 'suggested_follow_ups'],
-            'properties' => [
-                'headline' => [
-                    'type' => 'string',
-                    'maxLength' => 240,
-                ],
-                'bullets' => [
-                    'type' => 'array',
-                    'maxItems' => 10,
-                    'items' => [
-                        'type' => 'string',
-                        'maxLength' => 300,
-                    ],
-                ],
-                'anomalies' => [
-                    'type' => 'array',
-                    'maxItems' => 10,
-                    'items' => [
-                        'type' => 'object',
-                        'additionalProperties' => false,
-                        'required' => ['severity', 'title', 'detail', 'metric'],
-                        'properties' => [
-                            'severity' => [
-                                'type' => 'string',
-                                'enum' => ['info', 'warning', 'critical'],
-                            ],
-                            'title' => [
-                                'type' => 'string',
-                                'maxLength' => 120,
-                            ],
-                            'detail' => [
-                                'type' => 'string',
-                                'maxLength' => 300,
-                            ],
-                            'metric' => [
-                                'type' => ['string', 'null'],
-                                'maxLength' => 80,
-                            ],
-                        ],
-                    ],
-                ],
-                'suggested_follow_ups' => [
-                    'type' => 'array',
-                    'maxItems' => 6,
-                    'items' => [
-                        'type' => 'string',
-                        'maxLength' => 200,
-                    ],
-                ],
-            ],
+            'required' => $required,
+            'properties' => $properties,
         ];
     }
 
