@@ -56,6 +56,9 @@ const TableCommandPalette = defineAsyncComponent(() => import('@tabula/component
 const TableRealtimeBanner = defineAsyncComponent(() => import('@tabula/components/TableRealtimeBanner.vue'))
 const TableRowContextMenu = defineAsyncComponent(() => import('@tabula/components/TableRowContextMenu.vue'))
 const TableCompareRowsModal = defineAsyncComponent(() => import('@tabula/components/TableCompareRowsModal.vue'))
+const TableBulkPartialFailureNotice = defineAsyncComponent(
+    () => import('@tabula/components/TableBulkPartialFailureNotice.vue'),
+)
 
 const props = withDefaults(
     defineProps<{
@@ -560,6 +563,13 @@ function onRootKeydown(event: KeyboardEvent): void {
             :table="tableState"
         />
         <TableBulkBar v-else :table="tableState" :ui="effectiveUi" />
+
+        <TableBulkPartialFailureNotice
+            v-if="tableState.lastBulkPartialFailures.value !== null"
+            :failures="tableState.lastBulkPartialFailures.value"
+            :ui="effectiveUi"
+            @dismiss="tableState.dismissBulkPartialFailures()"
+        />
 
         <template
             v-if="

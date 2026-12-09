@@ -132,6 +132,15 @@ final class RunBulkActionJob implements ShouldQueue
             $affectedKeys = [];
             $lastResult = ActionResult::success();
             $connectionName = $this->resolveTransactionConnectionName($table);
+            $allowPartial = $action->allowsPartialFailures();
+            $partialAggregate = [
+                'succeeded' => 0,
+                'failed' => 0,
+                'total' => 0,
+                'affected_keys' => [],
+                'failures' => [],
+                'truncated_failure_count' => 0,
+            ];
 
             $query->chunkById(max(1, $this->chunkSize), function (EloquentCollection $chunk) use (
                 $table,
@@ -143,9 +152,11 @@ final class RunBulkActionJob implements ShouldQueue
                 $actionContext,
                 $executor,
                 $connectionName,
+                $allowPartial,
                 &$processed,
                 &$affectedKeys,
                 &$lastResult,
+                &$partialAggregate,
             ): void {
                 $chunkPageData = $table->afterPaginate($chunk, $queryContext);
                 $table->authorizeMany($chunk, $request);
@@ -158,9 +169,35 @@ final class RunBulkActionJob implements ShouldQueue
                     targetCohort: $this->cohort,
                     table: $table,
                     config: $config,
+                    skipActionEligibilityAndAuth: $allowPartial,
                 );
 
                 if ($eligible->isEmpty()) {
+                    return;
+                }
+
+                if ($allowPartial) {
+                    $chunkSummary = $executor->executeRowsWithPartialFailures(
+                        table: $table,
+                        config: $config,
+                        action: $action,
+                        models: $eligible,
+                        validatedInput: $this->validatedInput,
+                        request: $request,
+                        context: $actionContext,
+                        connectionName: $connectionName,
+                        inlineFailureLimit: max(0, 100 - count($partialAggregate['failures'])),
+                    );
+
+                    $partialAggregate = $executor->mergePartialFailureSummaries($partialAggregate, $chunkSummary);
+                    $processed += $chunkSummary['total'];
+                    $affectedKeys = $partialAggregate['affected_keys'];
+
+                    $this->updateBatch([
+                        'status' => 'processing',
+                        'processed_rows' => $processed,
+                    ]);
+
                     return;
                 }
 
@@ -194,21 +231,23 @@ final class RunBulkActionJob implements ShouldQueue
                 ? $action->extractChangedAttributes($this->validatedInput)
                 : [];
 
+            $affectedCount = $allowPartial ? $partialAggregate['succeeded'] : $processed;
+
             $this->dispatchEvent(new TableActionExecuted(
                 tableClass: $table::class,
                 tableName: $table->name(),
                 actionKey: $action->getKey(),
                 scope: 'bulk',
-                affectedCount: $processed,
+                affectedCount: $affectedCount,
                 affectedKeys: $affectedKeys,
                 changedFields: $changedFields,
                 user: $request->user(),
                 ip: $request->ip(),
             ));
 
-            $finalResult = $lastResult
-                ->clearSelection()
-                ->refreshTable();
+            $finalResult = $allowPartial
+                ? $executor->synthesizePartialFailureResult($partialAggregate)
+                : $lastResult->clearSelection()->refreshTable();
 
             if ($config->usesResponseCache()) {
                 TableResponseCache::flushIfConfigured($table, $config);

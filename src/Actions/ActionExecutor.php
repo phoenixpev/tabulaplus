@@ -19,15 +19,19 @@ use Tabula\AbstractTable;
 use Tabula\Actions\DryRun\ActionDryRunExecutor;
 use Tabula\Actions\DryRun\DryRunConfig;
 use Tabula\Actions\DryRun\DryRunTokenCodec;
+use Tabula\Approvals\ApprovalEngine;
 use Tabula\Components\ComponentInteractionResult;
 use Tabula\Components\ExpandableRow;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Enums\ActionType;
 use Tabula\Enums\ExecutionMode;
 use Tabula\Events\TableActionExecuted;
+use Tabula\Exceptions\ApprovalConflictException;
+use Tabula\Exceptions\ApprovalSubmissionException;
 use Tabula\Exceptions\InvalidDryRunTokenException;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exceptions\InvalidUndoTokenException;
+use Tabula\Exceptions\MakerCheckerViolationException;
 use Tabula\Filters\Filter;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Jobs\RunBulkActionJob;
@@ -43,6 +47,7 @@ use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
+use Throwable;
 
 /**
  * Orchestrates validation, authorization, cohort/TOCTOU enforcement, sync/queued execution, downloads, and undo for actions.
@@ -262,22 +267,81 @@ final class ActionExecutor
         }
 
         if (! PolicyResolver::authorizeAction($action, $table, $config, $request, $model)) {
+            $failure = $action->resolveRowFailureReason($model, $request);
+
+            if ($failure['code'] === 'maker_checker_violation') {
+                return response()->json([
+                    'message' => $failure['message'],
+                    'code' => 'maker_checker_violation',
+                ], 403);
+            }
+
+            if (
+                $action instanceof ApprovalAction
+                && $action->getChain() !== null
+                && $failure['code'] === 'already_decided'
+                && $action->isExplicitlyAuthorized($request, $model)
+                && (! $config->usesPolicy() || $action->hasExplicitAuthorize() || ($ability = $action->getPolicyAbility()) === null || PolicyResolver::allows($request, $config, $table, $ability, $model))
+            ) {
+                ApprovalEngine::resolveInstance()->invalidateRequestCache($request);
+
+                return response()->json([
+                    'message' => $failure['message'],
+                    'code' => 'approval_state_conflict',
+                    'row' => $this->serializeResultRow($table, $config, $model->fresh() ?? $model, $request),
+                ], 409);
+            }
+
+            if (
+                $action instanceof SubmitForApprovalAction
+                && in_array($failure['code'], ['already_submitted', 'ineligible'], true)
+                && ($request->user() !== null || $action->hasExplicitAuthorize())
+                && $action->isExplicitlyAuthorized($request, $model)
+                && (! $config->usesPolicy() || PolicyResolver::allows($request, $config, $table, $action->getPolicyAbility() ?? 'submitForApproval', $model))
+            ) {
+                return response()->json([
+                    'message' => $failure['message'],
+                    'code' => $failure['code'],
+                ], 422);
+            }
+
             throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
         }
 
         $rawInput = $this->extractInputArray($request);
-        $validatedInput = $action->validateInput($rawInput, $request, $this->precognitionValidateOnly($request));
+        $validatedInput = $action->validateInputForRow($rawInput, $request, $model, $this->precognitionValidateOnly($request));
 
         if ($this->isPrecognition($request)) {
             return $this->precognitionSuccessResponse();
         }
 
         $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
-        $outcome = $this->runTransactional(
-            $action->isTransactional(),
-            static fn (): mixed => $action->execute($model, $validatedInput, $request, $context),
-            $query->getConnection()->getName(),
-        );
+
+        try {
+            $outcome = $this->runTransactional(
+                $action->isTransactional(),
+                static fn (): mixed => $action->execute($model, $validatedInput, $request, $context),
+                $query->getConnection()->getName(),
+            );
+        } catch (ApprovalConflictException $e) {
+            ApprovalEngine::resolveInstance()->invalidateRequestCache($request);
+
+            return response()->json([
+                'message' => $e->getMessage(),
+                'code' => $e->errorCode,
+                'row' => $this->serializeResultRow($table, $config, $e->freshModel ?? ($model->fresh() ?? $model), $request),
+            ], 409);
+        } catch (ApprovalSubmissionException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'code' => $e->errorCode,
+            ], 422);
+        } catch (MakerCheckerViolationException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'code' => $e->errorCode,
+            ], 403);
+        }
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
 
@@ -451,6 +515,7 @@ final class ActionExecutor
         }
 
         $skipsIneligible = $action instanceof BulkAction && $action->skipsIneligible();
+        $allowPartial = $action->allowsPartialFailures();
         $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
 
         if ($reusedVerifiedModels) {
@@ -561,13 +626,15 @@ final class ActionExecutor
                     $unselectableKeys[] = $encoded;
                 }
 
-                if (! $action->isRowEligible($model, $request)) {
-                    $encoded ??= $context->encodeRowKey($model);
-                    $ineligibleKeys[] = $encoded;
-                }
+                if (! $allowPartial) {
+                    if (! $action->isRowEligible($model, $request)) {
+                        $encoded ??= $context->encodeRowKey($model);
+                        $ineligibleKeys[] = $encoded;
+                    }
 
-                if (! PolicyResolver::authorizeAction($action, $table, $config, $request, $model)) {
-                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                    if (! PolicyResolver::authorizeAction($action, $table, $config, $request, $model)) {
+                        throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                    }
                 }
             }
 
@@ -679,6 +746,26 @@ final class ActionExecutor
             }
         }
 
+        if ($allowPartial) {
+            $summary = $this->executeRowsWithPartialFailures(
+                table: $table,
+                config: $config,
+                action: $action,
+                models: $models,
+                validatedInput: $validatedInput,
+                request: $request,
+                context: $context,
+                connectionName: $connectionName,
+            );
+            $result = $this->synthesizePartialFailureResult($summary);
+
+            TableQueryEngine::markFreshWriteSession($request, $table, $config);
+
+            $this->dispatchActionExecuted($table, $action->getKey(), 'bulk', $summary['succeeded'], $summary['affected_keys'], $changedFields, $request);
+
+            return $this->serializeActionResult($table, $config, $action, $result, $request);
+        }
+
         $outcome = $this->runTransactional(
             $action->isTransactional(),
             static fn (): mixed => $action->execute($models, $validatedInput, $request, $context),
@@ -787,6 +874,7 @@ final class ActionExecutor
 
         $rowKey = $config->getRowKey();
         $qualifiedKey = $query->getModel()->qualifyColumn($rowKey);
+        $allowPartial = $action->allowsPartialFailures();
         $eligibleIds = null;
         $actualCount = null;
 
@@ -837,7 +925,7 @@ final class ActionExecutor
 
         if ($actualCount === null) {
             $needsRowFiltering = ($selectionConfig !== null && ($selectionConfig->hasSelectablePredicate() || $selectionConfig->hasClosureCohort()))
-                || $action->hasEligiblePredicate()
+                || (! $allowPartial && $action->hasEligiblePredicate())
                 || $action->hasClosureCohort();
 
             if ($needsRowFiltering) {
@@ -850,6 +938,7 @@ final class ActionExecutor
                     $action,
                     $normalizedCohort,
                     $rowKey,
+                    $allowPartial,
                     &$eligibleIds,
                 ): void {
                     $filtered = $this->filterEligibleChunk(
@@ -860,6 +949,7 @@ final class ActionExecutor
                         targetCohort: $normalizedCohort,
                         table: $table,
                         config: $config,
+                        skipActionEligibilityAndAuth: $allowPartial,
                     );
 
                     foreach ($filtered as $model) {
@@ -964,6 +1054,53 @@ final class ActionExecutor
         $processed = 0;
         $affectedKeys = [];
         $lastResult = ActionResult::success();
+
+        if ($allowPartial) {
+            $aggregate = [
+                'succeeded' => 0,
+                'failed' => 0,
+                'total' => 0,
+                'affected_keys' => [],
+                'failures' => [],
+                'truncated_failure_count' => 0,
+            ];
+
+            $executionQuery->chunkById(max(1, $action->getChunkSize()), function (EloquentCollection $chunk) use (
+                $table,
+                $config,
+                $queryContext,
+                $request,
+                $action,
+                $validatedInput,
+                $context,
+                $connectionName,
+                &$aggregate,
+            ): void {
+                $table->afterPaginate($chunk, $queryContext);
+                $table->authorizeMany($chunk, $request);
+
+                $chunkSummary = $this->executeRowsWithPartialFailures(
+                    table: $table,
+                    config: $config,
+                    action: $action,
+                    models: $chunk,
+                    validatedInput: $validatedInput,
+                    request: $request,
+                    context: $context,
+                    connectionName: $connectionName,
+                    inlineFailureLimit: max(0, 100 - count($aggregate['failures'])),
+                );
+
+                $aggregate = $this->mergePartialFailureSummaries($aggregate, $chunkSummary);
+            }, $qualifiedKey, $rowKey);
+
+            TableQueryEngine::markFreshWriteSession($request, $table, $config);
+
+            $finalResult = $this->synthesizePartialFailureResult($aggregate);
+            $this->dispatchActionExecuted($table, $action->getKey(), 'bulk', $aggregate['succeeded'], $aggregate['affected_keys'], $changedFields, $request);
+
+            return $this->serializeActionResult($table, $config, $action, $finalResult, $request);
+        }
 
         $executionQuery->chunkById(max(1, $action->getChunkSize()), function (EloquentCollection $chunk) use (
             $table,
@@ -1266,18 +1403,19 @@ final class ActionExecutor
         ?array $targetCohort,
         ?AbstractTable $table = null,
         ?TableConfig $config = null,
+        bool $skipActionEligibilityAndAuth = false,
     ): EloquentCollection {
         /** @var EloquentCollection<int, Model> $filtered */
-        $filtered = $chunk->filter(static function (Model $model) use ($request, $selectionConfig, $action, $targetCohort, $table, $config): bool {
+        $filtered = $chunk->filter(static function (Model $model) use ($request, $selectionConfig, $action, $targetCohort, $table, $config, $skipActionEligibilityAndAuth): bool {
             if ($selectionConfig !== null && ! $selectionConfig->isRowSelectable($model, $request)) {
                 return false;
             }
 
-            if ($action !== null && ! $action->isRowEligible($model, $request)) {
+            if (! $skipActionEligibilityAndAuth && $action !== null && ! $action->isRowEligible($model, $request)) {
                 return false;
             }
 
-            if ($action !== null) {
+            if (! $skipActionEligibilityAndAuth && $action !== null) {
                 $authorized = ($table !== null && $config !== null)
                     ? PolicyResolver::authorizeAction($action, $table, $config, $request, $model)
                     : $action->isAuthorized($request, $model);
@@ -1301,6 +1439,229 @@ final class ActionExecutor
         })->values();
 
         return $filtered;
+    }
+
+    /**
+     * Execute each row inside an isolated transaction (or lock-free external flow), collecting per-row failures.
+     *
+     * @param  iterable<int, Model>  $models
+     * @param  array<string, mixed>  $validatedInput
+     * @return array{
+     *     succeeded: int,
+     *     failed: int,
+     *     total: int,
+     *     affected_keys: list<string>,
+     *     failures: list<array{row_key: string, label: string, code: string, message: string}>,
+     *     truncated_failure_count: int,
+     * }
+     */
+    public function executeRowsWithPartialFailures(
+        AbstractTable $table,
+        TableConfig $config,
+        Action $action,
+        iterable $models,
+        array $validatedInput,
+        Request $request,
+        ActionContext $context,
+        ?string $connectionName,
+        int $inlineFailureLimit = 100,
+    ): array {
+        $succeeded = 0;
+        $failed = 0;
+        $total = 0;
+        $affectedKeys = [];
+        $failures = [];
+        $truncated = 0;
+
+        $pushFailure = static function (string $rowKey, string $label, string $code, string $message) use (
+            &$failed,
+            &$failures,
+            &$truncated,
+            $inlineFailureLimit,
+        ): void {
+            $failed++;
+
+            if (count($failures) < $inlineFailureLimit) {
+                $failures[] = [
+                    'row_key' => $rowKey,
+                    'label' => $label,
+                    'code' => $code,
+                    'message' => $message,
+                ];
+            } else {
+                $truncated++;
+            }
+        };
+
+        foreach ($models as $model) {
+            if (! $model instanceof Model) {
+                continue;
+            }
+
+            $total++;
+            $encodedKey = $context->encodeRowKey($model);
+            $label = $this->resolveRowDisplayLabel($model);
+
+            if (! $action->isRowEligible($model, $request) || ! PolicyResolver::authorizeAction($action, $table, $config, $request, $model)) {
+                $reason = $action->resolveRowFailureReason($model, $request);
+                $pushFailure($encodedKey, $label, $reason['code'], $reason['message']);
+
+                continue;
+            }
+
+            try {
+                $rowInput = $action->validateInputForRow($validatedInput, $request, $model);
+
+                $this->runTransactional(
+                    $action->isTransactional(),
+                    static fn (): mixed => $action->execute($model, $rowInput, $request, $context),
+                    $connectionName,
+                );
+
+                $succeeded++;
+                $affectedKeys[] = $encodedKey;
+            } catch (MakerCheckerViolationException $e) {
+                $pushFailure($encodedKey, $label, 'maker_checker_violation', $e->getMessage());
+            } catch (ApprovalConflictException $e) {
+                $pushFailure($encodedKey, $label, 'already_decided', $e->getMessage());
+            } catch (ApprovalSubmissionException $e) {
+                $pushFailure($encodedKey, $label, $e->errorCode, $e->getMessage());
+            } catch (AuthorizationException $e) {
+                $reason = $action->resolveRowFailureReason($model, $request);
+                $pushFailure($encodedKey, $label, $reason['code'], $e->getMessage() !== '' ? $e->getMessage() : $reason['message']);
+            } catch (ValidationException $e) {
+                $pushFailure($encodedKey, $label, 'ineligible', $e->getMessage());
+            } catch (Throwable $e) {
+                $code = ($action instanceof SubmitForApprovalAction || $action instanceof WithdrawApprovalAction)
+                    ? 'external_driver_error'
+                    : 'conflict';
+                $pushFailure($encodedKey, $label, $code, $e->getMessage());
+            }
+        }
+
+        return [
+            'succeeded' => $succeeded,
+            'failed' => $failed,
+            'total' => $total,
+            'affected_keys' => $affectedKeys,
+            'failures' => $failures,
+            'truncated_failure_count' => $truncated,
+        ];
+    }
+
+    /**
+     * @param  array{
+     *     succeeded: int,
+     *     failed: int,
+     *     total: int,
+     *     affected_keys: list<string>,
+     *     failures: list<array{row_key: string, label: string, code: string, message: string}>,
+     *     truncated_failure_count: int,
+     * }  $base
+     * @param  array{
+     *     succeeded: int,
+     *     failed: int,
+     *     total: int,
+     *     affected_keys: list<string>,
+     *     failures: list<array{row_key: string, label: string, code: string, message: string}>,
+     *     truncated_failure_count: int,
+     * }  $chunk
+     * @return array{
+     *     succeeded: int,
+     *     failed: int,
+     *     total: int,
+     *     affected_keys: list<string>,
+     *     failures: list<array{row_key: string, label: string, code: string, message: string}>,
+     *     truncated_failure_count: int,
+     * }
+     */
+    public function mergePartialFailureSummaries(array $base, array $chunk): array
+    {
+        $failures = $base['failures'];
+        $truncated = $base['truncated_failure_count'] + $chunk['truncated_failure_count'];
+
+        foreach ($chunk['failures'] as $item) {
+            if (count($failures) < 100) {
+                $failures[] = $item;
+            } else {
+                $truncated++;
+            }
+        }
+
+        return [
+            'succeeded' => $base['succeeded'] + $chunk['succeeded'],
+            'failed' => $base['failed'] + $chunk['failed'],
+            'total' => $base['total'] + $chunk['total'],
+            'affected_keys' => array_merge($base['affected_keys'], $chunk['affected_keys']),
+            'failures' => $failures,
+            'truncated_failure_count' => $truncated,
+        ];
+    }
+
+    /**
+     * @param  array{
+     *     succeeded: int,
+     *     failed: int,
+     *     total: int,
+     *     affected_keys: list<string>,
+     *     failures: list<array{row_key: string, label: string, code: string, message: string}>,
+     *     truncated_failure_count: int,
+     * }  $summary
+     */
+    public function synthesizePartialFailureResult(array $summary): ActionResult
+    {
+        $succeeded = $summary['succeeded'];
+        $failed = $summary['failed'];
+        $total = $summary['total'];
+
+        $meta = [
+            'succeeded_count' => $succeeded,
+            'failed_count' => $failed,
+            'total_count' => $total,
+            'partial_failures' => $summary['failures'],
+        ];
+
+        if ($summary['truncated_failure_count'] > 0) {
+            $meta['truncated_failure_count'] = $summary['truncated_failure_count'];
+        }
+
+        if ($failed === 0) {
+            return ActionResult::success("Processed {$succeeded} record(s).")
+                ->clearSelection()
+                ->refreshTable()
+                ->meta($meta);
+        }
+
+        if ($succeeded > 0) {
+            return ActionResult::warning(trans('tabula::tabula.approvals.partial_failure_warning', [
+                'succeeded' => $succeeded,
+                'total' => $total,
+                'failed' => $failed,
+            ]))
+                ->clearSelection()
+                ->refreshTable()
+                ->meta($meta);
+        }
+
+        return ActionResult::error(trans('tabula::tabula.approvals.partial_failure_error', [
+            'failed' => $failed,
+        ]))
+            ->clearSelection()
+            ->refreshTable()
+            ->meta($meta);
+    }
+
+    private function resolveRowDisplayLabel(Model $model): string
+    {
+        foreach (['order_number', 'title', 'name', 'label', 'reference'] as $attr) {
+            $val = $model->getAttribute($attr);
+
+            if (is_string($val) && $val !== '') {
+                return $val;
+            }
+        }
+
+        return '#'.(string) $model->getKey();
     }
 
     public function buildActionQueryContext(

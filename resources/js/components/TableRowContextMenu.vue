@@ -7,7 +7,11 @@ import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { ActionSchema } from '../types/schema'
 import type { TableRow } from '../types/wire'
-import { getVisibleRowActionEntries, openRowDetail } from './rowHelpers'
+import {
+    getVisibleRowActionEntries,
+    openRowDetail,
+    resolveRowActionDisabledReason,
+} from './rowHelpers'
 
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
@@ -123,7 +127,12 @@ useOutsideDismiss(
             type="button"
             role="menuitem"
             :data-tabula-context-item="entry.action.key"
-            class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-start hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+            :disabled="resolveRowActionDisabledReason(entry.action, props.row) !== null"
+            :title="
+                resolveRowActionDisabledReason(entry.action, props.row) ??
+                (entry.action.icon_only ? entry.label : undefined)
+            "
+            class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-start hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-45"
             :class="entry.action.variant === 'danger' ? 'text-tabula-danger' : 'text-tabula-text'"
             @click="handleAction(entry.action)"
         >

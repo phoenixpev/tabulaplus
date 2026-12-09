@@ -28,6 +28,12 @@ class TabulaManager
     /** @var array<string, Closure> */
     private array $rowKeyEncoderExtensions = [];
 
+    /** @var array<string, Closure> */
+    private array $approvalStoreExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $approvalSubmissionDriverExtensions = [];
+
     /** @var array<string, ScheduledExport> */
     private array $scheduledExports = [];
 
@@ -93,6 +99,36 @@ class TabulaManager
     public function rowKeyEncoderExtensions(): array
     {
         return $this->rowKeyEncoderExtensions;
+    }
+
+    public function extendApprovalStore(string $driver, Closure $callback): static
+    {
+        $this->approvalStoreExtensions[$driver] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function approvalStoreExtensions(): array
+    {
+        return $this->approvalStoreExtensions;
+    }
+
+    public function extendApprovalSubmissionDriver(string $driver, Closure $callback): static
+    {
+        $this->approvalSubmissionDriverExtensions[$driver] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function approvalSubmissionDriverExtensions(): array
+    {
+        return $this->approvalSubmissionDriverExtensions;
     }
 
     public function scheduleExport(ScheduledExport $schedule): static

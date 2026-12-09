@@ -46,6 +46,7 @@ export const builtInCellComponents: Record<string, Component> = {
     'tabula:select': defineAsyncComponent(() => import('../cells/SelectCell.vue')),
     'tabula:action-button': ActionButtonCell,
     'tabula:masked-text': defineAsyncComponent(() => import('../cells/MaskedTextCell.vue')),
+    'tabula:approval-status': defineAsyncComponent(() => import('../cells/ApprovalStatusCell.vue')),
 }
 
 export function resolveRegisteredCellComponent(

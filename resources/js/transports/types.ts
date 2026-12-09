@@ -99,6 +99,10 @@ export class TableHttpError extends Error {
         )
     }
 
+    get isApprovalStateConflict(): boolean {
+        return this.status === 409 && this.code === 'approval_state_conflict'
+    }
+
     get payload(): TabulaErrorPayload | null {
         if (this.data !== null && typeof this.data === 'object') {
             return this.data as TabulaErrorPayload

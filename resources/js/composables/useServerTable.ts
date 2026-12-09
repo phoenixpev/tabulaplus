@@ -4324,6 +4324,8 @@ export function useServerTable<
         closeManagedModal: tableActions.closeManagedModal,
         bulkActionBatch: tableActions.bulkActionBatch,
         dismissBulkActionBatch: tableActions.dismissBulkActionBatch,
+        lastBulkPartialFailures: tableActions.lastBulkPartialFailures,
+        dismissBulkPartialFailures: tableActions.dismissBulkPartialFailures,
         undoToasts: tableActions.undoToasts,
         executeUndo: tableActions.executeUndo,
         dismissUndo: tableActions.dismissUndo,
