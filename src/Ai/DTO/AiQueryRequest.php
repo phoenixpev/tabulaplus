@@ -11,6 +11,8 @@ final readonly class AiQueryRequest
 {
     /**
      * @param  array<string, mixed>  $currentState
+     * @param  list<string>  $allowedResponseLocales
+     * @param  list<AiConversationTurn>  $history
      */
     public function __construct(
         public string $tableName,
@@ -19,6 +21,11 @@ final readonly class AiQueryRequest
         public array $currentState,
         public string $mergeMode,
         public int $maxOutputTokens,
+        public ?string $responseLocale = null,
+        public bool $multiLanguage = false,
+        public string $responseLocaleMode = 'table_locale',
+        public array $allowedResponseLocales = [],
+        public array $history = [],
         public string $intent = 'auto',
     ) {}
 
@@ -27,7 +34,7 @@ final readonly class AiQueryRequest
      */
     public function toArray(): array
     {
-        $data = [
+        $payload = [
             'table_name' => $this->tableName,
             'prompt' => $this->prompt,
             'schema' => $this->schema->toArray(),
@@ -37,9 +44,23 @@ final readonly class AiQueryRequest
         ];
 
         if ($this->intent !== 'auto') {
-            $data['intent'] = $this->intent;
+            $payload['intent'] = $this->intent;
         }
 
-        return $data;
+        if ($this->history !== []) {
+            $payload['history'] = array_map(
+                static fn (AiConversationTurn $turn): array => $turn->toArray(),
+                $this->history,
+            );
+        }
+
+        if ($this->multiLanguage) {
+            $payload['response_locale'] = $this->responseLocale;
+            $payload['multi_language'] = true;
+            $payload['response_locale_mode'] = $this->responseLocaleMode;
+            $payload['allowed_response_locales'] = $this->allowedResponseLocales;
+        }
+
+        return $payload;
     }
 }

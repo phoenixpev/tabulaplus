@@ -142,6 +142,12 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_schedule_prefill: false,
         ai_alert_prefill: false,
         ai_view_navigation: false,
+        scheduled_reports: false,
+        table_alerts: false,
+        ai_multi_turn: false,
+        ai_multi_language: false,
+        ai_outlier_investigation: false,
+        ai_what_if_simulation: false,
     }
 }
 
@@ -156,12 +162,18 @@ function createDefaultAiSchema(): TableAiSchema {
         schedule_prefill: false,
         alert_prefill: false,
         view_navigation: false,
+        multi_language: false,
+        outlier_investigation: false,
+        what_if_simulation: false,
         max_prompt_length: 500,
         max_quick_create_snippet_length: 2000,
         merge_mode: 'merge',
         example_prompts: [],
         quick_create_example_snippets: [],
+        what_if_example_prompts: [],
         allow_row_sample: false,
+        multi_turn: false,
+        max_turns: 0,
     }
 }
 
@@ -751,6 +763,8 @@ export function createTablePayload(
         ai_import_assist: '/tabula/test-table/ai/import-assist',
         ai_saved_views: '/tabula/test-table/ai/saved-views',
         ai_quick_create: '/tabula/test-table/ai/quick-create',
+        ai_investigate: '/tabula/test-table/ai/investigate',
+        ai_what_if: '/tabula/test-table/ai/what-if',
         ...(overrides.endpoints ?? {}),
     }
 

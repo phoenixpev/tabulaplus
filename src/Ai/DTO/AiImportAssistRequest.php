@@ -23,6 +23,8 @@ final readonly class AiImportAssistRequest
         public array $sampleValuesByHeader,
         public string $locale,
         public int $maxOutputTokens,
+        public ?string $responseLocale = null,
+        public bool $multiLanguage = false,
     ) {}
 
     /**
@@ -30,7 +32,7 @@ final readonly class AiImportAssistRequest
      */
     public function toArray(): array
     {
-        return [
+        $data = [
             'table_name' => $this->tableName,
             'headers' => $this->headers,
             'target_columns' => $this->targetColumns,
@@ -39,5 +41,12 @@ final readonly class AiImportAssistRequest
             'locale' => $this->locale,
             'max_output_tokens' => $this->maxOutputTokens,
         ];
+
+        if ($this->multiLanguage) {
+            $data['response_locale'] = $this->responseLocale;
+            $data['multi_language'] = true;
+        }
+
+        return $data;
     }
 }

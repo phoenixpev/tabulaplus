@@ -17,7 +17,7 @@ final class TableAiQueryExecuted
 
     /**
      * @param  class-string<AbstractTable>  $tableClass
-     * @param  'query'|'summarize'|'import_assist'|'saved_views'|'quick_create'  $capability
+     * @param  'query'|'summarize'|'import_assist'|'saved_views'|'quick_create'|'outlier_investigation'|'what_if_simulation'  $capability
      * @param  'ok'|'empty'|'error'|'rate_limited'  $status
      * @param  list<string>  $droppedFields
      */
@@ -34,6 +34,7 @@ final class TableAiQueryExecuted
         public readonly ?AiTokenUsage $usage,
         public readonly string $status,
         public readonly mixed $user = null,
+        public readonly int $historyTurnCount = 0,
         public readonly ?string $prefillKind = null,
     ) {}
 }

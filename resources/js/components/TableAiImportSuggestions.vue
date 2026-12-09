@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
+import { resolveAiTextDirection, type ResolvedAiTextDirection } from '../utils/locale'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 
 const props = defineProps<{
@@ -25,6 +26,15 @@ const activeAssist = computed(() => {
     }
     return assist
 })
+
+const importTextMeta = computed<ResolvedAiTextDirection>(() =>
+    resolveAiTextDirection(
+        activeAssist.value?.response_dir,
+        activeAssist.value?.response_locale,
+        props.table.schema.value.dir,
+        props.table.schema.value.locale,
+    ),
+)
 
 const highConfidenceCount = computed<number>(() => {
     if (!activeAssist.value) {
@@ -110,7 +120,10 @@ async function onApplyHighConfidence(): Promise<void> {
         <div v-if="activeAssist !== null" class="space-y-3">
             <ul
                 v-if="activeAssist.warnings.length > 0"
-                class="list-disc space-y-1 rounded-md border border-amber-300 bg-amber-50/80 ps-6 pe-3 py-2 text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200"
+                data-tabula-ai-import-warnings
+                :lang="importTextMeta.lang"
+                :dir="importTextMeta.dir"
+                class="list-disc space-y-1 rounded-md border border-amber-300 bg-amber-50/80 ps-6 pe-3 py-2 text-start text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200"
             >
                 <li v-for="(warning, idx) in activeAssist.warnings" :key="idx">
                     {{ warning }}
@@ -128,10 +141,10 @@ async function onApplyHighConfidence(): Promise<void> {
                             <span class="font-medium text-tabula-text">
                                 {{ resolveColumnLabel(suggestion.column_key) }}
                             </span>
-                            <span class="text-tabula-muted">→</span>
-                            <span class="font-mono text-tabula-text">
+                            <span class="inline-block text-tabula-muted rtl:rotate-180">→</span>
+                            <bdi dir="auto" class="font-mono text-tabula-text">
                                 {{ suggestion.suggested_header ?? '—' }}
-                            </span>
+                            </bdi>
                         </div>
                         <div class="flex items-center gap-1.5">
                             <span
@@ -147,9 +160,13 @@ async function onApplyHighConfidence(): Promise<void> {
                     </div>
                     <details v-if="suggestion.reason" class="mt-1 text-[11px] text-tabula-muted">
                         <summary class="cursor-pointer select-none hover:text-tabula-text">
-                            Rationale
+                            {{ translate(props.table.schema.value, plugin.t, 'ai.import_rationale') }}
                         </summary>
-                        <p class="mt-1">
+                        <p
+                            :lang="importTextMeta.lang"
+                            :dir="importTextMeta.dir"
+                            class="mt-1 text-start"
+                        >
                             {{ suggestion.reason }}
                         </p>
                     </details>
@@ -176,14 +193,18 @@ async function onApplyHighConfidence(): Promise<void> {
                                 {{ norm.kind }}
                             </span>
                         </div>
-                        <p class="mt-0.5 text-tabula-muted">
+                        <p
+                            :lang="importTextMeta.lang"
+                            :dir="importTextMeta.dir"
+                            class="mt-0.5 text-start text-tabula-muted"
+                        >
                             {{ norm.description }}
                         </p>
                         <p
                             v-if="norm.example_before !== undefined || norm.example_after !== undefined"
                             class="mt-0.5 font-mono text-[11px] text-tabula-text"
                         >
-                            {{ norm.example_before ?? '' }} → {{ norm.example_after ?? '' }}
+                            <bdi dir="auto">{{ norm.example_before ?? '' }}</bdi>{{ ' ' }}<span class="inline-block rtl:rotate-180">→</span>{{ ' ' }}<bdi dir="auto">{{ norm.example_after ?? '' }}</bdi>
                         </p>
                     </li>
                 </ul>

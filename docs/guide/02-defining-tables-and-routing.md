@@ -172,7 +172,9 @@ Every mounted `Route::table('/orders', OrdersTable::class)` registers the follow
 | `ai.import_assist` | `POST {uri}/ai/import-assist` | `TableAiController@importAssist` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
 | `ai.saved_views` | `POST {uri}/ai/saved-views` | `TableAiController@savedViews` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
 | `ai.quick_create` | `POST {uri}/ai/quick-create` | `TableAiController@quickCreate` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
-| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `action`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details`, `ai.query`, `ai.summarize`, `ai.import_assist`, `ai.saved_views`, `ai.quick_create` |
+| `ai.investigate` | `POST {uri}/ai/investigate` | `TableAiController@investigate` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
+| `ai.what_if` | `POST {uri}/ai/what-if` | `TableAiController@whatIf` (opt-in via `AiConfig::whatIfSimulation()`; throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
+| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `action`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details`, `ai.query`, `ai.summarize`, `ai.import_assist`, `ai.saved_views`, `ai.quick_create`, `ai.investigate`, `ai.what_if` |
 
 </details>
 

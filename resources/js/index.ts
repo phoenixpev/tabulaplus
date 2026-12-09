@@ -156,3 +156,9 @@ export const TableAiSavedViewPreview = defineAsyncComponent(
 export const TableAiQuickCreatePopover = defineAsyncComponent(
     () => import('@tabula/components/TableAiQuickCreatePopover.vue'),
 )
+export const TableAiOutlierCards = defineAsyncComponent(
+    () => import('@tabula/components/TableAiOutlierCards.vue'),
+)
+export const TableAiWhatIfDrawer = defineAsyncComponent(
+    () => import('@tabula/components/TableAiWhatIfDrawer.vue'),
+)

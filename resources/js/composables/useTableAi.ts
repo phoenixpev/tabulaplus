@@ -11,6 +11,7 @@ import {
 } from '../utils/queryState'
 import type {
     AiAsyncStatus,
+    AiConversationTurnEntry,
     AiQueryStatus,
     AiSavedViewDraft,
     AiSavedViewStatus,
@@ -23,9 +24,13 @@ import type { ActionFieldSchema, TableSchema } from '../types/schema'
 import type { FilterValue, TableQueryState } from '../types/state'
 import type {
     AiAlertPrefill,
+    AiConversationTurnWire,
     AiExportPrefill,
     AiImportAssistRequestPayload,
     AiImportAssistResponse,
+    AiOutlierInvestigationCard,
+    AiOutlierInvestigationRequestPayload,
+    AiOutlierInvestigationResponse,
     AiProposedChip,
     AiQueryIntent,
     AiQueryPatch,
@@ -42,6 +47,9 @@ import type {
     AiSchedulePrefill,
     AiSummaryRequestPayload,
     AiSummaryResponse,
+    AiWhatIfRequestPayload,
+    AiWhatIfSimulationResponse,
+    AiWhatIfSpecOverride,
     AiWorkflowPrefill,
     SavedViewSchema,
     SavedViewStateSchema,
@@ -778,6 +786,100 @@ function buildAppliedPatch(
     return nextPatch
 }
 
+function buildEffectiveAiPatch(
+    patch: AiQueryPatch,
+    excluded: ReadonlySet<string>,
+): AiQueryPatch {
+    const effective: AiQueryPatch = {}
+
+    if (patch.search !== undefined && !excluded.has('search:search')) {
+        effective.search = patch.search
+    }
+
+    if (patch.filters !== undefined) {
+        const keptFilters: Record<string, FilterValue> = {}
+        for (const [key, value] of Object.entries(patch.filters)) {
+            if (!excluded.has(`filter:${key}`)) {
+                keptFilters[key] = value
+            }
+        }
+        if (Object.keys(keptFilters).length > 0) {
+            effective.filters = keptFilters
+        }
+    }
+
+    if (patch.sort !== undefined) {
+        const keptSorts = patch.sort.filter(
+            (clause) => !excluded.has(`sort:${clause.column}`),
+        )
+        if (keptSorts.length > 0 || patch.sort.length === 0) {
+            effective.sort = keptSorts.map((clause) => ({ ...clause }))
+        }
+    }
+
+    if (patch.tab !== undefined) {
+        const isExcluded = patch.tab !== null && excluded.has(`tab:${patch.tab}`)
+        if (!isExcluded) {
+            effective.tab = patch.tab
+        }
+    }
+
+    if (patch.filter_presets !== undefined) {
+        const keptPresets = patch.filter_presets.filter(
+            (presetKey) => !excluded.has(`preset:${presetKey}`),
+        )
+        if (keptPresets.length > 0 || patch.filter_presets.length === 0) {
+            effective.filter_presets = keptPresets
+        }
+    }
+
+    if (patch.group_by !== undefined) {
+        const isExcluded =
+            patch.group_by !== null && excluded.has(`group_by:${patch.group_by}`)
+        if (!isExcluded) {
+            effective.group_by = patch.group_by
+        }
+    }
+
+    if (patch.mode !== undefined && !excluded.has(`mode:${patch.mode}`)) {
+        effective.mode = patch.mode
+    }
+
+    if (patch.per_page !== undefined) {
+        effective.per_page = patch.per_page
+    }
+
+    if (!excluded.has('date_window:date_window')) {
+        if (patch.date_start !== undefined) {
+            effective.date_start = patch.date_start
+        }
+        if (patch.date_end !== undefined) {
+            effective.date_end = patch.date_end
+        }
+        if (patch.date_period !== undefined) {
+            effective.date_period = patch.date_period
+        }
+    }
+
+    const modeExcluded = patch.mode !== undefined && excluded.has(`mode:${patch.mode}`)
+    if (!modeExcluded && patch.view_options !== undefined) {
+        const sanitized = sanitizeViewOptions(patch.view_options)
+        if (sanitized) {
+            const keptOptions: Record<string, string | number | boolean | null> = {}
+            for (const [optKey, optVal] of Object.entries(sanitized)) {
+                if (!excluded.has(`view_option:${optKey}`)) {
+                    keptOptions[optKey] = optVal
+                }
+            }
+            if (Object.keys(keptOptions).length > 0) {
+                effective.view_options = keptOptions
+            }
+        }
+    }
+
+    return effective
+}
+
 export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const queryStatus = shallowRef<AiQueryStatus>('idle')
     const prompt = shallowRef('')
@@ -785,6 +887,9 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const excludedChipKeys = shallowRef<ReadonlySet<string>>(new Set())
     const previousStateSnapshot = shallowRef<TableQueryState | null>(null)
     const lastAppliedExplanation = shallowRef<string | null>(null)
+    const conversationHistory = shallowRef<readonly AiConversationTurnEntry[]>([])
+    const lastAppliedLocale = shallowRef<string | null>(null)
+    const lastAppliedDir = shallowRef<'ltr' | 'rtl' | null>(null)
     const queryError = shallowRef<string | null>(null)
     const queryErrorDetail = shallowRef<string | null>(null)
     const pendingExportPrefill = shallowRef<AiExportPrefill | null>(null)
@@ -821,18 +926,37 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         errors: Record<string, string[]>
     } | null>(null)
 
+    const outlierStatus = shallowRef<AiAsyncStatus>('idle')
+    const outlierInvestigation = shallowRef<AiOutlierInvestigationResponse | null>(null)
+    const outlierError = shallowRef<string | null>(null)
+    const outlierErrorDetail = shallowRef<string | null>(null)
+    const activeOutlierCardId = shallowRef<string | null>(null)
+
+    const whatIfStatus = shallowRef<AiAsyncStatus>('idle')
+    const whatIfPrompt = shallowRef('')
+    const whatIfResult = shallowRef<AiWhatIfSimulationResponse | null>(null)
+    const whatIfError = shallowRef<string | null>(null)
+    const whatIfErrorDetail = shallowRef<string | null>(null)
+
     let lastProposalMergeMode: 'merge' | 'replace' | null = null
+    let lastSubmittedPrompt = ''
+    let turnSeq = 0
+    let hasNonTurnAppliedSnapshot = false
     let queryController: AbortController | null = null
     let summaryController: AbortController | null = null
     let importController: AbortController | null = null
     let savedViewController: AbortController | null = null
     let quickCreateController: AbortController | null = null
+    let outlierController: AbortController | null = null
+    let whatIfController: AbortController | null = null
     let savedViewBaseStateSnapshot: SavedViewStateSchema | null = null
     let querySeq = 0
     let summarySeq = 0
     let importSeq = 0
     let savedViewSeq = 0
     let quickCreateSeq = 0
+    let outlierSeq = 0
+    let whatIfSeq = 0
 
     const canQuery = computed<boolean>(() => {
         const s = options.schema.value
@@ -952,6 +1076,76 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         )
     })
 
+    const canMultiTurn = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            canQuery.value &&
+                s.ai?.multi_turn === true &&
+                s.capabilities.ai_multi_turn === true &&
+                (s.ai.max_turns ?? 0) > 0,
+        )
+    })
+
+    const maxTurns = computed<number>(() => {
+        if (!canMultiTurn.value) {
+            return 0
+        }
+        const rawConfigured = options.schema.value.ai?.max_turns
+        const configured =
+            typeof rawConfigured === 'number' && Number.isFinite(rawConfigured)
+                ? rawConfigured
+                : 5
+        return Math.max(1, Math.min(10, Math.floor(configured)))
+    })
+
+    const turnCount = computed<number>(() => conversationHistory.value.length)
+
+    function restoreSnapshot(snapshot: TableQueryState): void {
+        const currentState = options.queryState.value
+        const restored = cloneQueryState(snapshot)
+        if (currentState.date_start !== undefined && snapshot.date_start === undefined) {
+            restored.date_start = undefined
+        }
+        if (currentState.date_end !== undefined && snapshot.date_end === undefined) {
+            restored.date_end = undefined
+        }
+        if (currentState.date_period !== undefined && snapshot.date_period === undefined) {
+            restored.date_period = undefined
+        }
+        if (currentState.view_options !== undefined && snapshot.view_options === undefined) {
+            restored.view_options = undefined
+        } else if (snapshot.view_options !== undefined) {
+            restored.view_options = { ...snapshot.view_options }
+        }
+        options.applyQueryState(restored)
+    }
+
+    const canMultiLanguage = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(s.ai?.multi_language && s.capabilities.ai_multi_language)
+    })
+
+    const canInvestigateOutliers = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            s.ai !== null &&
+                s.ai !== undefined &&
+                s.ai.outlier_investigation &&
+                s.capabilities.ai_outlier_investigation &&
+                options.endpoints.value.ai_investigate,
+        )
+    })
+
+    const canWhatIfSimulation = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            s.ai !== null &&
+                s.ai !== undefined &&
+                s.ai.what_if_simulation &&
+                s.capabilities.ai_what_if_simulation &&
+                options.endpoints.value.ai_what_if,
+        )
+    })
     function formatAiError(err: unknown): string {
         const s = options.schema.value
         const t = options.pluginTranslator
@@ -987,6 +1181,9 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             }
             if (err.status === 503 || err.code === 'ai_driver_unavailable') {
                 return translate(s, t, 'ai.unavailable')
+            }
+            if (err.status === 504 || err.code === 'query_timeout') {
+                return translate(s, t, 'errors.query_timeout')
             }
             return translate(s, t, 'errors.generic')
         }
@@ -1042,6 +1239,22 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         }
     }
 
+    function abortOutlierRequest(): void {
+        outlierSeq++
+        if (outlierController !== null) {
+            outlierController.abort()
+            outlierController = null
+        }
+    }
+
+    function abortWhatIfRequest(): void {
+        whatIfSeq++
+        if (whatIfController !== null) {
+            whatIfController.abort()
+            whatIfController = null
+        }
+    }
+
     function canSubmitWithIntent(intent?: AiQueryIntent): boolean {
         if (intent === undefined || intent === 'auto') {
             return (
@@ -1062,12 +1275,12 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         }
         return canAlertPrefill.value
     }
-
     async function submitAiQuery(
         rawPrompt: string,
         requestOptions?: {
             mergeMode?: 'merge' | 'replace' | undefined
             intent?: AiQueryIntent | undefined
+            responseLocale?: string | null | undefined
         },
     ): Promise<AiQueryProposalResponse | null> {
         prompt.value = rawPrompt
@@ -1085,6 +1298,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         const mergeMode =
             requestOptions?.mergeMode ?? options.schema.value.ai?.merge_mode ?? 'merge'
         lastProposalMergeMode = mergeMode
+        lastSubmittedPrompt = trimmed
 
         queryStatus.value = 'loading'
         queryError.value = null
@@ -1099,11 +1313,26 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             requestState = rest
         }
 
+        const wireHistory: AiConversationTurnWire[] | undefined =
+            canMultiTurn.value && conversationHistory.value.length > 0
+                ? conversationHistory.value.slice(-maxTurns.value).map((turn) => ({
+                      prompt: turn.prompt,
+                      applied_explanation: turn.applied_explanation,
+                      applied_patch: turn.applied_patch,
+                  }))
+                : undefined
+
+        const trimmedLocale =
+            canMultiLanguage.value && typeof requestOptions?.responseLocale === 'string'
+                ? requestOptions.responseLocale.trim()
+                : ''
         const body: AiQueryRequestPayload = {
             prompt: trimmed,
             state: requestState,
             merge_mode: mergeMode,
             ...(requestOptions?.intent !== undefined ? { intent: requestOptions.intent } : {}),
+            ...(wireHistory ? { history: wireHistory } : {}),
+            ...(trimmedLocale !== '' ? { response_locale: trimmedLocale } : {}),
         }
 
         try {
@@ -1211,8 +1440,38 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             options.schema.value,
         )
 
+        if (canMultiTurn.value) {
+            const effectivePatch = buildEffectiveAiPatch(
+                currentProposal.patch,
+                excludedChipKeys.value,
+            )
+            const entry: AiConversationTurnEntry = {
+                id: `turn-${++turnSeq}`,
+                prompt: lastSubmittedPrompt || prompt.value.trim(),
+                applied_explanation: currentProposal.explanation,
+                applied_patch: effectivePatch,
+                previous_state: snapshot,
+                applied_at: Date.now(),
+                ...(currentProposal.response_locale !== undefined
+                    ? { response_locale: currentProposal.response_locale }
+                    : {}),
+                ...(currentProposal.response_dir !== undefined
+                    ? { response_dir: currentProposal.response_dir }
+                    : {}),
+            }
+            conversationHistory.value = [...conversationHistory.value, entry].slice(
+                -maxTurns.value,
+            )
+            prompt.value = ''
+            lastSubmittedPrompt = ''
+        }
+
+        hasNonTurnAppliedSnapshot = false
         previousStateSnapshot.value = snapshot
+        activeOutlierCardId.value = null
         lastAppliedExplanation.value = currentProposal.explanation
+        lastAppliedLocale.value = currentProposal.response_locale ?? null
+        lastAppliedDir.value = currentProposal.response_dir ?? null
         clearProposalUiState('applied')
 
         options.applyQueryState(appliedPatch)
@@ -1284,42 +1543,104 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         queryStatus.value = previousStateSnapshot.value !== null ? 'applied' : 'idle'
     }
 
+    function stepBackToTurn(turnIndex: number): void {
+        if (
+            !Number.isInteger(turnIndex) ||
+            turnIndex < 0 ||
+            turnIndex >= conversationHistory.value.length
+        ) {
+            return
+        }
+        const targetTurn = conversationHistory.value[turnIndex]
+        if (!targetTurn) {
+            return
+        }
+
+        abortQueryRequest()
+        const nextHistory = conversationHistory.value.slice(0, turnIndex)
+        const newTail = nextHistory[nextHistory.length - 1] ?? null
+
+        hasNonTurnAppliedSnapshot = false
+        conversationHistory.value = nextHistory
+        previousStateSnapshot.value = newTail ? newTail.previous_state : null
+        activeOutlierCardId.value = null
+        lastAppliedExplanation.value = newTail ? newTail.applied_explanation : null
+        lastAppliedLocale.value = newTail ? (newTail.response_locale ?? null) : null
+        lastAppliedDir.value = newTail ? (newTail.response_dir ?? null) : null
+        proposal.value = null
+        excludedChipKeys.value = new Set()
+        queryError.value = null
+        queryErrorDetail.value = null
+        lastProposalMergeMode = null
+        queryStatus.value = newTail ? 'applied' : 'idle'
+
+        restoreSnapshot(targetTurn.previous_state)
+    }
+
     function undoLastAiQuery(): void {
+        if (!hasNonTurnAppliedSnapshot && canMultiTurn.value && conversationHistory.value.length > 0) {
+            stepBackToTurn(conversationHistory.value.length - 1)
+            return
+        }
+
         const snapshot = previousStateSnapshot.value
         if (!snapshot) {
             return
         }
 
-        const currentState = options.queryState.value
-        const restored = cloneQueryState(snapshot)
-        if (currentState.date_start !== undefined && snapshot.date_start === undefined) {
-            restored.date_start = undefined
-        }
-        if (currentState.date_end !== undefined && snapshot.date_end === undefined) {
-            restored.date_end = undefined
-        }
-        if (currentState.date_period !== undefined && snapshot.date_period === undefined) {
-            restored.date_period = undefined
-        }
-        if (currentState.view_options !== undefined && snapshot.view_options === undefined) {
-            restored.view_options = undefined
-        } else if (snapshot.view_options !== undefined) {
-            restored.view_options = { ...snapshot.view_options }
-        }
+        hasNonTurnAppliedSnapshot = false
+        const priorTurn =
+            canMultiTurn.value && conversationHistory.value.length > 0
+                ? (conversationHistory.value[conversationHistory.value.length - 1] ?? null)
+                : null
 
-        previousStateSnapshot.value = null
-        lastAppliedExplanation.value = null
+        previousStateSnapshot.value = priorTurn ? priorTurn.previous_state : null
+        activeOutlierCardId.value = null
+        lastAppliedExplanation.value = priorTurn ? priorTurn.applied_explanation : null
+        lastAppliedLocale.value = priorTurn ? (priorTurn.response_locale ?? null) : null
+        lastAppliedDir.value = priorTurn ? (priorTurn.response_dir ?? null) : null
         proposal.value = null
         excludedChipKeys.value = new Set()
         queryError.value = null
         queryErrorDetail.value = null
+        queryStatus.value = priorTurn ? 'applied' : 'idle'
+
+        restoreSnapshot(snapshot)
+    }
+
+    function resetConversation(resetOptions?: {
+        restoreInitialState?: boolean | undefined
+    }): void {
+        abortQueryRequest()
+        const initialSnapshot =
+            resetOptions?.restoreInitialState === true
+                ? (conversationHistory.value[0]?.previous_state ?? previousStateSnapshot.value)
+                : null
+
+        hasNonTurnAppliedSnapshot = false
+        conversationHistory.value = []
+        previousStateSnapshot.value = null
+        activeOutlierCardId.value = null
+        lastAppliedExplanation.value = null
+        lastAppliedLocale.value = null
+        lastAppliedDir.value = null
+        proposal.value = null
+        excludedChipKeys.value = new Set()
+        queryError.value = null
+        queryErrorDetail.value = null
+        prompt.value = ''
+        lastSubmittedPrompt = ''
+        lastProposalMergeMode = null
         queryStatus.value = 'idle'
 
-        options.applyQueryState(restored)
+        if (initialSnapshot !== null) {
+            restoreSnapshot(initialSnapshot)
+        }
     }
 
     async function requestAiSummary(
         focusPrompt?: string,
+        requestOptions?: { responseLocale?: string | null | undefined },
     ): Promise<AiSummaryResponse | null> {
         const endpoint = options.endpoints.value.ai_summarize
         if (!canSummarize.value || !endpoint) {
@@ -1336,9 +1657,14 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         summaryErrorDetail.value = null
 
         const trimmedFocus = focusPrompt?.trim()
+        const trimmedLocale =
+            canMultiLanguage.value && typeof requestOptions?.responseLocale === 'string'
+                ? requestOptions.responseLocale.trim()
+                : ''
         const body: AiSummaryRequestPayload = {
             state: toNonPaginatedQueryState(options.queryState.value),
             ...(trimmedFocus ? { prompt: trimmedFocus } : {}),
+            ...(trimmedLocale !== '' ? { response_locale: trimmedLocale } : {}),
         }
 
         try {
@@ -1579,93 +1905,6 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         }
     }
 
-    function setQuickCreateSnippet(value: string): void {
-        quickCreateSnippet.value = value
-    }
-
-    function buildSanitizedExistingQuickCreateValues(): Record<string, unknown> {
-        const fields = options.schema.value.quick_create?.fields ?? []
-        const rawExisting = options.getQuickCreateValues?.() ?? {}
-        return extractNonDefaultQuickCreateValues(fields, rawExisting)
-    }
-
-    async function submitAiQuickCreate(
-        rawSnippet: string,
-        requestOptions?: { mergeMode?: AiQuickCreateMergeMode | undefined },
-    ): Promise<AiQuickCreateProposalResponse | null> {
-        quickCreateSnippet.value = rawSnippet
-        const trimmed = rawSnippet.trim()
-        const endpoint = options.endpoints.value.ai_quick_create
-        if (trimmed === '' || !canQuickCreatePrefill.value || !endpoint) {
-            return null
-        }
-
-        abortQuickCreateRequest()
-        const seq = quickCreateSeq
-        const controller = new AbortController()
-        quickCreateController = controller
-
-        const mergeMode: AiQuickCreateMergeMode = requestOptions?.mergeMode ?? 'fill_empty'
-
-        quickCreateStatus.value = 'loading'
-        quickCreateError.value = null
-        quickCreateErrorDetail.value = null
-
-        const body: AiQuickCreateRequestPayload = {
-            snippet: trimmed,
-            existing_values: buildSanitizedExistingQuickCreateValues(),
-            merge_mode: mergeMode,
-        }
-
-        try {
-            const response = await options.httpClient.request<AiQuickCreateProposalResponse>({
-                url: endpoint,
-                method: 'POST',
-                body,
-                signal: controller.signal,
-            })
-
-            if (seq !== quickCreateSeq || controller.signal.aborted) {
-                return null
-            }
-
-            quickCreateController = null
-
-            const priorValues = cloneRecordValues(options.getQuickCreateValues?.() ?? {})
-            const priorErrors = cloneErrorsMap(options.getQuickCreateErrors?.() ?? {})
-            quickCreatePreviousSnapshot.value = {
-                values: priorValues,
-                errors: priorErrors,
-            }
-
-            const sanitizedValues = cloneRecordValues(response.data.values ?? {})
-            const mergedErrors = buildMergedQuickCreateErrors(priorErrors, response.data)
-
-            quickCreateProposal.value = response.data
-            quickCreateFilledFields.value = buildQuickCreateHighlightMap(response.data)
-            quickCreateError.value = null
-            quickCreateErrorDetail.value = null
-            quickCreateStatus.value = 'ready'
-
-            options.applyQuickCreatePrefill?.(sanitizedValues, mergedErrors)
-
-            return response.data
-        } catch (err) {
-            if (isAbortError(err) || seq !== quickCreateSeq || controller.signal.aborted) {
-                return null
-            }
-
-            quickCreateController = null
-            const errObj = err instanceof Error ? err : new Error(String(err))
-            const primaryMessage = formatAiError(err)
-            quickCreateError.value = primaryMessage
-            quickCreateErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
-            quickCreateStatus.value = 'error'
-            options.onError?.(errObj)
-            return null
-        }
-    }
-
     function updateSavedViewDraft(patch: Partial<AiSavedViewDraft>): void {
         const current = savedViewDraft.value
         if (!current) {
@@ -1790,6 +2029,93 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         savedViewStatus.value = 'idle'
     }
 
+    function setQuickCreateSnippet(value: string): void {
+        quickCreateSnippet.value = value
+    }
+
+    function buildSanitizedExistingQuickCreateValues(): Record<string, unknown> {
+        const fields = options.schema.value.quick_create?.fields ?? []
+        const rawExisting = options.getQuickCreateValues?.() ?? {}
+        return extractNonDefaultQuickCreateValues(fields, rawExisting)
+    }
+
+    async function submitAiQuickCreate(
+        rawSnippet: string,
+        requestOptions?: { mergeMode?: AiQuickCreateMergeMode | undefined },
+    ): Promise<AiQuickCreateProposalResponse | null> {
+        quickCreateSnippet.value = rawSnippet
+        const trimmed = rawSnippet.trim()
+        const endpoint = options.endpoints.value.ai_quick_create
+        if (trimmed === '' || !canQuickCreatePrefill.value || !endpoint) {
+            return null
+        }
+
+        abortQuickCreateRequest()
+        const seq = quickCreateSeq
+        const controller = new AbortController()
+        quickCreateController = controller
+
+        const mergeMode: AiQuickCreateMergeMode = requestOptions?.mergeMode ?? 'fill_empty'
+
+        quickCreateStatus.value = 'loading'
+        quickCreateError.value = null
+        quickCreateErrorDetail.value = null
+
+        const body: AiQuickCreateRequestPayload = {
+            snippet: trimmed,
+            existing_values: buildSanitizedExistingQuickCreateValues(),
+            merge_mode: mergeMode,
+        }
+
+        try {
+            const response = await options.httpClient.request<AiQuickCreateProposalResponse>({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            if (seq !== quickCreateSeq || controller.signal.aborted) {
+                return null
+            }
+
+            quickCreateController = null
+
+            const priorValues = cloneRecordValues(options.getQuickCreateValues?.() ?? {})
+            const priorErrors = cloneErrorsMap(options.getQuickCreateErrors?.() ?? {})
+            quickCreatePreviousSnapshot.value = {
+                values: priorValues,
+                errors: priorErrors,
+            }
+
+            const sanitizedValues = cloneRecordValues(response.data.values ?? {})
+            const mergedErrors = buildMergedQuickCreateErrors(priorErrors, response.data)
+
+            quickCreateProposal.value = response.data
+            quickCreateFilledFields.value = buildQuickCreateHighlightMap(response.data)
+            quickCreateError.value = null
+            quickCreateErrorDetail.value = null
+            quickCreateStatus.value = 'ready'
+
+            options.applyQuickCreatePrefill?.(sanitizedValues, mergedErrors)
+
+            return response.data
+        } catch (err) {
+            if (isAbortError(err) || seq !== quickCreateSeq || controller.signal.aborted) {
+                return null
+            }
+
+            quickCreateController = null
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err)
+            quickCreateError.value = primaryMessage
+            quickCreateErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            quickCreateStatus.value = 'error'
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
     function clearQuickCreateFieldHighlight(fieldName: string): void {
         if (!(fieldName in quickCreateFilledFields.value)) {
             return
@@ -1828,12 +2154,239 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         quickCreateStatus.value = 'idle'
     }
 
+    async function requestOutlierInvestigation(
+        rawPrompt?: string | null,
+    ): Promise<AiOutlierInvestigationResponse | null> {
+        const endpoint = options.endpoints.value.ai_investigate
+        if (!canInvestigateOutliers.value || !endpoint) {
+            return null
+        }
+
+        abortOutlierRequest()
+        const seq = outlierSeq
+        const controller = new AbortController()
+        outlierController = controller
+
+        outlierStatus.value = 'loading'
+        outlierError.value = null
+        outlierErrorDetail.value = null
+
+        const trimmed = typeof rawPrompt === 'string' ? rawPrompt.trim() : ''
+        const body: AiOutlierInvestigationRequestPayload = {
+            state: toNonPaginatedQueryState(options.queryState.value),
+            prompt: trimmed === '' ? null : trimmed,
+        }
+
+        try {
+            const response = await options.httpClient.request<AiOutlierInvestigationResponse>({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            if (seq !== outlierSeq || controller.signal.aborted) {
+                return null
+            }
+
+            outlierController = null
+            outlierInvestigation.value = response.data
+            outlierError.value = null
+            outlierErrorDetail.value = null
+            activeOutlierCardId.value = null
+            outlierStatus.value = 'ready'
+            return response.data
+        } catch (err) {
+            if (isAbortError(err) || seq !== outlierSeq || controller.signal.aborted) {
+                return null
+            }
+
+            outlierController = null
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err)
+            outlierError.value = primaryMessage
+            outlierErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            outlierStatus.value = 'error'
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    function applyOutlierCard(card: AiOutlierInvestigationCard): void {
+        const snapshot = cloneQueryState(options.queryState.value)
+        const nextPatch = buildAppliedPatch(
+            card.patch,
+            snapshot,
+            new Set(),
+            'merge',
+            options.schema.value,
+        )
+
+        hasNonTurnAppliedSnapshot = true
+        previousStateSnapshot.value = snapshot
+        activeOutlierCardId.value = card.id
+        lastAppliedExplanation.value = card.title
+        lastAppliedLocale.value = null
+        lastAppliedDir.value = null
+        proposal.value = null
+        excludedChipKeys.value = new Set()
+        queryError.value = null
+        queryErrorDetail.value = null
+        queryStatus.value = 'applied'
+
+        options.applyQueryState(nextPatch)
+    }
+
+    function clearOutlierInvestigation(): void {
+        abortOutlierRequest()
+        outlierInvestigation.value = null
+        outlierError.value = null
+        outlierErrorDetail.value = null
+        outlierStatus.value = 'idle'
+        activeOutlierCardId.value = null
+    }
+
+    function setWhatIfPrompt(value: string): void {
+        whatIfPrompt.value = value
+    }
+
+    async function executeWhatIfRequest(
+        body: AiWhatIfRequestPayload,
+    ): Promise<AiWhatIfSimulationResponse | null> {
+        const endpoint = options.endpoints.value.ai_what_if
+        if (!canWhatIfSimulation.value || !endpoint) {
+            return null
+        }
+
+        abortWhatIfRequest()
+        const seq = whatIfSeq
+        const controller = new AbortController()
+        whatIfController = controller
+
+        whatIfStatus.value = 'loading'
+        whatIfError.value = null
+        whatIfErrorDetail.value = null
+
+        try {
+            const response = await options.httpClient.request<AiWhatIfSimulationResponse>({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            if (seq !== whatIfSeq || controller.signal.aborted) {
+                return null
+            }
+
+            whatIfController = null
+            whatIfResult.value = response.data
+            whatIfError.value = null
+            whatIfErrorDetail.value = null
+            whatIfStatus.value = 'ready'
+            return response.data
+        } catch (err) {
+            if (isAbortError(err) || seq !== whatIfSeq || controller.signal.aborted) {
+                return null
+            }
+
+            whatIfController = null
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err)
+            whatIfError.value = primaryMessage
+            whatIfErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            whatIfStatus.value = 'error'
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    async function submitWhatIfSimulation(
+        rawPrompt?: string,
+    ): Promise<AiWhatIfSimulationResponse | null> {
+        if (rawPrompt !== undefined) {
+            whatIfPrompt.value = rawPrompt
+        }
+        const trimmed = whatIfPrompt.value.trim()
+        if (trimmed === '' || !canWhatIfSimulation.value || !options.endpoints.value.ai_what_if) {
+            return null
+        }
+
+        return executeWhatIfRequest({
+            prompt: trimmed,
+            state: toNonPaginatedQueryState(options.queryState.value),
+        })
+    }
+
+    async function recalculateWhatIfSimulation(
+        override: AiWhatIfSpecOverride,
+    ): Promise<AiWhatIfSimulationResponse | null> {
+        if (!canWhatIfSimulation.value || !options.endpoints.value.ai_what_if) {
+            return null
+        }
+
+        return executeWhatIfRequest({
+            state: toNonPaginatedQueryState(options.queryState.value),
+            spec_override: override,
+        })
+    }
+
+    function applyWhatIfScopeToView(): boolean {
+        const result = whatIfResult.value
+        if (!result || !result.handoffs.filter_view.available) {
+            return false
+        }
+
+        const currentState = options.queryState.value
+        const snapshot = cloneQueryState(currentState)
+        const mergeMode: 'merge' | 'replace' =
+            result.spec.scope_application === 'full_table' ? 'replace' : 'merge'
+
+        const appliedPatch = buildAppliedPatch(
+            result.spec.scope_patch,
+            snapshot,
+            new Set<string>(),
+            mergeMode,
+            options.schema.value,
+        )
+
+        hasNonTurnAppliedSnapshot = true
+        previousStateSnapshot.value = snapshot
+        activeOutlierCardId.value = null
+        lastAppliedExplanation.value =
+            result.explanation.trim() !== ''
+                ? result.explanation
+                : result.scenario_label.trim() !== ''
+                  ? result.scenario_label
+                  : null
+        lastAppliedLocale.value = null
+        lastAppliedDir.value = null
+        proposal.value = null
+        excludedChipKeys.value = new Set()
+        queryError.value = null
+        queryErrorDetail.value = null
+        queryStatus.value = 'applied'
+
+        options.applyQueryState(appliedPatch)
+        return true
+    }
+
+    function clearWhatIfSimulation(): void {
+        abortWhatIfRequest()
+        whatIfResult.value = null
+        whatIfError.value = null
+        whatIfErrorDetail.value = null
+        whatIfStatus.value = 'idle'
+    }
+
     function cancelAiRequests(): void {
         abortQueryRequest()
         abortSummaryRequest()
         abortImportRequest()
         abortSavedViewRequest()
         abortQuickCreateRequest()
+        abortOutlierRequest()
+        abortWhatIfRequest()
 
         if (queryStatus.value === 'loading') {
             queryStatus.value =
@@ -1855,6 +2408,12 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         if (quickCreateStatus.value === 'loading') {
             quickCreateStatus.value = quickCreateProposal.value !== null ? 'ready' : 'idle'
         }
+        if (outlierStatus.value === 'loading') {
+            outlierStatus.value = outlierInvestigation.value !== null ? 'ready' : 'idle'
+        }
+        if (whatIfStatus.value === 'loading') {
+            whatIfStatus.value = whatIfResult.value !== null ? 'ready' : 'idle'
+        }
     }
 
     onScopeDispose(() => {
@@ -1871,12 +2430,22 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         canSchedulePrefill,
         canAlertPrefill,
         canViewNavigation,
+        canMultiTurn,
+        maxTurns,
+        canMultiLanguage,
+        canInvestigateOutliers,
+        canWhatIfSimulation,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
         prompt: prompt as Readonly<Ref<string>>,
         proposal: proposal as Readonly<Ref<AiQueryProposalResponse | null>>,
         excludedChipKeys: excludedChipKeys as Readonly<Ref<ReadonlySet<string>>>,
         previousStateSnapshot: previousStateSnapshot as Readonly<Ref<TableQueryState | null>>,
         lastAppliedExplanation: lastAppliedExplanation as Readonly<Ref<string | null>>,
+        conversationHistory:
+            conversationHistory as Readonly<Ref<readonly AiConversationTurnEntry[]>>,
+        turnCount,
+        lastAppliedLocale: lastAppliedLocale as Readonly<Ref<string | null>>,
+        lastAppliedDir: lastAppliedDir as Readonly<Ref<'ltr' | 'rtl' | null>>,
         queryError: queryError as Readonly<Ref<string | null>>,
         queryErrorDetail: queryErrorDetail as Readonly<Ref<string | null>>,
         pendingExportPrefill: pendingExportPrefill as Readonly<Ref<AiExportPrefill | null>>,
@@ -1908,6 +2477,16 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         quickCreateError: quickCreateError as Readonly<Ref<string | null>>,
         quickCreateErrorDetail: quickCreateErrorDetail as Readonly<Ref<string | null>>,
         canUndoQuickCreatePrefill,
+        outlierStatus: outlierStatus as Readonly<Ref<AiAsyncStatus>>,
+        outlierInvestigation: outlierInvestigation as Readonly<Ref<AiOutlierInvestigationResponse | null>>,
+        outlierError: outlierError as Readonly<Ref<string | null>>,
+        outlierErrorDetail: outlierErrorDetail as Readonly<Ref<string | null>>,
+        activeOutlierCardId: activeOutlierCardId as Readonly<Ref<string | null>>,
+        whatIfStatus: whatIfStatus as Readonly<Ref<AiAsyncStatus>>,
+        whatIfPrompt: whatIfPrompt as Readonly<Ref<string>>,
+        whatIfResult: whatIfResult as Readonly<Ref<AiWhatIfSimulationResponse | null>>,
+        whatIfError: whatIfError as Readonly<Ref<string | null>>,
+        whatIfErrorDetail: whatIfErrorDetail as Readonly<Ref<string | null>>,
         setPrompt,
         submitAiQuery,
         toggleProposalChip,
@@ -1916,6 +2495,8 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         clearPendingPrefill,
         discardAiProposal,
         undoLastAiQuery,
+        stepBackToTurn,
+        resetConversation,
         requestAiSummary,
         clearAiSummary,
         requestAiImportAssist,
@@ -1931,6 +2512,14 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         clearQuickCreateFieldHighlight,
         undoQuickCreatePrefill,
         dismissQuickCreatePrefill,
+        requestOutlierInvestigation,
+        applyOutlierCard,
+        clearOutlierInvestigation,
+        setWhatIfPrompt,
+        submitWhatIfSimulation,
+        recalculateWhatIfSimulation,
+        applyWhatIfScopeToView,
+        clearWhatIfSimulation,
         cancelAiRequests,
     }
 }

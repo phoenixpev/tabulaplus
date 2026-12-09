@@ -528,6 +528,8 @@ final class PolicyResolver
                 'export_prefill' => 'aiExportPrefill',
                 'schedule_prefill' => 'aiSchedulePrefill',
                 'alert_prefill' => 'aiAlertPrefill',
+                'outlier_investigation' => 'aiOutlierInvestigation',
+                'what_if_simulation' => 'aiWhatIfSimulation',
                 default => null,
             };
 
@@ -902,7 +904,7 @@ final class PolicyResolver
         }
 
         if (! self::resolvePolicyMethodMeta($policy::class, $ability)['exists']) {
-            if (in_array($ability, ['export', 'import', 'scheduleExport', 'manageAlerts', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiSavedViews', 'aiQuickCreate', 'aiExportPrefill', 'aiSchedulePrefill', 'aiAlertPrefill'], true)) {
+            if (in_array($ability, ['export', 'import', 'scheduleExport', 'manageAlerts', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiSavedViews', 'aiQuickCreate', 'aiExportPrefill', 'aiSchedulePrefill', 'aiAlertPrefill', 'aiOutlierInvestigation', 'aiWhatIfSimulation'], true)) {
                 return Gate::has($ability)
                     ? Gate::forUser($user)->allows($ability, $target)
                     : true;
