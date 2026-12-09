@@ -18,6 +18,13 @@ export { useTableImport } from './composables/useTableImport'
 export type { UseTableImportOptions, UseTableImportReturn } from './composables/useTableImport'
 export { useTableAi } from './composables/useTableAi'
 export {
+    combineVoicePrompt,
+    isSpeechRecognitionSupported,
+    normalizeSpeechLocale,
+    resolveSpeechRecognitionConstructor,
+    useAiVoiceInput,
+} from './composables/useAiVoiceInput'
+export {
     useComponentInteractions,
 } from './composables/useComponentInteractions'
 export type {

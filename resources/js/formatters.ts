@@ -325,6 +325,22 @@ const DEFAULT_I18N: Record<string, string> = {
     'ai.loading_query': 'Translating request...',
     'ai.loading_summary': 'Summarizing aggregates...',
     'ai.loading_import': 'Analyzing import headers...',
+    'ai.voice_start': 'Start voice input',
+    'ai.voice_stop': 'Stop voice input',
+    'ai.voice_listening': 'Listening...',
+    'ai.voice_listening_status': 'Listening for voice query...',
+    'ai.voice_ready': 'Voice input stopped. Review your prompt before submitting.',
+    'ai.voice_privacy_notice': 'Transcribed by your browser. No audio is sent to the server, and queries are never auto-applied.',
+    'ai.voice_mode_append': 'Append',
+    'ai.voice_mode_replace': 'Replace',
+    'ai.voice_timeout': 'Voice listening limit reached (:seconds s).',
+    'ai.voice_truncated': 'Transcript reached the maximum prompt length.',
+    'ai.voice_error_permission': 'Microphone access was blocked. Allow microphone permission in your browser settings and try again.',
+    'ai.voice_error_no_speech': 'No speech was detected. Try speaking closer to your microphone.',
+    'ai.voice_error_no_mic': 'No microphone was found. Check that a microphone is connected and enabled.',
+    'ai.voice_error_network': 'Voice recognition requires a network connection in this browser. Check your connection or type your query.',
+    'ai.voice_error_language': 'Voice recognition is not supported for language :locale.',
+    'ai.voice_error_generic': 'Voice input stopped unexpectedly. Please try again or type your query.',
 }
 
 export function getCachedNumberFormatter(
