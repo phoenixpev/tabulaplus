@@ -259,6 +259,25 @@ return [
         'cache_ttl_seconds' => 300,
         'summary_cache_ttl_seconds' => 120,
         'daily_limit' => null,
+        'prompt_library' => [
+            'driver' => env('TABULA_AI_PROMPT_LIBRARY_DRIVER', 'null'),
+            'allow_shared_prompts' => false,
+            'max_prompts_per_user_per_table' => 25,
+            'max_shared_prompts_per_table' => 50,
+            'drivers' => [
+                'null' => [],
+                'array' => [],
+                'cache' => [
+                    'cache_store' => null,
+                    'ttl_days' => 365,
+                ],
+                'database' => [
+                    'connection' => null,
+                    'table' => 'tabula_ai_prompt_templates',
+                    'scope_resolver' => null,
+                ],
+            ],
+        ],
         'drivers' => [
             'null' => [],
             'array' => [],

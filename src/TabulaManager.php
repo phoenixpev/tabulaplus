@@ -7,7 +7,11 @@ namespace Tabula;
 use Closure;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Http\Request;
 use Tabula\Ai\Drivers\ArrayFakeAiDriver;
+use Tabula\Ai\Prompts\AiPromptLibraryManager;
+use Tabula\Ai\Prompts\Stores\ArrayAiPromptLibraryStore;
+use Tabula\Contracts\AiPromptLibraryStore;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Exports\ScheduledExport;
 
@@ -32,6 +36,9 @@ class TabulaManager
 
     /** @var array<string, Closure> */
     private array $aiDriverExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $aiPromptLibraryStoreExtensions = [];
 
     /** @var array<string, ScheduledExport> */
     private array $scheduledExports = [];
@@ -124,6 +131,43 @@ class TabulaManager
             /** @var ConfigRepository $repository */
             $repository = $this->app->make('config');
             $repository->set('tabula.ai.driver', 'fake');
+        }
+
+        return $instance;
+    }
+
+    public function extendAiPromptLibraryStore(string $driver, Closure $callback): static
+    {
+        $this->aiPromptLibraryStoreExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function aiPromptLibraryStoreExtensions(): array
+    {
+        return $this->aiPromptLibraryStoreExtensions;
+    }
+
+    public function fakeAiPromptLibrary(?ArrayAiPromptLibraryStore $fake = null): ArrayAiPromptLibraryStore
+    {
+        $instance = $fake ?? new ArrayAiPromptLibraryStore(
+            scopeResolver: function (Request $request): ?string {
+                if ($this->app->bound(AiPromptLibraryManager::class)) {
+                    return $this->app->make(AiPromptLibraryManager::class)->resolveTenantScope($request);
+                }
+
+                return null;
+            },
+        );
+        $this->extendAiPromptLibraryStore('fake', static fn (): AiPromptLibraryStore => $instance);
+
+        if ($this->app->bound('config')) {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $repository->set('tabula.ai.prompt_library.driver', 'fake');
         }
 
         return $instance;

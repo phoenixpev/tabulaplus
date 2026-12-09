@@ -19,11 +19,12 @@ Shipping data tables to production requires airtight row-level tenancy isolation
   - `delete`: `DeleteAction` (extends `BulkAction` and handles both single-row and bulk deletion), `restore` (`RestoreAction`), and `forceDelete` (`ForceDeleteAction`).
   - `export` (`ExportConfig`) and `import` (`ImportConfig`).
   - `aiQuery`, `aiSummarize`, and `aiImportAssist` (`AiConfig`): `PolicyResolver::authorizeAi()` checks per-capability callbacks (`authorizeQuery()`, `authorizeSummarize()`, `authorizeImportAssist()`), then explicit `AiConfig::authorize()`, then `$config->usePolicy()` abilities (`aiImportAssist` also requires `authorizeImport()`).
+  - `aiPromptLibraryView`, `aiPromptLibraryManage`, and `aiPromptLibraryShare` (`AiConfig` prompt library): `PolicyResolver::authorizeAiPromptLibrary()` checks capability prerequisites (`query` or `summarize`), ownership/team `manageSharedPrompts()` rules, explicit callbacks (`authorizePromptLibrary()`, `authorizeManagePrompts()`, `authorizeSharePrompts()`), explicit `AiConfig::authorize()`, then `$config->usePolicy()` abilities.
 - **`ToggleAction` vs `ToggleCell`:** `Tabula\Actions\ToggleAction` has no default policy ability (`getPolicyAbility()` returns `null`), so `PolicyResolver` allows it by default unless you configure an explicit `->authorize(...)` callback or `->policyAbility('update')`. By contrast, `Tabula\Components\Cells\ToggleCell` (via `InteractsWithModelAttribute`) automatically checks `'update'`.
 - `PolicyResolver` caches policy checks inside a per-request `WeakMap<Request, array<string, bool>>` so Octane workers never leak decisions across requests. Use `AbstractTable::authorizeMany(Collection $pageModels, Request $request)` or action `->authorizeMany()` to warm N+1 policy checks per page.
 
 > [!WARNING]
-> **Fail-open fallback for `export`, `import`, and AI abilities:** In `PolicyResolver::evaluatePolicyObject()`, if a resolved Policy class omits an `export()`, `import()`, `aiQuery()`, `aiSummarize()`, or `aiImportAssist()` method (and `before()` returns non-boolean) and no matching Laravel `Gate` is defined, `PolicyResolver` defaults to `true` (**fail-open**). By contrast, omitted policy methods for `viewAny`, `view`, `create`, `update`, `delete`, `restore`, and `forceDelete` **fail closed (`false`)** when no matching `Gate` exists. Always define explicit methods on your Policy class (or matching `Gate` abilities, or explicit `->authorize(...)` callbacks on `ExportConfig`, `ImportConfig`, and `AiConfig`).
+> **Fail-open fallback for `export`, `import`, and AI abilities:** In `PolicyResolver::evaluatePolicyObject()`, if a resolved Policy class omits an `export()`, `import()`, `aiQuery()`, `aiSummarize()`, `aiImportAssist()`, `aiPromptLibraryView()`, `aiPromptLibraryManage()`, or `aiPromptLibraryShare()` method (and `before()` returns non-boolean) and no matching Laravel `Gate` is defined, `PolicyResolver` defaults to `true` (**fail-open**). By contrast, omitted policy methods for `viewAny`, `view`, `create`, `update`, `delete`, `restore`, and `forceDelete` **fail closed (`false`)** when no matching `Gate` exists. Always define explicit methods on your Policy class (or matching `Gate` abilities, or explicit `->authorize(...)` callbacks on `ExportConfig`, `ImportConfig`, and `AiConfig`).
 
 ### `tb1_` HMAC-SIV Encrypted Row Keys & Idempotency
 
@@ -41,7 +42,8 @@ Shipping data tables to production requires airtight row-level tenancy isolation
 
 - **Sensitivity-Stripped Schema (`AiSchemaSanitizer`):** Strips `MaskedTextCell` columns, `AiConfig::excludeColumns()` / `excludeFilters()`, unauthorized columns/filters/tabs/groups/viewModes, and sensitive targets before calling any `TableAiDriver`. Summarization sends aggregate metrics only (`AiAggregateSnapshot`) unless `allowRowSample()` is enabled; import assist sends headers and column metadata unless `allowImportSampleValues()` is enabled.
 - **Strict Proposal Validation (`AiQueryProposalValidator`):** Rejects prototype-pollution keys (`__proto__`, `constructor`, `prototype`), restricts top-level keys to allowed `TableQueryState` patch fields (`search`, `filters`, `sort`, `tab`, `filter_presets`, `group_by`, `mode`, `date_start`, `date_end`, `date_period`, `per_page`), validates through `TableRequestValidator`, records hallucinated/dropped keys in `dropped_fields`, returns HTTP `422` (`ai_proposal_empty`) when no valid state survives, and scrubs bearer/API keys, stack traces, and filesystem paths in `AiProposalException::driverError()` (`502 ai_driver_error`).
-- **Signed Public Embeds:** `TablePayloadSerializer::stripPayloadForEmbed()` clears `schema.ai`, `capabilities.ai_*`, and `endpoints.ai_*` on read-only embeds.
+- **Prompt Library Interpolation & Filter Privacy (`AiPromptInterpolator` / `AiPromptLibraryService`):** Enforces strict 1:1 `{param_key}` parity, single-pass non-recursive substitution, control-byte stripping, prototype-pollution key rejection (`__proto__`, `constructor`, `prototype`), `maxPromptLength` caps, per-request `SelectFilter` option hydration (never leaking hidden, excluded, sensitive, or async filters), strict `(tenant_scope, table_name, owner_type, owner_id)` + role/team/user isolation, and `DatabaseAiPromptLibraryStore` `WeakMap<Request, ...>` memoization (`flushRequestCache()`).
+- **Signed Public Embeds:** `TablePayloadSerializer::stripPayloadForEmbed()` clears `schema.ai`, `capabilities.ai_*` (including `ai_prompt_library`), and `endpoints.ai_*` (including `ai_prompts` and `ai_prompt_item`) on read-only embeds.
 
 ---
 
@@ -63,7 +65,7 @@ $config->guardrails(function ($guardrails): void {
 
 ## Observability & Laravel Pulse
 
-When `config('tabula.observability.events')` is `true`, Tabula dispatches typed events across reads, mutations, reveals, exports, and AI executions (`TableQueryExecuted`, `TableComponentInteracted`, `TableSensitiveValueRevealed`, `TableActionExecuted`, `TableExportRequested`, `TableExportCompleted`, `TableExportFailed`, `TableExportDownloaded`, `TableAiQueryExecuted` — logging `promptHash` and `AiTokenUsage` without storing raw prompt text).
+When `config('tabula.observability.events')` is `true`, Tabula dispatches typed events across reads, mutations, reveals, exports, and AI executions (`TableQueryExecuted`, `TableComponentInteracted`, `TableSensitiveValueRevealed`, `TableActionExecuted`, `TableExportRequested`, `TableExportCompleted`, `TableExportFailed`, `TableExportDownloaded`, `TableAiQueryExecuted` — logging `promptHash`, optional `promptTemplateId`, and `AiTokenUsage` without storing raw prompt text — and `TableAiPromptLibraryChanged` for saved template CRUD).
 - `SlowTableLogger` writes structured warnings when queries exceed `slow_threshold_ms` (default `500`).
 - Enable `tabula.observability.pulse` (`true`) to record per-table latency histograms and slow-query samples into Laravel Pulse via `TablePerformanceRecorder`.
 
@@ -164,7 +166,7 @@ $fake->assertNoRowDataSent()
     ->assertColumnExcludedFromSchema('internal_cost_cents');
 ```
 
-Use `respondWithImportAssist(...)`, `failWith(...)`, `assertNoImportSampleValuesSent()`, and `assertFilterExcludedFromSchema()` to test error paths and sanitization rules.
+Use `respondWithImportAssist(...)`, `failWith(...)`, `assertNoImportSampleValuesSent()`, and `assertFilterExcludedFromSchema()` to test error paths and sanitization rules. For prompt library tests without database migrations, call `Tabula::fakeAiPromptLibrary()` (or register custom stores via `Tabula::extendAiPromptLibraryStore()`).
 
 ### Frontend Unit & Component Tests (`@tabula/testing`)
 

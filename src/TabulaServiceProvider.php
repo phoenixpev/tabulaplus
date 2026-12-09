@@ -13,6 +13,9 @@ use Tabula\Actions\UndoTokenStore;
 use Tabula\Ai\AiManager;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\AiSchemaSanitizer;
+use Tabula\Ai\Prompts\AiPromptInterpolator;
+use Tabula\Ai\Prompts\AiPromptLibraryManager;
+use Tabula\Ai\Prompts\AiPromptLibraryService;
 use Tabula\Ai\TableAiService;
 use Tabula\Console\DiffComponentsCommand;
 use Tabula\Console\DoctorCommand;
@@ -206,6 +209,22 @@ final class TabulaServiceProvider extends ServiceProvider
         );
 
         $this->app->singleton(AiSchemaSanitizer::class);
+        $this->app->singleton(AiPromptInterpolator::class);
+        $this->app->singleton(
+            AiPromptLibraryManager::class,
+            static fn (Container $app): AiPromptLibraryManager => new AiPromptLibraryManager(
+                $app->make(TabulaManager::class),
+                $app->make(PreferenceManager::class),
+            ),
+        );
+        $this->app->singleton(
+            AiPromptLibraryService::class,
+            static fn (Container $app): AiPromptLibraryService => new AiPromptLibraryService(
+                $app->make(AiPromptLibraryManager::class),
+                $app->make(AiPromptInterpolator::class),
+                $app->make(ActorResolver::class),
+            ),
+        );
 
         $this->app->singleton(
             AiQueryProposalValidator::class,
@@ -317,6 +336,16 @@ final class TabulaServiceProvider extends ServiceProvider
         foreach ($migrationPublishes as $from => $to) {
             self::$publishes[self::class][$from] = $to;
         }
+
+        $aiPromptStub = 'create_tabula_ai_prompt_templates_table.php.stub';
+        $aiPromptFrom = __DIR__."/../database/migrations/{$aiPromptStub}";
+        $aiPromptTo = $this->app->databasePath(
+            'migrations/'.date('Y_m_d_His', $baseTimestamp + count($migrationStubs)).'_create_tabula_ai_prompt_templates_table.php',
+        );
+        self::$publishGroups['tabula-ai-prompt-library-migrations'] = [
+            $aiPromptFrom => $aiPromptTo,
+        ];
+        self::$publishes[self::class][$aiPromptFrom] = $aiPromptTo;
 
         $stubsDest = $this->app->basePath('stubs/tabula');
         self::$publishGroups['tabula-stubs'] = [

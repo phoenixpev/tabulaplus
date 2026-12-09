@@ -136,6 +136,7 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_query: false,
         ai_summarize: false,
         ai_import_assist: false,
+        ai_prompt_library: false,
     }
 }
 
@@ -732,6 +733,8 @@ export function createTablePayload(
         ai_query: '/tabula/test-table/ai/query',
         ai_summarize: '/tabula/test-table/ai/summarize',
         ai_import_assist: '/tabula/test-table/ai/import-assist',
+        ai_prompts: '/tabula/test-table/ai/prompts',
+        ai_prompt_item: '/tabula/test-table/ai/prompts/{promptId}',
         ...(overrides.endpoints ?? {}),
     }
 

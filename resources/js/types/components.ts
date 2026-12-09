@@ -48,6 +48,8 @@ import type { TableHttpClient, TableTransport } from './transport'
 import type {
     ActionResult,
     AiImportAssistResponse,
+    AiPromptSavePayload,
+    AiPromptTemplateSchema,
     AiQueryProposalResponse,
     AiSummaryResponse,
     BatchComponentInteractionItem,
@@ -211,6 +213,7 @@ export interface DataTableUiClasses {
     aiBar?: string | undefined
     aiProposal?: string | undefined
     aiSummaryDrawer?: string | undefined
+    aiPromptPopover?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -510,6 +513,7 @@ export type AiAsyncStatus = 'idle' | 'loading' | 'ready' | 'error'
 export interface UseTableAiOptions {
     schema: ComputedRef<TableSchema> | Readonly<Ref<TableSchema>>
     endpoints: ComputedRef<TableEndpoints> | Readonly<Ref<TableEndpoints>>
+    schemaHash?: ComputedRef<string> | Readonly<Ref<string>> | undefined
     queryState: Readonly<Ref<TableQueryState>>
     httpClient: TableHttpClient
     applyQueryState: (patch: Partial<TableQueryState>) => void
@@ -523,6 +527,9 @@ export interface UseTableAiReturn {
     canQuery: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
+    canPromptLibrary: ComputedRef<boolean>
+    canSavePrompts: ComputedRef<boolean>
+    canSharePrompts: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse | null>>
@@ -539,6 +546,11 @@ export interface UseTableAiReturn {
     importAssist: Readonly<Ref<AiImportAssistResponse | null>>
     importAssistError: Readonly<Ref<string | null>>
     importAssistErrorDetail: Readonly<Ref<string | null>>
+    promptLibraryStatus: Readonly<Ref<AiAsyncStatus>>
+    promptTemplates: Readonly<Ref<readonly AiPromptTemplateSchema[]>>
+    promptLibraryError: Readonly<Ref<string | null>>
+    promptOwnedCount: Readonly<Ref<number>>
+    activePromptTemplateId: Readonly<Ref<string | null>>
     setPrompt: (value: string) => void
     submitAiQuery: (
         prompt: string,
@@ -552,6 +564,19 @@ export interface UseTableAiReturn {
     clearAiSummary: () => void
     requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
     applyAiImportSuggestions: (minConfidence?: number) => Record<string, string>
+    loadPromptLibrary: (force?: boolean) => Promise<readonly AiPromptTemplateSchema[]>
+    selectPromptTemplate: (templateId: string | null) => void
+    runPromptTemplate: (
+        template: AiPromptTemplateSchema,
+        params: Record<string, string | number | null>,
+        requestOptions?: { mergeMode?: 'merge' | 'replace' | undefined },
+    ) => Promise<AiQueryProposalResponse | AiSummaryResponse | null>
+    savePromptTemplate: (payload: AiPromptSavePayload) => Promise<AiPromptTemplateSchema | null>
+    updatePromptTemplate: (
+        templateId: string,
+        payload: Partial<AiPromptSavePayload>,
+    ) => Promise<AiPromptTemplateSchema | null>
+    deletePromptTemplate: (templateId: string) => Promise<boolean>
     cancelAiRequests: () => void
 }
 
