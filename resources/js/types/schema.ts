@@ -73,6 +73,8 @@ export interface TableCapabilities {
     ai_import_assist?: boolean | undefined
     ai_row_drill_down?: boolean | undefined
     ai_approval_triage?: boolean | undefined
+    ai_diagnostics?: boolean | undefined
+    ai_chart_composer?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -482,6 +484,9 @@ export interface TableAiSchema {
     query: boolean
     summarize: boolean
     import_assist: boolean
+    diagnostics?: boolean | undefined
+    chart_composer?: boolean | undefined
+    chart_types?: readonly ('bar' | 'line' | 'area' | 'donut')[] | undefined
     max_prompt_length: number
     merge_mode: 'merge' | 'replace'
     example_prompts: string[]

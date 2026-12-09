@@ -210,6 +210,8 @@ export interface TableEndpoints {
     ai_summarize?: string | null | undefined
     ai_import_assist?: string | null | undefined
     ai_approval_triage?: string | null | undefined
+    ai_diagnose?: string | null | undefined
+    ai_chart_resolve?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -281,6 +283,7 @@ export interface TableChartPoint {
     value: number
     tone?: SemanticTone | undefined
     formatted?: string | undefined
+    currency?: string | undefined
 }
 
 export interface TableChartSeries {
@@ -793,8 +796,57 @@ export interface AiRowDrillDownProposalPayload<
     target: AiRowDrillDownTargetPayload<TCells> | null
 }
 
+export type AiChartType = 'bar' | 'line' | 'area' | 'donut'
+export type AiChartDateBucket = 'day' | 'week' | 'month' | 'quarter' | 'year'
+export type AiChartAggregate = 'count' | 'sum' | 'avg' | 'min' | 'max'
+
+export interface AiChartProposalSpec {
+    key: string
+    chart_type: AiChartType
+    pie_style?: boolean | undefined
+    title: string
+    x_column: string
+    date_bucket: AiChartDateBucket | null
+    aggregate: AiChartAggregate
+    metric_column: string | null
+    series_column: string | null
+    limit: number
+    include_other: boolean
+    sort_direction: 'asc' | 'desc'
+    matched_row_group_key?: string | null | undefined
+}
+
+export interface AiCurrencyWarning {
+    code: 'mixed_currencies_split' | 'mixed_currencies_blocked' | 'mixed_currencies_per_bucket'
+    message: string
+    detected_currencies: string[]
+    currency_column: string
+    currency_filter_key: string | null
+}
+
+export interface AiChartPreviewPayload {
+    series: TableChartSeries | null
+    multi_series: TableChartSeries[]
+    currency_status: 'not_applicable' | 'single' | 'split' | 'blocked' | 'per_bucket'
+    currency_warning: AiCurrencyWarning | null
+    truncated: boolean
+    bucket_count: number
+    based_on_row_count: number | null
+}
+
+export type AiProposedChipType =
+    | 'search'
+    | 'filter'
+    | 'sort'
+    | 'tab'
+    | 'preset'
+    | 'group_by'
+    | 'mode'
+    | 'date_window'
+    | 'chart'
+
 export interface AiProposedChip {
-    type: 'search' | 'filter' | 'sort' | 'tab' | 'preset' | 'group_by' | 'mode' | 'date_window'
+    type: AiProposedChipType
     key: string
     label: string
     value_label: string
@@ -820,6 +872,8 @@ export interface AiQueryProposalResponse<
     proposal_id: string
     schema_hash: string
     patch: AiQueryPatch
+    chart_proposal?: AiChartProposalSpec | null | undefined
+    chart_preview?: AiChartPreviewPayload | null | undefined
     validated_state: TableQueryState
     applied_chips: AiProposedChip[]
     row_drill_down?: AiRowDrillDownProposalPayload<TCells> | null | undefined
@@ -828,6 +882,21 @@ export interface AiQueryProposalResponse<
     ambiguities: string[]
     dropped_fields: string[]
     cached: boolean
+}
+
+export interface AiChartResolveRequestPayload {
+    spec: Omit<
+        AiChartProposalSpec,
+        'key' | 'matched_row_group_key' | 'pie_style' | 'chart_type'
+    > & {
+        chart_type: AiChartType | 'pie'
+    }
+    state: Partial<TableQueryState>
+}
+
+export interface AiChartResolveResponse {
+    chart_proposal: AiChartProposalSpec
+    chart_preview: AiChartPreviewPayload
 }
 
 export interface AiSummaryRequestPayload {
@@ -1004,6 +1073,115 @@ export interface AiApprovalTriageResponse {
     metrics: AiApprovalTriageMetrics
     dropped_fields: string[]
     pii_free_aggregates_only: true
+    cached: boolean
+    generated_at: string
+}
+
+export type AiDiagnosticMode = 'missing_record' | 'action_eligibility'
+
+export type AiDiagnosticActionScope = 'bulk' | 'row' | 'detail' | 'selection'
+
+export interface AiDiagnosticLookupClause {
+    column: string
+    operator: 'eq' | 'contains' | 'starts_with'
+    value: string
+}
+
+export interface AiDiagnosticRequestPayload {
+    mode?: AiDiagnosticMode | null | undefined
+    prompt?: string | null | undefined
+    state?: Partial<TableQueryState> | undefined
+    lookup?: AiDiagnosticLookupClause[] | undefined
+    row_keys?: string[] | undefined
+    action_key?: string | null | undefined
+    action_scope?: AiDiagnosticActionScope | null | undefined
+    select_all_matching?: boolean | undefined
+}
+
+export type AiDiagnosticStatus =
+    | 'blocked'
+    | 'already_visible'
+    | 'not_found_in_scope'
+    | 'ambiguous_lookup'
+    | 'lookup_unresolved'
+    | 'eligible'
+    | 'action_unresolved'
+
+export type AiDiagnosticBlockerCategory =
+    | 'tab'
+    | 'search'
+    | 'filter'
+    | 'query_builder_rule'
+    | 'filter_preset'
+    | 'trashed'
+    | 'date_window'
+    | 'combined_filters'
+    | 'action_unauthorized_schema'
+    | 'row_unselectable'
+    | 'selection_cohort_mismatch'
+    | 'action_ineligible'
+    | 'action_cohort_mismatch'
+    | 'action_unauthorized_row'
+    | 'row_locked'
+    | 'maker_checker_blocked'
+    | 'approval_stage_blocked'
+    | 'approval_quorum_voted'
+    | 'approval_status_invalid'
+    | 'batch_limit_exceeded'
+    | 'record_not_in_scope'
+
+export interface AiDiagnosticBlocker {
+    id: string
+    category: AiDiagnosticBlockerCategory
+    severity: 'blocking' | 'warning' | 'info'
+    title: string
+    reason: string
+    remediation_hint: string | null
+    target_key: string | null
+    expected_value: string | null
+    actual_value: string | null
+    redacted: boolean
+    affected_row_keys: string[]
+    meta: Record<string, unknown>
+}
+
+export interface AiDiagnosticSelectionPatch {
+    operation: 'deselect_rows' | 'keep_rows'
+    row_keys: string[]
+}
+
+export interface AiDiagnosticRemediation {
+    id: string
+    kind: 'query_patch' | 'selection_patch'
+    label: string
+    primary: boolean
+    verified: boolean
+    query_patch: AiQueryPatch | null
+    validated_state: TableQueryState | null
+    selection_patch: AiDiagnosticSelectionPatch | null
+}
+
+export interface AiDiagnosticRowReport {
+    row_key: string
+    row_label: string
+    eligible: boolean
+    blocker_ids: string[]
+    reasons: string[]
+}
+
+export interface AiDiagnosticResponse {
+    diagnostic_id: string
+    mode: AiDiagnosticMode
+    status: AiDiagnosticStatus
+    headline: string
+    summary: string
+    resolved_lookup: AiDiagnosticLookupClause[]
+    resolved_action: { key: string; label: string; scope: string } | null
+    matched_count: number
+    blockers: AiDiagnosticBlocker[]
+    remediations: AiDiagnosticRemediation[]
+    row_diagnostics: AiDiagnosticRowReport[]
+    used_ai: boolean
     cached: boolean
     generated_at: string
 }

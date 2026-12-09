@@ -7,9 +7,12 @@ namespace Tabula\Ai;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Tabula\AbstractTable;
+use Tabula\Ai\DTO\AiChartProposal;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiTableSchema;
+use Tabula\Enums\Aggregate;
+use Tabula\Enums\DateBucket;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Query\TableRequestValidator;
 use Tabula\TableConfig;
@@ -24,6 +27,7 @@ final class AiQueryProposalValidator
         private readonly TableRequestValidator $requestValidator,
         private readonly ?AiRowDrillDownProposalValidator $drillDownValidator = null,
         private readonly ?AiProposalFieldSanitizer $fieldSanitizer = null,
+        private readonly AiChartProposalValidator $chartProposalValidator = new AiChartProposalValidator,
     ) {}
 
     /**
@@ -76,13 +80,20 @@ final class AiQueryProposalValidator
             schemaContext: $schemaContext,
         );
 
+        $chartProposal = $this->chartProposalValidator->validate(
+            schema: $schema,
+            rawProposal: $response->chartProposal,
+            droppedFields: $droppedFields,
+            ambiguities: $ambiguities,
+        );
+
         $droppedFields = array_values(array_unique($droppedFields));
 
-        if ($patch === [] && $rowDrillDownRule === null) {
+        if ($patch === [] && $rowDrillDownRule === null && $chartProposal === null) {
             throw AiProposalException::emptyProposal($ambiguities, $droppedFields);
         }
 
-        $baseState = ($patch !== [] && $mergeMode === 'merge') || ($patch === [] && $rowDrillDownRule !== null)
+        $baseState = ($patch !== [] && $mergeMode === 'merge') || $patch === []
             ? $sanitizer->sanitizeBaseState($this->requestValidator, $table, $config, $currentState, $request)
             : [];
 
@@ -99,7 +110,7 @@ final class AiQueryProposalValidator
                 request: $request,
                 droppedFields: $droppedFields,
                 ambiguities: $ambiguities,
-                throwOnEmpty: $rowDrillDownRule === null,
+                throwOnEmpty: $rowDrillDownRule === null && $chartProposal === null,
             );
 
             if ($validatedState === null) {
@@ -123,6 +134,18 @@ final class AiQueryProposalValidator
 
         $appliedChips = $patch !== [] ? $sanitizer->buildChips($patch, $schemaContext) : [];
 
+        if ($chartProposal !== null) {
+            $dimLabels = $this->mapLabels($schema->chartDimensions);
+            $metricLabels = $this->mapLabels($schema->chartMetrics);
+
+            $appliedChips[] = [
+                'type' => 'chart',
+                'key' => $chartProposal->key,
+                'label' => trans('tabula::tabula.ai.chip_chart'),
+                'value_label' => $this->formatChartChipLabel($chartProposal, $dimLabels, $metricLabels),
+            ];
+        }
+
         return new AiQueryProposal(
             proposalId: (string) Str::ulid(),
             validatedState: $validatedState,
@@ -130,12 +153,67 @@ final class AiQueryProposalValidator
             appliedChips: $appliedChips,
             explanation: $sanitizer->sanitizeText($response->explanation, 500),
             confidence: max(0.0, min(1.0, $response->confidence)),
-            ambiguities: $ambiguities,
+            ambiguities: array_values(array_unique($ambiguities)),
             droppedFields: array_values(array_unique($droppedFields)),
             cached: $cached,
             schemaHash: $schema->schemaHash,
             usage: $response->usage,
             rowDrillDownRule: $rowDrillDownRule,
+            chartProposal: $chartProposal,
         );
+    }
+
+    /**
+     * @param  array<string, string>  $dimLabels
+     * @param  array<string, string>  $metricLabels
+     */
+    private function formatChartChipLabel(
+        AiChartProposal $proposal,
+        array $dimLabels,
+        array $metricLabels,
+    ): string {
+        $typeLabel = $proposal->pieStyle ? 'Pie' : ucfirst($proposal->chartType->value);
+        $dimLabel = $dimLabels[$proposal->xColumn] ?? Str::headline($proposal->xColumn);
+        $bucketSuffix = $proposal->dateBucket !== null
+            ? ' ('.match ($proposal->dateBucket) {
+                DateBucket::Day => 'Daily',
+                DateBucket::Week => 'Weekly',
+                DateBucket::Month => 'Monthly',
+                DateBucket::Quarter => 'Quarterly',
+                DateBucket::Year => 'Yearly',
+            }.')'
+            : '';
+
+        if ($proposal->aggregate === Aggregate::Count && $proposal->metricColumn === null) {
+            $metricPhrase = "Count by {$dimLabel}{$bucketSuffix}";
+        } else {
+            $aggLabel = ucfirst($proposal->aggregate->value);
+            $metricLabel = $metricLabels[$proposal->metricColumn ?? ''] ?? Str::headline((string) $proposal->metricColumn);
+            $metricPhrase = "{$aggLabel} of {$metricLabel} by {$dimLabel}{$bucketSuffix}";
+        }
+
+        if ($proposal->seriesColumn !== null) {
+            $seriesLabel = $dimLabels[$proposal->seriesColumn] ?? Str::headline($proposal->seriesColumn);
+            $metricPhrase .= " · {$seriesLabel}";
+        }
+
+        return "{$typeLabel} — {$metricPhrase}";
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $items
+     * @return array<string, string>
+     */
+    private function mapLabels(array $items): array
+    {
+        $map = [];
+
+        foreach ($items as $item) {
+            if (is_string($item['key'] ?? null)) {
+                $map[$item['key']] = is_string($item['label'] ?? null) ? $item['label'] : $item['key'];
+            }
+        }
+
+        return $map;
     }
 }

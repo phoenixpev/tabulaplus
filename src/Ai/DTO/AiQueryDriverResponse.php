@@ -13,6 +13,7 @@ final readonly class AiQueryDriverResponse
      * @param  array<string, mixed>  $proposedState
      * @param  list<string>  $ambiguities
      * @param  array<string, mixed>|null  $proposedRowDrillDown
+     * @param  array<string, mixed>|null  $chartProposal
      */
     public function __construct(
         public array $proposedState,
@@ -22,6 +23,7 @@ final readonly class AiQueryDriverResponse
         public ?AiTokenUsage $usage = null,
         public ?string $model = null,
         public ?array $proposedRowDrillDown = null,
+        public ?array $chartProposal = null,
     ) {}
 
     /**
@@ -29,7 +31,7 @@ final readonly class AiQueryDriverResponse
      */
     public function toArray(): array
     {
-        return [
+        $payload = [
             'proposed_state' => $this->proposedState,
             'explanation' => $this->explanation,
             'confidence' => $this->confidence,
@@ -38,5 +40,11 @@ final readonly class AiQueryDriverResponse
             'model' => $this->model,
             'row_drill_down' => $this->proposedRowDrillDown,
         ];
+
+        if ($this->chartProposal !== null) {
+            $payload['chart_proposal'] = $this->chartProposal;
+        }
+
+        return $payload;
     }
 }

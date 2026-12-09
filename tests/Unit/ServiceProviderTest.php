@@ -119,6 +119,194 @@ final class ServiceProviderTest extends TestCase
         $this->assertSame('Data table', trans('tabula::tabula.accessibility.table_label'));
     }
 
+    public function test_loads_complete_ai_translations_without_removed_draft_keys(): void
+    {
+        $ai = trans('tabula::tabula.ai');
+        $this->assertIsArray($ai);
+
+        $expectedKeys = [
+            // FEAT-09 core AI keys (29)
+            'ask_label',
+            'ask_placeholder',
+            'summarize_label',
+            'apply',
+            'refine',
+            'undo',
+            'dismiss',
+            'submit',
+            'cancel',
+            'confidence',
+            'aggregates_only_badge',
+            'row_sample_badge',
+            'dropped_fields_notice',
+            'applied_notice',
+            'proposal_empty',
+            'import_suggest_mappings',
+            'import_apply_high_confidence',
+            'import_normalizations',
+            'unavailable',
+            'rate_limited',
+            'driver_error',
+            'summary_title',
+            'summary_regenerate',
+            'summary_focus_placeholder',
+            'summary_anomalies',
+            'summary_follow_ups',
+            'loading_query',
+            'loading_summary',
+            'loading_import',
+            // Charts (12)
+            'ask_placeholder_charts',
+            'chip_chart',
+            'chart_other_bucket',
+            'chart_preview_title',
+            'chart_truncated_notice',
+            'chart_mixed_currencies_split',
+            'chart_mixed_currencies_blocked',
+            'chart_mixed_currencies_per_bucket',
+            'chart_filter_currency',
+            'chart_switch_bar_split',
+            'chart_remove',
+            'chart_badge',
+            // Drill-down (23)
+            'drill_down_fallback_label',
+            'drill_down_action_open_inline',
+            'drill_down_action_open_drawer',
+            'drill_down_action_focus_link',
+            'drill_down_action_both',
+            'drill_down_cta_open',
+            'drill_down_cta_focus',
+            'drill_down_cta_both',
+            'drill_down_cta_apply_and_open',
+            'drill_down_cta_apply_and_focus',
+            'drill_down_cta_apply_and_both',
+            'drill_down_more_matches',
+            'drill_down_empty',
+            'drill_down_tab_badge',
+            'drill_down_sub_table_badge',
+            'drill_down_linked_badge',
+            'drill_down_off_page_drawer_note',
+            'drill_down_applied_opened',
+            'drill_down_applied_focused',
+            'drill_down_applied_both',
+            'drill_down_undo_close',
+            'drill_down_undone',
+            'drill_down_command_label',
+            // Approval Triage (44)
+            'triage_label',
+            'triage_title',
+            'triage_tab_summary',
+            'triage_tab_approvals',
+            'triage_command_label',
+            'triage_privacy_badge',
+            'triage_focus_placeholder',
+            'triage_refresh',
+            'triage_loading',
+            'triage_waiting_on_me',
+            'triage_overdue_sla',
+            'triage_due_soon_sla',
+            'triage_maker_blocked',
+            'triage_already_voted',
+            'triage_delegated',
+            'triage_quorum_in_progress',
+            'triage_break_glass',
+            'triage_max_overdue',
+            'triage_oldest_pending',
+            'triage_truncated_notice',
+            'triage_currency_totals_heading',
+            'triage_currency_overdue',
+            'triage_currency_high_value',
+            'triage_prompt_threshold',
+            'triage_callouts_heading',
+            'triage_apply_filter',
+            'triage_filter_chips_heading',
+            'triage_chip_applied_notice',
+            'triage_stages_heading',
+            'triage_stage_actionable',
+            'triage_stage_overdue',
+            'triage_stage_due_soon',
+            'triage_stage_maker_blocked',
+            'triage_stage_already_voted',
+            'triage_handoff_heading',
+            'triage_handoff_partial_failures',
+            'triage_compliance_notice',
+            'triage_handoff_filter_notice',
+            'triage_handoff_modal_notice',
+            'triage_severity_critical',
+            'triage_severity_warning',
+            'triage_severity_info',
+            'triage_dropped_fields',
+            'triage_empty',
+            // Diagnostics (31)
+            'diagnose_open',
+            'diagnose_trigger',
+            'diagnose_placeholder',
+            'diagnose_command_label',
+            'diagnose_action_label',
+            'diagnose_row_selection_label',
+            'diagnose_empty_link',
+            'diagnostics_title',
+            'diagnostics_privacy_badge',
+            'loading_diagnostics',
+            'diagnostics_timeout',
+            'diagnostics_redacted',
+            'diagnostics_verified',
+            'diagnostics_expected',
+            'diagnostics_actual',
+            'diagnostics_rows_heading',
+            'diagnostics_eligible',
+            'diagnostics_blocked',
+            'diagnostics_not_found_headline',
+            'diagnostics_not_found_summary',
+            'diagnostics_ambiguous_headline',
+            'diagnostics_ambiguous_summary',
+            'diagnostics_lookup_unresolved_headline',
+            'diagnostics_lookup_unresolved_summary',
+            'diagnostics_action_unresolved_headline',
+            'diagnostics_action_unresolved_summary',
+            'diagnostics_unselectable_default',
+            'diagnostics_unauthorized_action_default',
+            'diagnostics_unauthorized_schema_default',
+            'diagnostics_another_user',
+            'diagnostics_record_not_in_scope',
+        ];
+
+        $actualKeys = array_keys($ai);
+        $this->assertSame([], array_values(array_diff($expectedKeys, $actualKeys)), 'Missing ai translation keys');
+        $this->assertSame([], array_values(array_diff($actualKeys, $expectedKeys)), 'Unexpected extra ai translation keys');
+        $this->assertCount(139, $ai);
+
+        foreach ([
+            'diagnostics_label',
+            'diagnostics_submit',
+            'diagnostics_placeholder',
+            'diagnostics_loading',
+            'diagnostics_dismiss',
+            'diagnostics_empty_link',
+            'diagnostics_why_disabled',
+            'diagnostics_locked_default',
+        ] as $removedKey) {
+            $this->assertArrayNotHasKey($removedKey, $ai);
+        }
+
+        $this->assertSame(
+            'Metrics reflect the first 25 of 120 visible pending items evaluated.',
+            trans('tabula::tabula.ai.triage_truncated_notice', ['count' => 25, 'total' => 120]),
+        );
+        $this->assertSame(
+            'Filtered to eligible items. Select rows and run "Approve" to review and confirm.',
+            trans('tabula::tabula.ai.triage_handoff_filter_notice', ['action' => 'Approve']),
+        );
+        $this->assertSame(
+            'Matched more than 10 records in your accessible view. Please provide a more specific identifier such as an order number or exact ID.',
+            trans('tabula::tabula.ai.diagnostics_ambiguous_summary', ['max' => 10]),
+        );
+        $this->assertSame(
+            'Why is Refund disabled?',
+            trans('tabula::tabula.ai.diagnose_action_label', ['action' => 'Refund']),
+        );
+    }
+
     public function test_registers_all_five_vendor_publish_groups(): void
     {
         $expectedGroups = [

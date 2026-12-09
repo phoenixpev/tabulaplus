@@ -9,7 +9,9 @@ import {
 } from '../utils/queryState'
 import type {
     AiAsyncStatus,
+    AiChartSnapshot,
     AiQueryStatus,
+    ComposedAiChartEntry,
     RowDrillDownAppliedSummary,
     RowDrillDownUndoSnapshot,
     UseTableAiOptions,
@@ -21,6 +23,15 @@ import type {
     AiApprovalReviewHandoff,
     AiApprovalTriageRequestPayload,
     AiApprovalTriageResponse,
+    AiChartProposalSpec,
+    AiChartResolveRequestPayload,
+    AiChartResolveResponse,
+    AiChartType,
+    AiDiagnosticActionScope,
+    AiDiagnosticLookupClause,
+    AiDiagnosticRemediation,
+    AiDiagnosticRequestPayload,
+    AiDiagnosticResponse,
     AiImportAssistRequestPayload,
     AiImportAssistResponse,
     AiProposedChip,
@@ -30,6 +41,8 @@ import type {
     AiSummaryRequestPayload,
     AiSummaryResponse,
 } from '../types/wire'
+
+const MAX_COMPOSED_CHARTS = 4
 
 const GENERIC_HTTP_STATUS_MESSAGES = new Set([
     'bad gateway',
@@ -96,6 +109,152 @@ function buildProposalChipKey(chip: Pick<AiProposedChip, 'type' | 'key'>): strin
     return `${chip.type}:${chip.key}`
 }
 
+function mergeFiltersPatch(
+    patchFilters: Record<string, FilterValue>,
+    baseFilters: Record<string, FilterValue>,
+    excluded?: ReadonlySet<string>,
+    fallbackFilters?: Record<string, FilterValue>,
+): Record<string, FilterValue> {
+    const nextFilters: Record<string, FilterValue> = { ...baseFilters }
+
+    for (const [key, value] of Object.entries(patchFilters)) {
+        if (excluded?.has(`filter:${key}`)) {
+            if (fallbackFilters && key in fallbackFilters) {
+                const prior = fallbackFilters[key]
+                if (prior !== undefined) {
+                    nextFilters[key] = prior
+                }
+            }
+            continue
+        }
+        if (value === null || isEmptyFilterValue(value)) {
+            delete nextFilters[key]
+        } else {
+            nextFilters[key] = value
+        }
+    }
+
+    return cleanFilterMap(nextFilters)
+}
+
+function buildDiagnosticQueryPatch(
+    patch: AiQueryPatch,
+    snapshot: TableQueryState,
+): Partial<TableQueryState> {
+    const nextPatch: Partial<TableQueryState> = {
+        page: 1,
+        cursor: null,
+    }
+
+    if (patch.search !== undefined) {
+        nextPatch.search = patch.search ?? ''
+    }
+    if (patch.filters !== undefined) {
+        nextPatch.filters = mergeFiltersPatch(patch.filters, snapshot.filters)
+    }
+    if (patch.sort !== undefined) {
+        nextPatch.sort = patch.sort.map((clause) => ({ ...clause }))
+    }
+    if (patch.tab !== undefined) {
+        nextPatch.tab = patch.tab
+    }
+    if (patch.filter_presets !== undefined) {
+        nextPatch.filter_presets = [...patch.filter_presets]
+    }
+    if (patch.group_by !== undefined) {
+        nextPatch.group_by = patch.group_by
+    }
+    if (patch.mode !== undefined) {
+        nextPatch.mode = patch.mode
+    }
+    if (patch.per_page !== undefined) {
+        nextPatch.per_page = patch.per_page
+    }
+    if (patch.date_start !== undefined) {
+        nextPatch.date_start = patch.date_start
+    }
+    if (patch.date_end !== undefined) {
+        nextPatch.date_end = patch.date_end
+    }
+    if (patch.date_period !== undefined) {
+        nextPatch.date_period = patch.date_period
+    }
+
+    return nextPatch
+}
+
+function hasNonEmptyQueryPatch(patch: AiQueryPatch): boolean {
+    return (
+        patch.search !== undefined ||
+        (patch.filters !== undefined && Object.keys(patch.filters).length > 0) ||
+        patch.sort !== undefined ||
+        patch.tab !== undefined ||
+        patch.filter_presets !== undefined ||
+        patch.group_by !== undefined ||
+        patch.mode !== undefined ||
+        patch.per_page !== undefined ||
+        patch.date_start !== undefined ||
+        patch.date_end !== undefined ||
+        patch.date_period !== undefined
+    )
+}
+
+function toWireChartSpec(
+    spec: AiChartProposalSpec,
+    patch?: Partial<AiChartResolveRequestPayload['spec']>,
+): AiChartResolveRequestPayload['spec'] {
+    const baseChartType: AiChartType | 'pie' = spec.pie_style ? 'pie' : spec.chart_type
+    const nextChartType = patch?.chart_type ?? baseChartType
+    const nextDateBucket =
+        patch && 'date_bucket' in patch ? (patch.date_bucket ?? null) : spec.date_bucket
+    const nextSortDirection =
+        nextDateBucket !== null ? 'asc' : (patch?.sort_direction ?? spec.sort_direction)
+
+    return {
+        chart_type: nextChartType,
+        title: patch?.title ?? spec.title,
+        x_column: patch?.x_column ?? spec.x_column,
+        date_bucket: nextDateBucket,
+        aggregate: patch?.aggregate ?? spec.aggregate,
+        metric_column:
+            patch && 'metric_column' in patch ? (patch.metric_column ?? null) : spec.metric_column,
+        series_column:
+            patch && 'series_column' in patch ? (patch.series_column ?? null) : spec.series_column,
+        limit: patch?.limit ?? spec.limit,
+        include_other: patch?.include_other ?? spec.include_other,
+        sort_direction: nextSortDirection,
+    }
+}
+
+function buildCandidateState(
+    currentProposal: AiQueryProposalResponse,
+    currentState: TableQueryState,
+    excluded: ReadonlySet<string>,
+    mergeMode: 'merge' | 'replace',
+    defaultSort: TableQueryState['sort'],
+    defaultTab: string | null,
+    stagedFilters: Record<string, FilterValue>,
+): Partial<TableQueryState> {
+    const base = cloneQueryState(currentState)
+    const patch = buildAppliedPatch(
+        currentProposal.patch,
+        base,
+        excluded,
+        mergeMode,
+        defaultSort,
+        defaultTab,
+    )
+    const mergedState: TableQueryState = {
+        ...base,
+        ...patch,
+        filters: cleanFilterMap({
+            ...(patch.filters ?? base.filters),
+            ...stagedFilters,
+        }),
+    }
+    return toNonPaginatedQueryState(mergedState)
+}
+
 function buildAppliedPatch(
     patch: AiQueryPatch,
     snapshot: TableQueryState,
@@ -131,26 +290,12 @@ function buildAppliedPatch(
     }
 
     if (patch.filters !== undefined) {
-        const nextFilters: Record<string, FilterValue> =
-            mergeMode === 'replace' ? {} : { ...snapshot.filters }
-
-        for (const [key, value] of Object.entries(patch.filters)) {
-            if (excluded.has(`filter:${key}`)) {
-                if (mergeMode === 'replace' && key in snapshot.filters) {
-                    const prior = snapshot.filters[key]
-                    if (prior !== undefined) {
-                        nextFilters[key] = prior
-                    }
-                }
-                continue
-            }
-            if (value === null || isEmptyFilterValue(value)) {
-                delete nextFilters[key]
-            } else {
-                nextFilters[key] = value
-            }
-        }
-        nextPatch.filters = cleanFilterMap(nextFilters)
+        nextPatch.filters = mergeFiltersPatch(
+            patch.filters,
+            mergeMode === 'replace' ? {} : snapshot.filters,
+            excluded,
+            mergeMode === 'replace' ? snapshot.filters : undefined,
+        )
     }
 
     if (patch.sort !== undefined) {
@@ -240,6 +385,10 @@ export function useTableAi<
     const excludedChipKeys = shallowRef<ReadonlySet<string>>(new Set())
     const previousStateSnapshot = shallowRef<TableQueryState | null>(null)
     const previousRowDrillDownSnapshot = shallowRef<RowDrillDownUndoSnapshot<TCells> | null>(null)
+    const previousChartSnapshot = shallowRef<AiChartSnapshot | null>(null)
+    const stagedChartFilters = shallowRef<Record<string, FilterValue>>({})
+    const chartPreviewStatus = shallowRef<'idle' | 'loading' | 'error'>('idle')
+    const chartPreviewOverride = shallowRef<AiChartResolveResponse | null>(null)
     const lastAppliedExplanation = shallowRef<string | null>(null)
     const lastAppliedDrillDownSummary = shallowRef<RowDrillDownAppliedSummary | null>(null)
     const queryError = shallowRef<string | null>(null)
@@ -262,18 +411,28 @@ export function useTableAi<
     const lastAppliedTriageChipId = shallowRef<string | null>(null)
     const triageHandoffNotice = shallowRef<string | null>(null)
 
+    const diagnosticStatus = shallowRef<AiAsyncStatus>('idle')
+    const diagnosticResult = shallowRef<AiDiagnosticResponse | null>(null)
+    const diagnosticError = shallowRef<string | null>(null)
+    const diagnosticErrorDetail = shallowRef<string | null>(null)
+
     let lastProposalMergeMode: 'merge' | 'replace' | null = null
     let queryController: AbortController | null = null
+    let previewController: AbortController | null = null
     let summaryController: AbortController | null = null
     let importController: AbortController | null = null
     let triageController: AbortController | null = null
     let handoffController: AbortController | null = null
+    let diagnosticController: AbortController | null = null
+    const resolveControllers = new Map<string, { controller: AbortController; seq: number }>()
     let querySeq = 0
+    let previewSeq = 0
     let summarySeq = 0
     let importSeq = 0
     let applySeq = 0
     let triageSeq = 0
     let handoffSeq = 0
+    let diagnosticSeq = 0
 
     const linkedTargetTables = computed<readonly string[]>(
         () => options.getLinkedTargetTables?.() ?? [],
@@ -307,6 +466,15 @@ export function useTableAi<
         () => canQuery.value || canRowDrillDown.value,
     )
 
+    const canChartComposer = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            canQuery.value &&
+                s.ai?.chart_composer &&
+                s.capabilities.ai_chart_composer &&
+                options.endpoints.value.ai_chart_resolve,
+        )
+    })
     const canSummarize = computed<boolean>(() => {
         const s = options.schema.value
         return Boolean(
@@ -340,6 +508,17 @@ export function useTableAi<
         )
     })
 
+    const canDiagnose = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            s.ai !== null &&
+                s.ai !== undefined &&
+                s.ai.diagnostics &&
+                s.capabilities.ai_diagnostics &&
+                options.endpoints.value.ai_diagnose,
+        )
+    })
+
     function formatAiError(err: unknown): string {
         const s = options.schema.value
         const t = options.pluginTranslator
@@ -369,6 +548,9 @@ export function useTableAi<
             if (err.status === 503 || err.code === 'ai_driver_unavailable') {
                 return translate(s, t, 'ai.unavailable')
             }
+            if (err.status === 504 || err.code === 'query_timeout') {
+                return translate(s, t, 'ai.diagnostics_timeout')
+            }
             return translate(s, t, 'errors.generic')
         }
 
@@ -389,6 +571,22 @@ export function useTableAi<
             queryController.abort()
             queryController = null
         }
+    }
+
+    function abortPreviewRequest(): void {
+        previewSeq++
+        if (previewController !== null) {
+            previewController.abort()
+            previewController = null
+        }
+    }
+
+    function abortAllChartResolves(): void {
+        for (const entry of resolveControllers.values()) {
+            entry.seq++
+            entry.controller.abort()
+        }
+        resolveControllers.clear()
     }
 
     function abortSummaryRequest(): void {
@@ -423,6 +621,14 @@ export function useTableAi<
         }
     }
 
+    function abortDiagnosticRequest(): void {
+        diagnosticSeq++
+        if (diagnosticController !== null) {
+            diagnosticController.abort()
+            diagnosticController = null
+        }
+    }
+
     function commitAppliedAiPatch(
         patch: AiQueryPatch,
         applyOptions: {
@@ -433,6 +639,7 @@ export function useTableAi<
         },
     ): void {
         applySeq++
+        abortPreviewRequest()
         const currentState = options.queryState.value
         const snapshot = cloneQueryState(currentState)
         const defaultTab = options.schema.value.tabs[0]?.key ?? null
@@ -448,11 +655,15 @@ export function useTableAi<
 
         previousStateSnapshot.value = snapshot
         previousRowDrillDownSnapshot.value = null
+        previousChartSnapshot.value = null
         lastAppliedExplanation.value = applyOptions.explanation
         lastAppliedDrillDownSummary.value = null
         lastAppliedTriageChipId.value = applyOptions.triageChipId
         triageHandoffNotice.value = null
         proposal.value = null
+        chartPreviewOverride.value = null
+        chartPreviewStatus.value = 'idle'
+        stagedChartFilters.value = {}
         excludedChipKeys.value = new Set()
         queryError.value = null
         queryErrorDetail.value = null
@@ -460,7 +671,6 @@ export function useTableAi<
 
         options.applyQueryState(appliedPatch)
     }
-
     async function submitAiQuery(
         rawPrompt: string,
         requestOptions?: { mergeMode?: 'merge' | 'replace' | undefined },
@@ -473,6 +683,7 @@ export function useTableAi<
         }
 
         abortQueryRequest()
+        abortPreviewRequest()
         const seq = querySeq
         const controller = new AbortController()
         queryController = controller
@@ -485,6 +696,9 @@ export function useTableAi<
         queryError.value = null
         queryErrorDetail.value = null
         excludedChipKeys.value = new Set()
+        chartPreviewOverride.value = null
+        chartPreviewStatus.value = 'idle'
+        stagedChartFilters.value = {}
 
         const linkedTables = linkedTargetTables.value.slice(0, 10)
         const body: AiQueryRequestPayload = {
@@ -510,6 +724,9 @@ export function useTableAi<
 
             queryController = null
             proposal.value = response.data
+            chartPreviewOverride.value = null
+            chartPreviewStatus.value = 'idle'
+            stagedChartFilters.value = {}
             excludedChipKeys.value = new Set()
             queryError.value = null
             queryErrorDetail.value = null
@@ -524,9 +741,138 @@ export function useTableAi<
             const errObj = err instanceof Error ? err : new Error(String(err))
             const primaryMessage = formatAiError(err)
             proposal.value = null
+            chartPreviewOverride.value = null
+            chartPreviewStatus.value = 'idle'
+            stagedChartFilters.value = {}
             queryError.value = primaryMessage
             queryErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
             queryStatus.value = 'error'
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    async function resolveChartForState(
+        spec: AiChartProposalSpec,
+        state: Partial<TableQueryState>,
+    ): Promise<AiChartResolveResponse | null> {
+        const endpoint = options.endpoints.value.ai_chart_resolve
+        if (!canChartComposer.value || !endpoint) {
+            return null
+        }
+
+        const existing = resolveControllers.get(spec.key)
+        const nextSeq = (existing?.seq ?? 0) + 1
+        existing?.controller.abort()
+
+        const controller = new AbortController()
+        resolveControllers.set(spec.key, { controller, seq: nextSeq })
+
+        const body: AiChartResolveRequestPayload = {
+            spec: toWireChartSpec(spec),
+            state,
+        }
+
+        try {
+            const response = await options.httpClient.request<AiChartResolveResponse>({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            const latest = resolveControllers.get(spec.key)
+            if (!latest || latest.seq !== nextSeq || controller.signal.aborted) {
+                return null
+            }
+
+            resolveControllers.delete(spec.key)
+            return response.data
+        } catch (err) {
+            const latest = resolveControllers.get(spec.key)
+            if (isAbortError(err) || !latest || latest.seq !== nextSeq || controller.signal.aborted) {
+                return null
+            }
+
+            resolveControllers.delete(spec.key)
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    async function updateProposedChartSpec(
+        patch: Partial<AiChartResolveRequestPayload['spec']>,
+        filterOverride?: Record<string, FilterValue>,
+    ): Promise<AiChartResolveResponse | null> {
+        const currentProposal = proposal.value
+        const currentSpec =
+            chartPreviewOverride.value?.chart_proposal ?? currentProposal?.chart_proposal ?? null
+        const endpoint = options.endpoints.value.ai_chart_resolve
+        if (!currentProposal || !currentSpec || !canChartComposer.value || !endpoint) {
+            return null
+        }
+
+        if (filterOverride !== undefined) {
+            const nextStaged: Record<string, FilterValue> = { ...stagedChartFilters.value }
+            for (const [key, value] of Object.entries(filterOverride)) {
+                if (value === null || isEmptyFilterValue(value)) {
+                    delete nextStaged[key]
+                } else {
+                    nextStaged[key] = value
+                }
+            }
+            stagedChartFilters.value = nextStaged
+        }
+
+        abortPreviewRequest()
+        const seq = previewSeq
+        const controller = new AbortController()
+        previewController = controller
+        chartPreviewStatus.value = 'loading'
+
+        const mergeMode =
+            lastProposalMergeMode ?? options.schema.value.ai?.merge_mode ?? 'merge'
+        const defaultTab = options.schema.value.tabs[0]?.key ?? null
+        const candidateState = buildCandidateState(
+            currentProposal,
+            options.queryState.value,
+            excludedChipKeys.value,
+            mergeMode,
+            options.schema.value.default_sort,
+            defaultTab,
+            stagedChartFilters.value,
+        )
+
+        const body: AiChartResolveRequestPayload = {
+            spec: toWireChartSpec(currentSpec, patch),
+            state: candidateState,
+        }
+
+        try {
+            const response = await options.httpClient.request<AiChartResolveResponse>({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            if (seq !== previewSeq || controller.signal.aborted) {
+                return null
+            }
+
+            previewController = null
+            chartPreviewOverride.value = response.data
+            chartPreviewStatus.value = 'idle'
+            return response.data
+        } catch (err) {
+            if (isAbortError(err) || seq !== previewSeq || controller.signal.aborted) {
+                return null
+            }
+
+            previewController = null
+            chartPreviewStatus.value = 'error'
+            const errObj = err instanceof Error ? err : new Error(String(err))
             options.onError?.(errObj)
             return null
         }
@@ -540,6 +886,19 @@ export function useTableAi<
             next.add(chipKey)
         }
         excludedChipKeys.value = next
+
+        const currentProposal = proposal.value
+        const effectiveSpec =
+            chartPreviewOverride.value?.chart_proposal ?? currentProposal?.chart_proposal ?? null
+        if (!currentProposal || !effectiveSpec || !canChartComposer.value || chipKey.startsWith('chart:')) {
+            return
+        }
+
+        const chartChip = currentProposal.applied_chips.find((chip) => chip.type === 'chart')
+        const chartChipKey = chartChip ? buildProposalChipKey(chartChip) : `chart:${effectiveSpec.key}`
+        if (!next.has(chartChipKey)) {
+            void updateProposedChartSpec({})
+        }
     }
 
     async function applyAiProposal(): Promise<void> {
@@ -548,15 +907,16 @@ export function useTableAi<
             return
         }
 
-        const hasPatchEntries = Object.values(currentProposal.patch).some(
-            (val) => val !== undefined,
+        const excluded = excludedChipKeys.value
+        const stagedFilters = stagedChartFilters.value
+        const hasStagedFilters = Object.keys(stagedFilters).length > 0
+        const hasNonChartChip = currentProposal.applied_chips.some(
+            (chip) => chip.type !== 'chart' && !excluded.has(buildProposalChipKey(chip)),
         )
-        const hasQueryChanges =
-            currentProposal.applied_chips.length > 0
-                ? currentProposal.applied_chips.some(
-                      (chip) => !excludedChipKeys.value.has(buildProposalChipKey(chip)),
-                  )
-                : hasPatchEntries
+        const hasUnchippedPatch =
+            currentProposal.applied_chips.every((chip) => chip.type === 'chart') &&
+            hasNonEmptyQueryPatch(currentProposal.patch)
+        const hasEffectiveQueryPatch = hasNonChartChip || hasStagedFilters || hasUnchippedPatch
 
         const drillDownProposal = currentProposal.row_drill_down ?? null
         const drillDownTarget =
@@ -564,27 +924,53 @@ export function useTableAi<
                 ? drillDownProposal.target
                 : null
 
-        if (!hasQueryChanges && drillDownTarget === null) {
+        const effectiveSpec =
+            chartPreviewOverride.value?.chart_proposal ?? currentProposal.chart_proposal ?? null
+        const effectivePreview =
+            chartPreviewOverride.value?.chart_preview ?? currentProposal.chart_preview ?? null
+        const chartChip = currentProposal.applied_chips.find((chip) => chip.type === 'chart')
+        const isChartExcluded = chartChip
+            ? excluded.has(buildProposalChipKey(chartChip))
+            : effectiveSpec
+              ? excluded.has(`chart:${effectiveSpec.key}`)
+              : false
+        const activeChartEntry: ComposedAiChartEntry | null =
+            effectiveSpec &&
+            effectivePreview &&
+            !isChartExcluded &&
+            effectivePreview.currency_status !== 'blocked'
+                ? { spec: effectiveSpec, preview: effectivePreview }
+                : null
+
+        if (!hasEffectiveQueryPatch && drillDownTarget === null && activeChartEntry === null) {
             return
         }
 
         const currentSeq = ++applySeq
+        abortPreviewRequest()
         const currentState = options.queryState.value
-        const snapshot = hasQueryChanges ? cloneQueryState(currentState) : null
+        const stateSnapshot = cloneQueryState(currentState)
         const mergeMode =
             lastProposalMergeMode ?? options.schema.value.ai?.merge_mode ?? 'merge'
         const defaultTab = options.schema.value.tabs[0]?.key ?? null
 
-        const appliedPatch = snapshot
-            ? buildAppliedPatch(
-                  currentProposal.patch,
-                  snapshot,
-                  excludedChipKeys.value,
-                  mergeMode,
-                  options.schema.value.default_sort,
-                  defaultTab,
-              )
-            : null
+        let appliedPatch: Partial<TableQueryState> | null = null
+        if (hasEffectiveQueryPatch) {
+            appliedPatch = buildAppliedPatch(
+                currentProposal.patch,
+                stateSnapshot,
+                excluded,
+                mergeMode,
+                options.schema.value.default_sort,
+                defaultTab,
+            )
+            if (hasStagedFilters) {
+                appliedPatch.filters = cleanFilterMap({
+                    ...(appliedPatch.filters ?? stateSnapshot.filters),
+                    ...stagedFilters,
+                })
+            }
+        }
 
         const drillDownSnapshot =
             drillDownTarget !== null
@@ -595,8 +981,31 @@ export function useTableAi<
             ? drillDownTarget.linked_tables.map((entry) => entry.label)
             : []
 
-        previousStateSnapshot.value = snapshot
+        let nextChartSnapshot: AiChartSnapshot | null = null
+        let capturedPrevCharts: AiChartSnapshot | null = null
+        if (activeChartEntry !== null && options.getChartSnapshot && options.applyChartSnapshot) {
+            const prior = options.getChartSnapshot()
+            capturedPrevCharts = {
+                composedCharts: [...prior.composedCharts],
+                isChartsExpanded: prior.isChartsExpanded,
+            }
+            const withoutDup = prior.composedCharts.filter(
+                (entry) => entry.spec.key !== activeChartEntry.spec.key,
+            )
+            const combined = [...withoutDup, activeChartEntry]
+            const bounded =
+                combined.length > MAX_COMPOSED_CHARTS
+                    ? combined.slice(combined.length - MAX_COMPOSED_CHARTS)
+                    : combined
+            nextChartSnapshot = {
+                composedCharts: bounded,
+                isChartsExpanded: true,
+            }
+        }
+
+        previousStateSnapshot.value = hasEffectiveQueryPatch ? stateSnapshot : null
         previousRowDrillDownSnapshot.value = drillDownSnapshot
+        previousChartSnapshot.value = capturedPrevCharts
         lastAppliedExplanation.value = currentProposal.explanation
         lastAppliedDrillDownSummary.value =
             drillDownTarget !== null && drillDownProposal !== null
@@ -616,6 +1025,9 @@ export function useTableAi<
         lastAppliedTriageChipId.value = null
         triageHandoffNotice.value = null
         proposal.value = null
+        chartPreviewOverride.value = null
+        chartPreviewStatus.value = 'idle'
+        stagedChartFilters.value = {}
         excludedChipKeys.value = new Set()
         queryError.value = null
         queryErrorDetail.value = null
@@ -623,6 +1035,9 @@ export function useTableAi<
 
         if (appliedPatch !== null) {
             options.applyQueryState(appliedPatch)
+        }
+        if (nextChartSnapshot !== null && options.applyChartSnapshot) {
+            options.applyChartSnapshot(nextChartSnapshot)
         }
 
         if (drillDownTarget !== null && drillDownProposal !== null && options.executeRowDrillDown) {
@@ -659,12 +1074,18 @@ export function useTableAi<
 
     function discardAiProposal(): void {
         abortQueryRequest()
+        abortPreviewRequest()
         proposal.value = null
+        chartPreviewOverride.value = null
+        chartPreviewStatus.value = 'idle'
+        stagedChartFilters.value = {}
         excludedChipKeys.value = new Set()
         queryError.value = null
         queryErrorDetail.value = null
         queryStatus.value =
-            previousStateSnapshot.value !== null || previousRowDrillDownSnapshot.value !== null
+            previousStateSnapshot.value !== null ||
+            previousRowDrillDownSnapshot.value !== null ||
+            previousChartSnapshot.value !== null
                 ? 'applied'
                 : 'idle'
     }
@@ -672,11 +1093,13 @@ export function useTableAi<
     function undoLastAiQuery(): void {
         const snapshot = previousStateSnapshot.value
         const drillDownSnapshot = previousRowDrillDownSnapshot.value
-        if (!snapshot && !drillDownSnapshot) {
+        const chartSnapshot = previousChartSnapshot.value
+        if (!snapshot && !drillDownSnapshot && !chartSnapshot) {
             return
         }
 
         applySeq++
+        abortPreviewRequest()
 
         let restored: TableQueryState | null = null
         if (snapshot) {
@@ -695,11 +1118,15 @@ export function useTableAi<
 
         previousStateSnapshot.value = null
         previousRowDrillDownSnapshot.value = null
+        previousChartSnapshot.value = null
         lastAppliedExplanation.value = null
         lastAppliedDrillDownSummary.value = null
         lastAppliedTriageChipId.value = null
         triageHandoffNotice.value = null
         proposal.value = null
+        chartPreviewOverride.value = null
+        chartPreviewStatus.value = 'idle'
+        stagedChartFilters.value = {}
         excludedChipKeys.value = new Set()
         queryError.value = null
         queryErrorDetail.value = null
@@ -710,6 +1137,12 @@ export function useTableAi<
         }
         if (restored) {
             options.applyQueryState(restored)
+        }
+        if (chartSnapshot && options.applyChartSnapshot) {
+            options.applyChartSnapshot({
+                composedCharts: [...chartSnapshot.composedCharts],
+                isChartsExpanded: chartSnapshot.isChartsExpanded,
+            })
         }
     }
 
@@ -1033,19 +1466,198 @@ export function useTableAi<
         triageStatus.value = 'idle'
     }
 
+    async function executeDiagnosticRequest(
+        body: AiDiagnosticRequestPayload,
+    ): Promise<AiDiagnosticResponse | null> {
+        const endpoint = options.endpoints.value.ai_diagnose
+        if (!canDiagnose.value || !endpoint) {
+            return null
+        }
+
+        abortDiagnosticRequest()
+        const seq = diagnosticSeq
+        const controller = new AbortController()
+        diagnosticController = controller
+
+        diagnosticStatus.value = 'loading'
+        diagnosticError.value = null
+        diagnosticErrorDetail.value = null
+
+        try {
+            const response = await options.httpClient.request<AiDiagnosticResponse>({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            if (seq !== diagnosticSeq || controller.signal.aborted) {
+                return null
+            }
+
+            diagnosticController = null
+            diagnosticResult.value = response.data
+            diagnosticError.value = null
+            diagnosticErrorDetail.value = null
+            diagnosticStatus.value = 'ready'
+            return response.data
+        } catch (err) {
+            if (isAbortError(err) || seq !== diagnosticSeq || controller.signal.aborted) {
+                return null
+            }
+
+            diagnosticController = null
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err)
+            diagnosticResult.value = null
+            diagnosticError.value = primaryMessage
+            diagnosticErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            diagnosticStatus.value = 'error'
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    async function diagnoseMissingRecord(
+        promptOrLookup: string | AiDiagnosticLookupClause[],
+    ): Promise<AiDiagnosticResponse | null> {
+        if (typeof promptOrLookup === 'string') {
+            const trimmed = promptOrLookup.trim()
+            if (trimmed === '') {
+                return null
+            }
+            return executeDiagnosticRequest({
+                mode: 'missing_record',
+                prompt: trimmed,
+                state: toNonPaginatedQueryState(options.queryState.value),
+            })
+        }
+
+        if (promptOrLookup.length === 0) {
+            return null
+        }
+
+        return executeDiagnosticRequest({
+            mode: 'missing_record',
+            lookup: promptOrLookup,
+            state: toNonPaginatedQueryState(options.queryState.value),
+        })
+    }
+
+    async function diagnoseActionEligibility(params: {
+        rowKeys: string[]
+        actionKey?: string | null | undefined
+        actionScope?: AiDiagnosticActionScope | null | undefined
+        prompt?: string | null | undefined
+        selectAllMatching?: boolean | undefined
+    }): Promise<AiDiagnosticResponse | null> {
+        const trimmedPrompt = params.prompt?.trim() ?? ''
+        if (params.rowKeys.length === 0 && trimmedPrompt === '') {
+            return null
+        }
+
+        const body: AiDiagnosticRequestPayload = {
+            mode: 'action_eligibility',
+            row_keys: params.rowKeys,
+            state: toNonPaginatedQueryState(options.queryState.value),
+            ...(params.actionKey !== undefined && params.actionKey !== null
+                ? { action_key: params.actionKey }
+                : {}),
+            ...(params.actionScope !== undefined && params.actionScope !== null
+                ? { action_scope: params.actionScope }
+                : {}),
+            ...(trimmedPrompt !== '' ? { prompt: trimmedPrompt } : {}),
+            ...(params.selectAllMatching !== undefined
+                ? { select_all_matching: params.selectAllMatching }
+                : {}),
+        }
+
+        return executeDiagnosticRequest(body)
+    }
+
+    async function diagnosePrompt(
+        rawPrompt: string,
+        selectedRowKeys?: string[],
+    ): Promise<AiDiagnosticResponse | null> {
+        prompt.value = rawPrompt
+        const trimmed = rawPrompt.trim()
+        const hasRowKeys = Boolean(selectedRowKeys && selectedRowKeys.length > 0)
+        if (trimmed === '' && !hasRowKeys) {
+            return null
+        }
+
+        const body: AiDiagnosticRequestPayload = {
+            state: toNonPaginatedQueryState(options.queryState.value),
+            ...(trimmed !== '' ? { prompt: trimmed } : {}),
+            ...(hasRowKeys && selectedRowKeys ? { row_keys: selectedRowKeys } : {}),
+        }
+
+        return executeDiagnosticRequest(body)
+    }
+
+    function applyDiagnosticRemediation(remediation: AiDiagnosticRemediation): void {
+        diagnosticError.value = null
+        diagnosticErrorDetail.value = null
+
+        if (remediation.kind === 'query_patch' && remediation.query_patch !== null) {
+            applySeq++
+            abortPreviewRequest()
+            const snapshot = cloneQueryState(options.queryState.value)
+            const nextPatch = buildDiagnosticQueryPatch(remediation.query_patch, snapshot)
+
+            previousStateSnapshot.value = snapshot
+            previousRowDrillDownSnapshot.value = null
+            previousChartSnapshot.value = null
+            lastAppliedExplanation.value = remediation.label
+            lastAppliedDrillDownSummary.value = null
+            lastAppliedTriageChipId.value = null
+            triageHandoffNotice.value = null
+            proposal.value = null
+            chartPreviewOverride.value = null
+            chartPreviewStatus.value = 'idle'
+            stagedChartFilters.value = {}
+            excludedChipKeys.value = new Set()
+            queryError.value = null
+            queryErrorDetail.value = null
+            queryStatus.value = 'applied'
+
+            options.applyQueryState(nextPatch)
+            return
+        }
+
+        if (remediation.kind === 'selection_patch' && remediation.selection_patch !== null) {
+            options.applySelectionPatch?.(remediation.selection_patch)
+        }
+    }
+
+    function clearDiagnostics(): void {
+        abortDiagnosticRequest()
+        diagnosticResult.value = null
+        diagnosticError.value = null
+        diagnosticErrorDetail.value = null
+        diagnosticStatus.value = 'idle'
+    }
+
     function cancelAiRequests(): void {
         abortQueryRequest()
+        abortPreviewRequest()
+        abortAllChartResolves()
         abortSummaryRequest()
         abortImportRequest()
         abortTriageRequest()
         abortHandoffRequest()
+        abortDiagnosticRequest()
 
+        if (chartPreviewStatus.value === 'loading') {
+            chartPreviewStatus.value = 'idle'
+        }
         if (queryStatus.value === 'loading') {
             queryStatus.value =
                 proposal.value !== null
                     ? 'proposal'
                     : previousStateSnapshot.value !== null ||
-                        previousRowDrillDownSnapshot.value !== null
+                        previousRowDrillDownSnapshot.value !== null ||
+                        previousChartSnapshot.value !== null
                       ? 'applied'
                       : 'idle'
         }
@@ -1058,6 +1670,9 @@ export function useTableAi<
         if (triageStatus.value === 'loading') {
             triageStatus.value = triage.value !== null ? 'ready' : 'idle'
         }
+        if (diagnosticStatus.value === 'loading') {
+            diagnosticStatus.value = diagnosticResult.value !== null ? 'ready' : 'idle'
+        }
     }
 
     onScopeDispose(() => {
@@ -1068,9 +1683,11 @@ export function useTableAi<
         canQuery,
         canRowDrillDown,
         canOpenAssistant,
+        canChartComposer,
         canSummarize,
         canImportAssist,
         canTriageApprovals,
+        canDiagnose,
         linkedTargetTables,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
         prompt: prompt as Readonly<Ref<string>>,
@@ -1080,6 +1697,10 @@ export function useTableAi<
         previousRowDrillDownSnapshot: previousRowDrillDownSnapshot as Readonly<
             Ref<RowDrillDownUndoSnapshot<TCells> | null>
         >,
+        previousChartSnapshot: previousChartSnapshot as Readonly<Ref<AiChartSnapshot | null>>,
+        stagedChartFilters: stagedChartFilters as Readonly<Ref<Record<string, FilterValue>>>,
+        chartPreviewStatus: chartPreviewStatus as Readonly<Ref<'idle' | 'loading' | 'error'>>,
+        chartPreviewOverride: chartPreviewOverride as Readonly<Ref<AiChartResolveResponse | null>>,
         lastAppliedExplanation: lastAppliedExplanation as Readonly<Ref<string | null>>,
         lastAppliedDrillDownSummary: lastAppliedDrillDownSummary as Readonly<
             Ref<RowDrillDownAppliedSummary | null>
@@ -1100,12 +1721,18 @@ export function useTableAi<
         triageErrorDetail: triageErrorDetail as Readonly<Ref<string | null>>,
         lastAppliedTriageChipId: lastAppliedTriageChipId as Readonly<Ref<string | null>>,
         triageHandoffNotice: triageHandoffNotice as Readonly<Ref<string | null>>,
+        diagnosticStatus: diagnosticStatus as Readonly<Ref<AiAsyncStatus>>,
+        diagnosticResult: diagnosticResult as Readonly<Ref<AiDiagnosticResponse | null>>,
+        diagnosticError: diagnosticError as Readonly<Ref<string | null>>,
+        diagnosticErrorDetail: diagnosticErrorDetail as Readonly<Ref<string | null>>,
         setPrompt,
         submitAiQuery,
         toggleProposalChip,
         applyAiProposal,
         discardAiProposal,
         undoLastAiQuery,
+        updateProposedChartSpec,
+        resolveChartForState,
         requestAiSummary,
         clearAiSummary,
         requestAiImportAssist,
@@ -1114,8 +1741,13 @@ export function useTableAi<
         applyApprovalTriageChip,
         handoffApprovalTriageToBulkReview,
         clearApprovalTriage,
+        diagnoseMissingRecord,
+        diagnoseActionEligibility,
+        diagnosePrompt,
+        applyDiagnosticRemediation,
+        clearDiagnostics,
         cancelAiRequests,
     }
 }
 
-export { buildProposalChipKey }
+export { buildProposalChipKey, hasNonEmptyQueryPatch }

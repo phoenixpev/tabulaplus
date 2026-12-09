@@ -9,6 +9,8 @@ use PHPUnit\Framework\Assert;
 use RuntimeException;
 use Tabula\Ai\DTO\AiApprovalTriageDriverResponse;
 use Tabula\Ai\DTO\AiApprovalTriageRequest;
+use Tabula\Ai\DTO\AiDiagnosticIntentDriverResponse;
+use Tabula\Ai\DTO\AiDiagnosticIntentRequest;
 use Tabula\Ai\DTO\AiImportAssistDriverResponse;
 use Tabula\Ai\DTO\AiImportAssistRequest;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
@@ -17,13 +19,14 @@ use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
+use Tabula\Contracts\DiagnosticsAiDriver;
 use Tabula\Contracts\TableAiApprovalTriageDriver;
 use Throwable;
 
 /**
- * Deterministic in-memory test double for TableAiDriver with fluent stubbing, request recording, and privacy assertions.
+ * Deterministic in-memory test double for TableAiDriver, TableAiApprovalTriageDriver, and DiagnosticsAiDriver with fluent stubbing, request recording, and privacy assertions.
  */
-final class ArrayFakeAiDriver implements TableAiApprovalTriageDriver
+final class ArrayFakeAiDriver implements DiagnosticsAiDriver, TableAiApprovalTriageDriver
 {
     private AiQueryDriverResponse|Closure|null $queryResponder = null;
 
@@ -32,6 +35,11 @@ final class ArrayFakeAiDriver implements TableAiApprovalTriageDriver
     private AiImportAssistDriverResponse|Closure|null $importAssistResponder = null;
 
     private AiApprovalTriageDriverResponse|Closure|null $approvalTriageResponder = null;
+
+    private AiDiagnosticIntentDriverResponse|Closure|null $diagnosticResponder = null;
+
+    /** @var list<AiDiagnosticIntentDriverResponse|Closure> */
+    private array $diagnosticQueue = [];
 
     private ?Throwable $globalFailure = null;
 
@@ -49,6 +57,9 @@ final class ArrayFakeAiDriver implements TableAiApprovalTriageDriver
 
     /** @var list<AiApprovalTriageRequest> */
     private array $recordedApprovalTriages = [];
+
+    /** @var list<AiDiagnosticIntentRequest> */
+    private array $recordedDiagnostics = [];
 
     /**
      * @param  AiQueryDriverResponse|Closure(AiQueryRequest): (AiQueryDriverResponse|array<string, mixed>)|array<string, mixed>  $response
@@ -134,6 +145,45 @@ final class ArrayFakeAiDriver implements TableAiApprovalTriageDriver
         return $this->respondWithApprovalTriage($response);
     }
 
+    /**
+     * @param  AiDiagnosticIntentDriverResponse|Closure(AiDiagnosticIntentRequest): (AiDiagnosticIntentDriverResponse|array<string, mixed>)|array<string, mixed>  $response
+     */
+    public function respondWithDiagnostics(AiDiagnosticIntentDriverResponse|Closure|array $response): self
+    {
+        unset($this->capabilityFailures['diagnostics']);
+        $this->globalFailure = null;
+        $this->diagnosticQueue = [];
+
+        if ($response instanceof AiDiagnosticIntentDriverResponse || $response instanceof Closure) {
+            $this->diagnosticResponder = $response;
+
+            return $this;
+        }
+
+        $this->diagnosticResponder = $this->normalizeDiagnosticResponse($response);
+
+        return $this;
+    }
+
+    /**
+     * @param  AiDiagnosticIntentDriverResponse|Closure(AiDiagnosticIntentRequest): (AiDiagnosticIntentDriverResponse|array<string, mixed>)|array<string, mixed>  $response
+     */
+    public function queueDiagnosticIntent(AiDiagnosticIntentDriverResponse|Closure|array $response): self
+    {
+        unset($this->capabilityFailures['diagnostics']);
+        $this->globalFailure = null;
+
+        if ($response instanceof AiDiagnosticIntentDriverResponse || $response instanceof Closure) {
+            $this->diagnosticQueue[] = $response;
+
+            return $this;
+        }
+
+        $this->diagnosticQueue[] = $this->normalizeDiagnosticResponse($response);
+
+        return $this;
+    }
+
     public function failWith(Throwable|string $exception, ?string $capability = null): self
     {
         $throwable = is_string($exception) ? new RuntimeException($exception) : $exception;
@@ -155,12 +205,15 @@ final class ArrayFakeAiDriver implements TableAiApprovalTriageDriver
         $this->summaryResponder = null;
         $this->importAssistResponder = null;
         $this->approvalTriageResponder = null;
+        $this->diagnosticResponder = null;
+        $this->diagnosticQueue = [];
         $this->globalFailure = null;
         $this->capabilityFailures = [];
         $this->recordedQueries = [];
         $this->recordedSummaries = [];
         $this->recordedImportAssists = [];
         $this->recordedApprovalTriages = [];
+        $this->recordedDiagnostics = [];
 
         return $this;
     }
@@ -263,6 +316,45 @@ final class ArrayFakeAiDriver implements TableAiApprovalTriageDriver
         );
     }
 
+    public function extractDiagnosticIntent(AiDiagnosticIntentRequest $request): AiDiagnosticIntentDriverResponse
+    {
+        $this->recordedDiagnostics[] = $request;
+        $this->throwIfFailing('diagnostics');
+
+        if ($this->diagnosticQueue !== []) {
+            $queued = array_shift($this->diagnosticQueue);
+
+            if ($queued instanceof Closure) {
+                $result = $queued($request);
+
+                return $result instanceof AiDiagnosticIntentDriverResponse
+                    ? $result
+                    : $this->normalizeDiagnosticResponse(is_array($result) ? $result : []);
+            }
+
+            if ($queued instanceof AiDiagnosticIntentDriverResponse) {
+                return $queued;
+            }
+        }
+
+        if ($this->diagnosticResponder instanceof Closure) {
+            $result = ($this->diagnosticResponder)($request);
+
+            return $result instanceof AiDiagnosticIntentDriverResponse
+                ? $result
+                : $this->normalizeDiagnosticResponse(is_array($result) ? $result : []);
+        }
+
+        if ($this->diagnosticResponder instanceof AiDiagnosticIntentDriverResponse) {
+            return $this->diagnosticResponder;
+        }
+
+        return new AiDiagnosticIntentDriverResponse(
+            mode: $request->requestedMode ?? 'missing_record',
+            confidence: 0.0,
+        );
+    }
+
     /**
      * @return list<AiQueryRequest>
      */
@@ -303,6 +395,22 @@ final class ArrayFakeAiDriver implements TableAiApprovalTriageDriver
         return $this->recordedApprovalTriages;
     }
 
+    /**
+     * @return list<AiDiagnosticIntentRequest>
+     */
+    public function recordedDiagnostics(): array
+    {
+        return $this->recordedDiagnostics;
+    }
+
+    /**
+     * @return list<AiDiagnosticIntentRequest>
+     */
+    public function recordedDiagnosticRequests(): array
+    {
+        return $this->recordedDiagnostics;
+    }
+
     public function lastQueryRequest(): ?AiQueryRequest
     {
         return $this->recordedQueries === [] ? null : $this->recordedQueries[array_key_last($this->recordedQueries)];
@@ -321,6 +429,11 @@ final class ArrayFakeAiDriver implements TableAiApprovalTriageDriver
     public function lastApprovalTriageRequest(): ?AiApprovalTriageRequest
     {
         return $this->recordedApprovalTriages === [] ? null : $this->recordedApprovalTriages[array_key_last($this->recordedApprovalTriages)];
+    }
+
+    public function lastDiagnosticRequest(): ?AiDiagnosticIntentRequest
+    {
+        return $this->recordedDiagnostics === [] ? null : $this->recordedDiagnostics[array_key_last($this->recordedDiagnostics)];
     }
 
     /**
@@ -354,13 +467,24 @@ final class ArrayFakeAiDriver implements TableAiApprovalTriageDriver
 
     public function assertNoRowDataSent(): self
     {
-        Assert::assertNotEmpty($this->recordedSummaries, 'Expected at least one AI summary request to be recorded.');
+        Assert::assertTrue(
+            $this->recordedSummaries !== [] || $this->recordedDiagnostics !== [],
+            'Expected at least one AI summary or diagnostic request to be recorded.',
+        );
 
         foreach ($this->recordedSummaries as $summaryRequest) {
             Assert::assertSame([], $summaryRequest->sampleRows, 'Expected zero raw sample rows to be sent to AI driver.');
 
             foreach ($summaryRequest->aggregates->groups as $group) {
                 Assert::assertArrayNotHasKey('rows', $group, 'Expected group aggregates to never include raw rows.');
+            }
+        }
+
+        foreach ($this->recordedDiagnostics as $diagRequest) {
+            $payload = $diagRequest->toArray();
+
+            foreach (['rows', 'sample_rows', 'row_data', 'records'] as $forbiddenKey) {
+                Assert::assertArrayNotHasKey($forbiddenKey, $payload, "Diagnostic request must never contain [{$forbiddenKey}].");
             }
         }
 
@@ -441,6 +565,24 @@ final class ArrayFakeAiDriver implements TableAiApprovalTriageDriver
         return $this;
     }
 
+    public function assertChartColumnExcludedFromSchema(string $columnKey): self
+    {
+        $schemas = $this->recordedSchemas();
+        Assert::assertNotEmpty($schemas, 'Expected at least one AI query or summary request to be recorded.');
+
+        foreach ($schemas as $schema) {
+            foreach ($schema->chartDimensions as $dimension) {
+                Assert::assertNotSame($columnKey, $dimension['key'] ?? null, "Chart dimension [{$columnKey}] must be excluded from AI schema.");
+            }
+
+            foreach ($schema->chartMetrics as $metric) {
+                Assert::assertNotSame($columnKey, $metric['key'] ?? null, "Chart metric [{$columnKey}] must be excluded from AI schema.");
+            }
+        }
+
+        return $this;
+    }
+
     private function throwIfFailing(string $capability): void
     {
         if (isset($this->capabilityFailures[$capability])) {
@@ -471,6 +613,10 @@ final class ArrayFakeAiDriver implements TableAiApprovalTriageDriver
             $schemas[] = $req->schema;
         }
 
+        foreach ($this->recordedDiagnostics as $req) {
+            $schemas[] = $req->schema;
+        }
+
         return $schemas;
     }
 
@@ -479,19 +625,23 @@ final class ArrayFakeAiDriver implements TableAiApprovalTriageDriver
      */
     private function normalizeQueryResponse(array $data): AiQueryDriverResponse
     {
+        $rawChartProposal = $data['chart_proposal'] ?? ($data['chartProposal'] ?? null);
+        /** @var array<string, mixed>|null $chartProposal */
+        $chartProposal = is_array($rawChartProposal) ? $rawChartProposal : null;
+
         if (array_key_exists('proposed_state', $data)) {
             $proposedState = is_array($data['proposed_state']) ? $data['proposed_state'] : [];
-        } elseif (array_key_exists('row_drill_down', $data)) {
+        } else {
             $proposedState = array_diff_key($data, array_flip([
                 'row_drill_down',
+                'chart_proposal',
+                'chartProposal',
                 'explanation',
                 'confidence',
                 'ambiguities',
                 'usage',
                 'model',
             ]));
-        } else {
-            $proposedState = $data;
         }
 
         $explanation = is_string($data['explanation'] ?? null)
@@ -520,6 +670,7 @@ final class ArrayFakeAiDriver implements TableAiApprovalTriageDriver
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
             proposedRowDrillDown: $proposedRowDrillDown,
+            chartProposal: $chartProposal,
         );
     }
 
@@ -613,6 +764,46 @@ final class ArrayFakeAiDriver implements TableAiApprovalTriageDriver
             bullets: $bullets,
             priorityCallouts: $priorityCallouts,
             filterChips: $filterChips,
+            usage: $usage,
+            model: is_string($data['model'] ?? null) ? $data['model'] : null,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function normalizeDiagnosticResponse(array $data): AiDiagnosticIntentDriverResponse
+    {
+        $lookup = [];
+
+        if (is_array($data['lookup'] ?? null)) {
+            foreach ($data['lookup'] as $clause) {
+                if (! is_array($clause)) {
+                    continue;
+                }
+
+                $col = is_string($clause['column'] ?? null) ? trim($clause['column']) : '';
+                $op = is_string($clause['operator'] ?? null) ? strtolower(trim($clause['operator'])) : 'eq';
+                $val = is_scalar($clause['value'] ?? null) ? trim((string) $clause['value']) : '';
+
+                if ($col !== '' && $val !== '') {
+                    $lookup[] = [
+                        'column' => $col,
+                        'operator' => in_array($op, ['eq', 'contains', 'starts_with'], true) ? $op : 'eq',
+                        'value' => $val,
+                    ];
+                }
+            }
+        }
+
+        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+
+        return new AiDiagnosticIntentDriverResponse(
+            mode: is_string($data['mode'] ?? null) ? $data['mode'] : 'missing_record',
+            lookup: $lookup,
+            actionKey: is_string($data['action_key'] ?? null) && $data['action_key'] !== '' ? $data['action_key'] : null,
+            actionScope: is_string($data['action_scope'] ?? null) && $data['action_scope'] !== '' ? $data['action_scope'] : null,
+            confidence: is_numeric($data['confidence'] ?? null) ? (float) $data['confidence'] : 1.0,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
         );

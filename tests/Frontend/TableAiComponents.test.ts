@@ -18,6 +18,7 @@ import {
 } from '../../resources/js/testing'
 import type { TableHttpClient, TableHttpRequest, TableHttpResponse } from '../../resources/js/types/transport'
 import type {
+    AiDiagnosticResponse,
     AiImportAssistResponse,
     AiQueryProposalResponse,
     AiSummaryResponse,
@@ -137,8 +138,10 @@ describe('AI Assistant Vue Components & Lazy Chunking', () => {
         await flushPromises()
 
         expect(wrapper.find('[data-tabula-ai-query-trigger]').exists()).toBe(false)
+        expect(wrapper.find('[data-tabula-ai-diagnose-open]').exists()).toBe(false)
         expect(wrapper.find('[data-tabula-ai-summarize-trigger]').exists()).toBe(false)
         expect(wrapper.find('[data-tabula-ai-assistant-bar]').exists()).toBe(false)
+        expect(wrapper.find('[data-tabula-ai-diagnostics-panel]').exists()).toBe(false)
         expect(wrapper.find('[data-tabula-ai-summary-drawer]').exists()).toBe(false)
 
         // Command palette hides AI entries when disabled
@@ -147,6 +150,7 @@ describe('AI Assistant Vue Components & Lazy Chunking', () => {
         await flushPromises()
         expect(wrapper.find('[data-tabula-command-item="ai:query"]').exists()).toBe(false)
         expect(wrapper.find('[data-tabula-command-item="ai:summarize"]').exists()).toBe(false)
+        expect(wrapper.find('[data-tabula-command-item="ai:diagnose"]').exists()).toBe(false)
         wrapper.unmount()
     })
 
@@ -196,6 +200,7 @@ describe('AI Assistant Vue Components & Lazy Chunking', () => {
 
         for (const aiFile of [
             'TableAiAssistantBar.vue',
+            'TableAiDiagnosticsPanel.vue',
             'TableAiSummaryDrawer.vue',
             'TableAiImportSuggestions.vue',
         ]) {
@@ -939,6 +944,872 @@ describe('AI Assistant Vue Components & Lazy Chunking', () => {
         expect(wrapper.find('[data-tabula-ai-import-error]').findAll('img')).toHaveLength(0)
         expect(wrapper.find('[data-tabula-ai-import-error]').findAll('script')).toHaveLength(0)
         expect(wrapper.find('[data-tabula-ai-import-error-detail]').exists()).toBe(false)
+
+        wrapper.unmount()
+    })
+
+    it('supports diagnostics-only toolbar/bar/empty-state/command-palette flow with query remediation and Undo', async () => {
+        const transport = createMockTransport()
+        const diagResponse: AiDiagnosticResponse = {
+            diagnostic_id: 'diag_only_1',
+            mode: 'missing_record',
+            status: 'blocked',
+            headline: 'ORD-99 is hidden by active Status filter.',
+            summary: 'Clearing Status makes it visible.',
+            resolved_lookup: [{ column: 'customer', operator: 'eq', value: 'ORD-99' }],
+            resolved_action: null,
+            matched_count: 1,
+            blockers: [
+                {
+                    id: 'blk_status',
+                    category: 'filter',
+                    severity: 'blocking',
+                    title: 'Active filter: Status = Unpaid',
+                    reason: 'Record has Paid.',
+                    remediation_hint: 'Clear Status filter.',
+                    target_key: 'status',
+                    expected_value: 'Unpaid',
+                    actual_value: 'Paid',
+                    redacted: false,
+                    affected_row_keys: [],
+                    meta: {},
+                },
+            ],
+            remediations: [
+                {
+                    id: 'rem_clear_status',
+                    kind: 'query_patch',
+                    label: 'Clear Status filter',
+                    primary: true,
+                    verified: true,
+                    query_patch: { filters: { status: null } },
+                    validated_state: null,
+                    selection_patch: null,
+                },
+            ],
+            row_diagnostics: [],
+            used_ai: true,
+            cached: false,
+            generated_at: '2026-12-09T01:20:00Z',
+        }
+
+        const { client, calls } = createStubHttpClient(() => ({
+            status: 200,
+            headers: {},
+            data: diagResponse,
+        }))
+
+        const payload = createEnabledAiTablePayload({
+            schema: {
+                capabilities: {
+                    ai_query: false,
+                    ai_summarize: false,
+                    ai_import_assist: false,
+                    ai_diagnostics: true,
+                },
+                ai: {
+                    query: false,
+                    summarize: false,
+                    import_assist: false,
+                    diagnostics: true,
+                    max_prompt_length: 120,
+                    merge_mode: 'merge',
+                    example_prompts: [],
+                    allow_row_sample: false,
+                },
+            },
+            state: {
+                page: 2,
+                filters: { status: 'unpaid' },
+            },
+            rows: [],
+        })
+
+        const wrapper = mount(DataTable, {
+            props: {
+                initial: payload,
+                transport,
+                options: { syncUrl: false, httpClient: client },
+            },
+            attachTo: document.body,
+        })
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        // Toolbar shows diagnose trigger (not query trigger)
+        expect(wrapper.find('[data-tabula-ai-query-trigger]').exists()).toBe(false)
+        const openBtn = wrapper.find('[data-tabula-ai-diagnose-open]')
+        expect(openBtn.exists()).toBe(true)
+
+        // Command palette shows ai:diagnose
+        await wrapper.find('[data-tabula-command-palette-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+        expect(wrapper.find('[data-tabula-command-item="ai:diagnose"]').exists()).toBe(true)
+        await wrapper.find('[data-tabula-command-palette-close]').trigger('click')
+        await flushPromises()
+
+        // Empty state link opens & focuses the AI bar
+        const emptyDiagLink = wrapper.find('[data-tabula-ai-diagnose-empty]')
+        expect(emptyDiagLink.exists()).toBe(true)
+        await emptyDiagLink.trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        const bar = wrapper.find('[data-tabula-ai-assistant-bar]')
+        expect(bar.exists()).toBe(true)
+        expect(wrapper.find('[data-tabula-ai-submit]').exists()).toBe(false)
+        expect(wrapper.find('[data-tabula-ai-diagnose-trigger]').exists()).toBe(true)
+        expect(document.activeElement).toBe(wrapper.find('[data-tabula-ai-prompt-input]').element)
+
+        // Submit diagnostic prompt -> loads TableAiDiagnosticsPanel
+        await wrapper.find('[data-tabula-ai-prompt-input]').setValue('Why is ORD-99 missing?')
+        await bar.find('form').trigger('submit')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        expect(calls).toHaveLength(1)
+        expect(calls[0]?.url).toBe('/tabula/test-table/ai/diagnose')
+        expect(wrapper.find('[data-tabula-ai-diagnostics-panel]').exists()).toBe(true)
+
+        // Click query_patch remediation -> updates state & Undo restores page 2 + filter
+        await wrapper.find('[data-tabula-ai-diagnostics-remediate]').trigger('click')
+        await flushPromises()
+        expect(transport.getCalls.at(-1)?.state.filters).toEqual({})
+        expect(transport.getCalls.at(-1)?.state.page).toBe(1)
+
+        await wrapper.find('[data-tabula-ai-undo]').trigger('click')
+        await flushPromises()
+        expect(transport.getCalls.at(-1)?.state.filters).toEqual({ status: 'unpaid' })
+        expect(transport.getCalls.at(-1)?.state.page).toBe(2)
+
+        // Dismiss diagnostics then press Escape in bar -> restores focus to data-tabula-ai-diagnose-open
+        await wrapper.find('[data-tabula-ai-diagnostics-dismiss]').trigger('click')
+        await flushPromises()
+        ;(wrapper.find('[data-tabula-ai-prompt-input]').element as HTMLElement).focus()
+        await bar.trigger('keydown.escape')
+        await flushPromises()
+        expect(wrapper.find('[data-tabula-ai-assistant-bar]').exists()).toBe(false)
+        expect(document.activeElement).toBe(openBtn.element)
+
+        wrapper.unmount()
+    })
+
+    it('triggers Mode 2 diagnostics from disabled bulk action "?" and unselectable/cohort-mismatch row "?" buttons in Grid and MobileCards', async () => {
+        const transport = createMockTransport()
+        const diagResponse: AiDiagnosticResponse = {
+            diagnostic_id: 'diag_mode2_ui',
+            mode: 'action_eligibility',
+            status: 'blocked',
+            headline: 'Approve cannot run on 1 selected row.',
+            summary: 'Row tb1_2 is ineligible.',
+            resolved_lookup: [],
+            resolved_action: { key: 'approve', label: 'Approve', scope: 'bulk' },
+            matched_count: 2,
+            blockers: [
+                {
+                    id: 'blk_ineligible',
+                    category: 'action_ineligible',
+                    severity: 'blocking',
+                    title: 'Ineligible status',
+                    reason: 'Row tb1_2 is not eligible.',
+                    remediation_hint: 'Deselect ineligible row.',
+                    target_key: null,
+                    expected_value: null,
+                    actual_value: null,
+                    redacted: false,
+                    affected_row_keys: ['tb1_2'],
+                    meta: {},
+                },
+            ],
+            remediations: [
+                {
+                    id: 'rem_deselect_2',
+                    kind: 'selection_patch',
+                    label: 'Deselect ineligible row',
+                    primary: true,
+                    verified: true,
+                    query_patch: null,
+                    validated_state: null,
+                    selection_patch: {
+                        operation: 'deselect_rows',
+                        row_keys: ['tb1_2'],
+                    },
+                },
+            ],
+            row_diagnostics: [
+                { row_key: 'tb1_1', row_label: 'Acme Corp', eligible: true, blocker_ids: [], reasons: [] },
+                {
+                    row_key: 'tb1_2',
+                    row_label: 'Beta LLC',
+                    eligible: false,
+                    blocker_ids: ['blk_ineligible'],
+                    reasons: ['Row tb1_2 is not eligible.'],
+                },
+            ],
+            used_ai: false,
+            cached: false,
+            generated_at: '2026-12-09T01:20:00Z',
+        }
+
+        const { client, calls } = createStubHttpClient(() => ({
+            status: 200,
+            headers: {},
+            data: diagResponse,
+        }))
+
+        const payload = createEnabledAiTablePayload({
+            schema: {
+                capabilities: {
+                    row_selection: true,
+                    ai_query: true,
+                    ai_diagnostics: true,
+                },
+                selection: {
+                    enabled: true,
+                    match_columns: ['currency'],
+                    match_reason: 'Currency must match.',
+                },
+                ai: {
+                    query: true,
+                    summarize: false,
+                    import_assist: false,
+                    diagnostics: true,
+                    max_prompt_length: 120,
+                    merge_mode: 'merge',
+                    example_prompts: [],
+                    allow_row_sample: false,
+                },
+                bulk_actions: [
+                    {
+                        key: 'approve',
+                        label: 'Approve',
+                        icon: null,
+                        variant: 'primary',
+                        confirm: null,
+                        fields: [],
+                        type: 'function',
+                        route: null,
+                        frontend: null,
+                    },
+                ],
+            },
+            rows: [
+                createTableRow({
+                    _key: 'tb1_1',
+                    _bulk_actions: ['approve'],
+                    _selection_cohort: { currency: 'USD' },
+                    cells: { id: 1, customer: 'Acme Corp', total: 100 },
+                }),
+                createTableRow({
+                    _key: 'tb1_2',
+                    _bulk_actions: [],
+                    _selection_cohort: { currency: 'USD' },
+                    cells: { id: 2, customer: 'Beta LLC', total: 200 },
+                }),
+                createTableRow({
+                    _key: 'tb1_3',
+                    _selectable: false,
+                    _unselectable_reason: 'Locked by compliance.',
+                    _bulk_actions: [],
+                    cells: { id: 3, customer: 'Gamma Inc', total: 300 },
+                }),
+                createTableRow({
+                    _key: 'tb1_4',
+                    _selection_cohort: { currency: 'EUR' },
+                    _bulk_actions: ['approve'],
+                    cells: { id: 4, customer: 'Delta GmbH', total: 400 },
+                }),
+            ],
+        })
+
+        const wrapper = mount(DataTable, {
+            props: {
+                initial: payload,
+                transport,
+                options: {
+                    syncUrl: false,
+                    httpClient: client,
+                    initialSelectedKeys: ['tb1_1', 'tb1_2'],
+                },
+            },
+            attachTo: document.body,
+        })
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        // Unselectable row (tb1_3) sends [tb1_3]; cohort-mismatch row (tb1_4) sends [tb1_4, tb1_1, tb1_2]
+        const unselectableBtn = wrapper.find(
+            '[data-tabula-row="tb1_3"] [data-tabula-ai-diagnose-row-selection]',
+        )
+        expect(unselectableBtn.exists()).toBe(true)
+        await unselectableBtn.trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+        expect(calls.at(-1)?.body).toMatchObject({
+            mode: 'action_eligibility',
+            row_keys: ['tb1_3'],
+            action_scope: 'selection',
+        })
+
+        const cohortBtn = wrapper.find(
+            '[data-tabula-row="tb1_4"] [data-tabula-ai-diagnose-row-selection]',
+        )
+        expect(cohortBtn.exists()).toBe(true)
+        await cohortBtn.trigger('click')
+        await flushPromises()
+        expect(calls.at(-1)?.body).toMatchObject({
+            mode: 'action_eligibility',
+            row_keys: ['tb1_4', 'tb1_1', 'tb1_2'],
+            action_scope: 'selection',
+        })
+
+        // Bulk bar disabled action "?" button diagnoses without prompt and applies deselect_rows remediation
+        const bulkDiagBtn = wrapper.find(
+            '[data-tabula-bulk-bar] [data-tabula-ai-diagnose-action][data-tabula-ai-action="approve"]',
+        )
+        expect(bulkDiagBtn.exists()).toBe(true)
+        await bulkDiagBtn.trigger('click')
+        await flushPromises()
+
+        expect(calls.at(-1)?.body).toMatchObject({
+            mode: 'action_eligibility',
+            row_keys: ['tb1_1', 'tb1_2'],
+            action_key: 'approve',
+            action_scope: 'bulk',
+            select_all_matching: false,
+        })
+
+        const panel = wrapper.find('[data-tabula-ai-diagnostics-panel]')
+        expect(panel.exists()).toBe(true)
+        expect(wrapper.findAll('[data-tabula-ai-diagnostics-row]')).toHaveLength(2)
+
+        // Applying selection remediation deselects tb1_2, enabling the bulk Approve action
+        await wrapper.find('[data-tabula-ai-diagnostics-remediate]').trigger('click')
+        await flushPromises()
+        expect(wrapper.find('[data-tabula-bulk-bar]').text()).toContain('1 selected')
+        expect(
+            (
+                wrapper.find('[data-tabula-bulk-bar] [data-tabula-action="approve"]')
+                    .element as HTMLButtonElement
+            ).disabled,
+        ).toBe(false)
+
+        wrapper.unmount()
+
+        // Mobile cards view also renders row selection "?" and empty-state diagnostics link
+        const mobilePayload = createEnabledAiTablePayload({
+            schema: {
+                ...payload.schema,
+                mobile_layout: { mode: 'cards', breakpoint: 'md' },
+            },
+            rows: payload.data,
+        })
+        const mobileWrap = mount(DataTable, {
+            props: {
+                initial: mobilePayload,
+                transport,
+                options: { syncUrl: false, httpClient: client },
+            },
+            attachTo: document.body,
+        })
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        const mobileRowBtn = mobileWrap.find(
+            '[data-tabula-mobile-card="tb1_3"] [data-tabula-ai-diagnose-row-selection]',
+        )
+        expect(mobileRowBtn.exists()).toBe(true)
+        await mobileRowBtn.trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+        expect(calls.at(-1)?.body).toMatchObject({
+            mode: 'action_eligibility',
+            row_keys: ['tb1_3'],
+            action_scope: 'selection',
+        })
+        mobileWrap.unmount()
+
+        const mobileEmptyPayload = createEnabledAiTablePayload({
+            schema: {
+                ...payload.schema,
+                mobile_layout: { mode: 'cards', breakpoint: 'md' },
+            },
+            state: { filters: { status: 'unpaid' } },
+            rows: [],
+        })
+        const mobileEmptyWrap = mount(DataTable, {
+            props: {
+                initial: mobileEmptyPayload,
+                transport,
+                options: { syncUrl: false, httpClient: client },
+            },
+            attachTo: document.body,
+        })
+        await vi.dynamicImportSettled()
+        await flushPromises()
+        await mobileEmptyWrap.find('[data-tabula-ai-diagnose-empty]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+        expect(mobileEmptyWrap.find('[data-tabula-ai-assistant-bar]').exists()).toBe(true)
+        mobileEmptyWrap.unmount()
+    })
+
+    it('forwards #ai-diagnostics slot from DataTable and suppresses duplicate inline panel inside TableAiAssistantBar', async () => {
+        const transport = createMockTransport()
+        const diagResponse: AiDiagnosticResponse = {
+            diagnostic_id: 'diag_slot_1',
+            mode: 'missing_record',
+            status: 'not_found_in_scope',
+            headline: 'Not found',
+            summary: 'No matching record.',
+            resolved_lookup: [],
+            resolved_action: null,
+            matched_count: 0,
+            blockers: [],
+            remediations: [],
+            row_diagnostics: [],
+            used_ai: true,
+            cached: false,
+            generated_at: '2026-12-09T01:20:00Z',
+        }
+        const { client } = createStubHttpClient(() => ({
+            status: 200,
+            headers: {},
+            data: diagResponse,
+        }))
+
+        const payload = createEnabledAiTablePayload({
+            schema: {
+                capabilities: {
+                    ai_query: true,
+                    ai_diagnostics: true,
+                },
+                ai: {
+                    query: true,
+                    summarize: false,
+                    import_assist: false,
+                    diagnostics: true,
+                    max_prompt_length: 120,
+                    merge_mode: 'merge',
+                    example_prompts: [],
+                    allow_row_sample: false,
+                },
+            },
+        })
+
+        const wrapper = mount(DataTable, {
+            props: {
+                initial: payload,
+                transport,
+                options: { syncUrl: false, httpClient: client },
+            },
+            slots: {
+                'ai-diagnostics': ({ ai }) =>
+                    h(
+                        'div',
+                        { 'data-custom-ai-diagnostics': 'true' },
+                        `${ai.diagnosticStatus.value}:${ai.diagnosticResult.value?.headline ?? ''}`,
+                    ),
+            },
+            attachTo: document.body,
+        })
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        expect(wrapper.find('[data-custom-ai-diagnostics="true"]').text()).toBe('idle:')
+
+        await wrapper.find('[data-tabula-ai-query-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        await wrapper.find('[data-tabula-ai-prompt-input]').setValue('Why is ORD-404 missing?')
+        await wrapper.find('[data-tabula-ai-diagnose-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        expect(wrapper.find('[data-custom-ai-diagnostics="true"]').text()).toBe('ready:Not found')
+        expect(wrapper.find('[data-tabula-ai-diagnostics-panel]').exists()).toBe(false)
+
+        await wrapper.find('[data-tabula-ai-close]').trigger('click')
+        await flushPromises()
+        expect(wrapper.find('[data-custom-ai-diagnostics="true"]').text()).toBe('ready:Not found')
+        expect(wrapper.find('[data-tabula-ai-diagnostics-panel]').exists()).toBe(false)
+
+        wrapper.unmount()
+    })
+
+    it('opens AI bar in diagnostic mode from empty-state and command palette even when ai_query is also enabled', async () => {
+        const transport = createMockTransport()
+        const diagResponse: AiDiagnosticResponse = {
+            diagnostic_id: 'diag_dual_1',
+            mode: 'missing_record',
+            status: 'not_found_in_scope',
+            headline: 'Not found',
+            summary: 'No matching record.',
+            resolved_lookup: [],
+            resolved_action: null,
+            matched_count: 0,
+            blockers: [],
+            remediations: [],
+            row_diagnostics: [],
+            used_ai: true,
+            cached: false,
+            generated_at: '2026-12-09T01:20:00Z',
+        }
+        const queryProposal: AiQueryProposalResponse = {
+            proposal_id: 'q_dual_1',
+            schema_hash: 'mock-schema-hash',
+            patch: { search: 'acme' },
+            validated_state: createEnabledAiTablePayload().state,
+            applied_chips: [],
+            explanation: 'Search acme',
+            confidence: 0.9,
+            ambiguities: [],
+            dropped_fields: [],
+            cached: false,
+        }
+
+        const { client, calls } = createStubHttpClient((req) => ({
+            status: 200,
+            headers: {},
+            data: req.url.endsWith('/ai/diagnose') ? diagResponse : queryProposal,
+        }))
+
+        const payload = createEnabledAiTablePayload({
+            schema: {
+                capabilities: {
+                    ai_query: true,
+                    ai_diagnostics: true,
+                },
+                ai: {
+                    query: true,
+                    summarize: false,
+                    import_assist: false,
+                    diagnostics: true,
+                    max_prompt_length: 120,
+                    merge_mode: 'merge',
+                    example_prompts: ['Paid orders'],
+                    allow_row_sample: false,
+                },
+            },
+            state: { filters: { status: 'unpaid' } },
+            rows: [],
+        })
+
+        const wrapper = mount(DataTable, {
+            props: {
+                initial: payload,
+                transport,
+                options: { syncUrl: false, httpClient: client },
+            },
+            attachTo: document.body,
+        })
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        // Empty-state link opens AI bar in diagnostic mode (Enter submits /ai/diagnose, not /ai/query)
+        await wrapper.find('[data-tabula-ai-diagnose-empty]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        const input = wrapper.find<HTMLInputElement>('[data-tabula-ai-prompt-input]')
+        expect(input.attributes('placeholder')).toBe(
+            'Ask why a record is missing or an action is disabled...',
+        )
+        expect(wrapper.find('[data-tabula-ai-diagnose-trigger]').attributes('type')).toBe('submit')
+        expect(wrapper.find('[data-tabula-ai-submit]').attributes('type')).toBe('button')
+        expect(wrapper.find('[data-tabula-ai-example-prompt]').exists()).toBe(false)
+
+        await input.setValue('Where is ORD-99?')
+        await wrapper.find('[data-tabula-ai-assistant-bar] form').trigger('submit')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        expect(calls).toHaveLength(1)
+        expect(calls[0]?.url).toBe('/tabula/test-table/ai/diagnose')
+
+        // Toolbar Ask AI switches bar back to query mode
+        await wrapper.find('[data-tabula-ai-query-trigger]').trigger('click')
+        await flushPromises()
+        expect(input.attributes('placeholder')).toBe(
+            'Ask a question to filter, sort, or group this table...',
+        )
+        expect(wrapper.find('[data-tabula-ai-submit]').attributes('type')).toBe('submit')
+
+        await wrapper.find('[data-tabula-ai-assistant-bar] form').trigger('submit')
+        await flushPromises()
+        expect(calls).toHaveLength(2)
+        expect(calls[1]?.url).toBe('/tabula/test-table/ai/query')
+
+        // Command palette ai:diagnose switches bar back to diagnostic mode
+        await wrapper.find('[data-tabula-command-palette-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+        await wrapper.find('[data-tabula-command-item="ai:diagnose"]').trigger('click')
+        await flushPromises()
+        expect(wrapper.find('[data-tabula-ai-diagnose-trigger]').attributes('type')).toBe('submit')
+
+        await wrapper.find('[data-tabula-ai-assistant-bar] form').trigger('submit')
+        await flushPromises()
+        expect(calls).toHaveLength(3)
+        expect(calls[2]?.url).toBe('/tabula/test-table/ai/diagnose')
+
+        wrapper.unmount()
+    })
+
+    it('renders ARIA-valid keyboard-navigable "?" triggers in bulk group menus and resolves nested disabled group labels/keys', async () => {
+        const transport = createMockTransport()
+        const diagResponse: AiDiagnosticResponse = {
+            diagnostic_id: 'diag_group_1',
+            mode: 'action_eligibility',
+            status: 'blocked',
+            headline: 'Blocked action',
+            summary: 'Action is blocked.',
+            resolved_lookup: [],
+            resolved_action: { key: 'approve', label: 'Approve', scope: 'bulk' },
+            matched_count: 1,
+            blockers: [],
+            remediations: [],
+            row_diagnostics: [],
+            used_ai: false,
+            cached: false,
+            generated_at: '2026-12-09T01:20:00Z',
+        }
+        const { client, calls } = createStubHttpClient(() => ({
+            status: 200,
+            headers: {},
+            data: diagResponse,
+        }))
+
+        const payload = createEnabledAiTablePayload({
+            schema: {
+                capabilities: {
+                    row_selection: true,
+                    ai_diagnostics: true,
+                },
+                selection: { enabled: true },
+                ai: {
+                    query: false,
+                    summarize: false,
+                    import_assist: false,
+                    diagnostics: true,
+                    max_prompt_length: 120,
+                    merge_mode: 'merge',
+                    example_prompts: [],
+                    allow_row_sample: false,
+                },
+                bulk_actions: [
+                    {
+                        key: 'mixed_group',
+                        label: 'Mixed Ops',
+                        icon: null,
+                        variant: 'secondary',
+                        confirm: null,
+                        fields: [],
+                        type: 'group',
+                        actions: [
+                            {
+                                key: 'edit',
+                                label: 'Edit',
+                                icon: null,
+                                variant: 'secondary',
+                                confirm: null,
+                                fields: [],
+                                type: 'function',
+                                route: null,
+                                frontend: null,
+                            },
+                            {
+                                key: 'approve',
+                                label: 'Approve',
+                                icon: null,
+                                variant: 'primary',
+                                confirm: null,
+                                fields: [],
+                                type: 'function',
+                                route: null,
+                                frontend: null,
+                            },
+                        ],
+                    },
+                    {
+                        key: 'nested_disabled_group',
+                        label: 'Nested Disabled',
+                        icon: null,
+                        variant: 'secondary',
+                        confirm: null,
+                        fields: [],
+                        type: 'group',
+                        actions: [
+                            {
+                                key: 'inner_group',
+                                label: 'Inner Group',
+                                icon: null,
+                                variant: 'secondary',
+                                confirm: null,
+                                fields: [],
+                                type: 'group',
+                                actions: [
+                                    {
+                                        key: 'deep_approve',
+                                        label: 'Deep Approve',
+                                        icon: null,
+                                        variant: 'primary',
+                                        confirm: null,
+                                        fields: [],
+                                        type: 'function',
+                                        route: null,
+                                        frontend: null,
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+            rows: [
+                createTableRow({
+                    _key: 'tb1_1',
+                    _bulk_actions: ['edit'],
+                    cells: { id: 1, customer: 'Acme Corp', total: 100 },
+                }),
+            ],
+        })
+
+        const wrapper = mount(DataTable, {
+            props: {
+                initial: payload,
+                transport,
+                options: {
+                    syncUrl: false,
+                    httpClient: client,
+                    initialSelectedKeys: ['tb1_1'],
+                },
+            },
+            attachTo: document.body,
+        })
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        // 1. Nested disabled group "?" button resolves deepest leaf key & label via flattenActions
+        const nestedDiagBtn = wrapper.find(
+            '[data-tabula-bulk-bar] [data-tabula-ai-diagnose-action][data-tabula-ai-action="deep_approve"]',
+        )
+        expect(nestedDiagBtn.exists()).toBe(true)
+        expect(nestedDiagBtn.attributes('aria-label')).toBe('Why is Deep Approve disabled?')
+        expect(nestedDiagBtn.attributes('title')).toBe('Why is Deep Approve disabled?')
+        await nestedDiagBtn.trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+        expect(calls.at(-1)?.body).toMatchObject({
+            mode: 'action_eligibility',
+            row_keys: ['tb1_1'],
+            action_key: 'deep_approve',
+            action_scope: 'bulk',
+        })
+
+        // 2. Open mixed group menu with ArrowDown; verify valid ARIA menu children & ArrowDown to "?" menuitem
+        const mixedTrigger = wrapper.find('[data-tabula-bulk-group] [data-tabula-action="mixed_group"]')
+        ;(mixedTrigger.element as HTMLElement).focus()
+        await mixedTrigger.trigger('keydown', { key: 'ArrowDown' })
+        await flushPromises()
+
+        const menu = wrapper.find('[data-tabula-bulk-group] [role="menu"]')
+        expect(menu.exists()).toBe(true)
+        const directChildren = Array.from(menu.element.children)
+        expect(directChildren.every((el) => ['group', 'none', 'menuitem'].includes(el.getAttribute('role') ?? ''))).toBe(true)
+
+        const editItem = menu.find('[data-tabula-action="edit"]')
+        expect(document.activeElement).toBe(editItem.element)
+
+        const approveDiagMenuItem = menu.find(
+            '[data-tabula-ai-diagnose-action][data-tabula-ai-action="approve"]',
+        )
+        expect(approveDiagMenuItem.attributes('role')).toBe('menuitem')
+
+        await menu.trigger('keydown', { key: 'ArrowDown' })
+        expect(document.activeElement).toBe(approveDiagMenuItem.element)
+
+        await approveDiagMenuItem.trigger('click')
+        await flushPromises()
+        expect(calls.at(-1)?.body).toMatchObject({
+            mode: 'action_eligibility',
+            row_keys: ['tb1_1'],
+            action_key: 'approve',
+            action_scope: 'bulk',
+        })
+
+        wrapper.unmount()
+    })
+
+    it('switches TableAiAssistantBar input placeholder and aria-label between chart-aware query mode and diagnose mode', async () => {
+        const transport = createMockTransport()
+        const { client } = createStubHttpClient(() => ({
+            status: 200,
+            headers: {},
+            data: {},
+        }))
+
+        const payload = createEnabledAiTablePayload({
+            schema: {
+                charts_enabled: true,
+                capabilities: {
+                    keyboard_navigation: true,
+                    imports: true,
+                    ai_query: true,
+                    ai_summarize: true,
+                    ai_import_assist: true,
+                    ai_diagnostics: true,
+                    ai_chart_composer: true,
+                },
+                ai: {
+                    query: true,
+                    summarize: true,
+                    import_assist: true,
+                    diagnostics: true,
+                    chart_composer: true,
+                    chart_types: ['bar', 'line', 'area', 'donut'],
+                    max_prompt_length: 120,
+                    merge_mode: 'merge',
+                    example_prompts: [],
+                    allow_row_sample: false,
+                },
+            },
+        })
+
+        const wrapper = mount(DataTable, {
+            props: {
+                initial: payload,
+                transport,
+                options: { syncUrl: false, httpClient: client },
+            },
+            attachTo: document.body,
+        })
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        await wrapper.find('[data-tabula-ai-query-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        const queryInput = wrapper.find('[data-tabula-ai-prompt-input]')
+        expect(queryInput.attributes('placeholder')).toBe(
+            'Ask AI to filter, sort, group, or chart data...',
+        )
+        expect(queryInput.attributes('aria-label')).toBe('Ask AI')
+
+        await wrapper.find('[data-tabula-command-palette-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+        await wrapper.find('[data-tabula-command-item="ai:diagnose"]').trigger('click')
+        await flushPromises()
+
+        const diagnoseInput = wrapper.find('[data-tabula-ai-prompt-input]')
+        expect(diagnoseInput.attributes('placeholder')).toBe(
+            'Ask why a record is missing or an action is disabled...',
+        )
+        expect(diagnoseInput.attributes('aria-label')).toBe('Diagnose')
 
         wrapper.unmount()
     })

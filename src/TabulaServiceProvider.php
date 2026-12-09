@@ -10,18 +10,25 @@ use Illuminate\Routing\Router;
 use Illuminate\Support\ServiceProvider;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\UndoTokenStore;
+use Tabula\Ai\ActionEligibilityDiagnosticEngine;
+use Tabula\Ai\AiChartComposerService;
+use Tabula\Ai\AiChartProposalValidator;
+use Tabula\Ai\AiDiagnosticValueRedactor;
 use Tabula\Ai\AiManager;
 use Tabula\Ai\AiProposalFieldSanitizer;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\AiRowDrillDownProposalValidator;
 use Tabula\Ai\AiRowDrillDownResolver;
 use Tabula\Ai\AiSchemaSanitizer;
+use Tabula\Ai\ApprovalDiagnosticBridge;
 use Tabula\Ai\Bridges\AiApprovalBridge;
+use Tabula\Ai\MissingRecordDiagnosticEngine;
 use Tabula\Ai\TableAiService;
 use Tabula\Ai\Triage\AiApprovalPromptThresholdParser;
 use Tabula\Ai\Triage\AiApprovalTriageAggregator;
 use Tabula\Ai\Triage\AiApprovalTriageValidator;
 use Tabula\Ai\Triage\AiTriageHandoffTokenCodec;
+use Tabula\Charts\ChartDataResolver;
 use Tabula\Console\DiffComponentsCommand;
 use Tabula\Console\DoctorCommand;
 use Tabula\Console\ExportSchemaCommand;
@@ -224,12 +231,46 @@ final class TabulaServiceProvider extends ServiceProvider
             ),
         );
 
+        $this->app->singleton(AiChartProposalValidator::class);
+
+        $this->app->singleton(
+            AiChartComposerService::class,
+            static fn (Container $app): AiChartComposerService => new AiChartComposerService(
+                new ChartDataResolver,
+                $app->make(TableQueryEngine::class),
+            ),
+        );
+
         $this->app->singleton(
             AiQueryProposalValidator::class,
             static fn (Container $app): AiQueryProposalValidator => new AiQueryProposalValidator(
                 $app->make(TableRequestValidator::class),
                 $app->make(AiRowDrillDownProposalValidator::class),
                 $app->make(AiProposalFieldSanitizer::class),
+                $app->make(AiChartProposalValidator::class),
+            ),
+        );
+
+        $this->app->singleton(AiDiagnosticValueRedactor::class);
+        $this->app->singleton(ApprovalDiagnosticBridge::class);
+
+        $this->app->singleton(
+            MissingRecordDiagnosticEngine::class,
+            static fn (Container $app): MissingRecordDiagnosticEngine => new MissingRecordDiagnosticEngine(
+                $app->make(TableQueryEngine::class),
+                $app->make(TableRequestValidator::class),
+                $app->make(AiDiagnosticValueRedactor::class),
+            ),
+        );
+
+        $this->app->singleton(
+            ActionEligibilityDiagnosticEngine::class,
+            static fn (Container $app): ActionEligibilityDiagnosticEngine => new ActionEligibilityDiagnosticEngine(
+                $app->make(RowKeyEncoderManager::class),
+                $app->make(ActionExecutor::class),
+                $app->make(AiDiagnosticValueRedactor::class),
+                $app->make(ApprovalDiagnosticBridge::class),
+                $app->make(RowLockManager::class),
             ),
         );
 
@@ -279,6 +320,10 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(AiApprovalTriageAggregator::class),
                 $app->make(AiApprovalTriageValidator::class),
                 $app->make(AiTriageHandoffTokenCodec::class),
+                $app->make(MissingRecordDiagnosticEngine::class),
+                $app->make(ActionEligibilityDiagnosticEngine::class),
+                $app->make(AiChartProposalValidator::class),
+                $app->make(AiChartComposerService::class),
             ),
         );
     }

@@ -14,6 +14,7 @@ use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
+use Tabula\Ai\AiChartCapabilityGate;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\Bridges\AiApprovalBridge;
 use Tabula\Ai\TableAiService;
@@ -126,6 +127,73 @@ final class TableAiController
             );
 
             return response()->json($proposal->toArray());
+        });
+    }
+
+    public function resolveChart(Request $request): Response|Responsable
+    {
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->handleResolveChartForTable($table, $request),
+            checkContract: true,
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleResolveChartForTable(AbstractTable $table, Request $request): JsonResponse
+    {
+        return $this->executeAiAction($request, function () use ($table, $request): JsonResponse {
+            $config = $table->resolveConfig();
+            $aiConfig = $config->getAiConfig();
+
+            if (! AiChartCapabilityGate::passesConfigAndCapabilityChecks($table, $config, $aiConfig, $request)) {
+                return $this->aiNotFoundResponse();
+            }
+
+            if (! $aiConfig instanceof AiConfig
+                || ! PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request)
+                || ! PolicyResolver::authorizeAi($aiConfig, 'chart_composer', $table, $config, $request)) {
+                return $this->aiUnauthorizedResponse();
+            }
+
+            $validator = Validator::make($request->all(), [
+                'spec' => ['required', 'array'],
+                'spec.chart_type' => ['required', 'string'],
+                'spec.x_column' => ['required', 'string'],
+                'spec.aggregate' => ['required', 'string'],
+                'spec.title' => ['nullable', 'string', 'max:120'],
+                'spec.date_bucket' => ['nullable', 'string'],
+                'spec.metric_column' => ['nullable', 'string'],
+                'spec.series_column' => ['nullable', 'string'],
+                'spec.limit' => ['nullable', 'integer', 'min:1', 'max:60'],
+                'spec.include_other' => ['nullable', 'boolean'],
+                'spec.sort_direction' => ['nullable', 'string', 'in:asc,desc'],
+                'state' => ['sometimes', 'array'],
+            ]);
+
+            if ($validator->fails()) {
+                throw new ValidationException($validator);
+            }
+
+            /** @var array<string, mixed> $validated */
+            $validated = $validator->validated();
+            /** @var array<string, mixed> $spec */
+            $spec = is_array($validated['spec'] ?? null) ? $validated['spec'] : [];
+            /** @var array<string, mixed> $state */
+            $state = is_array($validated['state'] ?? null) ? $validated['state'] : [];
+
+            $resolved = $this->aiService->resolveChart(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                request: $request,
+                rawSpec: $spec,
+                rawState: $state,
+            );
+
+            return response()->json($resolved);
         });
     }
 
@@ -299,6 +367,88 @@ final class TableAiController
 
             return response()->json($result->toArray());
         });
+    }
+
+    public function diagnose(Request $request): Response|Responsable
+    {
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->handleDiagnoseForTable($table, $request),
+            checkContract: true,
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleDiagnoseForTable(AbstractTable $table, Request $request): JsonResponse
+    {
+        return $this->executeAiAction($request, function () use ($table, $request): JsonResponse {
+            $config = $table->resolveConfig();
+            $aiConfig = $config->getAiConfig();
+
+            if (! $aiConfig instanceof AiConfig || ! $aiConfig->allowsDiagnostics()) {
+                return $this->aiNotFoundResponse();
+            }
+
+            if (! PolicyResolver::authorizeAi($aiConfig, 'diagnostics', $table, $config, $request)) {
+                return $this->aiUnauthorizedResponse();
+            }
+
+            $allInput = $request->all();
+            $this->assertNoPrototypePollutionKeys($allInput);
+
+            $maxRowKeys = $aiConfig->getDiagnosticsMaxRowKeys();
+            $validator = Validator::make($allInput, [
+                'mode' => ['nullable', 'string', 'in:missing_record,action_eligibility'],
+                'prompt' => ['nullable', 'string'],
+                'state' => ['sometimes', 'array'],
+                'lookup' => ['sometimes', 'array', 'max:3'],
+                'lookup.*.column' => ['required_with:lookup', 'string', 'max:120'],
+                'lookup.*.operator' => ['required_with:lookup', 'string', 'in:eq,contains,starts_with'],
+                'lookup.*.value' => ['required_with:lookup', 'string', 'max:120'],
+                'row_keys' => ['sometimes', 'array', "max:{$maxRowKeys}"],
+                'row_keys.*' => ['required', 'string', 'max:512'],
+                'action_key' => ['nullable', 'string', 'max:120'],
+                'action_scope' => ['nullable', 'string', 'in:bulk,row,detail,selection'],
+                'select_all_matching' => ['sometimes', 'boolean'],
+            ]);
+
+            if ($validator->fails()) {
+                throw new ValidationException($validator);
+            }
+
+            /** @var array<string, mixed> $validated */
+            $validated = $validator->validated();
+
+            $result = $this->aiService->diagnose(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                request: $request,
+                payload: $validated,
+            );
+
+            return response()->json($result->toArray());
+        });
+    }
+
+    /**
+     * @param  array<mixed>  $data
+     */
+    private function assertNoPrototypePollutionKeys(array $data, string $path = 'payload'): void
+    {
+        foreach ($data as $key => $value) {
+            if (is_string($key) && in_array($key, ['__proto__', 'constructor', 'prototype'], true)) {
+                throw ValidationException::withMessages([
+                    $path => ["Disallowed prototype-pollution key [{$key}] in request."],
+                ]);
+            }
+
+            if (is_array($value)) {
+                $this->assertNoPrototypePollutionKeys($value, $path);
+            }
+        }
     }
 
     /**

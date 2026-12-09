@@ -50,6 +50,16 @@ import type {
     AiApprovalFilterChip,
     AiApprovalReviewHandoff,
     AiApprovalTriageResponse,
+    AiChartPreviewPayload,
+    AiChartProposalSpec,
+    AiChartResolveRequestPayload,
+    AiChartResolveResponse,
+    AiChartType,
+    AiDiagnosticActionScope,
+    AiDiagnosticLookupClause,
+    AiDiagnosticRemediation,
+    AiDiagnosticResponse,
+    AiDiagnosticSelectionPatch,
     AiImportAssistResponse,
     AiQueryProposalResponse,
     AiRowDrillDownAction,
@@ -217,6 +227,7 @@ export interface DataTableUiClasses {
     aiDrillDownPreview?: string | undefined
     aiSummaryDrawer?: string | undefined
     aiTriagePanel?: string | undefined
+    aiDiagnosticsPanel?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -560,6 +571,17 @@ export interface RowDrillDownAppliedSummary {
     linkedTargets: readonly string[]
 }
 
+export interface ComposedAiChartEntry {
+    spec: AiChartProposalSpec
+    preview: AiChartPreviewPayload
+    isRefreshing?: boolean | undefined
+}
+
+export interface AiChartSnapshot {
+    composedCharts: readonly ComposedAiChartEntry[]
+    isChartsExpanded: boolean
+}
+
 export interface UseTableAiOptions<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > {
@@ -568,6 +590,7 @@ export interface UseTableAiOptions<
     queryState: Readonly<Ref<TableQueryState>>
     httpClient: TableHttpClient
     applyQueryState: (patch: Partial<TableQueryState>) => void
+    applySelectionPatch?: ((patch: AiDiagnosticSelectionPatch) => void) | undefined
     getImportMapping?: (() => Record<string, string>) | undefined
     setImportMapping?: ((mapping: Record<string, string>) => void) | undefined
     getLinkedTargetTables?: (() => readonly string[]) | undefined
@@ -579,6 +602,8 @@ export interface UseTableAiOptions<
     requestActionProposalFromTriage?:
         | ((handoff: AiApprovalReviewHandoff) => Promise<void> | void)
         | undefined
+    getChartSnapshot?: (() => AiChartSnapshot) | undefined
+    applyChartSnapshot?: ((snapshot: AiChartSnapshot) => void) | undefined
     pluginTranslator?: TabulaTranslator | undefined
     onError?: ((error: Error) => void) | undefined
 }
@@ -589,9 +614,11 @@ export interface UseTableAiReturn<
     canQuery: ComputedRef<boolean>
     canRowDrillDown: ComputedRef<boolean>
     canOpenAssistant: ComputedRef<boolean>
+    canChartComposer: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
     canTriageApprovals: ComputedRef<boolean>
+    canDiagnose: ComputedRef<boolean>
     linkedTargetTables: ComputedRef<readonly string[]>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
@@ -599,6 +626,10 @@ export interface UseTableAiReturn<
     excludedChipKeys: Readonly<Ref<ReadonlySet<string>>>
     previousStateSnapshot: Readonly<Ref<TableQueryState | null>>
     previousRowDrillDownSnapshot: Readonly<Ref<RowDrillDownUndoSnapshot<TCells> | null>>
+    previousChartSnapshot: Readonly<Ref<AiChartSnapshot | null>>
+    stagedChartFilters: Readonly<Ref<Record<string, FilterValue>>>
+    chartPreviewStatus: Readonly<Ref<'idle' | 'loading' | 'error'>>
+    chartPreviewOverride: Readonly<Ref<AiChartResolveResponse | null>>
     lastAppliedExplanation: Readonly<Ref<string | null>>
     lastAppliedDrillDownSummary: Readonly<Ref<RowDrillDownAppliedSummary | null>>
     queryError: Readonly<Ref<string | null>>
@@ -617,6 +648,10 @@ export interface UseTableAiReturn<
     triageErrorDetail: Readonly<Ref<string | null>>
     lastAppliedTriageChipId: Readonly<Ref<string | null>>
     triageHandoffNotice: Readonly<Ref<string | null>>
+    diagnosticStatus: Readonly<Ref<AiAsyncStatus>>
+    diagnosticResult: Readonly<Ref<AiDiagnosticResponse | null>>
+    diagnosticError: Readonly<Ref<string | null>>
+    diagnosticErrorDetail: Readonly<Ref<string | null>>
     setPrompt: (value: string) => void
     submitAiQuery: (
         prompt: string,
@@ -626,6 +661,14 @@ export interface UseTableAiReturn<
     applyAiProposal: () => Promise<void>
     discardAiProposal: () => void
     undoLastAiQuery: () => void
+    updateProposedChartSpec: (
+        patch: Partial<AiChartResolveRequestPayload['spec']>,
+        filterOverride?: Record<string, FilterValue>,
+    ) => Promise<AiChartResolveResponse | null>
+    resolveChartForState: (
+        spec: AiChartProposalSpec,
+        state: Partial<TableQueryState>,
+    ) => Promise<AiChartResolveResponse | null>
     requestAiSummary: (focusPrompt?: string) => Promise<AiSummaryResponse | null>
     clearAiSummary: () => void
     requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
@@ -637,6 +680,22 @@ export interface UseTableAiReturn<
     applyApprovalTriageChip: (chip: AiApprovalFilterChip) => void
     handoffApprovalTriageToBulkReview: (handoff: AiApprovalReviewHandoff) => Promise<void>
     clearApprovalTriage: () => void
+    diagnoseMissingRecord: (
+        promptOrLookup: string | AiDiagnosticLookupClause[],
+    ) => Promise<AiDiagnosticResponse | null>
+    diagnoseActionEligibility: (params: {
+        rowKeys: string[]
+        actionKey?: string | null | undefined
+        actionScope?: AiDiagnosticActionScope | null | undefined
+        prompt?: string | null | undefined
+        selectAllMatching?: boolean | undefined
+    }) => Promise<AiDiagnosticResponse | null>
+    diagnosePrompt: (
+        prompt: string,
+        selectedRowKeys?: string[],
+    ) => Promise<AiDiagnosticResponse | null>
+    applyDiagnosticRemediation: (remediation: AiDiagnosticRemediation) => void
+    clearDiagnostics: () => void
     cancelAiRequests: () => void
 }
 
@@ -838,8 +897,11 @@ export interface UseServerTableReturn<
     setGroupBy: (key: string | null) => void
     groups: ComputedRef<readonly TableGroupItem[]>
     charts: ComputedRef<Record<string, TableChartSeries>>
+    composedCharts: Readonly<Ref<readonly ComposedAiChartEntry[]>>
     isChartsExpanded: Readonly<Ref<boolean>>
     toggleCharts: (expanded?: boolean) => Promise<void>
+    removeComposedChart: (key: string) => void
+    updateComposedChartType: (key: string, nextType: AiChartType | 'pie') => Promise<void>
     activeFilterPresets: ComputedRef<readonly string[]>
     toggleFilterPreset: (key: string) => void
     isBatchEditMode: Readonly<Ref<boolean>>
@@ -1081,6 +1143,12 @@ export type DataTableNamedSlots<
           }) => unknown)
         | undefined
     'ai-summary'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn<TCells>
+          }) => unknown)
+        | undefined
+    'ai-diagnostics'?:
         | ((props: {
               table: UseServerTableReturn<TCells>
               ai: UseTableAiReturn<TCells>

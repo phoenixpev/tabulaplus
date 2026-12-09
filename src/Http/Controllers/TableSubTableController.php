@@ -140,6 +140,14 @@ final class TableSubTableController
         );
     }
 
+    public function aiChartResolve(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleResolveChartForTable($table, $request),
+        );
+    }
+
     public function aiSummarize(Request $request): Response
     {
         return $this->dispatch(
@@ -161,6 +169,14 @@ final class TableSubTableController
         return $this->dispatch(
             $request,
             fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleApprovalTriageForTable($table, $request),
+        );
+    }
+
+    public function aiDiagnose(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleDiagnoseForTable($table, $request),
         );
     }
 

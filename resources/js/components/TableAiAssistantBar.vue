@@ -3,17 +3,23 @@ import { computed, defineAsyncComponent, nextTick, shallowRef, useTemplateRef, w
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
-import { buildProposalChipKey } from '../composables/useTableAi'
+import { buildProposalChipKey, hasNonEmptyQueryPatch } from '../composables/useTableAi'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { AiProposedChip } from '../types/wire'
 
 const TableAiRowDrillDownPreview = defineAsyncComponent(
     () => import('@tabula/components/TableAiRowDrillDownPreview.vue'),
 )
+const TableAiDiagnosticsPanel = defineAsyncComponent(
+    () => import('@tabula/components/TableAiDiagnosticsPanel.vue'),
+)
+const TableAiChartPreview = defineAsyncComponent(() => import('./TableAiChartPreview.vue'))
 
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
     open: boolean
+    mode?: 'query' | 'diagnose' | undefined
+    hideDiagnosticsPanel?: boolean | undefined
     ui?: DataTableUiClasses | undefined
 }>()
 
@@ -29,6 +35,7 @@ const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const undoIcon = computed(() => resolveIcon('arrowUturnLeft', plugin.icons))
 const checkIcon = computed(() => resolveIcon('check', plugin.icons))
 const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
+const barChartIcon = computed(() => resolveIcon('barChart', plugin.icons))
 
 const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
 const localPrompt = shallowRef(props.table.ai.prompt.value)
@@ -44,8 +51,8 @@ watch(
 )
 
 watch(
-    () => props.open,
-    async (isOpen) => {
+    [() => props.open, () => props.mode],
+    async ([isOpen]) => {
         if (isOpen) {
             await nextTick()
             promptInputRef.value?.focus()
@@ -68,21 +75,96 @@ const triageExamplePrompts = computed<readonly string[]>(() =>
         : [],
 )
 
-const isLoading = computed<boolean>(() => props.table.ai.queryStatus.value === 'loading')
+const canAskOrDrillDown = computed<boolean>(() => props.table.ai.canOpenAssistant.value)
+const canDiagnose = computed<boolean>(() => props.table.ai.canDiagnose.value)
+const isDiagnoseMode = computed<boolean>(() => {
+    if (!canDiagnose.value) {
+        return false
+    }
+    if (!canAskOrDrillDown.value) {
+        return true
+    }
+    return props.mode === 'diagnose'
+})
+const isQueryLoading = computed<boolean>(() => props.table.ai.queryStatus.value === 'loading')
+const isDiagnosticLoading = computed<boolean>(
+    () => props.table.ai.diagnosticStatus.value === 'loading',
+)
+const isLoading = computed<boolean>(() => isQueryLoading.value || isDiagnosticLoading.value)
+
+const selectedKeysForDiagnostics = computed<string[]>(() =>
+    props.table.selectAllMatching.value
+        ? props.table.selectedRowsOnPage.value.map((row) => row._key)
+        : props.table.selectedKeys.value,
+)
+
+const canSubmitDiagnose = computed<boolean>(
+    () =>
+        canDiagnose.value &&
+        !isLoading.value &&
+        (localPrompt.value.trim() !== '' || selectedKeysForDiagnostics.value.length > 0),
+)
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
+
+const effectiveChartSpec = computed(
+    () =>
+        props.table.ai.chartPreviewOverride.value?.chart_proposal ??
+        activeProposal.value?.chart_proposal ??
+        null,
+)
+
+const effectiveChartPreview = computed(
+    () =>
+        props.table.ai.chartPreviewOverride.value?.chart_preview ??
+        activeProposal.value?.chart_preview ??
+        null,
+)
+
+const isChartChipExcluded = computed<boolean>(() => {
+    const current = activeProposal.value
+    const spec = effectiveChartSpec.value
+    if (!current || !spec) {
+        return false
+    }
+    const excluded = props.table.ai.excludedChipKeys.value
+    const chartChip = current.applied_chips.find((chip) => chip.type === 'chart')
+    const key = chartChip ? buildProposalChipKey(chartChip) : `chart:${spec.key}`
+    return excluded.has(key)
+})
 
 const hasActiveQueryChips = computed<boolean>(() => {
     const current = activeProposal.value
     if (!current) {
         return false
     }
-    if (current.applied_chips.length === 0) {
-        return Object.values(current.patch).some((val) => val !== undefined)
-    }
     const excluded = props.table.ai.excludedChipKeys.value
-    return current.applied_chips.some((chip) => !excluded.has(buildProposalChipKey(chip)))
+    return (
+        current.applied_chips.some(
+            (chip) => chip.type !== 'chart' && !excluded.has(buildProposalChipKey(chip)),
+        ) || Object.keys(props.table.ai.stagedChartFilters.value).length > 0
+    )
 })
+
+const hasUnchippedPatch = computed<boolean>(() => {
+    const current = activeProposal.value
+    if (!current || !current.applied_chips.every((chip) => chip.type === 'chart')) {
+        return false
+    }
+    return hasNonEmptyQueryPatch(current.patch)
+})
+
+const isChartBlocked = computed<boolean>(
+    () => effectiveChartPreview.value?.currency_status === 'blocked',
+)
+
+const hasActiveChart = computed<boolean>(
+    () =>
+        effectiveChartSpec.value !== null &&
+        effectiveChartPreview.value !== null &&
+        !isChartChipExcluded.value &&
+        !isChartBlocked.value,
+)
 
 const hasMatchedDrillDown = computed<boolean>(() =>
     Boolean(
@@ -92,7 +174,11 @@ const hasMatchedDrillDown = computed<boolean>(() =>
 )
 
 const hasApplicableChanges = computed<boolean>(
-    () => hasActiveQueryChips.value || hasMatchedDrillDown.value,
+    () =>
+        hasActiveQueryChips.value ||
+        hasUnchippedPatch.value ||
+        hasActiveChart.value ||
+        hasMatchedDrillDown.value,
 )
 
 const applyButtonLabel = computed<string>(() => {
@@ -102,7 +188,7 @@ const applyButtonLabel = computed<string>(() => {
         return translate(s, plugin.t, 'ai.apply')
     }
     const action = current.row_drill_down.rule.action
-    const withQuery = hasActiveQueryChips.value
+    const withQuery = hasActiveQueryChips.value || hasUnchippedPatch.value || hasActiveChart.value
     if (action === 'open_detail') {
         return translate(
             s,
@@ -175,6 +261,15 @@ watch(
     },
 )
 
+const promptPlaceholder = computed<string>(() =>
+    translate(
+        props.table.schema.value,
+        plugin.t,
+        props.table.ai.canChartComposer.value
+            ? 'ai.ask_placeholder_charts'
+            : 'ai.ask_placeholder',
+    ),
+)
 const liveAnnouncement = computed<string>(() => {
     const status = props.table.ai.queryStatus.value
     const s = props.table.schema.value
@@ -232,11 +327,31 @@ function onPromptInput(event: Event): void {
     props.table.ai.setPrompt(value)
 }
 
-function onSubmit(): void {
-    if (localPrompt.value.trim() === '' || isLoading.value) {
+function onQuery(): void {
+    if (isLoading.value || !canAskOrDrillDown.value || localPrompt.value.trim() === '') {
         return
     }
     void props.table.ai.submitAiQuery(localPrompt.value)
+}
+
+function onSubmit(): void {
+    if (isLoading.value) {
+        return
+    }
+    if (isDiagnoseMode.value) {
+        if (canSubmitDiagnose.value) {
+            onDiagnose()
+        }
+        return
+    }
+    onQuery()
+}
+
+function onDiagnose(): void {
+    if (!canSubmitDiagnose.value) {
+        return
+    }
+    void props.table.ai.diagnosePrompt(localPrompt.value, selectedKeysForDiagnostics.value)
 }
 
 function onSelectExample(example: string): void {
@@ -267,8 +382,11 @@ function onDismissProposal(): void {
 
 function onClose(): void {
     justUndidDrillDown.value = false
-    if (isLoading.value || props.table.ai.queryStatus.value === 'proposal') {
+    if (isQueryLoading.value || props.table.ai.queryStatus.value === 'proposal') {
         props.table.ai.discardAiProposal()
+    }
+    if (isDiagnosticLoading.value) {
+        props.table.ai.cancelAiRequests()
     }
     emit('close')
 }
@@ -278,7 +396,13 @@ function onClose(): void {
     <div
         v-if="props.open"
         role="region"
-        :aria-label="translate(props.table.schema.value, plugin.t, 'ai.ask_label')"
+        :aria-label="
+            translate(
+                props.table.schema.value,
+                plugin.t,
+                isDiagnoseMode ? 'ai.diagnose_open' : 'ai.ask_label',
+            )
+        "
         data-tabula-ai-assistant-bar
         data-tabula-no-print
         class="border-b border-tabula-border bg-tabula-surface-subtle/60 px-4 py-3 text-start text-tabula-text sm:px-5"
@@ -302,8 +426,22 @@ function onClose(): void {
                     data-tabula-ai-prompt-input
                     :value="localPrompt"
                     :maxlength="maxPromptLength"
-                    :placeholder="translate(props.table.schema.value, plugin.t, 'ai.ask_placeholder')"
-                    :aria-label="translate(props.table.schema.value, plugin.t, 'ai.ask_label')"
+                    :placeholder="
+                        isDiagnoseMode
+                            ? translate(
+                                  props.table.schema.value,
+                                  plugin.t,
+                                  'ai.diagnose_placeholder',
+                              )
+                            : promptPlaceholder
+                    "
+                    :aria-label="
+                        translate(
+                            props.table.schema.value,
+                            plugin.t,
+                            isDiagnoseMode ? 'ai.diagnose_open' : 'ai.ask_label',
+                        )
+                    "
                     class="min-h-9 w-full rounded-md border border-tabula-border bg-tabula-surface ps-9 pe-16 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-0"
                     @input="onPromptInput"
                 />
@@ -324,16 +462,40 @@ function onClose(): void {
             >
                 {{ translate(props.table.schema.value, plugin.t, 'ai.cancel') }}
             </button>
-            <button
-                v-else
-                type="submit"
-                data-tabula-ai-submit
-                :disabled="localPrompt.trim() === ''"
-                class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
-            >
-                <component :is="sparklesIcon" class="h-3.5 w-3.5" />
-                <span>{{ translate(props.table.schema.value, plugin.t, 'ai.submit') }}</span>
-            </button>
+            <template v-else>
+                <button
+                    v-if="canAskOrDrillDown"
+                    :type="isDiagnoseMode ? 'button' : 'submit'"
+                    data-tabula-ai-submit
+                    :disabled="localPrompt.trim() === ''"
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-50"
+                    :class="
+                        isDiagnoseMode
+                            ? 'border border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle'
+                            : 'bg-tabula-accent text-white hover:opacity-90'
+                    "
+                    @click="isDiagnoseMode ? onQuery() : undefined"
+                >
+                    <component :is="sparklesIcon" v-if="!isDiagnoseMode" class="h-3.5 w-3.5" />
+                    <span>{{ translate(props.table.schema.value, plugin.t, 'ai.submit') }}</span>
+                </button>
+                <button
+                    v-if="canDiagnose"
+                    :type="isDiagnoseMode ? 'submit' : 'button'"
+                    data-tabula-ai-diagnose-trigger
+                    :disabled="!canSubmitDiagnose"
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-50"
+                    :class="
+                        isDiagnoseMode
+                            ? 'bg-tabula-accent text-white hover:opacity-90'
+                            : 'border border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle'
+                    "
+                    @click="!isDiagnoseMode ? onDiagnose() : undefined"
+                >
+                    <component :is="sparklesIcon" v-if="isDiagnoseMode" class="h-3.5 w-3.5" />
+                    <span>{{ translate(props.table.schema.value, plugin.t, 'ai.diagnose_trigger') }}</span>
+                </button>
+            </template>
 
             <button
                 v-if="props.table.ai.canTriageApprovals.value"
@@ -359,6 +521,8 @@ function onClose(): void {
 
         <div
             v-if="
+                canAskOrDrillDown &&
+                !isDiagnoseMode &&
                 localPrompt.trim() === '' &&
                 (examplePrompts.length > 0 || triageExamplePrompts.length > 0) &&
                 props.table.ai.queryStatus.value !== 'proposal'
@@ -389,7 +553,7 @@ function onClose(): void {
         </div>
 
         <p
-            v-if="isLoading"
+            v-if="isQueryLoading"
             data-tabula-ai-loading
             class="mt-2 text-xs text-tabula-muted"
         >
@@ -445,6 +609,7 @@ function onClose(): void {
                     :key="buildProposalChipKey(chip)"
                     type="button"
                     :data-tabula-ai-proposal-chip="buildProposalChipKey(chip)"
+                    :data-tabula-ai-chip-kind="chip.type"
                     :aria-pressed="!isChipExcluded(chip)"
                     class="inline-flex min-h-7 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     :class="
@@ -454,6 +619,11 @@ function onClose(): void {
                     "
                     @click="onToggleChip(chip)"
                 >
+                    <component
+                        :is="barChartIcon"
+                        v-if="chip.type === 'chart'"
+                        class="h-3.5 w-3.5 shrink-0 text-tabula-accent"
+                    />
                     <span class="font-medium text-tabula-muted">{{ chip.label }}:</span>
                     <span>{{ chip.value_label }}</span>
                 </button>
@@ -466,6 +636,17 @@ function onClose(): void {
                 :linked-target-tables="props.table.ai.linkedTargetTables.value"
                 :ui="props.ui"
                 class="mt-2.5"
+            />
+
+            <TableAiChartPreview
+                v-if="
+                    effectiveChartSpec !== null &&
+                    effectiveChartPreview !== null &&
+                    !isChartChipExcluded
+                "
+                :table="props.table"
+                :spec="effectiveChartSpec"
+                :preview="effectiveChartPreview"
             />
 
             <div
@@ -560,5 +741,11 @@ function onClose(): void {
                 <span>{{ undoButtonLabel }}</span>
             </button>
         </div>
+
+        <TableAiDiagnosticsPanel
+            v-if="!props.hideDiagnosticsPanel && canDiagnose && props.table.ai.diagnosticStatus.value !== 'idle'"
+            :table="props.table"
+            :ui="props.ui"
+        />
     </div>
 </template>
