@@ -14,7 +14,7 @@ import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
-import type { RedactionStrategy } from '../types/schema'
+import type { RedactionStrategy, XlsxMultiSelectMode } from '../types/schema'
 import { computeProgressPercent } from '../utils/progress'
 import { sanitizeSafeUrl } from '../utils/url'
 
@@ -48,6 +48,7 @@ const clockIcon = computed(() => resolveIcon('clock', plugin.icons))
 
 const dialogRef = useTemplateRef<HTMLElement>('exportDialogEl')
 const selectedFormat = shallowRef<string>('csv')
+const selectedXlsxLayout = shallowRef<XlsxMultiSelectMode>('delimited')
 const selectedScope = shallowRef<'filtered' | 'selected' | 'page'>('filtered')
 const selectedColumns = ref<string[]>([])
 const reasonCode = shallowRef('')
@@ -83,10 +84,15 @@ watch(
     (isOpen) => {
         props.table.registerActiveOverlay('export-modal', isOpen)
         if (isOpen) {
-            const formats = props.table.schema.value.exports?.formats ?? []
+            const exportsSchema = props.table.schema.value.exports
+            const formats = exportsSchema?.formats ?? []
             if (formats.length > 0 && !formats.some((f) => f.key === selectedFormat.value)) {
                 selectedFormat.value = formats[0]?.key ?? 'csv'
             }
+            selectedXlsxLayout.value =
+                exportsSchema?.default_xlsx_layout ??
+                exportsSchema?.xlsx_layouts?.[0]?.key ??
+                'delimited'
             if (selectedColumns.value.length === 0) {
                 selectedColumns.value = props.table.table
                     .getVisibleLeafColumns()
@@ -121,6 +127,12 @@ const formats = computed(
             { key: 'csv', label: 'CSV' },
             { key: 'xlsx', label: 'Excel (XLSX)' },
         ],
+)
+
+const xlsxLayouts = computed(() => props.table.schema.value.exports?.xlsx_layouts ?? [])
+
+const showXlsxLayoutSelector = computed(
+    () => selectedFormat.value === 'xlsx' && xlsxLayouts.value.length > 1,
 )
 
 const allowColumnSelection = computed(
@@ -187,6 +199,7 @@ async function onStartExport(): Promise<void> {
         format: selectedFormat.value,
         scope: selectedScope.value,
         ...(allowColumnSelection.value ? { columns: selectedColumns.value } : {}),
+        ...(showXlsxLayoutSelector.value ? { xlsxLayout: selectedXlsxLayout.value } : {}),
         ...(reasonConfig
             ? {
                   ...(reasonConfig.presets.length > 0 || reasonCode.value !== ''
@@ -271,6 +284,55 @@ function onScheduleExport(): void {
                         </label>
                     </div>
                 </div>
+
+                <fieldset
+                    v-if="showXlsxLayoutSelector"
+                    data-tabula-export-layout-group
+                    class="space-y-1.5"
+                >
+                    <legend class="block text-xs font-medium text-tabula-muted">
+                        {{ translate(props.table.schema.value, plugin.t, 'exports.xlsx_layout') }}
+                    </legend>
+                    <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        <label
+                            v-for="layout in xlsxLayouts"
+                            :key="layout.key"
+                            class="flex cursor-pointer items-start gap-2 rounded-md border px-2.5 py-2 text-xs transition-colors"
+                            :class="
+                                selectedXlsxLayout === layout.key
+                                    ? 'border-tabula-accent bg-tabula-accent/10 text-tabula-accent'
+                                    : 'border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle'
+                            "
+                        >
+                            <input
+                                v-model="selectedXlsxLayout"
+                                type="radio"
+                                :name="`tabula-export-layout-${props.table.schema.value.name}`"
+                                :value="layout.key"
+                                :data-tabula-export-layout="layout.key"
+                                class="mt-0.5 h-3.5 w-3.5 shrink-0 text-tabula-accent"
+                            />
+                            <span class="min-w-0">
+                                <span class="block font-medium">
+                                    {{
+                                        layout.label ||
+                                        translate(
+                                            props.table.schema.value,
+                                            plugin.t,
+                                            `exports.layouts.${layout.key}`,
+                                        )
+                                    }}
+                                </span>
+                                <span
+                                    v-if="layout.description"
+                                    class="mt-0.5 block text-[11px] font-normal text-tabula-muted"
+                                >
+                                    {{ layout.description }}
+                                </span>
+                            </span>
+                        </label>
+                    </div>
+                </fieldset>
 
                 <div v-if="allowScopeSelection" class="space-y-1.5">
                     <span class="block text-xs font-medium text-tabula-muted">Rows</span>

@@ -164,6 +164,14 @@ final class ExportRedactionProfile
         return $this->columnRules[$key] ?? null;
     }
 
+    /**
+     * @return array<string, RedactionStrategy|Closure>
+     */
+    public function getColumnRules(): array
+    {
+        return $this->columnRules;
+    }
+
     public function getColumnRedactor(string $key): ?Closure
     {
         $rule = $this->columnRules[$key] ?? null;

@@ -6,9 +6,12 @@ namespace Tabula\Imports;
 
 use Closure;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Unique;
+use Tabula\Exports\XlsxMatrixConfig;
+use Tabula\Exports\XlsxSlotConfig;
 
 /**
  * Declarative column specification for schema-driven CSV/XLSX imports.
@@ -38,6 +41,19 @@ class ImportColumn
     protected bool $hasExample = false;
 
     protected ?ImportRelationSpec $relationSpec = null;
+
+    protected ?string $lookupLabelColumn = null;
+
+    protected ?XlsxSlotConfig $slotConfig = null;
+
+    protected ?XlsxMatrixConfig $matrixConfig = null;
+
+    /** @var array<array-key, mixed>|Closure|null */
+    protected array|Closure|null $lookupOptions = null;
+
+    protected ?string $lookupSheetName = null;
+
+    protected ?bool $clearOnEmpty = null;
 
     final protected function __construct(
         protected readonly string $key,
@@ -134,6 +150,61 @@ class ImportColumn
         return $this;
     }
 
+    public function slots(
+        int $minSlots = 3,
+        ?int $maxSlots = null,
+        string $headerPattern = '{label} [{n}]',
+        bool $autoExpand = true,
+        bool $allowDuplicates = false,
+        string $overflow = 'join_last',
+    ): static {
+        $this->slotConfig = new XlsxSlotConfig(
+            minSlots: $minSlots,
+            maxSlots: $maxSlots,
+            autoExpand: $autoExpand,
+            headerPattern: $headerPattern,
+            allowDuplicates: $allowDuplicates,
+            overflow: $overflow,
+        );
+
+        return $this;
+    }
+
+    public function matrix(
+        ?string $sheetName = null,
+        string $checkedValue = 'Yes',
+        int $maxOptions = 100,
+        ?string $parentKeyColumn = null,
+    ): static {
+        $this->matrixConfig = new XlsxMatrixConfig(
+            columnKey: $this->key,
+            sheetName: $sheetName ?? ('Matrix_'.Str::studly($this->key)),
+            parentKeyColumn: $parentKeyColumn,
+            checkedValue: $checkedValue,
+            maxOptions: $maxOptions,
+        );
+
+        return $this;
+    }
+
+    /**
+     * @param  array<array-key, mixed>|Closure  $options
+     */
+    public function lookupOptions(array|Closure $options, ?string $sheetName = null): static
+    {
+        $this->lookupOptions = $options;
+        $this->lookupSheetName = $sheetName;
+
+        return $this;
+    }
+
+    public function clearOnEmpty(bool $enabled = true): static
+    {
+        $this->clearOnEmpty = $enabled;
+
+        return $this;
+    }
+
     /**
      * @param  class-string<Model>  $modelClass
      * @param  array<string, mixed>|Closure  $createDefaults
@@ -145,6 +216,7 @@ class ImportColumn
         bool $createIfMissing = false,
         ?Closure $scope = null,
         array|Closure $createDefaults = [],
+        ?string $lookupLabelColumn = null,
     ): static {
         $this->relationSpec = new ImportRelationSpec(
             kind: ImportRelationSpec::KIND_BELONGS_TO,
@@ -155,6 +227,9 @@ class ImportColumn
             scope: $scope,
             createDefaults: $createDefaults,
         );
+        $this->lookupLabelColumn = $lookupLabelColumn !== null && trim($lookupLabelColumn) !== ''
+            ? trim($lookupLabelColumn)
+            : null;
 
         return $this;
     }
@@ -202,6 +277,7 @@ class ImportColumn
         bool $detach = true,
         ?Closure $scope = null,
         array|Closure $createDefaults = [],
+        ?string $lookupLabelColumn = null,
     ): static {
         $this->relationSpec = new ImportRelationSpec(
             kind: ImportRelationSpec::KIND_BELONGS_TO_MANY,
@@ -214,6 +290,9 @@ class ImportColumn
             scope: $scope,
             createDefaults: $createDefaults,
         );
+        $this->lookupLabelColumn = $lookupLabelColumn !== null && trim($lookupLabelColumn) !== ''
+            ? trim($lookupLabelColumn)
+            : null;
 
         return $this;
     }
@@ -376,6 +455,57 @@ class ImportColumn
     public function hasRelationSpec(): bool
     {
         return $this->relationSpec !== null;
+    }
+
+    public function getLookupLabelColumn(): ?string
+    {
+        return $this->lookupLabelColumn;
+    }
+
+    public function getSlotConfig(): ?XlsxSlotConfig
+    {
+        return $this->slotConfig;
+    }
+
+    public function getMatrixConfig(): ?XlsxMatrixConfig
+    {
+        return $this->matrixConfig;
+    }
+
+    public function hasLookupOptions(): bool
+    {
+        return $this->lookupOptions !== null;
+    }
+
+    /**
+     * @return array<array-key, mixed>|null
+     */
+    public function resolveLookupOptions(Request $request): ?array
+    {
+        if ($this->lookupOptions === null) {
+            return null;
+        }
+
+        $resolved = $this->lookupOptions instanceof Closure
+            ? ($this->lookupOptions)($request)
+            : $this->lookupOptions;
+
+        return is_array($resolved) ? $resolved : null;
+    }
+
+    public function getLookupSheetName(): ?string
+    {
+        return $this->lookupSheetName;
+    }
+
+    public function shouldClearOnEmpty(bool $default = false): bool
+    {
+        return $this->clearOnEmpty ?? $default;
+    }
+
+    public function hasExplicitClearOnEmpty(): bool
+    {
+        return $this->clearOnEmpty !== null;
     }
 
     public function getKey(): string

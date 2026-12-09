@@ -12,16 +12,17 @@ use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
-use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
+use Tabula\Enums\XlsxMultiSelectMode;
 use Tabula\Exports\ExportManager;
-use Tabula\Exports\XlsxLookupSheet;
+use Tabula\Exports\XlsxWorkbookPlanner;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
+use Tabula\Imports\ImportColumn;
 use Tabula\Imports\ImportConfig;
 use Tabula\Imports\ImportExecutor;
 use Tabula\Imports\ImportPreviewService;
@@ -86,52 +87,210 @@ final class TableImportController
             ]);
         }
 
-        $columns = $importConfig->getColumns();
-        $includeExample = $importConfig->shouldIncludeExampleRow();
-        $headers = array_map(static fn ($col): string => $col->getKey(), $columns);
+        $rawLayout = $request->query('layout');
+        $requestedLayout = null;
 
-        if ($format === 'xlsx') {
-            $rows = [];
+        if ($rawLayout !== null && $rawLayout !== '') {
+            $layoutStr = strtolower(trim(is_scalar($rawLayout) ? (string) $rawLayout : ''));
 
-            if ($includeExample) {
-                $exampleRow = array_map(static function ($col): string {
-                    $val = $col->getExample();
+            if ($layoutStr !== '') {
+                $requestedLayout = XlsxMultiSelectMode::tryFrom($layoutStr);
 
-                    return is_scalar($val) ? (string) $val : '';
-                }, $columns);
-
-                foreach ($exampleRow as $cell) {
-                    if ($cell !== '') {
-                        $rows[] = $exampleRow;
-
-                        break;
-                    }
+                if ($requestedLayout === null) {
+                    throw ValidationException::withMessages([
+                        'layout' => ["Unsupported import template layout [{$layoutStr}]."],
+                    ]);
                 }
             }
+        }
 
-            $builder = TableBuilder::resolve($table, $config, $request);
-            $visibleColumns = array_values(array_filter(
-                $builder->columns(),
-                static fn (Column $col): bool => $col->isVisible($request),
-            ));
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $visibleColumns = array_values(array_filter(
+            $builder->columns(),
+            static fn (Column $col): bool => $col->isVisible($request),
+        ));
 
-            $lookupSheets = XlsxLookupSheet::resolveForColumns(
-                columns: $visibleColumns,
-                explicitSheets: $importConfig->resolveLookupSheets($request),
-                request: $request,
-                includeAutoLookups: $importConfig->shouldIncludeRelationLookups(),
-                allowedColumnKeys: $headers,
-            );
+        $planner = XlsxWorkbookPlanner::planImportTemplate(
+            table: $table,
+            tableConfig: $config,
+            importConfig: $importConfig,
+            displayColumns: $visibleColumns,
+            request: $request,
+            requestedLayout: $requestedLayout,
+            format: $format,
+        );
 
-            $headline = Str::headline($table->name());
+        $includeExample = $importConfig->shouldIncludeExampleRow();
+        $extractedExampleValues = [];
+        $observedSlots = [];
+        $exampleByColKey = [];
+        $exampleMatrixSelections = [];
+
+        foreach ($planner->getPrimaryEntries() as $entry) {
+            /** @var ImportColumn $impCol */
+            $impCol = $entry['column'];
+            $colKey = $entry['key'];
+            $rawExample = $impCol->getExample();
+            $sep = $entry['separator'] !== '' ? $entry['separator'] : ',';
+
+            if ($entry['mode'] === XlsxMultiSelectMode::Slots) {
+                $tokens = [];
+
+                if (is_array($rawExample)) {
+                    foreach ($rawExample as $item) {
+                        $str = is_scalar($item) ? trim((string) $item) : '';
+
+                        if ($str !== '') {
+                            $tokens[] = $str;
+                        }
+                    }
+                } elseif (is_scalar($rawExample) && trim((string) $rawExample) !== '') {
+                    foreach (explode($sep, (string) $rawExample) as $part) {
+                        $trimmed = trim($part);
+
+                        if ($trimmed !== '') {
+                            $tokens[] = $trimmed;
+                        }
+                    }
+                }
+
+                $observedSlots[$colKey] = count($tokens);
+                $extractedExampleValues[] = $tokens;
+                $exampleByColKey[$colKey] = implode(', ', $tokens);
+
+                continue;
+            }
+
+            if ($entry['mode'] === XlsxMultiSelectMode::Matrix) {
+                $tokens = [];
+
+                if (is_array($rawExample)) {
+                    foreach ($rawExample as $item) {
+                        $str = is_scalar($item) ? trim((string) $item) : '';
+
+                        if ($str !== '') {
+                            $tokens[] = $str;
+                        }
+                    }
+
+                    $scalarExample = implode($sep, $tokens);
+                } else {
+                    $scalarExample = is_scalar($rawExample) ? (string) $rawExample : '';
+
+                    if (trim($scalarExample) !== '') {
+                        foreach (explode($sep, $scalarExample) as $part) {
+                            $trimmed = trim($part);
+
+                            if ($trimmed !== '') {
+                                $tokens[] = $trimmed;
+                            }
+                        }
+                    }
+                }
+
+                $exampleMatrixSelections[$colKey] = $tokens;
+                $extractedExampleValues[] = $scalarExample;
+                $exampleByColKey[$colKey] = $scalarExample;
+
+                continue;
+            }
+
+            $scalarExample = is_scalar($rawExample) ? (string) $rawExample : '';
+            $extractedExampleValues[] = $scalarExample;
+            $exampleByColKey[$colKey] = $scalarExample;
+        }
+
+        $slotCounts = $planner->resolveFinalSlotCounts($observedSlots);
+        $headers = $planner->buildPrimaryHeaders($slotCounts, useKeysForPlainColumns: true);
+        $rows = [];
+
+        if ($includeExample) {
+            $expandedExample = $planner->expandPrimaryRow($extractedExampleValues, $slotCounts);
+
+            foreach ($expandedExample as $cell) {
+                if ($cell !== null && $cell !== '') {
+                    $rows[] = $expandedExample;
+
+                    break;
+                }
+            }
+        }
+
+        if ($format === 'xlsx') {
+            $companionSheetsPayload = [];
+
+            foreach ($planner->getChildSheetPlans() as $plan) {
+                $childSheet = $plan['child_sheet'];
+                $compRows = [];
+
+                if ($includeExample && $childSheet->shouldIncludeExampleRow()) {
+                    $pKeyVal = $exampleByColKey[$plan['parent_key_column']] ?? '';
+                    $pKeyStr = is_scalar($pKeyVal) ? trim((string) $pKeyVal) : '';
+                    $childCells = [$pKeyStr];
+                    $hasChildCell = false;
+
+                    foreach ($childSheet->getColumns() as $cCol) {
+                        $cEx = $cCol->getExample();
+                        $cStr = is_scalar($cEx) ? (string) $cEx : '';
+
+                        if (trim($cStr) !== '') {
+                            $hasChildCell = true;
+                        }
+
+                        $childCells[] = $cStr;
+                    }
+
+                    if ($hasChildCell) {
+                        $compRows[] = $childCells;
+                    }
+                }
+
+                $companionSheetsPayload[] = [
+                    'sheet_name' => $childSheet->getSheetName(),
+                    'sheet_index' => $plan['sheet_index'],
+                    'headers' => $plan['headers'],
+                    'rows' => $compRows,
+                ];
+            }
+
+            foreach ($planner->getMatrixSheetPlans() as $mPlan) {
+                $matrixCfg = $mPlan['matrix_config'];
+                $mRows = [];
+
+                if ($includeExample) {
+                    $pKeyVal = $exampleByColKey[$mPlan['parent_key_column']] ?? '';
+                    $pKeyStr = is_scalar($pKeyVal) ? trim((string) $pKeyVal) : '';
+                    $selectedSet = array_flip($exampleMatrixSelections[$matrixCfg->columnKey] ?? []);
+
+                    if ($pKeyStr !== '') {
+                        $mRow = [$pKeyStr];
+
+                        foreach ($mPlan['options'] as $opt) {
+                            $mRow[] = isset($selectedSet[$opt]) ? $matrixCfg->checkedValue : null;
+                        }
+
+                        $mRows[] = $mRow;
+                    }
+                }
+
+                $companionSheetsPayload[] = [
+                    'sheet_name' => $matrixCfg->sheetName,
+                    'sheet_index' => $mPlan['sheet_index'],
+                    'headers' => $mPlan['headers'],
+                    'rows' => $mRows,
+                ];
+            }
+
             $driverOptions = [
-                'sheet_name' => $headline !== '' ? $headline : 'Template',
-                'column_keys' => $headers,
+                'sheet_name' => $planner->getPrimarySheetName(),
+                'workbook_planner' => $planner,
+                'slot_counts' => $slotCounts,
+                'freeze_header_row' => true,
                 'header_row_index' => 1,
             ];
 
-            if ($lookupSheets !== []) {
-                $driverOptions['lookup_sheets'] = $lookupSheets;
+            if ($companionSheetsPayload !== []) {
+                $driverOptions['companion_sheets'] = $companionSheetsPayload;
             }
 
             return $this->resolveExportManager()
@@ -141,7 +300,7 @@ final class TableImportController
 
         $filename = $table->name().'-import-template.csv';
 
-        return new StreamedResponse(static function () use ($columns, $headers, $includeExample): void {
+        return new StreamedResponse(static function () use ($headers, $rows): void {
             $stream = fopen('php://output', 'wb');
 
             if ($stream === false) {
@@ -152,26 +311,12 @@ final class TableImportController
                 fwrite($stream, "\xEF\xBB\xBF");
                 fputcsv($stream, $headers, ',', '"', '');
 
-                if ($includeExample) {
-                    $exampleRow = array_map(static function ($col): string {
-                        $val = $col->getExample();
-
-                        return is_scalar($val) ? (string) $val : '';
-                    }, $columns);
-
-                    $hasNonEmpty = false;
-
-                    foreach ($exampleRow as $cell) {
-                        if ($cell !== '') {
-                            $hasNonEmpty = true;
-
-                            break;
-                        }
-                    }
-
-                    if ($hasNonEmpty) {
-                        fputcsv($stream, $exampleRow, ',', '"', '');
-                    }
+                if (isset($rows[0])) {
+                    $csvRow = array_map(
+                        static fn (mixed $v): string => is_scalar($v) ? (string) $v : '',
+                        $rows[0],
+                    );
+                    fputcsv($stream, $csvRow, ',', '"', '');
                 }
             } finally {
                 fclose($stream);
@@ -216,6 +361,9 @@ final class TableImportController
             'file' => ['required', 'file'],
             'mapping' => ['nullable', 'array'],
             'mapping.*' => ['nullable', 'string', 'max:128'],
+            'slot_mappings' => ['nullable', 'array'],
+            'slot_mappings.*' => ['nullable', 'array'],
+            'slot_mappings.*.*' => ['nullable', 'string', 'max:128'],
         ]);
 
         $file = $request->file('file');
@@ -237,6 +385,7 @@ final class TableImportController
             }
         }
 
+        $slotMappings = $this->parseSlotMappingsInput($request->input('slot_mappings'));
         $isPrecognition = $this->isPrecognition($request);
 
         $result = $this->previewService->preview(
@@ -247,6 +396,7 @@ final class TableImportController
             request: $request,
             requestedMapping: $mapping,
             precognitionOnly: $isPrecognition,
+            requestedSlotMappings: $slotMappings,
         );
 
         if ($isPrecognition) {
@@ -285,6 +435,9 @@ final class TableImportController
                 'import_token' => ['required', 'string', 'regex:/^[A-Za-z0-9_-]{1,64}$/'],
                 'mapping' => ['present', 'array'],
                 'mapping.*' => ['nullable', 'string', 'max:128'],
+                'slot_mappings' => ['nullable', 'array'],
+                'slot_mappings.*' => ['nullable', 'array'],
+                'slot_mappings.*.*' => ['nullable', 'string', 'max:128'],
                 'skip_invalid_rows' => ['required', 'boolean'],
             ]);
 
@@ -294,6 +447,8 @@ final class TableImportController
                 $mapping[(string) $key] = is_string($header) ? $header : '';
             }
 
+            $slotMappings = $this->parseSlotMappingsInput($validated['slot_mappings'] ?? null);
+
             $outcome = $this->executor->commit(
                 table: $table,
                 config: $config,
@@ -302,6 +457,7 @@ final class TableImportController
                 mapping: $mapping,
                 skipInvalidRows: (bool) $validated['skip_invalid_rows'],
                 request: $request,
+                slotMappings: $slotMappings,
             );
 
             TableQueryEngine::markFreshWriteSession($request, $table, $config);
@@ -413,5 +569,30 @@ final class TableImportController
         return Storage::disk($disk)->download($path, $table->name()."-import-errors-{$importId}.csv", [
             'Content-Type' => 'text/csv; charset=UTF-8',
         ]);
+    }
+
+    /**
+     * @return array<string, list<string>>|null
+     */
+    private function parseSlotMappingsInput(mixed $raw): ?array
+    {
+        if (! is_array($raw)) {
+            return null;
+        }
+
+        $parsed = [];
+
+        foreach ($raw as $key => $headersList) {
+            if (! is_array($headersList)) {
+                continue;
+            }
+
+            $parsed[(string) $key] = array_values(array_map(
+                static fn (mixed $h): string => is_string($h) ? $h : '',
+                $headersList,
+            ));
+        }
+
+        return $parsed;
     }
 }

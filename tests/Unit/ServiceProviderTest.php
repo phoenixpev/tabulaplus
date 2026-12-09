@@ -7,11 +7,14 @@ namespace Tabula\Tests\Unit;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Traits\Macroable;
 use stdClass;
 use Tabula\AbstractTable;
 use Tabula\Alerts\TableAlert;
+use Tabula\Console\Generator\TableGenerationOrchestrator;
+use Tabula\Console\Generator\TableSchemaIntrospector;
 use Tabula\Contracts\DataSourceCapabilities;
 use Tabula\Contracts\DataSourceResult;
 use Tabula\Enums\ActionType;
@@ -75,6 +78,7 @@ final class ServiceProviderTest extends TestCase
             'observability',
             'queue',
             'typegen',
+            'generator',
             'debug',
             'preferences',
             'state',
@@ -98,6 +102,22 @@ final class ServiceProviderTest extends TestCase
         $this->assertSame('null', Tabula::config('alerts.driver'));
         $this->assertSame(5, Tabula::config('automations.max_consecutive_failures'));
         $this->assertSame(5, Tabula::config('automations.test_throttle_per_minute'));
+    }
+
+    public function test_registers_generate_table_command_without_eager_generator_bindings(): void
+    {
+        $this->assertFalse($this->app->bound(TableGenerationOrchestrator::class));
+        $this->assertFalse($this->app->bound(TableSchemaIntrospector::class));
+
+        $commands = Artisan::all();
+        $this->assertArrayHasKey('tabula:generate', $commands);
+        $this->assertArrayHasKey('make:table', $commands);
+
+        $tabulaCommands = array_filter(
+            array_keys($commands),
+            static fn (string $name): bool => str_starts_with($name, 'tabula:') || str_starts_with($name, 'make:table'),
+        );
+        $this->assertCount(14, $tabulaCommands);
     }
 
     public function test_registers_driver_extensions_on_tabula_manager(): void

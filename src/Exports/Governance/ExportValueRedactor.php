@@ -27,6 +27,7 @@ final class ExportValueRedactor
         Request $request,
         ExportRedactionPlan $plan,
         ?ExportRedactionProfile $profile = null,
+        ?string $ruleKey = null,
     ): mixed {
         if ($strategy === RedactionStrategy::Allow->value) {
             return $raw;
@@ -41,7 +42,8 @@ final class ExportValueRedactor
         }
 
         if ($strategy === 'custom') {
-            $closure = $profile?->getColumnRedactor($column->getKey());
+            $closure = ($ruleKey !== null ? $profile?->getColumnRedactor($ruleKey) : null)
+                ?? $profile?->getColumnRedactor($column->getKey());
 
             if ($closure === null) {
                 $colRule = $column->getExportRedaction();
@@ -115,23 +117,96 @@ final class ExportValueRedactor
         }
 
         if (str_contains($str, '@')) {
-            $parts = explode('@', $str, 2);
+            $tokens = preg_split('/([,\s;|<>()"\'\[\]]+)/u', $str, -1, PREG_SPLIT_DELIM_CAPTURE);
 
-            if ($parts[0] !== '' && $parts[1] !== '') {
-                $local = mb_substr($parts[0], 0, 1, 'UTF-8').'***';
-                $domainParts = explode('.', $parts[1]);
+            if ($tokens === false) {
+                return self::partialMaskEmailToken($str);
+            }
 
-                if (count($domainParts) >= 2 && $domainParts[0] !== '') {
-                    $firstDomain = mb_substr($domainParts[0], 0, 1, 'UTF-8').'***';
-                    $restDomain = implode('.', array_slice($domainParts, 1));
+            $out = '';
 
-                    return "{$local}@{$firstDomain}.{$restDomain}";
+            foreach ($tokens as $idx => $part) {
+                if ($idx % 2 === 1 || $part === '') {
+                    $out .= $part;
+
+                    continue;
                 }
 
-                return "{$local}@".mb_substr($parts[1], 0, 1, 'UTF-8').'***';
+                $out .= str_contains($part, '@')
+                    ? self::partialMaskEmailToken($part)
+                    : self::partialMaskGenericString($part);
             }
+
+            return $out;
         }
 
+        return self::partialMaskGenericString($str);
+    }
+
+    private static function partialMaskEmailToken(string $token): string
+    {
+        $atCount = substr_count($token, '@');
+
+        if ($atCount === 1) {
+            [$local, $domain] = explode('@', $token, 2);
+
+            if ($local === '' && $domain === '') {
+                return '***';
+            }
+
+            $maskedLocal = $local !== '' ? mb_substr($local, 0, 1, 'UTF-8').'***' : '';
+            $maskedDomain = $domain !== '' ? self::partialMaskDomain($domain) : '';
+
+            return "{$maskedLocal}@{$maskedDomain}";
+        }
+
+        $segments = explode('@', $token);
+        $lastIdx = count($segments) - 1;
+        $masked = [];
+
+        foreach ($segments as $idx => $seg) {
+            if ($seg === '') {
+                $masked[] = '';
+
+                continue;
+            }
+
+            $masked[] = $idx === $lastIdx
+                ? self::partialMaskDomain($seg)
+                : mb_substr($seg, 0, 1, 'UTF-8').'***';
+        }
+
+        return implode('@', $masked);
+    }
+
+    private static function partialMaskDomain(string $domain): string
+    {
+        $domainParts = explode('.', $domain);
+
+        if (count($domainParts) >= 2) {
+            $lastIdx = count($domainParts) - 1;
+            $masked = [
+                $domainParts[0] !== '' ? mb_substr($domainParts[0], 0, 1, 'UTF-8').'***' : '***',
+            ];
+
+            for ($i = 1; $i < $lastIdx; $i++) {
+                $masked[] = '***';
+            }
+
+            $lastRaw = $domainParts[$lastIdx];
+            $isSafeTld = $lastRaw !== '' && preg_match('/^(?:[a-zA-Z]{1,24}|xn--[a-zA-Z0-9-]{2,59})$/', $lastRaw) === 1;
+            $masked[] = $isSafeTld
+                ? $lastRaw
+                : ($lastRaw !== '' ? mb_substr($lastRaw, 0, 1, 'UTF-8').'***' : '***');
+
+            return implode('.', $masked);
+        }
+
+        return mb_substr($domain, 0, 1, 'UTF-8').'***';
+    }
+
+    private static function partialMaskGenericString(string $str): string
+    {
         $digitsOnly = preg_replace('/\D/', '', $str) ?? '';
 
         if (strlen($digitsOnly) >= 5 && preg_match('/^[+\d\s\-().]{7,}$/', $str) === 1) {

@@ -392,6 +392,14 @@ export interface SearchSchema {
     structured?: boolean | undefined
 }
 
+export type XlsxMultiSelectMode = 'delimited' | 'slots' | 'child_sheet' | 'matrix'
+
+export interface ExportXlsxLayoutOption {
+    key: XlsxMultiSelectMode
+    label: string
+    description?: string | undefined
+}
+
 export interface ExportFormatSchema {
     key: string
     label: string
@@ -450,6 +458,8 @@ export interface ExportSchema {
     allow_column_selection: boolean
     allow_scope_selection: boolean
     governance?: ExportGovernanceSchema | null | undefined
+    xlsx_layouts?: ExportXlsxLayoutOption[] | undefined
+    default_xlsx_layout?: XlsxMultiSelectMode | undefined
 }
 
 export interface ImportColumnSchema {
@@ -459,11 +469,22 @@ export interface ImportColumnSchema {
     default: unknown
 }
 
+export interface ImportCompanionSheetSchema {
+    key: string
+    sheet_name: string
+    label: string
+    role: 'child' | 'matrix'
+    parent_key: string
+    sync_mode?: 'replace' | 'append' | 'upsert' | undefined
+}
+
 export interface ImportSchema {
     formats: string[]
     max_rows: number
     max_file_size_kb: number
     columns: ImportColumnSchema[]
+    default_xlsx_layout?: XlsxMultiSelectMode | undefined
+    companion_sheets?: ImportCompanionSheetSchema[] | undefined
 }
 
 export interface LinkedFromSchema {

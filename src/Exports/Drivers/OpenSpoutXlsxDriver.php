@@ -14,6 +14,9 @@ use Tabula\Exceptions\MissingExportDependencyException;
 use Tabula\Exports\ExportRunner;
 use Tabula\Exports\XlsxDropdownInjector;
 use Tabula\Exports\XlsxLookupSheet;
+use Tabula\Exports\XlsxSheetValidation;
+use Tabula\Exports\XlsxSheetViewOptions;
+use Tabula\Exports\XlsxWorkbookPlanner;
 
 /**
  * Optional streaming OpenSpout XLSX export driver throwing MissingExportDependencyException when openspout/openspout is absent.
@@ -34,6 +37,24 @@ final class OpenSpoutXlsxDriver implements ExportDriver
     private array $columnKeys = [];
 
     private ?int $headerRowIndex = null;
+
+    private ?XlsxWorkbookPlanner $workbookPlanner = null;
+
+    /** @var array<string, int> */
+    private array $slotCounts = [];
+
+    /** @var list<array{sheet_name: string, sheet_index: int, headers: list<string>, rows: iterable<list<scalar|null>>}> */
+    private array $companionSheets = [];
+
+    /** @var array<int, list<XlsxSheetValidation>>|null */
+    private ?array $validationsBySheet = null;
+
+    /** @var array<int, XlsxSheetViewOptions>|null */
+    private ?array $viewOptionsBySheet = null;
+
+    private bool $freezeHeaderRow = false;
+
+    private bool $autoFilter = false;
 
     public function __construct(
         private string $sheetName = 'Export',
@@ -99,6 +120,65 @@ final class OpenSpoutXlsxDriver implements ExportDriver
             $clone->headerRowIndex = $options['header_row_index'] !== null
                 ? max(1, (int) $options['header_row_index'])
                 : null;
+        }
+
+        if (array_key_exists('workbook_planner', $options)) {
+            $clone->workbookPlanner = $options['workbook_planner'] instanceof XlsxWorkbookPlanner
+                ? $options['workbook_planner']
+                : null;
+        }
+
+        if (isset($options['slot_counts']) && is_array($options['slot_counts'])) {
+            $counts = [];
+
+            foreach ($options['slot_counts'] as $k => $v) {
+                $counts[(string) $k] = max(1, (int) $v);
+            }
+
+            $clone->slotCounts = $counts;
+        }
+
+        if (isset($options['companion_sheets']) && is_array($options['companion_sheets'])) {
+            $companions = [];
+
+            foreach ($options['companion_sheets'] as $comp) {
+                if (
+                    is_array($comp)
+                    && isset($comp['sheet_name'], $comp['sheet_index'], $comp['headers'], $comp['rows'])
+                    && is_string($comp['sheet_name'])
+                    && is_array($comp['headers'])
+                    && is_iterable($comp['rows'])
+                ) {
+                    $companions[] = [
+                        'sheet_name' => $comp['sheet_name'],
+                        'sheet_index' => max(2, (int) $comp['sheet_index']),
+                        'headers' => array_values(array_map('strval', $comp['headers'])),
+                        'rows' => $comp['rows'],
+                    ];
+                }
+            }
+
+            $clone->companionSheets = $companions;
+        }
+
+        if (array_key_exists('validations_by_sheet', $options)) {
+            $clone->validationsBySheet = is_array($options['validations_by_sheet'])
+                ? $options['validations_by_sheet']
+                : null;
+        }
+
+        if (array_key_exists('view_options_by_sheet', $options)) {
+            $clone->viewOptionsBySheet = is_array($options['view_options_by_sheet'])
+                ? $options['view_options_by_sheet']
+                : null;
+        }
+
+        if (array_key_exists('freeze_header_row', $options)) {
+            $clone->freezeHeaderRow = (bool) $options['freeze_header_row'];
+        }
+
+        if (array_key_exists('auto_filter', $options)) {
+            $clone->autoFilter = (bool) $options['auto_filter'];
         }
 
         return $clone;
@@ -177,7 +257,6 @@ final class OpenSpoutXlsxDriver implements ExportDriver
         $options = new $optionsClass;
 
         if ($this->password !== null && property_exists($options, 'SHOULD_CREATE_NEW_SHEETS_AUTOMATICALLY')) {
-            // Keep password metadata attached when supported by custom extensions.
             if (method_exists($options, 'setPassword')) {
                 $options->setPassword($this->password);
             }
@@ -186,10 +265,15 @@ final class OpenSpoutXlsxDriver implements ExportDriver
         $writer = new $writerClass($options);
         $writer->openToFile($localPath);
 
-        $primarySheetName = $this->sanitizePrimarySheetName($this->sheetName);
+        $primarySheetName = $this->workbookPlanner !== null
+            ? $this->workbookPlanner->getPrimarySheetName()
+            : $this->sanitizePrimarySheetName($this->sheetName);
+
         $computedHeaderRowIndex = 1;
         $dataRowCount = 0;
         $resolvedLookups = [];
+        /** @var array<int, int> $companionRowCounts */
+        $companionRowCounts = [];
 
         try {
             if (method_exists($writer, 'getCurrentSheet')) {
@@ -225,43 +309,147 @@ final class OpenSpoutXlsxDriver implements ExportDriver
                 $writer->addRow($rowClass::fromValues($this->formatRowValues([$this->watermark])));
             }
 
-            if ($this->lookupSheets !== []) {
-                $usedSheetNames = [mb_strtolower($primarySheetName, 'UTF-8') => true];
+            $usedSheetNames = [mb_strtolower($primarySheetName, 'UTF-8') => true];
 
-                foreach ($this->lookupSheets as $lookup) {
+            foreach ($this->companionSheets as $companion) {
+                $compName = $companion['sheet_name'];
+                $usedSheetNames[mb_strtolower($compName, 'UTF-8')] = true;
+
+                $compSheet = $writer->addNewSheetAndMakeItCurrent();
+
+                if (method_exists($compSheet, 'setName')) {
+                    $compSheet->setName($compName);
+                }
+
+                $writer->addRow($rowClass::fromValues($this->formatRowValues($companion['headers'])));
+                $compRows = 0;
+
+                foreach ($companion['rows'] as $compRow) {
+                    $writer->addRow($rowClass::fromValues($this->formatRowValues($compRow)));
+                    $compRows++;
+                }
+
+                $companionRowCounts[$companion['sheet_index']] = $compRows;
+            }
+
+            $lookupSources = $this->workbookPlanner !== null
+                ? $this->workbookPlanner->getLookupSheets()
+                : $this->lookupSheets;
+
+            foreach ($lookupSources as $lookup) {
+                if ($this->workbookPlanner !== null) {
+                    $resolvedLookup = $lookup;
+                } else {
                     $uniqueName = $this->deduplicateSheetName($lookup->sheetName, $usedSheetNames);
-                    $usedSheetNames[mb_strtolower($uniqueName, 'UTF-8')] = true;
                     $resolvedLookup = $uniqueName !== $lookup->sheetName ? $lookup->withSheetName($uniqueName) : $lookup;
-                    $resolvedLookups[] = $resolvedLookup;
+                }
 
-                    $lookupSheet = $writer->addNewSheetAndMakeItCurrent();
+                $usedSheetNames[mb_strtolower($resolvedLookup->sheetName, 'UTF-8')] = true;
+                $resolvedLookups[] = $resolvedLookup;
 
-                    if (method_exists($lookupSheet, 'setName')) {
-                        $lookupSheet->setName($resolvedLookup->sheetName);
-                    }
+                $lookupSheet = $writer->addNewSheetAndMakeItCurrent();
 
-                    $writer->addRow($rowClass::fromValues($this->formatRowValues($resolvedLookup->headers)));
+                if (method_exists($lookupSheet, 'setName')) {
+                    $lookupSheet->setName($resolvedLookup->sheetName);
+                }
 
-                    foreach ($resolvedLookup->rows as $lookupRow) {
-                        $writer->addRow($rowClass::fromValues($this->formatRowValues($lookupRow)));
-                    }
+                $writer->addRow($rowClass::fromValues($this->formatRowValues($resolvedLookup->headers)));
+
+                foreach ($resolvedLookup->rows as $lookupRow) {
+                    $writer->addRow($rowClass::fromValues($this->formatRowValues($lookupRow)));
                 }
             }
         } finally {
             $writer->close();
         }
 
-        if ($resolvedLookups !== [] && $this->password === null) {
-            $validations = $this->buildDropdownValidations(
-                resolvedLookups: $resolvedLookups,
-                headers: $headers,
-                effectiveHeaderRowIndex: $this->headerRowIndex ?? $computedHeaderRowIndex,
-                dataRowCount: $dataRowCount,
+        if ($this->password !== null) {
+            return;
+        }
+
+        $effectiveHeaderRow = $this->headerRowIndex ?? $computedHeaderRowIndex;
+
+        if ($this->validationsBySheet !== null || $this->viewOptionsBySheet !== null) {
+            XlsxDropdownInjector::injectWorkbook(
+                $localPath,
+                $this->validationsBySheet ?? [],
+                $this->viewOptionsBySheet ?? [],
             );
 
-            if ($validations !== []) {
-                XlsxDropdownInjector::inject($localPath, $validations);
+            return;
+        }
+
+        if ($this->workbookPlanner !== null) {
+            $validationsBySheet = $this->workbookPlanner->buildWorkbookValidations(
+                slotCounts: $this->slotCounts,
+                sheet1HeaderRow: $effectiveHeaderRow,
+                sheet1DataRowCount: $dataRowCount,
+                companionRowCounts: $companionRowCounts,
+            );
+            $viewOptionsBySheet = $this->workbookPlanner->buildWorkbookViewOptions(
+                sheet1HeaderRow: $effectiveHeaderRow,
+                sheet1ColCount: count($headers),
+                sheet1DataRowCount: $dataRowCount,
+                companionRowCounts: $companionRowCounts,
+            );
+
+            if ($validationsBySheet !== [] || $viewOptionsBySheet !== []) {
+                XlsxDropdownInjector::injectWorkbook($localPath, $validationsBySheet, $viewOptionsBySheet);
             }
+
+            return;
+        }
+
+        $validations = $resolvedLookups !== []
+            ? $this->buildDropdownValidations(
+                resolvedLookups: $resolvedLookups,
+                headers: $headers,
+                effectiveHeaderRowIndex: $effectiveHeaderRow,
+                dataRowCount: $dataRowCount,
+            )
+            : [];
+
+        $legacyViews = [];
+
+        if ($this->freezeHeaderRow || $this->autoFilter) {
+            $colCount = count($headers);
+            $autoFilterRef = ($this->autoFilter && $colCount > 0)
+                ? sprintf(
+                    'A%d:%s%d',
+                    $effectiveHeaderRow,
+                    XlsxDropdownInjector::columnLetter($colCount - 1),
+                    max($effectiveHeaderRow, $effectiveHeaderRow + $dataRowCount),
+                )
+                : null;
+            $legacyViews[1] = new XlsxSheetViewOptions(
+                freezeHeaderRow: $this->freezeHeaderRow,
+                headerRowIndex: $effectiveHeaderRow,
+                autoFilterRef: $autoFilterRef,
+            );
+        }
+
+        if ($validations !== [] || $legacyViews !== []) {
+            $sheet1Validations = [];
+
+            foreach ($validations as $entry) {
+                $sheet1Validations[] = new XlsxSheetValidation(
+                    startColumnIndex: $entry['column_index'],
+                    endColumnIndex: $entry['column_index'],
+                    firstDataRow: $entry['first_data_row'],
+                    lastDataRow: $entry['last_data_row'],
+                    formulaSheetName: $entry['lookup_sheet_name'],
+                    formulaColumnIndex: 0,
+                    formulaFirstRow: 2,
+                    formulaLastRow: $entry['lookup_last_row'],
+                    allowMultiple: $entry['allow_multiple'],
+                );
+            }
+
+            XlsxDropdownInjector::injectWorkbook(
+                $localPath,
+                $sheet1Validations !== [] ? [1 => $sheet1Validations] : [],
+                $legacyViews,
+            );
         }
     }
 

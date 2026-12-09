@@ -1119,7 +1119,7 @@ final class TablePayloadSerializer
                 'trigger_style' => $config->getRowActionsMenuTriggerStyle(),
             ],
             'bulk_actions' => $this->serializeActionsSchema($bulkActionItems, $table, $config, $request, forBulk: true),
-            'exports' => $this->serializeExportsSchema($exportConfig, $exportsEnabled, $table, $visibleColumns, $request),
+            'exports' => $this->serializeExportsSchema($exportConfig, $exportsEnabled, $table, $visibleColumns, $request, $builder->columns()),
             'imports' => $importsEnabled ? $importConfig->toSchema() : null,
             'scheduled_reports' => $scheduledReportsEnabled
                 ? $scheduleConfig->toSchema($exportConfig, $config, $request, $this->resolveDeliveryChannelManager())
@@ -2573,6 +2573,7 @@ final class TablePayloadSerializer
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  list<Column<mixed>>  $visibleColumns
+     * @param  list<Column<mixed>>  $allColumns
      * @return array<string, mixed>|null
      */
     private function serializeExportsSchema(
@@ -2581,6 +2582,7 @@ final class TablePayloadSerializer
         AbstractTable $table,
         array $visibleColumns,
         Request $request,
+        array $allColumns = [],
     ): ?array {
         if (! $exportsEnabled || ! $exportConfig instanceof ExportConfig) {
             return null;
@@ -2589,7 +2591,7 @@ final class TablePayloadSerializer
         $evaluator = $this->resolveGovernanceEvaluator();
         $governance = $evaluator->resolveConfig($exportConfig, $table);
         $governanceSchema = $governance !== null
-            ? $evaluator->buildSchema($governance, $visibleColumns, $request)
+            ? $evaluator->buildSchema($governance, $visibleColumns, $request, $allColumns)
             : null;
 
         return $exportConfig->toSchema($request, $governanceSchema);

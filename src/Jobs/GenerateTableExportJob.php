@@ -27,6 +27,7 @@ use Tabula\Automations\OwnerAuthorizationGuard;
 use Tabula\Automations\ScheduledExportDeliveryPayload;
 use Tabula\Columns\Column;
 use Tabula\Enums\AutomationStatus;
+use Tabula\Enums\XlsxMultiSelectMode;
 use Tabula\Events\ScheduledExportAutoPaused;
 use Tabula\Events\ScheduledExportDelivered;
 use Tabula\Events\TableExportCompleted;
@@ -100,6 +101,7 @@ final class GenerateTableExportJob implements ShouldQueue
         public readonly ?ExportAuditContext $auditContext = null,
         public readonly ?string $scheduleRecordId = null,
         public readonly ?string $deliveryChannel = null,
+        public readonly ?string $xlsxLayout = null,
     ) {}
 
     public function handle(
@@ -247,11 +249,13 @@ final class GenerateTableExportJob implements ShouldQueue
             }
 
             $queryContext = ExportRunner::buildQueryContext($table, $config, $state, $request, $builder);
+            $requestedLayout = $this->xlsxLayout !== null && $this->xlsxLayout !== ''
+                ? XlsxMultiSelectMode::tryFrom($this->xlsxLayout)
+                : null;
 
             $redactionProfile = null;
 
             if ($this->redactionPlan !== null && $this->redactionPlan->profileName !== null) {
-                $container = Container::getInstance();
                 $evaluator = $container->bound(ExportGovernanceEvaluator::class)
                     ? $container->make(ExportGovernanceEvaluator::class)
                     : new ExportGovernanceEvaluator;
@@ -259,22 +263,7 @@ final class GenerateTableExportJob implements ShouldQueue
                 $redactionProfile = $governance?->getRedactionProfile($this->redactionPlan->profileName);
             }
 
-            $driverOptions = ExportRunner::buildXlsxDriverOptions(
-                table: $table,
-                exportConfig: $exportConfig,
-                exportColumns: $exportColumns,
-                request: $request,
-                metadataHeader: $this->metadataHeader,
-                watermark: $this->watermark,
-                password: $this->password,
-                sanitizeFormulas: $this->sanitizeFormulas,
-                includeXlsxLookups: strtolower($this->format) === 'xlsx',
-                redactionPlan: $this->redactionPlan,
-            );
-
-            $driver = $exportManager->driver($this->format, $driverOptions);
-
-            $headers = array_map(static fn (Column $col): string => $col->getLabel(), $exportColumns);
+            $processed = 0;
             $onChunkProcessed = function (int $chunkCount) use ($statusManager, &$processed): void {
                 $processed += $chunkCount;
                 $statusManager->update($this->exportId, [
@@ -284,25 +273,21 @@ final class GenerateTableExportJob implements ShouldQueue
             };
 
             $customDataSource = $table->dataSource();
+            $activeChildSheets = strtolower($this->format) === 'xlsx'
+                ? ExportRunner::collectActiveChildSheets(
+                    $exportConfig,
+                    $exportColumns,
+                    $request,
+                    $requestedLayout,
+                    $this->redactionPlan,
+                    $table,
+                    $config,
+                    $builder->columns(),
+                )
+                : [];
 
-            if ($customDataSource !== null) {
-                $rowsGenerator = ExportRunner::streamDataSourceRows(
-                    dataSource: $customDataSource,
-                    table: $table,
-                    config: $config,
-                    queryContext: $queryContext,
-                    scope: $this->scope,
-                    rawIds: $this->rawIds,
-                    excludedIds: $this->excludedIds,
-                    exportColumns: $exportColumns,
-                    request: $request,
-                    chunkSize: $this->chunkSize,
-                    onChunkProcessed: $onChunkProcessed,
-                    redactionPlan: $this->redactionPlan,
-                    redactionProfile: $redactionProfile,
-                );
-            } else {
-                $query = ExportRunner::buildEloquentExportQuery(
+            $query = $customDataSource === null
+                ? ExportRunner::buildEloquentExportQuery(
                     $table,
                     $config,
                     $queryContext,
@@ -311,41 +296,56 @@ final class GenerateTableExportJob implements ShouldQueue
                     $this->scope,
                     $this->rawIds,
                     $this->excludedIds,
-                );
+                    $activeChildSheets,
+                    $request,
+                )
+                : null;
 
-                $rowsGenerator = ExportRunner::streamEloquentRows(
-                    query: $query,
-                    columns: $exportColumns,
-                    scope: $this->scope,
-                    page: $state->page,
-                    perPage: $state->perPage,
-                    chunkSize: $this->chunkSize,
-                    onChunk: $onChunkProcessed,
-                    table: $table,
-                    config: $config,
-                    queryContext: $queryContext,
-                    request: $request,
-                    paginationMode: $config->getPaginationMode(),
-                    redactionPlan: $this->redactionPlan,
-                    redactionProfile: $redactionProfile,
-                );
-            }
+            $prepared = ExportRunner::prepareWorkbookExport(
+                table: $table,
+                config: $config,
+                exportConfig: $exportConfig,
+                queryContext: $queryContext,
+                exportColumns: $exportColumns,
+                request: $request,
+                format: $this->format,
+                scope: $this->scope,
+                rawIds: $this->rawIds,
+                excludedIds: $this->excludedIds,
+                query: $query,
+                preloadedPageModels: null,
+                chunkSize: $this->chunkSize,
+                requestedLayout: $requestedLayout,
+                metadataHeader: $this->metadataHeader,
+                watermark: $this->watermark,
+                password: $this->password,
+                sanitizeFormulas: $this->sanitizeFormulas,
+                onChunkProcessed: $onChunkProcessed,
+                redactionPlan: $this->redactionPlan,
+                redactionProfile: $redactionProfile,
+            );
 
-            $tempBase = tempnam(sys_get_temp_dir(), 'tabula_exp_');
-
-            if ($tempBase === false) {
-                throw new RuntimeException('Unable to allocate temporary file for export generation.');
-            }
-
-            $localTemp = $tempBase.'.'.$driver->extension();
-            @unlink($tempBase);
-
-            $disk = $this->resolveExportDisk();
-            $storagePrefix = trim($this->resolveExportPath(), '/');
-            $downloadFilename = ExportRunner::normalizeFilename($this->filename, $driver->extension());
-            $storagePath = ($storagePrefix !== '' ? $storagePrefix.'/' : '').$this->exportId.'-'.$downloadFilename;
+            $headers = $prepared['headers'];
+            $rowsGenerator = $prepared['rows'];
+            $spools = $prepared['spools'];
+            $localTemp = null;
 
             try {
+                $driver = $exportManager->driver($this->format, $prepared['driver_options']);
+                $tempBase = tempnam(sys_get_temp_dir(), 'tabula_exp_');
+
+                if ($tempBase === false) {
+                    throw new RuntimeException('Unable to allocate temporary file for export generation.');
+                }
+
+                $localTemp = $tempBase.'.'.$driver->extension();
+                @unlink($tempBase);
+
+                $disk = $this->resolveExportDisk();
+                $storagePrefix = trim($this->resolveExportPath(), '/');
+                $downloadFilename = ExportRunner::normalizeFilename($this->filename, $driver->extension());
+                $storagePath = ($storagePrefix !== '' ? $storagePrefix.'/' : '').$this->exportId.'-'.$downloadFilename;
+
                 $driver->writeToFile($localTemp, $headers, $rowsGenerator);
 
                 $stream = fopen($localTemp, 'rb');
@@ -360,7 +360,13 @@ final class GenerateTableExportJob implements ShouldQueue
                     fclose($stream);
                 }
             } finally {
-                @unlink($localTemp);
+                foreach ($spools as $spool) {
+                    $spool->cleanup();
+                }
+
+                if ($localTemp !== null) {
+                    @unlink($localTemp);
+                }
             }
 
             $ttlMinutes = $statusManager->ttlMinutes();
