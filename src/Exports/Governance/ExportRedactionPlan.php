@@ -16,6 +16,7 @@ final readonly class ExportRedactionPlan
      * @param  list<string>  $omittedColumns
      * @param  list<string>  $unmaskedSensitiveColumns
      * @param  list<string>  $permittedMaskedColumns  MaskedTextCell columns unlocked for redacted/unmasked export under governance
+     * @param  array<string, string>  $resolvedRuleKeys  Map of owning columnKey => effective rule key (e.g. 'sheetKey.attr' or 'attr')
      */
     public function __construct(
         public ?string $profileName = null,
@@ -26,11 +27,17 @@ final readonly class ExportRedactionPlan
         public array $permittedMaskedColumns = [],
         public int $hashLength = 16,
         public string $placeholder = '[REDACTED]',
+        public array $resolvedRuleKeys = [],
     ) {}
 
     public function strategyFor(string $columnKey): string
     {
         return $this->columnStrategies[$columnKey] ?? RedactionStrategy::Allow->value;
+    }
+
+    public function ruleKeyFor(string $columnKey): ?string
+    {
+        return $this->resolvedRuleKeys[$columnKey] ?? null;
     }
 
     public function isOmitted(string $columnKey): bool
@@ -42,6 +49,41 @@ final readonly class ExportRedactionPlan
     public function allowsMaskedCell(string $columnKey): bool
     {
         return in_array($columnKey, $this->permittedMaskedColumns, true);
+    }
+
+    public function withColumnStrategy(string $columnKey, string $strategy, ?string $ruleKey = null): self
+    {
+        $strategies = $this->columnStrategies;
+        $strategies[$columnKey] = $strategy;
+
+        $omitted = array_values(array_filter(
+            $this->omittedColumns,
+            static fn (string $k): bool => $k !== $columnKey,
+        ));
+
+        if ($strategy === RedactionStrategy::Omit->value) {
+            $omitted[] = $columnKey;
+        }
+
+        $ruleKeys = $this->resolvedRuleKeys;
+
+        if ($ruleKey !== null) {
+            $ruleKeys[$columnKey] = $ruleKey;
+        } else {
+            unset($ruleKeys[$columnKey]);
+        }
+
+        return new self(
+            profileName: $this->profileName,
+            profileLabel: $this->profileLabel,
+            columnStrategies: $strategies,
+            omittedColumns: $omitted,
+            unmaskedSensitiveColumns: $this->unmaskedSensitiveColumns,
+            permittedMaskedColumns: $this->permittedMaskedColumns,
+            hashLength: $this->hashLength,
+            placeholder: $this->placeholder,
+            resolvedRuleKeys: $ruleKeys,
+        );
     }
 
     /**

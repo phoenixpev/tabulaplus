@@ -76,6 +76,13 @@ return [
         'max_rows' => 25000,
         'auto_queue_threshold' => 1000,
         'ttl_minutes' => 60,
+        'require_scoped_auto_lookups' => false,
+        'xlsx' => [
+            'max_sheets' => 20,
+            'max_child_rows' => 100000,
+            'max_matrix_cells' => 500000,
+            'max_uncompressed_xml_bytes' => 52428800,
+        ],
     ],
     'snapshots' => [
         'driver' => 'cache',
@@ -210,12 +217,21 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | TypeScript Codegen & Dev Telemetry
+    | TypeScript Codegen, Schema Generator & Dev Telemetry
     |--------------------------------------------------------------------------
     */
     'typegen' => [
         'paths' => [app_path('Tables')],
         'output' => resource_path('js/types/tabula.d.ts'),
+    ],
+    'generator' => [
+        'table_namespace' => 'App\\Tables',
+        'table_path' => null, // Defaults to app_path('Tables') at runtime
+        'model_paths' => null, // Defaults to [app_path('Models')] at runtime
+        'extra_sensitive_patterns' => [],
+        'async_options_row_threshold' => 50,
+        'default_per_page' => 25,
+        'per_page_options' => [10, 25, 50, 100],
     ],
     'debug' => env('TABULA_DEBUG', false),
 
@@ -279,6 +295,12 @@ return [
         'max_rows' => 100000,
         'sanitize_formulas' => true,
         'schedules' => [],
+        'xlsx' => [
+            'max_slots' => 50,
+            'max_matrix_options' => 100,
+            'default_lookup_limit' => 500,
+            'max_validation_rows' => 1000,
+        ],
         'queue' => [
             'connection' => null,
             'queue' => 'default',

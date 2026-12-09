@@ -7,9 +7,11 @@ namespace Tabula\Exports;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 use ReflectionFunction;
 use ReflectionNamedType;
 use Tabula\Enums\ExecutionMode;
+use Tabula\Enums\XlsxMultiSelectMode;
 use Tabula\Exports\Governance\ExportGovernanceConfig;
 use Tabula\Support\ContainerConfig;
 
@@ -61,6 +63,22 @@ class ExportConfig
     protected bool $governanceDisabled = false;
 
     protected ?ScheduledReportConfig $scheduledReportConfig = null;
+
+    protected XlsxMultiSelectMode $multiSelectMode = XlsxMultiSelectMode::Delimited;
+
+    /** @var list<XlsxMultiSelectMode> */
+    protected array $allowedMultiSelectModes = [];
+
+    /** @var list<XlsxChildSheet|Closure> */
+    protected array $childSheets = [];
+
+    protected bool $freezeHeaderRow = false;
+
+    protected bool $autoFilter = false;
+
+    protected string $csvChildSheetFallback = 'delimited';
+
+    protected string $onMatrixOverflow = 'fallback';
 
     final protected function __construct()
     {
@@ -327,6 +345,103 @@ class ExportConfig
         return $this->scheduledReportConfig;
     }
 
+    public function multiSelectMode(XlsxMultiSelectMode $mode): static
+    {
+        $this->multiSelectMode = $mode;
+
+        return $this;
+    }
+
+    /**
+     * @param  list<XlsxMultiSelectMode|string>  $modes
+     */
+    public function allowMultiSelectModeSelection(array $modes): static
+    {
+        $resolved = [];
+        $seen = [];
+
+        foreach ($modes as $mode) {
+            $enum = $mode instanceof XlsxMultiSelectMode
+                ? $mode
+                : XlsxMultiSelectMode::from((string) $mode);
+
+            if (! isset($seen[$enum->value])) {
+                $seen[$enum->value] = true;
+                $resolved[] = $enum;
+            }
+        }
+
+        $this->allowedMultiSelectModes = $resolved;
+
+        return $this;
+    }
+
+    /**
+     * @param  XlsxChildSheet|Closure(Request): (?XlsxChildSheet)  $sheet
+     */
+    public function childSheet(XlsxChildSheet|Closure $sheet): static
+    {
+        $this->childSheets[] = $sheet;
+
+        return $this;
+    }
+
+    /**
+     * @param  list<XlsxChildSheet|Closure(Request): (?XlsxChildSheet)>  $sheets
+     */
+    public function childSheets(array $sheets): static
+    {
+        foreach ($sheets as $sheet) {
+            if ($sheet instanceof XlsxChildSheet || $sheet instanceof Closure) {
+                $this->childSheets[] = $sheet;
+            }
+        }
+
+        return $this;
+    }
+
+    public function freezeHeaderRow(bool $enabled = true): static
+    {
+        $this->freezeHeaderRow = $enabled;
+
+        return $this;
+    }
+
+    public function autoFilter(bool $enabled = true): static
+    {
+        $this->autoFilter = $enabled;
+
+        return $this;
+    }
+
+    /**
+     * @param  'delimited'|'omit'|'reject'  $strategy
+     */
+    public function csvChildSheetFallback(string $strategy = 'delimited'): static
+    {
+        if (! in_array($strategy, ['delimited', 'omit', 'reject'], true)) {
+            throw new InvalidArgumentException("ExportConfig csvChildSheetFallback must be 'delimited', 'omit', or 'reject'; [{$strategy}] given.");
+        }
+
+        $this->csvChildSheetFallback = $strategy;
+
+        return $this;
+    }
+
+    /**
+     * @param  'fallback'|'throw'  $strategy
+     */
+    public function onMatrixOverflow(string $strategy = 'fallback'): static
+    {
+        if (! in_array($strategy, ['fallback', 'throw'], true)) {
+            throw new InvalidArgumentException("ExportConfig onMatrixOverflow must be 'fallback' or 'throw'; [{$strategy}] given.");
+        }
+
+        $this->onMatrixOverflow = $strategy;
+
+        return $this;
+    }
+
     /**
      * @return list<string>
      */
@@ -388,6 +503,74 @@ class ExportConfig
     public function shouldIncludeRelationLookups(): bool
     {
         return $this->includeRelationLookups;
+    }
+
+    public function getMultiSelectMode(): XlsxMultiSelectMode
+    {
+        return $this->multiSelectMode;
+    }
+
+    /**
+     * @return list<XlsxMultiSelectMode>
+     */
+    public function getAllowedMultiSelectModes(): array
+    {
+        return $this->allowedMultiSelectModes;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getAllowedMultiSelectModeValues(): array
+    {
+        if ($this->allowedMultiSelectModes !== []) {
+            return array_map(static fn (XlsxMultiSelectMode $mode): string => $mode->value, $this->allowedMultiSelectModes);
+        }
+
+        return [$this->multiSelectMode->value];
+    }
+
+    public function hasChildSheets(): bool
+    {
+        return $this->childSheets !== [];
+    }
+
+    /**
+     * @return list<XlsxChildSheet>
+     */
+    public function resolveChildSheets(Request $request): array
+    {
+        $resolved = [];
+
+        foreach ($this->childSheets as $sheet) {
+            $candidate = $sheet instanceof Closure ? $sheet($request) : $sheet;
+
+            if ($candidate instanceof XlsxChildSheet) {
+                $resolved[] = $candidate;
+            }
+        }
+
+        return $resolved;
+    }
+
+    public function shouldFreezeHeaderRow(): bool
+    {
+        return $this->freezeHeaderRow;
+    }
+
+    public function shouldAutoFilter(): bool
+    {
+        return $this->autoFilter;
+    }
+
+    public function getCsvChildSheetFallback(): string
+    {
+        return $this->csvChildSheetFallback;
+    }
+
+    public function getOnMatrixOverflow(): string
+    {
+        return $this->onMatrixOverflow;
     }
 
     public function isAuthorized(Request $request): bool
@@ -493,6 +676,8 @@ class ExportConfig
      *     allow_column_selection: bool,
      *     allow_scope_selection: bool,
      *     governance?: array<string, mixed>,
+     *     xlsx_layouts?: list<array{key: string, label: string, description: string}>,
+     *     default_xlsx_layout?: string,
      * }
      */
     public function toSchema(?Request $request = null, ?array $governanceSchema = null): array
@@ -505,6 +690,24 @@ class ExportConfig
 
         if ($governanceSchema !== null) {
             $schema['governance'] = $governanceSchema;
+        }
+
+        if ($this->allowedMultiSelectModes !== []) {
+            $layouts = [];
+
+            foreach ($this->allowedMultiSelectModes as $mode) {
+                $layouts[] = [
+                    'key' => $mode->value,
+                    'label' => trans("tabula::tabula.exports.layouts.{$mode->value}"),
+                    'description' => trans("tabula::tabula.exports.layout_descriptions.{$mode->value}"),
+                ];
+            }
+
+            $schema['xlsx_layouts'] = $layouts;
+        }
+
+        if ($this->multiSelectMode !== XlsxMultiSelectMode::Delimited || $this->allowedMultiSelectModes !== []) {
+            $schema['default_xlsx_layout'] = $this->multiSelectMode->value;
         }
 
         return $schema;

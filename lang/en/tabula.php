@@ -160,6 +160,19 @@ return [
         'ready' => 'Export ready.',
         'download' => 'Download export',
         'failed' => 'Export failed.',
+        'xlsx_layout' => 'Excel layout',
+        'layouts' => [
+            'delimited' => 'Delimited cell (single column)',
+            'slots' => 'Multi-slot dropdown columns',
+            'child_sheet' => 'Linked child sheet (Rel_*)',
+            'matrix' => 'Toggle matrix sheet (Matrix_*)',
+        ],
+        'layout_descriptions' => [
+            'delimited' => 'Join multiple selections in a single column.',
+            'slots' => 'Expand multi-value columns into separate dropdown columns.',
+            'child_sheet' => 'Export related child rows into dedicated Rel_* sheets.',
+            'matrix' => 'Use Yes/No toggle columns on a Matrix_* sheet.',
+        ],
         'governance' => [
             'reason_label' => 'Reason for export',
             'reason_preset_label' => 'Reason',
@@ -190,6 +203,7 @@ return [
     'imports' => [
         'label' => 'Import',
         'download_template' => 'Download template',
+        'download_template_xlsx' => 'Download XLSX template',
         'upload' => 'Upload file',
         'preview' => 'Preview import',
         'commit' => 'Run import',
@@ -200,6 +214,21 @@ return [
         'processing' => 'Importing rows...',
         'completed' => 'Import complete.',
         'failed' => 'Import failed.',
+        'workbook_sheets' => 'Workbook sheets',
+        'sheet_roles' => [
+            'primary' => 'Primary',
+            'child' => 'Child',
+            'matrix' => 'Matrix',
+            'lookup' => 'Lookup (ignored)',
+            'ignored' => 'Ignored',
+        ],
+        'slot_columns_merged' => ':count slot columns merged: :first – :last',
+        'use_single_column_mapping' => 'Use single-column mapping',
+        'use_slot_mapping' => 'Use merged slot columns',
+        'error_location' => 'Location',
+        'error_field' => 'Field',
+        'error_message' => 'Message',
+        'csv_child_sheet_notice' => 'This table supports multi-sheet child imports via .xlsx; CSV imports only process primary table columns.',
     ],
 
     'empty' => [

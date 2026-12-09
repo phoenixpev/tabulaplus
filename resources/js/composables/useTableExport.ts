@@ -319,6 +319,9 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
             ...(exportOptions.scope === 'selected' && options.selectAllMatching.value
                 ? { expected_count: options.selectedCount.value }
                 : {}),
+            ...(exportOptions.format === 'xlsx' && exportOptions.xlsxLayout !== undefined
+                ? { xlsx_layout: exportOptions.xlsxLayout }
+                : {}),
             query,
             ...(hasReasonGovernance && exportOptions.reasonCode !== undefined
                 ? {

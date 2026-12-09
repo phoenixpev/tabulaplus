@@ -18,9 +18,9 @@ Publish the config file via `php artisan vendor:publish --tag=tabula-config`:
 | `tabula.expandable.max_nesting_depth` | `2` | Maximum recursive sub-table depth |
 | `tabula.preferences.*` | `driver: 'client'` (`TABULA_PREFERENCE_DRIVER`), `allow_saved_views: true`, `allow_shared_views: false`, `max_views_per_user_per_table: 25` | `PreferenceStore` driver + per-user saved view caps |
 | `tabula.state.*` | `driver: 'url'` (`TABULA_STATE_DRIVER`), `session.persist_page: false` | `StateStore` driver (`url`, `session`, `database`, or custom) |
-| `tabula.exports.*` | `csv`, `mode: 'auto'`, `auto_queue_threshold: 2000`, `chunk_size: 1000`, `max_rows: 100000`, `sanitize_formulas: true`, `schedules: []` | Streaming CSV/XLSX drivers, queue disk/TTL/status store, scheduled cron exports |
+| `tabula.exports.*` | `csv`, `mode: 'auto'`, `auto_queue_threshold: 2000`, `chunk_size: 1000`, `max_rows: 100000`, `sanitize_formulas: true`, `xlsx` (`max_slots: 50`, `max_matrix_options: 100`, `default_lookup_limit: 500`, `max_validation_rows: 1000`), `schedules: []` | Streaming CSV/XLSX drivers, multi-sheet XLSX limits, queue disk/TTL/status store, scheduled cron exports |
 | `tabula.exports.governance.*` | `enabled: false` (`TABULA_EXPORT_GOVERNANCE`), `quota_store: 'cache'`, `quota_fail_closed: true`, `approval_store: 'cache'`, `approval_ttl_minutes: 1440`, `audit_store: 'event_only'`, `audit_retention_days: null`, `defaults.*` | Opt-in export DLP/governance: reason capture, redaction profiles, quotas, dual-control approvals, audit ledger |
-| `tabula.imports.*` | `disk: 'local'`, `path: 'tabula/imports'`, `max_file_size_kb: 10240`, `max_rows: 25000`, `auto_queue_threshold: 1000`, `ttl_minutes: 60` | Temporary upload/preview/error storage |
+| `tabula.imports.*` | `disk: 'local'`, `path: 'tabula/imports'`, `max_file_size_kb: 10240`, `max_rows: 25000`, `auto_queue_threshold: 1000`, `ttl_minutes: 60`, `require_scoped_auto_lookups: false`, `xlsx` (`max_sheets: 20`, `max_child_rows: 100000`, `max_matrix_cells: 500000`, `max_uncompressed_xml_bytes: 52428800`) | Temporary upload/preview/error storage, scoped lookup enforcement, and XLSX workbook zip-bomb/row limits |
 | `tabula.snapshots.*` | `driver: 'cache'`, `table: 'tabula_shareable_snapshots'`, `default_ttl_days: 30` | Shareable URL snapshot storage (`cache` or `database`) |
 | `tabula.undo.default_ttl_seconds` | `30` | Default undo token TTL |
 | `tabula.locking.*` | `default_ttl_seconds: 60`, `default_heartbeat_seconds: 20` | Presence row lock lease timings |
@@ -39,6 +39,7 @@ Publish the config file via `php artisan vendor:publish --tag=tabula-config`:
 | `tabula.scheduled_reports.*` | `driver: 'null'` (`TABULA_SCHEDULED_REPORTS_DRIVER`), `max_per_user_per_table: 5`, `min_interval_minutes: 60`, `max_recipients: 5` | Opt-in UI-managed scheduled reports store (`'null'` \| `'database'` \| custom) and quotas |
 | `tabula.alerts.*` | `driver: 'null'` (`TABULA_ALERTS_DRIVER`), `max_per_user_per_table: 10`, `min_interval_minutes: 60`, `default_cooldown_minutes: 60`, `min_cooldown_minutes: 15`, `max_execution_ms: 5000`, `run_history_retention_days: 30` | Opt-in threshold & delta alert store (`'null'` \| `'database'` \| custom), quotas, queue, and retention |
 | `tabula.typegen.*` | `paths: [app_path('Tables')]`, `output: resource_path('js/types/tabula.d.ts')` | `php artisan tabula:types` defaults |
+| `tabula.generator.*` | `table_namespace: 'App\\Tables'`, `table_path: null` (`app_path('Tables')`), `model_paths: null` (`[app_path('Models')]`), `extra_sensitive_patterns: []`, `async_options_row_threshold: 50`, `default_per_page: 25`, `per_page_options: [10, 25, 50, 100]` | `tabula:generate` / `make:table --table=` schema scaffolder defaults |
 | `tabula.debug` | `false` (`TABULA_DEBUG`) | Emits `TableDebugFooter` query/timing telemetry |
 | `tabula.security.*` | `row_key_encoder: 'encrypted'`, `bind_row_keys_to_table: true`, `bind_row_keys_to_route_scope: true`, `bind_row_keys_to_user: false`, `encrypt_inertia_history: 'auto'` | HMAC-SIV row key scoping and Inertia history encryption |
 | `tabula.routing.*` | `middleware: ['web']`, `export_throttle: '10,1'`, `filter_options_throttle: '60,1'` | Base route middleware and built-in rate limits |
@@ -256,12 +257,59 @@ public function alerts(): ?AlertConfig
 
 When `openspout/openspout` is installed, `.xlsx` exports and `.xlsx` import templates can include extra reference worksheets (`Ref_*`) and native Excel `<dataValidations>` dropdown lists:
 
-- **Automatic relation lookups:** `includeRelationLookups(bool $enabled = true)` *(default `true` on `ExportConfig` and `ImportConfig`)* auto-generates `Ref_*` sheets from `SelectCell` and `EnumCell` columns.
+- **Automatic relation lookups:** `includeRelationLookups(bool $enabled = true)` *(default `true` on `ExportConfig` and `ImportConfig`)* auto-generates `Ref_*` sheets from `SelectCell`, `TagListCell`, and `EnumCell` columns, plus `ImportColumn` relation/lookup definitions (`belongsTo`, `belongsToMany`, `morphTo`, `lookupOptions`).
 - **Explicit lookup sheets:** Attach custom sheets via `lookupSheet(XlsxLookupSheet|Closure $sheet)` or `lookupSheets([...])` using:
   - `XlsxLookupSheet::make(columnKey, sheetName, options)` for static value lists or `value => label` maps,
-  - `XlsxLookupSheet::fromQuery(columnKey, sheetName, $query, valueColumn, ?labelColumn)` for compact SQL lookups, and
-  - `XlsxLookupSheet::fromNestedQuery(columnKey, sheetName, $parentQuery, childRelation, parentColumn, childColumn, pathDelimiter: ' > ')` for 2-level hierarchy tokens.
-- `XlsxLookupSheet::sanitizeSheetName()` enforces valid Excel `Ref_*` names capped at `31` characters, and `OpenSpoutXlsxDriver` invokes `XlsxDropdownInjector` to bind OOXML dropdown validation on unencrypted workbooks.
+  - `XlsxLookupSheet::fromQuery(columnKey, sheetName, $query, valueColumn, ?labelColumn)` for compact SQL lookups,
+  - `XlsxLookupSheet::fromNestedQuery(columnKey, sheetName, $parentQuery, childRelation, parentColumn, childColumn, pathDelimiter: ' > ')` for 2-level hierarchy tokens, and
+  - `XlsxLookupSheet::makeToggleSheet(checkedValue: 'Yes', uncheckedValue: 'No')` for `Ref_Toggle` dropdowns used by matrix sheets.
+- `XlsxLookupSheet::sanitizeSheetName()` enforces valid Excel `Ref_*` names capped at `31` characters. `OpenSpoutXlsxDriver` invokes `XlsxDropdownInjector::injectWorkbook()` to apply OOXML `<sheetViews>` (via `freezeHeaderRow()`), `<autoFilter>` (via `autoFilter()`), and `<dataValidations>` across Sheet 1 and companion sheets in a single O(1)-memory `ZipArchive` pass on unencrypted workbooks.
+
+### Macro-Free XLSX Multi-Selection & 1:N Companion Sheets (`XlsxMultiSelectMode`)
+
+Excel does not allow native multi-select dropdowns without VBA macros. Tabula provides four macro-free `Tabula\Enums\XlsxMultiSelectMode` strategies configurable at the table level (`$exportConfig->multiSelectMode(...)`, `$importConfig->multiSelectMode(...)`, `$exportConfig->allowMultiSelectModeSelection([...])`) or per column, with O(1) NDJSON disk-spooled streaming (`XlsxSpoolBuffer`) and full `GenerateTableExportJob` / `ImportTableRowsJob` queued parity:
+
+| Mode | Strategy & Key API | Round-Trip Behavior |
+| --- | --- | --- |
+| `XlsxMultiSelectMode::Delimited` *(default)* | Joins multiple values in a single primary cell using `Column::exportSeparator()`. | Normalizes `TagListCell`, `SelectCell::multiple()`, nested arrays, and hierarchy tokens cleanly on export and splits tokens on import. |
+| `XlsxMultiSelectMode::Slots` | `Column::exportSlots(minSlots: 3, maxSlots: null, autoExpand: true, headerPattern: '{label} [{n}]', allowDuplicates: false, overflow: 'join_last')` and `ImportColumn::slots(...)` (`XlsxSlotConfig`). | Expands each multi-value column into `{label} [1]..[n]` columns (capped by `tabula.exports.xlsx.max_slots`, default `50`) with single-select `Ref_*` dropdowns; `ImportSlotCoalescer` merges slot groups back into lists during preview/commit. |
+| `XlsxMultiSelectMode::ChildSheet` | `Column::exportChildSheet($relation, $attr)` or `$exportConfig->childSheet(...)` / `$importConfig->childSheet(...)` with `XlsxChildSheet::make()` & `XlsxChildColumn` (or `XlsxChildSheet::fromValues()`). | Exports 1:N child records onto dedicated `Rel_*` worksheets linked by `parentKey()`. Supports simple 2-column sheets or multi-attribute child rows with `XlsxChildColumn::belongsTo()` `Ref_*` dropdowns, `syncMode('replace' \| 'append' \| 'upsert')`, `upsertBy()`, `pruneMissing()`, `parentLinkMode('workbook' \| 'workbook_or_scoped_db')`, `exportQuery()`, `createDefaults()`, and `fillScope()`. Use `csvChildSheetFallback('delimited' \| 'omit' \| 'reject')` to control CSV exports when child sheets are defined. |
+| `XlsxMultiSelectMode::Matrix` | `Column::exportMatrix()`, `ImportColumn::matrix()`, or `ImportConfig::matrixSheet()` (`XlsxMatrixConfig`). | Exports a `Matrix_*` companion worksheet with one column per option (`Yes`/blank with `Ref_Toggle` dropdown, capped by `tabula.exports.xlsx.max_matrix_options`, default `100`, with `onMatrixOverflow('fallback' \| 'throw')`). On import, `Matrix_*` selections authoritatively override Sheet 1 values. |
+
+```php
+use Tabula\Enums\XlsxMultiSelectMode;
+use Tabula\Exports\ExportConfig;
+use Tabula\Exports\XlsxChildColumn;
+use Tabula\Exports\XlsxChildSheet;
+
+public function export(): ?ExportConfig
+{
+    return ExportConfig::make()
+        ->formats(['csv', 'xlsx'])
+        ->multiSelectMode(XlsxMultiSelectMode::Slots)
+        ->allowMultiSelectModeSelection([
+            XlsxMultiSelectMode::Delimited,
+            XlsxMultiSelectMode::Slots,
+            XlsxMultiSelectMode::ChildSheet,
+            XlsxMultiSelectMode::Matrix,
+        ])
+        ->freezeHeaderRow()
+        ->autoFilter()
+        ->childSheet(
+            XlsxChildSheet::make('line_items', 'items', 'Rel_LineItems')
+                ->parentKey('order_number')
+                ->syncMode('upsert')
+                ->upsertBy(['sku'])
+                ->pruneMissing()
+                ->columns([
+                    XlsxChildColumn::make('sku', 'SKU')->required()->belongsTo(Product::class, lookupColumn: 'sku'),
+                    XlsxChildColumn::make('qty', 'Qty')->required()->rules(['integer', 'min:1']),
+                ]),
+        );
+}
+```
+
+- **Progressive-disclosure UI:** `TableExportModal` renders the Excel layout picker only when `format === 'xlsx'` and `allowMultiSelectModeSelection()` exposes more than one mode. `TableImportModal` adds a **Download XLSX template** action (when `xlsx` is enabled, honoring `?format=xlsx&layout=...`), displays detected workbook sheets with role badges (`Primary`, `Child`, `Matrix`, `Lookup (ignored)`), lets users toggle auto-merged slot columns back to single-column mapping, surfaces sheet-qualified preview errors (`Sheet!Row N`), and warns when uploading CSV for a table with companion child/matrix sheets.
 
 ### Export Governance & Data-Loss Prevention (DLP)
 
@@ -383,8 +431,8 @@ public function import(): ?ImportConfig
 ```
 
 - **Zero-boilerplate model persistence:** `handleRow()` is optional. When omitted, `ImportExecutor` instantiates or updates `$table->query()->getModel()`, merges `fillScope()`, matches `upsertBy()` keys strictly through `$table->query()`, and executes any post-save relation sync inside `DB::transaction()` chunks (`persistChunk()` prefetches relation targets and single-column `upsertBy()` keys in `500`-ID batches). Pass `->handleRow(...)` whenever custom persistence is needed.
-- **Relational & validation helpers on `ImportColumn`:** Supports `nullable()`, `unique(string $table, ?string $column = null)` *(automatically stripped by `buildRules()` for `upsertBy()` key columns so updates do not fail self-uniqueness)*, `example()`, and **10 Eloquent relation mappers**: `belongsTo()`, `hasOne()`, `morphOne()`, `belongsToMany()`, `morphToMany()`, `morphedByMany()`, `hasMany()`, `morphMany()`, `morphTo()`, and `nestedRelation()`.
-- **Multi-stage workflow:** Users download CSV or multi-sheet XLSX templates (`GET {uri}/import/template`, populated with an optional sample row and `Ref_*` lookup tabs), upload a file for delimiter/encoding auto-detection & dry-run validation (`POST {uri}/import/preview`), optionally download rejected rows with error messages (`GET {uri}/import/{importId}/errors`), and commit idempotently (`POST {uri}/import`).
+- **Relational & validation helpers on `ImportColumn` & `ImportConfig`:** `ImportColumn` supports `nullable()`, `unique(string $table, ?string $column = null)` *(automatically stripped by `buildRules()` for `upsertBy()` key columns so updates do not fail self-uniqueness)*, `example()`, `slots()`, `matrix()`, `lookupOptions()`, `clearOnEmpty(bool)`, `lookupLabelColumn:` on `belongsTo()` / `belongsToMany()`, and **10 Eloquent relation mappers**: `belongsTo()`, `hasOne()`, `morphOne()`, `belongsToMany()`, `morphToMany()`, `morphedByMany()`, `hasMany()`, `morphMany()`, `morphTo()`, and `nestedRelation()`. `ImportConfig` adds `parentKey()`, `multiSelectMode()`, `childSheet()` / `childSheets()`, `matrixSheet()`, and `requireScopedAutoLookups(bool)` *(or global `tabula.imports.require_scoped_auto_lookups`)* to suppress unscoped auto-generated lookup dropdowns on multi-tenant tables.
+- **Multi-stage workflow & XLSX security guardrails:** Users download CSV or multi-sheet XLSX templates (`GET {uri}/import/template?format=xlsx&layout=...`, populated with an optional sample row, `Rel_*` / `Matrix_*` companion sheets, and `Ref_*` lookup tabs), upload a file for delimiter/encoding auto-detection or multi-sheet XLSX parsing (`XlsxWorkbookReader` skips `Ref_*` tabs and enforces `tabula.imports.xlsx.max_sheets`, `max_child_rows`, `max_matrix_cells`, `max_uncompressed_xml_bytes`, and zip compression-ratio limits), optionally download rejected rows with sheet-qualified error coordinates (`GET {uri}/import/{importId}/errors`), and commit idempotently (`POST {uri}/import`, dispatching `ImportTableRowsJob` for queued chunks and companion child sheets).
 
 ## Pruning Temporary Artifacts (`tabula:prune`)
 

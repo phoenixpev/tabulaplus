@@ -5,12 +5,17 @@ declare(strict_types=1);
 namespace Tabula\Imports;
 
 use Closure;
+use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 use ReflectionFunction;
 use ReflectionNamedType;
 use Tabula\Enums\ExecutionMode;
+use Tabula\Enums\XlsxMultiSelectMode;
+use Tabula\Exports\XlsxChildSheet;
 use Tabula\Exports\XlsxLookupSheet;
+use Tabula\Exports\XlsxMatrixConfig;
 use Tabula\Support\ContainerConfig;
 
 /**
@@ -60,6 +65,18 @@ class ImportConfig
     protected array $lookupSheets = [];
 
     protected bool $includeRelationLookups = true;
+
+    protected ?string $parentKey = null;
+
+    protected XlsxMultiSelectMode $multiSelectMode = XlsxMultiSelectMode::Delimited;
+
+    /** @var list<XlsxChildSheet|Closure> */
+    protected array $childSheets = [];
+
+    /** @var list<XlsxMatrixConfig> */
+    protected array $matrixSheets = [];
+
+    protected ?bool $requireScopedAutoLookups = null;
 
     final protected function __construct()
     {
@@ -266,6 +283,69 @@ class ImportConfig
         return $this;
     }
 
+    public function parentKey(string $columnKey): static
+    {
+        $trimmed = trim($columnKey);
+        $this->parentKey = $trimmed !== '' ? $trimmed : null;
+
+        return $this;
+    }
+
+    public function multiSelectMode(XlsxMultiSelectMode $mode): static
+    {
+        $this->multiSelectMode = $mode;
+
+        return $this;
+    }
+
+    /**
+     * @param  XlsxChildSheet|Closure(Request): (?XlsxChildSheet)  $sheet
+     */
+    public function childSheet(XlsxChildSheet|Closure $sheet): static
+    {
+        $this->childSheets[] = $sheet;
+
+        return $this;
+    }
+
+    /**
+     * @param  list<XlsxChildSheet|Closure(Request): (?XlsxChildSheet)>  $sheets
+     */
+    public function childSheets(array $sheets): static
+    {
+        foreach ($sheets as $sheet) {
+            if ($sheet instanceof XlsxChildSheet || $sheet instanceof Closure) {
+                $this->childSheets[] = $sheet;
+            }
+        }
+
+        return $this;
+    }
+
+    public function matrixSheet(
+        string $columnKey,
+        ?string $sheetName = null,
+        string $checkedValue = 'Yes',
+        int $maxOptions = 100,
+    ): static {
+        $this->matrixSheets[] = new XlsxMatrixConfig(
+            columnKey: $columnKey,
+            sheetName: $sheetName ?? ('Matrix_'.Str::studly($columnKey)),
+            parentKeyColumn: $this->parentKey,
+            checkedValue: $checkedValue,
+            maxOptions: $maxOptions,
+        );
+
+        return $this;
+    }
+
+    public function requireScopedAutoLookups(bool $required = true): static
+    {
+        $this->requireScopedAutoLookups = $required;
+
+        return $this;
+    }
+
     /**
      * @return list<string>
      */
@@ -350,6 +430,74 @@ class ImportConfig
         return $this->includeRelationLookups;
     }
 
+    public function getParentKey(): ?string
+    {
+        return $this->parentKey;
+    }
+
+    public function getEffectiveParentKey(): string
+    {
+        return $this->parentKey ?? ($this->upsertBy[0] ?? 'id');
+    }
+
+    public function getMultiSelectMode(): XlsxMultiSelectMode
+    {
+        return $this->multiSelectMode;
+    }
+
+    /**
+     * @return list<XlsxChildSheet>
+     */
+    public function resolveChildSheets(?Request $request = null): array
+    {
+        $effectiveRequest = $request ?? Request::create('/');
+        $resolved = [];
+
+        foreach ($this->childSheets as $sheet) {
+            $candidate = $sheet instanceof Closure ? $sheet($effectiveRequest) : $sheet;
+
+            if ($candidate instanceof XlsxChildSheet) {
+                $resolved[] = $candidate;
+            }
+        }
+
+        return $resolved;
+    }
+
+    /**
+     * @return list<XlsxMatrixConfig>
+     */
+    public function getMatrixConfigs(): array
+    {
+        /** @var array<string, XlsxMatrixConfig> $byKey */
+        $byKey = [];
+
+        foreach ($this->matrixSheets as $matrix) {
+            $byKey[$matrix->columnKey] = $matrix;
+        }
+
+        foreach ($this->columns as $column) {
+            $matrix = $column->getMatrixConfig();
+
+            if ($matrix !== null && ! isset($byKey[$matrix->columnKey])) {
+                $byKey[$matrix->columnKey] = $matrix;
+            }
+        }
+
+        return array_values($byKey);
+    }
+
+    public function shouldRequireScopedAutoLookups(): bool
+    {
+        return $this->requireScopedAutoLookups
+            ?? ContainerConfig::bool('tabula.imports.require_scoped_auto_lookups', false);
+    }
+
+    public function hasExplicitRequireScopedAutoLookups(): bool
+    {
+        return $this->requireScopedAutoLookups !== null;
+    }
+
     public function isAuthorized(Request $request): bool
     {
         if (is_bool($this->authorize)) {
@@ -423,15 +571,77 @@ class ImportConfig
      *     max_rows: int,
      *     max_file_size_kb: int,
      *     columns: list<array{key: string, label: string, required: bool, default: mixed}>,
+     *     default_xlsx_layout?: string,
+     *     companion_sheets?: list<array{
+     *         key: string,
+     *         sheet_name: string,
+     *         label: string,
+     *         role: string,
+     *         parent_key: string,
+     *         sync_mode?: string,
+     *     }>,
      * }
      */
     public function toSchema(): array
     {
-        return [
+        $schema = [
             'formats' => $this->formats,
             'max_rows' => $this->maxRows,
             'max_file_size_kb' => $this->maxFileSizeKb,
             'columns' => $this->toColumnsSchema(),
         ];
+
+        if ($this->multiSelectMode !== XlsxMultiSelectMode::Delimited) {
+            $schema['default_xlsx_layout'] = $this->multiSelectMode->value;
+        }
+
+        $companions = [];
+        $request = null;
+
+        if ($this->childSheets !== []) {
+            $container = Container::getInstance();
+            $request = $container->bound('request') && $container->make('request') instanceof Request
+                ? $container->make('request')
+                : Request::create('/');
+        }
+
+        $defaultParentKey = $this->getEffectiveParentKey();
+
+        foreach ($this->resolveChildSheets($request) as $childSheet) {
+            $companions[] = [
+                'key' => $childSheet->getKey(),
+                'sheet_name' => $childSheet->getSheetName(),
+                'label' => $childSheet->getLabel(),
+                'role' => 'child',
+                'parent_key' => $childSheet->getParentKeyColumn() ?? $defaultParentKey,
+                'sync_mode' => $childSheet->getSyncMode(),
+            ];
+        }
+
+        $columnsByKey = [];
+
+        foreach ($this->columns as $col) {
+            $columnsByKey[$col->getKey()] = $col;
+        }
+
+        foreach ($this->getMatrixConfigs() as $matrix) {
+            $colLabel = isset($columnsByKey[$matrix->columnKey])
+                ? $columnsByKey[$matrix->columnKey]->getLabel()
+                : Str::headline($matrix->columnKey);
+
+            $companions[] = [
+                'key' => $matrix->columnKey,
+                'sheet_name' => $matrix->sheetName,
+                'label' => $colLabel,
+                'role' => 'matrix',
+                'parent_key' => $matrix->parentKeyColumn ?? $defaultParentKey,
+            ];
+        }
+
+        if ($companions !== []) {
+            $schema['companion_sheets'] = $companions;
+        }
+
+        return $schema;
     }
 }

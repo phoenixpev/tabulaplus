@@ -42,6 +42,7 @@ import type {
     TableViewModeSchema,
     TransportMode,
     WrapMode,
+    XlsxMultiSelectMode,
 } from './schema'
 import type { ActiveFilterChip, FilterValue, TableQueryState } from './state'
 import type { TableHttpClient, TableTransport, WriteRequestOptions } from './transport'
@@ -413,6 +414,7 @@ export interface StartExportOptions {
     columns?: string[] | undefined
     reasonCode?: string | null | undefined
     reasonNote?: string | null | undefined
+    xlsxLayout?: XlsxMultiSelectMode | undefined
 }
 
 export interface TableExportState {
@@ -443,6 +445,7 @@ export interface TableImportState {
     file: File | null
     preview: ImportPreviewResponse | null
     mapping: Record<string, string>
+    slotMappings: Record<string, string[]>
     skipInvalidRows: boolean
     importId: string | null
     processedRows: number
@@ -596,12 +599,14 @@ export interface UseServerTableReturn<
     downloadReadyExport: () => void
     checkExportStatus: () => Promise<void>
     importState: Readonly<Ref<TableImportState>>
-    downloadImportTemplate: () => Promise<void>
+    downloadImportTemplate: (format?: 'csv' | 'xlsx') => Promise<void>
     uploadImportPreview: (
         file: File,
         mapping?: Record<string, string>,
+        slotMappings?: Record<string, string[]>,
     ) => Promise<ImportPreviewResponse | null>
     setImportMapping: (mapping: Record<string, string>) => void
+    setImportSlotMappings: (slotMappings: Record<string, string[]>) => void
     downloadImportErrorReport: () => void
     commitImport: (skipInvalidRows?: boolean) => Promise<void>
     cancelImportPolling: () => void

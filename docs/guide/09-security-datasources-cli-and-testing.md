@@ -1,6 +1,6 @@
 # Security, DataSources, CLI & Testing
 
-Shipping data tables to production requires airtight row-level tenancy isolation, protection against slow SQL queries and replay attacks, adapters when rows do not live in Eloquent, diagnostic tooling, and fast test helpers. This guide covers Tabula's security guarantees, pluggable `DataSource`s, all 13 Artisan commands, and full-stack testing utilities.
+Shipping data tables to production requires airtight row-level tenancy isolation, protection against slow SQL queries and replay attacks, adapters when rows do not live in Eloquent, diagnostic tooling, and fast test helpers. This guide covers Tabula's security guarantees, pluggable `DataSource`s, all 14 Artisan commands, and full-stack testing utilities.
 
 ---
 
@@ -80,12 +80,13 @@ Implement `Tabula\Contracts\DataSource` (declaring accurate `DataSourceCapabilit
 
 ## Artisan CLI Reference
 
-All 13 registered console commands:
+All 14 registered console commands:
 
 | Command | Signature Options & Purpose |
 | --- | --- |
 | `tabula:install` | `--transport=`, `--preferences=`, `--patch`, `--migrate`, `--force` — Publishes config/migrations and patches Vite, TS, CSS |
-| `make:table` | `{name}`, `--model=`, `--route`, `--force` — Scaffolds an `AbstractTable` subclass with explicit `authorize()` and optional model column introspection |
+| `tabula:generate` | `{table}`, `--name=`, `--connection=`, `--model=`, `--no-model`, `--with-relations`, `--no-relations`, `--with-counts`, `--with-filters`, `--with-actions`, `--include-foreign-keys`, `--include-sensitive`, `--route`, `--page=`, `--dry-run`, `--interactive`, `--force` — Introspects a SQLite/MySQL/PostgreSQL table directly via Laravel `Schema`, discovers Eloquent models/casts/relations (or falls back to `QueryBuilderDataSource`), redacts sensitive columns by default, and emits Pint-clean `tabula:doctor --strict`-compliant tables |
+| `make:table` | `{name}`, `--model=`, `--table=`, `--from-table=`, `--connection=`, `--no-model`, `--with-relations`, `--no-relations`, `--with-counts`, `--with-filters`, `--with-actions`, `--include-foreign-keys`, `--include-sensitive`, `--route`, `--page=`, `--dry-run`, `--interactive`, `--force` — Scaffolds an `AbstractTable` subclass with explicit `authorize()` and optional model introspection (or delegates to the schema-to-table generator when `--table=` / `--from-table=` or schema flags are passed) |
 | `make:table-component` | `{name}`, `--extends=CellComponent`, `--row`, `--vue`, `--interactive`, `--force` — Scaffolds a PHP `CellComponent` / `RowComponent` + optional Vue SFC |
 | `make:table-view` | `{name}`, `--vue`, `--force` — Scaffolds a custom `TableViewMode` class + optional `ViewModeComponentProps` Vue SFC |
 | `tabula:types` | `--output=`, `--path=*`, `--check` — Generates strict `.d.ts` interfaces (`Cells`, `Filters`, `Row`, `Payload`) per discovered table (`--check` fails CI if stale) |
@@ -97,6 +98,25 @@ All 13 registered console commands:
 | `tabula:prune` | *(no flags)* — Prunes expired exports, import staging files, shareable snapshots, bulk batch statuses, aged alert run logs, and export governance approvals, quota events, and retention-aged audit records |
 | `tabula:run-scheduled-exports` | `--schedule=`, `--source=all\|code\|database`, `--table=`, `--tenant=`, `--dry-run`, `--force`, `--sync`, `--now=` — Evaluates and dispatches due code-defined `ScheduledExport` and database-backed scheduled export jobs |
 | `tabula:run-alerts` | `--alert=`, `--table=`, `--tenant=`, `--dry-run`, `--force`, `--sync`, `--now=` — Evaluates and dispatches due code-defined `TableAlert` and database-backed threshold/delta alert jobs |
+
+### Schema-to-Table Scaffolding (`tabula:generate` / `make:table --table=`)
+
+Generate a runnable, `tabula:doctor --strict`-clean `AbstractTable` directly from any SQLite, MySQL/MariaDB, or PostgreSQL table (or `schema.table` on PostgreSQL):
+
+```bash
+# Auto-discover Eloquent model, BelongsTo/HasMany relations, filters, actions, and snippets
+php artisan tabula:generate orders --with-relations --with-filters --with-actions --route --page=Orders/Index
+
+# Preview without writing files or generate from a raw table without a model (QueryBuilderDataSource)
+php artisan tabula:generate legacy_audit_logs --connection=reporting --no-model --with-filters --dry-run
+
+# Or opt into the same schema pipeline from make:table
+php artisan make:table Billing/InvoicesTable --table=billing.invoices --with-filters
+```
+
+- **Security by default:** Hard-blocked credential columns (`password`, `passwd`, `passphrase`, `password_hash`, `remember_token`, `two_factor_secret`, `two_factor_recovery_codes`, `recovery_codes`, `otp_secret`, `mfa_secret`, `pin`, `pin_hash`) are permanently omitted; sensitive/PII/$hidden/`encrypted` columns are excluded unless `--include-sensitive` wraps them in `MaskedTextCell` (`sortable(false)->searchable(false)->exportable(false)`).
+- **Index & `tabula:doctor --strict` alignment:** Only leading-indexed columns (plus `SortByRelation::belongsTo()` and `CountColumn`) receive `->sortable()`, `TimestampsPlugin` disables sorting on unindexed timestamps (or splits mixed index states), and `authorize()` requires an authenticated user.
+- **Stub & config overrides:** Customize defaults under `tabula.generator.*` in `config/tabula.php` or publish stubs (`php artisan vendor:publish --tag=tabula-stubs`) and edit `stubs/tabula/table-generated.stub`.
 
 ---
 

@@ -37,11 +37,13 @@ final class ImportExecutor
         private readonly ActorResolver $actorResolver = new ActorResolver,
         private readonly ?TableRouteRegistry $routeRegistry = null,
         private readonly ImportRelationResolver $relationResolver = new ImportRelationResolver,
+        private readonly ImportChildSheetResolver $childSheetResolver = new ImportChildSheetResolver,
     ) {}
 
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, string>  $mapping
+     * @param  array<string, list<string>>|null  $slotMappings
      * @return array<string, mixed>
      */
     public function commit(
@@ -52,8 +54,9 @@ final class ImportExecutor
         array $mapping,
         bool $skipInvalidRows,
         Request $request,
+        ?array $slotMappings = null,
     ): array {
-        $execute = function () use ($table, $config, $importConfig, $importToken, $mapping, $skipInvalidRows, $request): array {
+        $execute = function () use ($table, $config, $importConfig, $importToken, $mapping, $skipInvalidRows, $request, $slotMappings): array {
             $metadata = $this->previewService->readMetadata($importToken);
 
             if ($metadata === null || ($metadata['table_name'] ?? null) !== $table->name()) {
@@ -85,14 +88,42 @@ final class ImportExecutor
             /** @var list<array<string, mixed>> $rawRows */
             $rawRows = array_values((array) ($metadata['raw_rows'] ?? []));
 
-            $evaluation = $this->previewService->evaluateRows($importConfig, $headers, $rawRows, $mapping, $request);
+            $effectiveSlotMappings = $slotMappings;
+
+            if ($effectiveSlotMappings === null && isset($metadata['detected_slot_mappings']) && is_array($metadata['detected_slot_mappings'])) {
+                $effectiveSlotMappings = $metadata['detected_slot_mappings'];
+            }
+
+            $companionSheets = ($metadata['sheets_payload_file'] ?? false) === true
+                ? $this->previewService->readSheetsPayload($importToken)
+                : null;
+            $primarySheetName = isset($metadata['primary_sheet_name']) && is_string($metadata['primary_sheet_name'])
+                ? $metadata['primary_sheet_name']
+                : null;
+
+            $evaluation = $this->previewService->evaluateRows(
+                importConfig: $importConfig,
+                headers: $headers,
+                rawRows: $rawRows,
+                mapping: $mapping,
+                request: $request,
+                slotMappings: $effectiveSlotMappings,
+                companionSheets: $companionSheets,
+                table: $table,
+            );
             $disk = $this->previewService->disk();
             $ttlMinutes = $this->previewService->ttlMinutes();
             $errorReportPath = $metadata['error_report_path'] ?? null;
             $errorReportUrl = $metadata['error_report_url'] ?? null;
 
             if ($evaluation['rejected_rows'] !== []) {
-                $errorReportPath = $this->previewService->writeErrorReport($disk, $importToken, $headers, $evaluation['rejected_rows']);
+                $errorReportPath = $this->previewService->writeErrorReport(
+                    $disk,
+                    $importToken,
+                    $headers,
+                    $evaluation['rejected_rows'],
+                    $primarySheetName,
+                );
                 $errorReportUrl = $this->routeRegistry?->importErrorsSignedUrl($table, $config, $importToken, $ttlMinutes);
             }
 
@@ -104,7 +135,10 @@ final class ImportExecutor
                 $validationErrors = [];
 
                 foreach ($evaluation['errors'] as $err) {
-                    $validationErrors["rows.{$err['row']}.{$err['field']}"][] = $err['message'];
+                    $key = isset($err['sheet']) && is_string($err['sheet']) && $err['sheet'] !== ''
+                        ? "sheets.{$err['sheet']}.{$err['row']}.{$err['field']}"
+                        : "rows.{$err['row']}.{$err['field']}";
+                    $validationErrors[$key][] = $err['message'];
                 }
 
                 throw ValidationException::withMessages($validationErrors);
@@ -113,6 +147,7 @@ final class ImportExecutor
             $validRows = $evaluation['valid_rows'];
             $validCount = count($validRows);
             $skippedCount = $evaluation['invalid_count'];
+            $externalParents = is_array($evaluation['external_parents'] ?? null) ? $evaluation['external_parents'] : [];
 
             $mode = $importConfig->getMode();
             $isQueued = $mode === ExecutionMode::Queued
@@ -127,6 +162,15 @@ final class ImportExecutor
                     $counts = $this->persistChunk($table, $importConfig, $chunk, $request);
                     $imported += $counts['imported'];
                     $updated += $counts['updated'];
+                }
+
+                if ($externalParents !== []) {
+                    $this->persistExternalParents($table, $importConfig, $externalParents, $request);
+                }
+
+                if (($metadata['sheets_payload_file'] ?? false) === true) {
+                    $this->previewService->deleteSheetsPayload($disk, $importToken);
+                    $metadata['sheets_payload_file'] = false;
                 }
 
                 $metadata['status'] = 'completed';
@@ -155,6 +199,14 @@ final class ImportExecutor
             }
 
             $this->previewService->writeRowsPayload($disk, $importToken, $validRows);
+
+            if ($externalParents !== []) {
+                $this->previewService->writeSheetsPayload($disk, $importToken, ['external_parents' => $externalParents]);
+                $metadata['sheets_payload_file'] = true;
+            } elseif (($metadata['sheets_payload_file'] ?? false) === true) {
+                $this->previewService->deleteSheetsPayload($disk, $importToken);
+                $metadata['sheets_payload_file'] = false;
+            }
 
             $metadata['status'] = 'pending';
             unset($metadata['valid_rows_payload']);
@@ -190,6 +242,7 @@ final class ImportExecutor
                 mapping: $mapping,
                 skipInvalidRows: $skipInvalidRows,
                 chunkSize: $importConfig->getChunkSize(),
+                slotMappings: $effectiveSlotMappings ?? [],
             );
 
             if ($importConfig->getQueueConnection() !== null) {
@@ -241,8 +294,9 @@ final class ImportExecutor
 
         return DB::transaction(function () use ($table, $importConfig, $chunkRows, $request): array {
             $hasRelations = $this->configHasRelations($importConfig);
+            $hasChildSheets = $this->chunkHasChildSheets($chunkRows);
             $handler = $importConfig->getHandleRow();
-            $rootModel = ($hasRelations || $handler === null) ? $table->query()->getModel() : null;
+            $rootModel = ($hasRelations || $hasChildSheets || $handler === null) ? $table->query()->getModel() : null;
             $scopeAttributes = $importConfig->resolveFillScope($request);
             $upsertBy = $importConfig->getUpsertBy();
             $upsertColumn = count($upsertBy) === 1 ? $upsertBy[0] : null;
@@ -258,6 +312,10 @@ final class ImportExecutor
                 $this->relationResolver->prefetchForChunk($importConfig, $chunkRows, $request, $rootModel, $context);
             }
 
+            $childChunkContext = $hasChildSheets
+                ? $this->childSheetResolver->prefetchChunkLookups($importConfig, $chunkRows, $request, $rootModel)
+                : [];
+
             if ($upsertColumn !== null) {
                 $this->prefetchExistingForUpsertColumn($table, $importConfig, $chunkRows, $context);
             }
@@ -266,7 +324,7 @@ final class ImportExecutor
             $updated = 0;
 
             foreach ($chunkRows as $validatedRow) {
-                $action = $this->persistRowWithContext($table, $importConfig, $validatedRow, $request, $context);
+                $action = $this->persistRowWithContext($table, $importConfig, $validatedRow, $request, $context, $childChunkContext);
 
                 if ($action === 'updated') {
                     $updated++;
@@ -279,6 +337,27 @@ final class ImportExecutor
                 'imported' => $imported,
                 'updated' => $updated,
             ];
+        });
+    }
+
+    /**
+     * Persist companion child rows attached to existing scoped database parents absent from Sheet 1.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, array<string, array<string, list<array<string, mixed>>>>>  $externalParents
+     */
+    public function persistExternalParents(
+        AbstractTable $table,
+        ImportConfig $importConfig,
+        array $externalParents,
+        Request $request,
+    ): void {
+        if ($externalParents === []) {
+            return;
+        }
+
+        DB::transaction(function () use ($table, $importConfig, $externalParents, $request): void {
+            $this->childSheetResolver->persistExternalParents($table, $importConfig, $externalParents, $request);
         });
     }
 
@@ -301,6 +380,7 @@ final class ImportExecutor
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, mixed>  $validatedRow
+     * @param  array<string, mixed>  $childChunkContext
      * @return 'imported'|'updated'
      */
     private function persistRowWithContext(
@@ -309,16 +389,30 @@ final class ImportExecutor
         array $validatedRow,
         Request $request,
         ?ImportChunkContext $context,
+        array &$childChunkContext = [],
     ): string {
+        $childSheetsPayload = isset($validatedRow['_child_sheets']) && is_array($validatedRow['_child_sheets'])
+            ? $validatedRow['_child_sheets']
+            : null;
+        $cleanRow = $validatedRow;
+        unset($cleanRow['_child_sheets']);
+
         $hasRelations = $context !== null ? $context->hasRelations : $this->configHasRelations($importConfig);
         $handler = $importConfig->getHandleRow();
         $rootModel = $context !== null
             ? $context->rootModel
-            : (($hasRelations || $handler === null) ? $table->query()->getModel() : null);
+            : (($hasRelations || $childSheetsPayload !== null || $handler === null) ? $table->query()->getModel() : null);
 
         $prepared = $hasRelations
-            ? $this->relationResolver->prepareRow($importConfig, $validatedRow, $request, $rootModel, $context)
-            : ['attributes' => $validatedRow, 'post_save' => []];
+            ? $this->relationResolver->prepareRow($importConfig, $cleanRow, $request, $rootModel, $context)
+            : ['attributes' => $cleanRow, 'post_save' => []];
+
+        if ($childSheetsPayload !== null && $prepared['post_save'] !== []) {
+            $prepared['post_save'] = array_values(array_filter(
+                $prepared['post_save'],
+                static fn (array $item): bool => ! array_key_exists($item['column']->getKey(), $childSheetsPayload),
+            ));
+        }
 
         $scopeAttributes = $context !== null ? $context->scopeAttributes : $importConfig->resolveFillScope($request);
         $attributes = array_merge($prepared['attributes'], $scopeAttributes);
@@ -404,13 +498,39 @@ final class ImportExecutor
             $this->relationResolver->applyPostSave($savedModel, $prepared['post_save'], $wasUpdated, $attributes, $request, $context);
         }
 
+        if ($savedModel instanceof Model && $childSheetsPayload !== null && $childSheetsPayload !== []) {
+            $this->childSheetResolver->syncAllForParent(
+                parent: $savedModel,
+                importConfig: $importConfig,
+                childSheetsPayload: $childSheetsPayload,
+                wasUpdated: $wasUpdated,
+                rootScopeAttributes: $scopeAttributes,
+                request: $request,
+                chunkContext: $childChunkContext,
+            );
+        }
+
         $afterRow = $importConfig->getAfterRow();
 
         if ($afterRow !== null && $savedModel instanceof Model) {
-            $afterRow($savedModel, $validatedRow, $request, $wasUpdated);
+            $afterRow($savedModel, $cleanRow, $request, $wasUpdated);
         }
 
         return $existing instanceof Model ? 'updated' : 'imported';
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $chunkRows
+     */
+    private function chunkHasChildSheets(array $chunkRows): bool
+    {
+        foreach ($chunkRows as $row) {
+            if (isset($row['_child_sheets']) && is_array($row['_child_sheets']) && $row['_child_sheets'] !== []) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function configHasRelations(ImportConfig $importConfig): bool

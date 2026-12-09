@@ -25,6 +25,7 @@ use ReflectionNamedType;
 use ReflectionUnionType;
 use Tabula\Components\CellComponent;
 use Tabula\Components\Cells\MaskedTextCell;
+use Tabula\Components\Cells\SelectCell;
 use Tabula\Components\Cells\TagListCell;
 use Tabula\Components\Cells\TextCell;
 use Tabula\Components\ComponentInteraction;
@@ -34,8 +35,12 @@ use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PinPosition;
 use Tabula\Enums\RedactionStrategy;
 use Tabula\Enums\WrapMode;
+use Tabula\Enums\XlsxMultiSelectMode;
 use Tabula\Exceptions\InvalidEditableColumnException;
 use Tabula\Exports\ExportValueExtractor;
+use Tabula\Exports\XlsxChildSheet;
+use Tabula\Exports\XlsxMatrixConfig;
+use Tabula\Exports\XlsxSlotConfig;
 use Tabula\Summaries\Summarizer;
 use Tabula\Support\FriendlyValidationMessages;
 use Tabula\Support\JsonPathSql;
@@ -137,6 +142,14 @@ class Column
     protected ?Closure $exportFormatter = null;
 
     protected string $exportSeparator = ', ';
+
+    protected ?XlsxMultiSelectMode $exportMultiSelectMode = null;
+
+    protected ?XlsxSlotConfig $exportSlotConfig = null;
+
+    protected ?XlsxMatrixConfig $exportMatrixConfig = null;
+
+    protected ?XlsxChildSheet $exportChildSheet = null;
 
     /** @var array{relation_path: string, parent_attr: string, child_attr: string, path_delimiter: string}|null */
     protected ?array $exportHierarchyConfig = null;
@@ -456,6 +469,114 @@ class Column
     public function getExportSeparator(): string
     {
         return $this->exportSeparator;
+    }
+
+    public function exportMultiSelect(
+        XlsxMultiSelectMode $mode,
+        int $minSlots = 3,
+        ?int $maxSlots = null,
+        bool $autoExpand = true,
+        string $slotHeaderPattern = '{label} [{n}]',
+        ?string $sheetName = null,
+    ): static {
+        $this->exportMultiSelectMode = $mode;
+
+        if ($mode === XlsxMultiSelectMode::Slots) {
+            $this->exportSlotConfig = new XlsxSlotConfig(
+                minSlots: $minSlots,
+                maxSlots: $maxSlots,
+                autoExpand: $autoExpand,
+                headerPattern: $slotHeaderPattern,
+            );
+        } elseif ($mode === XlsxMultiSelectMode::Matrix) {
+            $this->exportMatrixConfig = new XlsxMatrixConfig(
+                columnKey: $this->key,
+                sheetName: $sheetName ?? ('Matrix_'.Str::studly($this->key)),
+            );
+        }
+
+        return $this;
+    }
+
+    public function exportSlots(
+        int $minSlots = 3,
+        ?int $maxSlots = null,
+        bool $autoExpand = true,
+        string $headerPattern = '{label} [{n}]',
+        bool $allowDuplicates = false,
+        string $overflow = 'join_last',
+    ): static {
+        $this->exportMultiSelectMode = XlsxMultiSelectMode::Slots;
+        $this->exportSlotConfig = new XlsxSlotConfig(
+            minSlots: $minSlots,
+            maxSlots: $maxSlots,
+            autoExpand: $autoExpand,
+            headerPattern: $headerPattern,
+            allowDuplicates: $allowDuplicates,
+            overflow: $overflow,
+        );
+
+        return $this;
+    }
+
+    public function exportMatrix(
+        ?string $sheetName = null,
+        string $checkedValue = 'Yes',
+        string $uncheckedValue = '',
+        int $maxOptions = 100,
+        ?string $parentKeyColumn = null,
+        int $maxValidationRows = 1000,
+    ): static {
+        $this->exportMultiSelectMode = XlsxMultiSelectMode::Matrix;
+        $this->exportMatrixConfig = new XlsxMatrixConfig(
+            columnKey: $this->key,
+            sheetName: $sheetName ?? ('Matrix_'.Str::studly($this->key)),
+            parentKeyColumn: $parentKeyColumn,
+            checkedValue: $checkedValue,
+            uncheckedValue: $uncheckedValue,
+            maxOptions: $maxOptions,
+            maxValidationRows: $maxValidationRows,
+        );
+
+        return $this;
+    }
+
+    public function exportChildSheet(
+        string|XlsxChildSheet $sheetOrRelation,
+        ?string $valueAttribute = null,
+        ?string $sheetName = null,
+    ): static {
+        $this->exportMultiSelectMode = XlsxMultiSelectMode::ChildSheet;
+        $this->exportChildSheet = $sheetOrRelation instanceof XlsxChildSheet
+            ? $sheetOrRelation
+            : XlsxChildSheet::fromValues(
+                key: $this->key,
+                relation: $sheetOrRelation,
+                attribute: $valueAttribute ?? 'name',
+                sheetName: $sheetName,
+            );
+
+        return $this;
+    }
+
+    public function getExportMultiSelectMode(): ?XlsxMultiSelectMode
+    {
+        return $this->exportMultiSelectMode;
+    }
+
+    public function getExportSlotConfig(): ?XlsxSlotConfig
+    {
+        return $this->exportSlotConfig;
+    }
+
+    public function getExportMatrixConfig(): ?XlsxMatrixConfig
+    {
+        return $this->exportMatrixConfig;
+    }
+
+    public function getExportChildSheet(): ?XlsxChildSheet
+    {
+        return $this->exportChildSheet;
     }
 
     public function exportHierarchy(
@@ -912,6 +1033,10 @@ class Column
             return $this->normalizeExportValue($this->component->serializeValue($raw, $row));
         }
 
+        if ($this->component instanceof SelectCell && $this->component->isMultiple()) {
+            return $this->normalizeExportValue($this->component->serializeValue($raw, $row));
+        }
+
         if ($this->component instanceof TagListCell) {
             $isNested = false;
 
@@ -932,6 +1057,10 @@ class Column
             return $this->normalizeExportValue($this->component->serializeValue($raw, $row));
         }
 
+        if ($this->component instanceof SelectCell && $this->component->isMultiple()) {
+            return $this->normalizeExportValue($this->component->serializeValue($raw, $row));
+        }
+
         if (
             $raw instanceof Traversable
             || $raw instanceof Model
@@ -947,6 +1076,192 @@ class Column
     private function normalizeExportValue(mixed $value): mixed
     {
         return ExportValueExtractor::normalize($value, $this->exportSeparator);
+    }
+
+    /**
+     * Extract individual normalized values as a list<string> prior to delimiter joining.
+     *
+     * @param  TRow  $row
+     * @return list<string>
+     */
+    public function extractExportValues(mixed $row, Request $request): array
+    {
+        $raw = $this->extractValue($row);
+
+        if ($this->component instanceof MaskedTextCell && ! $this->component->allowsExportUnmasked($request)) {
+            $masked = $this->component->serializeValue($raw, $row);
+
+            return is_scalar($masked) && (string) $masked !== '' ? [(string) $masked] : [];
+        }
+
+        if ($this->exportFormatter !== null) {
+            return $this->coerceExportValueList(($this->exportFormatter)($raw, $row, $request));
+        }
+
+        if ($this->exportHierarchyConfig !== null) {
+            $hierarchy = ExportValueExtractor::extractHierarchy(
+                row: $row,
+                relationPath: $this->exportHierarchyConfig['relation_path'],
+                parentAttr: $this->exportHierarchyConfig['parent_attr'],
+                childAttr: $this->exportHierarchyConfig['child_attr'],
+                pathDelimiter: $this->exportHierarchyConfig['path_delimiter'],
+                separator: $this->exportSeparator,
+            );
+
+            return $this->splitExportString($hierarchy);
+        }
+
+        if ($this->component instanceof SelectCell && $this->component->isMultiple()) {
+            return $this->coerceExportValueList($this->component->serializeValue($raw, $row));
+        }
+
+        if ($this->component instanceof TagListCell) {
+            if (is_array($raw) || $raw instanceof Traversable) {
+                $isNested = false;
+
+                foreach ($raw as $item) {
+                    if (is_array($item) || $item instanceof Traversable) {
+                        $isNested = true;
+
+                        break;
+                    }
+                }
+
+                if ($isNested) {
+                    return $this->coerceExportValueList($raw);
+                }
+            }
+
+            $tags = $this->component->serializeValue($raw, $row);
+            $preferValue = $this->component->getValueAttribute() !== null || $this->component->getLabels() !== [];
+            $values = [];
+
+            foreach ($tags as $tag) {
+                $candidate = $preferValue ? ($tag['value'] ?? '') : ($tag['label'] ?? '');
+
+                if ($candidate !== '') {
+                    $values[] = $candidate;
+                }
+            }
+
+            return $values;
+        }
+
+        if ($this->component instanceof CustomCell) {
+            return $this->coerceExportValueList($this->component->serializeValue($raw, $row));
+        }
+
+        if ($raw instanceof Traversable || is_array($raw)) {
+            return $this->coerceExportValueList($raw);
+        }
+
+        if (is_string($raw)) {
+            return $this->splitExportString($raw);
+        }
+
+        $normalized = $this->normalizeExportValue($this->component->serializeValue($raw, $row));
+
+        if ($normalized === null || $normalized === '') {
+            return [];
+        }
+
+        if (is_bool($normalized)) {
+            return [$normalized ? 'true' : 'false'];
+        }
+
+        return is_scalar($normalized) ? [(string) $normalized] : [json_encode($normalized, JSON_THROW_ON_ERROR)];
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function coerceExportValueList(mixed $value): array
+    {
+        if ($value === null || $value === '' || $value === []) {
+            return [];
+        }
+
+        if ($value instanceof Traversable) {
+            $value = iterator_to_array($value, false);
+        }
+
+        if (is_string($value)) {
+            return $this->splitExportString($value);
+        }
+
+        if (! is_array($value)) {
+            $normalized = ExportValueExtractor::normalize($value, $this->exportSeparator);
+
+            if ($normalized === null || $normalized === '') {
+                return [];
+            }
+
+            if (is_bool($normalized)) {
+                return [$normalized ? 'true' : 'false'];
+            }
+
+            return is_scalar($normalized) ? [(string) $normalized] : [];
+        }
+
+        $items = [];
+
+        foreach ($value as $entry) {
+            if ($entry instanceof Traversable) {
+                $entry = iterator_to_array($entry, false);
+            }
+
+            if (is_array($entry) && array_is_list($entry)) {
+                foreach ($this->coerceExportValueList($entry) as $nested) {
+                    $items[] = $nested;
+                }
+
+                continue;
+            }
+
+            $normalized = ExportValueExtractor::normalize($entry, $this->exportSeparator);
+
+            if ($normalized === null || $normalized === '') {
+                continue;
+            }
+
+            if (is_bool($normalized)) {
+                $items[] = $normalized ? 'true' : 'false';
+            } elseif (is_scalar($normalized)) {
+                $items[] = (string) $normalized;
+            }
+        }
+
+        return $items;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function splitExportString(string $raw): array
+    {
+        $trimmedRaw = trim($raw);
+
+        if ($trimmedRaw === '') {
+            return [];
+        }
+
+        $sep = trim($this->exportSeparator) !== '' ? trim($this->exportSeparator) : $this->exportSeparator;
+
+        if ($sep === '' || ! str_contains($trimmedRaw, $sep)) {
+            return [$trimmedRaw];
+        }
+
+        $parts = [];
+
+        foreach (explode($sep, $trimmedRaw) as $part) {
+            $trimmed = trim($part);
+
+            if ($trimmed !== '') {
+                $parts[] = $trimmed;
+            }
+        }
+
+        return $parts;
     }
 
     /**

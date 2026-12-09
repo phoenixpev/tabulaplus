@@ -18,8 +18,10 @@ use Tabula\Columns\Column;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Enums\RedactionStrategy;
+use Tabula\Enums\XlsxMultiSelectMode;
 use Tabula\Exceptions\ExportGovernanceException;
 use Tabula\Exports\ExportConfig;
+use Tabula\Exports\XlsxWorkbookPlanner;
 use Tabula\Filters\Filter;
 use Tabula\Filters\QueryBuilderFilter;
 use Tabula\Query\TableQueryEngine;
@@ -342,18 +344,22 @@ final class ExportGovernanceEvaluator
     /**
      * @param  list<Column<mixed>>  $visibleColumns
      * @param  list<string>  $requestedKeys
+     * @param  list<Column<mixed>>  $allColumns
      */
     public function resolveRedactionPlan(
         array $visibleColumns,
         array $requestedKeys,
         ExportGovernanceConfig $governance,
         Request $request,
+        array $allColumns = [],
     ): ExportRedactionPlan {
         $profile = $this->resolveActiveProfile($governance, $request);
         $columnStrategies = [];
         $omittedColumns = [];
         $permittedMaskedColumns = [];
         $unmaskedSensitiveColumns = [];
+        /** @var array<string, array{column: Column<mixed>, is_masked_cell: bool, masked_allows_unmasked: bool, is_sensitive: bool}> $visibleMeta */
+        $visibleMeta = [];
 
         $requestedSet = $requestedKeys !== [] ? array_flip($requestedKeys) : null;
 
@@ -364,7 +370,9 @@ final class ExportGovernanceEvaluator
             $maskedAllowsUnmasked = $isMaskedCell && $component->allowsExportUnmasked($request);
             $isSensitive = $column->isSensitive();
 
-            $profileRule = $profile?->getColumnRule($key);
+            $childSheetKey = $column->getExportChildSheet()?->getKey();
+            $profileRule = $profile?->getColumnRule($key)
+                ?? ($childSheetKey !== null ? $profile?->getColumnRule($childSheetKey) : null);
             $profileDefault = $isSensitive ? $profile?->getDefaultForSensitive() : null;
             $columnRule = $column->getExportRedaction();
             $candidate = $profileRule ?? $profileDefault ?? $columnRule;
@@ -418,18 +426,118 @@ final class ExportGovernanceEvaluator
             }
 
             $columnStrategies[$key] = $strategy;
+            $visibleMeta[$key] = [
+                'column' => $column,
+                'is_masked_cell' => $isMaskedCell,
+                'masked_allows_unmasked' => $maskedAllowsUnmasked,
+                'is_sensitive' => $isSensitive,
+            ];
 
             if ($strategy === RedactionStrategy::Omit->value) {
                 $omittedColumns[] = $key;
+            }
+        }
 
+        if ($profile !== null) {
+            foreach ($profile->getColumnRules() as $ruleKey => $rule) {
+                if (isset($columnStrategies[$ruleKey])) {
+                    continue;
+                }
+
+                $strategy = $rule instanceof Closure
+                    ? 'custom'
+                    : $rule->value;
+
+                $columnStrategies[$ruleKey] = $strategy;
+
+                if ($strategy === RedactionStrategy::Omit->value) {
+                    $omittedColumns[] = $ruleKey;
+                }
+            }
+        }
+
+        $preliminaryPlan = new ExportRedactionPlan(
+            profileName: $profile?->getName(),
+            profileLabel: $profile?->getLabel(),
+            columnStrategies: $columnStrategies,
+            omittedColumns: $omittedColumns,
+            unmaskedSensitiveColumns: [],
+            permittedMaskedColumns: $permittedMaskedColumns,
+            hashLength: $profile?->getHashLength() ?? 16,
+            placeholder: $profile?->getPlaceholder() ?? '[REDACTED]',
+        );
+
+        $allColumnsByKey = XlsxWorkbookPlanner::indexColumnsByKey(
+            $allColumns !== [] ? $allColumns : $visibleColumns,
+            $visibleColumns,
+        );
+
+        /** @var array<string, string> $resolvedRuleKeys */
+        $resolvedRuleKeys = [];
+
+        foreach ($visibleColumns as $column) {
+            if ($column->getExportChildSheet() === null) {
                 continue;
             }
 
+            $key = $column->getKey();
+            $meta = $visibleMeta[$key];
+            $baseStrategy = $columnStrategies[$key];
+
+            if ($baseStrategy === RedactionStrategy::Omit->value) {
+                continue;
+            }
+
+            $childRedaction = XlsxWorkbookPlanner::resolveOwningColumnChildRedaction(
+                column: $column,
+                allColumnsByKey: $allColumnsByKey,
+                request: $request,
+                redactionPlan: $preliminaryPlan,
+            );
+
+            if ($childRedaction['strategy'] === RedactionStrategy::Omit->value) {
+                $columnStrategies[$key] = RedactionStrategy::Omit->value;
+
+                if (! in_array($key, $omittedColumns, true)) {
+                    $omittedColumns[] = $key;
+                }
+
+                $permittedMaskedColumns = array_values(array_filter(
+                    $permittedMaskedColumns,
+                    static fn (string $k): bool => $k !== $key,
+                ));
+            } elseif ($childRedaction['is_composite_override']) {
+                if (
+                    ! ($meta['is_masked_cell']
+                        && ! $meta['masked_allows_unmasked']
+                        && $childRedaction['strategy'] === RedactionStrategy::Allow->value)
+                ) {
+                    $columnStrategies[$key] = $childRedaction['strategy'];
+                    $resolvedRuleKeys[$key] = $childRedaction['rule_key'];
+                }
+            } elseif (
+                $baseStrategy === RedactionStrategy::Allow->value
+                && $childRedaction['strategy'] !== RedactionStrategy::Allow->value
+            ) {
+                $columnStrategies[$key] = $childRedaction['strategy'];
+                $resolvedRuleKeys[$key] = $childRedaction['rule_key'];
+            }
+        }
+
+        foreach ($visibleColumns as $column) {
+            $key = $column->getKey();
+            $strategy = $columnStrategies[$key];
+
+            if ($strategy === RedactionStrategy::Omit->value) {
+                continue;
+            }
+
+            $meta = $visibleMeta[$key];
             $isSelected = $requestedSet !== null
                 ? isset($requestedSet[$key])
-                : ($column->isExportable() && (! $isMaskedCell || in_array($key, $permittedMaskedColumns, true)));
+                : ($column->isExportable() && (! $meta['is_masked_cell'] || in_array($key, $permittedMaskedColumns, true)));
 
-            if ($isSelected && $isSensitive && $strategy === RedactionStrategy::Allow->value) {
+            if ($isSelected && $meta['is_sensitive'] && $strategy === RedactionStrategy::Allow->value) {
                 $unmaskedSensitiveColumns[] = $key;
             }
         }
@@ -443,22 +551,25 @@ final class ExportGovernanceEvaluator
             permittedMaskedColumns: $permittedMaskedColumns,
             hashLength: $profile?->getHashLength() ?? 16,
             placeholder: $profile?->getPlaceholder() ?? '[REDACTED]',
+            resolvedRuleKeys: $resolvedRuleKeys,
         );
     }
 
     /**
      * @param  list<Column<mixed>>  $visibleColumns
+     * @param  list<Column<mixed>>  $allColumns
      * @return array<string, mixed>
      */
     public function buildSchema(
         ExportGovernanceConfig $governance,
         array $visibleColumns,
         Request $request,
+        array $allColumns = [],
     ): array {
         $reasonSchema = $governance->getReason()?->toSchema();
 
         try {
-            $plan = $this->resolveRedactionPlan($visibleColumns, [], $governance, $request);
+            $plan = $this->resolveRedactionPlan($visibleColumns, [], $governance, $request, $allColumns);
             $profileName = $plan->profileName;
             $profileLabel = $plan->profileLabel;
             $columnRedactions = $plan->toSchemaColumnRedactions();
@@ -542,6 +653,7 @@ final class ExportGovernanceEvaluator
         TableQueryState $state,
         array $rawIds = [],
         array $excludedIds = [],
+        ?XlsxMultiSelectMode $xlsxLayout = null,
     ): string {
         $sorts = array_map(
             static fn (mixed $clause): array => is_object($clause) && method_exists($clause, 'toArray')
@@ -556,7 +668,7 @@ final class ExportGovernanceEvaluator
             default => ['excluded_ids' => array_values(array_map('strval', $excludedIds))],
         };
 
-        $canonical = $this->sortRecursive([
+        $payload = [
             'table' => $table::class,
             'table_name' => $table->name(),
             'tenant_scope' => $tenantScope,
@@ -575,7 +687,13 @@ final class ExportGovernanceEvaluator
             'date_end' => $state->dateEnd,
             'date_period' => $state->datePeriod,
             'scope_params' => $scopePayload,
-        ]);
+        ];
+
+        if ($xlsxLayout !== null) {
+            $payload['xlsx_layout'] = $xlsxLayout->value;
+        }
+
+        $canonical = $this->sortRecursive($payload);
 
         return hash('sha256', json_encode($canonical, JSON_THROW_ON_ERROR));
     }
