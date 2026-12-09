@@ -259,6 +259,7 @@ return [
         'cache_ttl_seconds' => 300,
         'summary_cache_ttl_seconds' => 120,
         'daily_limit' => null,
+        'voice_max_duration_seconds' => 30,
         'drivers' => [
             'null' => [],
             'array' => [],
