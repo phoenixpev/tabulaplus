@@ -19,6 +19,7 @@ export interface UseBatchCellEditingOptions<
     rows: ComputedRef<readonly TableRow<TCells>[]>
     pluginTranslator?: TabulaTranslator | undefined
     clearCellError: (rowKey: string, colKey: string | null) => void
+    findExternalRow?: ((rowKey: string) => TableRow<TCells> | undefined) | undefined
     invokeBatchCellInteractions: (
         changes: BatchComponentInteractionItem[],
     ) => Promise<BatchComponentInteractionResponse<TCells>>
@@ -150,6 +151,13 @@ export function useBatchCellEditing<
         isBatchEditMode.value = next
     }
 
+    function resolveRow(rowKey: string): TableRow<TCells> | undefined {
+        return (
+            options.rows.value.find((row) => row._key === rowKey) ??
+            options.findExternalRow?.(rowKey)
+        )
+    }
+
     function stageCellChange(
         rowKey: string,
         columnKey: string,
@@ -162,7 +170,7 @@ export function useBatchCellEditing<
     ): void {
         const cellKey = `${rowKey}:${columnKey}`
         const existing = dirtyCells.value.get(cellKey)
-        const currentRow = options.rows.value.find((row) => row._key === rowKey)
+        const currentRow = resolveRow(rowKey)
         const originalValue =
             existing !== undefined
                 ? existing.originalValue
@@ -205,7 +213,7 @@ export function useBatchCellEditing<
         if (validDrafts.length > 0) {
             isBatchEditMode.value = true
             for (const draft of validDrafts) {
-                const matchedRow = options.rows.value.find((row) => row._key === draft.row_key)
+                const matchedRow = resolveRow(draft.row_key)
                 stageCellChange(draft.row_key, draft.column, draft.value, {
                     interaction: draft.interaction || 'update',
                     payload: { value: draft.value },

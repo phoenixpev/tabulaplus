@@ -29,6 +29,8 @@ export interface UseComponentInteractionsOptions<
     transport: TableTransport<TableRow<TCells>>
     connection: TransportConnection<TableRow<TCells>>
     precognitionEnabled: ComputedRef<boolean>
+    findExternalRow?: ((rowKey: string) => TableRow<TCells> | undefined) | undefined
+    onExternalPatchRows?: ((rows: readonly TableRow<TCells>[]) => void) | undefined
     onUndoToken?: ((undo: UndoTokenPayload) => void) | undefined
     onInteractionResult?: ((result: ComponentInteractionResponse<TCells>) => void) | undefined
     onInteractionError?: ((error: ComponentInteractionError) => void) | undefined
@@ -154,6 +156,21 @@ export function useComponentInteractions<
         }
     }
 
+    function patchTargetRows(nextRows: readonly TableRow<TCells>[]): void {
+        if (nextRows.length === 0) {
+            return
+        }
+        patchConnectionRows(nextRows)
+        options.onExternalPatchRows?.(nextRows)
+    }
+
+    function resolveExistingRow(rowKey: string): TableRow<TCells> | undefined {
+        return (
+            options.rows.value.find((row) => row._key === rowKey) ??
+            options.findExternalRow?.(rowKey)
+        )
+    }
+
     async function invokeCellInteraction(
         rowKey: string,
         colKey: string | null,
@@ -196,7 +213,7 @@ export function useComponentInteractions<
         }
 
         const id = cellIdentity(rowKey, colKey)
-        const existingRow = options.rows.value.find((row) => row._key === rowKey)
+        const existingRow = resolveExistingRow(rowKey)
         markBusy([id], true)
         clearCellError(rowKey, colKey)
 
@@ -212,7 +229,7 @@ export function useComponentInteractions<
                     [colKey]: interactionOptions.optimisticValue,
                 },
             }
-            options.connection.patchRow(rowKey, optimisticRow)
+            patchTargetRows([optimisticRow])
         }
 
         try {
@@ -229,10 +246,19 @@ export function useComponentInteractions<
                 { idempotencyKey: generateIdempotencyKey() },
             )
 
-            if (response.refresh === 'row' && response.row) {
-                options.connection.patchRow(rowKey, response.row)
-            } else if (response.refresh === 'table') {
+            if (response.refresh === 'table') {
                 await options.connection.refresh({ forceWriteConnection: true })
+            } else {
+                const toPatch: TableRow<TCells>[] = []
+                if (response.refresh === 'row' && response.row) {
+                    toPatch.push(response.row)
+                }
+                if (Array.isArray(response.affected_rows) && response.affected_rows.length > 0) {
+                    toPatch.push(...response.affected_rows)
+                }
+                if (toPatch.length > 0) {
+                    patchTargetRows(toPatch)
+                }
             }
 
             if (response.undo) {
@@ -247,14 +273,14 @@ export function useComponentInteractions<
                 colKey !== null &&
                 interactionOptions.optimisticValue !== undefined
             ) {
-                options.connection.patchRow(rowKey, existingRow)
+                patchTargetRows([existingRow])
             }
 
             let interactionError: ComponentInteractionError
             if (err instanceof TableHttpError) {
                 const freshRow = err.payload?.row as TableRow<TCells> | undefined
                 if (err.isVersionConflict && freshRow) {
-                    options.connection.patchRow(rowKey, freshRow)
+                    patchTargetRows([freshRow])
                 }
                 interactionError = {
                     rowKey,
@@ -301,7 +327,7 @@ export function useComponentInteractions<
         }
 
         const id = cellIdentity(rowKey, colKey)
-        const existingRow = options.rows.value.find((row) => row._key === rowKey)
+        const existingRow = resolveExistingRow(rowKey)
 
         try {
             await options.transport.mutateSet(
@@ -360,13 +386,17 @@ export function useComponentInteractions<
                 { idempotencyKey: generateIdempotencyKey() },
             )
 
-            patchConnectionRows(response.updated_rows)
+            const toPatch: TableRow<TCells>[] = [...response.updated_rows]
+            if (Array.isArray(response.affected_rows) && response.affected_rows.length > 0) {
+                toPatch.push(...response.affected_rows)
+            }
+            patchTargetRows(toPatch)
 
             const nextErrors = { ...cellErrors.value }
             let hasNewErrors = false
 
             if (Array.isArray(response.conflicts) && response.conflicts.length > 0) {
-                patchConnectionRows(
+                patchTargetRows(
                     response.conflicts.map((conflict) => conflict.row as TableRow<TCells>),
                 )
                 for (const conflict of response.conflicts) {
@@ -404,7 +434,7 @@ export function useComponentInteractions<
                 if (err.isVersionConflict) {
                     const conflicts = err.payload?.conflicts
                     if (Array.isArray(conflicts) && conflicts.length > 0) {
-                        patchConnectionRows(
+                        patchTargetRows(
                             conflicts.map((conflict) => conflict.row as TableRow<TCells>),
                         )
                         const nextErrors = { ...cellErrors.value }
@@ -415,7 +445,7 @@ export function useComponentInteractions<
                         cellErrors.value = nextErrors
                     } else if (err.payload?.row) {
                         const freshRow = err.payload.row as TableRow<TCells>
-                        options.connection.patchRow(freshRow._key, freshRow)
+                        patchTargetRows([freshRow])
                     }
                 } else if (err.status === 422) {
                     cellErrors.value = {

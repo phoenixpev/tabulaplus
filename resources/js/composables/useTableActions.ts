@@ -163,6 +163,7 @@ export interface UseTableActionsReturn<
     isRowSelectable: (row: TableRow<TCells>) => boolean
     getRowDisabledReason: (row: TableRow<TCells>) => string | null
     toggleRowSelection: (row: TableRow<TCells>, checked?: boolean) => void
+    setRowsSelection: (rows: readonly TableRow<TCells>[], checked: boolean) => void
     isAllOnPageSelected: ComputedRef<boolean>
     isSomeOnPageSelected: ComputedRef<boolean>
     toggleSelectAllOnPage: (checked?: boolean) => void
@@ -194,6 +195,7 @@ export interface UseTableActionsReturn<
     executeUndo: (token: string) => Promise<void>
     dismissUndo: (token: string) => void
     actionToasts: Readonly<Ref<readonly ActionToastItem[]>>
+    pushActionToast: (message: string, tone?: ActionToastTone, durationMs?: number) => string
     dismissActionToast: (id: string) => void
     quickCreateValues: Ref<Record<string, unknown>>
     quickCreateErrors: Readonly<Ref<Record<string, string[]>>>
@@ -579,46 +581,83 @@ export function useTableActions<
         options.rowSelection.value = next
     }
 
-    function toggleRowSelection(row: TableRow<TCells>, checked?: boolean): void {
-        const currentlySelected = isRowSelected(row)
-        const nextChecked = checked ?? !currentlySelected
-
-        if (selectAllMatching.value) {
-            if (!isRowSelectable(row)) {
-                return
-            }
-            const nextExcluded = new Set(excludedKeySet.value)
-            if (nextChecked) {
-                nextExcluded.delete(row._key)
-            } else {
-                nextExcluded.add(row._key)
-            }
-            excludedKeySet.value = nextExcluded
-            syncPageSelectionForAllMatching()
+    function setRowsSelection(targetRows: readonly TableRow<TCells>[], checked: boolean): void {
+        if (targetRows.length === 0) {
             return
         }
 
-        if (nextChecked && !isRowSelectable(row)) {
+        if (selectAllMatching.value) {
+            const nextExcluded = new Set(excludedKeySet.value)
+            let changed = false
+            for (const row of targetRows) {
+                if (!isRowSelectable(row)) {
+                    continue
+                }
+                if (checked) {
+                    if (nextExcluded.delete(row._key)) {
+                        changed = true
+                    }
+                } else if (!nextExcluded.has(row._key)) {
+                    nextExcluded.add(row._key)
+                    changed = true
+                }
+            }
+            if (changed) {
+                excludedKeySet.value = nextExcluded
+                syncPageSelectionForAllMatching()
+            }
             return
         }
 
         const nextSelection: RowSelectionState = { ...options.rowSelection.value }
         const nextCache = { ...selectedRowCache.value }
-        if (nextChecked) {
-            if (pinnedCohort.value === null && Object.keys(nextSelection).length === 0) {
-                pinnedCohort.value = extractTableCohortFromRow(row)
+        let changed = false
+
+        if (checked) {
+            let targetCohort = activeSelectionCohort.value
+            for (const row of targetRows) {
+                if (targetCohort === null && Object.keys(nextSelection).length === 0) {
+                    if (row._selectable === false) {
+                        continue
+                    }
+                    const extracted = extractTableCohortFromRow(row)
+                    if (extracted !== null) {
+                        targetCohort = extracted
+                        pinnedCohort.value = extracted
+                    }
+                }
+                if (!isRowSelectableWithCohort(row, targetCohort)) {
+                    continue
+                }
+                if (nextSelection[row._key] !== true || nextCache[row._key] !== row) {
+                    changed = true
+                }
+                nextSelection[row._key] = true
+                nextCache[row._key] = row
             }
-            nextSelection[row._key] = true
-            nextCache[row._key] = row
         } else {
-            delete nextSelection[row._key]
-            delete nextCache[row._key]
+            for (const row of targetRows) {
+                if (row._key in nextSelection || row._key in nextCache) {
+                    changed = true
+                }
+                delete nextSelection[row._key]
+                delete nextCache[row._key]
+            }
             if (Object.keys(nextSelection).length === 0) {
                 pinnedCohort.value = null
             }
         }
-        selectedRowCache.value = nextCache
-        options.rowSelection.value = nextSelection
+
+        if (changed) {
+            selectedRowCache.value = nextCache
+            options.rowSelection.value = nextSelection
+        }
+    }
+
+    function toggleRowSelection(row: TableRow<TCells>, checked?: boolean): void {
+        const currentlySelected = isRowSelected(row)
+        const nextChecked = checked ?? !currentlySelected
+        setRowsSelection([row], nextChecked)
     }
 
     const selectableRowsOnPage = computed(() =>
@@ -1959,6 +1998,7 @@ export function useTableActions<
         isRowSelectable,
         getRowDisabledReason,
         toggleRowSelection,
+        setRowsSelection,
         isAllOnPageSelected,
         isSomeOnPageSelected,
         toggleSelectAllOnPage,
@@ -1988,6 +2028,7 @@ export function useTableActions<
         executeUndo,
         dismissUndo,
         actionToasts: actionToasts as Readonly<Ref<readonly ActionToastItem[]>>,
+        pushActionToast,
         dismissActionToast,
         quickCreateValues,
         quickCreateErrors: quickCreateErrors as Readonly<Ref<Record<string, string[]>>>,

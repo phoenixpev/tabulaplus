@@ -49,6 +49,11 @@ use Tabula\Security\PlainRowKeyEncoder;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
 use Tabula\Snapshots\SnapshotManager;
+use Tabula\Tree\TreeAssembler;
+use Tabula\Tree\TreeCollectionResolver;
+use Tabula\Tree\TreeQueryCompiler;
+use Tabula\Tree\TreeReparentService;
+use Tabula\Tree\TreeRollupResolver;
 
 /**
  * Registers Tabula configuration, translations, singleton services, Route::table() macro, and publishable assets.
@@ -182,6 +187,38 @@ final class TabulaServiceProvider extends ServiceProvider
             ),
         );
         $this->app->singleton(UndoTokenStore::class);
+
+        $this->app->singleton(TreeQueryCompiler::class);
+        $this->app->singleton(
+            TreeRollupResolver::class,
+            static fn (Container $app): TreeRollupResolver => new TreeRollupResolver($app->make(TreeQueryCompiler::class)),
+        );
+        $this->app->singleton(
+            TreeAssembler::class,
+            static fn (Container $app): TreeAssembler => new TreeAssembler(
+                $app->make(TreeQueryCompiler::class),
+                $app->make(TreeRollupResolver::class),
+            ),
+        );
+        $this->app->singleton(
+            TreeCollectionResolver::class,
+            static fn (Container $app): TreeCollectionResolver => new TreeCollectionResolver(
+                $app->make(TreeAssembler::class),
+                $app->make(TreeRollupResolver::class),
+            ),
+        );
+        $this->app->singleton(
+            TreeReparentService::class,
+            static fn (Container $app): TreeReparentService => new TreeReparentService(
+                $app->make(RowKeyEncoderManager::class),
+                $app->make(TablePayloadSerializer::class),
+                $app->make(UndoTokenStore::class),
+                $app->make(ActorResolver::class),
+                $app->make(TreeQueryCompiler::class),
+                $app->make(TreeRollupResolver::class),
+                $app->make(RowLockManager::class),
+            ),
+        );
 
         $this->app->singleton(
             ActionExecutor::class,

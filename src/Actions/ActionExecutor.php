@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -38,6 +39,8 @@ use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
+use Tabula\Tree\TreeReparentService;
+use Tabula\Views\Modes\TreeGridView;
 
 /**
  * Orchestrates validation, authorization, cohort/TOCTOU enforcement, sync/queued execution, downloads, and undo for actions.
@@ -841,6 +844,23 @@ final class ActionExecutor
         Request $request,
         array $undoPayload = [],
     ): ?\Closure {
+        if ($actionKey === 'tree:reparent') {
+            if ($handlerName === 'restore_parent') {
+                return fn (array $payload, Request $req, ActionContext $ctx): ComponentInteractionResult => $this->resolveTreeReparentService()
+                    ->executeRestoreUndo($ctx->table, $ctx->config, $payload, $req);
+            }
+
+            $builder = TableBuilder::resolve($table, $table->resolveConfig(), $request);
+
+            foreach ($builder->viewModes() as $viewMode) {
+                if ($viewMode instanceof TreeGridView && $viewMode->isAuthorized($request)) {
+                    return $viewMode->getUndoHandler($handlerName);
+                }
+            }
+
+            return null;
+        }
+
         if (str_starts_with($actionKey, 'interaction:')) {
             $parts = explode(':', $actionKey, 3);
             $interactionName = $parts[2] ?? '';
@@ -1132,7 +1152,36 @@ final class ActionExecutor
             return null;
         }
 
+        if ($row instanceof Model) {
+            $builder = TableBuilder::resolve($table, $config, $request);
+            $treeView = TreeReparentService::resolveAuthorizedTreeView($builder, $request);
+
+            if ($treeView !== null) {
+                $serialized = $this->resolveTreeReparentService()->serializeTreeModels(
+                    $table,
+                    $config,
+                    $builder,
+                    $treeView,
+                    new Collection([$row]),
+                    $request,
+                );
+
+                if (isset($serialized[0])) {
+                    return $serialized[0];
+                }
+            }
+        }
+
         return $this->serializer->serializeRow($table, $config, $row, $request);
+    }
+
+    private function resolveTreeReparentService(): TreeReparentService
+    {
+        $container = Container::getInstance();
+
+        return $container->bound(TreeReparentService::class)
+            ? $container->make(TreeReparentService::class)
+            : new TreeReparentService($this->rowKeyEncoders, $this->serializer, $this->undoStore, $this->actorResolver);
     }
 
     /**

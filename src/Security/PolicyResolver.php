@@ -27,6 +27,7 @@ use Tabula\Imports\ImportConfig;
 use Tabula\TableConfig;
 use Tabula\Views\Modes\CalendarView;
 use Tabula\Views\Modes\KanbanView;
+use Tabula\Views\Modes\TreeGridView;
 use Throwable;
 use WeakMap;
 
@@ -498,6 +499,84 @@ final class PolicyResolver
         }
 
         return self::allows($request, $config, $table, 'update', $row);
+    }
+
+    public static function authorizeTreeReparentForSchema(
+        TreeGridView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if (! $view->isReparentable() || ! $view->isAuthorized($request)) {
+            return false;
+        }
+
+        if (! $view->isReparentAuthorized($request)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeReparent() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        return self::allowsSchemaLevel($request, $config, $table, 'update');
+    }
+
+    public static function authorizeTreeReparentForRow(
+        TreeGridView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $source,
+    ): bool {
+        if (! $view->isReparentable()) {
+            return false;
+        }
+
+        if (! $view->isReparentAuthorizedForRow($request, $source)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeReparent() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        return self::allows($request, $config, $table, 'update', $source);
+    }
+
+    public static function authorizeTreeReparent(
+        TreeGridView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $source,
+        mixed $targetParent = null,
+    ): bool {
+        if (! $view->isReparentable()) {
+            return false;
+        }
+
+        if (! $view->isReparentAuthorized($request, $source, $targetParent)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeReparent() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        if (! self::allows($request, $config, $table, 'update', $source)) {
+            return false;
+        }
+
+        if ($targetParent !== null) {
+            $targetAbility = $view->requiresTargetUpdatePolicy() ? 'update' : 'view';
+
+            if (! self::allows($request, $config, $table, $targetAbility, $targetParent)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public static function allows(

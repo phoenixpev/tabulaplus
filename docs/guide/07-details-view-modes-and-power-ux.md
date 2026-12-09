@@ -48,13 +48,14 @@ Row details can also include custom registered Vue panels via `->component('app:
 
 ---
 
-## All 9 View Modes & Chronological Date-Window Pagination
+## All 10 View Modes & Chronological Date-Window Pagination
 
 Declare alternate presentations via `AbstractTable::viewModes()`. Tabula lazy-loads every view component via `defineAsyncComponent`:
 
 | PHP Class (`Tabula\Views\Modes\...`) | Purpose & Key Options |
 | --- | --- |
 | `TableView` | Standard data table grid (`default()`) |
+| `TreeGridView` | Hierarchical parent-child tree-grid (`lazy`, `eager`, `parentColumn`, `materializedPath`, `nestedSet`, `includeAncestorsOnMatch`, `rollups`, `rollupUsing`, `reparentable`) |
 | `ListView` | Compact media list (`titleColumn`, `subtitleColumn`, `avatarColumn`, `badgeColumns`, `timestampColumn`, `metaColumns`) |
 | `SplitInboxView` | Split master list + live right-hand detail pane (`listWidth`, `titleColumn`, `subtitleColumn`, `badgeColumns`, `timestampColumn`) |
 | `GridView` | Responsive card layout (`columns(sm: 1, md: 2, lg: 3)`, `itemsPerRow()`, `rowsPerPageOptions()`, `defaultRowsPerPage()`, `titleColumn`, `subtitleColumn`, `badgeColumn`, `coverColumn`, `metaColumns`) |
@@ -79,6 +80,60 @@ Declare alternate presentations via `AbstractTable::viewModes()`. Tabula lazy-lo
 - `itemsPerRow(int $count, ?int $sm = null, ?int $md = null, ?int $lg = null)` clamps card column counts to `1..6`.
 - `rowsPerPageOptions(array $options)` *(defaults to `[2, 3, 4, 6]`)* filters candidate row counts against `rows * items_per_row <= $config->getMaxPerPage()`, and `defaultRowsPerPage(int $rows)` selects the initial row count.
 - When `mode !== 'none'`, the wire `meta.grid_pagination` object exposes `items_per_row`, `rows_per_page`, `rows_per_page_options`, and `items_per_page`, while `<TablePagination>` labels per-page choices as `"{rows} ({items} items)"`.
+
+### Hierarchical Tree-Grid View (`TreeGridView` / `TableConfig::tree()`)
+
+`TreeGridView` renders recursive self-referencing parent-child records inside the full table column layout without altering flat tables: tables without a `TreeGridView` execute zero CTEs, omit `_tree` row metadata, and keep `endpoints.tree_children = null`. The Vue view (`TableTreeGridView.vue`) loads lazily via `defineAsyncComponent`.
+
+```php
+use App\Models\Account;
+use Illuminate\Http\Request;
+use Tabula\Enums\Aggregate;
+use Tabula\Enums\TreeSearchBehavior;
+use Tabula\Enums\TreeSelectionMode;
+use Tabula\Summaries\Sum;
+use Tabula\Tree\TreeRollup;
+use Tabula\Views\Modes\TreeGridView;
+
+public function viewModes(): array
+{
+    return [
+        TreeGridView::make()
+            ->default()
+            ->lazy(childrenPerPage: 50)            // or ->eager(maxNodes: 2000, defaultExpandedDepth: 1)
+            ->parentColumn('parent_id')             // or ->materializedPath('path', '/') / ->nestedSet('_lft', '_rgt')
+            ->hierarchyColumn('name')               // Optional explicit column hosting chevron + connectors
+            ->orderColumn('sort_order')
+            ->childrenRelation('children')          // Optional: switches batched GROUP BY child counts to withCount()
+            ->maxDepth(8)                           // Clamped against config('tabula.tree.max_depth_limit', 20)
+            ->searchBehavior(TreeSearchBehavior::RetainAncestors) // or FlatMatches / ->includeAncestorsOnMatch(false)
+            ->selectionMode(TreeSelectionMode::Independent)       // or CascadeDescendants
+            ->rollups([
+                'budget' => TreeRollup::fromSummarizer(Sum::make('Total Budget'))->selfAndDescendants(),
+                'leaf_count' => TreeRollup::make(Aggregate::Count)->descendantsOnly(),
+            ])
+            ->reparentable(true)
+            ->allowRootDrop(true)
+            ->canAcceptChildren(fn (Account $target): bool => ! $target->is_archived)
+            ->authorizeReparent(fn (Account $source, ?Account $target, Request $request): bool => $request->user()?->can('update', $source) ?? false)
+            ->allowUndo(true, ttlSeconds: 30),
+    ];
+}
+```
+
+Or configure concisely inside `configure(TableConfig $config)` via `$config->tree(fn (TreeGridView $t) => $t->lazy())`. An explicit `TreeGridView` returned from `viewModes()` takes precedence over `TableConfig::tree()`.
+
+- **Loading Modes & Endpoints:**
+  - `lazy(childrenPerPage: 50)` paginates root nodes on the main GET/Inertia payload and fetches direct child pages from `GET {uri}/tree/{rowKey}/children` (or `{uri}/scoped/{scope}/tree/{rowKey}/children` inside `ExpandableRow` sub-tables) inside `TableGuardrails::maxExecutionMs()` query timeouts. Pass `?unfiltered=1` when expanding matched ancestor branches to load unfiltered siblings while strictly preserving `$table->query()`, `beforeQuery()`, and active `tab`.
+  - `eager(maxNodes: 2000, defaultExpandedDepth: 0)` streams bounded DFS trees up to `min($maxNodes, config('tabula.tree.max_eager_nodes_limit', 10000))` and sets `meta.tree.truncated = true` when capped. Both lazy and eager strategies work identically on Eloquent models and `CollectionDataSource`.
+- **Storage Models & Dialect-Safe CTEs:** Supports `TreeStorage::AdjacencyList` (with optional `->rootValue(0)` or `->rootQuery(...)`), `TreeStorage::MaterializedPath` (path-only, no `parent_id` column required), and `TreeStorage::NestedSet` (`_lft`/`_rgt`-only, no `parent_id` column required). All recursive CTEs and ancestor/rollup queries wrap `$table->query()` in a scoped subquery so tenant predicates, soft deletes, and tabs are never bypassed across SQLite, MySQL, MariaDB, and PostgreSQL, with cycle-visited tracking and hard depth bounds.
+- **Ancestor-Retaining Search, Rollups & Reparenting:**
+  - With `TreeSearchBehavior::RetainAncestors`, matched rows mark `_tree.matched = true` while in-scope ancestor paths mark `_tree.is_ancestor_context = true` and `_tree.expanded = true`.
+  - `TreeRollup` (or `->rollupUsing(fn (Collection $nodes, TableQueryContext $ctx) => ...)`) attaches computed branch summaries to `_tree.rollups` (omitted on pure leaves unless `->includeInLeaves()` is enabled) and refreshes ancestor `affected_rows` automatically on inline `component_interaction` / `batch_component_interaction` and `reparent_row` mutations. Rollups automatically filter out keys targeting hidden columns (`!$column->isVisible($request)`) and `MaskedTextCell` columns (unless `allowsExportUnmasked($request)` on non-embed routes; stripped unconditionally on signed public embeds).
+  - `reparent_row` (`POST {uri}/set`) validates HMAC-SIV `tb1_` keys, loads both nodes strictly via `$table->query()`, enforces `PolicyResolver::authorizeTreeReparent()` (`'update'` on source; `'view'` or `'update'` on target when `->requireTargetUpdatePolicy(true)` is set) **before** `_version` checks and `RowLockManager`, supports Precognition and `Idempotency-Key`, blocks self/descendant cycles (`422 tree_cycle_detected`), disallowed targets (`422 tree_invalid_target`), and depth overflows (`422 tree_max_depth_exceeded`) transactionally with deterministic `ORDER BY pk ASC FOR UPDATE` locking on MySQL/MariaDB/PostgreSQL, dispatches `TableRowReparented`, and issues single-use `UndoTokenStore` tokens (`tree:reparent` on `POST {uri}/action`).
+- **Accessibility, Coexistence & Indexes:**
+  - Renders with WAI-ARIA `role="treegrid"` (`aria-level`, `aria-setsize`, `aria-posinset`, `aria-expanded`), RTL-aware CSS logical indentation (`padding-inline-start`), drag-and-drop 3-zone drops (`before` / `inside` / `after`), an accessible Move dialog (`data-tabula-tree-move-btn`), and keyboard navigation (`ArrowUp`/`ArrowDown`/`Home`/`End`, RTL-aware `ArrowRight`/`ArrowLeft` expand/collapse, `*` expand siblings, `Space`/`x` select, and `Alt+ArrowUp`/`Alt+ArrowDown` sibling reordering when `orderColumn()` is set). Suppresses active `RowGroup` grouping while remaining compatible with `ExpandableRow` row details, inline cell editing, and column pinning.
+  - Recommended composite database indexes: `(tenant_id, parent_id, sort_order)` for Adjacency List, `(tenant_id, path)` for Materialized Path, and `(tenant_id, _lft, _rgt)` for Nested Set.
 
 ---
 

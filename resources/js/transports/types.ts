@@ -1,6 +1,7 @@
 import { computed, type ComputedRef, type Ref } from 'vue'
 import { appendSerializedQueryEntry } from '../utils/queryState'
 import { sanitizeSafeUrl } from '../utils/url'
+import type { ActionToastTone } from '../types/components'
 import type { PaginationMode } from '../types/schema'
 import type { TableQueryState } from '../types/state'
 import type {
@@ -22,12 +23,14 @@ import type {
     TableChartSeries,
     TableDebugTelemetry,
     TableDynamicPayload,
+    TableEndpoints,
     TabulaErrorPayload,
     TableGroupItem,
     TableInitialPayload,
     TableRefreshPayload,
     TableRow,
     TableSummaries,
+    UndoTokenPayload,
 } from '../types/wire'
 import type {
     TableHttpClient,
@@ -153,23 +156,7 @@ export interface BuildQueryParamsOptions {
     rangeLimit?: number | undefined
 }
 
-export function buildFlatQueryParams(
-    state: TableQueryState,
-    include?: readonly IncludeSection[] | undefined,
-    options?: BuildQueryParamsOptions | undefined,
-): URLSearchParams {
-    const params = new URLSearchParams()
-
-    if (options?.paginationMode !== 'none') {
-        if (state.cursor !== null && state.cursor !== '') {
-            params.set('cursor', state.cursor)
-        } else {
-            params.set('page', String(state.page))
-        }
-
-        params.set('per_page', String(state.per_page))
-    }
-
+function appendCommonQueryParams(params: URLSearchParams, state: TableQueryState): void {
     if (state.search !== '') {
         params.set('search', state.search)
     }
@@ -193,6 +180,30 @@ export function buildFlatQueryParams(
         }
     }
 
+    if (state.timezone !== '') {
+        params.set('timezone', state.timezone)
+    }
+}
+
+export function buildFlatQueryParams(
+    state: TableQueryState,
+    include?: readonly IncludeSection[] | undefined,
+    options?: BuildQueryParamsOptions | undefined,
+): URLSearchParams {
+    const params = new URLSearchParams()
+
+    if (options?.paginationMode !== 'none') {
+        if (state.cursor !== null && state.cursor !== '') {
+            params.set('cursor', state.cursor)
+        } else {
+            params.set('page', String(state.page))
+        }
+
+        params.set('per_page', String(state.per_page))
+    }
+
+    appendCommonQueryParams(params, state)
+
     if (state.group_by !== null && state.group_by !== '') {
         params.set('group_by', state.group_by)
     }
@@ -207,10 +218,6 @@ export function buildFlatQueryParams(
 
     if (state.now !== '') {
         params.set('now', state.now)
-    }
-
-    if (state.timezone !== '') {
-        params.set('timezone', state.timezone)
     }
 
     if (state.date_start !== undefined && state.date_start !== null && state.date_start !== '') {
@@ -284,6 +291,96 @@ export function buildRowDetailsUrl(template: string, rowKey: string): string {
         /\{rowKey\}|\{row_key\}|%7BrowKey%7D|%7Brow_key%7D/gi,
         encodeURIComponent(rowKey),
     )
+}
+
+export interface BuildTreeChildrenUrlOptions {
+    page?: number | undefined
+    perPage?: number | undefined
+    unfiltered?: boolean | undefined
+}
+
+export function buildTreeChildrenUrl(
+    template: string,
+    rowKey: string,
+    queryState: TableQueryState,
+    options?: BuildTreeChildrenUrlOptions | undefined,
+): string {
+    const base = buildRowDetailsUrl(template, rowKey)
+    const params = new URLSearchParams()
+
+    if (options?.page !== undefined && Number.isFinite(options.page) && options.page >= 1) {
+        params.set('page', String(Math.floor(options.page)))
+    }
+    if (
+        options?.perPage !== undefined &&
+        Number.isFinite(options.perPage) &&
+        options.perPage >= 1
+    ) {
+        params.set('per_page', String(Math.floor(options.perPage)))
+    }
+    if (options?.unfiltered === true) {
+        params.set('unfiltered', '1')
+    }
+
+    appendCommonQueryParams(params, queryState)
+
+    const query = params.toString()
+    if (query === '') {
+        return base
+    }
+    const separator = base.includes('?') ? '&' : '?'
+    return `${base}${separator}${query}`
+}
+
+export interface ExternalRowSource<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    findRow?: ((rowKey: string) => TableRow<TCells> | undefined) | undefined
+    patchRows?: ((rows: readonly TableRow<TCells>[]) => void) | undefined
+}
+
+export interface ServerTableRuntimeBridge<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    readonly endpoints: ComputedRef<TableEndpoints>
+    readonly httpClient: TableHttpClient
+    readonly transport: TableTransport<TableRow<TCells>>
+    readonly patchRows: (rows: readonly TableRow<TCells>[]) => void
+    readonly refresh: (options?: { forceWriteConnection?: boolean }) => Promise<void>
+    readonly registerUndoToast: (undo: UndoTokenPayload) => void
+    readonly pushActionToast: (
+        message: string,
+        tone?: ActionToastTone,
+        durationMs?: number,
+    ) => string
+    readonly setRowsSelection: (rows: readonly TableRow<TCells>[], checked: boolean) => void
+    readonly registerExternalRowSource: (source: ExternalRowSource<TCells>) => () => void
+    readonly registerKeydownDelegate: (
+        delegate: (event: KeyboardEvent) => boolean | void,
+    ) => () => void
+}
+
+const serverTableRuntimeBridgeRegistry = new WeakMap<
+    object,
+    ServerTableRuntimeBridge<Record<string, unknown>>
+>()
+
+export function registerServerTableRuntimeBridge<TCells extends Record<string, unknown>>(
+    controller: object,
+    bridge: ServerTableRuntimeBridge<TCells>,
+): void {
+    serverTableRuntimeBridgeRegistry.set(
+        controller,
+        bridge as unknown as ServerTableRuntimeBridge<Record<string, unknown>>,
+    )
+}
+
+export function getServerTableRuntimeBridge<TCells extends Record<string, unknown>>(
+    controller: object,
+): ServerTableRuntimeBridge<TCells> | undefined {
+    return serverTableRuntimeBridgeRegistry.get(controller) as
+        | ServerTableRuntimeBridge<TCells>
+        | undefined
 }
 
 export function triggerBlobDownload(blob: Blob, filename: string): void {

@@ -186,7 +186,10 @@ watch(
     { flush: 'sync' },
 )
 
-function onRowContextMenu(row: TableRow<TCells>, event: MouseEvent): void {
+function onRowContextMenu(row: TableRow<TCells>, event?: MouseEvent): void {
+    if (!event || typeof row !== 'object' || row === null || !('_key' in row)) {
+        return
+    }
     hasOpenedContextMenu.value = true
     contextMenuState.value = {
         row,
@@ -443,7 +446,10 @@ const summarySlotNames = computed<Array<`summary-${string}`>>(() =>
     getPrefixedSlotNames(slots, 'summary-'),
 )
 
-function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
+function onRowClick(row: TableRow<TCells>, event?: MouseEvent): void {
+    if (!event || typeof row !== 'object' || row === null || !('_key' in row)) {
+        return
+    }
     emit('row-click', row, event)
 }
 
@@ -700,7 +706,43 @@ function onRootKeydown(event: KeyboardEvent): void {
                     :resolve-cell-component="tableState.resolveCellComponent"
                     :invoke-cell-interaction="tableState.invokeCellInteraction"
                     :trigger-row-action="tableState.triggerRowAction"
-                />
+                    :components="resolvedOptions.components"
+                    :ui="effectiveUi"
+                    :top-scrollbar="props.topScrollbar"
+                    :max-height="props.maxHeight"
+                    @row-click="onRowClick"
+                    @row-contextmenu="onRowContextMenu"
+                >
+                    <template v-for="slotName in cellSlotNames" #[slotName]="slotProps">
+                        <slot :name="slotName" v-bind="slotProps" />
+                    </template>
+                    <template v-for="slotName in headerSlotNames" #[slotName]="slotProps">
+                        <slot :name="slotName" v-bind="slotProps" />
+                    </template>
+                    <template v-for="slotName in filterSlotNames" #[slotName]="slotProps">
+                        <slot :name="slotName" v-bind="slotProps" />
+                    </template>
+                    <template v-for="slotName in summarySlotNames" #[slotName]="slotProps">
+                        <slot :name="slotName" v-bind="slotProps" />
+                    </template>
+                    <template v-if="slots['row-detail']" #row-detail="slotProps">
+                        <slot name="row-detail" v-bind="slotProps" />
+                    </template>
+                    <template v-if="slots['row-actions']" #row-actions="slotProps">
+                        <slot name="row-actions" v-bind="slotProps" />
+                    </template>
+                    <template v-if="slots.empty" #empty="slotProps">
+                        <slot name="empty" v-bind="slotProps" />
+                    </template>
+                    <template v-if="isInfiniteScrollEnabled && useTableGridScrollRoot" #scroll-footer>
+                        <div
+                            ref="infiniteSentinelEl"
+                            data-tabula-infinite-sentinel
+                            aria-hidden="true"
+                            class="sticky start-0 h-px w-full"
+                        />
+                    </template>
+                </component>
 
                 <div
                     v-if="isInfiniteScrollEnabled && !useTableGridScrollRoot"

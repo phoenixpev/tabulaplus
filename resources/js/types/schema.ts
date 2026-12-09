@@ -331,6 +331,39 @@ export interface GridViewModeProps {
     meta_columns?: readonly string[] | undefined
 }
 
+export type TreeLoadStrategy = 'lazy' | 'eager'
+
+export type TreeStorage = 'adjacency_list' | 'materialized_path' | 'nested_set'
+
+export type TreeSelectionMode = 'independent' | 'cascade_descendants'
+
+export type TreeRollupScope = 'descendants_only' | 'self_and_descendants'
+
+export interface TreeRollupColumnSchema {
+    key: string
+    aggregate: 'sum' | 'count' | 'min' | 'max' | 'avg' | 'custom'
+    label: string
+    scope: TreeRollupScope
+}
+
+export interface TreeGridViewProps {
+    strategy: TreeLoadStrategy
+    storage: TreeStorage
+    hierarchy_column: string | null
+    max_depth: number
+    default_expanded_depth: number
+    children_per_page: number
+    indent_px: number
+    show_connectors: boolean
+    show_child_counts: boolean
+    include_ancestors_on_match: boolean
+    selection_mode: TreeSelectionMode
+    can_reparent: boolean
+    allow_root_drop: boolean
+    has_order_column: boolean
+    rollups: Record<string, TreeRollupColumnSchema>
+}
+
 export interface TableViewModeSchema {
     key: string
     label: string

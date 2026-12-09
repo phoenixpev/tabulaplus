@@ -34,10 +34,13 @@ use Tabula\Filters\SelectFilter;
 use Tabula\Grouping\RowGroup;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
+use Tabula\Query\TableQueryState;
 use Tabula\Search\SearchQueryApplier;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\Tabs\TableTab;
+use Tabula\Tree\TreeCollectionResolver;
+use Tabula\Views\Modes\TreeGridView;
 use Throwable;
 use WeakMap;
 
@@ -95,6 +98,25 @@ class CollectionDataSource implements DataSource
     public function execute(object $context): DataSourceResult
     {
         $queryContext = $this->assertQueryContext($context);
+        $activeMode = TableQueryEngine::resolveActiveViewMode($queryContext);
+
+        if ($activeMode instanceof TreeGridView) {
+            $collections = $this->resolveTreeCollections($queryContext);
+            $rowKey = $this->keyColumn !== '' ? $this->keyColumn : $queryContext->config->getRowKey();
+
+            /** @var DataSourceResult<TRow> $treeResult */
+            $treeResult = (new TreeCollectionResolver)->execute(
+                tabScopedRows: $collections['tabScoped'],
+                filteredRows: $collections['filtered'],
+                view: $activeMode,
+                context: $queryContext,
+                rowKey: $rowKey,
+                sortUsing: fn (Collection $rows, TableQueryContext $ctx): Collection => $this->applySorting($rows, $ctx),
+            );
+
+            return $treeResult;
+        }
+
         $filtered = $this->resolveScopedCollection($queryContext, applyTab: true);
         $sorted = $this->applySorting($filtered, $queryContext);
 
@@ -1118,6 +1140,56 @@ class CollectionDataSource implements DataSource
         } catch (Throwable) {
             return (string) $raw;
         }
+    }
+
+    /**
+     * Resolve tab-scoped (unfiltered) and fully filtered collections for TreeCollectionResolver / TableTreeChildrenController.
+     *
+     * @internal
+     *
+     * @return array{tabScoped: Collection<int, TRow>, filtered: Collection<int, TRow>}
+     */
+    public function resolveTreeCollections(TableQueryContext $context): array
+    {
+        $state = $context->state;
+        $unfilteredState = new TableQueryState(
+            page: 1,
+            cursor: null,
+            perPage: $state->perPage,
+            sort: [],
+            search: '',
+            filters: [],
+            tab: $state->tab,
+            filterPresets: [],
+            groupBy: null,
+            view: $state->view,
+            mode: $state->mode,
+            now: $state->now,
+            timezone: $state->timezone,
+        );
+
+        return [
+            'tabScoped' => $this->resolveScopedCollection($context->withState($unfilteredState), applyTab: true),
+            'filtered' => $this->resolveScopedCollection($context, applyTab: true),
+        ];
+    }
+
+    /**
+     * Sort collection rows using CollectionDataSource comparator logic (for internal tree engines).
+     *
+     * @internal
+     *
+     * @param  Collection<int, TRow>  $rows
+     * @return Collection<int, TRow>
+     */
+    public function sortTreeCollection(Collection $rows, TableQueryContext $context): Collection
+    {
+        return $this->applySorting($rows, $context);
+    }
+
+    public function getKeyColumn(): string
+    {
+        return $this->keyColumn;
     }
 
     private function assertQueryContext(object $context): TableQueryContext

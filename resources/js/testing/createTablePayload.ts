@@ -254,6 +254,14 @@ function buildPaginationMeta(
     currentPage: number,
     virtualization?: VirtualizationSchema | null | undefined,
 ): PaginationMeta {
+    const optionalMetaFields = {
+        ...(override?.date_window !== undefined ? { date_window: override.date_window } : {}),
+        ...(override?.grid_pagination !== undefined
+            ? { grid_pagination: override.grid_pagination }
+            : {}),
+        ...(override?.tree !== undefined ? { tree: override.tree } : {}),
+    }
+
     if (mode === 'simple') {
         const simpleOverride = override?.mode === 'simple' ? override : undefined
         const resolvedPage = simpleOverride?.current_page ?? override?.current_page ?? currentPage
@@ -272,12 +280,7 @@ function buildPaginationMeta(
             has_more: simpleOverride?.has_more ?? override?.has_more ?? false,
             has_previous:
                 simpleOverride?.has_previous ?? override?.has_previous ?? resolvedPage > 1,
-            ...(override?.date_window !== undefined
-                ? { date_window: override.date_window }
-                : {}),
-            ...(override?.grid_pagination !== undefined
-                ? { grid_pagination: override.grid_pagination }
-                : {}),
+            ...optionalMetaFields,
         }
         return meta
     }
@@ -316,12 +319,7 @@ function buildPaginationMeta(
                 cursorOverride?.has_more ?? override?.has_more ?? nextCursor !== null,
             has_previous:
                 cursorOverride?.has_previous ?? override?.has_previous ?? prevCursor !== null,
-            ...(override?.date_window !== undefined
-                ? { date_window: override.date_window }
-                : {}),
-            ...(override?.grid_pagination !== undefined
-                ? { grid_pagination: override.grid_pagination }
-                : {}),
+            ...optionalMetaFields,
         }
         return meta
     }
@@ -386,12 +384,7 @@ function buildPaginationMeta(
                     limit: vLimit,
                     total: vTotal,
                 },
-                ...(override?.date_window !== undefined
-                    ? { date_window: override.date_window }
-                    : {}),
-                ...(override?.grid_pagination !== undefined
-                    ? { grid_pagination: override.grid_pagination }
-                    : {}),
+                ...optionalMetaFields,
             }
             return meta
         }
@@ -423,12 +416,7 @@ function buildPaginationMeta(
             prev_cursor: null,
             has_more: false,
             has_previous: false,
-            ...(override?.date_window !== undefined
-                ? { date_window: override.date_window }
-                : {}),
-            ...(override?.grid_pagination !== undefined
-                ? { grid_pagination: override.grid_pagination }
-                : {}),
+            ...optionalMetaFields,
         }
         return meta
     }
@@ -461,12 +449,7 @@ function buildPaginationMeta(
         prev_cursor: null,
         has_more: offsetOverride?.has_more ?? resolvedPage < resolvedLastPage,
         has_previous: offsetOverride?.has_previous ?? resolvedPage > 1,
-        ...(override?.date_window !== undefined
-            ? { date_window: override.date_window }
-            : {}),
-        ...(override?.grid_pagination !== undefined
-            ? { grid_pagination: override.grid_pagination }
-            : {}),
+        ...optionalMetaFields,
     }
     return meta
 }

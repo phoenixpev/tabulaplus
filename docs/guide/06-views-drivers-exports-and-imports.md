@@ -16,6 +16,7 @@ Publish the config file via `php artisan vendor:publish --tag=tabula-config`:
 | `tabula.transport` | `'tanstack-query'` (`TABULA_TRANSPORT`) | `'tanstack-query'`, `'inertia'`, or `'fetch'` |
 | `tabula.defaults.*` | `offset`, `exact`, `per_page: 10`, `[10,25,50]`, `max_page: null`, `clamp_out_of_range_page: false`, `comfortable`, `replace`, `date_window_max_rows: 500`, `top_scrollbar: false`, `max_height: null`, `virtualize: false`, `virtual_chunk_size: 200`, `virtual_row_height: null` | Baseline defaults inherited by every `TableConfig` |
 | `tabula.expandable.max_nesting_depth` | `2` | Maximum recursive sub-table depth |
+| `tabula.tree.*` | `max_depth_limit: 20`, `max_eager_nodes_limit: 10000`, `max_children_per_page: 500` | Global `TreeGridView` depth, eager node, and child page caps |
 | `tabula.preferences.*` | `driver: 'client'` (`TABULA_PREFERENCE_DRIVER`), `allow_saved_views: true`, `allow_shared_views: false`, `max_views_per_user_per_table: 25` | `PreferenceStore` driver + per-user saved view caps |
 | `tabula.state.*` | `driver: 'url'` (`TABULA_STATE_DRIVER`), `session.persist_page: false` | `StateStore` driver (`url`, `session`, `database`, or custom) |
 | `tabula.exports.*` | `csv`, `mode: 'auto'`, `auto_queue_threshold: 2000`, `chunk_size: 1000`, `max_rows: 100000`, `sanitize_formulas: true`, `schedules: []` | Streaming CSV/XLSX drivers, queue disk/TTL/status store, scheduled cron exports |
