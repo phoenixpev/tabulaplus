@@ -8,8 +8,12 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Tabula\AbstractTable;
+use Tabula\Actions\ActionField;
+use Tabula\Actions\QuickCreateConfig;
+use Tabula\Actions\QuickCreateField;
 use Tabula\Ai\DTO\AiAggregateSnapshot;
 use Tabula\Ai\DTO\AiImportAssistRequest;
+use Tabula\Ai\DTO\AiQuickCreateSchema;
 use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\BooleanColumn;
@@ -56,19 +60,25 @@ final class AiSchemaSanitizer
     /** @var WeakMap<Request, array<string, AiTableSchema>>|null */
     private static ?WeakMap $requestSchemaCache = null;
 
+    /** @var WeakMap<Request, array<string, AiQuickCreateSchema>>|null */
+    private static ?WeakMap $requestQuickCreateSchemaCache = null;
+
     public static function flushRequestCache(?Request $request = null): void
     {
-        if (self::$requestSchemaCache === null) {
-            return;
-        }
-
         if ($request === null) {
             self::$requestSchemaCache = null;
+            self::$requestQuickCreateSchemaCache = null;
 
             return;
         }
 
-        unset(self::$requestSchemaCache[$request]);
+        if (self::$requestSchemaCache !== null) {
+            unset(self::$requestSchemaCache[$request]);
+        }
+
+        if (self::$requestQuickCreateSchemaCache !== null) {
+            unset(self::$requestQuickCreateSchemaCache[$request]);
+        }
     }
 
     /**
@@ -292,6 +302,129 @@ final class AiSchemaSanitizer
         $bucket = self::$requestSchemaCache[$request] ?? [];
         $bucket[$cacheKey] = $schema;
         self::$requestSchemaCache[$request] = $bucket;
+
+        return $schema;
+    }
+
+    /**
+     * Build an actor-authorized, MaskedTextCell-stripped QuickCreateField schema with Octane-safe WeakMap memoization.
+     *
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function buildQuickCreateSchema(
+        AbstractTable $table,
+        TableConfig $config,
+        QuickCreateConfig $quickCreate,
+        AiConfig $aiConfig,
+        Request $request,
+    ): AiQuickCreateSchema {
+        self::$requestQuickCreateSchemaCache ??= new WeakMap;
+
+        $locale = app()->getLocale();
+        $timezone = $config->resolveTimezone($request);
+        $user = $request->user();
+        $userKey = $user !== null
+            ? (is_object($user) ? spl_object_id($user).':' : '').(string) $user->getAuthIdentifier()
+            : 'guest';
+
+        $cacheKey = implode("\0", [
+            spl_object_id($table),
+            spl_object_id($config),
+            spl_object_id($quickCreate),
+            spl_object_id($aiConfig),
+            $locale,
+            $timezone,
+            $userKey,
+        ]);
+
+        $bucket = self::$requestQuickCreateSchemaCache[$request] ?? [];
+
+        if (isset($bucket[$cacheKey])) {
+            return $bucket[$cacheKey];
+        }
+
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $targets = TableQueryEngine::resolveSensitiveColumnTargets($builder);
+        $sensitiveKeys = $targets['keys'];
+        $sensitiveAttributes = $targets['attributes'];
+        $excludedColumns = array_flip($aiConfig->getExcludedColumns());
+        $excludedQuickCreate = array_flip($aiConfig->getExcludedQuickCreateFields());
+
+        /** @var array<string, MoneyCell<mixed>> $moneyCellsByKey */
+        $moneyCellsByKey = [];
+        /** @var array<string, MoneyCell<mixed>> $moneyCellsByAttribute */
+        $moneyCellsByAttribute = [];
+
+        foreach ($builder->columns() as $column) {
+            $component = $column->getComponent();
+
+            if ($component instanceof MoneyCell) {
+                $moneyCellsByKey[$column->getKey()] ??= $component;
+                $moneyCellsByAttribute[$column->getAttribute()] ??= $component;
+            }
+        }
+
+        $isExcludedField = static fn (string $name): bool => isset($excludedQuickCreate[$name])
+            || isset($excludedColumns[$name])
+            || isset($sensitiveKeys[$name])
+            || TableQueryEngine::matchesSensitiveTarget($name, $sensitiveAttributes);
+
+        $nonExcludedFieldNames = [];
+
+        foreach ($quickCreate->getFields() as $field) {
+            $name = $field->getName();
+
+            if (! $isExcludedField($name)) {
+                $nonExcludedFieldNames[$name] = true;
+            }
+        }
+
+        $maxEnum = $aiConfig->getMaxEnumOptions();
+        $fields = [];
+
+        foreach ($quickCreate->getFields() as $field) {
+            $name = $field->getName();
+
+            if (! isset($nonExcludedFieldNames[$name])) {
+                continue;
+            }
+
+            $fields[] = $this->serializeQuickCreateFieldSchema(
+                field: $field,
+                request: $request,
+                maxEnum: $maxEnum,
+                moneyCellsByKey: $moneyCellsByKey,
+                moneyCellsByAttribute: $moneyCellsByAttribute,
+                nonExcludedFieldNames: $nonExcludedFieldNames,
+                isExcludedField: $isExcludedField,
+            );
+        }
+
+        $systemContext = $aiConfig->getSystemContext();
+        $currentDate = CarbonImmutable::now($timezone)->toDateString();
+
+        $schemaHash = hash('sha256', json_encode([
+            'table_name' => $table->name(),
+            'locale' => $locale,
+            'timezone' => $timezone,
+            'current_date' => $currentDate,
+            'fields' => $fields,
+            'system_context' => $systemContext,
+        ], JSON_THROW_ON_ERROR));
+
+        $schema = new AiQuickCreateSchema(
+            tableName: $table->name(),
+            fields: $fields,
+            locale: $locale,
+            timezone: $timezone,
+            currentDate: $currentDate,
+            systemContext: $systemContext,
+            schemaHash: $schemaHash,
+        );
+
+        $bucket = self::$requestQuickCreateSchemaCache[$request] ?? [];
+        $bucket[$cacheKey] = $schema;
+        self::$requestQuickCreateSchemaCache[$request] = $bucket;
 
         return $schema;
     }
@@ -877,5 +1010,167 @@ final class AiSchemaSanitizer
         $value = (string) preg_replace('/(?<!\d)(?:\d[ \-]*?){13,19}(?!\d)/', '[REDACTED_CARD]', $value);
 
         return $value;
+    }
+
+    /**
+     * @param  array<string, MoneyCell<mixed>>  $moneyCellsByKey
+     * @param  array<string, MoneyCell<mixed>>  $moneyCellsByAttribute
+     * @param  array<string, true>  $nonExcludedFieldNames
+     * @param  callable(string): bool  $isExcludedField
+     * @return array<string, mixed>
+     */
+    private function serializeQuickCreateFieldSchema(
+        ActionField $field,
+        Request $request,
+        int $maxEnum,
+        array $moneyCellsByKey,
+        array $moneyCellsByAttribute,
+        array $nonExcludedFieldNames,
+        callable $isExcludedField,
+    ): array {
+        $name = $field->getName();
+        $isMoney = $field instanceof QuickCreateField && $field->isMoney();
+        $kind = $isMoney
+            ? 'money'
+            : match ($field->getType()) {
+                'textarea' => 'textarea',
+                'number' => 'number',
+                'select' => 'select',
+                'date' => 'date',
+                'checkbox' => 'boolean',
+                default => 'text',
+            };
+
+        $rawDefault = $field->hasDefault() ? ScalarNormalizer::enumValue($field->getDefault()) : null;
+        $safeDefault = is_scalar($rawDefault) ? $rawDefault : null;
+        $ruleHints = $this->extractSafeQuickCreateRuleHints($field);
+
+        $entry = [
+            'name' => $name,
+            'label' => $field->getLabel(),
+            'kind' => $kind,
+            'required' => $field->isRequired(),
+            'nullable' => $field->isNullable(),
+            'has_default' => $field->hasDefault(),
+            'default' => $safeDefault,
+            'min' => $field->getMin(),
+            'max' => $field->getMax(),
+            'placeholder' => $this->sanitizeNullableQuickCreateString($field->getPlaceholder(), 120),
+            'ai_hint' => $field->getAiHint(),
+            'rule_hints' => $ruleHints,
+            'visible_when' => $field->getVisibleWhen(),
+            'required_when' => $field->getRequiredWhen(),
+        ];
+
+        if ($kind === 'select') {
+            $entry['options'] = array_slice($field->resolveOptions($request), 0, $maxEnum);
+            $optionsMapField = $field->getOptionsMapField();
+            $resolvedMap = $field->resolveOptionsMap();
+
+            if ($optionsMapField !== null && $resolvedMap !== []) {
+                $cappedMap = [];
+
+                foreach ($resolvedMap as $parentValue => $options) {
+                    $cappedMap[(string) $parentValue] = array_slice($options, 0, $maxEnum);
+                }
+
+                $entry['options_map'] = [
+                    'field' => $optionsMapField,
+                    'options' => $cappedMap,
+                ];
+            }
+        }
+
+        if ($kind === 'money') {
+            $moneyCell = $moneyCellsByKey[$name] ?? $moneyCellsByAttribute[$name] ?? null;
+            $explicitCurrency = $field instanceof QuickCreateField ? $field->getCurrency() : null;
+            $cellCurrency = $moneyCell instanceof MoneyCell ? strtoupper(trim($moneyCell->getCurrency())) : null;
+            $currency = $explicitCurrency ?? ($cellCurrency !== null && $cellCurrency !== '' ? $cellCurrency : 'USD');
+
+            $explicitCurrencyField = $field instanceof QuickCreateField ? $field->getCurrencyField() : null;
+            $resolvedCurrencyField = null;
+
+            if ($explicitCurrencyField !== null && ! $isExcludedField($explicitCurrencyField)) {
+                $resolvedCurrencyField = $explicitCurrencyField;
+            } elseif ($moneyCell instanceof MoneyCell) {
+                $cellCurrencyCol = $moneyCell->getCurrencyColumn();
+
+                if ($cellCurrencyCol !== null && $cellCurrencyCol !== '' && isset($nonExcludedFieldNames[$cellCurrencyCol])) {
+                    $resolvedCurrencyField = $cellCurrencyCol;
+                }
+            }
+
+            $explicitInMinor = $field instanceof QuickCreateField ? $field->getInMinorUnits() : null;
+
+            if ($explicitInMinor !== null) {
+                $resolvedInMinor = $explicitInMinor;
+            } elseif ($moneyCell instanceof MoneyCell) {
+                $resolvedInMinor = $moneyCell->isInCents();
+            } else {
+                $resolvedInMinor = in_array('integer', $ruleHints, true)
+                    || preg_match('/(?:_cents|_minor|_subunits)$/i', $name) === 1;
+            }
+
+            $entry['money'] = [
+                'currency' => $currency,
+                'currency_field' => $resolvedCurrencyField,
+                'in_minor_units' => $resolvedInMinor,
+            ];
+        }
+
+        return $entry;
+    }
+
+    /**
+     * Extract only allowlisted non-secret rule hints; never expose unique:, exists:, regex:, or Closure source.
+     *
+     * @return list<string>
+     */
+    private function extractSafeQuickCreateRuleHints(ActionField $field): array
+    {
+        $hints = [];
+
+        foreach ($field->getRules() as $rule) {
+            if (! is_string($rule)) {
+                continue;
+            }
+
+            foreach (explode('|', $rule) as $segment) {
+                $trimmed = trim($segment);
+
+                if ($trimmed === '') {
+                    continue;
+                }
+
+                $lower = strtolower($trimmed);
+
+                if (in_array($lower, ['email', 'url', 'uuid', 'integer', 'numeric', 'alpha', 'alpha_num', 'alpha_dash'], true)) {
+                    $hints[] = $lower;
+
+                    continue;
+                }
+
+                if (preg_match('/^(max|min|size|digits):(-?\d+(?:\.\d+)?)$/', $lower, $matches) === 1) {
+                    if ($matches[1] === 'digits' && str_contains($matches[2], '.')) {
+                        continue;
+                    }
+
+                    $hints[] = $lower;
+                }
+            }
+        }
+
+        return array_values(array_unique($hints));
+    }
+
+    private function sanitizeNullableQuickCreateString(?string $value, int $maxLength): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        $clean = trim($this->stripControlBytes($value));
+
+        return $clean !== '' ? mb_substr($clean, 0, $maxLength) : null;
     }
 }

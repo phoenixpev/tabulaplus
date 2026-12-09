@@ -14,8 +14,10 @@ use Illuminate\Support\Collection;
 use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
+use Tabula\Actions\QuickCreateConfig;
 use Tabula\Actions\SelectionConfig;
 use Tabula\Ai\AiConfig;
+use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Broadcasting\TableBroadcastHelper;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
@@ -533,6 +535,7 @@ final class TablePayloadSerializer
                     'ai_query' => false,
                     'ai_summarize' => false,
                     'ai_import_assist' => false,
+                    'ai_quick_create' => false,
                 ]);
             }
 
@@ -700,6 +703,7 @@ final class TablePayloadSerializer
             'ai_query' => null,
             'ai_summarize' => null,
             'ai_import_assist' => null,
+            'ai_quick_create' => null,
         ];
 
         return $payload;
@@ -926,10 +930,16 @@ final class TablePayloadSerializer
         $importConfig = $table->import();
         $importsEnabled = $importConfig !== null && PolicyResolver::authorizeImport($importConfig, $table, $config, $request);
 
+        $quickCreateConfig = $table->quickCreate();
+        $quickCreateAuthorized = $quickCreateConfig instanceof QuickCreateConfig
+            && PolicyResolver::authorizeQuickCreate($quickCreateConfig, $table, $config, $request);
+        $quickCreateSchema = $quickCreateAuthorized ? $quickCreateConfig->toSchema($request) : null;
+
         $aiConfig = $config->getAiConfig();
         $aiQueryEnabled = false;
         $aiSummarizeEnabled = false;
         $aiImportAssistEnabled = false;
+        $aiQuickCreateEnabled = false;
         $aiSchema = null;
 
         if ($aiConfig instanceof AiConfig) {
@@ -937,23 +947,33 @@ final class TablePayloadSerializer
             $aiSummarizeEnabled = $aiConfig->allowsSummarize() && PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request);
             $aiImportAssistEnabled = $importsEnabled && $aiConfig->allowsImportAssist() && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
 
-            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled) {
+            if ($aiConfig->allowsQuickCreate()
+                && $quickCreateAuthorized
+                && $quickCreateConfig->getFields() !== []
+                && PolicyResolver::authorizeAi($aiConfig, 'quick_create', $table, $config, $request)
+            ) {
+                $container = Container::getInstance();
+                $sanitizer = $container->bound(AiSchemaSanitizer::class)
+                    ? $container->make(AiSchemaSanitizer::class)
+                    : new AiSchemaSanitizer;
+                $aiQuickCreateEnabled = $sanitizer->buildQuickCreateSchema($table, $config, $quickCreateConfig, $aiConfig, $request)->fields !== [];
+            }
+
+            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled || $aiQuickCreateEnabled) {
                 $aiSchema = [
                     'query' => $aiQueryEnabled,
                     'summarize' => $aiSummarizeEnabled,
                     'import_assist' => $aiImportAssistEnabled,
+                    'quick_create' => $aiQuickCreateEnabled,
                     'max_prompt_length' => $aiConfig->getMaxPromptLength(),
+                    'max_quick_create_snippet_length' => $aiConfig->getMaxQuickCreateSnippetLength(),
                     'merge_mode' => $aiConfig->getMergeMode(),
                     'example_prompts' => $aiConfig->getExamplePrompts(),
+                    'quick_create_example_snippets' => $aiConfig->getQuickCreateExampleSnippets(),
                     'allow_row_sample' => $aiConfig->allowsRowSample(),
                 ];
             }
         }
-
-        $quickCreateConfig = $table->quickCreate();
-        $quickCreateSchema = ($quickCreateConfig !== null && PolicyResolver::authorizeQuickCreate($quickCreateConfig, $table, $config, $request))
-            ? $quickCreateConfig->toSchema($request)
-            : null;
 
         $columnSetSchemas = [];
 
@@ -1068,6 +1088,7 @@ final class TablePayloadSerializer
                 'ai_query' => $aiQueryEnabled,
                 'ai_summarize' => $aiSummarizeEnabled,
                 'ai_import_assist' => $aiImportAssistEnabled,
+                'ai_quick_create' => $aiQuickCreateEnabled,
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',

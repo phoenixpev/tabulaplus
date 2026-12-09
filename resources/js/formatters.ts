@@ -325,6 +325,21 @@ const DEFAULT_I18N: Record<string, string> = {
     'ai.loading_query': 'Translating request...',
     'ai.loading_summary': 'Summarizing aggregates...',
     'ai.loading_import': 'Analyzing import headers...',
+    'ai.quick_create_trigger': 'AI Fill',
+    'ai.quick_create_mode_label': 'Draft new row',
+    'ai.query_mode_label': 'Filter table',
+    'ai.quick_create_placeholder': 'Paste an email, Slack message, or PO snippet to pre-fill fields...',
+    'ai.quick_create_submit': 'Extract fields',
+    'ai.quick_create_loading': 'Extracting fields from snippet...',
+    'ai.quick_create_review_notice': 'AI only pre-fills fields — review and click Create to save.',
+    'ai.quick_create_merge_fill_empty': 'Fill empty fields only',
+    'ai.quick_create_merge_overwrite': 'Overwrite existing values',
+    'ai.quick_create_filled_badge': 'AI',
+    'ai.quick_create_missing_badge': 'Required',
+    'ai.quick_create_undo': 'Undo AI fill',
+    'ai.quick_create_missing_summary': ':count required field(s) still needed',
+    'ai.quick_create_ready_summary': 'Pre-filled :count field(s) — ready to review and create',
+    'ai.quick_create_review_cta': 'Review in Quick-Create',
 }
 
 export function getCachedNumberFormatter(

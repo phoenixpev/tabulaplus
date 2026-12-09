@@ -24,6 +24,8 @@ class AiConfig
 
     protected bool $importAssist = false;
 
+    protected bool $quickCreate = false;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -34,11 +36,15 @@ class AiConfig
 
     protected bool|Closure|null $authorizeImportAssist = null;
 
+    protected bool|Closure|null $authorizeQuickCreate = null;
+
     protected ?string $throttle = null;
 
     protected ?int $dailyLimit = null;
 
     protected int $maxPromptLength = 500;
+
+    protected int $maxQuickCreateSnippetLength = 2000;
 
     protected int $maxOutputTokens = 1024;
 
@@ -50,6 +56,8 @@ class AiConfig
 
     protected bool $explicitSummaryCacheTtlSeconds = false;
 
+    protected int $quickCreateCacheTtlSeconds = 0;
+
     protected ?string $cacheStore = null;
 
     /** @var list<string> */
@@ -57,6 +65,9 @@ class AiConfig
 
     /** @var list<string> */
     protected array $excludedFilters = [];
+
+    /** @var list<string> */
+    protected array $excludedQuickCreateFields = [];
 
     protected int $maxEnumOptions = 50;
 
@@ -75,6 +86,9 @@ class AiConfig
     /** @var list<string> */
     protected array $examplePrompts = [];
 
+    /** @var list<string> */
+    protected array $quickCreateExampleSnippets = [];
+
     protected ?string $systemContext = null;
 
     final protected function __construct()
@@ -85,6 +99,11 @@ class AiConfig
             $maxPrompt = $repo->get('tabula.ai.max_prompt_length', 500);
             if (is_numeric($maxPrompt)) {
                 $this->maxPromptLength = max(20, min(2000, (int) $maxPrompt));
+            }
+
+            $maxSnippet = $repo->get('tabula.ai.max_quick_create_snippet_length', 2000);
+            if (is_numeric($maxSnippet)) {
+                $this->maxQuickCreateSnippetLength = max(50, min(8000, (int) $maxSnippet));
             }
 
             $maxTokens = $repo->get('tabula.ai.max_output_tokens', 1024);
@@ -100,6 +119,11 @@ class AiConfig
             $summaryTtl = $repo->get('tabula.ai.summary_cache_ttl_seconds', 120);
             if (is_numeric($summaryTtl)) {
                 $this->summaryCacheTtlSeconds = max(0, (int) $summaryTtl);
+            }
+
+            $quickCreateTtl = $repo->get('tabula.ai.quick_create_cache_ttl_seconds', 0);
+            if (is_numeric($quickCreateTtl)) {
+                $this->quickCreateCacheTtlSeconds = max(0, (int) $quickCreateTtl);
             }
 
             $store = $repo->get('tabula.ai.cache_store');
@@ -150,6 +174,13 @@ class AiConfig
         return $this;
     }
 
+    public function quickCreate(bool $enabled = true): static
+    {
+        $this->quickCreate = $enabled;
+
+        return $this;
+    }
+
     public function authorize(bool|Closure $callback): static
     {
         $this->authorize = $callback;
@@ -179,6 +210,13 @@ class AiConfig
         return $this;
     }
 
+    public function authorizeQuickCreate(bool|Closure $callback): static
+    {
+        $this->authorizeQuickCreate = $callback;
+
+        return $this;
+    }
+
     public function throttle(?string $throttle): static
     {
         $this->throttle = is_string($throttle) && trim($throttle) !== '' ? trim($throttle) : null;
@@ -196,6 +234,13 @@ class AiConfig
     public function maxPromptLength(int $chars): static
     {
         $this->maxPromptLength = max(20, min(2000, $chars));
+
+        return $this;
+    }
+
+    public function maxQuickCreateSnippetLength(int $chars): static
+    {
+        $this->maxQuickCreateSnippetLength = max(50, min(8000, $chars));
 
         return $this;
     }
@@ -219,6 +264,13 @@ class AiConfig
     {
         $this->summaryCacheTtlSeconds = max(0, $seconds);
         $this->explicitSummaryCacheTtlSeconds = true;
+
+        return $this;
+    }
+
+    public function quickCreateCacheTtlSeconds(int $seconds): static
+    {
+        $this->quickCreateCacheTtlSeconds = max(0, $seconds);
 
         return $this;
     }
@@ -250,6 +302,19 @@ class AiConfig
     {
         $this->excludedFilters = array_values(array_unique(array_filter(
             array_map('strval', $keys),
+            static fn (string $k): bool => $k !== '',
+        )));
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>  $names
+     */
+    public function excludeQuickCreateFields(array $names): static
+    {
+        $this->excludedQuickCreateFields = array_values(array_unique(array_filter(
+            array_map('strval', $names),
             static fn (string $k): bool => $k !== '',
         )));
 
@@ -332,6 +397,36 @@ class AiConfig
         return $this;
     }
 
+    /**
+     * @param  list<string>  $snippets
+     */
+    public function quickCreateExampleSnippets(array $snippets): static
+    {
+        $sanitized = [];
+
+        foreach ($snippets as $snippet) {
+            if (! is_scalar($snippet)) {
+                continue;
+            }
+
+            $clean = trim((string) preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string) $snippet));
+
+            if ($clean === '') {
+                continue;
+            }
+
+            $sanitized[] = mb_substr($clean, 0, 240);
+
+            if (count($sanitized) >= 4) {
+                break;
+            }
+        }
+
+        $this->quickCreateExampleSnippets = $sanitized;
+
+        return $this;
+    }
+
     public function systemContext(?string $context): static
     {
         if ($context === null) {
@@ -366,12 +461,18 @@ class AiConfig
         return $this->importAssist;
     }
 
+    public function allowsQuickCreate(): bool
+    {
+        return $this->quickCreate;
+    }
+
     public function isCapabilityEnabled(string $capability): bool
     {
         return match ($capability) {
             'query' => $this->query,
             'summarize' => $this->summarize,
             'import_assist' => $this->importAssist,
+            'quick_create' => $this->quickCreate,
             default => false,
         };
     }
@@ -417,6 +518,11 @@ class AiConfig
         return $this->maxPromptLength;
     }
 
+    public function getMaxQuickCreateSnippetLength(): int
+    {
+        return $this->maxQuickCreateSnippetLength;
+    }
+
     public function getMaxOutputTokens(): int
     {
         return $this->maxOutputTokens;
@@ -440,6 +546,11 @@ class AiConfig
         return $this->summaryCacheTtlSeconds;
     }
 
+    public function getQuickCreateCacheTtlSeconds(): int
+    {
+        return $this->quickCreateCacheTtlSeconds;
+    }
+
     public function getCacheStore(): ?string
     {
         return $this->cacheStore;
@@ -459,6 +570,14 @@ class AiConfig
     public function getExcludedFilters(): array
     {
         return $this->excludedFilters;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getExcludedQuickCreateFields(): array
+    {
+        return $this->excludedQuickCreateFields;
     }
 
     public function getMaxEnumOptions(): int
@@ -504,6 +623,14 @@ class AiConfig
         return $this->examplePrompts;
     }
 
+    /**
+     * @return list<string>
+     */
+    public function getQuickCreateExampleSnippets(): array
+    {
+        return $this->quickCreateExampleSnippets;
+    }
+
     public function getSystemContext(): ?string
     {
         return $this->systemContext;
@@ -515,6 +642,7 @@ class AiConfig
             'query' => $this->authorizeQuery,
             'summarize' => $this->authorizeSummarize,
             'import_assist' => $this->authorizeImportAssist,
+            'quick_create' => $this->authorizeQuickCreate,
             default => null,
         };
     }

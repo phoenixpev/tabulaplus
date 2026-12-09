@@ -27,6 +27,7 @@ const emit = defineEmits<{
     'open-import': []
     'open-ai-query': [prompt?: string]
     'open-ai-summary': []
+    'open-ai-quick-create': []
 }>()
 
 const plugin = useTabulaContext()
@@ -246,6 +247,16 @@ const allCommands = computed<CommandItem[]>(() => {
             label: 'Summarize current view with AI',
             keywords: 'ai summarize summary aggregates insights anomalies',
             execute: () => emit('open-ai-summary'),
+        })
+    }
+
+    if (props.table.ai?.canQuickCreatePrefill.value) {
+        list.push({
+            id: 'ai:quick-create',
+            category: 'AI',
+            label: 'Draft new row with AI',
+            keywords: 'ai quick create draft prefill extract snippet new row',
+            execute: () => emit('open-ai-quick-create'),
         })
     }
 

@@ -432,6 +432,17 @@ final class PolicyResolver
             }
         }
 
+        if ($capability === 'quick_create') {
+            $quickCreate = $table->quickCreate();
+
+            if (! $quickCreate instanceof QuickCreateConfig
+                || $quickCreate->getFields() === []
+                || ! self::authorizeQuickCreate($quickCreate, $table, $config, $request)
+            ) {
+                return false;
+            }
+        }
+
         $capabilityAuth = $aiConfig->isCapabilityAuthorized($capability, $request);
 
         if ($capabilityAuth !== null) {
@@ -447,6 +458,7 @@ final class PolicyResolver
                 'query' => 'aiQuery',
                 'summarize' => 'aiSummarize',
                 'import_assist' => 'aiImportAssist',
+                'quick_create' => 'aiQuickCreate',
                 default => null,
             };
 
@@ -741,7 +753,7 @@ final class PolicyResolver
         }
 
         if (! self::resolvePolicyMethodMeta($policy::class, $ability)['exists']) {
-            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist'], true)) {
+            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiQuickCreate'], true)) {
                 return Gate::has($ability)
                     ? Gate::forUser($user)->allows($ability, $target)
                     : true;

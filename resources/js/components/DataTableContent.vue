@@ -116,11 +116,13 @@ provideTabulaCellEnv({
 const rootRef = useTemplateRef<HTMLElement>('rootEl')
 const toolbarRef = useTemplateRef<{ focusSearch: () => void }>('toolbarEl')
 const tableGridRef = useTemplateRef<{ scrollContainerEl: HTMLDivElement | null }>('tableGridEl')
+const quickCreateRowRef = useTemplateRef<{ focusRecommendedTarget: () => void }>('quickCreateRowEl')
 const infiniteSentinelRef = useTemplateRef<HTMLDivElement>('infiniteSentinelEl')
 const isExportModalOpen = shallowRef(false)
 const isImportModalOpen = shallowRef(false)
 const isAiBarOpen = shallowRef(false)
 const hasOpenedAiBar = shallowRef(false)
+const aiAssistantMode = shallowRef<'query' | 'quick-create'>('query')
 const isAiSummaryOpen = shallowRef(false)
 const hasOpenedAiSummary = shallowRef(false)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
@@ -213,13 +215,31 @@ function openImportModal(): void {
     isImportModalOpen.value = true
 }
 
-function openAiAssistantBar(initialPrompt?: string): void {
-    if (!tableState.ai.canQuery.value) {
+const canOpenAiBar = computed<boolean>(
+    () => tableState.ai.canQuery.value || tableState.ai.canQuickCreatePrefill.value,
+)
+
+function openAiAssistantBar(
+    initialPrompt?: string,
+    mode: 'query' | 'quick-create' = 'query',
+): void {
+    if (!canOpenAiBar.value) {
         return
+    }
+    if (mode === 'quick-create' && tableState.ai.canQuickCreatePrefill.value) {
+        aiAssistantMode.value = 'quick-create'
+    } else if (tableState.ai.canQuery.value) {
+        aiAssistantMode.value = 'query'
+    } else if (tableState.ai.canQuickCreatePrefill.value) {
+        aiAssistantMode.value = 'quick-create'
     }
     hasOpenedAiBar.value = true
     isAiBarOpen.value = true
-    if (typeof initialPrompt === 'string' && initialPrompt.trim() !== '') {
+    if (
+        aiAssistantMode.value === 'query' &&
+        typeof initialPrompt === 'string' &&
+        initialPrompt.trim() !== ''
+    ) {
         const trimmed = initialPrompt.trim()
         tableState.ai.setPrompt(trimmed)
         void tableState.ai.submitAiQuery(trimmed)
@@ -233,12 +253,21 @@ function closeAiAssistantBar(): void {
     isAiBarOpen.value = false
     if (wasFocusInside) {
         void nextTick(() => {
-            const trigger = rootRef.value?.querySelector<HTMLElement>(
-                '[data-tabula-ai-query-trigger]',
-            )
+            const trigger =
+                rootRef.value?.querySelector<HTMLElement>('[data-tabula-ai-query-trigger]') ??
+                rootRef.value?.querySelector<HTMLElement>('[data-tabula-quick-create-ai-trigger]')
             trigger?.focus()
         })
     }
+}
+
+async function focusQuickCreateFromAi(): Promise<void> {
+    await nextTick()
+    const formEl = rootRef.value?.querySelector<HTMLElement>('[data-tabula-quick-create]')
+    if (formEl && typeof formEl.scrollIntoView === 'function') {
+        formEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+    quickCreateRowRef.value?.focusRecommendedTarget?.()
 }
 
 function openAiSummaryDrawer(): void {
@@ -581,15 +610,13 @@ function onRootKeydown(event: KeyboardEvent): void {
             :ai="tableState.ai"
         />
         <TableAiAssistantBar
-            v-else-if="
-                hasOpenedAiBar &&
-                tableState.schema.value.ai !== null &&
-                tableState.schema.value.capabilities.ai_query
-            "
+            v-else-if="hasOpenedAiBar && canOpenAiBar"
             :table="tableState"
             :open="isAiBarOpen"
+            :initial-mode="aiAssistantMode"
             :ui="effectiveUi"
             @close="closeAiAssistantBar"
+            @focus-quick-create="focusQuickCreateFromAi"
         />
 
         <slot
@@ -654,6 +681,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             />
             <TableQuickCreateRow
                 v-else
+                ref="quickCreateRowEl"
                 :table="tableState"
                 :config="tableState.schema.value.quick_create"
                 :ui="effectiveUi"
@@ -805,6 +833,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             />
             <TableQuickCreateRow
                 v-else
+                ref="quickCreateRowEl"
                 :table="tableState"
                 :config="tableState.schema.value.quick_create"
                 :ui="effectiveUi"
@@ -899,6 +928,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-import="openImportModal()"
             @open-ai-query="(prompt) => openAiAssistantBar(prompt)"
             @open-ai-summary="openAiSummaryDrawer()"
+            @open-ai-quick-create="openAiAssistantBar(undefined, 'quick-create')"
         />
         <slot
             v-if="slots['ai-summary']"
