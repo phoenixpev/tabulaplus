@@ -272,6 +272,16 @@ final class ArrayFakeAiDriver implements TableAiDriver
             }
 
             Assert::assertNotContains($columnKey, $schema->sortableColumns, "Sortable column [{$columnKey}] must be excluded from AI schema.");
+            Assert::assertNotContains($columnKey, $schema->orderableColumns, "Orderable column [{$columnKey}] must be excluded from AI schema.");
+            Assert::assertNotContains($columnKey, $schema->pinnableColumns, "Pinnable column [{$columnKey}] must be excluded from AI schema.");
+
+            foreach ($schema->toggleableColumns as $toggleableCol) {
+                Assert::assertNotSame($columnKey, $toggleableCol['key'] ?? null, "Column [{$columnKey}] must be excluded from AI schema toggleableColumns.");
+            }
+
+            foreach ($schema->columnSets as $set) {
+                Assert::assertNotContains($columnKey, $set['columns'], "Column [{$columnKey}] must be excluded from AI schema columnSet [{$set['key']}].");
+            }
         }
 
         return $this;
@@ -279,26 +289,7 @@ final class ArrayFakeAiDriver implements TableAiDriver
 
     public function assertColumnNotExposedInSchema(string $columnKey): self
     {
-        $schemas = $this->recordedSchemas();
-        Assert::assertNotEmpty($schemas, 'Expected at least one AI query or summary request to be recorded.');
-
-        foreach ($schemas as $schema) {
-            foreach ($schema->columns as $col) {
-                Assert::assertNotSame($columnKey, $col['key'] ?? null, "Column [{$columnKey}] must not be exposed in AI schema.");
-            }
-
-            Assert::assertNotContains($columnKey, $schema->sortableColumns, "Sortable column [{$columnKey}] must not be exposed in AI schema.");
-
-            foreach ($schema->toggleableColumns as $toggleableCol) {
-                Assert::assertNotSame($columnKey, $toggleableCol['key'] ?? null, "Column [{$columnKey}] must not be exposed in AI schema toggleableColumns.");
-            }
-
-            foreach ($schema->columnSets as $set) {
-                Assert::assertNotContains($columnKey, $set['columns'], "Column [{$columnKey}] must not be exposed in AI schema columnSet [{$set['key']}].");
-            }
-        }
-
-        return $this;
+        return $this->assertColumnExcludedFromSchema($columnKey);
     }
 
     public function assertFilterExcludedFromSchema(string $filterKey): self

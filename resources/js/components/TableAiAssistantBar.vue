@@ -26,6 +26,30 @@ const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
 const eyeIcon = computed(() => resolveIcon('eye', plugin.icons))
 const eyeOffIcon = computed(() => resolveIcon('eyeOff', plugin.icons))
 const columnsIcon = computed(() => resolveIcon('columns', plugin.icons))
+const gripIcon = computed(() => resolveIcon('grip', plugin.icons))
+const pinIcon = computed(() => resolveIcon('pin', plugin.icons))
+const slidersIcon = computed(() => resolveIcon('sliders', plugin.icons))
+const listIcon = computed(() => resolveIcon('list', plugin.icons))
+const refreshIcon = computed(() => resolveIcon('refresh', plugin.icons))
+
+const UI_CHIP_TYPES = new Set<AiProposedChip['type']>([
+    'hide_column',
+    'show_column',
+    'visible_columns',
+    'column_set',
+    'reset_layout',
+    'column_order',
+    'move_columns_first',
+    'move_columns_last',
+    'pin_left',
+    'pin_right',
+    'unpin_column',
+    'density',
+    'wrap',
+    'column_wrap',
+])
+
+const didUndo = shallowRef(false)
 
 const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
 const localPrompt = shallowRef(props.table.ai.prompt.value)
@@ -63,36 +87,48 @@ const isLoading = computed<boolean>(() => props.table.ai.queryStatus.value === '
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
 
-const promptPlaceholder = computed<string>(() =>
-    translate(
-        props.table.schema.value,
-        plugin.t,
-        props.table.ai.canColumnVisibility.value
-            ? 'ai.ask_placeholder_columns'
-            : 'ai.ask_placeholder',
-    ),
-)
+const placeholderKey = computed<string>(() => {
+    if (props.table.ai.canColumnLayout.value) {
+        return 'ai.ask_placeholder_layout'
+    }
+    if (props.table.ai.canColumnVisibility.value) {
+        return 'ai.ask_placeholder_columns'
+    }
+    return 'ai.ask_placeholder'
+})
 
-const UI_CHIP_TYPES = new Set<AiProposedChip['type']>([
-    'hide_column',
-    'show_column',
-    'visible_columns',
-    'column_set',
-])
+const promptPlaceholder = computed<string>(() =>
+    translate(props.table.schema.value, plugin.t, placeholderKey.value),
+)
 
 function isUiChip(chip: AiProposedChip): boolean {
     return UI_CHIP_TYPES.has(chip.type)
 }
 
-function resolveChipIcon(chip: AiProposedChip): Component | null {
-    switch (chip.type) {
+function resolveChipIcon(type: AiProposedChip['type']): Component | null {
+    switch (type) {
         case 'hide_column':
             return eyeOffIcon.value
         case 'show_column':
             return eyeIcon.value
-        case 'column_set':
         case 'visible_columns':
+        case 'column_set':
             return columnsIcon.value
+        case 'column_order':
+        case 'move_columns_first':
+        case 'move_columns_last':
+            return gripIcon.value
+        case 'pin_left':
+        case 'pin_right':
+        case 'unpin_column':
+            return pinIcon.value
+        case 'density':
+            return slidersIcon.value
+        case 'wrap':
+        case 'column_wrap':
+            return listIcon.value
+        case 'reset_layout':
+            return refreshIcon.value
         default:
             return null
     }
@@ -108,7 +144,7 @@ const chipRenderEntries = computed(() => {
         const chipKey = buildProposalChipKey(chip)
         const isExcluded = excluded.has(chipKey)
         const isUi = isUiChip(chip)
-        const icon = resolveChipIcon(chip)
+        const icon = resolveChipIcon(chip.type)
         const classes = isExcluded
             ? 'border-tabula-border bg-tabula-surface-subtle text-tabula-muted line-through opacity-65'
             : isUi
@@ -139,8 +175,25 @@ const liveAnnouncement = computed<string>(() => {
     if (status === 'error' && props.table.ai.queryError.value) {
         return props.table.ai.queryError.value
     }
+    if (status === 'idle' && didUndo.value) {
+        return translate(s, plugin.t, 'ai.undo')
+    }
     return ''
 })
+
+watch(
+    () => props.table.ai.queryStatus.value,
+    (status) => {
+        if (status !== 'idle') {
+            didUndo.value = false
+        }
+    },
+)
+
+function onUndo(): void {
+    didUndo.value = true
+    props.table.ai.undoLastAiQuery()
+}
 
 function onToggleChip(chipKey: string): void {
     props.table.ai.toggleProposalChip(chipKey)
@@ -352,6 +405,7 @@ function onClose(): void {
                         :is="entry.icon"
                         v-if="entry.icon !== null"
                         class="h-3.5 w-3.5 shrink-0"
+                        :class="{ 'text-tabula-accent': !entry.isExcluded }"
                     />
                     <span class="font-medium text-tabula-muted">{{ entry.chip.label }}:</span>
                     <span>{{ entry.chip.value_label }}</span>
@@ -430,7 +484,7 @@ function onClose(): void {
                 type="button"
                 data-tabula-ai-undo
                 class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                @click="props.table.ai.undoLastAiQuery()"
+                @click="onUndo"
             >
                 <component :is="undoIcon" class="h-3.5 w-3.5 text-tabula-muted" />
                 <span>{{ translate(props.table.schema.value, plugin.t, 'ai.undo') }}</span>

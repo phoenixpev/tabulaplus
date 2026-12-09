@@ -22,6 +22,8 @@ use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Drivers\Preferences\PreferenceManager;
+use Tabula\Enums\TableDensity;
+use Tabula\Enums\WrapMode;
 use Tabula\Events\TableAiQueryExecuted;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
@@ -109,7 +111,6 @@ final class TableAiService
                 locale: $schema->locale,
                 timezone: $schema->timezone,
                 request: $request,
-                columnVisibilityEnabled: $schema->columnVisibilityEnabled,
                 currentUiState: $currentUiState,
             )
             : null;
@@ -812,73 +813,197 @@ final class TableAiService
     }
 
     /**
+     * Normalize incoming client ui_state strictly against the actor-exposed AI schema.
+     *
      * @param  array<string, mixed>  $rawUiState
-     * @return array{column_visibility?: array<string, bool>}
+     * @return array<string, mixed>
      */
     private function normalizeUiState(AiTableSchema $schema, array $rawUiState): array
     {
-        if (! $schema->columnVisibilityEnabled || $rawUiState === []) {
+        if ((! $schema->columnVisibilityEnabled && ! $schema->columnLayoutEnabled) || $rawUiState === []) {
             return [];
         }
 
-        $rawVis = $rawUiState['column_visibility'] ?? null;
-
-        if (! is_array($rawVis) || $rawVis === []) {
-            return [];
-        }
-
+        $cleaned = $this->stripPrototypePollution($rawUiState);
         $exposedKeys = [];
 
         foreach ($schema->columns as $col) {
-            if (is_string($col['key'] ?? null) && $col['key'] !== '') {
-                $exposedKeys[$col['key']] = true;
+            $colKey = is_string($col['key'] ?? null) ? $col['key'] : '';
+            if ($colKey !== '' && ! self::isPrototypePollutionKey($colKey)) {
+                $exposedKeys[$colKey] = true;
             }
         }
 
-        if ($exposedKeys === []) {
-            return [];
+        $maxCols = count($schema->columns);
+        $normalized = [];
+
+        if ($schema->columnVisibilityEnabled && $exposedKeys !== []) {
+            $rawVis = $cleaned['column_visibility'] ?? null;
+
+            if (is_array($rawVis) && $rawVis !== []) {
+                $visibility = [];
+
+                foreach ($rawVis as $rawKey => $value) {
+                    $key = (string) $rawKey;
+
+                    if (self::isPrototypePollutionKey($key) || ! isset($exposedKeys[$key])) {
+                        continue;
+                    }
+
+                    if (! is_bool($value) && ! is_int($value) && (! is_string($value) || $value === '')) {
+                        continue;
+                    }
+
+                    $boolVal = filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+
+                    if ($boolVal === null) {
+                        continue;
+                    }
+
+                    $visibility[$key] = $boolVal;
+
+                    if (count($visibility) >= $maxCols) {
+                        break;
+                    }
+                }
+
+                if ($visibility !== []) {
+                    ksort($visibility);
+                    $normalized['column_visibility'] = $visibility;
+                }
+            }
         }
 
-        $maxColumns = count($schema->columns);
-        $visibility = [];
+        if ($schema->columnLayoutEnabled) {
+            $caps = $schema->columnLayoutCapabilities;
+            $pinnableKeys = array_flip($schema->pinnableColumns);
 
-        foreach ($rawVis as $rawKey => $value) {
-            $key = (string) $rawKey;
+            if (($caps['ordering'] ?? false) && is_array($cleaned['column_order'] ?? null) && $exposedKeys !== []) {
+                $order = $this->filterUiColumnList($cleaned['column_order'], $exposedKeys, $maxCols);
+                if ($order !== []) {
+                    $normalized['column_order'] = $order;
+                }
+            }
 
-            if (in_array($key, ['__proto__', 'constructor', 'prototype'], true) || ! isset($exposedKeys[$key])) {
+            if (($caps['pinning'] ?? false) && is_array($cleaned['column_pinning'] ?? null) && $pinnableKeys !== []) {
+                $rawPinning = $cleaned['column_pinning'];
+                $left = is_array($rawPinning['left'] ?? null)
+                    ? $this->filterUiColumnList($rawPinning['left'], $pinnableKeys, $maxCols)
+                    : [];
+                $leftSet = array_flip($left);
+                $right = is_array($rawPinning['right'] ?? null)
+                    ? array_values(array_filter(
+                        $this->filterUiColumnList($rawPinning['right'], $pinnableKeys, $maxCols),
+                        static fn (string $k): bool => ! isset($leftSet[$k]),
+                    ))
+                    : [];
+
+                if ($left !== [] || $right !== []) {
+                    $normalized['column_pinning'] = [
+                        'left' => $left,
+                        'right' => $right,
+                    ];
+                }
+            }
+
+            if (($caps['density'] ?? false) && is_string($cleaned['density'] ?? null)) {
+                $density = TableDensity::tryFrom(strtolower(trim($cleaned['density'])));
+                if ($density !== null) {
+                    $normalized['density'] = $density->value;
+                }
+            }
+
+            if (($caps['wrap'] ?? false) && is_string($cleaned['wrap'] ?? null)) {
+                $wrap = WrapMode::tryFrom(strtolower(trim($cleaned['wrap'])));
+                if ($wrap !== null) {
+                    $normalized['wrap'] = $wrap->value;
+                }
+            }
+
+            if (($caps['wrap'] ?? false) && is_array($cleaned['column_wrap'] ?? null) && ! array_is_list($cleaned['column_wrap']) && $exposedKeys !== []) {
+                $columnWrap = [];
+
+                foreach ($cleaned['column_wrap'] as $rawColKey => $rawMode) {
+                    if (! is_string($rawColKey) || self::isPrototypePollutionKey($rawColKey) || ! isset($exposedKeys[$rawColKey]) || ! is_string($rawMode)) {
+                        continue;
+                    }
+
+                    $mode = WrapMode::tryFrom(strtolower(trim($rawMode)));
+                    if ($mode === null) {
+                        continue;
+                    }
+
+                    $columnWrap[$rawColKey] = $mode->value;
+
+                    if (count($columnWrap) >= $maxCols) {
+                        break;
+                    }
+                }
+
+                if ($columnWrap !== []) {
+                    ksort($columnWrap);
+                    $normalized['column_wrap'] = $columnWrap;
+                }
+            }
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * @param  array<mixed>  $rawList
+     * @param  array<string, int|true>  $allowedKeys
+     * @return list<string>
+     */
+    private function filterUiColumnList(array $rawList, array $allowedKeys, int $maxItems): array
+    {
+        $filtered = [];
+        $seen = [];
+
+        foreach ($rawList as $item) {
+            if (! is_string($item) || $item === '' || self::isPrototypePollutionKey($item) || ! isset($allowedKeys[$item]) || isset($seen[$item])) {
                 continue;
             }
 
-            if (! is_bool($value) && ! is_int($value) && (! is_string($value) || $value === '')) {
-                continue;
-            }
+            $seen[$item] = true;
+            $filtered[] = $item;
 
-            $boolVal = filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
-
-            if ($boolVal === null) {
-                continue;
-            }
-
-            $visibility[$key] = $boolVal;
-
-            if (count($visibility) >= $maxColumns) {
+            if ($maxItems > 0 && count($filtered) >= $maxItems) {
                 break;
             }
         }
 
-        if ($visibility === []) {
-            return [];
+        return $filtered;
+    }
+
+    /**
+     * @param  array<mixed>  $data
+     * @return array<mixed>
+     */
+    private function stripPrototypePollution(array $data): array
+    {
+        $clean = [];
+
+        foreach ($data as $key => $value) {
+            if (self::isPrototypePollutionKey($key)) {
+                continue;
+            }
+
+            $clean[$key] = is_array($value) ? $this->stripPrototypePollution($value) : $value;
         }
 
-        ksort($visibility);
+        return $clean;
+    }
 
-        return ['column_visibility' => $visibility];
+    private static function isPrototypePollutionKey(mixed $key): bool
+    {
+        return is_string($key) && in_array($key, ['__proto__', 'constructor', 'prototype'], true);
     }
 
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, mixed>  $currentState
-     * @param  array{column_visibility?: array<string, bool>}  $currentUiState
+     * @param  array<string, mixed>  $currentUiState
      */
     private function buildQueryCacheKey(
         AbstractTable $table,
@@ -890,7 +1015,6 @@ final class TableAiService
         string $locale,
         string $timezone,
         Request $request,
-        bool $columnVisibilityEnabled = false,
         array $currentUiState = [],
     ): string {
         $stateForHash = $currentState;
@@ -912,7 +1036,7 @@ final class TableAiService
             'timezone' => $timezone,
         ];
 
-        if ($columnVisibilityEnabled && $currentUiState !== []) {
+        if ($currentUiState !== []) {
             $components['context_ui_state_hash'] = hash('sha256', json_encode($currentUiState, JSON_THROW_ON_ERROR));
         }
 
@@ -1013,14 +1137,14 @@ final class TableAiService
 
         /** @var array<string, mixed> $patch */
         $patch = is_array($cachedPayload['patch'] ?? null) ? $cachedPayload['patch'] : [];
+        /** @var array<string, mixed> $uiPatch */
+        $uiPatch = is_array($cachedPayload['ui_patch'] ?? null) ? $cachedPayload['ui_patch'] : [];
         /** @var list<array{type: string, key: string, label: string, value_label: string}> $chips */
         $chips = is_array($cachedPayload['applied_chips'] ?? null) ? array_values($cachedPayload['applied_chips']) : [];
         /** @var list<string> $ambiguities */
         $ambiguities = is_array($cachedPayload['ambiguities'] ?? null) ? array_values(array_map('strval', $cachedPayload['ambiguities'])) : [];
         /** @var list<string> $droppedFields */
         $droppedFields = is_array($cachedPayload['dropped_fields'] ?? null) ? array_values(array_map('strval', $cachedPayload['dropped_fields'])) : [];
-        /** @var array<string, mixed> $uiPatch */
-        $uiPatch = is_array($cachedPayload['ui_patch'] ?? null) ? $cachedPayload['ui_patch'] : [];
 
         return new AiQueryProposal(
             proposalId: (string) Str::ulid(),

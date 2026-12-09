@@ -508,8 +508,12 @@ export type AiQueryStatus = 'idle' | 'loading' | 'proposal' | 'applied' | 'error
 export type AiAsyncStatus = 'idle' | 'loading' | 'ready' | 'error'
 
 export interface AiUiSnapshot {
-    columnVisibility: ColumnVisibilityState
+    columnVisibility?: ColumnVisibilityState | undefined
     columnOrder?: ColumnOrderState | undefined
+    columnPinning?: ColumnPinningState | undefined
+    density?: TableDensity | undefined
+    wrapMode?: WrapMode | undefined
+    columnWrapModes?: Record<string, WrapMode> | undefined
 }
 
 export interface UseTableAiOptions {
@@ -529,6 +533,7 @@ export interface UseTableAiOptions {
 export interface UseTableAiReturn {
     canQuery: ComputedRef<boolean>
     canColumnVisibility: ComputedRef<boolean>
+    canColumnLayout: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
@@ -586,6 +591,7 @@ export interface UseServerTableReturn<
     transportMode: ComputedRef<TransportMode | (string & {})>
     density: Ref<TableDensity>
     wrapMode: Ref<WrapMode>
+    columnWrapModes?: Ref<Record<string, WrapMode>> | undefined
     columnVisibility: Ref<ColumnVisibilityState>
     columnOrder: Ref<ColumnOrderState>
     columnPinning: Ref<ColumnPinningState>
@@ -615,6 +621,7 @@ export interface UseServerTableReturn<
     pinColumn: (key: string, position: PinPosition | false) => void
     setDensity: (nextDensity: TableDensity) => void
     setWrapMode: (nextMode: WrapMode) => void
+    setColumnWrapMode?: ((key: string, mode: WrapMode | null) => void) | undefined
     autoFitColumn: (columnKey: string, widthPx?: number) => void
     savePreferences: () => Promise<void>
     resetPreferences: () => Promise<void>

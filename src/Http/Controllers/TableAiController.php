@@ -10,6 +10,7 @@ use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use stdClass;
 use Symfony\Component\HttpFoundation\Response;
@@ -17,6 +18,8 @@ use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\TableAiService;
+use Tabula\Enums\TableDensity;
+use Tabula\Enums\WrapMode;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\AiRateLimitException;
@@ -63,6 +66,9 @@ final class TableAiController
                 return $this->aiUnauthorizedResponse();
             }
 
+            $densities = array_map(static fn (TableDensity $d): string => $d->value, TableDensity::cases());
+            $wrapModes = array_map(static fn (WrapMode $w): string => $w->value, WrapMode::cases());
+
             $validator = Validator::make($request->all(), [
                 'prompt' => ['required', 'string'],
                 'state' => ['sometimes', 'array'],
@@ -70,6 +76,17 @@ final class TableAiController
                 'ui_state' => ['sometimes', 'array'],
                 'ui_state.column_visibility' => ['sometimes', 'array'],
                 'ui_state.column_visibility.*' => ['boolean'],
+                'ui_state.column_order' => ['sometimes', 'array'],
+                'ui_state.column_order.*' => ['string', 'max:128'],
+                'ui_state.column_pinning' => ['sometimes', 'array'],
+                'ui_state.column_pinning.left' => ['sometimes', 'array'],
+                'ui_state.column_pinning.left.*' => ['string', 'max:128'],
+                'ui_state.column_pinning.right' => ['sometimes', 'array'],
+                'ui_state.column_pinning.right.*' => ['string', 'max:128'],
+                'ui_state.density' => ['sometimes', 'nullable', 'string', Rule::in($densities)],
+                'ui_state.wrap' => ['sometimes', 'nullable', 'string', Rule::in($wrapModes)],
+                'ui_state.column_wrap' => ['sometimes', 'array'],
+                'ui_state.column_wrap.*' => ['string', Rule::in($wrapModes)],
             ]);
 
             if ($validator->fails()) {
@@ -80,9 +97,9 @@ final class TableAiController
             $validated = $validator->validated();
             /** @var array<string, mixed> $state */
             $state = is_array($validated['state'] ?? null) ? $validated['state'] : [];
-            $mergeMode = is_string($validated['merge_mode'] ?? null) ? $validated['merge_mode'] : null;
             /** @var array<string, mixed> $uiState */
             $uiState = is_array($validated['ui_state'] ?? null) ? $validated['ui_state'] : [];
+            $mergeMode = is_string($validated['merge_mode'] ?? null) ? $validated['merge_mode'] : null;
 
             $proposal = $this->aiService->query(
                 table: $table,

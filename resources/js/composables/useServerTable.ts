@@ -58,10 +58,13 @@ import {
     generateIdempotencyKey,
 } from '../transports/types'
 import {
+    VALID_WRAP_MODES,
+    isSafePreferenceKey,
     mergeColumnOrder,
     resolveInitialOrder,
     resolveInitialPinning,
     resolveInitialVisibility,
+    sanitizeWrapModes,
     toTanStackPinning,
 } from '../utils/columnPreferences'
 import { copyTextToClipboard, formatRowsForClipboard } from '../utils/clipboard'
@@ -258,6 +261,12 @@ export function useServerTable<
     const wrapMode = shallowRef<WrapMode>(
         initialSnapshot.dynamic.preferences.columns.wrap_mode ??
             resolveDefaultWrapMode(initialSnapshot.schema),
+    )
+    const columnWrapModes = shallowRef<Record<string, WrapMode>>(
+        sanitizeWrapModes(
+            initialSnapshot.dynamic.preferences.columns.wrap_modes,
+            new Set(initialSnapshot.schema.columns.map((col) => col.key)),
+        ),
     )
     const columnVisibility = shallowRef<ColumnVisibilityState>(
         resolveInitialVisibility(initialSnapshot),
@@ -621,6 +630,19 @@ export function useServerTable<
             nextSizing[key] = Math.min(Math.max(width, minPx), Math.max(minPx, maxPx))
         }
         columnSizing.value = nextSizing
+
+        const nextColumnWrapModes: Record<string, WrapMode> = {}
+        let wrapModesChanged = false
+        for (const [key, mode] of Object.entries(columnWrapModes.value)) {
+            if (isSafePreferenceKey(key) && schemaSet.has(key) && VALID_WRAP_MODES.has(mode)) {
+                nextColumnWrapModes[key] = mode
+            } else {
+                wrapModesChanged = true
+            }
+        }
+        if (wrapModesChanged) {
+            columnWrapModes.value = nextColumnWrapModes
+        }
     }
 
     watch(
@@ -1373,6 +1395,7 @@ export function useServerTable<
         columnSizing,
         density,
         wrapMode,
+        columnWrapModes,
         perPage: computed(() => queryState.value.per_page),
         onPerPageChange: (size) => setPerPage(size),
     })
@@ -1591,17 +1614,49 @@ export function useServerTable<
         return {
             columnVisibility: { ...columnVisibility.value },
             columnOrder: [...columnOrder.value],
+            columnPinning: {
+                start: [...columnPinning.value.start],
+                end: [...columnPinning.value.end],
+            },
+            density: density.value,
+            wrapMode: wrapMode.value,
+            columnWrapModes: { ...columnWrapModes.value },
         }
     }
 
     function applyAiUiSnapshot(snapshot: AiUiSnapshot): void {
-        columnVisibility.value = { ...snapshot.columnVisibility }
+        let serverPersistNeeded = false
+
+        if (snapshot.columnVisibility !== undefined) {
+            columnVisibility.value = { ...snapshot.columnVisibility }
+            serverPersistNeeded = true
+        }
         if (snapshot.columnOrder !== undefined) {
             columnOrder.value = [...snapshot.columnOrder]
+            serverPersistNeeded = true
+        }
+        if (snapshot.columnPinning !== undefined) {
+            columnPinning.value = {
+                start: [...snapshot.columnPinning.start],
+                end: [...snapshot.columnPinning.end],
+            }
+            serverPersistNeeded = true
+        }
+        if (snapshot.density !== undefined) {
+            density.value = snapshot.density
+            serverPersistNeeded = true
+        }
+        if (snapshot.wrapMode !== undefined) {
+            wrapMode.value = snapshot.wrapMode
+        }
+        if (snapshot.columnWrapModes !== undefined) {
+            columnWrapModes.value = { ...snapshot.columnWrapModes }
         }
 
+        reconcileColumnState(liveSchema.value)
+
         const driver = liveSchema.value.preference_driver
-        if (driver !== 'client' && driver !== 'null') {
+        if (serverPersistNeeded && driver !== 'client' && driver !== 'null') {
             void clientPrefs.savePreferences().catch((err: unknown) => {
                 options.onError?.(err instanceof Error ? err : new Error(String(err)))
             })
@@ -2463,6 +2518,25 @@ export function useServerTable<
 
     function setWrapMode(nextMode: WrapMode): void {
         wrapMode.value = nextMode
+    }
+
+    function setColumnWrapMode(key: string, mode: WrapMode | null): void {
+        if (
+            !isSafePreferenceKey(key) ||
+            !liveSchema.value.columns.some((col) => col.key === key)
+        ) {
+            return
+        }
+        if (mode !== null && !VALID_WRAP_MODES.has(mode)) {
+            return
+        }
+        const next = { ...columnWrapModes.value }
+        if (mode === null) {
+            delete next[key]
+        } else {
+            next[key] = mode
+        }
+        columnWrapModes.value = next
     }
 
     function autoFitColumn(columnKey: string, widthPx?: number): void {
@@ -4228,6 +4302,7 @@ export function useServerTable<
         transportMode,
         density,
         wrapMode,
+        columnWrapModes,
         columnVisibility,
         columnOrder,
         columnPinning,
@@ -4257,12 +4332,16 @@ export function useServerTable<
         pinColumn,
         setDensity,
         setWrapMode,
+        setColumnWrapMode,
         autoFitColumn,
         savePreferences: clientPrefs.savePreferences,
         resetPreferences: async () => {
             await clientPrefs.resetPreferences()
             const defaults = buildSchemaDefaultColumnState(liveSchema.value)
             wrapMode.value = defaults.wrapMode
+            if (Object.keys(columnWrapModes.value).length > 0) {
+                columnWrapModes.value = {}
+            }
         },
         views,
         activeViewId: activeViewId as Readonly<typeof activeViewId>,

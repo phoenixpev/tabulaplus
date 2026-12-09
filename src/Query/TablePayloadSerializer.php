@@ -534,6 +534,7 @@ final class TablePayloadSerializer
                     'ai_summarize' => false,
                     'ai_import_assist' => false,
                     'ai_column_visibility' => false,
+                    'ai_column_layout' => false,
                 ]);
             }
 
@@ -932,6 +933,7 @@ final class TablePayloadSerializer
         $aiSummarizeEnabled = false;
         $aiImportAssistEnabled = false;
         $aiColumnVisibilityEnabled = false;
+        $aiColumnLayoutEnabled = false;
         $aiSchema = null;
 
         if ($aiConfig instanceof AiConfig) {
@@ -939,6 +941,9 @@ final class TablePayloadSerializer
             $aiSummarizeEnabled = $aiConfig->allowsSummarize() && PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request);
             $aiImportAssistEnabled = $importsEnabled && $aiConfig->allowsImportAssist() && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
             $aiColumnVisibilityEnabled = $aiQueryEnabled && $aiConfig->allowsColumnVisibility() && $config->allowsColumnVisibility();
+            $aiColumnLayoutEnabled = $aiQueryEnabled
+                && $aiConfig->allowsColumnLayout()
+                && ($config->allowsColumnOrdering() || $config->allowsColumnPinning() || $config->allowsDensityToggle() || $config->allowsWrapToggle());
 
             if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled) {
                 $aiSchema = [
@@ -946,6 +951,7 @@ final class TablePayloadSerializer
                     'summarize' => $aiSummarizeEnabled,
                     'import_assist' => $aiImportAssistEnabled,
                     'column_visibility' => $aiColumnVisibilityEnabled,
+                    'column_layout' => $aiColumnLayoutEnabled,
                     'max_prompt_length' => $aiConfig->getMaxPromptLength(),
                     'merge_mode' => $aiConfig->getMergeMode(),
                     'example_prompts' => $aiConfig->getExamplePrompts(),
@@ -1048,6 +1054,7 @@ final class TablePayloadSerializer
                 'column_pinning' => $config->allowsColumnPinning(),
                 'column_resizing' => $config->allowsColumnResizing(),
                 'density_toggle' => $config->allowsDensityToggle(),
+                'wrap_toggle' => $config->allowsWrapToggle(),
                 'keyboard_navigation' => $config->allowsKeyboardNavigation(),
                 'row_expanding' => $rowComponent instanceof ExpandableRow,
                 'row_selection' => $rowSelectionEnabled,
@@ -1073,6 +1080,7 @@ final class TablePayloadSerializer
                 'ai_summarize' => $aiSummarizeEnabled,
                 'ai_import_assist' => $aiImportAssistEnabled,
                 'ai_column_visibility' => $aiColumnVisibilityEnabled,
+                'ai_column_layout' => $aiColumnLayoutEnabled,
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',
