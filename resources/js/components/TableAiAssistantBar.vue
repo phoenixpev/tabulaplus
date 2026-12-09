@@ -1,9 +1,9 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, shallowRef, useTemplateRef, watch, type Component } from 'vue'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
-import { buildProposalChipKey } from '../composables/useTableAi'
+import { buildProposalChipKey, isViewModeDatePaginated } from '../composables/useTableAi'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { AiProposedChip } from '../types/wire'
 
@@ -23,9 +23,34 @@ const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const undoIcon = computed(() => resolveIcon('arrowUturnLeft', plugin.icons))
 const checkIcon = computed(() => resolveIcon('check', plugin.icons))
 const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
+const layoutGridIcon = computed(() => resolveIcon('layoutGrid', plugin.icons))
+const calendarIcon = computed(() => resolveIcon('calendar', plugin.icons))
+const columnsIcon = computed(() => resolveIcon('columns', plugin.icons))
 
 const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
 const localPrompt = shallowRef(props.table.ai.prompt.value)
+const hasUndoneLastQuery = shallowRef(false)
+
+watch(
+    () => props.table.ai.queryStatus.value,
+    (nextStatus, prevStatus) => {
+        if (prevStatus === 'applied' && nextStatus === 'idle') {
+            hasUndoneLastQuery.value = true
+        } else if (nextStatus !== 'idle') {
+            hasUndoneLastQuery.value = false
+        }
+    },
+    { flush: 'sync' },
+)
+
+watch(
+    () => props.open,
+    (isOpen) => {
+        if (!isOpen) {
+            hasUndoneLastQuery.value = false
+        }
+    },
+)
 
 watch(
     () => props.table.ai.prompt.value,
@@ -60,13 +85,29 @@ const isLoading = computed<boolean>(() => props.table.ai.queryStatus.value === '
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
 
+const excludedModeChip = computed<AiProposedChip | null>(() => {
+    const current = activeProposal.value
+    if (!current) {
+        return null
+    }
+    const excluded = props.table.ai.excludedChipKeys.value
+    return (
+        current.applied_chips.find(
+            (chip) => chip.type === 'mode' && excluded.has(buildProposalChipKey(chip)),
+        ) ?? null
+    )
+})
+
+const currentModeIsDatePaginated = computed<boolean>(() =>
+    isViewModeDatePaginated(props.table.schema.value, props.table.queryState.value.mode),
+)
+
 const allChipsExcluded = computed<boolean>(() => {
     const current = activeProposal.value
     if (!current || current.applied_chips.length === 0) {
         return false
     }
-    const excluded = props.table.ai.excludedChipKeys.value
-    return current.applied_chips.every((chip) => excluded.has(buildProposalChipKey(chip)))
+    return current.applied_chips.every((chip) => isChipEffectivelyExcluded(chip))
 })
 
 const liveAnnouncement = computed<string>(() => {
@@ -81,6 +122,9 @@ const liveAnnouncement = computed<string>(() => {
     if (status === 'applied') {
         return translate(s, plugin.t, 'ai.applied_notice')
     }
+    if (status === 'idle' && hasUndoneLastQuery.value) {
+        return translate(s, plugin.t, 'ai.undone_notice')
+    }
     if (status === 'error' && props.table.ai.queryError.value) {
         return props.table.ai.queryError.value
     }
@@ -91,7 +135,42 @@ function isChipExcluded(chip: AiProposedChip): boolean {
     return props.table.ai.excludedChipKeys.value.has(buildProposalChipKey(chip))
 }
 
+function isChipDisabledByExcludedMode(chip: AiProposedChip): boolean {
+    const excludedMode = excludedModeChip.value
+    if (!excludedMode) {
+        return false
+    }
+    if (chip.type === 'view_option') {
+        const optionMode = chip.meta?.mode
+        return optionMode === undefined || optionMode === excludedMode.key
+    }
+    if (chip.type === 'date_window') {
+        return !currentModeIsDatePaginated.value
+    }
+    return false
+}
+
+function isChipEffectivelyExcluded(chip: AiProposedChip): boolean {
+    return isChipExcluded(chip) || isChipDisabledByExcludedMode(chip)
+}
+
+function resolveChipIcon(chip: AiProposedChip): Component | null {
+    if (chip.type === 'mode') {
+        return layoutGridIcon.value
+    }
+    if (chip.type === 'date_window') {
+        return calendarIcon.value
+    }
+    if (chip.type === 'view_option') {
+        return columnsIcon.value
+    }
+    return null
+}
+
 function onToggleChip(chip: AiProposedChip): void {
+    if (isChipDisabledByExcludedMode(chip)) {
+        return
+    }
     props.table.ai.toggleProposalChip(buildProposalChipKey(chip))
 }
 
@@ -291,15 +370,27 @@ function onClose(): void {
                     :key="buildProposalChipKey(chip)"
                     type="button"
                     :data-tabula-ai-proposal-chip="buildProposalChipKey(chip)"
-                    :aria-pressed="!isChipExcluded(chip)"
-                    class="inline-flex min-h-7 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    :class="
-                        isChipExcluded(chip)
-                            ? 'border-tabula-border bg-tabula-surface-subtle text-tabula-muted line-through opacity-65'
-                            : 'border-tabula-accent bg-tabula-accent/10 text-tabula-text'
+                    :data-tabula-ai-chip-type="chip.type"
+                    :data-tabula-ai-chip-coupled-disabled="
+                        isChipDisabledByExcludedMode(chip) ? 'true' : undefined
                     "
+                    :aria-pressed="!isChipEffectivelyExcluded(chip)"
+                    :aria-disabled="isChipDisabledByExcludedMode(chip) ? 'true' : undefined"
+                    class="inline-flex min-h-7 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    :class="[
+                        isChipEffectivelyExcluded(chip)
+                            ? 'border-tabula-border bg-tabula-surface-subtle text-tabula-muted line-through opacity-65'
+                            : 'border-tabula-accent bg-tabula-accent/10 text-tabula-text',
+                        isChipDisabledByExcludedMode(chip) ? 'cursor-not-allowed' : '',
+                    ]"
                     @click="onToggleChip(chip)"
                 >
+                    <component
+                        :is="resolveChipIcon(chip)"
+                        v-if="resolveChipIcon(chip) !== null"
+                        aria-hidden="true"
+                        class="h-3.5 w-3.5 shrink-0 text-tabula-muted"
+                    />
                     <span class="font-medium text-tabula-muted">{{ chip.label }}:</span>
                     <span>{{ chip.value_label }}</span>
                 </button>

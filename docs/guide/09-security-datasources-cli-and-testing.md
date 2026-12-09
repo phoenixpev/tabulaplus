@@ -39,9 +39,9 @@ Shipping data tables to production requires airtight row-level tenancy isolation
 
 ### AI Assistant Privacy & Proposal Validation
 
-- **Sensitivity-Stripped Schema (`AiSchemaSanitizer`):** Strips `MaskedTextCell` columns, `AiConfig::excludeColumns()` / `excludeFilters()`, unauthorized columns/filters/tabs/groups/viewModes, and sensitive targets before calling any `TableAiDriver`. Summarization sends aggregate metrics only (`AiAggregateSnapshot`) unless `allowRowSample()` is enabled; import assist sends headers and column metadata unless `allowImportSampleValues()` is enabled.
-- **Strict Proposal Validation (`AiQueryProposalValidator`):** Rejects prototype-pollution keys (`__proto__`, `constructor`, `prototype`), restricts top-level keys to allowed `TableQueryState` patch fields (`search`, `filters`, `sort`, `tab`, `filter_presets`, `group_by`, `mode`, `date_start`, `date_end`, `date_period`, `per_page`), validates through `TableRequestValidator`, records hallucinated/dropped keys in `dropped_fields`, returns HTTP `422` (`ai_proposal_empty`) when no valid state survives, and scrubs bearer/API keys, stack traces, and filesystem paths in `AiProposalException::driverError()` (`502 ai_driver_error`).
-- **Signed Public Embeds:** `TablePayloadSerializer::stripPayloadForEmbed()` clears `schema.ai`, `capabilities.ai_*`, and `endpoints.ai_*` on read-only embeds.
+- **Sensitivity-Stripped Schema (`AiSchemaSanitizer`):** Strips `MaskedTextCell` columns, `AiConfig::excludeColumns()` / `excludeFilters()`, unauthorized columns/filters/tabs/groups/viewModes, and sensitive targets before calling any `TableAiDriver`. When `viewNavigation(true)` is enabled, unauthorized `TableViewMode::isAuthorized($request)` modes are omitted completely, sensitive/hidden/`MaskedTextCell` columns and lanes are scrubbed from view metadata and dynamic `view_options` allowlists, `$schemaHash` hashes enriched view descriptors and `view_option_schemas`, and `TableAiService` keys query caches by `current_date` in the table timezone to prevent midnight rollover leaks. Summarization sends aggregate metrics only (`AiAggregateSnapshot`) unless `allowRowSample()` is enabled; import assist sends headers and column metadata unless `allowImportSampleValues()` is enabled.
+- **Strict Proposal Validation (`AiQueryProposalValidator`):** Rejects prototype-pollution keys (`__proto__`, `constructor`, `prototype`), restricts top-level keys to allowed `TableQueryState` patch fields (`search`, `filters`, `sort`, `tab`, `filter_presets`, `group_by`, `mode`, `date_start`, `date_end`, `date_period`, `per_page`, plus opt-in `date_window_expression` and `view_options` when `viewNavigation(true)` is active), resolves `date_window_expression` via `DateWindowResolver::resolveNaturalExpression()` (capped at `DateWindowResolver::MAX_NATURAL_WINDOW_DAYS = 366` and rejected on non-date-paginated modes), validates `view_options` and query state through `TableRequestValidator`, records hallucinated/dropped keys in `dropped_fields`, returns HTTP `422` (`ai_proposal_empty`) when no valid state survives, and scrubs bearer/API keys, stack traces, and filesystem paths in `AiProposalException::driverError()` (`502 ai_driver_error`).
+- **Signed Public Embeds:** `TablePayloadSerializer::stripPayloadForEmbed()` clears `schema.ai`, `capabilities.ai_*` (including `ai_view_navigation`), and `endpoints.ai_*` on read-only embeds.
 
 ---
 
@@ -164,7 +164,7 @@ $fake->assertNoRowDataSent()
     ->assertColumnExcludedFromSchema('internal_cost_cents');
 ```
 
-Use `respondWithImportAssist(...)`, `failWith(...)`, `assertNoImportSampleValuesSent()`, and `assertFilterExcludedFromSchema()` to test error paths and sanitization rules.
+Use `respondWithImportAssist(...)`, `failWith(...)`, `assertNoImportSampleValuesSent()`, `assertFilterExcludedFromSchema()`, `assertLastQuerySchemaHasViewMode($key, $expectedType)`, and `assertLastQuerySchemaExcludesViewMode($key)` to test error paths and sanitization rules.
 
 ### Frontend Unit & Component Tests (`@tabula/testing`)
 

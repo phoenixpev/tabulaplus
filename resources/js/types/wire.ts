@@ -751,11 +751,31 @@ export interface AiQueryRequestPayload {
     merge_mode?: 'merge' | 'replace' | undefined
 }
 
+export interface AiProposedChipMeta {
+    view_type?: string | undefined
+    date_paginated?: boolean | undefined
+    mode?: string | undefined
+    start?: string | undefined
+    end?: string | undefined
+    period?: DatePeriod | null | undefined
+    timezone?: string | undefined
+}
+
 export interface AiProposedChip {
-    type: 'search' | 'filter' | 'sort' | 'tab' | 'preset' | 'group_by' | 'mode' | 'date_window'
+    type:
+        | 'search'
+        | 'filter'
+        | 'sort'
+        | 'tab'
+        | 'preset'
+        | 'group_by'
+        | 'mode'
+        | 'date_window'
+        | 'view_option'
     key: string
     label: string
     value_label: string
+    meta?: AiProposedChipMeta | undefined
 }
 
 export interface AiQueryPatch {
@@ -770,6 +790,7 @@ export interface AiQueryPatch {
     date_start?: string | null | undefined
     date_end?: string | null | undefined
     date_period?: DatePeriod | null | undefined
+    view_options?: Record<string, string | number | boolean | null> | undefined
 }
 
 export interface AiQueryProposalResponse {

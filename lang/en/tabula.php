@@ -354,5 +354,8 @@ return [
         'loading_query' => 'Translating query...',
         'loading_summary' => 'Generating summary...',
         'loading_import' => 'Analyzing import headers...',
+        'view_chip_label' => 'View',
+        'date_window_chip_label' => 'Date window',
+        'undone_notice' => 'Reverted last AI query',
     ],
 ];

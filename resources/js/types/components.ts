@@ -523,6 +523,7 @@ export interface UseTableAiReturn {
     canQuery: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
+    canViewNavigation: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse | null>>
@@ -833,6 +834,7 @@ export interface ViewModeComponentProps<
     schema: TableSchema
     meta: PaginationMeta
     viewProps: TProps
+    viewOptions?: Record<string, string | number | boolean | null> | undefined
     isFetching: boolean
     isPlaceholderData: boolean
     resolveCellComponent: (col: ColumnSchema) => Component | null

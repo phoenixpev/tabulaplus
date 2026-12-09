@@ -91,6 +91,7 @@ export interface TableQueryState {
     date_start?: string | null | undefined
     date_end?: string | null | undefined
     date_period?: DatePeriod | null | undefined
+    view_options?: Record<string, string | number | boolean | null> | undefined
 }
 
 export type NonPaginatedTableQueryState = Omit<TableQueryState, 'page' | 'cursor' | 'per_page'>

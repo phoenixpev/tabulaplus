@@ -24,6 +24,8 @@ class AiConfig
 
     protected bool $importAssist = false;
 
+    protected bool $viewNavigation = false;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -146,6 +148,13 @@ class AiConfig
     public function importAssist(bool $enabled = true): static
     {
         $this->importAssist = $enabled;
+
+        return $this;
+    }
+
+    public function viewNavigation(bool $enabled = true): static
+    {
+        $this->viewNavigation = $enabled;
 
         return $this;
     }
@@ -364,6 +373,11 @@ class AiConfig
     public function allowsImportAssist(): bool
     {
         return $this->importAssist;
+    }
+
+    public function allowsViewNavigation(): bool
+    {
+        return $this->viewNavigation;
     }
 
     public function isCapabilityEnabled(string $capability): bool
