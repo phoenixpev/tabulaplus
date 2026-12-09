@@ -256,6 +256,7 @@ return [
         'max_prompt_length' => 500,
         'max_output_tokens' => 1024,
         'max_pin_rows' => 10,
+        'max_compare_rows' => 4,
         'cache_store' => null,
         'cache_ttl_seconds' => 300,
         'summary_cache_ttl_seconds' => 120,

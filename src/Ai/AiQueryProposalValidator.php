@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Tabula\AbstractTable;
+use Tabula\Ai\DTO\AiCompareRowsSettings;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiTableSchema;
@@ -40,11 +41,15 @@ final class AiQueryProposalValidator
 
     private readonly AiRowPinProposalValidator $rowPinValidator;
 
+    private readonly AiCompareRowsProposalValidator $compareValidator;
+
     public function __construct(
         private readonly TableRequestValidator $requestValidator,
         ?AiRowPinProposalValidator $rowPinValidator = null,
+        ?AiCompareRowsProposalValidator $compareValidator = null,
     ) {
         $this->rowPinValidator = $rowPinValidator ?? new AiRowPinProposalValidator($this->requestValidator);
+        $this->compareValidator = $compareValidator ?? new AiCompareRowsProposalValidator($this->requestValidator);
     }
 
     /**
@@ -61,6 +66,7 @@ final class AiQueryProposalValidator
         string $mergeMode,
         Request $request,
         bool $cached = false,
+        ?AiCompareRowsSettings $compareSettings = null,
     ): AiQueryProposal {
         $ambiguities = $this->sanitizeAmbiguities($response->ambiguities);
         $droppedFields = [];
@@ -69,10 +75,17 @@ final class AiQueryProposalValidator
         $patch = [];
 
         if (! $schema->queryEnabled) {
+            $hasNonEmptyProposedState = false;
+
             foreach ($response->proposedState as $rawKey => $value) {
                 if ($value !== null && $value !== '' && $value !== []) {
                     $droppedFields[] = (string) $rawKey;
+                    $hasNonEmptyProposedState = true;
                 }
+            }
+
+            if ($hasNonEmptyProposedState) {
+                $droppedFields[] = 'proposed_state';
             }
         } else {
             $patch = $this->sanitizeQueryPatch($schema, $response->proposedState, $currentState, $mergeMode, $lookups, $droppedFields);
@@ -93,9 +106,24 @@ final class AiQueryProposalValidator
             );
         }
 
+        $effectiveCompareSettings = $schema->compareRowsEnabled
+            ? ($compareSettings ?? (new AiCompareRowsSettingsResolver)->resolve($table, $config, $request))
+            : null;
+
+        $compareRowsRule = $this->compareValidator->validate(
+            table: $table,
+            config: $config,
+            schema: $schema,
+            settings: $effectiveCompareSettings,
+            rawCompareRows: $response->proposedCompareRows,
+            request: $request,
+            droppedFields: $droppedFields,
+            ambiguities: $ambiguities,
+        );
+
         $droppedFields = array_values(array_unique($droppedFields));
 
-        if ($patch === [] && $rowPinRule === null) {
+        if ($patch === [] && $rowPinRule === null && $compareRowsRule === null) {
             throw AiProposalException::emptyProposal($ambiguities, $droppedFields);
         }
 
@@ -103,9 +131,12 @@ final class AiQueryProposalValidator
             ? $this->sanitizeBaseState($table, $config, $currentState, $request)
             : [];
 
-        $strictConfig = (clone $config)->strictApiValidation(true);
+        $hasAuxRule = $rowPinRule !== null || $compareRowsRule !== null;
 
-        if ($patch !== []) {
+        if ($patch === []) {
+            $validatedState = $this->validateBaseState($table, $config, $baseState, $request);
+        } else {
+            $strictConfig = (clone $config)->strictApiValidation(true);
             $validatedState = $this->validateIteratively(
                 table: $table,
                 strictConfig: $strictConfig,
@@ -115,10 +146,17 @@ final class AiQueryProposalValidator
                 request: $request,
                 droppedFields: $droppedFields,
                 ambiguities: $ambiguities,
-                hasRowPinRule: $rowPinRule !== null,
+                allowEmptyFallback: $hasAuxRule,
             );
-        } else {
-            $validatedState = $this->validateBaselineState($table, $config, $baseState, $request);
+
+            if ($patch === [] && $hasAuxRule) {
+                $validatedState = $this->validateBaseState(
+                    $table,
+                    $config,
+                    $this->sanitizeBaseState($table, $config, $currentState, $request),
+                    $request,
+                );
+            }
         }
 
         $appliedChips = $patch !== [] ? self::buildChipsForPatch($patch, $lookups) : [];
@@ -130,12 +168,13 @@ final class AiQueryProposalValidator
             appliedChips: $appliedChips,
             explanation: self::sanitizeText($response->explanation, 500),
             confidence: max(0.0, min(1.0, $response->confidence)),
-            ambiguities: $ambiguities,
+            ambiguities: array_values(array_unique($ambiguities)),
             droppedFields: array_values(array_unique($droppedFields)),
             cached: $cached,
             schemaHash: $schema->schemaHash,
             usage: $response->usage,
             rowPinRule: $rowPinRule,
+            compareRowsRule: $compareRowsRule,
         );
     }
 
@@ -153,34 +192,11 @@ final class AiQueryProposalValidator
      */
     public static function buildSchemaLookups(AiTableSchema $schema): array
     {
-        $filtersByKey = [];
-        $qbAllowedFields = [];
-
-        foreach ($schema->filters as $filterSchema) {
-            $fKey = is_string($filterSchema['key'] ?? null) ? $filterSchema['key'] : '';
-
-            if ($fKey === '') {
-                continue;
-            }
-
-            $filtersByKey[$fKey] = $filterSchema;
-
-            if (($filterSchema['type'] ?? null) === 'query_builder' && is_array($filterSchema['fields'] ?? null)) {
-                $allowed = [];
-
-                foreach ($filterSchema['fields'] as $fieldSchema) {
-                    if (is_array($fieldSchema) && is_string($fieldSchema['key'] ?? null)) {
-                        $allowed[$fieldSchema['key']] = true;
-                    }
-                }
-
-                $qbAllowedFields[$fKey] = $allowed;
-            }
-        }
+        $filterMaps = self::buildFilterSchemaMaps($schema);
 
         return [
-            'filtersByKey' => $filtersByKey,
-            'qbAllowedFields' => $qbAllowedFields,
+            'filtersByKey' => $filterMaps['filtersByKey'],
+            'qbAllowedFields' => $filterMaps['qbAllowedFields'],
             'sortableSet' => array_flip($schema->sortableColumns),
             'tabLabels' => self::mapLabels($schema->tabs),
             'presetLabels' => self::mapLabels($schema->filterPresets),
@@ -427,51 +443,22 @@ final class AiQueryProposalValidator
         }
 
         $currentFilters = is_array($currentState['filters'] ?? null) ? $currentState['filters'] : [];
-        $sanitizedFilters = [];
 
-        foreach ($value as $rawFilterKey => $filterValue) {
-            $filterKey = (string) $rawFilterKey;
-
-            if (self::isPrototypePollutionKey($filterKey) || (is_array($filterValue) && self::hasPrototypePollutionKeys($filterValue))) {
-                $droppedFields[] = "{$dropKey}.{$filterKey}";
-
-                continue;
-            }
-
-            if (! isset($filtersByKey[$filterKey])) {
-                $droppedFields[] = "{$dropKey}.{$filterKey}";
-
-                continue;
-            }
-
-            if (($filtersByKey[$filterKey]['type'] ?? null) === 'query_builder' && is_array($filterValue)) {
-                if (self::queryBuilderNodeHasDisallowedField($filterValue, $qbAllowedFields[$filterKey] ?? [])) {
-                    $droppedFields[] = "{$dropKey}.{$filterKey}";
-
-                    continue;
-                }
-            }
-
-            if ($filterValue === null || $filterValue === '' || $filterValue === []) {
-                $existingVal = $currentFilters[$filterKey] ?? null;
-
-                if ($mergeMode === 'merge' && $existingVal !== null && $existingVal !== '' && $existingVal !== []) {
-                    $sanitizedFilters[$filterKey] = null;
-                }
-
-                continue;
-            }
-
-            $sanitizedFilters[$filterKey] = $filterValue;
-        }
-
-        return $sanitizedFilters;
+        return self::sanitizeFilterPatch(
+            value: $value,
+            filtersByKey: $filtersByKey,
+            qbAllowedFields: $qbAllowedFields,
+            currentFilters: $currentFilters,
+            mergeMode: $mergeMode,
+            droppedFields: $droppedFields,
+            dropPrefix: $dropKey,
+        );
     }
 
     /**
      * @param  array<string, int>  $sortableSet
      * @param  list<string>  $droppedFields
-     * @return list<array{column: string, direction: string}>
+     * @return list<array{column: string, direction: 'asc'|'desc'}>
      */
     public static function sanitizeSortList(
         mixed $value,
@@ -486,50 +473,7 @@ final class AiQueryProposalValidator
             return [];
         }
 
-        $validSorts = [];
-        $seenCols = [];
-
-        foreach ($value as $entry) {
-            if (! is_array($entry)) {
-                $droppedFields[] = $dropKey;
-
-                continue;
-            }
-
-            $col = $entry['column'] ?? null;
-            $dir = $entry['direction'] ?? 'asc';
-
-            if (! is_string($col) || $col === '' || ! isset($sortableSet[$col])) {
-                $suffix = is_scalar($col) && (string) $col !== '' ? '.'.(string) $col : '';
-                $droppedFields[] = "{$dropKey}{$suffix}";
-
-                continue;
-            }
-
-            if (! is_string($dir) || ! in_array(strtolower($dir), ['asc', 'desc'], true)) {
-                $droppedFields[] = "{$dropKey}.{$col}";
-
-                continue;
-            }
-
-            if (isset($seenCols[$col])) {
-                continue;
-            }
-
-            if (count($validSorts) >= $maxSortColumns) {
-                $droppedFields[] = "{$dropKey}.{$col}";
-
-                continue;
-            }
-
-            $seenCols[$col] = true;
-            $validSorts[] = [
-                'column' => $col,
-                'direction' => strtolower($dir),
-            ];
-        }
-
-        return $validSorts;
+        return self::sanitizeSortClauses($value, $sortableSet, $maxSortColumns, $droppedFields, $dropKey);
     }
 
     /**
@@ -549,20 +493,7 @@ final class AiQueryProposalValidator
             return [];
         }
 
-        $validPresets = [];
-
-        foreach ($value as $presetKey) {
-            if (! is_string($presetKey) || ! isset($presetLabels[$presetKey])) {
-                $suffix = is_scalar($presetKey) && (string) $presetKey !== '' ? '.'.(string) $presetKey : '';
-                $droppedFields[] = "{$dropKey}{$suffix}";
-
-                continue;
-            }
-
-            $validPresets[] = $presetKey;
-        }
-
-        return array_values(array_unique($validPresets));
+        return self::sanitizeFilterPresets($value, $presetLabels, $droppedFields, $dropKey);
     }
 
     /**
@@ -613,8 +544,68 @@ final class AiQueryProposalValidator
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, mixed>  $baseState
+     * @param  array<string, mixed>  $patch
+     * @param  list<string>  $droppedFields
+     * @param  list<string>  $ambiguities
      */
-    private function validateBaselineState(
+    private function validateIteratively(
+        AbstractTable $table,
+        TableConfig $strictConfig,
+        array $baseState,
+        array &$patch,
+        string $mergeMode,
+        Request $request,
+        array &$droppedFields,
+        array $ambiguities,
+        bool $allowEmptyFallback = false,
+    ): TableQueryState {
+        $maxAttempts = 40;
+
+        for ($attempt = 0; $attempt < $maxAttempts; $attempt++) {
+            if ($patch === []) {
+                if ($allowEmptyFallback) {
+                    return $this->validateBaseState($table, $strictConfig, $baseState, $request);
+                }
+
+                throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
+            }
+
+            $candidate = $this->mergePatchOntoBase($baseState, $patch, $mergeMode);
+
+            try {
+                return $this->requestValidator->validateQueryStateArray($table, $strictConfig, $candidate, $request);
+            } catch (ValidationException $e) {
+                $changed = self::stripFailingFields($patch, $baseState, $e->errors(), $droppedFields);
+
+                if (! $changed) {
+                    foreach (array_keys($patch) as $remainingKey) {
+                        $droppedFields[] = $remainingKey;
+                    }
+                    $patch = [];
+
+                    if ($allowEmptyFallback) {
+                        return $this->validateBaseState($table, $strictConfig, $baseState, $request);
+                    }
+
+                    throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
+                }
+            }
+        }
+
+        if ($allowEmptyFallback) {
+            $patch = [];
+
+            return $this->validateBaseState($table, $strictConfig, $baseState, $request);
+        }
+
+        throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $baseState
+     */
+    private function validateBaseState(
         AbstractTable $table,
         TableConfig $config,
         array $baseState,
@@ -638,74 +629,39 @@ final class AiQueryProposalValidator
     }
 
     /**
-     * @param  AbstractTable<mixed>  $table
-     * @param  array<string, mixed>  $baseState
      * @param  array<string, mixed>  $patch
+     * @param  array<string, mixed>  $baseState
+     * @param  array<string, list<string>>  $errors
      * @param  list<string>  $droppedFields
-     * @param  list<string>  $ambiguities
+     *
+     * @internal
      */
-    private function validateIteratively(
-        AbstractTable $table,
-        TableConfig $strictConfig,
-        array $baseState,
+    public static function stripFailingFieldsFromPatch(
         array &$patch,
-        string $mergeMode,
-        Request $request,
+        array &$baseState,
+        array $errors,
         array &$droppedFields,
-        array $ambiguities,
-        bool $hasRowPinRule = false,
-    ): TableQueryState {
-        $maxAttempts = 40;
-
-        for ($attempt = 0; $attempt < $maxAttempts; $attempt++) {
-            if ($patch === []) {
-                if ($hasRowPinRule) {
-                    return $this->validateBaselineState($table, $strictConfig, $baseState, $request);
-                }
-
-                throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
-            }
-
-            $candidate = $this->mergePatchOntoBase($baseState, $patch, $mergeMode);
-
-            try {
-                return $this->requestValidator->validateQueryStateArray($table, $strictConfig, $candidate, $request);
-            } catch (ValidationException $e) {
-                $changed = self::stripFailingFieldsFromPatch($patch, $baseState, $e->errors(), $droppedFields);
-
-                if (! $changed) {
-                    foreach (array_keys($patch) as $remainingKey) {
-                        $droppedFields[] = $remainingKey;
-                    }
-                    $patch = [];
-
-                    if ($hasRowPinRule) {
-                        return $this->validateBaselineState($table, $strictConfig, $baseState, $request);
-                    }
-
-                    throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
-                }
-            }
-        }
-
-        if ($hasRowPinRule) {
-            $patch = [];
-
-            return $this->validateBaselineState($table, $strictConfig, $baseState, $request);
-        }
-
-        throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
+        string $dropPrefix = '',
+        string $filtersDropKey = 'filters',
+    ): bool {
+        return self::stripFailingFields($patch, $baseState, $errors, $droppedFields, $dropPrefix, $filtersDropKey);
     }
 
     /**
-     * Strip failing fields from an AI patch (or base state) so valid sibling fields survive.
+     * Strip failing fields from the AI patch (or base state) so valid sibling fields survive.
+     *
+     * Specific field errors (e.g. filters.currency, sort.1, search) run first; aggregate collection
+     * errors (e.g. maxFilterCount on "filters" or maxItems on "sort") only run when no specific
+     * error was stripped in that round so an invalid sibling never evicts a valid filter or sort.
      *
      * @param  array<string, mixed>  $patch
      * @param  array<string, mixed>  $baseState
      * @param  array<string, list<string>>  $errors
      * @param  list<string>  $droppedFields
+     *
+     * @internal
      */
-    public static function stripFailingFieldsFromPatch(
+    public static function stripFailingFields(
         array &$patch,
         array &$baseState,
         array $errors,
@@ -810,7 +766,8 @@ final class AiQueryProposalValidator
 
             if (array_key_exists($rootKey, $patch)) {
                 unset($patch[$rootKey]);
-                $droppedFields[] = "{$dropPrefix}{$rootKey}";
+                $dropKey = $rootKey === 'filters' ? $filtersDropKey : $rootKey;
+                $droppedFields[] = "{$dropPrefix}{$dropKey}";
                 $changed = true;
 
                 continue;
@@ -1123,8 +1080,10 @@ final class AiQueryProposalValidator
 
     /**
      * @param  array<string, mixed>  $schema
+     *
+     * @internal
      */
-    private static function formatFilterChipValue(array $schema, mixed $value): string
+    public static function formatFilterChipValue(array $schema, mixed $value): string
     {
         if ($value === null || $value === '' || $value === []) {
             return 'Cleared';
@@ -1270,10 +1229,204 @@ final class AiQueryProposalValidator
     }
 
     /**
+     * @return array{
+     *     filtersByKey: array<string, array<string, mixed>>,
+     *     qbAllowedFields: array<string, array<string, true>>,
+     * }
+     *
+     * @internal
+     */
+    public static function buildFilterSchemaMaps(AiTableSchema $schema): array
+    {
+        $filtersByKey = [];
+        $qbAllowedFields = [];
+
+        foreach ($schema->filters as $filterSchema) {
+            $fKey = is_string($filterSchema['key'] ?? null) ? $filterSchema['key'] : '';
+
+            if ($fKey === '') {
+                continue;
+            }
+
+            $filtersByKey[$fKey] = $filterSchema;
+
+            if (($filterSchema['type'] ?? null) === 'query_builder' && is_array($filterSchema['fields'] ?? null)) {
+                $allowed = [];
+
+                foreach ($filterSchema['fields'] as $fieldSchema) {
+                    if (is_array($fieldSchema) && is_string($fieldSchema['key'] ?? null)) {
+                        $allowed[$fieldSchema['key']] = true;
+                    }
+                }
+
+                $qbAllowedFields[$fKey] = $allowed;
+            }
+        }
+
+        return [
+            'filtersByKey' => $filtersByKey,
+            'qbAllowedFields' => $qbAllowedFields,
+        ];
+    }
+
+    /**
+     * @param  array<mixed>  $value
+     * @param  array<string, array<string, mixed>>  $filtersByKey
+     * @param  array<string, array<string, true>>  $qbAllowedFields
+     * @param  array<string, mixed>  $currentFilters
+     * @param  list<string>  $droppedFields
+     * @return array<string, mixed>
+     *
+     * @internal
+     */
+    public static function sanitizeFilterPatch(
+        array $value,
+        array $filtersByKey,
+        array $qbAllowedFields,
+        array $currentFilters,
+        string $mergeMode,
+        array &$droppedFields,
+        string $dropPrefix = 'filters',
+    ): array {
+        $sanitizedFilters = [];
+
+        foreach ($value as $rawFilterKey => $filterValue) {
+            $filterKey = (string) $rawFilterKey;
+
+            if (self::isPrototypePollutionKey($filterKey) || (is_array($filterValue) && self::hasPrototypePollutionKeys($filterValue))) {
+                $droppedFields[] = "{$dropPrefix}.{$filterKey}";
+
+                continue;
+            }
+
+            if (! isset($filtersByKey[$filterKey])) {
+                $droppedFields[] = "{$dropPrefix}.{$filterKey}";
+
+                continue;
+            }
+
+            if (($filtersByKey[$filterKey]['type'] ?? null) === 'query_builder' && is_array($filterValue)) {
+                if (self::queryBuilderNodeHasDisallowedField($filterValue, $qbAllowedFields[$filterKey] ?? [])) {
+                    $droppedFields[] = "{$dropPrefix}.{$filterKey}";
+
+                    continue;
+                }
+            }
+
+            if ($filterValue === null || $filterValue === '' || $filterValue === []) {
+                $existingVal = $currentFilters[$filterKey] ?? null;
+
+                if ($mergeMode === 'merge' && $existingVal !== null && $existingVal !== '' && $existingVal !== []) {
+                    $sanitizedFilters[$filterKey] = null;
+                }
+
+                continue;
+            }
+
+            $sanitizedFilters[$filterKey] = $filterValue;
+        }
+
+        return $sanitizedFilters;
+    }
+
+    /**
+     * @param  array<mixed>  $value
+     * @param  array<string, int>  $sortableSet
+     * @param  list<string>  $droppedFields
+     * @return list<array{column: string, direction: 'asc'|'desc'}>
+     *
+     * @internal
+     */
+    public static function sanitizeSortClauses(
+        array $value,
+        array $sortableSet,
+        int $maxSortColumns,
+        array &$droppedFields,
+        string $dropPrefix = 'sort',
+    ): array {
+        $validSorts = [];
+        $seenCols = [];
+
+        foreach ($value as $entry) {
+            if (! is_array($entry)) {
+                $droppedFields[] = $dropPrefix;
+
+                continue;
+            }
+
+            $col = $entry['column'] ?? null;
+            $dir = $entry['direction'] ?? 'asc';
+
+            if (! is_string($col) || $col === '' || ! isset($sortableSet[$col])) {
+                $suffix = is_scalar($col) && (string) $col !== '' ? '.'.(string) $col : '';
+                $droppedFields[] = "{$dropPrefix}{$suffix}";
+
+                continue;
+            }
+
+            if (! is_string($dir) || ! in_array(strtolower($dir), ['asc', 'desc'], true)) {
+                $droppedFields[] = "{$dropPrefix}.{$col}";
+
+                continue;
+            }
+
+            if (isset($seenCols[$col])) {
+                continue;
+            }
+
+            if (count($validSorts) >= $maxSortColumns) {
+                $droppedFields[] = "{$dropPrefix}.{$col}";
+
+                continue;
+            }
+
+            $seenCols[$col] = true;
+            $validSorts[] = [
+                'column' => $col,
+                'direction' => strtolower($dir) === 'desc' ? 'desc' : 'asc',
+            ];
+        }
+
+        return $validSorts;
+    }
+
+    /**
+     * @param  array<mixed>  $value
+     * @param  array<string, string>  $presetLabels
+     * @param  list<string>  $droppedFields
+     * @return list<string>
+     *
+     * @internal
+     */
+    public static function sanitizeFilterPresets(
+        array $value,
+        array $presetLabels,
+        array &$droppedFields,
+        string $dropPrefix = 'filter_presets',
+    ): array {
+        $validPresets = [];
+
+        foreach ($value as $presetKey) {
+            if (! is_string($presetKey) || ! isset($presetLabels[$presetKey])) {
+                $suffix = is_scalar($presetKey) && (string) $presetKey !== '' ? '.'.(string) $presetKey : '';
+                $droppedFields[] = "{$dropPrefix}{$suffix}";
+
+                continue;
+            }
+
+            $validPresets[] = $presetKey;
+        }
+
+        return array_values(array_unique($validPresets));
+    }
+
+    /**
      * @param  list<array<string, mixed>>  $items
      * @return array<string, string>
+     *
+     * @internal
      */
-    private static function mapLabels(array $items): array
+    public static function mapLabels(array $items): array
     {
         $map = [];
 
@@ -1320,6 +1473,9 @@ final class AiQueryProposalValidator
         return mb_substr($clean, 0, $maxLength);
     }
 
+    /**
+     * @internal
+     */
     public static function stripControlBytes(string $value): string
     {
         $cleaned = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u', '', $value);
@@ -1331,6 +1487,9 @@ final class AiQueryProposalValidator
         return (string) $cleaned;
     }
 
+    /**
+     * @internal
+     */
     public static function isPrototypePollutionKey(mixed $key): bool
     {
         return is_string($key) && in_array($key, ['__proto__', 'constructor', 'prototype'], true);
@@ -1338,6 +1497,8 @@ final class AiQueryProposalValidator
 
     /**
      * @param  array<mixed>  $data
+     *
+     * @internal
      */
     public static function hasPrototypePollutionKeys(array $data): bool
     {

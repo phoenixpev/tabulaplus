@@ -137,6 +137,7 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_summarize: false,
         ai_import_assist: false,
         ai_pin_rows: false,
+        ai_compare_rows: false,
     }
 }
 
@@ -147,6 +148,9 @@ function createDefaultAiSchema(): TableAiSchema {
         import_assist: false,
         pin_rows: false,
         pin_rows_max: 10,
+        compare_rows: false,
+        compare_rows_min: 2,
+        compare_rows_max: 4,
         max_prompt_length: 500,
         merge_mode: 'merge',
         example_prompts: [],

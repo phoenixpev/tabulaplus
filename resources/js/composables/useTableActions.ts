@@ -25,6 +25,7 @@ import { useStatusPoller } from './useStatusPoller'
 import type {
     ActionToastItem,
     ActionToastTone,
+    CompareModalOpenOptions,
     FrontendActionEvent,
     ManagedModalState,
     PendingActionDialogState,
@@ -202,7 +203,11 @@ export interface UseTableActionsReturn<
     submitQuickCreate: () => Promise<boolean>
     resetQuickCreate: (options?: { restorePrefill?: boolean | undefined }) => void
     compareModalRows: Readonly<Ref<readonly TableRow<TCells>[] | null>>
-    openCompareModal: (rows?: readonly TableRow<TCells>[]) => void
+    compareModalOptions: Readonly<Ref<CompareModalOpenOptions | null>>
+    openCompareModal: (
+        rows?: readonly TableRow<TCells>[],
+        options?: CompareModalOpenOptions,
+    ) => void
     closeCompareModal: () => void
 }
 
@@ -269,6 +274,7 @@ export function useTableActions<
     const isCreatingRow = shallowRef(false)
 
     const compareModalRows = shallowRef<readonly TableRow<TCells>[] | null>(null)
+    const compareModalOptions = shallowRef<CompareModalOpenOptions | null>(null)
     const printIframes = new Set<HTMLIFrameElement>()
 
     function clearPrintIframes(): void {
@@ -1098,16 +1104,45 @@ export function useTableActions<
         bulkActionBatch.value = null
     }
 
-    function openCompareModal(targetRows?: readonly TableRow<TCells>[]): void {
+    function openCompareModal(
+        targetRows?: readonly TableRow<TCells>[],
+        modalOptions?: CompareModalOpenOptions,
+    ): void {
         const source = targetRows ? [...targetRows] : [...selectedRowsOnPage.value]
         if (source.length === 0) {
             return
         }
-        compareModalRows.value = source.slice(0, 4)
+        const rawMax = modalOptions?.maxRows
+        const resolvedMax =
+            typeof rawMax === 'number' && Number.isFinite(rawMax)
+                ? Math.max(2, Math.min(6, Math.trunc(rawMax)))
+                : 4
+        compareModalOptions.value = modalOptions ? { ...modalOptions } : null
+        compareModalRows.value = source.slice(0, resolvedMax)
     }
 
     function closeCompareModal(): void {
         compareModalRows.value = null
+        compareModalOptions.value = null
+    }
+
+    function openCompareFromPayload(
+        candidateRows: readonly TableRow<TCells>[],
+        payload: Record<string, unknown>,
+    ): void {
+        const minRows = Math.max(2, Number(payload['min_rows'] ?? 2) || 2)
+        const maxRows = Math.max(minRows, Math.min(6, Number(payload['max_rows'] ?? 4) || 4))
+        if (candidateRows.length < minRows) {
+            return
+        }
+        const compareColumns = Array.isArray(payload['compare_columns'])
+            ? payload['compare_columns'].filter((col): col is string => typeof col === 'string')
+            : null
+        openCompareModal(candidateRows, {
+            highlightDifferencesOnly: Boolean(payload['differences_only']),
+            compareColumns,
+            maxRows,
+        })
     }
 
     async function runBuiltInFrontendAction(
@@ -1253,15 +1288,11 @@ export function useTableActions<
         }
 
         if (eventName === 'tabula:compare-rows' || eventName === 'compare-rows') {
-            const minRows = Math.max(2, Number(event.data['min_rows'] ?? 2) || 2)
-            const maxRows = Math.max(minRows, Number(event.data['max_rows'] ?? 4) || 4)
             const candidateRows =
                 event.selectedRows && event.selectedRows.length > 0
                     ? event.selectedRows
                     : selectedRowsOnPage.value
-            if (candidateRows.length >= minRows) {
-                compareModalRows.value = candidateRows.slice(0, maxRows)
-            }
+            openCompareFromPayload(candidateRows, event.data)
         }
     }
 
@@ -1396,6 +1427,10 @@ export function useTableActions<
         const baseProps: Record<string, unknown> = {
             ...(action.modal.props ?? {}),
             ...(rowMeta?.props ?? {}),
+        }
+        if (action.modal.component === 'tabula:compare-rows') {
+            openCompareFromPayload(selectedRowsOnPage.value, baseProps)
+            return
         }
         const presentation = action.modal.presentation ?? 'modal'
         const drawerWidth = action.modal.drawer_width ?? 'lg'
@@ -1996,6 +2031,7 @@ export function useTableActions<
         submitQuickCreate,
         resetQuickCreate,
         compareModalRows: compareModalRows as Readonly<Ref<readonly TableRow<TCells>[] | null>>,
+        compareModalOptions: compareModalOptions as Readonly<Ref<CompareModalOpenOptions | null>>,
         openCompareModal,
         closeCompareModal,
     }
