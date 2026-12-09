@@ -71,6 +71,7 @@ export interface TableCapabilities {
     ai_query?: boolean | undefined
     ai_summarize?: boolean | undefined
     ai_import_assist?: boolean | undefined
+    ai_multi_turn?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -469,6 +470,8 @@ export interface TableAiSchema {
     merge_mode: 'merge' | 'replace'
     example_prompts: string[]
     allow_row_sample: boolean
+    multi_turn?: boolean | undefined
+    max_turns?: number | undefined
 }
 
 export interface TableSchema {

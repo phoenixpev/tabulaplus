@@ -16,6 +16,10 @@ use Tabula\Support\ContainerConfig;
  */
 class AiConfig
 {
+    public const int DEFAULT_MAX_TURNS = 5;
+
+    public const int MAX_ALLOWED_TURNS = 10;
+
     protected ?string $driver = null;
 
     protected bool $query = true;
@@ -23,6 +27,10 @@ class AiConfig
     protected bool $summarize = false;
 
     protected bool $importAssist = false;
+
+    protected bool $multiTurn = false;
+
+    protected int $maxTurns = self::DEFAULT_MAX_TURNS;
 
     protected bool|Closure $authorize = true;
 
@@ -92,6 +100,11 @@ class AiConfig
                 $this->maxOutputTokens = max(128, min(4096, (int) $maxTokens));
             }
 
+            $defaultMaxTurns = $repo->get('tabula.ai.multi_turn_max_turns', self::DEFAULT_MAX_TURNS);
+            if (is_numeric($defaultMaxTurns)) {
+                $this->maxTurns = max(1, min(self::MAX_ALLOWED_TURNS, (int) $defaultMaxTurns));
+            }
+
             $cacheTtl = $repo->get('tabula.ai.cache_ttl_seconds', 300);
             if (is_numeric($cacheTtl)) {
                 $this->cacheTtlSeconds = max(0, (int) $cacheTtl);
@@ -146,6 +159,17 @@ class AiConfig
     public function importAssist(bool $enabled = true): static
     {
         $this->importAssist = $enabled;
+
+        return $this;
+    }
+
+    public function multiTurn(bool $enabled = true, ?int $maxTurns = null): static
+    {
+        $this->multiTurn = $enabled;
+
+        if ($maxTurns !== null) {
+            $this->maxTurns = max(1, min(self::MAX_ALLOWED_TURNS, $maxTurns));
+        }
 
         return $this;
     }
@@ -364,6 +388,16 @@ class AiConfig
     public function allowsImportAssist(): bool
     {
         return $this->importAssist;
+    }
+
+    public function allowsMultiTurn(): bool
+    {
+        return $this->multiTurn;
+    }
+
+    public function getMaxTurns(): int
+    {
+        return $this->maxTurns;
     }
 
     public function isCapabilityEnabled(string $capability): bool

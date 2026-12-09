@@ -291,6 +291,24 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this;
     }
 
+    public function assertHistoryTurnCount(int $expectedCount): self
+    {
+        $last = $this->lastQueryRequest();
+        Assert::assertNotNull($last, 'Expected at least one AI query request to be recorded.');
+        Assert::assertCount($expectedCount, $last->history, "Expected {$expectedCount} history turns on last AI query request.");
+
+        return $this;
+    }
+
+    public function assertNoHistorySent(): self
+    {
+        foreach ($this->recordedQueries as $queryRequest) {
+            Assert::assertSame([], $queryRequest->history, 'Expected zero conversation history turns to be sent to AI driver.');
+        }
+
+        return $this;
+    }
+
     private function throwIfFailing(string $capability): void
     {
         if (isset($this->capabilityFailures[$capability])) {

@@ -10,6 +10,7 @@ use Illuminate\Routing\Router;
 use Illuminate\Support\ServiceProvider;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\UndoTokenStore;
+use Tabula\Ai\AiHistorySanitizer;
 use Tabula\Ai\AiManager;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\AiSchemaSanitizer;
@@ -215,6 +216,13 @@ final class TabulaServiceProvider extends ServiceProvider
         );
 
         $this->app->singleton(
+            AiHistorySanitizer::class,
+            static fn (Container $app): AiHistorySanitizer => new AiHistorySanitizer(
+                $app->make(AiQueryProposalValidator::class),
+            ),
+        );
+
+        $this->app->singleton(
             TableAiService::class,
             static fn (Container $app): TableAiService => new TableAiService(
                 $app->make(AiManager::class),
@@ -225,6 +233,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(ImportPreviewService::class),
                 $app->make(ActorResolver::class),
                 $app->make(PreferenceManager::class),
+                $app->make(AiHistorySanitizer::class),
             ),
         );
     }

@@ -6,6 +6,7 @@ namespace Tabula\Http\Controllers;
 
 use Closure;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Container\Container;
 use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -15,6 +16,8 @@ use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Ai\AiConfig;
+use Tabula\Ai\AiHistorySanitizer;
+use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\TableAiService;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
@@ -34,6 +37,7 @@ final class TableAiController
     public function __construct(
         private readonly TableRouteRegistry $registry,
         private readonly TableAiService $aiService,
+        private readonly ?AiHistorySanitizer $historySanitizer = null,
     ) {}
 
     public function query(Request $request): Response|Responsable
@@ -78,6 +82,15 @@ final class TableAiController
             $state = is_array($validated['state'] ?? null) ? $validated['state'] : [];
             $mergeMode = is_string($validated['merge_mode'] ?? null) ? $validated['merge_mode'] : null;
 
+            $rawHistory = [];
+
+            if ($aiConfig->allowsMultiTurn() && $request->has('history')) {
+                $submittedHistory = $request->input('history');
+                $this->resolveHistorySanitizer()->validateRawHistoryPayload($submittedHistory, $aiConfig);
+                /** @var array<mixed> $submittedHistory */
+                $rawHistory = $submittedHistory;
+            }
+
             $proposal = $this->aiService->query(
                 table: $table,
                 config: $config,
@@ -86,6 +99,7 @@ final class TableAiController
                 rawPrompt: (string) $validated['prompt'],
                 rawCurrentState: $state,
                 mergeMode: $mergeMode,
+                rawHistory: $rawHistory,
             );
 
             return response()->json($proposal->toArray());
@@ -219,6 +233,21 @@ final class TableAiController
         } catch (AuthorizationException) {
             return $this->aiUnauthorizedResponse();
         }
+    }
+
+    private function resolveHistorySanitizer(): AiHistorySanitizer
+    {
+        if ($this->historySanitizer !== null) {
+            return $this->historySanitizer;
+        }
+
+        $container = Container::getInstance();
+
+        if ($container->bound(AiHistorySanitizer::class)) {
+            return $container->make(AiHistorySanitizer::class);
+        }
+
+        return new AiHistorySanitizer($container->make(AiQueryProposalValidator::class));
     }
 
     private function aiNotFoundResponse(): JsonResponse

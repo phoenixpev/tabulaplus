@@ -745,10 +745,17 @@ export interface ImportStatusResponse {
     error: string | null
 }
 
+export interface AiConversationTurnWire {
+    prompt: string
+    applied_explanation: string
+    applied_patch: AiQueryPatch
+}
+
 export interface AiQueryRequestPayload {
     prompt: string
     state: Partial<TableQueryState>
     merge_mode?: 'merge' | 'replace' | undefined
+    history?: AiConversationTurnWire[] | undefined
 }
 
 export interface AiProposedChip {

@@ -40,8 +40,9 @@ Shipping data tables to production requires airtight row-level tenancy isolation
 ### AI Assistant Privacy & Proposal Validation
 
 - **Sensitivity-Stripped Schema (`AiSchemaSanitizer`):** Strips `MaskedTextCell` columns, `AiConfig::excludeColumns()` / `excludeFilters()`, unauthorized columns/filters/tabs/groups/viewModes, and sensitive targets before calling any `TableAiDriver`. Summarization sends aggregate metrics only (`AiAggregateSnapshot`) unless `allowRowSample()` is enabled; import assist sends headers and column metadata unless `allowImportSampleValues()` is enabled.
-- **Strict Proposal Validation (`AiQueryProposalValidator`):** Rejects prototype-pollution keys (`__proto__`, `constructor`, `prototype`), restricts top-level keys to allowed `TableQueryState` patch fields (`search`, `filters`, `sort`, `tab`, `filter_presets`, `group_by`, `mode`, `date_start`, `date_end`, `date_period`, `per_page`), validates through `TableRequestValidator`, records hallucinated/dropped keys in `dropped_fields`, returns HTTP `422` (`ai_proposal_empty`) when no valid state survives, and scrubs bearer/API keys, stack traces, and filesystem paths in `AiProposalException::driverError()` (`502 ai_driver_error`).
-- **Signed Public Embeds:** `TablePayloadSerializer::stripPayloadForEmbed()` clears `schema.ai`, `capabilities.ai_*`, and `endpoints.ai_*` on read-only embeds.
+- **Strict Proposal Validation (`AiQueryProposalValidator`):** Rejects prototype-pollution keys (`__proto__`, `constructor`, `prototype`), restricts top-level keys to allowed `TableQueryState` patch fields (`search`, `filters`, `sort`, `tab`, `filter_presets`, `group_by`, `mode`, `date_start`, `date_end`, `date_period`, `per_page`), reconstructs structured filter values strictly from the active schema (stripping arbitrary nested keys such as raw `rows`), validates through `TableRequestValidator`, records hallucinated/dropped keys in `dropped_fields`, returns HTTP `422` (`ai_proposal_empty`) when no valid state survives, and scrubs bearer/API keys, stack traces, and filesystem paths in `AiProposalException::driverError()` (`502 ai_driver_error`).
+- **Stateless Multi-Turn History Sanitization (`AiHistorySanitizer`):** When `AiConfig::multiTurn()` is disabled (default), `TableAiController` ignores client-supplied `history` with zero overhead. When enabled, `TableAiController` fails fast with HTTP `422` (`validation_failed`) before schema generation, cache lookup, quota checks, or AI driver invocation if `history` exceeds `maxTurns` (`1..10`), `16,384` raw bytes, `applied_patch` nesting depth `6`, or prompt (`<= maxPromptLength`) / explanation (`<= 500`) bounds; `AiHistorySanitizer` strips control bytes, collapses line breaks, trims normalized history to `<= 12,000` bytes (oldest-first), re-validates every `applied_patch` via `AiQueryProposalValidator::sanitizePatchForContext()`, drops empty-patch turns, and hashes canonical sorted turns (`history_hash`) for Octane-safe cache isolation.
+- **Signed Public Embeds:** `TablePayloadSerializer::stripPayloadForEmbed()` clears `schema.ai`, `capabilities.ai_*` (including `ai_multi_turn`), and `endpoints.ai_*` on read-only embeds.
 
 ---
 
@@ -63,7 +64,7 @@ $config->guardrails(function ($guardrails): void {
 
 ## Observability & Laravel Pulse
 
-When `config('tabula.observability.events')` is `true`, Tabula dispatches typed events across reads, mutations, reveals, exports, and AI executions (`TableQueryExecuted`, `TableComponentInteracted`, `TableSensitiveValueRevealed`, `TableActionExecuted`, `TableExportRequested`, `TableExportCompleted`, `TableExportFailed`, `TableExportDownloaded`, `TableAiQueryExecuted` — logging `promptHash` and `AiTokenUsage` without storing raw prompt text).
+When `config('tabula.observability.events')` is `true`, Tabula dispatches typed events across reads, mutations, reveals, exports, and AI executions (`TableQueryExecuted`, `TableComponentInteracted`, `TableSensitiveValueRevealed`, `TableActionExecuted`, `TableExportRequested`, `TableExportCompleted`, `TableExportFailed`, `TableExportDownloaded`, `TableAiQueryExecuted` — logging `promptHash`, `historyTurnCount`, and `AiTokenUsage` without storing raw prompt text).
 - `SlowTableLogger` writes structured warnings when queries exceed `slow_threshold_ms` (default `500`).
 - Enable `tabula.observability.pulse` (`true`) to record per-table latency histograms and slow-query samples into Laravel Pulse via `TablePerformanceRecorder`.
 
@@ -164,7 +165,7 @@ $fake->assertNoRowDataSent()
     ->assertColumnExcludedFromSchema('internal_cost_cents');
 ```
 
-Use `respondWithImportAssist(...)`, `failWith(...)`, `assertNoImportSampleValuesSent()`, and `assertFilterExcludedFromSchema()` to test error paths and sanitization rules.
+Use `respondWithImportAssist(...)`, `failWith(...)`, `assertNoImportSampleValuesSent()`, `assertFilterExcludedFromSchema()`, `assertHistoryTurnCount()`, and `assertNoHistorySent()` to test error paths, multi-turn history forwarding, and sanitization rules.
 
 ### Frontend Unit & Component Tests (`@tabula/testing`)
 

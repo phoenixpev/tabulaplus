@@ -48,6 +48,7 @@ import type { TableHttpClient, TableTransport } from './transport'
 import type {
     ActionResult,
     AiImportAssistResponse,
+    AiQueryPatch,
     AiQueryProposalResponse,
     AiSummaryResponse,
     BatchComponentInteractionItem,
@@ -210,6 +211,7 @@ export interface DataTableUiClasses {
     compareModal?: string | undefined
     aiBar?: string | undefined
     aiProposal?: string | undefined
+    aiThread?: string | undefined
     aiSummaryDrawer?: string | undefined
 }
 
@@ -519,16 +521,29 @@ export interface UseTableAiOptions {
     onError?: ((error: Error) => void) | undefined
 }
 
+export interface AiConversationTurnEntry {
+    id: string
+    prompt: string
+    applied_explanation: string
+    applied_patch: AiQueryPatch
+    previous_state: TableQueryState
+    applied_at: number
+}
+
 export interface UseTableAiReturn {
     canQuery: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
+    canMultiTurn: ComputedRef<boolean>
+    maxTurns: ComputedRef<number>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse | null>>
     excludedChipKeys: Readonly<Ref<ReadonlySet<string>>>
     previousStateSnapshot: Readonly<Ref<TableQueryState | null>>
     lastAppliedExplanation: Readonly<Ref<string | null>>
+    conversationHistory: Readonly<Ref<readonly AiConversationTurnEntry[]>>
+    turnCount: ComputedRef<number>
     queryError: Readonly<Ref<string | null>>
     queryErrorDetail: Readonly<Ref<string | null>>
     summaryStatus: Readonly<Ref<AiAsyncStatus>>
@@ -548,6 +563,8 @@ export interface UseTableAiReturn {
     applyAiProposal: () => void
     discardAiProposal: () => void
     undoLastAiQuery: () => void
+    stepBackToTurn: (turnIndex: number) => void
+    resetConversation: (options?: { restoreInitialState?: boolean | undefined }) => void
     requestAiSummary: (focusPrompt?: string) => Promise<AiSummaryResponse | null>
     clearAiSummary: () => void
     requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
