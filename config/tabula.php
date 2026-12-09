@@ -259,6 +259,9 @@ return [
         'cache_ttl_seconds' => 300,
         'summary_cache_ttl_seconds' => 120,
         'daily_limit' => null,
+        'multi_language' => false,
+        'response_locale_mode' => 'table_locale',
+        'allowed_response_locales' => [],
         'drivers' => [
             'null' => [],
             'array' => [],

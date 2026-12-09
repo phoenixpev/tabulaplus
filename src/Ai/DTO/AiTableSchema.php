@@ -21,6 +21,7 @@ final readonly class AiTableSchema
      * @param  list<array{key: string, label: string}>  $groupByOptions
      * @param  list<array{key: string, label: string}>  $viewModes
      * @param  list<int>  $perPageOptions
+     * @param  list<string>  $allowedResponseLocales
      */
     public function __construct(
         public string $tableName,
@@ -41,6 +42,10 @@ final readonly class AiTableSchema
         public array $viewModes,
         public array $perPageOptions,
         public ?string $systemContext = null,
+        public bool $multiLanguageEnabled = false,
+        public string $responseLocaleMode = 'table_locale',
+        public array $allowedResponseLocales = [],
+        public string $tableDirection = 'ltr',
     ) {}
 
     /**
@@ -48,7 +53,7 @@ final readonly class AiTableSchema
      */
     public function toArray(): array
     {
-        return [
+        $data = [
             'table_name' => $this->tableName,
             'schema_hash' => $this->schemaHash,
             'locale' => $this->locale,
@@ -68,6 +73,17 @@ final readonly class AiTableSchema
             'per_page_options' => $this->perPageOptions,
             'system_context' => $this->systemContext,
         ];
+
+        if ($this->multiLanguageEnabled) {
+            $data['multi_language'] = [
+                'enabled' => true,
+                'response_locale_mode' => $this->responseLocaleMode,
+                'allowed_response_locales' => $this->allowedResponseLocales,
+                'table_dir' => $this->tableDirection,
+            ];
+        }
+
+        return $data;
     }
 
     /**
@@ -199,35 +215,53 @@ final readonly class AiTableSchema
             'enum' => [...DateWindowResolver::PERIODS, null],
         ];
 
+        $required = ['explanation', 'proposed_state', 'confidence', 'ambiguities'];
+        $rootProperties = [
+            'explanation' => [
+                'type' => 'string',
+                'maxLength' => 500,
+            ],
+            'proposed_state' => [
+                'type' => 'object',
+                'description' => 'Target table state patch implementing every filter, sort, search, tab, group_by, mode, or per_page mentioned in explanation; in merge mode, include only fields requested by the user.',
+                'additionalProperties' => false,
+                'properties' => $proposedStateProps === [] ? new stdClass : $proposedStateProps,
+            ],
+            'confidence' => [
+                'type' => 'number',
+                'minimum' => 0,
+                'maximum' => 1,
+            ],
+            'ambiguities' => [
+                'type' => 'array',
+                'items' => [
+                    'type' => 'string',
+                    'maxLength' => 240,
+                ],
+            ],
+        ];
+
+        if ($this->multiLanguageEnabled) {
+            $responseLocaleSchema = [
+                'type' => 'string',
+                'description' => 'BCP-47 language tag (e.g. "en", "es", "fr", "ja", "ar", "he") of the language used in explanation and ambiguities.',
+                'maxLength' => 35,
+            ];
+
+            if ($this->allowedResponseLocales !== []) {
+                $responseLocaleSchema['enum'] = $this->allowedResponseLocales;
+            }
+
+            $rootProperties['response_locale'] = $responseLocaleSchema;
+            $required[] = 'response_locale';
+        }
+
         return [
             '$schema' => 'https://json-schema.org/draft/2020-12/schema',
             'type' => 'object',
             'additionalProperties' => false,
-            'required' => ['explanation', 'proposed_state', 'confidence', 'ambiguities'],
-            'properties' => [
-                'explanation' => [
-                    'type' => 'string',
-                    'maxLength' => 500,
-                ],
-                'proposed_state' => [
-                    'type' => 'object',
-                    'description' => 'Target table state patch implementing every filter, sort, search, tab, group_by, mode, or per_page mentioned in explanation; in merge mode, include only fields requested by the user.',
-                    'additionalProperties' => false,
-                    'properties' => $proposedStateProps === [] ? new stdClass : $proposedStateProps,
-                ],
-                'confidence' => [
-                    'type' => 'number',
-                    'minimum' => 0,
-                    'maximum' => 1,
-                ],
-                'ambiguities' => [
-                    'type' => 'array',
-                    'items' => [
-                        'type' => 'string',
-                        'maxLength' => 240,
-                    ],
-                ],
-            ],
+            'required' => $required,
+            'properties' => $rootProperties,
         ];
     }
 

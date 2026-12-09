@@ -533,6 +533,7 @@ final class TablePayloadSerializer
                     'ai_query' => false,
                     'ai_summarize' => false,
                     'ai_import_assist' => false,
+                    'ai_multi_language' => false,
                 ]);
             }
 
@@ -930,6 +931,7 @@ final class TablePayloadSerializer
         $aiQueryEnabled = false;
         $aiSummarizeEnabled = false;
         $aiImportAssistEnabled = false;
+        $aiMultiLanguageEnabled = false;
         $aiSchema = null;
 
         if ($aiConfig instanceof AiConfig) {
@@ -938,15 +940,21 @@ final class TablePayloadSerializer
             $aiImportAssistEnabled = $importsEnabled && $aiConfig->allowsImportAssist() && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
 
             if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled) {
+                $aiMultiLanguageEnabled = $aiConfig->allowsMultiLanguage();
                 $aiSchema = [
                     'query' => $aiQueryEnabled,
                     'summarize' => $aiSummarizeEnabled,
                     'import_assist' => $aiImportAssistEnabled,
+                    'multi_language' => $aiMultiLanguageEnabled,
                     'max_prompt_length' => $aiConfig->getMaxPromptLength(),
                     'merge_mode' => $aiConfig->getMergeMode(),
                     'example_prompts' => $aiConfig->getExamplePrompts(),
                     'allow_row_sample' => $aiConfig->allowsRowSample(),
                 ];
+
+                if ($aiMultiLanguageEnabled) {
+                    $aiSchema['response_locale_mode'] = $aiConfig->getResponseLocaleMode();
+                }
             }
         }
 
@@ -1068,6 +1076,7 @@ final class TablePayloadSerializer
                 'ai_query' => $aiQueryEnabled,
                 'ai_summarize' => $aiSummarizeEnabled,
                 'ai_import_assist' => $aiImportAssistEnabled,
+                'ai_multi_language' => $aiMultiLanguageEnabled,
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',
