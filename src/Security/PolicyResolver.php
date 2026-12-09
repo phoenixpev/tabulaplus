@@ -19,6 +19,7 @@ use ReflectionUnionType;
 use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\QuickCreateConfig;
+use Tabula\Ai\AiConfig;
 use Tabula\Columns\Column;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
@@ -412,6 +413,53 @@ final class PolicyResolver
         return $importConfig->isAuthorized($request);
     }
 
+    public static function authorizeAi(
+        AiConfig $aiConfig,
+        string $capability,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if (! $aiConfig->isCapabilityEnabled($capability)) {
+            return false;
+        }
+
+        if ($capability === 'import_assist') {
+            $importConfig = $table->import();
+
+            if (! $importConfig instanceof ImportConfig || ! self::authorizeImport($importConfig, $table, $config, $request)) {
+                return false;
+            }
+        }
+
+        $capabilityAuth = $aiConfig->isCapabilityAuthorized($capability, $request);
+
+        if ($capabilityAuth !== null) {
+            return $capabilityAuth;
+        }
+
+        if ($aiConfig->hasExplicitAuthorize()) {
+            return $aiConfig->isAuthorized($request);
+        }
+
+        if ($config->usesPolicy()) {
+            $ability = match ($capability) {
+                'query' => 'aiQuery',
+                'summarize' => 'aiSummarize',
+                'import_assist' => 'aiImportAssist',
+                default => null,
+            };
+
+            if ($ability === null) {
+                return false;
+            }
+
+            return self::allows($request, $config, $table, $ability);
+        }
+
+        return $aiConfig->isAuthorized($request);
+    }
+
     public static function authorizeReorder(
         AbstractTable $table,
         TableConfig $config,
@@ -693,7 +741,7 @@ final class PolicyResolver
         }
 
         if (! self::resolvePolicyMethodMeta($policy::class, $ability)['exists']) {
-            if (in_array($ability, ['export', 'import'], true)) {
+            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist'], true)) {
                 return Gate::has($ability)
                     ? Gate::forUser($user)->allows($ability, $target)
                     : true;

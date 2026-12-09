@@ -65,7 +65,7 @@ class DemoUnpaginatedShowcaseTest extends TestCase
                 ->assertOk()
                 ->assertInertia(function (Assert $page) use ($shouldExist, &$schema, &$stressSchema): void {
                     $page->component('Demo/Unpaginated', shouldExist: $shouldExist)
-                        ->has('demoNav', 17)
+                        ->has('demoNav', 18)
                         ->where('demoNav.16', [
                             'key' => 'unpaginated',
                             'label' => 'All Rows (No Pagination)',
@@ -75,6 +75,8 @@ class DemoUnpaginatedShowcaseTest extends TestCase
                             'status' => 'live',
                             'active' => true,
                         ])
+                        ->where('demoNav.17.key', 'ai-assistant')
+                        ->where('demoNav.17.active', false)
                         ->where('activeSlice', 500)
                         ->where('totalOrdersCount', 238)
                         ->where('unpaginatedTable.schema.name', 'unpaginated_orders')

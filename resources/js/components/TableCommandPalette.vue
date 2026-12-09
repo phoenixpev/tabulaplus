@@ -25,12 +25,15 @@ const emit = defineEmits<{
     close: []
     'open-export': []
     'open-import': []
+    'open-ai-query': [prompt?: string]
+    'open-ai-summary': []
 }>()
 
 const plugin = useTabulaContext()
 const commandIcon = computed(() => resolveIcon('command', plugin.icons))
 const searchIcon = computed(() => resolveIcon('search', plugin.icons))
 const closeIcon = computed(() => resolveIcon('x', plugin.icons))
+const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 
 const panelRef = useTemplateRef<HTMLElement>('panelEl')
 const searchQuery = shallowRef('')
@@ -226,6 +229,26 @@ const allCommands = computed<CommandItem[]>(() => {
         })
     }
 
+    if (props.table.ai?.canQuery.value) {
+        list.push({
+            id: 'ai:query',
+            category: 'AI',
+            label: 'Ask AI to filter this table',
+            keywords: 'ai ask natural language filter sort query',
+            execute: () => emit('open-ai-query'),
+        })
+    }
+
+    if (props.table.ai?.canSummarize.value) {
+        list.push({
+            id: 'ai:summarize',
+            category: 'AI',
+            label: 'Summarize current view with AI',
+            keywords: 'ai summarize summary aggregates insights anomalies',
+            execute: () => emit('open-ai-summary'),
+        })
+    }
+
     return list
 })
 
@@ -242,6 +265,13 @@ const filteredCommands = computed<CommandItem[]>(() => {
     )
 })
 
+const canAiAskFallback = computed<boolean>(
+    () =>
+        Boolean(props.table.ai?.canQuery.value) &&
+        searchQuery.value.trim() !== '' &&
+        filteredCommands.value.length === 0,
+)
+
 watch(filteredCommands, (next) => {
     if (next.length === 0) {
         activeIndex.value = 0
@@ -253,6 +283,15 @@ watch(filteredCommands, (next) => {
 async function runCommand(item: CommandItem): Promise<void> {
     emit('close')
     await item.execute()
+}
+
+function runAiFallback(): void {
+    const promptText = searchQuery.value.trim()
+    if (promptText === '') {
+        return
+    }
+    emit('close')
+    emit('open-ai-query', promptText)
 }
 
 function onInputKeydown(event: KeyboardEvent): void {
@@ -274,6 +313,11 @@ function onInputKeydown(event: KeyboardEvent): void {
         return
     }
     if (event.key === 'Enter') {
+        if (canAiAskFallback.value) {
+            event.preventDefault()
+            runAiFallback()
+            return
+        }
         const selected = filteredCommands.value[activeIndex.value]
         if (selected) {
             event.preventDefault()
@@ -339,8 +383,26 @@ function onSearchInput(event: Event): void {
                 aria-label="Commands"
                 class="max-h-72 overflow-y-auto p-1.5"
             >
+                <button
+                    v-if="canAiAskFallback"
+                    type="button"
+                    role="option"
+                    aria-selected="true"
+                    data-tabula-command-item="ai:ask-fallback"
+                    class="flex w-full items-center justify-between gap-3 rounded-md bg-tabula-accent/15 px-3 py-2 text-start text-xs text-tabula-accent transition-colors"
+                    @click="runAiFallback"
+                >
+                    <span class="flex min-w-0 items-center gap-2 font-medium">
+                        <component :is="sparklesIcon" class="h-3.5 w-3.5 shrink-0" />
+                        <span class="truncate">Ask AI: "{{ searchQuery.trim() }}"</span>
+                    </span>
+                    <span class="shrink-0 rounded bg-tabula-surface px-1.5 py-0.5 text-[10px] font-medium text-tabula-accent">
+                        AI
+                    </span>
+                </button>
+
                 <p
-                    v-if="filteredCommands.length === 0"
+                    v-else-if="filteredCommands.length === 0"
                     class="px-3 py-6 text-center text-xs text-tabula-muted"
                 >
                     {{ translate(props.table.schema.value, plugin.t, 'command_palette.no_results') }}

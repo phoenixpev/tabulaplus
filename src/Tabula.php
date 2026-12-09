@@ -6,6 +6,7 @@ namespace Tabula;
 
 use Closure;
 use Illuminate\Support\Facades\Facade;
+use Tabula\Ai\Drivers\ArrayFakeAiDriver;
 
 /**
  * @method static TabulaManager extendPreferenceDriver(string $driver, Closure $callback)
@@ -16,6 +17,9 @@ use Illuminate\Support\Facades\Facade;
  * @method static array<string, Closure> exportDriverExtensions()
  * @method static TabulaManager extendRowKeyEncoder(string $driver, Closure $callback)
  * @method static array<string, Closure> rowKeyEncoderExtensions()
+ * @method static TabulaManager extendAiDriver(string $driver, Closure $callback)
+ * @method static array<string, Closure> aiDriverExtensions()
+ * @method static ArrayFakeAiDriver fakeAi(?ArrayFakeAiDriver $fake = null)
  * @method static int contractVersion()
  * @method static mixed config(?string $key = null, mixed $default = null)
  *

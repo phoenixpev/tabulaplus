@@ -31,6 +31,10 @@ function isErrorPayload(value: unknown): value is TabulaErrorPayload {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+function readOptionalNonEmptyString(value: unknown): string | null {
+    return typeof value === 'string' && value.trim() !== '' ? value : null
+}
+
 function normalizeErrorFieldMap(raw: unknown): Record<string, string[]> {
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
         return {}
@@ -137,9 +141,13 @@ export function createDefaultHttpClient(): TableHttpClient {
                         ? 'Table contract version mismatch. Please reload the page.'
                         : response.statusText || `HTTP ${response.status}`
                 const message =
-                    typeof typedPayload?.message === 'string' && typedPayload.message !== ''
-                        ? typedPayload.message
-                        : fallbackMessage
+                    readOptionalNonEmptyString(typedPayload?.message) ??
+                    readOptionalNonEmptyString(typedPayload?.error) ??
+                    fallbackMessage
+                const provider = readOptionalNonEmptyString(typedPayload?.provider)
+                const model = readOptionalNonEmptyString(typedPayload?.model)
+                const reason = readOptionalNonEmptyString(typedPayload?.reason)
+                const detail = readOptionalNonEmptyString(typedPayload?.detail)
 
                 throw new TableHttpError({
                     message,
@@ -147,6 +155,10 @@ export function createDefaultHttpClient(): TableHttpClient {
                     code,
                     errors,
                     data: payload,
+                    provider,
+                    model,
+                    reason,
+                    detail,
                 })
             }
 

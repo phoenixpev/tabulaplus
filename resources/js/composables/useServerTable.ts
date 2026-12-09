@@ -143,6 +143,7 @@ import { useRowLocking } from './useRowLocking'
 import { useTableActions } from './useTableActions'
 import { useTableExport } from './useTableExport'
 import { useTableImport } from './useTableImport'
+import { useTableAi } from './useTableAi'
 import { tableLinkBus } from './useTableLinkBus'
 import { parseUrlQueryState, useUrlStateCoordinator } from './useUrlStateCoordinator'
 
@@ -1574,6 +1575,26 @@ export function useServerTable<
         onCompleted: async () => {
             await connection.refresh({ forceWriteConnection: true })
         },
+        onError: options.onError,
+    })
+
+    function applyAiStatePatch(patch: Partial<TableQueryState>): void {
+        clearPendingSearchTimer()
+        if (patch.search !== undefined) {
+            searchInput.value = patch.search
+        }
+        commitQueryState(patch)
+    }
+
+    const ai = useTableAi({
+        schema,
+        endpoints,
+        queryState: readonlyQueryState,
+        httpClient,
+        applyQueryState: applyAiStatePatch,
+        getImportMapping: () => tableImport.importState.value.mapping,
+        setImportMapping: tableImport.setImportMapping,
+        pluginTranslator: pluginContext.t,
         onError: options.onError,
     })
 
@@ -4390,6 +4411,7 @@ export function useServerTable<
         scrollToRow,
         remeasure,
         virtualChunkStats,
+        ai,
     }
 
     registerVirtualGridBridge<TCells>(result, {

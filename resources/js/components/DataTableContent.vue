@@ -2,6 +2,7 @@
 import {
     computed,
     defineAsyncComponent,
+    nextTick,
     onMounted,
     onScopeDispose,
     shallowRef,
@@ -56,6 +57,8 @@ const TableCommandPalette = defineAsyncComponent(() => import('@tabula/component
 const TableRealtimeBanner = defineAsyncComponent(() => import('@tabula/components/TableRealtimeBanner.vue'))
 const TableRowContextMenu = defineAsyncComponent(() => import('@tabula/components/TableRowContextMenu.vue'))
 const TableCompareRowsModal = defineAsyncComponent(() => import('@tabula/components/TableCompareRowsModal.vue'))
+const TableAiAssistantBar = defineAsyncComponent(() => import('@tabula/components/TableAiAssistantBar.vue'))
+const TableAiSummaryDrawer = defineAsyncComponent(() => import('@tabula/components/TableAiSummaryDrawer.vue'))
 
 const props = withDefaults(
     defineProps<{
@@ -110,11 +113,16 @@ provideTabulaCellEnv({
     stageCellChange: tableState.stageCellChange,
 })
 
+const rootRef = useTemplateRef<HTMLElement>('rootEl')
 const toolbarRef = useTemplateRef<{ focusSearch: () => void }>('toolbarEl')
 const tableGridRef = useTemplateRef<{ scrollContainerEl: HTMLDivElement | null }>('tableGridEl')
 const infiniteSentinelRef = useTemplateRef<HTMLDivElement>('infiniteSentinelEl')
 const isExportModalOpen = shallowRef(false)
 const isImportModalOpen = shallowRef(false)
+const isAiBarOpen = shallowRef(false)
+const hasOpenedAiBar = shallowRef(false)
+const isAiSummaryOpen = shallowRef(false)
+const hasOpenedAiSummary = shallowRef(false)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
 const hasOpenedActionModal = shallowRef(
     tableState.pendingInteractionConfirm.value !== null ||
@@ -203,6 +211,56 @@ function openExportModal(): void {
 function openImportModal(): void {
     hasOpenedImport.value = true
     isImportModalOpen.value = true
+}
+
+function openAiAssistantBar(initialPrompt?: string): void {
+    if (!tableState.ai.canQuery.value) {
+        return
+    }
+    hasOpenedAiBar.value = true
+    isAiBarOpen.value = true
+    if (typeof initialPrompt === 'string' && initialPrompt.trim() !== '') {
+        const trimmed = initialPrompt.trim()
+        tableState.ai.setPrompt(trimmed)
+        void tableState.ai.submitAiQuery(trimmed)
+    }
+}
+
+function closeAiAssistantBar(): void {
+    const barEl = rootRef.value?.querySelector('[data-tabula-ai-assistant-bar]') ?? null
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null
+    const wasFocusInside = Boolean(barEl && activeEl && barEl.contains(activeEl))
+    isAiBarOpen.value = false
+    if (wasFocusInside) {
+        void nextTick(() => {
+            const trigger = rootRef.value?.querySelector<HTMLElement>(
+                '[data-tabula-ai-query-trigger]',
+            )
+            trigger?.focus()
+        })
+    }
+}
+
+function openAiSummaryDrawer(): void {
+    if (!tableState.ai.canSummarize.value) {
+        return
+    }
+    hasOpenedAiSummary.value = true
+    isAiSummaryOpen.value = true
+    if (tableState.ai.summaryStatus.value === 'idle') {
+        void tableState.ai.requestAiSummary()
+    }
+}
+
+function closeAiSummaryDrawer(): void {
+    isAiSummaryOpen.value = false
+}
+
+function onRunSummaryFollowUp(followUpPrompt: string): void {
+    isAiSummaryOpen.value = false
+    if (tableState.ai.canQuery.value) {
+        openAiAssistantBar(followUpPrompt)
+    }
 }
 
 watch(
@@ -460,6 +518,7 @@ function onRootKeydown(event: KeyboardEvent): void {
 
 <template>
     <section
+        ref="rootEl"
         :data-tabula-table="tableState.schema.value.name"
         :data-tabula-theme="themeName"
         :data-tabula-density="tableState.density.value"
@@ -501,6 +560,8 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-export="openExportModal"
             @open-import="openImportModal"
             @toggle-sidebar="isSidebarOpen = !isSidebarOpen"
+            @open-ai-query="openAiAssistantBar()"
+            @open-ai-summary="openAiSummaryDrawer()"
         >
             <template v-if="slots.filters" #filters="slotProps">
                 <slot name="filters" v-bind="slotProps" />
@@ -512,6 +573,24 @@ function onRootKeydown(event: KeyboardEvent): void {
                 <slot :name="slotName" v-bind="slotProps" />
             </template>
         </TableToolbar>
+
+        <slot
+            v-if="slots['ai-bar']"
+            name="ai-bar"
+            :table="tableState"
+            :ai="tableState.ai"
+        />
+        <TableAiAssistantBar
+            v-else-if="
+                hasOpenedAiBar &&
+                tableState.schema.value.ai !== null &&
+                tableState.schema.value.capabilities.ai_query
+            "
+            :table="tableState"
+            :open="isAiBarOpen"
+            :ui="effectiveUi"
+            @close="closeAiAssistantBar"
+        />
 
         <slot
             v-if="slots['filter-chips']"
@@ -818,6 +897,26 @@ function onRootKeydown(event: KeyboardEvent): void {
             @close="tableState.closeCommandPalette()"
             @open-export="openExportModal()"
             @open-import="openImportModal()"
+            @open-ai-query="(prompt) => openAiAssistantBar(prompt)"
+            @open-ai-summary="openAiSummaryDrawer()"
+        />
+        <slot
+            v-if="slots['ai-summary']"
+            name="ai-summary"
+            :table="tableState"
+            :ai="tableState.ai"
+        />
+        <TableAiSummaryDrawer
+            v-else-if="
+                hasOpenedAiSummary &&
+                tableState.schema.value.ai !== null &&
+                tableState.schema.value.capabilities.ai_summarize
+            "
+            :table="tableState"
+            :open="isAiSummaryOpen"
+            :ui="effectiveUi"
+            @close="closeAiSummaryDrawer"
+            @run-follow-up="onRunSummaryFollowUp"
         />
         <TableRowContextMenu
             v-if="hasOpenedContextMenu"

@@ -103,7 +103,7 @@ Inside any `AbstractTable` method, read immutable request scope via `$this->cont
 | **Plugins & Macros** | `use(TablePlugin ...$plugins)`, `TableConfig::macro(...)` (`Macroable`) |
 | **Interactive Power UX** | `allowRowPinning(false)`, `pinRowWhen(Closure $predicate, string $position = 'top')`, `commandPalette(false)`, `contextMenu(false)`, `allowClipboardCopy(false)`, `reorderable(string $column = 'sort_order', ?Closure $authorize = null, ?Closure $saveUsing = null, bool $allowWhileFiltered = false)` |
 | **Live & Collaborative** | `poll(int $seconds, bool $pauseWhenHidden = true, array $include = [])`, `lockOnEdit(int $ttlSeconds = 60, int $heartbeatSeconds = 20, bool $blockOtherEditors = false, bool $enabled = true)`, `listen(string\|Closure $channel, array $events = ['updated', 'created', 'deleted'], BroadcastMode $mode = BroadcastMode::Banner)` |
-| **v2 Embed & Caching** | `publicEmbed(bool $enabled = true, int $defaultTtlMinutes = 60, bool $stripSensitiveColumns = true, ?Closure $authorizeSnapshot = null)`, `cache(int $ttlSeconds = 60, array $tags = [], bool $varyByUser = true, ?string $store = null)` |
+| **v2 Embed, Caching & AI** | `publicEmbed(bool $enabled = true, int $defaultTtlMinutes = 60, bool $stripSensitiveColumns = true, ?Closure $authorizeSnapshot = null)`, `cache(int $ttlSeconds = 60, array $tags = [], bool $varyByUser = true, ?string $store = null)`, `ai(AiConfig\|Closure\|bool $config = true)` *(opt-in schema-constrained AI assistant; see [Schema-Constrained AI Assistant](07-details-view-modes-and-power-ux.md#schema-constrained-ai-assistant-tableconfigai))* |
 
 </details>
 
@@ -135,7 +135,7 @@ Route::table('/demo/teams/{team:slug}/orders', OrdersTable::class)
 - `name(string $prefix)` — overrides default prefix `"tables.{$table->name()}"`.
 - `middleware(array|string $middleware)` — appends route middleware on top of `config('tabula.routing.middleware', ['web'])`.
 - `endpointMiddleware(string $endpoint, array|string $middleware)` — adds middleware to a single named endpoint (e.g., `'export'`).
-- `only(array $endpoints)` / `except(array $endpoints)` — restrict registered endpoints; shorthand helpers: `withoutSet()`, `withoutActions()`, `withoutExports()`, `withoutImports()`.
+- `only(array $endpoints)` / `except(array $endpoints)` — restrict registered endpoints; shorthand helpers: `withoutSet()`, `withoutActions()`, `withoutExports()`, `withoutImports()`, `withoutAi()`.
 - `where(array|string $name, ?string $expression = null)`, `domain(?string $domain)`, `scopeBindings(bool $enabled = true)`.
 - `withPage(string $component, ?Closure $props = null, ?string $propKey = null)` — switches to Mode B and merges extra Inertia props alongside the serialized table payload (`propKey` defaults to `TableConfig::inertiaPropName()`, or `"{$table->name()}Table"`).
 - `prefill(TablePrefill|Closure $prefill)` — binds route-level initial query/row/draft state (see [Pre-Filled Tables](05-actions-selection-and-prefill.md#pre-filled-tables-tableprefill)).
@@ -167,7 +167,10 @@ Every mounted `Route::table('/orders', OrdersTable::class)` registers the follow
 | `import.status` | `GET {uri}/import/{importId}` | `TableImportController@status` |
 | `filter.options` | `GET {uri}/filters/{filter}/options` | `TableFilterOptionsController` (`tabula.routing.filter_options_throttle`) |
 | `row.details` | `GET {uri}/row/{rowKey}/details` | `TableRowDetailController` |
-| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `action`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details` |
+| `ai.query` | `POST {uri}/ai/query` | `TableAiController@query` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
+| `ai.summarize` | `POST {uri}/ai/summarize` | `TableAiController@summarize` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
+| `ai.import_assist` | `POST {uri}/ai/import-assist` | `TableAiController@importAssist` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
+| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `action`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details`, `ai.query`, `ai.summarize`, `ai.import_assist` |
 
 </details>
 

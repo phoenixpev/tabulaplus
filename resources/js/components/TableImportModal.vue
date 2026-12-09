@@ -1,11 +1,15 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import { computeProgressPercent } from '../utils/progress'
+
+const TableAiImportSuggestions = defineAsyncComponent(
+    () => import('@tabula/components/TableAiImportSuggestions.vue'),
+)
 
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
@@ -256,6 +260,12 @@ function onClose(): void {
                         <span>{{ translate(props.table.schema.value, plugin.t, 'imports.download_errors') }}</span>
                     </button>
                 </div>
+
+                <TableAiImportSuggestions
+                    v-if="props.table.ai?.canImportAssist.value"
+                    :table="props.table"
+                    :ui="props.ui"
+                />
 
                 <div v-if="importColumns.length > 0" class="space-y-2">
                     <p class="text-xs font-semibold text-tabula-text">Column mapping</p>

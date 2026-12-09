@@ -238,6 +238,39 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Schema-Constrained AI Assistant Adapter (Opt-In)
+    |--------------------------------------------------------------------------
+    | Supported drivers: "null", "array", "gemini", or custom via Tabula::extendAiDriver()
+    */
+    'ai' => [
+        'driver' => env('TABULA_AI_DRIVER', 'null'),
+        'expose_error_details' => (bool) env('TABULA_AI_EXPOSE_ERROR_DETAILS', false),
+        'max_prompt_length' => 500,
+        'max_output_tokens' => 1024,
+        'cache_store' => null,
+        'cache_ttl_seconds' => 300,
+        'summary_cache_ttl_seconds' => 120,
+        'daily_limit' => null,
+        'drivers' => [
+            'null' => [],
+            'array' => [],
+            'gemini' => [
+                'api_key' => env('GEMINI_API_KEY'),
+                'model' => env('GEMINI_MODEL', 'gemini-3.5-flash-lite'),
+                'base_url' => env('GEMINI_BASE_URL', 'https://generativelanguage.googleapis.com/v1beta'),
+                'name' => env('GEMINI_NAME'),
+                'project_name' => env('GEMINI_PROJECT_NAME'),
+                'project_number' => env('GEMINI_PROJECT_NUMBER'),
+                'timeout_seconds' => (int) env('TABULA_AI_GEMINI_TIMEOUT', 20),
+                'connect_timeout_seconds' => (int) env('TABULA_AI_GEMINI_CONNECT_TIMEOUT', 5),
+                'temperature' => (float) env('TABULA_AI_GEMINI_TEMPERATURE', 0.1),
+                'max_output_tokens' => (int) env('TABULA_AI_GEMINI_MAX_OUTPUT_TOKENS', 2048),
+            ],
+        ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Routing Defaults
     |--------------------------------------------------------------------------
     */
@@ -245,5 +278,6 @@ return [
         'middleware' => ['web'],
         'export_throttle' => '10,1',
         'filter_options_throttle' => '60,1',
+        'ai_throttle' => '20,1',
     ],
 ];

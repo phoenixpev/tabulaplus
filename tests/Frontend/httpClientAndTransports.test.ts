@@ -144,6 +144,112 @@ describe('httpClientAndTransports', () => {
             expect(typedValidation.errors).toEqual({ amount: ['Must be positive'] })
         })
 
+        it('preserves structured AI error metadata and falls back to error field when message is missing', async () => {
+            const fetchSpy = vi
+                .fn<typeof fetch>()
+                .mockResolvedValueOnce(
+                    new Response(
+                        JSON.stringify({
+                            error: 'Gemini (gemini-2.5-flash) rejected the request: billing or prepayment credits are depleted or inactive. Check your Google AI Studio billing settings.',
+                            code: 'ai_driver_error',
+                            message:
+                                'Gemini (gemini-2.5-flash) rejected the request: billing or prepayment credits are depleted or inactive. Check your Google AI Studio billing settings.',
+                            provider: 'gemini',
+                            model: 'gemini-2.5-flash',
+                            reason: 'billing_depleted',
+                            detail: 'Upstream status 402: prepayment credits depleted',
+                        }),
+                        {
+                            status: 502,
+                            headers: { 'Content-Type': 'application/json' },
+                        },
+                    ),
+                )
+                .mockResolvedValueOnce(
+                    new Response(
+                        JSON.stringify({
+                            error: "AI assistant is disabled: no AI driver is configured (active driver: 'null').",
+                            code: 'ai_driver_unavailable',
+                            provider: 'null',
+                            model: null,
+                            reason: 'unconfigured_driver',
+                        }),
+                        {
+                            status: 503,
+                            headers: { 'Content-Type': 'application/json' },
+                        },
+                    ),
+                )
+            vi.stubGlobal('fetch', fetchSpy)
+
+            const client = createDefaultHttpClient()
+
+            let billingErr: unknown
+            try {
+                await client.request({ url: '/tabula/orders/ai/query', method: 'POST', body: {} })
+            } catch (err) {
+                billingErr = err
+            }
+            expect(billingErr).toBeInstanceOf(TableHttpError)
+            const typedBilling = billingErr as TableHttpError
+            expect(typedBilling.status).toBe(502)
+            expect(typedBilling.code).toBe('ai_driver_error')
+            expect(typedBilling.provider).toBe('gemini')
+            expect(typedBilling.model).toBe('gemini-2.5-flash')
+            expect(typedBilling.reason).toBe('billing_depleted')
+            expect(typedBilling.detail).toBe('Upstream status 402: prepayment credits depleted')
+            expect(typedBilling.payload?.error).toContain('Gemini (gemini-2.5-flash)')
+
+            let unavailableErr: unknown
+            try {
+                await client.request({ url: '/tabula/orders/ai/summarize', method: 'POST', body: {} })
+            } catch (err) {
+                unavailableErr = err
+            }
+            expect(unavailableErr).toBeInstanceOf(TableHttpError)
+            const typedUnavailable = unavailableErr as TableHttpError
+            expect(typedUnavailable.status).toBe(503)
+            expect(typedUnavailable.code).toBe('ai_driver_unavailable')
+            expect(typedUnavailable.message).toBe(
+                "AI assistant is disabled: no AI driver is configured (active driver: 'null').",
+            )
+            expect(typedUnavailable.provider).toBe('null')
+            expect(typedUnavailable.model).toBeNull()
+            expect(typedUnavailable.reason).toBe('unconfigured_driver')
+            expect(typedUnavailable.detail).toBeNull()
+
+            const fromDataFallback = new TableHttpError({
+                message: 'Fallback test',
+                status: 502,
+                code: 'ai_driver_error',
+                data: {
+                    provider: 'gemini',
+                    model: 'gemini-2.5-flash',
+                    reason: 'auth_failed',
+                    detail: '  ',
+                },
+            })
+            expect(fromDataFallback.provider).toBe('gemini')
+            expect(fromDataFallback.model).toBe('gemini-2.5-flash')
+            expect(fromDataFallback.reason).toBe('auth_failed')
+            expect(fromDataFallback.detail).toBeNull()
+
+            const explicitOverride = new TableHttpError({
+                message: 'Override test',
+                status: 503,
+                provider: 'custom',
+                model: null,
+                data: {
+                    provider: 'gemini',
+                    model: 'gemini-2.5-flash',
+                    reason: 'missing_api_key',
+                },
+            })
+            expect(explicitOverride.provider).toBe('custom')
+            expect(explicitOverride.model).toBeNull()
+            expect(explicitOverride.reason).toBe('missing_api_key')
+        })
+
         it('handles 204 empty responses cleanly', async () => {
             vi.stubGlobal(
                 'fetch',

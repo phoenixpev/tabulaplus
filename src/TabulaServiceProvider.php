@@ -10,6 +10,10 @@ use Illuminate\Routing\Router;
 use Illuminate\Support\ServiceProvider;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\UndoTokenStore;
+use Tabula\Ai\AiManager;
+use Tabula\Ai\AiQueryProposalValidator;
+use Tabula\Ai\AiSchemaSanitizer;
+use Tabula\Ai\TableAiService;
 use Tabula\Console\DiffComponentsCommand;
 use Tabula\Console\DoctorCommand;
 use Tabula\Console\ExportSchemaCommand;
@@ -193,6 +197,34 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(TableRouteRegistry::class),
                 $app->make(UndoTokenStore::class),
                 $app->make(ActorResolver::class),
+            ),
+        );
+
+        $this->app->singleton(
+            AiManager::class,
+            static fn (Container $app): AiManager => new AiManager($app->make(TabulaManager::class)),
+        );
+
+        $this->app->singleton(AiSchemaSanitizer::class);
+
+        $this->app->singleton(
+            AiQueryProposalValidator::class,
+            static fn (Container $app): AiQueryProposalValidator => new AiQueryProposalValidator(
+                $app->make(TableRequestValidator::class),
+            ),
+        );
+
+        $this->app->singleton(
+            TableAiService::class,
+            static fn (Container $app): TableAiService => new TableAiService(
+                $app->make(AiManager::class),
+                $app->make(AiSchemaSanitizer::class),
+                $app->make(AiQueryProposalValidator::class),
+                $app->make(TableRequestValidator::class),
+                $app->make(TableQueryEngine::class),
+                $app->make(ImportPreviewService::class),
+                $app->make(ActorResolver::class),
+                $app->make(PreferenceManager::class),
             ),
         );
     }

@@ -15,6 +15,7 @@ use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
 use Tabula\Actions\SelectionConfig;
+use Tabula\Ai\AiConfig;
 use Tabula\Broadcasting\TableBroadcastHelper;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
@@ -477,6 +478,7 @@ final class TablePayloadSerializer
             $schema['locking'] = null;
             $schema['broadcast'] = null;
             $schema['command_palette'] = false;
+            $schema['ai'] = null;
 
             if (is_array($schema['row_component'] ?? null)) {
                 $schema['row_component']['interactions'] = [];
@@ -528,6 +530,9 @@ final class TablePayloadSerializer
                     'reorderable' => false,
                     'shareable_snapshots' => false,
                     'embed_read_only' => true,
+                    'ai_query' => false,
+                    'ai_summarize' => false,
+                    'ai_import_assist' => false,
                 ]);
             }
 
@@ -692,6 +697,9 @@ final class TablePayloadSerializer
             'filter_options' => null,
             'row_details' => null,
             'scoped' => null,
+            'ai_query' => null,
+            'ai_summarize' => null,
+            'ai_import_assist' => null,
         ];
 
         return $payload;
@@ -918,6 +926,30 @@ final class TablePayloadSerializer
         $importConfig = $table->import();
         $importsEnabled = $importConfig !== null && PolicyResolver::authorizeImport($importConfig, $table, $config, $request);
 
+        $aiConfig = $config->getAiConfig();
+        $aiQueryEnabled = false;
+        $aiSummarizeEnabled = false;
+        $aiImportAssistEnabled = false;
+        $aiSchema = null;
+
+        if ($aiConfig instanceof AiConfig) {
+            $aiQueryEnabled = $aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
+            $aiSummarizeEnabled = $aiConfig->allowsSummarize() && PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request);
+            $aiImportAssistEnabled = $importsEnabled && $aiConfig->allowsImportAssist() && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
+
+            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled) {
+                $aiSchema = [
+                    'query' => $aiQueryEnabled,
+                    'summarize' => $aiSummarizeEnabled,
+                    'import_assist' => $aiImportAssistEnabled,
+                    'max_prompt_length' => $aiConfig->getMaxPromptLength(),
+                    'merge_mode' => $aiConfig->getMergeMode(),
+                    'example_prompts' => $aiConfig->getExamplePrompts(),
+                    'allow_row_sample' => $aiConfig->allowsRowSample(),
+                ];
+            }
+        }
+
         $quickCreateConfig = $table->quickCreate();
         $quickCreateSchema = ($quickCreateConfig !== null && PolicyResolver::authorizeQuickCreate($quickCreateConfig, $table, $config, $request))
             ? $quickCreateConfig->toSchema($request)
@@ -1033,6 +1065,9 @@ final class TablePayloadSerializer
                 'printable' => $config->isPrintable(),
                 'reorderable' => $config->isReorderable() && PolicyResolver::authorizeReorder($table, $config, $request),
                 'shareable_snapshots' => $config->allowsShareableSnapshots(),
+                'ai_query' => $aiQueryEnabled,
+                'ai_summarize' => $aiSummarizeEnabled,
+                'ai_import_assist' => $aiImportAssistEnabled,
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',
@@ -1087,6 +1122,7 @@ final class TablePayloadSerializer
             'preference_driver' => $effectivePreferenceDriver,
             'state_driver' => $config->getStateDriver(),
             'command_palette' => $config->allowsCommandPalette(),
+            'ai' => $aiSchema,
         ];
     }
 

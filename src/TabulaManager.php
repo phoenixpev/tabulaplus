@@ -7,6 +7,8 @@ namespace Tabula;
 use Closure;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
+use Tabula\Ai\Drivers\ArrayFakeAiDriver;
+use Tabula\Contracts\TableAiDriver;
 use Tabula\Exports\ScheduledExport;
 
 /**
@@ -27,6 +29,9 @@ class TabulaManager
 
     /** @var array<string, Closure> */
     private array $rowKeyEncoderExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $aiDriverExtensions = [];
 
     /** @var array<string, ScheduledExport> */
     private array $scheduledExports = [];
@@ -93,6 +98,35 @@ class TabulaManager
     public function rowKeyEncoderExtensions(): array
     {
         return $this->rowKeyEncoderExtensions;
+    }
+
+    public function extendAiDriver(string $driver, Closure $callback): static
+    {
+        $this->aiDriverExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function aiDriverExtensions(): array
+    {
+        return $this->aiDriverExtensions;
+    }
+
+    public function fakeAi(?ArrayFakeAiDriver $fake = null): ArrayFakeAiDriver
+    {
+        $instance = $fake ?? new ArrayFakeAiDriver;
+        $this->extendAiDriver('fake', static fn (): TableAiDriver => $instance);
+
+        if ($this->app->bound('config')) {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $repository->set('tabula.ai.driver', 'fake');
+        }
+
+        return $instance;
     }
 
     public function scheduleExport(ScheduledExport $schedule): static

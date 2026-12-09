@@ -51,12 +51,31 @@ export type {
     WriteRequestOptions,
 } from '../types/transport'
 
+function readNonEmptyString(value: unknown): string | null {
+    return typeof value === 'string' && value.trim() !== '' ? value : null
+}
+
+function resolveErrorField(explicit: string | null | undefined, fallback: unknown): string | null {
+    return readNonEmptyString(explicit !== undefined ? explicit : fallback)
+}
+
+function asErrorPayload(data: unknown): TabulaErrorPayload | null {
+    if (data !== null && typeof data === 'object' && !Array.isArray(data)) {
+        return data as TabulaErrorPayload
+    }
+    return null
+}
+
 export class TableHttpError extends Error {
     override readonly name = 'TableHttpError'
     readonly status: number
     readonly code: string | null
     readonly errors: Record<string, string[]>
     readonly data: unknown
+    readonly provider: string | null
+    readonly model: string | null
+    readonly reason: string | null
+    readonly detail: string | null
 
     constructor(options: {
         message: string
@@ -64,12 +83,22 @@ export class TableHttpError extends Error {
         code?: string | null | undefined
         errors?: Record<string, string[]> | undefined
         data?: unknown
+        provider?: string | null | undefined
+        model?: string | null | undefined
+        reason?: string | null | undefined
+        detail?: string | null | undefined
     }) {
         super(options.message)
         this.status = options.status
         this.code = options.code ?? null
         this.errors = options.errors ?? {}
         this.data = options.data ?? null
+
+        const payload = asErrorPayload(this.data)
+        this.provider = resolveErrorField(options.provider, payload?.provider)
+        this.model = resolveErrorField(options.model, payload?.model)
+        this.reason = resolveErrorField(options.reason, payload?.reason)
+        this.detail = resolveErrorField(options.detail, payload?.detail)
     }
 
     get isContractMismatch(): boolean {
@@ -85,10 +114,7 @@ export class TableHttpError extends Error {
     }
 
     get payload(): TabulaErrorPayload | null {
-        if (this.data !== null && typeof this.data === 'object') {
-            return this.data as TabulaErrorPayload
-        }
-        return null
+        return asErrorPayload(this.data)
     }
 }
 

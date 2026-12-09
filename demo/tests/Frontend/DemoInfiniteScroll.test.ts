@@ -686,12 +686,15 @@ describe('Demo/InfiniteScroll.vue', () => {
             expect(deferredTable.text()).toContain('ORD-2026-DEFERRED')
             expect(deferredTable.get('[data-tabula-scroll-container]').attributes('data-tabula-max-height')).toBe('320px')
 
-            // Ensure Section 2 uses an isolated storage scope from Section 1
+            // Ensure Section 2 uses an isolated storage scope from Section 1 (after 200ms client preference debounce)
             await deferredTable.get('[data-tabula-column-customizer-trigger]').trigger('click')
             await vi.dynamicImportSettled()
             await flushPromises()
+            vi.useFakeTimers()
             await deferredTable.get('[data-tabula-wrap-option="wrap"]').trigger('click')
             await nextTick()
+            vi.advanceTimersByTime(250)
+            vi.useRealTimers()
 
             const deferredStorageKeys = Object.keys(window.localStorage).filter((key) =>
                 key.includes('infinite_scroll_deferred'),

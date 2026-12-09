@@ -18,11 +18,12 @@ Shipping data tables to production requires airtight row-level tenancy isolation
   - `update`: `EditAction`, `BulkEditAction`, attribute-bound cell interactions including `ToggleCell` (via `InteractsWithModelAttribute`, which sets `->policyAbility('update')`), `reorderable()`, `KanbanView` move, `CalendarView` reschedule, and presence lock acquire/heartbeat.
   - `delete`: `DeleteAction` (extends `BulkAction` and handles both single-row and bulk deletion), `restore` (`RestoreAction`), and `forceDelete` (`ForceDeleteAction`).
   - `export` (`ExportConfig`) and `import` (`ImportConfig`).
+  - `aiQuery`, `aiSummarize`, and `aiImportAssist` (`AiConfig`): `PolicyResolver::authorizeAi()` checks per-capability callbacks (`authorizeQuery()`, `authorizeSummarize()`, `authorizeImportAssist()`), then explicit `AiConfig::authorize()`, then `$config->usePolicy()` abilities (`aiImportAssist` also requires `authorizeImport()`).
 - **`ToggleAction` vs `ToggleCell`:** `Tabula\Actions\ToggleAction` has no default policy ability (`getPolicyAbility()` returns `null`), so `PolicyResolver` allows it by default unless you configure an explicit `->authorize(...)` callback or `->policyAbility('update')`. By contrast, `Tabula\Components\Cells\ToggleCell` (via `InteractsWithModelAttribute`) automatically checks `'update'`.
 - `PolicyResolver` caches policy checks inside a per-request `WeakMap<Request, array<string, bool>>` so Octane workers never leak decisions across requests. Use `AbstractTable::authorizeMany(Collection $pageModels, Request $request)` or action `->authorizeMany()` to warm N+1 policy checks per page.
 
 > [!WARNING]
-> **Fail-open fallback for `export` and `import`:** In `PolicyResolver::evaluatePolicyObject()`, if a resolved Policy class omits an `export()` or `import()` method (and `before()` returns non-boolean) and no matching Laravel `Gate` (`Gate::has('export')` / `Gate::has('import')`) is defined, `PolicyResolver` defaults to `true` (**fail-open**). By contrast, omitted policy methods for `viewAny`, `view`, `create`, `update`, `delete`, `restore`, and `forceDelete` **fail closed (`false`)** when no matching `Gate` exists. Always define explicit `export()` and `import()` methods on your Policy class (or matching `Gate` abilities, or `->authorize(...)` callbacks on `ExportConfig` / `ImportConfig`).
+> **Fail-open fallback for `export`, `import`, and AI abilities:** In `PolicyResolver::evaluatePolicyObject()`, if a resolved Policy class omits an `export()`, `import()`, `aiQuery()`, `aiSummarize()`, or `aiImportAssist()` method (and `before()` returns non-boolean) and no matching Laravel `Gate` is defined, `PolicyResolver` defaults to `true` (**fail-open**). By contrast, omitted policy methods for `viewAny`, `view`, `create`, `update`, `delete`, `restore`, and `forceDelete` **fail closed (`false`)** when no matching `Gate` exists. Always define explicit methods on your Policy class (or matching `Gate` abilities, or explicit `->authorize(...)` callbacks on `ExportConfig`, `ImportConfig`, and `AiConfig`).
 
 ### `tb1_` HMAC-SIV Encrypted Row Keys & Idempotency
 
@@ -35,6 +36,12 @@ Shipping data tables to production requires airtight row-level tenancy isolation
 - **API Validation vs Web Query Recovery:** `strictApiValidation(true)` rejects unknown filter keys on API endpoints (`422`), whereas `invalid_web_query_behavior: 'fallback'` recovers broken web query links gracefully.
 - **Spreadsheet Formula Neutralization:** Exports prefix cells starting with `=`, `+`, `-`, `@`, `\t`, or `\r` with a single quote unless disabled via `sanitizeFormulas(false)`.
 - **Read Replica Bypass:** Configure `$config->connection('pgsql_read', forceWriteAfterMutation: true)`. After any write, Tabula sets a short-lived session marker and accepts `X-Tabula-Fresh: 1` so subsequent reads hit the primary write connection without stale replication lag.
+
+### AI Assistant Privacy & Proposal Validation
+
+- **Sensitivity-Stripped Schema (`AiSchemaSanitizer`):** Strips `MaskedTextCell` columns, `AiConfig::excludeColumns()` / `excludeFilters()`, unauthorized columns/filters/tabs/groups/viewModes, and sensitive targets before calling any `TableAiDriver`. Summarization sends aggregate metrics only (`AiAggregateSnapshot`) unless `allowRowSample()` is enabled; import assist sends headers and column metadata unless `allowImportSampleValues()` is enabled.
+- **Strict Proposal Validation (`AiQueryProposalValidator`):** Rejects prototype-pollution keys (`__proto__`, `constructor`, `prototype`), restricts top-level keys to allowed `TableQueryState` patch fields (`search`, `filters`, `sort`, `tab`, `filter_presets`, `group_by`, `mode`, `date_start`, `date_end`, `date_period`, `per_page`), validates through `TableRequestValidator`, records hallucinated/dropped keys in `dropped_fields`, returns HTTP `422` (`ai_proposal_empty`) when no valid state survives, and scrubs bearer/API keys, stack traces, and filesystem paths in `AiProposalException::driverError()` (`502 ai_driver_error`).
+- **Signed Public Embeds:** `TablePayloadSerializer::stripPayloadForEmbed()` clears `schema.ai`, `capabilities.ai_*`, and `endpoints.ai_*` on read-only embeds.
 
 ---
 
@@ -56,7 +63,7 @@ $config->guardrails(function ($guardrails): void {
 
 ## Observability & Laravel Pulse
 
-When `config('tabula.observability.events')` is `true`, Tabula dispatches typed events across reads, mutations, reveals, and exports (`TableQueryExecuted`, `TableComponentInteracted`, `TableSensitiveValueRevealed`, `TableActionExecuted`, `TableExportRequested`, `TableExportCompleted`, `TableExportFailed`, `TableExportDownloaded`).
+When `config('tabula.observability.events')` is `true`, Tabula dispatches typed events across reads, mutations, reveals, exports, and AI executions (`TableQueryExecuted`, `TableComponentInteracted`, `TableSensitiveValueRevealed`, `TableActionExecuted`, `TableExportRequested`, `TableExportCompleted`, `TableExportFailed`, `TableExportDownloaded`, `TableAiQueryExecuted` — logging `promptHash` and `AiTokenUsage` without storing raw prompt text).
 - `SlowTableLogger` writes structured warnings when queries exceed `slow_threshold_ms` (default `500`).
 - Enable `tabula.observability.pulse` (`true`) to record per-table latency histograms and slow-query samples into Laravel Pulse via `TablePerformanceRecorder`.
 
@@ -131,6 +138,33 @@ final class OrdersTableTest extends TestCase
 ```
 
 `PendingTableTest` provides unprefixed query mutators (`filter()`, `filters()`, `sort()`, `search()`, `tab()`, `page()`, `cursor()`, `perPage()`, `mode()`, `groupBy()`, `presets()`, `fresh()`), prefill testing helpers (`withPrefill()`, `withRows()`, `withSelectedRows()`, `withQuickCreateValues()`, `withDraftEdits()`), and endpoint drivers (`get()`, `payload()`, `rowDetails()`, `filterOptions()`, `bulkAction()`, `rowAction()`, `headerAction()`, `interact()`, `set()`, `export()`).
+
+### Testing AI Tables (`Tabula::fakeAi()`)
+
+Swap in the deterministic in-memory `ArrayFakeAiDriver` in PHPUnit tests to stub AI responses and assert privacy boundaries without hitting external LLMs:
+
+```php
+use Tabula\Tabula;
+
+$fake = Tabula::fakeAi()
+    ->respondWithQuery([
+        'proposed_state' => ['filters' => ['status' => 'pending']],
+        'explanation' => 'Filtered to pending orders.',
+    ])
+    ->respondWithSummary([
+        'headline' => '12 pending orders totaling $4,200.',
+        'bullets' => ['Average order value is $350.'],
+    ]);
+
+$this->actingAs($user)
+    ->postJson('/orders/ai/summarize', ['state' => []])
+    ->assertOk();
+
+$fake->assertNoRowDataSent()
+    ->assertColumnExcludedFromSchema('internal_cost_cents');
+```
+
+Use `respondWithImportAssist(...)`, `failWith(...)`, `assertNoImportSampleValuesSent()`, and `assertFilterExcludedFromSchema()` to test error paths and sanitization rules.
 
 ### Frontend Unit & Component Tests (`@tabula/testing`)
 

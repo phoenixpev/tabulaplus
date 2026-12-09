@@ -7,6 +7,7 @@ import type {
     PaginationMode,
     SearchSchema,
     SelectionConfigSchema,
+    TableAiSchema,
     TableCapabilities,
     TableSchema,
     VirtualizationSchema,
@@ -50,6 +51,7 @@ export type TableSchemaOverrides = Partial<
         | 'virtualization'
         | 'columns'
         | 'filters'
+        | 'ai'
     >
 > & {
     capabilities?: Partial<TableCapabilities> | undefined
@@ -60,6 +62,7 @@ export type TableSchemaOverrides = Partial<
     virtualization?: Partial<VirtualizationSchema> | null | undefined
     columns?: ColumnSchema[] | undefined
     filters?: FilterSchema[] | undefined
+    ai?: Partial<TableAiSchema> | null | undefined
 }
 
 export type TableDynamicOverrides = Partial<Omit<TableDynamicPayload, 'preferences'>> & {
@@ -130,6 +133,21 @@ function createDefaultCapabilities(): TableCapabilities {
         reorderable: false,
         shareable_snapshots: false,
         clipboard_copy: false,
+        ai_query: false,
+        ai_summarize: false,
+        ai_import_assist: false,
+    }
+}
+
+function createDefaultAiSchema(): TableAiSchema {
+    return {
+        query: true,
+        summarize: false,
+        import_assist: false,
+        max_prompt_length: 500,
+        merge_mode: 'merge',
+        example_prompts: [],
+        allow_row_sample: false,
     }
 }
 
@@ -518,6 +536,13 @@ export function createTablePayload(
                   row_height: rawVirtualization?.row_height ?? null,
               }
     const isVirtualized = resolvedVirtualization?.enabled === true
+    const resolvedAi: TableAiSchema | null =
+        schemaOverride?.ai === undefined || schemaOverride.ai === null
+            ? null
+            : {
+                  ...createDefaultAiSchema(),
+                  ...schemaOverride.ai,
+              }
 
     const resolvedPaginationMode: PaginationMode =
         overrides.meta?.mode ??
@@ -623,6 +648,7 @@ export function createTablePayload(
         ...(schemaOverride?.reorder_config !== undefined
             ? { reorder_config: schemaOverride.reorder_config }
             : {}),
+        ai: resolvedAi,
     }
 
     const data = overrides.data ?? overrides.rows ?? createDefaultRows()
@@ -703,6 +729,9 @@ export function createTablePayload(
         filter_options: '/tabula/test-table/filters/{filter}/options',
         row_details: '/tabula/test-table/row/{rowKey}/details',
         scoped: null,
+        ai_query: '/tabula/test-table/ai/query',
+        ai_summarize: '/tabula/test-table/ai/summarize',
+        ai_import_assist: '/tabula/test-table/ai/import-assist',
         ...(overrides.endpoints ?? {}),
     }
 

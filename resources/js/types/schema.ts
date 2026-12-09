@@ -68,6 +68,9 @@ export interface TableCapabilities {
     reorderable: boolean
     shareable_snapshots: boolean
     clipboard_copy?: boolean | undefined
+    ai_query?: boolean | undefined
+    ai_summarize?: boolean | undefined
+    ai_import_assist?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -458,6 +461,16 @@ export interface GroupByOptionSchema {
     label: string
 }
 
+export interface TableAiSchema {
+    query: boolean
+    summarize: boolean
+    import_assist: boolean
+    max_prompt_length: number
+    merge_mode: 'merge' | 'replace'
+    example_prompts: string[]
+    allow_row_sample: boolean
+}
+
 export interface TableSchema {
     name: string
     schema_version: number
@@ -514,4 +527,5 @@ export interface TableSchema {
     command_palette?: boolean | undefined
     lock_config?: RowLockConfigSchema | null | undefined
     reorder_config?: ReorderConfigSchema | null | undefined
+    ai?: TableAiSchema | null | undefined
 }
