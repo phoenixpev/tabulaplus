@@ -10,12 +10,15 @@ import {
 import type {
     AiAsyncStatus,
     AiQueryStatus,
+    CompareModalOpenOptions,
+    LastAppliedAiCompare,
     RowPinningUndoSnapshot,
     UseTableAiOptions,
     UseTableAiReturn,
 } from '../types/components'
 import type { FilterValue, TableQueryState } from '../types/state'
 import type {
+    AiCompareRowsPreviewRow,
     AiImportAssistRequestPayload,
     AiImportAssistResponse,
     AiPinnedRowsInput,
@@ -25,6 +28,7 @@ import type {
     AiQueryRequestPayload,
     AiSummaryRequestPayload,
     AiSummaryResponse,
+    TableRow,
 } from '../types/wire'
 
 const MAX_CLIENT_PINNED_ROWS_PER_BAND = 50
@@ -92,6 +96,40 @@ function isAbortError(err: unknown): boolean {
 
 function buildProposalChipKey(chip: Pick<AiProposedChip, 'type' | 'key'>): string {
     return `${chip.type}:${chip.key}`
+}
+
+function hasActiveProposalQueryChanges<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+>(
+    currentProposal: AiQueryProposalResponse<TCells> | null,
+    excludedChips: ReadonlySet<string>,
+): boolean {
+    if (!currentProposal) {
+        return false
+    }
+    const hasPatchFields = Object.values(currentProposal.patch).some((v) => v !== undefined)
+    if (!hasPatchFields) {
+        return false
+    }
+    if (currentProposal.applied_chips.length === 0) {
+        return true
+    }
+    return !currentProposal.applied_chips.every((chip) =>
+        excludedChips.has(buildProposalChipKey(chip)),
+    )
+}
+
+function getIncludedCompareRows<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+>(
+    currentProposal: AiQueryProposalResponse<TCells> | null,
+    excludedRowKeys: ReadonlySet<string>,
+): AiCompareRowsPreviewRow<TCells>[] {
+    const compareProposal = currentProposal?.compare_rows ?? null
+    if (!compareProposal || compareProposal.status !== 'ready') {
+        return []
+    }
+    return compareProposal.rows.filter((item) => !excludedRowKeys.has(item.key))
 }
 
 function buildAppliedPatch(
@@ -237,6 +275,9 @@ export function useTableAi<
     const proposal = shallowRef<AiQueryProposalResponse<TCells> | null>(null)
     const excludedChipKeys = shallowRef<ReadonlySet<string>>(new Set())
     const excludedPinRowKeys = shallowRef<ReadonlySet<string>>(new Set())
+    const excludedCompareRowKeys = shallowRef<ReadonlySet<string>>(new Set())
+    const compareDifferencesOnly = shallowRef(false)
+    const lastAppliedCompare = shallowRef<LastAppliedAiCompare<TCells> | null>(null)
     const previousStateSnapshot = shallowRef<TableQueryState | null>(null)
     const previousRowPinningSnapshot = shallowRef<RowPinningUndoSnapshot<TCells> | null>(null)
     const lastAppliedExplanation = shallowRef<string | null>(null)
@@ -289,7 +330,20 @@ export function useTableAi<
         )
     })
 
-    const canOpenAssistant = computed<boolean>(() => canQuery.value || canPinRows.value)
+    const canCompareRows = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            s.ai !== null &&
+                s.ai !== undefined &&
+                s.ai.compare_rows &&
+                s.capabilities.ai_compare_rows &&
+                options.endpoints.value.ai_query,
+        )
+    })
+
+    const canOpenAssistant = computed<boolean>(
+        () => canQuery.value || canPinRows.value || canCompareRows.value,
+    )
 
     const canSummarize = computed<boolean>(() => {
         const s = options.schema.value
@@ -330,6 +384,28 @@ export function useTableAi<
                 return serverMessage
             }
 
+            if (err.code === 'ai_compare_insufficient_rows') {
+                const matchedCount = err.payload?.matched_count
+                const minRows = err.payload?.min_rows ?? 2
+                if (typeof matchedCount === 'number' && Number.isFinite(matchedCount)) {
+                    if (matchedCount === 0) {
+                        return translate(s, t, 'ai.compare_rows_insufficient_zero', {
+                            min: minRows,
+                        })
+                    }
+                    if (matchedCount === 1) {
+                        return translate(s, t, 'ai.compare_rows_insufficient', {
+                            found: matchedCount,
+                            min: minRows,
+                        })
+                    }
+                    return translate(s, t, 'ai.compare_rows_insufficient_plural', {
+                        found: matchedCount,
+                        min: minRows,
+                    })
+                }
+                return translate(s, t, 'ai.compare_rows_insufficient_generic')
+            }
             if (err.code === 'ai_proposal_empty') {
                 return translate(s, t, 'ai.proposal_empty')
             }
@@ -405,6 +481,8 @@ export function useTableAi<
         queryErrorDetail.value = null
         excludedChipKeys.value = new Set()
         excludedPinRowKeys.value = new Set()
+        excludedCompareRowKeys.value = new Set()
+        compareDifferencesOnly.value = false
 
         let pinnedRowsPayload: AiPinnedRowsInput | undefined
         if (canPinRows.value && options.getRowPinning) {
@@ -439,6 +517,10 @@ export function useTableAi<
             proposal.value = response.data
             excludedChipKeys.value = new Set()
             excludedPinRowKeys.value = new Set()
+            excludedCompareRowKeys.value = new Set()
+            compareDifferencesOnly.value = Boolean(
+                response.data.compare_rows?.rule.highlight_differences_only ?? false,
+            )
             queryError.value = null
             queryErrorDetail.value = null
             queryStatus.value = 'proposal'
@@ -452,6 +534,9 @@ export function useTableAi<
             const errObj = err instanceof Error ? err : new Error(String(err))
             const primaryMessage = formatAiError(err)
             proposal.value = null
+            excludedPinRowKeys.value = new Set()
+            excludedCompareRowKeys.value = new Set()
+            compareDifferencesOnly.value = false
             queryError.value = primaryMessage
             queryErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
             queryStatus.value = 'error'
@@ -489,6 +574,28 @@ export function useTableAi<
         excludedPinRowKeys.value = new Set(rows.map((row) => row.key))
     }
 
+    function toggleProposalCompareRow(rowKey: string): void {
+        const next = new Set(excludedCompareRowKeys.value)
+        if (next.has(rowKey)) {
+            next.delete(rowKey)
+        } else {
+            next.add(rowKey)
+        }
+        excludedCompareRowKeys.value = next
+    }
+
+    function setCompareDifferencesOnly(value: boolean): void {
+        compareDifferencesOnly.value = Boolean(value)
+    }
+
+    function reopenLastAiComparison(): void {
+        const last = lastAppliedCompare.value
+        if (!last) {
+            return
+        }
+        options.openCompareModal?.(last.rows, last.options)
+    }
+
     function applyAiProposal(): void {
         const currentProposal = proposal.value
         if (!currentProposal) {
@@ -506,6 +613,16 @@ export function useTableAi<
             ? pinPayload.rows.filter((row) => !excludedPinRowKeys.value.has(row.key))
             : []
 
+        const compareProposal = currentProposal.compare_rows ?? null
+        const includedCompareItems = getIncludedCompareRows(
+            currentProposal,
+            excludedCompareRowKeys.value,
+        )
+        const hasReadyCompare =
+            compareProposal !== null &&
+            compareProposal.status === 'ready' &&
+            includedCompareItems.length >= compareProposal.rule.min_rows
+
         const hasPatchFields = Object.values(currentProposal.patch).some((v) => v !== undefined)
         const hasUnexcludedChips = currentProposal.applied_chips.some(
             (chip) => !excludedChipKeys.value.has(buildProposalChipKey(chip)),
@@ -514,7 +631,10 @@ export function useTableAi<
             canQuery.value &&
             (currentProposal.applied_chips.length > 0
                 ? hasUnexcludedChips
-                : hasPatchFields || (mergeMode === 'replace' && pinPayload === null))
+                : hasPatchFields ||
+                  (mergeMode === 'replace' &&
+                      pinPayload === null &&
+                      compareProposal === null))
 
         const appliedPatch = shouldBuildQueryPatch
             ? buildAppliedPatch(
@@ -530,9 +650,11 @@ export function useTableAi<
         const hasQueryChanges =
             appliedPatch !== null &&
             (Object.keys(appliedPatch).some((k) => k !== 'page' && k !== 'cursor') ||
-                (mergeMode === 'replace' && pinPayload === null))
+                (mergeMode === 'replace' &&
+                    pinPayload === null &&
+                    compareProposal === null))
 
-        if (!hasQueryChanges && includedPinRows.length === 0) {
+        if (!hasQueryChanges && includedPinRows.length === 0 && !hasReadyCompare) {
             return
         }
 
@@ -543,6 +665,29 @@ export function useTableAi<
 
         previousStateSnapshot.value = hasQueryChanges ? snapshot : null
         previousRowPinningSnapshot.value = pinSnapshot
+
+        let modalRowsToOpen: readonly TableRow<TCells>[] | null = null
+        let modalOptionsToOpen: CompareModalOpenOptions | null = null
+        if (hasReadyCompare && compareProposal !== null) {
+            const serializedRows = includedCompareItems.map((item) => item.row)
+            modalOptionsToOpen = {
+                highlightDifferencesOnly: compareDifferencesOnly.value,
+                focusColumns:
+                    compareProposal.rule.focus_columns.length > 0
+                        ? [...compareProposal.rule.focus_columns]
+                        : null,
+                compareColumns: compareProposal.compare_columns ?? null,
+                maxRows: compareProposal.rule.max_rows,
+            }
+            lastAppliedCompare.value = {
+                rows: serializedRows,
+                options: modalOptionsToOpen,
+            }
+            modalRowsToOpen = serializedRows
+        } else {
+            lastAppliedCompare.value = null
+        }
+
         lastAppliedExplanation.value = currentProposal.explanation
         lastAppliedPinSummary.value =
             pinPayload !== null && includedPinRows.length > 0
@@ -556,6 +701,7 @@ export function useTableAi<
         proposal.value = null
         excludedChipKeys.value = new Set()
         excludedPinRowKeys.value = new Set()
+        excludedCompareRowKeys.value = new Set()
         queryError.value = null
         queryErrorDetail.value = null
         queryStatus.value = 'applied'
@@ -574,6 +720,10 @@ export function useTableAi<
                 })),
             })
         }
+
+        if (modalRowsToOpen !== null && modalOptionsToOpen !== null) {
+            options.openCompareModal?.(modalRowsToOpen, modalOptionsToOpen)
+        }
     }
 
     function discardAiProposal(): void {
@@ -581,10 +731,14 @@ export function useTableAi<
         proposal.value = null
         excludedChipKeys.value = new Set()
         excludedPinRowKeys.value = new Set()
+        excludedCompareRowKeys.value = new Set()
+        compareDifferencesOnly.value = false
         queryError.value = null
         queryErrorDetail.value = null
         queryStatus.value =
-            previousStateSnapshot.value !== null || previousRowPinningSnapshot.value !== null
+            previousStateSnapshot.value !== null ||
+            previousRowPinningSnapshot.value !== null ||
+            lastAppliedCompare.value !== null
                 ? 'applied'
                 : 'idle'
     }
@@ -615,9 +769,12 @@ export function useTableAi<
         previousRowPinningSnapshot.value = null
         lastAppliedExplanation.value = null
         lastAppliedPinSummary.value = null
+        lastAppliedCompare.value = null
         proposal.value = null
         excludedChipKeys.value = new Set()
         excludedPinRowKeys.value = new Set()
+        excludedCompareRowKeys.value = new Set()
+        compareDifferencesOnly.value = false
         queryError.value = null
         queryErrorDetail.value = null
         queryStatus.value = 'idle'
@@ -784,7 +941,8 @@ export function useTableAi<
                 proposal.value !== null
                     ? 'proposal'
                     : previousStateSnapshot.value !== null ||
-                        previousRowPinningSnapshot.value !== null
+                        previousRowPinningSnapshot.value !== null ||
+                        lastAppliedCompare.value !== null
                       ? 'applied'
                       : 'idle'
         }
@@ -803,6 +961,7 @@ export function useTableAi<
     return {
         canQuery,
         canPinRows,
+        canCompareRows,
         canOpenAssistant,
         canSummarize,
         canImportAssist,
@@ -811,6 +970,9 @@ export function useTableAi<
         proposal: proposal as Readonly<Ref<AiQueryProposalResponse<TCells> | null>>,
         excludedChipKeys: excludedChipKeys as Readonly<Ref<ReadonlySet<string>>>,
         excludedPinRowKeys: excludedPinRowKeys as Readonly<Ref<ReadonlySet<string>>>,
+        excludedCompareRowKeys: excludedCompareRowKeys as Readonly<Ref<ReadonlySet<string>>>,
+        compareDifferencesOnly: compareDifferencesOnly as Readonly<Ref<boolean>>,
+        lastAppliedCompare: lastAppliedCompare as Readonly<Ref<LastAppliedAiCompare<TCells> | null>>,
         previousStateSnapshot: previousStateSnapshot as Readonly<Ref<TableQueryState | null>>,
         previousRowPinningSnapshot: previousRowPinningSnapshot as Readonly<
             Ref<RowPinningUndoSnapshot<TCells> | null>
@@ -834,6 +996,9 @@ export function useTableAi<
         toggleProposalChip,
         toggleProposalPinRow,
         setAllProposalPinRows,
+        toggleProposalCompareRow,
+        setCompareDifferencesOnly,
+        reopenLastAiComparison,
         applyAiProposal,
         discardAiProposal,
         undoLastAiQuery,
@@ -845,4 +1010,4 @@ export function useTableAi<
     }
 }
 
-export { buildProposalChipKey }
+export { buildProposalChipKey, getIncludedCompareRows, hasActiveProposalQueryChanges }

@@ -10,6 +10,9 @@ use Illuminate\Routing\Router;
 use Illuminate\Support\ServiceProvider;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\UndoTokenStore;
+use Tabula\Ai\AiCompareRowsProposalValidator;
+use Tabula\Ai\AiCompareRowsResolver;
+use Tabula\Ai\AiCompareRowsSettingsResolver;
 use Tabula\Ai\AiManager;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\AiRowPinProposalValidator;
@@ -155,6 +158,15 @@ final class TabulaServiceProvider extends ServiceProvider
             ),
         );
 
+        $this->app->singleton(AiCompareRowsSettingsResolver::class);
+
+        $this->app->singleton(
+            AiCompareRowsProposalValidator::class,
+            static fn (Container $app): AiCompareRowsProposalValidator => new AiCompareRowsProposalValidator(
+                $app->make(TableRequestValidator::class),
+            ),
+        );
+
         $this->app->singleton(
             TablePayloadSerializer::class,
             static fn (Container $app): TablePayloadSerializer => new TablePayloadSerializer(
@@ -162,6 +174,17 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(TableRouteRegistry::class),
                 $app->make(PreferenceManager::class),
                 $app->make(SubTableScopeToken::class),
+                $app->make(RowLockManager::class),
+                $app->make(AiCompareRowsSettingsResolver::class),
+            ),
+        );
+
+        $this->app->singleton(
+            AiCompareRowsResolver::class,
+            static fn (Container $app): AiCompareRowsResolver => new AiCompareRowsResolver(
+                $app->make(TableQueryEngine::class),
+                $app->make(TablePayloadSerializer::class),
+                $app->make(TableRequestValidator::class),
             ),
         );
 
@@ -207,7 +230,12 @@ final class TabulaServiceProvider extends ServiceProvider
             static fn (Container $app): AiManager => new AiManager($app->make(TabulaManager::class)),
         );
 
-        $this->app->singleton(AiSchemaSanitizer::class);
+        $this->app->singleton(
+            AiSchemaSanitizer::class,
+            static fn (Container $app): AiSchemaSanitizer => new AiSchemaSanitizer(
+                $app->make(AiCompareRowsSettingsResolver::class),
+            ),
+        );
 
         $this->app->singleton(
             AiRowPinProposalValidator::class,
@@ -230,6 +258,7 @@ final class TabulaServiceProvider extends ServiceProvider
             static fn (Container $app): AiQueryProposalValidator => new AiQueryProposalValidator(
                 $app->make(TableRequestValidator::class),
                 $app->make(AiRowPinProposalValidator::class),
+                $app->make(AiCompareRowsProposalValidator::class),
             ),
         );
 
@@ -245,6 +274,8 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(ActorResolver::class),
                 $app->make(PreferenceManager::class),
                 $app->make(AiRowPinResolver::class),
+                $app->make(AiCompareRowsSettingsResolver::class),
+                $app->make(AiCompareRowsResolver::class),
             ),
         );
     }

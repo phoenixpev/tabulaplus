@@ -14,6 +14,7 @@ use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
+use Tabula\Ai\AiCompareRowsSettingsResolver;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\TableAiService;
 use Tabula\Exceptions\AiDriverUnavailableException;
@@ -34,6 +35,7 @@ final class TableAiController
     public function __construct(
         private readonly TableRouteRegistry $registry,
         private readonly TableAiService $aiService,
+        private readonly ?AiCompareRowsSettingsResolver $compareSettingsResolver = null,
     ) {}
 
     public function query(Request $request): Response|Responsable
@@ -58,17 +60,20 @@ final class TableAiController
                 return $this->aiNotFoundResponse();
             }
 
-            $queryEnabledInConfig = $aiConfig->allowsQuery();
-            $pinRowsEnabledInConfig = $config->allowsRowPinning() && $aiConfig->allowsPinRows();
+            $queryEnabled = $aiConfig->allowsQuery();
+            $pinRowsEnabled = $config->allowsRowPinning() && $aiConfig->allowsPinRows();
+            $compareConfigured = $aiConfig->allowsCompareRows()
+                && ($this->compareSettingsResolver ?? new AiCompareRowsSettingsResolver)->isConfigured($table, $config, $request);
 
-            if (! $queryEnabledInConfig && ! $pinRowsEnabledInConfig) {
+            if (! $queryEnabled && ! $pinRowsEnabled && ! $compareConfigured) {
                 return $this->aiNotFoundResponse();
             }
 
-            $canQuery = $queryEnabledInConfig && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
-            $canPinRows = $pinRowsEnabledInConfig && PolicyResolver::authorizeAi($aiConfig, 'pin_rows', $table, $config, $request);
+            $canQuery = $queryEnabled && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
+            $canPinRows = $pinRowsEnabled && PolicyResolver::authorizeAi($aiConfig, 'pin_rows', $table, $config, $request);
+            $canCompareRows = $compareConfigured && PolicyResolver::authorizeAi($aiConfig, 'compare_rows', $table, $config, $request);
 
-            if (! $canQuery && ! $canPinRows) {
+            if (! $canQuery && ! $canPinRows && ! $canCompareRows) {
                 return $this->aiUnauthorizedResponse();
             }
 

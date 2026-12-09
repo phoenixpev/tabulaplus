@@ -13,6 +13,7 @@ final readonly class AiQueryDriverResponse
      * @param  array<string, mixed>  $proposedState
      * @param  list<string>  $ambiguities
      * @param  array<string, mixed>|null  $proposedRowPinning
+     * @param  array<string, mixed>|null  $proposedCompareRows
      */
     public function __construct(
         public array $proposedState,
@@ -22,6 +23,7 @@ final readonly class AiQueryDriverResponse
         public ?AiTokenUsage $usage = null,
         public ?string $model = null,
         public ?array $proposedRowPinning = null,
+        public ?array $proposedCompareRows = null,
     ) {}
 
     /**
@@ -29,7 +31,7 @@ final readonly class AiQueryDriverResponse
      */
     public function toArray(): array
     {
-        return [
+        $payload = [
             'proposed_state' => $this->proposedState,
             'proposed_row_pinning' => $this->proposedRowPinning,
             'explanation' => $this->explanation,
@@ -38,5 +40,11 @@ final readonly class AiQueryDriverResponse
             'usage' => $this->usage?->toArray(),
             'model' => $this->model,
         ];
+
+        if ($this->proposedCompareRows !== null) {
+            $payload['compare_rows'] = $this->proposedCompareRows;
+        }
+
+        return $payload;
     }
 }

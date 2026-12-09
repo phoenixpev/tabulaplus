@@ -31,6 +31,8 @@ final readonly class AiQueryProposal
         public ?AiTokenUsage $usage = null,
         public ?AiRowPinRule $rowPinRule = null,
         public ?AiRowPinProposal $rowPinning = null,
+        public ?AiCompareRowsRule $compareRowsRule = null,
+        public ?AiCompareRowsProposal $compareRows = null,
     ) {}
 
     public function withCached(bool $cached): self
@@ -49,6 +51,8 @@ final readonly class AiQueryProposal
             usage: $this->usage,
             rowPinRule: $this->rowPinRule,
             rowPinning: $this->rowPinning,
+            compareRowsRule: $this->compareRowsRule,
+            compareRows: $this->compareRows,
         );
     }
 
@@ -68,17 +72,40 @@ final readonly class AiQueryProposal
             usage: $this->usage,
             rowPinRule: $this->rowPinRule,
             rowPinning: $rowPinning,
+            compareRowsRule: $this->compareRowsRule,
+            compareRows: $this->compareRows,
+        );
+    }
+
+    public function withCompareRows(?AiCompareRowsProposal $compareRows): self
+    {
+        return new self(
+            proposalId: $this->proposalId,
+            validatedState: $this->validatedState,
+            patch: $this->patch,
+            appliedChips: $this->appliedChips,
+            explanation: $this->explanation,
+            confidence: $this->confidence,
+            ambiguities: $this->ambiguities,
+            droppedFields: $this->droppedFields,
+            cached: $this->cached,
+            schemaHash: $this->schemaHash,
+            usage: $this->usage,
+            rowPinRule: $this->rowPinRule,
+            rowPinning: $this->rowPinning,
+            compareRowsRule: $this->compareRowsRule,
+            compareRows: $compareRows,
         );
     }
 
     /**
-     * Cacheable payload containing only validated query state and pure row-pinning rule (never resolved rows).
+     * Cacheable payload containing only validated query state and pure pinning/comparison rules (never resolved rows).
      *
      * @return array<string, mixed>
      */
     public function toCacheArray(): array
     {
-        return [
+        $payload = [
             'proposal_id' => $this->proposalId,
             'schema_hash' => $this->schemaHash,
             'patch' => $this->patch,
@@ -90,6 +117,12 @@ final readonly class AiQueryProposal
             'ambiguities' => $this->ambiguities,
             'dropped_fields' => $this->droppedFields,
         ];
+
+        if ($this->compareRowsRule !== null) {
+            $payload['compare_rows_rule'] = $this->compareRowsRule->toArray();
+        }
+
+        return $payload;
     }
 
     /**
@@ -97,7 +130,7 @@ final readonly class AiQueryProposal
      */
     public function toArray(): array
     {
-        return [
+        $payload = [
             'proposal_id' => $this->proposalId,
             'schema_hash' => $this->schemaHash,
             'patch' => $this->patch,
@@ -110,5 +143,11 @@ final readonly class AiQueryProposal
             'dropped_fields' => $this->droppedFields,
             'cached' => $this->cached,
         ];
+
+        if ($this->compareRows !== null) {
+            $payload['compare_rows'] = $this->compareRows->toArray();
+        }
+
+        return $payload;
     }
 }

@@ -18,6 +18,8 @@ class AiConfig
 {
     public const int HARD_MAX_PIN_ROWS = 25;
 
+    public const int HARD_MAX_COMPARE_ROWS = 6;
+
     protected ?string $driver = null;
 
     protected bool $query = true;
@@ -29,6 +31,8 @@ class AiConfig
     protected bool $pinRows = false;
 
     protected int $maxPinRows = 10;
+
+    protected bool $compareRows = false;
 
     protected bool|Closure $authorize = true;
 
@@ -42,8 +46,13 @@ class AiConfig
 
     protected bool|Closure|null $authorizePinRows = null;
 
+    protected bool|Closure|null $authorizeCompareRows = null;
+
     /** @var list<string>|null */
     protected ?array $pinRowSummaryColumns = null;
+
+    /** @var list<string>|null */
+    protected ?array $compareRowSummaryColumns = null;
 
     protected ?string $throttle = null;
 
@@ -174,6 +183,13 @@ class AiConfig
         return $this;
     }
 
+    public function compareRows(bool $enabled = true): static
+    {
+        $this->compareRows = $enabled;
+
+        return $this;
+    }
+
     public function authorize(bool|Closure $callback): static
     {
         $this->authorize = $callback;
@@ -210,38 +226,29 @@ class AiConfig
         return $this;
     }
 
+    public function authorizeCompareRows(bool|Closure $callback): static
+    {
+        $this->authorizeCompareRows = $callback;
+
+        return $this;
+    }
+
     /**
      * @param  list<string>|null  $keys
      */
     public function pinRowSummaryColumns(?array $keys): static
     {
-        if ($keys === null) {
-            $this->pinRowSummaryColumns = null;
+        $this->pinRowSummaryColumns = $this->sanitizeSummaryColumns($keys);
 
-            return $this;
-        }
+        return $this;
+    }
 
-        $clean = [];
-
-        foreach ($keys as $key) {
-            if (! is_scalar($key)) {
-                continue;
-            }
-
-            $trimmed = trim((string) $key);
-
-            if ($trimmed === '' || in_array($trimmed, $clean, true)) {
-                continue;
-            }
-
-            $clean[] = $trimmed;
-
-            if (count($clean) >= 3) {
-                break;
-            }
-        }
-
-        $this->pinRowSummaryColumns = $clean;
+    /**
+     * @param  list<string>|null  $keys
+     */
+    public function compareRowSummaryColumns(?array $keys): static
+    {
+        $this->compareRowSummaryColumns = $this->sanitizeSummaryColumns($keys);
 
         return $this;
     }
@@ -443,12 +450,25 @@ class AiConfig
         return $this->maxPinRows;
     }
 
+    public function allowsCompareRows(): bool
+    {
+        return $this->compareRows;
+    }
+
     /**
      * @return list<string>|null
      */
     public function getPinRowSummaryColumns(): ?array
     {
         return $this->pinRowSummaryColumns;
+    }
+
+    /**
+     * @return list<string>|null
+     */
+    public function getCompareRowSummaryColumns(): ?array
+    {
+        return $this->compareRowSummaryColumns;
     }
 
     public function isCapabilityEnabled(string $capability): bool
@@ -458,6 +478,7 @@ class AiConfig
             'summarize' => $this->summarize,
             'import_assist' => $this->importAssist,
             'pin_rows' => $this->pinRows,
+            'compare_rows' => $this->compareRows,
             default => false,
         };
     }
@@ -595,6 +616,39 @@ class AiConfig
         return $this->systemContext;
     }
 
+    /**
+     * @param  list<string>|null  $keys
+     * @return list<string>|null
+     */
+    private function sanitizeSummaryColumns(?array $keys): ?array
+    {
+        if ($keys === null) {
+            return null;
+        }
+
+        $sanitized = [];
+
+        foreach ($keys as $key) {
+            if (! is_scalar($key)) {
+                continue;
+            }
+
+            $clean = trim((string) $key);
+
+            if ($clean === '' || in_array($clean, $sanitized, true)) {
+                continue;
+            }
+
+            $sanitized[] = $clean;
+
+            if (count($sanitized) >= 3) {
+                break;
+            }
+        }
+
+        return $sanitized;
+    }
+
     private function resolveCapabilityAuth(string $capability): bool|Closure|null
     {
         return match ($capability) {
@@ -602,6 +656,7 @@ class AiConfig
             'summarize' => $this->authorizeSummarize,
             'import_assist' => $this->authorizeImportAssist,
             'pin_rows' => $this->authorizePinRows,
+            'compare_rows' => $this->authorizeCompareRows,
             default => null,
         };
     }

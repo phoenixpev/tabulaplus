@@ -72,6 +72,7 @@ export interface TableCapabilities {
     ai_summarize?: boolean | undefined
     ai_import_assist?: boolean | undefined
     ai_pin_rows?: boolean | undefined
+    ai_compare_rows?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -468,6 +469,9 @@ export interface TableAiSchema {
     import_assist: boolean
     pin_rows?: boolean | undefined
     pin_rows_max?: number | undefined
+    compare_rows?: boolean | undefined
+    compare_rows_min?: number | undefined
+    compare_rows_max?: number | undefined
     max_prompt_length: number
     merge_mode: 'merge' | 'replace'
     example_prompts: string[]

@@ -143,6 +143,7 @@ export type TableIconName =
     | 'sparkles'
     | 'barChart'
     | 'command'
+    | 'scale'
     | (string & {})
 
 export type TabulaIconEntry = Component
@@ -211,6 +212,7 @@ export interface DataTableUiClasses {
     aiBar?: string | undefined
     aiProposal?: string | undefined
     aiPinPreview?: string | undefined
+    aiComparePreview?: string | undefined
     aiSummaryDrawer?: string | undefined
 }
 
@@ -527,6 +529,20 @@ export interface RowPinningBatchOperation<
     }[]
 }
 
+export interface CompareModalOpenOptions {
+    highlightDifferencesOnly?: boolean | undefined
+    focusColumns?: readonly string[] | null | undefined
+    compareColumns?: readonly string[] | null | undefined
+    maxRows?: number | undefined
+}
+
+export interface LastAppliedAiCompare<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    rows: readonly TableRow<TCells>[]
+    options: CompareModalOpenOptions
+}
+
 export interface UseTableAiOptions<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > {
@@ -539,6 +555,12 @@ export interface UseTableAiOptions<
     captureRowPinningSnapshot?: (() => RowPinningUndoSnapshot<TCells>) | undefined
     applyRowPinningBatch?: ((operation: RowPinningBatchOperation<TCells>) => void) | undefined
     restoreRowPinningSnapshot?: ((snapshot: RowPinningUndoSnapshot<TCells>) => void) | undefined
+    openCompareModal?:
+        | ((
+              rows?: readonly TableRow<TCells>[],
+              options?: CompareModalOpenOptions,
+          ) => void)
+        | undefined
     getImportMapping?: (() => Record<string, string>) | undefined
     setImportMapping?: ((mapping: Record<string, string>) => void) | undefined
     pluginTranslator?: TabulaTranslator | undefined
@@ -550,6 +572,7 @@ export interface UseTableAiReturn<
 > {
     canQuery: ComputedRef<boolean>
     canPinRows: ComputedRef<boolean>
+    canCompareRows: ComputedRef<boolean>
     canOpenAssistant: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
@@ -558,6 +581,9 @@ export interface UseTableAiReturn<
     proposal: Readonly<Ref<AiQueryProposalResponse<TCells> | null>>
     excludedChipKeys: Readonly<Ref<ReadonlySet<string>>>
     excludedPinRowKeys: Readonly<Ref<ReadonlySet<string>>>
+    excludedCompareRowKeys: Readonly<Ref<ReadonlySet<string>>>
+    compareDifferencesOnly: Readonly<Ref<boolean>>
+    lastAppliedCompare: Readonly<Ref<LastAppliedAiCompare<TCells> | null>>
     previousStateSnapshot: Readonly<Ref<TableQueryState | null>>
     previousRowPinningSnapshot: Readonly<Ref<RowPinningUndoSnapshot<TCells> | null>>
     lastAppliedExplanation: Readonly<Ref<string | null>>
@@ -582,6 +608,9 @@ export interface UseTableAiReturn<
     toggleProposalChip: (chipKey: string) => void
     toggleProposalPinRow: (rowKey: string) => void
     setAllProposalPinRows: (included: boolean) => void
+    toggleProposalCompareRow: (rowKey: string) => void
+    setCompareDifferencesOnly: (value: boolean) => void
+    reopenLastAiComparison: () => void
     applyAiProposal: () => void
     discardAiProposal: () => void
     undoLastAiQuery: () => void
@@ -847,7 +876,11 @@ export interface UseServerTableReturn<
     triggerRowAction: (action: ActionSchema, row: TableRow<TCells>) => Promise<void>
     copyRowsToClipboard: (format: ClipboardFormat, scope?: ClipboardScope) => Promise<string>
     compareModalRows: Readonly<Ref<readonly TableRow<TCells>[] | null>>
-    openCompareModal: (rows?: readonly TableRow<TCells>[]) => void
+    compareModalOptions: Readonly<Ref<CompareModalOpenOptions | null>>
+    openCompareModal: (
+        rows?: readonly TableRow<TCells>[],
+        options?: CompareModalOpenOptions,
+    ) => void
     closeCompareModal: () => void
     virtualWindow: ComputedRef<VirtualWindowState>
     scrollToRow: (index: number) => void

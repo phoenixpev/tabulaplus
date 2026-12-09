@@ -21,6 +21,7 @@ final readonly class AiTableSchema
      * @param  list<array{key: string, label: string}>  $groupByOptions
      * @param  list<array{key: string, label: string}>  $viewModes
      * @param  list<int>  $perPageOptions
+     * @param  list<string>|null  $compareColumns
      */
     public function __construct(
         public string $tableName,
@@ -44,6 +45,11 @@ final readonly class AiTableSchema
         public bool $pinRowsEnabled = false,
         public int $maxPinRows = 0,
         public bool $queryEnabled = true,
+        public bool $compareRowsEnabled = false,
+        public int $compareRowsMin = 2,
+        public int $compareRowsMax = 4,
+        public ?array $compareColumns = null,
+        public bool $compareDefaultHighlightDifferencesOnly = false,
     ) {}
 
     /**
@@ -51,7 +57,7 @@ final readonly class AiTableSchema
      */
     public function toArray(): array
     {
-        $schema = [
+        $data = [
             'table_name' => $this->tableName,
             'schema_hash' => $this->schemaHash,
             'locale' => $this->locale,
@@ -72,13 +78,24 @@ final readonly class AiTableSchema
             'system_context' => $this->systemContext,
         ];
 
-        if ($this->pinRowsEnabled || ! $this->queryEnabled) {
-            $schema['pin_rows_enabled'] = $this->pinRowsEnabled;
-            $schema['max_pin_rows'] = $this->maxPinRows;
-            $schema['query_enabled'] = $this->queryEnabled;
+        if ($this->pinRowsEnabled || $this->compareRowsEnabled || ! $this->queryEnabled) {
+            $data['query_enabled'] = $this->queryEnabled;
         }
 
-        return $schema;
+        if ($this->pinRowsEnabled) {
+            $data['pin_rows_enabled'] = true;
+            $data['max_pin_rows'] = $this->maxPinRows;
+        }
+
+        if ($this->compareRowsEnabled) {
+            $data['compare_rows_enabled'] = true;
+            $data['compare_rows_min'] = $this->compareRowsMin;
+            $data['compare_rows_max'] = $this->compareRowsMax;
+            $data['compare_columns'] = $this->compareColumns;
+            $data['compare_default_highlight_differences_only'] = $this->compareDefaultHighlightDifferencesOnly;
+        }
+
+        return $data;
     }
 
     /**
@@ -224,7 +241,7 @@ final readonly class AiTableSchema
                 'properties' => new stdClass,
             ];
 
-        $required = ['explanation', 'proposed_state', 'confidence', 'ambiguities'];
+        $rootRequired = ['explanation', 'proposed_state', 'confidence', 'ambiguities'];
         $rootProperties = [
             'explanation' => [
                 'type' => 'string',
@@ -272,7 +289,7 @@ final readonly class AiTableSchema
             ];
 
             if (! $this->queryEnabled) {
-                $required = ['explanation', 'proposed_state', 'row_pinning', 'confidence', 'ambiguities'];
+                $rootRequired = ['explanation', 'proposed_state', 'row_pinning', 'confidence', 'ambiguities'];
             }
         }
 
@@ -289,12 +306,104 @@ final readonly class AiTableSchema
             ],
         ];
 
+        if ($this->compareRowsEnabled) {
+            $rootRequired[] = 'compare_rows';
+            $rootProperties['compare_rows'] = $this->compareRowsJsonSchema($proposedStateProps);
+        }
+
         return [
             '$schema' => 'https://json-schema.org/draft/2020-12/schema',
             'type' => 'object',
             'additionalProperties' => false,
-            'required' => $required,
+            'required' => $rootRequired,
             'properties' => $rootProperties,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $proposedStateProps
+     * @return array<string, mixed>
+     */
+    private function compareRowsJsonSchema(array $proposedStateProps): array
+    {
+        $focusColumnKeys = array_values(array_map(
+            static fn (array $col): string => (string) $col['key'],
+            $this->columns,
+        ));
+
+        if ($this->compareColumns !== null) {
+            $allowedCompare = array_flip($this->compareColumns);
+            $focusColumnKeys = array_values(array_filter(
+                $focusColumnKeys,
+                static fn (string $k): bool => isset($allowedCompare[$k]),
+            ));
+        }
+
+        $compareProps = [
+            'filter_state' => $proposedStateProps['filters'],
+            'limit' => [
+                'type' => 'integer',
+                'minimum' => $this->compareRowsMin,
+                'maximum' => $this->compareRowsMax,
+                'description' => "Number of rows to compare (between {$this->compareRowsMin} and {$this->compareRowsMax}).",
+            ],
+            'highlight_differences_only' => [
+                'type' => 'boolean',
+                'description' => 'Set true when the user asks to show/highlight only differences, changes, or contrasting fields.',
+            ],
+        ];
+
+        if ($this->searchEnabled) {
+            $compareProps['search'] = [
+                'type' => ['string', 'null'],
+                'maxLength' => max(1, $this->searchMaxLength),
+                'description' => 'Single search query for ranked/filtered row comparison.',
+            ];
+            $compareProps['search_terms'] = [
+                'type' => 'array',
+                'description' => "Use ONLY when the user names 2..{$this->compareRowsMax} specific records to compare (e.g. ['ORD-2026-0042', 'ORD-2026-0081']). Omit or leave empty for ranked comparisons.",
+                'maxItems' => $this->compareRowsMax,
+                'items' => [
+                    'type' => 'string',
+                    'maxLength' => max(1, $this->searchMaxLength),
+                ],
+            ];
+        }
+
+        if (isset($proposedStateProps['sort'])) {
+            $compareProps['sort'] = $proposedStateProps['sort'];
+        }
+
+        if (isset($proposedStateProps['tab'])) {
+            $compareProps['tab'] = $proposedStateProps['tab'];
+        }
+
+        if (isset($proposedStateProps['filter_presets'])) {
+            $compareProps['filter_presets'] = $proposedStateProps['filter_presets'];
+        }
+
+        $compareProps['date_start'] = $proposedStateProps['date_start'];
+        $compareProps['date_end'] = $proposedStateProps['date_end'];
+        $compareProps['date_period'] = $proposedStateProps['date_period'];
+
+        if ($focusColumnKeys !== []) {
+            $compareProps['focus_columns'] = [
+                'type' => 'array',
+                'description' => 'Optional subset of column keys the user explicitly asked to compare (e.g. ["total", "status"]). Omit or empty to show all comparison columns.',
+                'maxItems' => min(12, count($focusColumnKeys)),
+                'items' => [
+                    'type' => 'string',
+                    'enum' => $focusColumnKeys,
+                ],
+            ];
+        }
+
+        return [
+            'type' => ['object', 'null'],
+            'description' => 'Populate ONLY when the user explicitly asks to compare rows side by side. Set null for normal filter/sort/search queries.',
+            'additionalProperties' => false,
+            'required' => ['limit', 'highlight_differences_only'],
+            'properties' => $compareProps,
         ];
     }
 

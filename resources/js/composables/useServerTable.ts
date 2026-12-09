@@ -1654,7 +1654,6 @@ export function useServerTable<
             bottom: [...snapshot.rowPinning.bottom],
         }
     }
-
     const ai = useTableAi<TCells>({
         schema,
         endpoints,
@@ -1665,6 +1664,7 @@ export function useServerTable<
         captureRowPinningSnapshot,
         applyRowPinningBatch,
         restoreRowPinningSnapshot,
+        openCompareModal: tableActions.openCompareModal,
         getImportMapping: () => tableImport.importState.value.mapping,
         setImportMapping: tableImport.setImportMapping,
         pluginTranslator: pluginContext.t,
@@ -4478,6 +4478,7 @@ export function useServerTable<
         triggerRowAction,
         copyRowsToClipboard,
         compareModalRows: tableActions.compareModalRows,
+        compareModalOptions: tableActions.compareModalOptions,
         openCompareModal: tableActions.openCompareModal,
         closeCompareModal: tableActions.closeCompareModal,
         virtualWindow,

@@ -15,6 +15,8 @@ use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Ai\Drivers\NullAiDriver;
+use Tabula\Ai\DTO\AiCompareRowsRule;
+use Tabula\Ai\DTO\AiCompareRowsSettings;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiRowPinRule;
@@ -28,6 +30,7 @@ use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\AiRateLimitException;
 use Tabula\Imports\ImportConfig;
 use Tabula\Imports\ImportPreviewService;
+use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
 use Tabula\Query\TableRequestValidator;
@@ -66,6 +69,8 @@ final class TableAiService
         private readonly ActorResolver $actorResolver,
         private readonly ?PreferenceManager $preferenceManager = null,
         private readonly ?AiRowPinResolver $rowPinResolver = null,
+        private readonly ?AiCompareRowsSettingsResolver $compareSettingsResolver = null,
+        private readonly ?AiCompareRowsResolver $compareRowsResolver = null,
     ) {}
 
     /**
@@ -104,8 +109,31 @@ final class TableAiService
             )),
         ];
 
-        $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request);
-        $initialCapability = $schema->queryEnabled ? 'query' : 'pin_rows';
+        $canQuery = $aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
+        $canPinRows = $config->allowsRowPinning()
+            && $aiConfig->allowsPinRows()
+            && PolicyResolver::authorizeAi($aiConfig, 'pin_rows', $table, $config, $request);
+        $canCompareRows = $aiConfig->allowsCompareRows() && PolicyResolver::authorizeAi($aiConfig, 'compare_rows', $table, $config, $request);
+        $compareSettings = $canCompareRows
+            ? $this->resolveCompareSettingsResolver()->resolve($table, $config, $request)
+            : null;
+
+        if ($compareSettings === null) {
+            $canCompareRows = false;
+        }
+
+        $initialCapability = $canQuery
+            ? 'query'
+            : (($canCompareRows && ! $canPinRows) ? 'compare_rows' : ($canPinRows ? 'pin_rows' : 'query'));
+
+        $schema = $this->sanitizer->buildSchema(
+            table: $table,
+            config: $config,
+            aiConfig: $aiConfig,
+            request: $request,
+            queryEnabled: $canQuery,
+            compareSettings: $compareSettings,
+        );
         $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
         $driverName = $this->aiManager->resolveDriverName($config);
         $cacheTtl = $aiConfig->getCacheTtlSeconds();
@@ -131,37 +159,26 @@ final class TableAiService
                 $proposal = $this->hydrateCachedProposal($cachedPayload, $schema->schemaHash, $config, $table, $request);
 
                 if ($proposal !== null) {
-                    if ($proposal->rowPinRule !== null && $schema->pinRowsEnabled) {
-                        $resolvedPinning = $this->resolveRowPinResolver()->resolve(
-                            table: $table,
-                            config: $config,
-                            aiConfig: $aiConfig,
-                            rule: $proposal->rowPinRule,
-                            request: $request,
-                            clientPinnedRows: $normalizedPinnedRows,
-                        );
-                        $proposal = $proposal->withRowPinning($resolvedPinning);
-                    }
-
-                    $capability = ($proposal->rowPinRule !== null && $proposal->patch === [])
-                        ? 'pin_rows'
-                        : $initialCapability;
-
-                    $this->dispatchEvent(
+                    return $this->finalizeQueryProposal(
                         table: $table,
-                        capability: $capability,
-                        driver: $driverName,
+                        config: $config,
+                        aiConfig: $aiConfig,
+                        pinRowsEnabled: $schema->pinRowsEnabled,
+                        proposal: $proposal,
+                        request: $request,
+                        canQuery: $canQuery,
+                        canCompareRows: $canCompareRows,
+                        compareSettings: $compareSettings,
+                        initialCapability: $initialCapability,
+                        driverName: $driverName,
+                        modelName: $this->resolveDriverModel($driverName),
                         actorId: $actorId,
                         promptHash: $promptHash,
+                        normalizedPinnedRows: $normalizedPinnedRows,
                         cacheHit: true,
-                        startHrTime: $start,
-                        droppedFields: $proposal->droppedFields,
                         usage: null,
-                        status: 'ok',
-                        request: $request,
+                        startHrTime: $start,
                     );
-
-                    return $proposal;
                 }
             }
         }
@@ -214,6 +231,7 @@ final class TableAiService
                 mergeMode: $effectiveMergeMode,
                 request: $request,
                 cached: false,
+                compareSettings: $compareSettings,
             );
         } catch (AiProposalException $e) {
             $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
@@ -229,7 +247,75 @@ final class TableAiService
             $cacheRepo->put($cacheKey, $proposal->toCacheArray(), now()->addSeconds($cacheTtl));
         }
 
-        if ($proposal->rowPinRule !== null && $schema->pinRowsEnabled) {
+        $resolvedModel = $driverResponse->model ?? $this->resolveDriverModel($driverName);
+
+        return $this->finalizeQueryProposal(
+            table: $table,
+            config: $config,
+            aiConfig: $aiConfig,
+            pinRowsEnabled: $schema->pinRowsEnabled,
+            proposal: $proposal,
+            request: $request,
+            canQuery: $canQuery,
+            canCompareRows: $canCompareRows,
+            compareSettings: $compareSettings,
+            initialCapability: $initialCapability,
+            driverName: $driverName,
+            modelName: $resolvedModel,
+            actorId: $actorId,
+            promptHash: $promptHash,
+            normalizedPinnedRows: $normalizedPinnedRows,
+            cacheHit: false,
+            usage: $proposal->usage,
+            startHrTime: $start,
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array{top: list<string>, bottom: list<string>}  $normalizedPinnedRows
+     */
+    private function finalizeQueryProposal(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        bool $pinRowsEnabled,
+        AiQueryProposal $proposal,
+        Request $request,
+        bool $canQuery,
+        bool $canCompareRows,
+        ?AiCompareRowsSettings $compareSettings,
+        string $initialCapability,
+        string $driverName,
+        ?string $modelName,
+        string $actorId,
+        string $promptHash,
+        array $normalizedPinnedRows,
+        bool $cacheHit,
+        ?AiTokenUsage $usage,
+        int $startHrTime,
+    ): AiQueryProposal {
+        $capability = $this->resolveQueryCapability($proposal, $canQuery, $initialCapability);
+
+        if ($proposal->compareRowsRule !== null && $canCompareRows && $compareSettings !== null) {
+            $proposal = $this->resolveCompareRowsLive(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                compareSettings: $compareSettings,
+                proposal: $proposal,
+                request: $request,
+                auditCapability: $capability,
+                driverName: $driverName,
+                modelName: $modelName,
+                actorId: $actorId,
+                promptHash: $promptHash,
+                cacheHit: $cacheHit,
+                startHrTime: $startHrTime,
+            );
+        }
+
+        if ($proposal->rowPinRule !== null && $pinRowsEnabled) {
             $resolvedPinning = $this->resolveRowPinResolver()->resolve(
                 table: $table,
                 config: $config,
@@ -241,25 +327,45 @@ final class TableAiService
             $proposal = $proposal->withRowPinning($resolvedPinning);
         }
 
-        $capability = ($proposal->rowPinRule !== null && $proposal->patch === [])
-            ? 'pin_rows'
-            : $initialCapability;
-
         $this->dispatchEvent(
             table: $table,
             capability: $capability,
             driver: $driverName,
             actorId: $actorId,
             promptHash: $promptHash,
-            cacheHit: false,
-            startHrTime: $start,
+            cacheHit: $cacheHit,
+            startHrTime: $startHrTime,
             droppedFields: $proposal->droppedFields,
-            usage: $proposal->usage,
+            usage: $usage,
             status: 'ok',
             request: $request,
         );
 
         return $proposal;
+    }
+
+    private function resolveQueryCapability(
+        AiQueryProposal $proposal,
+        bool $canQuery,
+        string $initialCapability,
+    ): string {
+        if ($proposal->patch === [] && $proposal->compareRowsRule !== null && $proposal->rowPinRule === null) {
+            return 'compare_rows';
+        }
+
+        if ($proposal->patch === [] && $proposal->rowPinRule !== null && $proposal->compareRowsRule === null) {
+            return 'pin_rows';
+        }
+
+        if (! $canQuery && $proposal->compareRowsRule !== null) {
+            return 'compare_rows';
+        }
+
+        if (! $canQuery && $proposal->rowPinRule !== null) {
+            return 'pin_rows';
+        }
+
+        return $initialCapability;
     }
 
     /**
@@ -998,18 +1104,21 @@ final class TableAiService
         $ambiguities = is_array($cachedPayload['ambiguities'] ?? null) ? array_values(array_map('strval', $cachedPayload['ambiguities'])) : [];
         /** @var list<string> $droppedFields */
         $droppedFields = is_array($cachedPayload['dropped_fields'] ?? null) ? array_values(array_map('strval', $cachedPayload['dropped_fields'])) : [];
+        $compareRowsRule = is_array($cachedPayload['compare_rows_rule'] ?? null)
+            ? AiCompareRowsRule::fromArray($cachedPayload['compare_rows_rule'])
+            : null;
 
         $rowPinRule = null;
 
         if (is_array($cachedPayload['row_pin_rule'] ?? null)) {
             $rowPinRule = AiRowPinRule::fromCachedArray($cachedPayload['row_pin_rule'], $config, $table, $request);
 
-            if ($rowPinRule === null && $patch === []) {
+            if ($rowPinRule === null && $patch === [] && $compareRowsRule === null) {
                 return null;
             }
         }
 
-        if ($patch === [] && $rowPinRule === null) {
+        if ($patch === [] && $rowPinRule === null && $compareRowsRule === null) {
             return null;
         }
 
@@ -1026,6 +1135,106 @@ final class TableAiService
             schemaHash: is_string($cachedPayload['schema_hash'] ?? null) ? $cachedPayload['schema_hash'] : $schemaHash,
             usage: null,
             rowPinRule: $rowPinRule,
+            compareRowsRule: $compareRowsRule,
+            compareRows: null,
+        );
+    }
+
+    /**
+     * Execute live row comparison against $table->query() on both cache hits and cache misses.
+     *
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function resolveCompareRowsLive(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        AiCompareRowsSettings $compareSettings,
+        AiQueryProposal $proposal,
+        Request $request,
+        string $auditCapability,
+        string $driverName,
+        ?string $modelName,
+        string $actorId,
+        string $promptHash,
+        bool $cacheHit,
+        int $startHrTime,
+    ): AiQueryProposal {
+        $rule = $proposal->compareRowsRule;
+
+        if ($rule === null) {
+            return $proposal;
+        }
+
+        $compareProposal = $this->resolveCompareRowsResolver()->resolve(
+            table: $table,
+            config: $config,
+            aiConfig: $aiConfig,
+            settings: $compareSettings,
+            rule: $rule,
+            request: $request,
+        );
+
+        if ($compareProposal->status === 'insufficient_rows' && $proposal->patch === [] && $proposal->rowPinRule === null) {
+            $this->dispatchEvent(
+                table: $table,
+                capability: $auditCapability,
+                driver: $driverName,
+                actorId: $actorId,
+                promptHash: $promptHash,
+                cacheHit: $cacheHit,
+                startHrTime: $startHrTime,
+                droppedFields: $proposal->droppedFields,
+                usage: $cacheHit ? null : $proposal->usage,
+                status: 'empty',
+                request: $request,
+            );
+
+            throw AiProposalException::insufficientComparisonRows(
+                matchedCount: $compareProposal->matchedCount,
+                minRows: $rule->minRows,
+                message: $compareProposal->error ?? trans('tabula::tabula.ai.compare_rows_insufficient_generic'),
+                ambiguities: array_values(array_unique([
+                    ...$proposal->ambiguities,
+                    ...$compareProposal->resolutionNotes,
+                ])),
+                provider: $driverName,
+                model: $modelName,
+            );
+        }
+
+        return $proposal->withCompareRows($compareProposal);
+    }
+
+    private function resolveCompareSettingsResolver(): AiCompareRowsSettingsResolver
+    {
+        if ($this->compareSettingsResolver !== null) {
+            return $this->compareSettingsResolver;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AiCompareRowsSettingsResolver::class)
+            ? $container->make(AiCompareRowsSettingsResolver::class)
+            : new AiCompareRowsSettingsResolver;
+    }
+
+    private function resolveCompareRowsResolver(): AiCompareRowsResolver
+    {
+        if ($this->compareRowsResolver !== null) {
+            return $this->compareRowsResolver;
+        }
+
+        $container = Container::getInstance();
+
+        if ($container->bound(AiCompareRowsResolver::class)) {
+            return $container->make(AiCompareRowsResolver::class);
+        }
+
+        return new AiCompareRowsResolver(
+            $this->engine,
+            $container->make(TablePayloadSerializer::class),
+            $this->requestValidator,
         );
     }
 
@@ -1040,7 +1249,7 @@ final class TableAiService
 
     /**
      * @param  AbstractTable<mixed>  $table
-     * @param  'query'|'summarize'|'import_assist'|'pin_rows'  $capability
+     * @param  'query'|'summarize'|'import_assist'|'pin_rows'|'compare_rows'  $capability
      * @param  list<string>  $droppedFields
      * @param  'ok'|'empty'|'error'|'rate_limited'  $status
      */
