@@ -126,4 +126,8 @@ export {
 } from './utils/clipboard'
 export { isSameOriginSafeUrl, sanitizeSafeUrl } from './utils/url'
 export type { SanitizeSafeUrlOptions } from './utils/url'
+export {
+    formatTriageCurrencyTotals,
+    formatTriageHours,
+} from './utils/aiApprovalTriage'
 export type * from './types/index'

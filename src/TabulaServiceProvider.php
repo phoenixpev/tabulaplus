@@ -13,7 +13,12 @@ use Tabula\Actions\UndoTokenStore;
 use Tabula\Ai\AiManager;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\AiSchemaSanitizer;
+use Tabula\Ai\Bridges\AiApprovalBridge;
 use Tabula\Ai\TableAiService;
+use Tabula\Ai\Triage\AiApprovalPromptThresholdParser;
+use Tabula\Ai\Triage\AiApprovalTriageAggregator;
+use Tabula\Ai\Triage\AiApprovalTriageValidator;
+use Tabula\Ai\Triage\AiTriageHandoffTokenCodec;
 use Tabula\Console\DiffComponentsCommand;
 use Tabula\Console\DoctorCommand;
 use Tabula\Console\ExportSchemaCommand;
@@ -214,6 +219,26 @@ final class TabulaServiceProvider extends ServiceProvider
             ),
         );
 
+        $this->app->singleton(AiApprovalBridge::class);
+        $this->app->singleton(AiApprovalPromptThresholdParser::class);
+        $this->app->singleton(AiTriageHandoffTokenCodec::class);
+
+        $this->app->singleton(
+            AiApprovalTriageAggregator::class,
+            static fn (Container $app): AiApprovalTriageAggregator => new AiApprovalTriageAggregator(
+                $app->make(TableQueryEngine::class),
+                $app->make(PreferenceManager::class),
+            ),
+        );
+
+        $this->app->singleton(
+            AiApprovalTriageValidator::class,
+            static fn (Container $app): AiApprovalTriageValidator => new AiApprovalTriageValidator(
+                $app->make(AiQueryProposalValidator::class),
+                $app->make(AiTriageHandoffTokenCodec::class),
+            ),
+        );
+
         $this->app->singleton(
             TableAiService::class,
             static fn (Container $app): TableAiService => new TableAiService(
@@ -225,6 +250,11 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(ImportPreviewService::class),
                 $app->make(ActorResolver::class),
                 $app->make(PreferenceManager::class),
+                $app->make(AiApprovalBridge::class),
+                $app->make(AiApprovalPromptThresholdParser::class),
+                $app->make(AiApprovalTriageAggregator::class),
+                $app->make(AiApprovalTriageValidator::class),
+                $app->make(AiTriageHandoffTokenCodec::class),
             ),
         );
     }

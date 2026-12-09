@@ -15,10 +15,13 @@ use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Ai\AiConfig;
+use Tabula\Ai\Bridges\AiApprovalBridge;
 use Tabula\Ai\TableAiService;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\AiRateLimitException;
+use Tabula\Exceptions\InvalidAiTriageHandoffTokenException;
+use Tabula\Exceptions\TableQueryTimeoutException;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Imports\ImportConfig;
 use Tabula\Routing\TableRouteRegistry;
@@ -199,6 +202,71 @@ final class TableAiController
         });
     }
 
+    public function approvalTriage(Request $request): Response|Responsable
+    {
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->handleApprovalTriageForTable($table, $request),
+            checkContract: true,
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleApprovalTriageForTable(AbstractTable $table, Request $request): JsonResponse
+    {
+        return $this->executeAiAction($request, function () use ($table, $request): JsonResponse {
+            $config = $table->resolveConfig();
+            $aiConfig = $config->getAiConfig();
+
+            if (! $aiConfig instanceof AiConfig || ! $aiConfig->allowsApprovalTriage()) {
+                return $this->aiNotFoundResponse();
+            }
+
+            if (AiApprovalBridge::resolveContext($table, $config, $aiConfig, $request) === null) {
+                return $this->aiNotFoundResponse();
+            }
+
+            if ($request->user() === null) {
+                return $this->aiUnauthorizedResponse();
+            }
+
+            if (! PolicyResolver::authorizeAi($aiConfig, 'approval_triage', $table, $config, $request)) {
+                return $this->aiUnauthorizedResponse();
+            }
+
+            $validator = Validator::make($request->all(), [
+                'prompt' => ['nullable', 'string'],
+                'state' => ['sometimes', 'array'],
+                'force_refresh' => ['sometimes', 'boolean'],
+            ]);
+
+            if ($validator->fails()) {
+                throw new ValidationException($validator);
+            }
+
+            /** @var array<string, mixed> $validated */
+            $validated = $validator->validated();
+            /** @var array<string, mixed> $state */
+            $state = is_array($validated['state'] ?? null) ? $validated['state'] : [];
+            $prompt = is_string($validated['prompt'] ?? null) ? $validated['prompt'] : null;
+            $forceRefresh = filter_var($validated['force_refresh'] ?? false, FILTER_VALIDATE_BOOLEAN);
+
+            $result = $this->aiService->triageApprovals(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                request: $request,
+                rawPrompt: $prompt,
+                rawState: $state,
+                forceRefresh: $forceRefresh,
+            );
+
+            return response()->json($result->toArray());
+        });
+    }
+
     /**
      * @param  Closure(): JsonResponse  $callback
      */
@@ -206,7 +274,7 @@ final class TableAiController
     {
         try {
             return $callback();
-        } catch (AiDriverUnavailableException|AiRateLimitException|AiProposalException $e) {
+        } catch (AiDriverUnavailableException|AiRateLimitException|AiProposalException|InvalidAiTriageHandoffTokenException|TableQueryTimeoutException $e) {
             return $e->render($request);
         } catch (ValidationException $e) {
             return response()->json([
