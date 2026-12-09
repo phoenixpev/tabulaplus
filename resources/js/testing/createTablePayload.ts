@@ -130,6 +130,7 @@ function createDefaultCapabilities(): TableCapabilities {
         reorderable: false,
         shareable_snapshots: false,
         clipboard_copy: false,
+        conditional_formatting: false,
     }
 }
 
@@ -606,6 +607,9 @@ export function createTablePayload(
         ...(schemaOverride?.reorder_config !== undefined
             ? { reorder_config: schemaOverride.reorder_config }
             : {}),
+        ...(schemaOverride?.conditional_formatting !== undefined
+            ? { conditional_formatting: schemaOverride.conditional_formatting }
+            : {}),
     }
 
     const data = overrides.data ?? overrides.rows ?? createDefaultRows()
@@ -665,6 +669,9 @@ export function createTablePayload(
                     ? { widths: colPrefOverride.widths }
                     : {}),
             },
+            ...(dynamicOverride?.preferences?.formatting_rules !== undefined
+                ? { formatting_rules: dynamicOverride.preferences.formatting_rules }
+                : {}),
         },
         client_storage_scope: dynamicOverride?.client_storage_scope ?? schema.name,
         ...(dynamicOverride?.prefill !== undefined

@@ -11,6 +11,14 @@ import type {
 import type { ActionSchema, ColumnSchema, EmptyStateSchema } from '../types/schema'
 import type { RowDetailPayload, TableRow } from '../types/wire'
 import {
+    resolveCellFormattingPresentation,
+    resolveFormattingBadgeClasses,
+    resolveFormattingDotClasses,
+    resolveFormattingSurfaceClasses,
+    type CellFormattingPresentation,
+} from '../utils/styles'
+import type { ResolvedFormattingStyle } from '../utils/conditionalFormatting'
+import {
     resolveMetaColumns,
     resolvePrimaryBadgeColumn,
     resolveTitleColumn,
@@ -122,6 +130,90 @@ function getRowToneClass(row: TableRow<TCells>): string {
     return row._tone ? ROW_TONE_CLASSES[row._tone] ?? '' : ''
 }
 
+function getRowFormatting(rowKey: string): ResolvedFormattingStyle | null {
+    return tableState.evaluatedFormatting.value.get(rowKey)?.row ?? null
+}
+
+function getRowFormatRulesAttr(rowKey: string): string | undefined {
+    const matched = getRowFormatting(rowKey)?.matchedRuleIds
+    return matched && matched.length > 0 ? matched.join(',') : undefined
+}
+
+function getRowSurfaceClass(row: TableRow<TCells>): string {
+    const rowFmt = getRowFormatting(row._key)
+    if (rowFmt !== null) {
+        return resolveFormattingSurfaceClasses(rowFmt, 'row')
+    }
+    return getRowToneClass(row)
+}
+
+function hasRowSurfaceBackground(row: TableRow<TCells>): boolean {
+    const rowFmt = getRowFormatting(row._key)
+    if (rowFmt !== null) {
+        return rowFmt.tone !== null || rowFmt.palette !== null
+    }
+    return Boolean(row._tone && row._tone !== 'neutral' && row._tone !== 'muted')
+}
+
+function getCellFormatting(rowKey: string, columnKey: string): ResolvedFormattingStyle | null {
+    return tableState.evaluatedFormatting.value.get(rowKey)?.cells.get(columnKey) ?? null
+}
+
+function getCellFormatRulesAttr(rowKey: string, columnKey: string): string | undefined {
+    const matched = getCellFormatting(rowKey, columnKey)?.matchedRuleIds
+    return matched && matched.length > 0 ? matched.join(',') : undefined
+}
+
+function getCellSurfaceClass(row: TableRow<TCells>, columnKey: string): string {
+    const cellFmt = getCellFormatting(row._key, columnKey)
+    if (cellFmt !== null) {
+        return resolveFormattingSurfaceClasses(cellFmt, 'cell')
+    }
+    return ''
+}
+
+function getCellPresentation(row: TableRow<TCells>, columnKey: string): CellFormattingPresentation {
+    return resolveCellFormattingPresentation(
+        getRowFormatting(row._key),
+        getCellFormatting(row._key, columnKey),
+    )
+}
+
+function getCellTooltip(row: TableRow<TCells>, columnKey: string): string | undefined {
+    const cellFmt = getCellFormatting(row._key, columnKey)
+    if (cellFmt !== null) {
+        return cellFmt.tooltip ?? undefined
+    }
+    return row._cell_meta?.[columnKey]?.tooltip ?? undefined
+}
+
+function getFieldIndicators(
+    rowKey: string,
+    columnKey: string,
+    includeRowIndicator = false,
+): Array<{
+    key: string
+    style: ResolvedFormattingStyle
+    indicator: NonNullable<ResolvedFormattingStyle['indicator']>
+}> {
+    const list: Array<{
+        key: string
+        style: ResolvedFormattingStyle
+        indicator: NonNullable<ResolvedFormattingStyle['indicator']>
+    }> = []
+    if (includeRowIndicator) {
+        const rowFmt = getRowFormatting(rowKey)
+        if (rowFmt?.indicator) {
+            list.push({ key: 'row', style: rowFmt, indicator: rowFmt.indicator })
+        }
+    }
+    const cellFmt = getCellFormatting(rowKey, columnKey)
+    if (cellFmt?.indicator) {
+        list.push({ key: `cell-${columnKey}`, style: cellFmt, indicator: cellFmt.indicator })
+    }
+    return list
+}
+
 function buildCellProps(row: TableRow<TCells>, colSchema: ColumnSchema) {
     return buildRowCellProps(tableState, row, colSchema)
 }
@@ -181,8 +273,14 @@ function onCardClick(row: TableRow<TCells>, event: MouseEvent): void {
             v-else
             :key="row._key"
             :data-tabula-mobile-card="row._key"
-            class="rounded-tabula border border-tabula-border bg-tabula-surface p-3.5 text-start shadow-2xs transition-colors"
-            :class="[getRowToneClass(row), row._url ? 'cursor-pointer' : '']"
+            :data-tabula-row-format-rules="getRowFormatRulesAttr(row._key)"
+            :title="getRowFormatting(row._key)?.tooltip ?? undefined"
+            class="rounded-tabula border border-tabula-border p-3.5 text-start shadow-2xs transition-colors"
+            :class="[
+                !hasRowSurfaceBackground(row) ? 'bg-tabula-surface' : '',
+                getRowSurfaceClass(row),
+                row._url ? 'cursor-pointer' : '',
+            ]"
             @click="onCardClick(row, $event)"
         >
             <slot
@@ -212,19 +310,117 @@ function onCardClick(row: TableRow<TCells>, event: MouseEvent): void {
                             @change="tableState.toggleRowSelection(row)"
                         />
 
-                        <div v-if="primaryColumn" class="min-w-0 flex-1 font-medium text-tabula-text">
-                            <component
-                                :is="tableState.resolveCellComponent(primaryColumn)"
-                                v-bind="buildCellProps(row, primaryColumn)"
-                            />
+                        <div
+                            v-if="primaryColumn"
+                            :data-tabula-cell="primaryColumn.key"
+                            :data-tabula-cell-format-rules="getCellFormatRulesAttr(row._key, primaryColumn.key)"
+                            :title="getCellTooltip(row, primaryColumn.key)"
+                            class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 rounded px-1 py-0.5"
+                            :class="[
+                                !getCellPresentation(row, primaryColumn.key).hasColor ? 'text-tabula-text' : '',
+                                !getCellPresentation(row, primaryColumn.key).fontWeight ? 'font-medium' : '',
+                                getCellSurfaceClass(row, primaryColumn.key),
+                            ]"
+                        >
+                            <template
+                                v-for="ind in getFieldIndicators(row._key, primaryColumn.key, true)"
+                                :key="ind.key"
+                            >
+                                <span
+                                    v-if="ind.indicator.type === 'dot'"
+                                    data-tabula-format-indicator="dot"
+                                    class="h-2 w-2 shrink-0 rounded-full"
+                                    :class="resolveFormattingDotClasses(ind.style)"
+                                    aria-hidden="true"
+                                />
+                                <span
+                                    v-else-if="ind.indicator.type === 'icon'"
+                                    data-tabula-format-indicator="icon"
+                                    class="inline-flex shrink-0 items-center"
+                                    aria-hidden="true"
+                                >
+                                    <component
+                                        :is="resolveIcon(ind.indicator.icon ?? 'alertCircle', plugin.icons)"
+                                        class="h-3.5 w-3.5 shrink-0"
+                                    />
+                                </span>
+                                <span
+                                    v-else-if="ind.indicator.type === 'badge'"
+                                    data-tabula-format-indicator="badge"
+                                    class="inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset"
+                                    :class="resolveFormattingBadgeClasses(ind.style)"
+                                >
+                                    {{ ind.indicator.label }}
+                                </span>
+                            </template>
+                            <div
+                                data-tabula-cell-content
+                                :data-tabula-format-color="getCellPresentation(row, primaryColumn.key).hasColor ? 'true' : undefined"
+                                :data-tabula-format-weight="getCellPresentation(row, primaryColumn.key).fontWeight ?? undefined"
+                                :data-tabula-format-decoration="getCellPresentation(row, primaryColumn.key).textDecoration ?? undefined"
+                                class="min-w-0 flex-1"
+                                :class="getCellPresentation(row, primaryColumn.key).contentClasses"
+                            >
+                                <component
+                                    :is="tableState.resolveCellComponent(primaryColumn)"
+                                    v-bind="buildCellProps(row, primaryColumn)"
+                                />
+                            </div>
                         </div>
                     </div>
 
-                    <div v-if="badgeColumn" class="shrink-0">
-                        <component
-                            :is="tableState.resolveCellComponent(badgeColumn)"
-                            v-bind="buildCellProps(row, badgeColumn)"
-                        />
+                    <div
+                        v-if="badgeColumn"
+                        :data-tabula-cell="badgeColumn.key"
+                        :data-tabula-cell-format-rules="getCellFormatRulesAttr(row._key, badgeColumn.key)"
+                        :title="getCellTooltip(row, badgeColumn.key)"
+                        class="flex shrink-0 items-center gap-1 rounded px-1 py-0.5"
+                        :class="getCellSurfaceClass(row, badgeColumn.key)"
+                    >
+                        <template
+                            v-for="ind in getFieldIndicators(row._key, badgeColumn.key)"
+                            :key="ind.key"
+                        >
+                            <span
+                                v-if="ind.indicator.type === 'dot'"
+                                data-tabula-format-indicator="dot"
+                                class="h-2 w-2 shrink-0 rounded-full"
+                                :class="resolveFormattingDotClasses(ind.style)"
+                                aria-hidden="true"
+                            />
+                            <span
+                                v-else-if="ind.indicator.type === 'icon'"
+                                data-tabula-format-indicator="icon"
+                                class="inline-flex shrink-0 items-center"
+                                aria-hidden="true"
+                            >
+                                <component
+                                    :is="resolveIcon(ind.indicator.icon ?? 'alertCircle', plugin.icons)"
+                                    class="h-3.5 w-3.5 shrink-0"
+                                />
+                            </span>
+                            <span
+                                v-else-if="ind.indicator.type === 'badge'"
+                                data-tabula-format-indicator="badge"
+                                class="inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset"
+                                :class="resolveFormattingBadgeClasses(ind.style)"
+                            >
+                                {{ ind.indicator.label }}
+                            </span>
+                        </template>
+                        <div
+                            data-tabula-cell-content
+                            :data-tabula-format-color="getCellPresentation(row, badgeColumn.key).hasColor ? 'true' : undefined"
+                            :data-tabula-format-weight="getCellPresentation(row, badgeColumn.key).fontWeight ?? undefined"
+                            :data-tabula-format-decoration="getCellPresentation(row, badgeColumn.key).textDecoration ?? undefined"
+                            class="min-w-0"
+                            :class="getCellPresentation(row, badgeColumn.key).contentClasses"
+                        >
+                            <component
+                                :is="tableState.resolveCellComponent(badgeColumn)"
+                                v-bind="buildCellProps(row, badgeColumn)"
+                            />
+                        </div>
                     </div>
                 </div>
 
@@ -235,11 +431,60 @@ function onCardClick(row: TableRow<TCells>, event: MouseEvent): void {
                         class="flex items-baseline justify-between gap-3"
                     >
                         <dt class="shrink-0 font-medium text-tabula-muted">{{ col.label }}</dt>
-                        <dd class="min-w-0 text-end text-tabula-text">
-                            <component
-                                :is="tableState.resolveCellComponent(col)"
-                                v-bind="buildCellProps(row, col)"
-                            />
+                        <dd
+                            :data-tabula-cell="col.key"
+                            :data-tabula-cell-format-rules="getCellFormatRulesAttr(row._key, col.key)"
+                            :title="getCellTooltip(row, col.key)"
+                            class="flex min-w-0 items-center justify-end gap-1 rounded px-1 py-0.5 text-end"
+                            :class="[
+                                !getCellPresentation(row, col.key).hasColor ? 'text-tabula-text' : '',
+                                getCellSurfaceClass(row, col.key),
+                            ]"
+                        >
+                            <template
+                                v-for="ind in getFieldIndicators(row._key, col.key)"
+                                :key="ind.key"
+                            >
+                                <span
+                                    v-if="ind.indicator.type === 'dot'"
+                                    data-tabula-format-indicator="dot"
+                                    class="h-2 w-2 shrink-0 rounded-full"
+                                    :class="resolveFormattingDotClasses(ind.style)"
+                                    aria-hidden="true"
+                                />
+                                <span
+                                    v-else-if="ind.indicator.type === 'icon'"
+                                    data-tabula-format-indicator="icon"
+                                    class="inline-flex shrink-0 items-center"
+                                    aria-hidden="true"
+                                >
+                                    <component
+                                        :is="resolveIcon(ind.indicator.icon ?? 'alertCircle', plugin.icons)"
+                                        class="h-3.5 w-3.5 shrink-0"
+                                    />
+                                </span>
+                                <span
+                                    v-else-if="ind.indicator.type === 'badge'"
+                                    data-tabula-format-indicator="badge"
+                                    class="inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset"
+                                    :class="resolveFormattingBadgeClasses(ind.style)"
+                                >
+                                    {{ ind.indicator.label }}
+                                </span>
+                            </template>
+                            <div
+                                data-tabula-cell-content
+                                :data-tabula-format-color="getCellPresentation(row, col.key).hasColor ? 'true' : undefined"
+                                :data-tabula-format-weight="getCellPresentation(row, col.key).fontWeight ?? undefined"
+                                :data-tabula-format-decoration="getCellPresentation(row, col.key).textDecoration ?? undefined"
+                                class="min-w-0"
+                                :class="getCellPresentation(row, col.key).contentClasses"
+                            >
+                                <component
+                                    :is="tableState.resolveCellComponent(col)"
+                                    v-bind="buildCellProps(row, col)"
+                                />
+                            </div>
                         </dd>
                     </div>
                 </dl>

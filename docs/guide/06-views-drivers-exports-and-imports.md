@@ -26,11 +26,14 @@ Publish the config file via `php artisan vendor:publish --tag=tabula-config`:
 | `tabula.locking.*` | `default_ttl_seconds: 60`, `default_heartbeat_seconds: 20` | Presence row lock lease timings |
 | `tabula.localization.*` | `rtl_locales: ['ar', 'he', 'fa', 'ur']`, `timezone_resolver: null` | Auto RTL list and app-wide timezone callback |
 | `tabula.charts.max_buckets` | `60` | Safety bucket limit per chart series |
+| `tabula.formatting.*` | `enabled: false`, `max_rules_per_view: 20`, `max_condition_depth: 2`, `max_predicates_per_rule: 10`, `max_in_values: 50` | Global defaults and complexity caps for user-configurable conditional formatting rules |
 | `tabula.actions.allowed_artisan_commands` | `null` | Global allowlist for `ArtisanAction` |
 | `tabula.cache.*` | `prefix: 'tabula:cache'`, `default_ttl_seconds: 60` | Default cache store & TTL for `TableConfig::cache()` |
 | `tabula.theme` | `'default'` | Default UI theme (`'default'`, `'minimal'`, or custom registered theme) |
 | `tabula.plugins` | `[]` | Global `TablePlugin` instances applied to every table |
 | `tabula.guardrails.*` | `max_execution_ms: null`, `max_filter_count: 20`, `max_search_terms: 10` | Query DoS and execution timeout limits |
+| `tabula.custom_fields.*` | `max_fields_per_table: 50`, `max_options_per_field: 200`, `table: 'tabula_custom_fields'`, `connection: null`, `cache_store: null`, `cache_ttl_seconds: 0` | Opt-in tenant custom fields limits and DB provider storage |
+| `tabula.formulas.*` | `max_columns_per_table: 10`, `max_expression_length: 1024`, `max_ast_depth: 12`, `max_ast_nodes: 64`, `max_string_length: 4096`, `table: 'tabula_formula_columns'`, `connection: null`, `cache_store: null`, `cache_ttl_seconds: 0` | Formula AST anti-DoS caps and DB provider storage |
 | `tabula.idempotency.*` | `enabled: true`, `ttl_seconds: 600`, `lock_seconds: 30` | `Idempotency-Key` deduplication & atomic cache locks |
 | `tabula.observability.*` | `events: true`, `slow_threshold_ms: 500`, `log_channel: null`, `pulse: false` | Slow table logging and Laravel Pulse integration |
 | `tabula.queue.tenancy_initializer` | `null` | Callback rehydrating tenant context inside queued jobs |
@@ -97,7 +100,7 @@ $config
 - Users create/update/delete personal views up to `max_views_per_user_per_table` (`25` by default).
 - Admins (where `manageLockedViews` returns `true`) can share views (`is_shared: true`), restrict visibility (`visible_to_roles`, `shared_with_users`, `shared_with_teams`), or lock them (`is_locked: true`).
 - Non-owners viewing a shared/locked view can trigger `duplicate_view` (`POST {uri}/set`) to fork an editable personal copy.
-- **Schema evolution:** Bump `schemaVersion()` on `AbstractTable` and override `migrateSavedState(array $state, int $fromVersion): array`; `SavedViewData::migrateAndSanitize()` and `ColumnPreferences::reconcile()` upgrade older saved views and user preferences, pruning deleted or unauthorized columns, sorts, pinnable keys, filters, and per-page options while preserving newly added columns.
+- **Schema evolution:** Bump `schemaVersion()` on `AbstractTable` and override `migrateSavedState(array $state, int $fromVersion): array`; `SavedViewData::migrateAndSanitize()` and `ColumnPreferences::reconcile()` upgrade older saved views and user preferences, pruning deleted or unauthorized columns, sorts, pinnable keys, filters, and per-page options while preserving newly added columns. When conditional formatting is enabled, `PresetView::formattingRules()`, `SavedViewData`, `ColumnPreferences`, and `ShareableSnapshot` persist and re-sanitize `formatting_rules` per viewer without additional database migrations (see [User-Configurable Conditional Formatting Rules](07-details-view-modes-and-power-ux.md#user-configurable-conditional-formatting-rules)).
 
 ### 3. Shareable Snapshots (`ShareableSnapshot`)
 
@@ -115,6 +118,18 @@ Run `php artisan vendor:publish --tag=tabula-migrations` to publish these 4 migr
 | `tabula_saved_views` | `ulid('id')`, `table_name`, `owner_type`, `owner_id`, `tenant_scope`, `schema_version`, `name`, `group`, `is_shared`, `is_locked`, `json('visible_to_roles')`, `json('shared_with_users')`, `json('shared_with_teams')`, `is_default`, `json('state')` |
 | `tabula_user_states` | `ulid('id')`, `table_name`, `owner_type`, `owner_id`, `tenant_scope`, `json('state')`; unique index on `(table_name, owner_type, owner_id, tenant_scope)` |
 | `tabula_shareable_snapshots` | `ulid('id')`, `table_name`, `owner_type`, `owner_id`, `tenant_scope`, `json('state')`, `timestamp('expires_at')` |
+
+<details>
+<summary>Optional custom fields & formula columns migrations (`--tag=tabula-custom-fields-migrations`)</summary>
+
+Run `php artisan vendor:publish --tag=tabula-custom-fields-migrations` only if using `DatabaseCustomFieldProvider` or `DatabaseFormulaColumnProvider`:
+
+| Migration Table | Key Columns |
+| --- | --- |
+| `tabula_custom_fields` | `ulid('id')`, `table_name`, `tenant_scope`, `key`, `label`, `type`, `storage_mode`, `storage_target`, capability flags (`sortable`, `searchable`, `filterable`, `editable`, `exportable`, `importable`, `hidden_by_default`, `required`), `json('default_value')`, `json('validation_rules')`, `json('options')`, `json('settings')`, `position`, `is_active` |
+| `tabula_formula_columns` | `ulid('id')`, `table_name`, `tenant_scope`, `owner_type`, `owner_id`, `is_shared`, `key`, `label`, `expression`, `format`, `json('format_options')`, `sql_sortable`, `position`, `is_active` |
+
+</details>
 
 <details>
 <summary>Optional database table for queued export tracking</summary>
@@ -161,6 +176,7 @@ public function export(): ?ExportConfig
 ```
 
 - **Sync vs Queued:** `ExecutionMode::Auto` streams immediately below `queueThreshold()`, or dispatches a background job that writes to `tabula.exports.queue.disk` and serves a time-limited signed URL (`GET {uri}/export/{exportId}/download`), firing `TableExportRequested`, `TableExportCompleted` / `TableExportFailed`, and `TableExportDownloaded`.
+- **Optional XLSX conditional formatting styling:** When both `$config->allowConditionalFormatting(allowExportStyling: true)` and a matching active rule set are present, `ExportRunner` passes an `ExportFormattingContext` to `OpenSpoutXlsxDriver` and maps winning row/cell styles via `ExportStylePalette` (while `CsvExportDriver` ignores styling and `MaskedTextCell` columns remain strictly excluded).
 - **Custom format drivers:** Register via `Tabula::extendExportDriver('json', fn () => new JsonExportDriver)`.
 - **Scheduled recurring exports:** Declare `ScheduledExport::make('daily_orders', OrdersTable::class)->dailyAt('06:00')->timezone('UTC')->format('xlsx')->store('s3', 'reports')->mail(['ops@example.com'])` in `config('tabula.exports.schedules')` and schedule `php artisan tabula:run-scheduled-exports` every minute in Laravel's scheduler.
 
@@ -209,7 +225,7 @@ public function import(): ?ImportConfig
 ```
 
 - **Zero-boilerplate model persistence:** `handleRow()` is optional. When omitted, `ImportExecutor` instantiates or updates `$table->query()->getModel()`, merges `fillScope()`, matches `upsertBy()` keys strictly through `$table->query()`, and executes any post-save relation sync inside `DB::transaction()` chunks (`persistChunk()` prefetches relation targets and single-column `upsertBy()` keys in `500`-ID batches). Pass `->handleRow(...)` whenever custom persistence is needed.
-- **Relational & validation helpers on `ImportColumn`:** Supports `nullable()`, `unique(string $table, ?string $column = null)` *(automatically stripped by `buildRules()` for `upsertBy()` key columns so updates do not fail self-uniqueness)*, `example()`, and **10 Eloquent relation mappers**: `belongsTo()`, `hasOne()`, `morphOne()`, `belongsToMany()`, `morphToMany()`, `morphedByMany()`, `hasMany()`, `morphMany()`, `morphTo()`, and `nestedRelation()`.
+- **Relational & validation helpers on `ImportColumn`:** Supports `nullable()`, `unique(string $table, ?string $column = null)` *(automatically stripped by `buildRules()` for `upsertBy()` key columns so updates do not fail self-uniqueness)*, `example()`, `jsonPath(string $path)` / `targetAttribute()` *(routes imported values to nested Eloquent JSON attributes)*, `afterSaveOnly()` *(skips parent `forceFill` for post-save relation/EAV hooks)*, and **10 Eloquent relation mappers**: `belongsTo()`, `hasOne()`, `morphOne()`, `belongsToMany()`, `morphToMany()`, `morphedByMany()`, `hasMany()`, `morphMany()`, `morphTo()`, and `nestedRelation()`. Adding `importable: true` in `CustomFieldsPlugin` automatically appends custom-field `ImportColumn`s and EAV post-save hooks via `TableBuilder::resolveImportConfig()`.
 - **Multi-stage workflow:** Users download CSV or multi-sheet XLSX templates (`GET {uri}/import/template`, populated with an optional sample row and `Ref_*` lookup tabs), upload a file for delimiter/encoding auto-detection & dry-run validation (`POST {uri}/import/preview`), optionally download rejected rows with error messages (`GET {uri}/import/{importId}/errors`), and commit idempotently (`POST {uri}/import`).
 
 ## Pruning Temporary Artifacts (`tabula:prune`)

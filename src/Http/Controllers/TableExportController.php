@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use SplQueue;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
@@ -239,6 +240,10 @@ final class TableExportController
             $password = $exportConfig->resolvePassword($request);
             $sanitizeFormulas = $exportConfig->shouldSanitizeFormulas();
             $columnKeys = array_map(static fn (Column $c): string => $c->getKey(), $exportColumns);
+            $formattingContext = $format === 'xlsx'
+                ? ExportRunner::buildFormattingContext($table, $config, $builder, $state, $request)
+                : null;
+            $formattingRowBuffer = (! $isQueued && $formattingContext !== null) ? new SplQueue : null;
 
             $driverOptions = ExportRunner::buildXlsxDriverOptions(
                 table: $table,
@@ -250,6 +255,8 @@ final class TableExportController
                 password: $password,
                 sanitizeFormulas: $sanitizeFormulas,
                 includeXlsxLookups: ! $isQueued && $format === 'xlsx',
+                formattingContext: ! $isQueued ? $formattingContext : null,
+                formattingRowBuffer: $formattingRowBuffer,
             );
 
             $driver = $this->exportManager->driver($format, $driverOptions);
@@ -279,6 +286,9 @@ final class TableExportController
                         exportColumns: $exportColumns,
                         request: $request,
                         chunkSize: $exportConfig->getChunkSize(),
+                        formattingContext: $formattingContext,
+                        formattingRowBuffer: $formattingRowBuffer,
+                        builder: $builder,
                     )
                     : ExportRunner::streamEloquentRows(
                         query: $query,
@@ -293,6 +303,9 @@ final class TableExportController
                         queryContext: $queryContext,
                         request: $request,
                         paginationMode: $paginationMode,
+                        formattingContext: $formattingContext,
+                        formattingRowBuffer: $formattingRowBuffer,
+                        builder: $builder,
                     );
 
                 return $driver->stream($filename, $headers, $rowsGenerator);
@@ -335,6 +348,7 @@ final class TableExportController
                 password: $password,
                 sanitizeFormulas: $sanitizeFormulas,
                 chunkSize: $exportConfig->getChunkSize(),
+                formattingRules: $formattingContext?->rules ?? [],
             );
 
             if ($exportConfig->getQueueConnection() !== null) {

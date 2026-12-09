@@ -28,6 +28,9 @@ use Tabula\Drivers\State\StateManager;
 use Tabula\Events\TableQueryExecuted;
 use Tabula\Exports\ExportManager;
 use Tabula\Exports\ExportStatusManager;
+use Tabula\Formulas\FormulaEvaluator;
+use Tabula\Formulas\FormulaParser;
+use Tabula\Formulas\FormulaSqlCompiler;
 use Tabula\Imports\ImportExecutor;
 use Tabula\Imports\ImportPreviewService;
 use Tabula\Observability\Pulse\TablePerformanceRecorder;
@@ -187,6 +190,9 @@ final class TabulaServiceProvider extends ServiceProvider
             ),
         );
         $this->app->singleton(UndoTokenStore::class);
+        $this->app->singleton(FormulaParser::class);
+        $this->app->singleton(FormulaEvaluator::class);
+        $this->app->singleton(FormulaSqlCompiler::class);
 
         $this->app->singleton(TreeQueryCompiler::class);
         $this->app->singleton(
@@ -320,6 +326,24 @@ final class TabulaServiceProvider extends ServiceProvider
         self::$publishGroups['tabula-migrations'] = $migrationPublishes;
 
         foreach ($migrationPublishes as $from => $to) {
+            self::$publishes[self::class][$from] = $to;
+        }
+
+        $customFieldStubs = [
+            'create_tabula_custom_fields_table.php.stub',
+            'create_tabula_formula_columns_table.php.stub',
+        ];
+        $customFieldPublishes = [];
+
+        foreach ($customFieldStubs as $idx => $stub) {
+            $timestamp = date('Y_m_d_His', $baseTimestamp + count($migrationStubs) + $idx);
+            $targetFilename = str_replace('.php.stub', '.php', $stub);
+            $customFieldPublishes[__DIR__."/../database/migrations/{$stub}"] = $this->app->databasePath("migrations/{$timestamp}_{$targetFilename}");
+        }
+
+        self::$publishGroups['tabula-custom-fields-migrations'] = $customFieldPublishes;
+
+        foreach ($customFieldPublishes as $from => $to) {
             self::$publishes[self::class][$from] = $to;
         }
 

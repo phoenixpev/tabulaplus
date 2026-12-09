@@ -12,6 +12,7 @@ use Tabula\AbstractTable;
 use Tabula\Charts\ChartDataResolver;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
+use Tabula\Columns\FormulaColumn;
 use Tabula\Contracts\DataSource;
 use Tabula\Contracts\DataSourceCapabilities;
 use Tabula\Contracts\DataSourceResult;
@@ -127,8 +128,17 @@ final class EloquentDataSource implements DataSource
         }
 
         $query = $this->engine->buildScopedQuery($queryContext, forListing: false);
+        $columnsByKey = [];
 
-        return SqlSummaryCompiler::executeDataSourceSummaries($query, $summaries, 'tabula_sum_');
+        foreach ($queryContext->visibleColumns as $col) {
+            if ($col instanceof FormulaColumn) {
+                $col->activateRequest($queryContext->request);
+            }
+
+            $columnsByKey[$col->getKey()] = $col;
+        }
+
+        return SqlSummaryCompiler::executeDataSourceSummaries($query, $summaries, 'tabula_sum_', $columnsByKey);
     }
 
     /**
@@ -143,10 +153,17 @@ final class EloquentDataSource implements DataSource
             return [];
         }
 
-        $summaryColumns = array_values(array_filter(
-            $summaries !== [] ? $summaries : $queryContext->visibleColumns,
-            static fn (mixed $col): bool => $col instanceof Column && $col->hasSummarizers(),
-        ));
+        $summaryColumns = [];
+
+        foreach (($summaries !== [] ? $summaries : $queryContext->visibleColumns) as $col) {
+            if ($col instanceof Column && $col->hasSummarizers()) {
+                if ($col instanceof FormulaColumn) {
+                    $col->activateRequest($queryContext->request);
+                }
+
+                $summaryColumns[] = $col;
+            }
+        }
 
         return (new GroupSummaryResolver)->resolve($this->engine, $queryContext, $group, $summaryColumns);
     }
