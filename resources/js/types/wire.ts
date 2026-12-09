@@ -209,6 +209,7 @@ export interface TableEndpoints {
     ai_query?: string | null | undefined
     ai_summarize?: string | null | undefined
     ai_import_assist?: string | null | undefined
+    ai_saved_views?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -752,7 +753,20 @@ export interface AiQueryRequestPayload {
 }
 
 export interface AiProposedChip {
-    type: 'search' | 'filter' | 'sort' | 'tab' | 'preset' | 'group_by' | 'mode' | 'date_window'
+    type:
+        | 'search'
+        | 'filter'
+        | 'sort'
+        | 'tab'
+        | 'preset'
+        | 'group_by'
+        | 'mode'
+        | 'date_window'
+        | 'per_page'
+        | 'columns_visible'
+        | 'columns_order'
+        | 'columns_pinned'
+        | 'columns_widths'
     key: string
     label: string
     value_label: string
@@ -847,6 +861,76 @@ export interface AiImportAssistResponse {
     cached: boolean
 }
 
+export interface AiSavedViewUiPatch {
+    columns?: {
+        visible?: string[] | undefined
+        order?: string[] | undefined
+        pinned?: {
+            left?: string[] | undefined
+            right?: string[] | undefined
+        } | undefined
+        widths?: Record<string, number> | undefined
+    } | undefined
+}
+
+export interface AiSavedViewBlockedTarget {
+    view_id: string
+    name: string
+    reason: 'preset' | 'locked' | 'not_owner'
+}
+
+export interface AiSavedViewClientViewSummary {
+    id: string
+    name: string
+    group: string | null
+}
+
+export interface AiSavedViewRequestPayload {
+    prompt: string
+    active_view_id?: string | null | undefined
+    state?: NonPaginatedTableQueryState | Partial<TableQueryState> | undefined
+    ui_state?: {
+        columns?: SavedViewStateSchema['columns'] | undefined
+    } | undefined
+    client_views?: AiSavedViewClientViewSummary[] | undefined
+}
+
+export interface AiSavedViewProposalResponse {
+    proposal_id: string
+    schema_hash: string
+    operation: 'create' | 'update'
+    target_view_id: string | null
+    converted_from_update: boolean
+    blocked_target: AiSavedViewBlockedTarget | null
+    duplicate_source_view_id: string | null
+    name: string
+    group: string | null
+    is_shared: boolean
+    is_default: boolean
+    is_pinned: boolean
+    is_locked: boolean
+    state_patch: AiQueryPatch
+    ui_patch: AiSavedViewUiPatch
+    proposed_state: SavedViewStateSchema
+    applied_chips: AiProposedChip[]
+    column_chips: AiProposedChip[]
+    permissions: {
+        can_share: boolean
+        can_lock: boolean
+    }
+    quota: {
+        used: number
+        max: number
+        remaining: number
+    }
+    explanation: string
+    confidence: number
+    ambiguities: string[]
+    dropped_fields: string[]
+    warnings: string[]
+    cached: boolean
+}
+
 export interface TabulaErrorPayload {
     message?: string | undefined
     error?: string | undefined
@@ -863,4 +947,5 @@ export interface TabulaErrorPayload {
     actual_count?: number | undefined
     ambiguities?: string[] | undefined
     dropped_fields?: string[] | undefined
+    quota?: { used: number; max: number } | undefined
 }

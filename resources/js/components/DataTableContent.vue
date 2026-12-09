@@ -59,6 +59,9 @@ const TableRowContextMenu = defineAsyncComponent(() => import('@tabula/component
 const TableCompareRowsModal = defineAsyncComponent(() => import('@tabula/components/TableCompareRowsModal.vue'))
 const TableAiAssistantBar = defineAsyncComponent(() => import('@tabula/components/TableAiAssistantBar.vue'))
 const TableAiSummaryDrawer = defineAsyncComponent(() => import('@tabula/components/TableAiSummaryDrawer.vue'))
+const TableAiSavedViewPreview = defineAsyncComponent(
+    () => import('@tabula/components/TableAiSavedViewPreview.vue'),
+)
 
 const props = withDefaults(
     defineProps<{
@@ -123,6 +126,8 @@ const isAiBarOpen = shallowRef(false)
 const hasOpenedAiBar = shallowRef(false)
 const isAiSummaryOpen = shallowRef(false)
 const hasOpenedAiSummary = shallowRef(false)
+const isAiSavedViewOpen = shallowRef(false)
+const hasOpenedAiSavedView = shallowRef(false)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
 const hasOpenedActionModal = shallowRef(
     tableState.pendingInteractionConfirm.value !== null ||
@@ -256,6 +261,35 @@ function closeAiSummaryDrawer(): void {
     isAiSummaryOpen.value = false
 }
 
+function openAiSavedViewPreview(initialPrompt?: string): void {
+    if (!tableState.ai.canSavedViews.value) {
+        return
+    }
+    hasOpenedAiSavedView.value = true
+    isAiSavedViewOpen.value = true
+    if (typeof initialPrompt === 'string' && initialPrompt.trim() !== '') {
+        tableState.ai.setSavedViewPrompt(initialPrompt.trim())
+    }
+}
+
+function closeAiSavedViewPreview(): void {
+    const modalEl = rootRef.value?.querySelector('[data-tabula-ai-saved-view-modal]') ?? null
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null
+    const wasFocusInside = Boolean(modalEl && activeEl && modalEl.contains(activeEl))
+    isAiSavedViewOpen.value = false
+    if (wasFocusInside) {
+        void nextTick(() => {
+            const currentActive = typeof document !== 'undefined' ? document.activeElement : null
+            if (!currentActive || currentActive === document.body) {
+                const trigger = rootRef.value?.querySelector<HTMLElement>(
+                    '[data-tabula-ai-saved-view-trigger]',
+                )
+                trigger?.focus()
+            }
+        })
+    }
+}
+
 function onRunSummaryFollowUp(followUpPrompt: string): void {
     isAiSummaryOpen.value = false
     if (tableState.ai.canQuery.value) {
@@ -355,7 +389,8 @@ const showViewsBar = computed(() => {
     return (
         caps.saved_views ||
         caps.shareable_snapshots ||
-        tableState.views.value.length > 0
+        tableState.views.value.length > 0 ||
+        Boolean(tableState.ai?.canSavedViews.value)
     )
 })
 
@@ -532,7 +567,12 @@ function onRootKeydown(event: KeyboardEvent): void {
             {{ liveStatusText }}
         </p>
 
-        <TableViewsBar v-if="showViewsBar" :table="tableState" :ui="effectiveUi" />
+        <TableViewsBar
+            v-if="showViewsBar"
+            :table="tableState"
+            :ui="effectiveUi"
+            @open-ai-saved-view="openAiSavedViewPreview()"
+        />
 
         <TableRealtimeBanner
             v-if="tableState.pendingUpdatesCount.value > 0"
@@ -590,6 +630,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             :open="isAiBarOpen"
             :ui="effectiveUi"
             @close="closeAiAssistantBar"
+            @open-ai-saved-view="(prompt) => openAiSavedViewPreview(prompt)"
         />
 
         <slot
@@ -899,6 +940,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-import="openImportModal()"
             @open-ai-query="(prompt) => openAiAssistantBar(prompt)"
             @open-ai-summary="openAiSummaryDrawer()"
+            @open-ai-saved-view="openAiSavedViewPreview()"
         />
         <slot
             v-if="slots['ai-summary']"
@@ -917,6 +959,25 @@ function onRootKeydown(event: KeyboardEvent): void {
             :ui="effectiveUi"
             @close="closeAiSummaryDrawer"
             @run-follow-up="onRunSummaryFollowUp"
+        />
+        <slot
+            v-if="slots['ai-saved-view']"
+            name="ai-saved-view"
+            :table="tableState"
+            :ai="tableState.ai"
+            :open="isAiSavedViewOpen"
+            :close="closeAiSavedViewPreview"
+        />
+        <TableAiSavedViewPreview
+            v-else-if="
+                hasOpenedAiSavedView &&
+                tableState.schema.value.ai !== null &&
+                tableState.schema.value.capabilities.ai_saved_views
+            "
+            :table="tableState"
+            :open="isAiSavedViewOpen"
+            :ui="effectiveUi"
+            @close="closeAiSavedViewPreview"
         />
         <TableRowContextMenu
             v-if="hasOpenedContextMenu"

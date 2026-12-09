@@ -424,6 +424,16 @@ final class PolicyResolver
             return false;
         }
 
+        if ($capability === 'saved_views') {
+            if (! $config->allowsSavedViews() || $config->getPreferenceDriver() === 'null') {
+                return false;
+            }
+
+            if ($config->getPreferenceDriver() === 'database' && $request->user() === null) {
+                return false;
+            }
+        }
+
         if ($capability === 'import_assist') {
             $importConfig = $table->import();
 
@@ -447,6 +457,7 @@ final class PolicyResolver
                 'query' => 'aiQuery',
                 'summarize' => 'aiSummarize',
                 'import_assist' => 'aiImportAssist',
+                'saved_views' => 'aiSavedViews',
                 default => null,
             };
 
@@ -741,7 +752,7 @@ final class PolicyResolver
         }
 
         if (! self::resolvePolicyMethodMeta($policy::class, $ability)['exists']) {
-            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist'], true)) {
+            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiSavedViews'], true)) {
                 return Gate::has($ability)
                     ? Gate::forUser($user)->allows($ability, $target)
                     : true;

@@ -24,6 +24,8 @@ class AiConfig
 
     protected bool $importAssist = false;
 
+    protected bool $savedViews = false;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -33,6 +35,8 @@ class AiConfig
     protected bool|Closure|null $authorizeSummarize = null;
 
     protected bool|Closure|null $authorizeImportAssist = null;
+
+    protected bool|Closure|null $authorizeSavedViews = null;
 
     protected ?string $throttle = null;
 
@@ -49,6 +53,8 @@ class AiConfig
     protected int $summaryCacheTtlSeconds = 120;
 
     protected bool $explicitSummaryCacheTtlSeconds = false;
+
+    protected int $savedViewCacheTtlSeconds = 0;
 
     protected ?string $cacheStore = null;
 
@@ -150,6 +156,13 @@ class AiConfig
         return $this;
     }
 
+    public function savedViews(bool $enabled = true): static
+    {
+        $this->savedViews = $enabled;
+
+        return $this;
+    }
+
     public function authorize(bool|Closure $callback): static
     {
         $this->authorize = $callback;
@@ -175,6 +188,13 @@ class AiConfig
     public function authorizeImportAssist(bool|Closure $callback): static
     {
         $this->authorizeImportAssist = $callback;
+
+        return $this;
+    }
+
+    public function authorizeSavedViews(bool|Closure $callback): static
+    {
+        $this->authorizeSavedViews = $callback;
 
         return $this;
     }
@@ -219,6 +239,13 @@ class AiConfig
     {
         $this->summaryCacheTtlSeconds = max(0, $seconds);
         $this->explicitSummaryCacheTtlSeconds = true;
+
+        return $this;
+    }
+
+    public function savedViewCacheTtlSeconds(int $seconds): static
+    {
+        $this->savedViewCacheTtlSeconds = max(0, $seconds);
 
         return $this;
     }
@@ -366,12 +393,18 @@ class AiConfig
         return $this->importAssist;
     }
 
+    public function allowsSavedViews(): bool
+    {
+        return $this->savedViews;
+    }
+
     public function isCapabilityEnabled(string $capability): bool
     {
         return match ($capability) {
             'query' => $this->query,
             'summarize' => $this->summarize,
             'import_assist' => $this->importAssist,
+            'saved_views' => $this->savedViews,
             default => false,
         };
     }
@@ -438,6 +471,11 @@ class AiConfig
         }
 
         return $this->summaryCacheTtlSeconds;
+    }
+
+    public function getSavedViewCacheTtlSeconds(): int
+    {
+        return $this->savedViewCacheTtlSeconds;
     }
 
     public function getCacheStore(): ?string
@@ -515,6 +553,7 @@ class AiConfig
             'query' => $this->authorizeQuery,
             'summarize' => $this->authorizeSummarize,
             'import_assist' => $this->authorizeImportAssist,
+            'saved_views' => $this->authorizeSavedViews,
             default => null,
         };
     }

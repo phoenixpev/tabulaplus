@@ -325,6 +325,34 @@ const DEFAULT_I18N: Record<string, string> = {
     'ai.loading_query': 'Translating request...',
     'ai.loading_summary': 'Summarizing aggregates...',
     'ai.loading_import': 'Analyzing import headers...',
+    'ai.saved_view_label': 'AI View',
+    'ai.saved_view_save_as_with_ai': 'Save as View with AI',
+    'ai.saved_view_title': 'Create or Update Saved View with AI',
+    'ai.saved_view_placeholder':
+        "e.g., Save as 'Q4 High-Value' in Finance showing only Order #, Customer, and Amount...",
+    'ai.saved_view_generate': 'Generate Proposal',
+    'ai.saved_view_save': 'Save View',
+    'ai.saved_view_update': 'Update View',
+    'ai.saved_view_save_copy': 'Save as Personal Copy',
+    'ai.saved_view_apply_after': 'Apply view after saving',
+    'ai.saved_view_locked_notice':
+        '":name" is locked and cannot be modified directly. Save your changes as a personal copy instead.',
+    'ai.saved_view_preset_notice':
+        '":name" is a preset view and cannot be modified directly. Save your changes as a personal copy instead.',
+    'ai.saved_view_not_owner_notice':
+        '":name" is owned by another user and cannot be modified directly. Save your changes as a personal copy instead.',
+    'ai.saved_view_quota_exceeded':
+        'Saved view limit reached (:used / :max). Delete or update an existing view to continue.',
+    'ai.saved_view_share_downgraded':
+        'Sharing is not enabled for your account; this view will be saved privately.',
+    'ai.saved_view_lock_downgraded':
+        'Locking views is not permitted for your account.',
+    'ai.saved_view_column_changes': 'Column layout changes',
+    'ai.saved_view_filter_changes': 'Query & filter changes',
+    'ai.saved_view_refine': 'Refine prompt',
+    'ai.saved_view_discard': 'Discard',
+    'ai.saved_view_saved': 'Saved view ":name".',
+    'ai.loading_saved_view': 'Generating saved view proposal...',
 }
 
 export function getCachedNumberFormatter(

@@ -14,9 +14,12 @@ use Tabula\Ai\DTO\AiImportAssistDriverResponse;
 use Tabula\Ai\DTO\AiImportAssistRequest;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
 use Tabula\Ai\DTO\AiQueryRequest;
+use Tabula\Ai\DTO\AiSavedViewDriverResponse;
+use Tabula\Ai\DTO\AiSavedViewRequest;
 use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTokenUsage;
+use Tabula\Contracts\SupportsAiSavedViews;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
@@ -27,7 +30,7 @@ use Throwable;
 /**
  * Opt-in Google Gemini REST driver using x-goog-api-key authentication and structured Draft 2020-12 JSON schemas.
  */
-final readonly class GeminiAiDriver implements TableAiDriver
+final readonly class GeminiAiDriver implements SupportsAiSavedViews, TableAiDriver
 {
     /** @var list<string> */
     private const array BLOCKED_FINISH_REASONS = [
@@ -307,6 +310,98 @@ final readonly class GeminiAiDriver implements TableAiDriver
             suggestions: $suggestions,
             normalizations: $normalizations,
             warnings: $warnings,
+            usage: $result['usage'],
+            model: $result['model'],
+        );
+    }
+
+    public function proposeSavedView(AiSavedViewRequest $request): AiSavedViewDriverResponse
+    {
+        $viewContextArray = $request->viewContext->toArray();
+
+        if (is_array($viewContextArray['active_view_state'] ?? null)) {
+            $viewContextArray['active_view_state'] = $this->normalizeCurrentStateForJson($viewContextArray['active_view_state']);
+        }
+
+        $systemText = implode("\n\n", [
+            'You are a schema-constrained Saved View composer for a Tabula data table.',
+            'Propose a Saved View creation ("create") or modification ("update") using ONLY the allowed columns, sortable_columns, filters, filter options, tabs, filter_presets, group_by_options, view_modes, per_page_options, and view_context metadata.',
+            'Rules:',
+            implode("\n", [
+                '1. Never attempt to persist directly or invent unknown view IDs, columns, or filter keys.',
+                '2. Set operation to "update" with target_view_id from view_context.existing_views only when modifying an existing view; otherwise set operation to "create" and target_view_id to null.',
+                '3. Populate state_patch with ONLY the requested query state changes (filters, sort, search, tab, filter_presets, group_by, mode, per_page).',
+                '4. Populate ui_patch.columns with ONLY requested column visibility, order, pinning, or width changes permitted by view_context.allow_column_* flags; set ui_patch.columns_mode to "only" when the user asks to show ONLY specific columns, otherwise "merge".',
+                '5. Propose is_shared / is_locked only when view_context.can_share / view_context.can_lock permit them. Resolve relative dates using schema.current_date and schema.timezone.',
+            ]),
+            'Trusted table context: '.$this->encodeJson([
+                'table_name' => $request->tableName,
+                'schema' => $request->schema->toArray(),
+                'view_context' => $viewContextArray,
+            ]),
+        ]);
+
+        $userText = $this->encodeJson([
+            'prompt' => $request->prompt,
+            'current_state' => $this->normalizeCurrentStateForJson($request->currentState),
+            'current_ui_state' => $request->currentUiState === [] ? new stdClass : $request->currentUiState,
+        ]);
+
+        $result = $this->requestStructuredOutput(
+            systemText: $systemText,
+            userText: $userText,
+            responseJsonSchema: $request->schema->toSavedViewOutputJsonSchema($request->viewContext),
+            requestMaxOutputTokens: $request->maxOutputTokens,
+        );
+
+        $data = $result['data'];
+
+        if (! isset($data['operation'])
+            || ! is_string($data['operation'])
+            || ! in_array($data['operation'], ['create', 'update'], true)
+            || ! array_key_exists('state_patch', $data)
+            || ! is_array($data['state_patch'])
+            || ($data['state_patch'] !== [] && array_is_list($data['state_patch']))
+            || ! array_key_exists('ui_patch', $data)
+            || ! is_array($data['ui_patch'])
+            || ($data['ui_patch'] !== [] && array_is_list($data['ui_patch']))
+            || ! array_key_exists('explanation', $data)
+            || ! is_string($data['explanation'])
+            || ! array_key_exists('confidence', $data)
+            || ! is_numeric($data['confidence'])
+            || ! array_key_exists('ambiguities', $data)
+            || ! is_array($data['ambiguities'])
+        ) {
+            throw $this->invalidStructuredResponse($result['model'], 'Gemini saved view response is missing required fields.');
+        }
+
+        /** @var array<string, mixed> $statePatch */
+        $statePatch = $data['state_patch'];
+        /** @var array<string, mixed> $uiPatch */
+        $uiPatch = $data['ui_patch'];
+
+        $ambiguities = [];
+
+        foreach ($data['ambiguities'] as $item) {
+            if (is_scalar($item)) {
+                $ambiguities[] = (string) $item;
+            }
+        }
+
+        return new AiSavedViewDriverResponse(
+            operation: $data['operation'],
+            targetViewId: is_string($data['target_view_id'] ?? null) ? $data['target_view_id'] : null,
+            name: is_string($data['name'] ?? null) ? $data['name'] : null,
+            group: is_string($data['group'] ?? null) ? $data['group'] : null,
+            isShared: array_key_exists('is_shared', $data) && is_bool($data['is_shared']) ? $data['is_shared'] : null,
+            isDefault: array_key_exists('is_default', $data) && is_bool($data['is_default']) ? $data['is_default'] : null,
+            isPinned: array_key_exists('is_pinned', $data) && is_bool($data['is_pinned']) ? $data['is_pinned'] : null,
+            isLocked: array_key_exists('is_locked', $data) && is_bool($data['is_locked']) ? $data['is_locked'] : null,
+            statePatch: $statePatch,
+            uiPatch: $uiPatch,
+            explanation: $data['explanation'],
+            confidence: max(0.0, min(1.0, (float) $data['confidence'])),
+            ambiguities: $ambiguities,
             usage: $result['usage'],
             model: $result['model'],
         );

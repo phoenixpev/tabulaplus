@@ -13,6 +13,7 @@ use stdClass;
 use Tabula\AbstractTable;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\AiSchemaSanitizer;
+use Tabula\Ai\DTO\AiSavedViewContext;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\BooleanColumn;
 use Tabula\Columns\DateColumn;
@@ -20,6 +21,7 @@ use Tabula\Columns\MoneyColumn;
 use Tabula\Columns\TextColumn;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Contracts\DataSourceResult;
+use Tabula\Drivers\Preferences\DatabasePreferenceStore;
 use Tabula\Enums\Aggregate;
 use Tabula\Enums\PaginationMode;
 use Tabula\Filters\BooleanFilter;
@@ -40,6 +42,8 @@ use Tabula\Tabs\TableTab;
 use Tabula\Tests\Fixtures\Models\Order;
 use Tabula\Tests\Fixtures\TestSchema;
 use Tabula\Tests\TestCase;
+use Tabula\Views\PresetView;
+use Tabula\Views\SavedViewData;
 
 final class AiSchemaSanitizerTest extends TestCase
 {
@@ -48,7 +52,17 @@ final class AiSchemaSanitizerTest extends TestCase
         parent::setUp();
 
         TestSchema::migrate();
+
+        foreach ([
+            'create_tabula_user_preferences_table.php.stub',
+            'create_tabula_saved_views_table.php.stub',
+        ] as $stub) {
+            $migration = require __DIR__.'/../../../database/migrations/'.$stub;
+            $migration->up();
+        }
+
         AiSchemaSanitizer::flushRequestCache();
+        DatabasePreferenceStore::flushRequestCache();
     }
 
     public function test_strips_masked_cells_excluded_fields_unauthorized_items_and_protects_async_filters(): void
@@ -438,5 +452,263 @@ final class AiSchemaSanitizerTest extends TestCase
         $this->assertFalse($closureConfig->getAiConfig()->allowsImportAssist());
         $closureConfig->ai(false);
         $this->assertNull($closureConfig->getAiConfig());
+    }
+
+    public function test_saved_view_context_and_json_schema_strip_sensitive_fields_and_respect_flags(): void
+    {
+        $table = new class extends AbstractTable
+        {
+            public function query(): Builder
+            {
+                return Order::query();
+            }
+
+            public function configure(TableConfig $config): void
+            {
+                $config
+                    ->preferenceDriver('database')
+                    ->allowSavedViews(true, allowShared: true)
+                    ->manageLockedViews(static fn (Request $r): bool => ($r->user()?->role ?? null) === 'admin')
+                    ->allowColumnVisibility(true)
+                    ->allowColumnOrdering(true)
+                    ->allowColumnPinning(true)
+                    ->allowColumnResizing(true);
+            }
+
+            public function columns(): array
+            {
+                return [
+                    TextColumn::make('order_number', 'Order #')->sortable(),
+                    MoneyColumn::make('amount_cents', 'Amount')->sortable(),
+                    TextColumn::make('notes', 'Notes')->pinnable(false),
+                    TextColumn::make('internal_secret')->component(MaskedTextCell::make()),
+                    TextColumn::make('margin_notes'),
+                ];
+            }
+
+            public function filters(): array
+            {
+                return [
+                    SelectFilter::make('status')->options(['pending' => 'Pending', 'paid' => 'Paid']),
+                    SelectFilter::make('secret_filter')->column('internal_secret')->options(['x' => 'X']),
+                    SelectFilter::make('excluded_filter')->options(['y' => 'Y']),
+                ];
+            }
+
+            public function presetViews(): array
+            {
+                return [
+                    PresetView::make('high_value', 'High Value')
+                        ->group('Finance')
+                        ->filters(['status' => 'paid']),
+                ];
+            }
+        };
+
+        $config = $table->resolveConfig();
+        $aiConfig = AiConfig::make()
+            ->savedViews(true)
+            ->excludeColumns(['margin_notes'])
+            ->excludeFilters(['excluded_filter']);
+
+        $admin = new GenericUser(['id' => 1, 'role' => 'admin']);
+        $otherUser = new GenericUser(['id' => 2, 'role' => 'viewer']);
+
+        $adminReq = Request::create('/orders/ai/saved-views', 'POST');
+        $adminReq->setUserResolver(static fn (): GenericUser => $admin);
+
+        $otherReq = Request::create('/orders/ai/saved-views', 'POST');
+        $otherReq->setUserResolver(static fn (): GenericUser => $otherUser);
+
+        $store = new DatabasePreferenceStore;
+        $adminView = $store->createView($adminReq, $table->name(), new SavedViewData(
+            id: '',
+            name: 'Admin Shared',
+            group: 'Ops',
+            isShared: true,
+            isLocked: true,
+            state: [
+                'filters' => [
+                    'status' => 'paid',
+                    'secret_filter' => 'x',
+                    'excluded_filter' => 'y',
+                ],
+                'columns' => [
+                    'visible' => ['order_number', 'internal_secret', 'margin_notes', 'notes'],
+                    'pinned' => ['left' => ['order_number', 'notes', 'internal_secret'], 'right' => []],
+                ],
+            ],
+            visibleToRoles: ['admin'],
+            sharedWithUsers: [99],
+        ));
+        $store->createView($otherReq, $table->name(), new SavedViewData(
+            id: '',
+            name: 'Other Private View',
+            group: 'SecretGroup',
+            isShared: false,
+            state: ['filters' => ['status' => 'pending']],
+        ));
+
+        $sanitizer = new AiSchemaSanitizer;
+        $schema = $sanitizer->buildSchema($table, $config, $aiConfig, $adminReq);
+
+        // Unknown active_view_id falls back to null.
+        $unknownContext = $sanitizer->buildSavedViewContext(
+            table: $table,
+            config: $config,
+            aiConfig: $aiConfig,
+            request: $adminReq,
+            store: $store,
+            activeViewId: 'nonexistent_id',
+        );
+        $this->assertNull($unknownContext->activeViewId);
+        $this->assertNull($unknownContext->activeViewState);
+
+        // Active view exposes strictly minimal metadata, strips sensitive keys from activeViewState, and isolates other users' views.
+        $context = $sanitizer->buildSavedViewContext(
+            table: $table,
+            config: $config,
+            aiConfig: $aiConfig,
+            request: $adminReq,
+            store: $store,
+            activeViewId: $adminView->id,
+        );
+
+        $this->assertSame($adminView->id, $context->activeViewId);
+        $this->assertSame(['Finance', 'Ops'], array_values(array_unique($context->existingGroups)));
+        $this->assertCount(2, $context->existingViews);
+        $viewNames = array_column($context->existingViews, 'name');
+        $this->assertContains('High Value', $viewNames);
+        $this->assertContains('Admin Shared', $viewNames);
+        $this->assertNotContains('Other Private View', $viewNames);
+        $this->assertNotContains('SecretGroup', $context->existingGroups);
+
+        foreach ($context->existingViews as $entry) {
+            $this->assertSame(['id', 'name', 'group', 'is_preset', 'is_shared', 'is_locked', 'can_edit'], array_keys($entry));
+        }
+
+        $this->assertSame(['status' => 'paid'], $context->activeViewState['filters'] ?? null);
+        $this->assertSame(['order_number', 'notes'], $context->activeViewState['columns']['visible'] ?? null);
+        $this->assertSame(['order_number'], $context->activeViewState['columns']['pinned']['left'] ?? null);
+
+        $sanitizedUi = $sanitizer->sanitizeUiStateForAi($table, $config, $aiConfig, [
+            'columns' => [
+                'visible' => ['order_number', 'internal_secret', 'margin_notes', 'notes'],
+                'order' => ['internal_secret', 'order_number', 'notes'],
+                'pinned' => ['left' => ['order_number', 'notes'], 'right' => ['internal_secret']],
+                'widths' => ['order_number' => 200, 'internal_secret' => 150, 'margin_notes' => 120],
+            ],
+        ], $adminReq);
+
+        $this->assertSame(['order_number', 'notes'], $sanitizedUi['columns']['visible'] ?? null);
+        $this->assertSame(['order_number', 'notes'], $sanitizedUi['columns']['order'] ?? null);
+        $this->assertSame(['left' => ['order_number'], 'right' => []], $sanitizedUi['columns']['pinned'] ?? null);
+        $this->assertSame(['order_number' => 200], $sanitizedUi['columns']['widths'] ?? null);
+
+        // Draft 2020-12 Saved View output schema omits date window keys, limits target_view_id enum, excludes non-pinnable & sensitive cols.
+        $jsonSchema = $schema->toSavedViewOutputJsonSchema($context);
+        $this->assertSame('https://json-schema.org/draft/2020-12/schema', $jsonSchema['$schema']);
+        $stateProps = $jsonSchema['properties']['state_patch']['properties'];
+        $this->assertArrayNotHasKey('date_start', $stateProps);
+        $this->assertArrayNotHasKey('date_end', $stateProps);
+        $this->assertArrayNotHasKey('date_period', $stateProps);
+        $this->assertArrayHasKey('per_page', $stateProps);
+        $this->assertArrayHasKey('is_shared', $jsonSchema['properties']);
+        $this->assertArrayHasKey('is_locked', $jsonSchema['properties']);
+        $this->assertSame(['preset:high_value', $adminView->id, null], $jsonSchema['properties']['target_view_id']['enum']);
+        $this->assertSame(['order_number', 'amount_cents', 'notes'], $jsonSchema['properties']['ui_patch']['properties']['columns']['properties']['visible']['items']['enum']);
+        $this->assertSame(['order_number', 'amount_cents'], $jsonSchema['properties']['ui_patch']['properties']['columns']['properties']['pinned']['properties']['left']['items']['enum']);
+
+        // When canShare/canLock/column flags are false, corresponding schema properties are omitted cleanly.
+        $restrictedContext = new AiSavedViewContext(
+            activeViewId: null,
+            activeViewState: null,
+            existingViews: [],
+            existingGroups: [],
+            canShare: false,
+            canLock: false,
+            allowColumnVisibility: false,
+            allowColumnOrdering: false,
+            allowColumnPinning: false,
+            allowColumnResizing: false,
+            ownedViewsCount: 0,
+            maxViewsPerUser: 25,
+        );
+        $restrictedSchema = $schema->toSavedViewOutputJsonSchema($restrictedContext);
+        $this->assertArrayNotHasKey('is_shared', $restrictedSchema['properties']);
+        $this->assertArrayNotHasKey('is_locked', $restrictedSchema['properties']);
+        $this->assertInstanceOf(stdClass::class, $restrictedSchema['properties']['ui_patch']['properties']);
+    }
+
+    public function test_saved_view_context_accepts_client_views_only_for_client_driver(): void
+    {
+        $clientTable = new class extends AbstractTable
+        {
+            public function query(): Builder
+            {
+                return Order::query();
+            }
+
+            public function configure(TableConfig $config): void
+            {
+                $config->preferenceDriver('client')->allowSavedViews(true);
+            }
+
+            public function columns(): array
+            {
+                return [TextColumn::make('order_number')];
+            }
+        };
+
+        $dbTable = new class extends AbstractTable
+        {
+            public function query(): Builder
+            {
+                return Order::query();
+            }
+
+            public function configure(TableConfig $config): void
+            {
+                $config->preferenceDriver('database')->allowSavedViews(true);
+            }
+
+            public function columns(): array
+            {
+                return [TextColumn::make('order_number')];
+            }
+        };
+
+        $aiConfig = AiConfig::make()->savedViews(true);
+        $request = Request::create('/orders/ai/saved-views', 'POST');
+        $request->setUserResolver(static fn (): GenericUser => new GenericUser(['id' => 5]));
+        $sanitizer = new AiSchemaSanitizer;
+
+        $clientViews = [
+            ['id' => 'client_1', 'name' => 'Client Ops', 'group' => 'Ops'],
+            ['id' => 'preset:spoof', 'name' => 'Spoofed Preset', 'group' => null],
+        ];
+
+        $clientCtx = $sanitizer->buildSavedViewContext(
+            table: $clientTable,
+            config: $clientTable->resolveConfig(),
+            aiConfig: $aiConfig,
+            request: $request,
+            activeViewId: 'client_1',
+            clientViews: $clientViews,
+        );
+        $this->assertSame('client_1', $clientCtx->activeViewId);
+        $this->assertCount(1, $clientCtx->existingViews);
+        $this->assertSame('Client Ops', $clientCtx->existingViews[0]['name']);
+
+        $dbCtx = $sanitizer->buildSavedViewContext(
+            table: $dbTable,
+            config: $dbTable->resolveConfig(),
+            aiConfig: $aiConfig,
+            request: $request,
+            activeViewId: 'client_1',
+            clientViews: $clientViews,
+        );
+        $this->assertNull($dbCtx->activeViewId);
+        $this->assertSame([], $dbCtx->existingViews);
     }
 }

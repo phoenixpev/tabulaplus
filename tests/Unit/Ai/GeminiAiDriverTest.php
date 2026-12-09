@@ -18,6 +18,8 @@ use Tabula\Ai\DTO\AiImportAssistDriverResponse;
 use Tabula\Ai\DTO\AiImportAssistRequest;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
 use Tabula\Ai\DTO\AiQueryRequest;
+use Tabula\Ai\DTO\AiSavedViewContext;
+use Tabula\Ai\DTO\AiSavedViewRequest;
 use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTableSchema;
@@ -1010,6 +1012,113 @@ final class GeminiAiDriverTest extends TestCase
         $this->assertStringNotContainsString('"current_state":[]', $secondUser);
     }
 
+    public function test_propose_saved_view_sends_structured_schema_and_parses_response(): void
+    {
+        Http::fake([
+            'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent' => Http::response([
+                'candidates' => [
+                    [
+                        'finishReason' => 'STOP',
+                        'content' => [
+                            'parts' => [
+                                [
+                                    'text' => json_encode([
+                                        'operation' => 'create',
+                                        'target_view_id' => null,
+                                        'name' => 'Q4 Paid Orders',
+                                        'group' => 'Finance',
+                                        'is_shared' => true,
+                                        'is_default' => false,
+                                        'is_pinned' => true,
+                                        'state_patch' => [
+                                            'filters' => ['status' => 'paid'],
+                                            'sort' => [['column' => 'amount_cents', 'direction' => 'desc']],
+                                            'per_page' => 25,
+                                        ],
+                                        'ui_patch' => [
+                                            'columns' => [
+                                                'visible' => ['order_number', 'amount_cents'],
+                                                'pinned' => ['left' => ['order_number'], 'right' => []],
+                                            ],
+                                            'columns_mode' => 'only',
+                                        ],
+                                        'explanation' => 'Creates Q4 Paid Orders view in Finance.',
+                                        'confidence' => 0.96,
+                                        'ambiguities' => [],
+                                    ], JSON_THROW_ON_ERROR),
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+                'usageMetadata' => [
+                    'promptTokenCount' => 150,
+                    'candidatesTokenCount' => 65,
+                    'totalTokenCount' => 215,
+                ],
+                'modelVersion' => 'gemini-3.5-flash-lite-002',
+            ], 200),
+        ]);
+
+        $driver = new GeminiAiDriver(apiKey: 'secret-saved-view-key');
+        $request = $this->makeSavedViewRequest();
+        $response = $driver->proposeSavedView($request);
+
+        $this->assertSame('create', $response->operation);
+        $this->assertNull($response->targetViewId);
+        $this->assertSame('Q4 Paid Orders', $response->name);
+        $this->assertSame('Finance', $response->group);
+        $this->assertTrue($response->isShared);
+        $this->assertFalse($response->isDefault);
+        $this->assertTrue($response->isPinned);
+        $this->assertNull($response->isLocked);
+        $this->assertSame(['filters' => ['status' => 'paid'], 'sort' => [['column' => 'amount_cents', 'direction' => 'desc']], 'per_page' => 25], $response->statePatch);
+        $this->assertSame(['columns' => ['visible' => ['order_number', 'amount_cents'], 'pinned' => ['left' => ['order_number'], 'right' => []]], 'columns_mode' => 'only'], $response->uiPatch);
+        $this->assertSame(0.96, $response->confidence);
+        $this->assertSame(215, $response->usage?->totalTokens);
+        $this->assertSame('gemini-3.5-flash-lite-002', $response->model);
+
+        Http::assertSent(function (HttpClientRequest $sent) use ($request): bool {
+            $data = $sent->data();
+            $systemText = (string) ($data['systemInstruction']['parts'][0]['text'] ?? '');
+            $userText = (string) ($data['contents'][0]['parts'][0]['text'] ?? '');
+            $expectedSchema = json_decode(json_encode($request->schema->toSavedViewOutputJsonSchema($request->viewContext), JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
+
+            return $sent->hasHeader('x-goog-api-key', 'secret-saved-view-key')
+                && str_contains($systemText, 'view_context')
+                && ! str_contains($systemText, 'Save Q4 Paid Orders')
+                && str_contains($userText, 'Save Q4 Paid Orders')
+                && ($data['generationConfig']['responseJsonSchema'] ?? null) === $expectedSchema;
+        });
+    }
+
+    public function test_propose_saved_view_rejects_blank_key_and_malformed_structured_response(): void
+    {
+        Http::fake([
+            '*' => Http::response([
+                'candidates' => [[
+                    'finishReason' => 'STOP',
+                    'content' => ['parts' => [['text' => '{"operation":"delete","state_patch":{}}']]],
+                ]],
+            ], 200),
+        ]);
+
+        try {
+            (new GeminiAiDriver(apiKey: '  '))->proposeSavedView($this->makeSavedViewRequest());
+            $this->fail('Expected AiDriverUnavailableException for blank API key.');
+        } catch (AiDriverUnavailableException $e) {
+            $this->assertSame('missing_api_key', $e->reason);
+        }
+
+        try {
+            (new GeminiAiDriver(apiKey: 'secret-sv-key'))->proposeSavedView($this->makeSavedViewRequest());
+            $this->fail('Expected AiProposalException for invalid saved view structured response.');
+        } catch (AiProposalException $e) {
+            $this->assertSame(502, $e->httpStatus);
+            $this->assertSame('invalid_response', $e->reason);
+        }
+    }
+
     private function makeSchema(): AiTableSchema
     {
         return new AiTableSchema(
@@ -1092,6 +1201,33 @@ final class GeminiAiDriverTest extends TestCase
             heuristicMapping: ['order_number' => 'Ord #'],
             sampleValuesByHeader: $withSamples ? ['Total USD' => ['$12.50', '$25.00']] : [],
             locale: 'en',
+            maxOutputTokens: 1024,
+        );
+    }
+
+    private function makeSavedViewRequest(): AiSavedViewRequest
+    {
+        return new AiSavedViewRequest(
+            tableName: 'orders',
+            prompt: 'Save Q4 Paid Orders in Finance',
+            schema: $this->makeSchema(),
+            currentState: ['filters' => [], 'per_page' => 10],
+            currentUiState: ['columns' => ['visible' => ['order_number', 'amount_cents']]],
+            viewContext: new AiSavedViewContext(
+                activeViewId: null,
+                activeViewState: null,
+                existingViews: [],
+                existingGroups: ['Finance'],
+                canShare: true,
+                canLock: false,
+                allowColumnVisibility: true,
+                allowColumnOrdering: true,
+                allowColumnPinning: true,
+                allowColumnResizing: true,
+                ownedViewsCount: 0,
+                maxViewsPerUser: 25,
+                pinnableColumns: ['order_number', 'amount_cents'],
+            ),
             maxOutputTokens: 1024,
         );
     }

@@ -20,6 +20,7 @@ final class AiProposalException extends RuntimeException
     /**
      * @param  list<string>  $ambiguities
      * @param  list<string>  $droppedFields
+     * @param  array{used: int, max: int}|null  $quota
      */
     private function __construct(
         string $message,
@@ -32,6 +33,7 @@ final class AiProposalException extends RuntimeException
         public readonly ?string $model = null,
         public readonly ?string $reason = null,
         ?string $detail = null,
+        public readonly ?array $quota = null,
     ) {
         $this->detail = AiErrorSanitizer::sanitizeDetail($detail);
 
@@ -85,6 +87,26 @@ final class AiProposalException extends RuntimeException
         );
     }
 
+    public static function viewQuotaExceeded(
+        int $used,
+        int $max,
+        ?string $provider = null,
+        ?string $model = null,
+    ): self {
+        return new self(
+            message: trans('tabula::tabula.ai.saved_view_quota_exceeded', ['used' => $used, 'max' => $max]),
+            httpStatus: 422,
+            errorCode: 'ai_view_quota_exceeded',
+            provider: $provider,
+            model: $model,
+            reason: 'view_quota_exceeded',
+            quota: [
+                'used' => $used,
+                'max' => $max,
+            ],
+        );
+    }
+
     public function withContext(
         ?string $provider = null,
         ?string $model = null,
@@ -102,6 +124,7 @@ final class AiProposalException extends RuntimeException
             model: $model ?? $this->model,
             reason: $reason ?? $this->reason,
             detail: $detail ?? $this->detail,
+            quota: $this->quota,
         );
     }
 
@@ -112,6 +135,8 @@ final class AiProposalException extends RuntimeException
         if ($this->errorCode === 'ai_proposal_empty') {
             $extra['ambiguities'] = $this->ambiguities;
             $extra['dropped_fields'] = $this->droppedFields;
+        } elseif ($this->errorCode === 'ai_view_quota_exceeded' && $this->quota !== null) {
+            $extra['quota'] = $this->quota;
         }
 
         return response()->json(
