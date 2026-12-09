@@ -21,6 +21,7 @@ use Tabula\Columns\Column;
 use Tabula\Columns\ColumnGroup;
 use Tabula\Columns\ColumnSet;
 use Tabula\Columns\ComputedColumn;
+use Tabula\Columns\FormulaColumn;
 use Tabula\Components\CellComponent;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ComponentInteraction;
@@ -32,12 +33,17 @@ use Tabula\Enums\ActionType;
 use Tabula\Enums\ActionVariant;
 use Tabula\Enums\ExpandMode;
 use Tabula\Enums\PaginationMode;
+use Tabula\Exceptions\FormulaSyntaxException;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Filters\Filter;
 use Tabula\Filters\FilterPreset;
 use Tabula\Filters\QueryBuilderFilter;
 use Tabula\Filters\SelectFilter;
 use Tabula\Formatting\ConditionalFormattingFieldResolver;
+use Tabula\Formulas\FormulaColumnDefinition;
+use Tabula\Formulas\FormulaColumnsConfig;
+use Tabula\Formulas\FormulaParser;
+use Tabula\Formulas\FormulaReferenceResolver;
 use Tabula\Grouping\RowGroup;
 use Tabula\Routing\SubTableScopeToken;
 use Tabula\Routing\TableRouteRegistry;
@@ -245,6 +251,7 @@ final class TablePayloadSerializer
             spl_object_id($table),
             spl_object_id($config),
             spl_object_id($builder),
+            $builder->schemaFingerprint() ?? '',
             (string) ($state->view ?? ''),
             $state->mode,
             (string) ($state->tab ?? ''),
@@ -309,6 +316,25 @@ final class TablePayloadSerializer
             $sensitiveAttributes = $targets['attributes'];
 
             if ($sensitiveAttributes !== []) {
+                foreach ($builder->columns() as $col) {
+                    if (! $col instanceof FormulaColumn) {
+                        continue;
+                    }
+
+                    try {
+                        $ast = $col->parsedAst();
+                        foreach ($ast->referencedColumns as $refKey) {
+                            if (isset($sensitiveKeys[$refKey]) || TableQueryEngine::matchesSensitiveTarget($refKey, $sensitiveAttributes)) {
+                                $sensitiveKeys[$col->getKey()] = true;
+
+                                break;
+                            }
+                        }
+                    } catch (FormulaSyntaxException) {
+                        $sensitiveKeys[$col->getKey()] = true;
+                    }
+                }
+
                 foreach ($builder->charts() as $chart) {
                     if (! $chart instanceof ChartSeries) {
                         continue;
@@ -516,7 +542,7 @@ final class TablePayloadSerializer
             ];
 
             if (is_array($schema['capabilities'] ?? null)) {
-                $schema['capabilities'] = array_merge($schema['capabilities'], [
+                $capabilityOverrides = [
                     'row_expanding' => false,
                     'row_selection' => false,
                     'select_all_matching' => false,
@@ -534,8 +560,16 @@ final class TablePayloadSerializer
                     'reorderable' => false,
                     'shareable_snapshots' => false,
                     'embed_read_only' => true,
-                ]);
+                ];
+
+                if (array_key_exists('formula_columns_manage', $schema['capabilities'])) {
+                    $capabilityOverrides['formula_columns_manage'] = false;
+                }
+
+                $schema['capabilities'] = array_merge($schema['capabilities'], $capabilityOverrides);
             }
+
+            unset($schema['formulas']);
 
             $payload['schema'] = $schema;
             $payload['schema_hash'] = hash('sha256', json_encode($schema, JSON_THROW_ON_ERROR));
@@ -925,7 +959,7 @@ final class TablePayloadSerializer
         $exportConfig = $table->export();
         $exportsEnabled = $exportConfig !== null && PolicyResolver::authorizeExport($exportConfig, $table, $config, $request);
 
-        $importConfig = $table->import();
+        $importConfig = $builder->resolveImportConfig($table->import());
         $importsEnabled = $importConfig !== null && PolicyResolver::authorizeImport($importConfig, $table, $config, $request);
 
         $quickCreateConfig = $table->quickCreate();
@@ -993,7 +1027,48 @@ final class TablePayloadSerializer
             }
         }
 
-        return [
+        $capabilities = [
+            'search' => $searchConfig !== null,
+            'multi_sort' => $config->allowsMultiSort(),
+            'max_sort_columns' => $config->getMaxSortColumns(),
+            'column_visibility' => $config->allowsColumnVisibility(),
+            'column_ordering' => $config->allowsColumnOrdering(),
+            'column_pinning' => $config->allowsColumnPinning(),
+            'column_resizing' => $config->allowsColumnResizing(),
+            'density_toggle' => $config->allowsDensityToggle(),
+            'keyboard_navigation' => $config->allowsKeyboardNavigation(),
+            'row_expanding' => $rowComponent instanceof ExpandableRow,
+            'row_selection' => $rowSelectionEnabled,
+            'select_all_matching' => $selectAllMatchingEnabled,
+            'selection_summaries' => $selectionSummaryKeys !== [],
+            'saved_views' => $savedViewsEnabled,
+            'shared_views' => $sharedViewsEnabled,
+            'component_interactions' => $hasInteractions,
+            'precognition' => true,
+            'batch_cell_editing' => $config->allowsBatchCellEditing(),
+            'row_pinning' => $config->allowsRowPinning(),
+            'highlight_search' => $config->highlightsSearch(),
+            'context_menu' => $config->allowsContextMenu(),
+            'command_palette' => $config->allowsCommandPalette(),
+            'clipboard_copy' => $config->allowsClipboardCopy(),
+            'public_embed' => $config->allowsPublicEmbed(),
+            'exports' => $exportsEnabled,
+            'imports' => $importsEnabled,
+            'printable' => $config->isPrintable(),
+            'reorderable' => $config->isReorderable() && PolicyResolver::authorizeReorder($table, $config, $request),
+            'shareable_snapshots' => $config->allowsShareableSnapshots(),
+            'conditional_formatting' => $config->allowsConditionalFormatting(),
+        ];
+
+        $formulasSchema = null;
+        $formulaConfig = $builder->formulaColumnsConfig();
+
+        if ($formulaConfig !== null && $formulaConfig->canManage($request)) {
+            $capabilities['formula_columns_manage'] = true;
+            $formulasSchema = $this->buildFormulasSchema($table, $builder, $formulaConfig, $request);
+        }
+
+        $schemaPayload = [
             'name' => $table->name(),
             'schema_version' => $table->schemaVersion(),
             'inertia_prop' => $config->getInertiaPropName() ?? "{$table->name()}Table",
@@ -1013,38 +1088,7 @@ final class TablePayloadSerializer
             'per_page_options' => $config->getPerPageOptions(),
             'default_per_page' => $config->getDefaultPerPage(),
             'default_sort' => $this->resolveDefaultSortSchema($config, $visibleColumns),
-            'capabilities' => [
-                'search' => $searchConfig !== null,
-                'multi_sort' => $config->allowsMultiSort(),
-                'max_sort_columns' => $config->getMaxSortColumns(),
-                'column_visibility' => $config->allowsColumnVisibility(),
-                'column_ordering' => $config->allowsColumnOrdering(),
-                'column_pinning' => $config->allowsColumnPinning(),
-                'column_resizing' => $config->allowsColumnResizing(),
-                'density_toggle' => $config->allowsDensityToggle(),
-                'keyboard_navigation' => $config->allowsKeyboardNavigation(),
-                'row_expanding' => $rowComponent instanceof ExpandableRow,
-                'row_selection' => $rowSelectionEnabled,
-                'select_all_matching' => $selectAllMatchingEnabled,
-                'selection_summaries' => $selectionSummaryKeys !== [],
-                'saved_views' => $savedViewsEnabled,
-                'shared_views' => $sharedViewsEnabled,
-                'component_interactions' => $hasInteractions,
-                'precognition' => true,
-                'batch_cell_editing' => $config->allowsBatchCellEditing(),
-                'row_pinning' => $config->allowsRowPinning(),
-                'highlight_search' => $config->highlightsSearch(),
-                'context_menu' => $config->allowsContextMenu(),
-                'command_palette' => $config->allowsCommandPalette(),
-                'clipboard_copy' => $config->allowsClipboardCopy(),
-                'public_embed' => $config->allowsPublicEmbed(),
-                'exports' => $exportsEnabled,
-                'imports' => $importsEnabled,
-                'printable' => $config->isPrintable(),
-                'reorderable' => $config->isReorderable() && PolicyResolver::authorizeReorder($table, $config, $request),
-                'shareable_snapshots' => $config->allowsShareableSnapshots(),
-                'conditional_formatting' => $config->allowsConditionalFormatting(),
-            ],
+            'capabilities' => $capabilities,
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',
             'timezone' => $state->timezone,
@@ -1109,6 +1153,60 @@ final class TablePayloadSerializer
                     ),
                 )
                 : null,
+        ];
+
+        if ($formulasSchema !== null) {
+            $schemaPayload['formulas'] = $formulasSchema;
+        }
+
+        return $schemaPayload;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @return array<string, mixed>
+     */
+    private function buildFormulasSchema(
+        AbstractTable $table,
+        TableBuilder $builder,
+        FormulaColumnsConfig $formulaConfig,
+        Request $request,
+    ): array {
+        $refContext = $builder->formulaReferenceContext()
+            ?? FormulaReferenceResolver::resolve($builder, $request, $formulaConfig);
+
+        $provider = $builder->formulaColumnProvider();
+        $definitions = $provider !== null ? $provider->formulasFor($table, $request) : [];
+        $maxColumns = $formulaConfig->getMaxColumns();
+
+        if (count($definitions) > $maxColumns) {
+            usort($definitions, static function (FormulaColumnDefinition $a, FormulaColumnDefinition $b): int {
+                $posCmp = $a->position <=> $b->position;
+
+                return $posCmp !== 0 ? $posCmp : strcmp($a->key, $b->key);
+            });
+            $definitions = array_slice($definitions, 0, $maxColumns);
+        }
+
+        $user = $request->user();
+        $userType = $user instanceof Model ? $user->getMorphClass() : ($user !== null ? $user::class : null);
+        $userId = $user !== null ? ScalarNormalizer::toNullableString($user->getAuthIdentifier()) : null;
+
+        $serializedDefinitions = [];
+
+        foreach ($definitions as $def) {
+            $isOwner = $userType !== null && $userId !== null && $def->ownerType === $userType && $def->ownerId === $userId;
+            $canMutate = $def->isShared || $isOwner;
+            $serializedDefinitions[] = $def->toSchemaArray($canMutate, $canMutate);
+        }
+
+        return [
+            'max_columns' => $maxColumns,
+            'max_expression_length' => ContainerConfig::int('tabula.formulas.max_expression_length', 1024, 1),
+            'allow_sql_sort' => $formulaConfig->allowsSqlCompilation(),
+            'referenceable_columns' => $refContext->columnMetadata,
+            'functions' => FormulaParser::functionDocs(),
+            'definitions' => $serializedDefinitions,
         ];
     }
 
@@ -1689,6 +1787,10 @@ final class TablePayloadSerializer
         $interactionAuthManyMaps = [];
 
         foreach ($context->visibleColumns as $column) {
+            if ($column instanceof FormulaColumn) {
+                $column->activateRequest($request);
+            }
+
             $colKey = $column->getKey();
 
             foreach ($column->getComponent()->interactions() as $interaction) {
@@ -1810,6 +1912,10 @@ final class TablePayloadSerializer
         $columns = [];
 
         foreach ($context->visibleColumns as $column) {
+            if ($column instanceof FormulaColumn) {
+                $column->activateRequest($request);
+            }
+
             $colKey = $column->getKey();
             $component = $column->getComponent();
             $colInteractions = [];
@@ -2643,7 +2749,9 @@ final class TablePayloadSerializer
                 $eagerLoads[] = $rel;
             }
 
-            if ($column instanceof ComputedColumn) {
+            if ($column instanceof FormulaColumn) {
+                $column->applyFormulaSelect($query, $request);
+            } elseif ($column instanceof ComputedColumn) {
                 $column->applySelectRaw($query);
             } elseif ($column->isRelationAggregate()) {
                 $column->applyAggregate($query);

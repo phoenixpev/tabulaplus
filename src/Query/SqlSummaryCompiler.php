@@ -11,8 +11,10 @@ use Illuminate\Database\Query\Grammars\Grammar;
 use InvalidArgumentException;
 use Tabula\Columns\Column;
 use Tabula\Columns\ComputedColumn;
+use Tabula\Columns\FormulaColumn;
 use Tabula\Components\Cells\MoneyCell;
 use Tabula\Enums\SummaryScope;
+use Tabula\Formulas\CompiledSqlFormula;
 use Tabula\Summaries\Average;
 use Tabula\Summaries\Count;
 use Tabula\Summaries\CustomSummary;
@@ -65,33 +67,58 @@ final class SqlSummaryCompiler
         ?string $target = null,
         bool $forceCountStar = false,
     ): string {
+        return self::resolveTargetSqlCompiled($query, $column, $target, $forceCountStar)->sql;
+    }
+
+    /**
+     * Resolve the wrapped SQL expression and bindings for a column/target aggregate parameter.
+     *
+     * @param  EloquentBuilder<Model>|QueryBuilder  $query
+     * @param  Column<mixed>|null  $column
+     */
+    public static function resolveTargetSqlCompiled(
+        EloquentBuilder|QueryBuilder $query,
+        ?Column $column = null,
+        ?string $target = null,
+        bool $forceCountStar = false,
+    ): CompiledSqlFormula {
         if ($forceCountStar) {
-            return '*';
+            return new CompiledSqlFormula('*');
         }
 
         if ($column !== null) {
+            if ($column instanceof FormulaColumn) {
+                $compiled = $column->compileForQuery($query);
+
+                if ($compiled !== null) {
+                    return new CompiledSqlFormula("({$compiled->sql})", $compiled->bindings);
+                }
+
+                throw new InvalidArgumentException("Formula column [{$column->getKey()}] cannot be compiled to SQL.");
+            }
+
             if ($column->hasJsonPath()) {
-                return JsonPathSql::extract($query, (string) $column->getJsonPath(), 'numeric');
+                return new CompiledSqlFormula(JsonPathSql::extract($query, (string) $column->getJsonPath(), 'numeric'));
             }
 
             if ($query instanceof EloquentBuilder && $column instanceof ComputedColumn && $column->getSelectRaw() !== null) {
                 $stripped = preg_replace('/\s+as\s+[A-Za-z0-9_"`]+$/i', '', trim($column->getSelectRaw()));
 
-                return is_string($stripped) && $stripped !== '' ? $stripped : $column->getAttribute();
+                return new CompiledSqlFormula(is_string($stripped) && $stripped !== '' ? $stripped : $column->getAttribute());
             }
 
-            return self::wrapColumn($query, $column->getAttribute());
+            return new CompiledSqlFormula(self::wrapColumn($query, $column->getAttribute()));
         }
 
         if ($target === null || $target === '*') {
-            return '*';
+            return new CompiledSqlFormula('*');
         }
 
         if (JsonPathSql::isJsonPath($target)) {
-            return JsonPathSql::extract($query, $target, 'numeric');
+            return new CompiledSqlFormula(JsonPathSql::extract($query, $target, 'numeric'));
         }
 
-        return self::wrapColumn($query, $target);
+        return new CompiledSqlFormula(self::wrapColumn($query, $target));
     }
 
     /**
@@ -117,12 +144,14 @@ final class SqlSummaryCompiler
      *
      * @param  EloquentBuilder<Model>|QueryBuilder  $query
      * @param  array<int|string, mixed>  $summaries
+     * @param  array<string, Column<mixed>>  $columnsByKey
      * @return array<string, mixed>
      */
     public static function executeDataSourceSummaries(
         EloquentBuilder|QueryBuilder $query,
         array $summaries,
         string $aliasPrefix = 'tabula_sum_',
+        array $columnsByKey = [],
     ): array {
         if ($summaries === []) {
             return [];
@@ -131,7 +160,9 @@ final class SqlSummaryCompiler
         $base = SqlQueryHelpers::stripOrderingAndSelects($query);
         $grammar = $base->getGrammar();
         $expressions = [];
+        $bindings = [];
         $keyMap = [];
+        $skipped = [];
         $index = 0;
 
         foreach ($summaries as $summaryKey => $definition) {
@@ -143,21 +174,42 @@ final class SqlSummaryCompiler
                 : (is_string($definition) ? strtolower($definition) : 'sum');
 
             $sqlFn = self::resolveAggregateNameSqlFunction($aggregate);
-            $alias = "{$aliasPrefix}{$index}";
-            $wrappedCol = self::resolveTargetSql($query, null, $column);
+            $colObj = $columnsByKey[$column] ?? null;
+            $isCount = $sqlFn === 'COUNT';
 
-            $expressions[] = "{$sqlFn}({$wrappedCol}) AS {$grammar->wrap($alias)}";
+            if ($colObj instanceof FormulaColumn && ! $isCount) {
+                $compiledFormula = $colObj->compileForQuery($query);
+
+                if ($compiledFormula === null) {
+                    $skipped[(string) $summaryKey] = null;
+
+                    continue;
+                }
+
+                $compiledTarget = new CompiledSqlFormula("({$compiledFormula->sql})", $compiledFormula->bindings);
+            } else {
+                $compiledTarget = self::resolveTargetSqlCompiled($query, $colObj, $column, $isCount);
+            }
+
+            $alias = "{$aliasPrefix}{$index}";
+
+            $expressions[] = "{$sqlFn}({$compiledTarget->sql}) AS {$grammar->wrap($alias)}";
+            array_push($bindings, ...$compiledTarget->bindings);
             $keyMap[$alias] = (string) $summaryKey;
             $index++;
         }
 
-        $row = $base->selectRaw(implode(', ', $expressions))->first();
-
-        if ($row === null) {
-            return [];
+        if ($expressions === []) {
+            return $skipped;
         }
 
-        $results = [];
+        $row = $base->selectRaw(implode(', ', $expressions), $bindings)->first();
+
+        if ($row === null) {
+            return $skipped;
+        }
+
+        $results = $skipped;
 
         foreach ($keyMap as $alias => $outputKey) {
             $val = $row->{$alias} ?? null;
@@ -186,6 +238,7 @@ final class SqlSummaryCompiler
 
         $results = [];
         $scalarExpressions = [];
+        $scalarBindings = [];
         $scalarMeta = [];
         $groupedByCurrencyCol = [];
         $scalarIndex = 0;
@@ -210,7 +263,19 @@ final class SqlSummaryCompiler
                     continue;
                 }
 
-                $targetSql = self::resolveTargetSql($query, $column, null, $summarizer instanceof Count);
+                $isCount = $summarizer instanceof Count;
+
+                if ($column instanceof FormulaColumn && ! $isCount) {
+                    $compiledFormula = $column->compileForQuery($query);
+
+                    if ($compiledFormula === null) {
+                        continue;
+                    }
+
+                    $compiledTarget = new CompiledSqlFormula("({$compiledFormula->sql})", $compiledFormula->bindings);
+                } else {
+                    $compiledTarget = self::resolveTargetSqlCompiled($query, $column, null, $isCount);
+                }
 
                 if ($summarizer->isGroupByCurrency()) {
                     $component = $column->getComponent();
@@ -221,7 +286,8 @@ final class SqlSummaryCompiler
                             'colKey' => $colKey,
                             'idx' => $idx,
                             'sqlFn' => $sqlFn,
-                            'targetSql' => $targetSql,
+                            'targetSql' => $compiledTarget->sql,
+                            'bindings' => $compiledTarget->bindings,
                         ];
 
                         continue;
@@ -229,7 +295,8 @@ final class SqlSummaryCompiler
                 }
 
                 $alias = "tabula_sum_{$scalarIndex}";
-                $scalarExpressions[] = "{$sqlFn}({$targetSql}) AS {$grammar->wrap($alias)}";
+                $scalarExpressions[] = "{$sqlFn}({$compiledTarget->sql}) AS {$grammar->wrap($alias)}";
+                array_push($scalarBindings, ...$compiledTarget->bindings);
                 $scalarMeta[$alias] = [
                     'colKey' => $colKey,
                     'idx' => $idx,
@@ -241,7 +308,7 @@ final class SqlSummaryCompiler
         }
 
         if ($scalarExpressions !== []) {
-            $row = (clone $base)->selectRaw(implode(', ', $scalarExpressions))->first();
+            $row = (clone $base)->selectRaw(implode(', ', $scalarExpressions), $scalarBindings)->first();
 
             foreach ($scalarMeta as $alias => $meta) {
                 $val = self::normalizeNumeric($row?->{$alias} ?? null);
@@ -260,15 +327,17 @@ final class SqlSummaryCompiler
             $qualifiedCurrency = $query->getModel()->qualifyColumn($currencyCol);
             $wrappedCurrency = $grammar->wrap($qualifiedCurrency);
             $selects = ["{$wrappedCurrency} AS tabula_currency"];
+            $groupBindings = [];
 
             foreach ($items as $itemIdx => $item) {
                 $alias = "tabula_gsum_{$itemIdx}";
                 $selects[] = "{$item['sqlFn']}({$item['targetSql']}) AS {$grammar->wrap($alias)}";
+                array_push($groupBindings, ...$item['bindings']);
                 $results[$item['colKey']][$item['idx']] = [];
             }
 
             $rows = (clone $base)
-                ->selectRaw(implode(', ', $selects))
+                ->selectRaw(implode(', ', $selects), $groupBindings)
                 ->groupBy($qualifiedCurrency)
                 ->get();
 
