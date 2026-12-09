@@ -1363,4 +1363,70 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
             ],
         },
     ],
+
+    aiAssistant: [
+        {
+            category: 'Natural Language Query & Command Palette',
+            items: [
+                {
+                    name: 'Ask AI Natural-Language Query Bar',
+                    api: "AiConfig::driver('gemini')->query(true)->examplePrompts()",
+                    description:
+                        'Convert plain-English prompts into server-validated filters, sorts, search, and row grouping with toggleable chips, confidence score, and undo.',
+                },
+                {
+                    name: 'Server-Validated Allowlists & System Context',
+                    api: 'AiQueryValidator / AiConfig::systemContext()',
+                    description:
+                        'Strip unmapped or raw SQL fields before applying patches and pass filter-multiplier guidance to the AI driver via systemContext().',
+                },
+                {
+                    name: 'Cmd/Ctrl+K Command Palette AI',
+                    api: 'TableConfig::commandPalette(true) / TableCommandPalette',
+                    description:
+                        'Press Cmd/Ctrl+K (or click the toolbar button) to run Ask AI directly from unmatched command queries or open the summary drawer.',
+                },
+            ],
+        },
+        {
+            category: 'Executive Summary & PII Stripping',
+            items: [
+                {
+                    name: 'Aggregates-Only Executive Summary Drawer',
+                    api: 'AiConfig::summarize(true) / allowRowSample(false)',
+                    description:
+                        'Generate headlines, bullet takeaways, severity-tagged anomalies, and follow-up prompts strictly from column summaries, tab counts, and charts.',
+                },
+                {
+                    name: 'Masked Tax ID PII Exclusion',
+                    api: 'MaskedTextCell::revealable(auditEvent: true) / AiSchemaSanitizer',
+                    description:
+                        'Mask customer.tax_id in table cells (revealable for 15s by Admin or Manager) while excluding tax_id from AI schemas, summaries, and aggregates.',
+                },
+                {
+                    name: 'Live Summaries, Tabs, Grouping & Charts',
+                    api: 'MoneyColumn::summarize() / groupByOptions() / ChartSeries',
+                    description:
+                        'Inspect currency-grouped totals, average/min/max summaries, 5 status count tabs, 4 row-grouping dimensions, and Donut/Bar/Line charts.',
+                },
+            ],
+        },
+        {
+            category: 'AI Import Assist & Mapping',
+            items: [
+                {
+                    name: 'Schema-Only Header Mapping Suggestions',
+                    api: 'AiConfig::importAssist(true) / ImportConfig',
+                    description:
+                        'Upload CSV or XLSX files with mismatched headers and click Suggest mappings with AI to map headers using column rules without sending cell data.',
+                },
+                {
+                    name: 'Normalization Hints & Upsert Commit',
+                    api: "AiImportAssistResponse / upsertBy(['order_number'])",
+                    description:
+                        'Review AI normalization hints and warnings inside the Import modal before previewing and upserting rows across 9 validated order columns.',
+                },
+            ],
+        },
+    ],
 }

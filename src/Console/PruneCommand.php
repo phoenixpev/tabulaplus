@@ -6,6 +6,7 @@ namespace Tabula\Console;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
+use Tabula\Ai\TokenBudgets\AiTokenBudgetManager;
 use Tabula\Alerts\AlertManager;
 use Tabula\Approvals\ApprovalManager;
 use Tabula\Approvals\Stores\DatabaseApprovalStore;
@@ -19,13 +20,13 @@ use Tabula\Snapshots\SnapshotManager;
 use Tabula\Support\ContainerConfig;
 
 /**
- * Cleans up expired exports, temporary import uploads/error reports, expired shareable snapshots, completed/expired bulk batches, aged alert run logs, export governance artifacts, and aged terminal approval requests.
+ * Cleans up expired exports, temporary import uploads/error reports, expired shareable snapshots, completed/expired bulk batches, aged alert run logs, export governance artifacts, aged terminal approval requests, and expired AI token usage rows.
  */
 final class PruneCommand extends Command
 {
     protected $signature = 'tabula:prune';
 
-    protected $description = 'Prune expired Tabula exports, temporary import files, shareable snapshots, completed/expired bulk batches, aged alert runs, export governance artifacts, and aged approval requests.';
+    protected $description = 'Prune expired Tabula exports, temporary import files, shareable snapshots, completed/expired bulk batches, aged alert runs, export governance artifacts, aged approval requests, and expired AI token usage rows.';
 
     public function handle(
         ExportStatusManager $exports,
@@ -36,6 +37,7 @@ final class PruneCommand extends Command
         ExportAuditLogger $audits,
         ApprovalManager $approvalManager,
         ?AlertManager $alerts = null,
+        ?AiTokenBudgetManager $tokenBudgets = null,
     ): int {
         $prunedExportApprovals = $exportApprovals->pruneExpired();
         $prunedExports = $exports->pruneExpired();
@@ -46,15 +48,22 @@ final class PruneCommand extends Command
         $prunedAuditRows = $audits->pruneConfiguredRetention();
         $prunedAlertRuns = $alerts?->pruneRuns() ?? 0;
         $prunedWorkflowApprovals = $this->pruneApprovals($approvalManager);
+        $prunedTokenUsage = 0;
+
+        if ($tokenBudgets !== null && ContainerConfig::string('tabula.ai.token_budgets.store', 'cache') === 'database') {
+            $retentionDays = ContainerConfig::int('tabula.ai.token_budgets.stores.database.retention_days', 90, 0);
+            $prunedTokenUsage = $tokenBudgets->driver('database')->pruneExpired($retentionDays, CarbonImmutable::now('UTC'));
+        }
 
         $message = sprintf(
-            'Pruned %d export(s), %d import artifact(s), %d snapshot(s), %d bulk batch(es), %d alert run(s), and %d approval request(s).',
+            'Pruned %d export(s), %d import artifact(s), %d snapshot(s), %d bulk batch(es), %d alert run(s), %d approval request(s), and %d AI token usage row(s).',
             $prunedExports,
             $prunedImports,
             $prunedSnapshots,
             $prunedBatches,
             $prunedAlertRuns,
             $prunedWorkflowApprovals,
+            $prunedTokenUsage,
         );
 
         if ($prunedExportApprovals > 0 || $prunedQuotaEvents > 0 || $prunedAuditRows > 0) {

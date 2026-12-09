@@ -7,6 +7,10 @@ import type {
     ActionExecutionResponse,
     BulkActionDryRunPayload,
     BulkActionDryRunResponse,
+    AiActionItemsRequestPayload,
+    AiActionItemsResponse,
+    AiActionProposalResponse,
+    AiActionProposeRequestPayload,
     BulkActionStatusResponse,
     ExportInitResponse,
     ExportRequestPayload,
@@ -195,6 +199,18 @@ export interface TableTransport<TRow extends TableRow = TableRow> {
     prefetchPage?(state: TableQueryState): void
 
     prefetchRowDetails?(endpoint: string): void
+
+    aiProposeAction?(
+        endpoint: string,
+        payload: AiActionProposeRequestPayload,
+        options?: Pick<WriteRequestOptions, 'signal'>,
+    ): Promise<AiActionProposalResponse>
+
+    aiActionItems?(
+        endpoint: string,
+        payload: AiActionItemsRequestPayload,
+        options?: Pick<WriteRequestOptions, 'signal'>,
+    ): Promise<AiActionItemsResponse>
 
     refresh(options?: {
         forceWriteConnection?: boolean | undefined

@@ -796,6 +796,7 @@ describe('Demo full feature coverage (frontend)', () => {
                 ],
             },
         })
+        await vi.dynamicImportSettled()
         await flushPromises()
 
         try {

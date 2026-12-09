@@ -1,4 +1,4 @@
-import type { Component, ComputedRef, MaybeRefOrGetter, Ref } from 'vue'
+import type { Component, ComputedRef, MaybeRefOrGetter, Ref, ShallowRef } from 'vue'
 import type {
     Cell,
     ColumnOrderState,
@@ -47,12 +47,64 @@ import type {
     WrapMode,
     XlsxMultiSelectMode,
 } from './schema'
-import type { ActiveFilterChip, FilterValue, TableQueryState } from './state'
-import type { TableHttpClient, TableTransport, WriteRequestOptions } from './transport'
-import type { EvaluatedRowFormatting } from '../utils/conditionalFormatting'
 import type {
+    ActiveFilterChip,
+    FilterValue,
+    NonPaginatedTableQueryState,
+    TableQueryState,
+} from './state'
+import type { TableHttpClient, TableTransport, WriteRequestOptions } from './transport'
+import type {
+    EvaluatedRowFormatting,
+    FormattingEvalContext,
+    ResolvedFormattingStyle,
+} from '../utils/conditionalFormatting'
+import type { TableHttpError } from '../transports/types'
+import type {
+    ActionExecutionPayload,
     ActionPartialFailureMeta,
     ActionResult,
+    AiActionProposalResponse,
+    AiAlertPrefill,
+    AiApprovalFilterChip,
+    AiApprovalReviewHandoff,
+    AiApprovalTriageResponse,
+    AiBatchEditStagingResponse,
+    AiBriefFormat,
+    AiChartPreviewPayload,
+    AiChartProposalSpec,
+    AiChartResolveRequestPayload,
+    AiChartResolveResponse,
+    AiChartType,
+    AiDiagnosticActionScope,
+    AiDiagnosticLookupClause,
+    AiDiagnosticRemediation,
+    AiDiagnosticResponse,
+    AiDiagnosticSelectionPatch,
+    AiExportPrefill,
+    AiFormattingProposalResponse,
+    AiFormulaExistingDraft,
+    AiFormulaProposalResponse,
+    AiImportAssistResponse,
+    AiOutlierInvestigationCard,
+    AiOutlierInvestigationResponse,
+    AiPromptSavePayload,
+    AiPromptTemplateSchema,
+    AiQueryIntent,
+    AiQueryPatch,
+    AiQueryProposalResponse,
+    AiQuickCreateFieldMeta,
+    AiQuickCreateMergeMode,
+    AiQuickCreateMissingField,
+    AiQuickCreateProposalResponse,
+    AiRowDrillDownAction,
+    AiSavedViewProposalResponse,
+    AiSchedulePrefill,
+    AiSummaryResponse,
+    AiTokenBudgetScope,
+    AiWhatIfSimulationResponse,
+    AiWhatIfSpecOverride,
+    AiWorkflowPrefill,
     BatchComponentInteractionItem,
     BatchComponentInteractionResponse,
     BulkActionBatchStatus,
@@ -66,15 +118,18 @@ import type {
     ExportQuotaExceededPayload,
     FilterOptionsResponse,
     FormulaDiagnosticSchema,
+    FormulaSaveSetPayload,
     ImportPreviewResponse,
     PaginationMeta,
     RowDetailPayload,
     RowLockInfo,
     SaveFormulaColumnResponse,
+    SaveFormulaProposalInput,
     SavedViewSchema,
     SavedViewStateSchema,
     SelectionDriftConflict,
     SetOperationPayload,
+    SnapshotCreateSource,
     TableChartSeries,
     TableDebugTelemetry,
     TableDynamicPayload,
@@ -157,6 +212,9 @@ export type TableIconName =
     | 'barChart'
     | 'command'
     | 'bell'
+    | 'scale'
+    | 'microphone'
+    | 'stop'
     | (string & {})
 
 export type TabulaIconEntry = Component
@@ -217,6 +275,7 @@ export interface DataTableUiClasses {
     sidebar?: string | undefined
     charts?: string | undefined
     batchBar?: string | undefined
+    batchDiffPanel?: string | undefined
     commandPalette?: string | undefined
     contextMenu?: string | undefined
     realtimeBanner?: string | undefined
@@ -226,6 +285,28 @@ export interface DataTableUiClasses {
     alertsModal?: string | undefined
     dryRunPreview?: string | undefined
     bulkPartialFailureNotice?: string | undefined
+    aiBar?: string | undefined
+    aiProposal?: string | undefined
+    aiPinPreview?: string | undefined
+    aiComparePreview?: string | undefined
+    aiThread?: string | undefined
+    aiDrillDownPreview?: string | undefined
+    aiSummaryDrawer?: string | undefined
+    aiTriagePanel?: string | undefined
+    aiDiagnosticsPanel?: string | undefined
+    aiVoiceToggle?: string | undefined
+    aiVoiceStatus?: string | undefined
+    aiPromptPopover?: string | undefined
+    aiActionModal?: string | undefined
+    aiFormattingPrompt?: string | undefined
+    aiFormattingBanner?: string | undefined
+    aiFormulaPrompt?: string | undefined
+    aiFormulaModal?: string | undefined
+    aiSavedViewModal?: string | undefined
+    quickCreateAiPanel?: string | undefined
+    quickCreateAiBanner?: string | undefined
+    aiOutlierCards?: string | undefined
+    aiWhatIfDrawer?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -263,6 +344,19 @@ export interface TabulaEchoClient {
     leave?: ((channel: string) => void) | undefined
 }
 
+export interface StageCellChangeOptions {
+    interaction?: string | undefined
+    payload?: Record<string, unknown> | undefined
+    version?: string | null | undefined
+    originalValue?: unknown
+    source?: 'user' | 'ai' | undefined
+    rowLabel?: string | null | undefined
+    columnLabel?: string | null | undefined
+    currentDisplay?: string | null | undefined
+    proposedDisplay?: string | null | undefined
+    requiresConfirm?: boolean | undefined
+}
+
 export interface DirtyCellChange {
     rowKey: string
     column: string
@@ -271,6 +365,12 @@ export interface DirtyCellChange {
     originalValue: unknown
     payload: Record<string, unknown>
     version: string | null
+    source?: 'user' | 'ai' | undefined
+    rowLabel?: string | null | undefined
+    columnLabel?: string | null | undefined
+    currentDisplay?: string | null | undefined
+    proposedDisplay?: string | null | undefined
+    requiresConfirm?: boolean | undefined
 }
 
 export type ClipboardFormat = 'tsv' | 'markdown' | 'json'
@@ -356,6 +456,31 @@ export interface FrontendActionEvent<TCells extends Record<string, unknown> = Re
     clearSelection: () => void
 }
 
+export type {
+    EvaluatedRowFormatting,
+    FormattingEvalContext,
+    ResolvedFormattingStyle,
+}
+
+export interface FormattingEvaluatorAdapter<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    evaluateFormattingForRows?:
+        | ((
+              rows: readonly TableRow<TCells>[],
+              rules: readonly ConditionalFormattingRule[],
+              ctx: FormattingEvalContext,
+          ) => ReadonlyMap<string, EvaluatedRowFormatting>)
+        | undefined
+    countRuleMatches?:
+        | ((
+              rows: readonly TableRow<TCells>[],
+              rule: ConditionalFormattingRule,
+              ctx: FormattingEvalContext,
+          ) => number)
+        | undefined
+}
+
 export interface UseServerTableOptions<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > {
@@ -386,6 +511,7 @@ export interface UseServerTableOptions<
     initialSelectedKeys?: readonly string[] | undefined
     initialQuickCreateValues?: Record<string, unknown> | undefined
     initialDraftEdits?: readonly TablePrefillDraftEdit[] | undefined
+    formattingEvaluator?: FormattingEvaluatorAdapter<TCells> | undefined
 }
 
 export interface ServerTableColumnMeta {
@@ -435,6 +561,7 @@ export interface StartExportOptions {
     reasonCode?: string | null | undefined
     reasonNote?: string | null | undefined
     xlsxLayout?: XlsxMultiSelectMode | undefined
+    xlsx_layout?: XlsxMultiSelectMode | undefined
 }
 
 export interface TableExportState {
@@ -547,6 +674,612 @@ export interface VirtualChunkStats {
     cachedRows: number
 }
 
+export type AiQueryStatus = 'idle' | 'loading' | 'proposal' | 'applied' | 'error'
+
+export type AiAsyncStatus = 'idle' | 'loading' | 'ready' | 'error'
+
+export interface AiUiSnapshot {
+    columnVisibility?: ColumnVisibilityState | undefined
+    columnOrder?: ColumnOrderState | undefined
+    columnPinning?: ColumnPinningState | undefined
+    density?: TableDensity | undefined
+    wrapMode?: WrapMode | undefined
+    columnWrapModes?: Record<string, WrapMode> | undefined
+}
+
+export interface RowPinningUndoSnapshot<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    rowPinning: RowPinningState
+    pinnedRowCache: Record<string, TableRow<TCells>>
+    manuallyUnpinnedKeys: readonly string[]
+}
+
+export interface RowPinningBatchOperation<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    action: 'pin' | 'unpin'
+    position?: 'top' | 'bottom' | undefined
+    rows: readonly {
+        key: string
+        row?: TableRow<TCells> | null | undefined
+    }[]
+}
+
+export interface CompareModalOpenOptions {
+    highlightDifferencesOnly?: boolean | undefined
+    focusColumns?: readonly string[] | null | undefined
+    compareColumns?: readonly string[] | null | undefined
+    maxRows?: number | undefined
+}
+
+export interface LastAppliedAiCompare<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    rows: readonly TableRow<TCells>[]
+    options: CompareModalOpenOptions
+}
+
+export type AiAssistantMode =
+    | 'query'
+    | 'action'
+    | 'batch_edits'
+    | 'formula'
+    | 'quick-create'
+    | 'diagnose'
+
+export type AiActionProposalStatus =
+    | 'idle'
+    | 'proposing'
+    | 'ready'
+    | 'loading_items'
+    | 'refreshing'
+    | 'submitting'
+    | 'error'
+
+export interface AiActionDriftState {
+    code: 'selection_drift' | 'ai_action_expired' | 'preview_stale' | 'row_locked'
+    message: string
+    expected_count?: number | undefined
+    actual_count?: number | undefined
+    drift_reason?: string | undefined
+}
+
+export type AiBatchEditStatus = 'idle' | 'loading' | 'staged' | 'error'
+
+export type AiFormattingStatus = 'idle' | 'loading' | 'preview' | 'saving' | 'saved' | 'error'
+
+export type AiSavedViewStatus = 'idle' | 'loading' | 'proposal' | 'saving' | 'saved' | 'error'
+
+export interface AiSavedViewDraft {
+    name: string
+    group: string
+    is_default: boolean
+    is_pinned: boolean
+    is_shared: boolean
+    is_locked: boolean
+    apply_after_save: boolean
+}
+
+export interface RowDrillDownFocusTarget {
+    rowKey: string
+    detailTab: string | null
+    subTableKey: string | null
+}
+
+export interface RowDrillDownUndoSnapshot<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    expanded: ExpandedState
+    activeDrawerRowKey: string | null
+    focusedRowKey: string | null
+    detailFocusTarget: RowDrillDownFocusTarget | null
+    linkBusSelection: TableLinkSelection | null
+    explicitLinkBusRow: TableRow<TCells> | null
+    openedViaFallbackDrawer: boolean
+}
+
+export interface RowDrillDownExecution<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    action: AiRowDrillDownAction
+    rowKey: string
+    row: TableRow<TCells>
+    presentation?: 'inline' | 'slide_over' | null | undefined
+    detailTab?: string | null | undefined
+    subTableKey?: string | null | undefined
+}
+
+export interface RowDrillDownExecutionResult {
+    openedDetail: boolean
+    openedMode: 'inline' | 'slide_over' | null
+    openedViaFallbackDrawer: boolean
+    publishedLinkBus: boolean
+    linkedTargets: readonly string[]
+}
+
+export interface RowDrillDownAppliedSummary {
+    action: AiRowDrillDownAction
+    primaryLabel: string
+    openedMode: 'inline' | 'slide_over' | null
+    openedViaFallbackDrawer: boolean
+    detailTabLabel: string | null
+    subTableLabel: string | null
+    linkedTargets: readonly string[]
+}
+
+export interface ComposedAiChartEntry {
+    spec: AiChartProposalSpec
+    preview: AiChartPreviewPayload
+    isRefreshing?: boolean | undefined
+}
+
+export interface AiChartSnapshot {
+    composedCharts: readonly ComposedAiChartEntry[]
+    isChartsExpanded: boolean
+}
+
+export interface CreateShareableSnapshotOptions {
+    copy?: boolean | undefined
+    state?: Partial<TableQueryState> | undefined
+    source?: SnapshotCreateSource | undefined
+}
+
+export interface AiBriefScopeChip {
+    kind: 'tab' | 'search' | 'preset' | 'filter' | 'sort' | 'group_by' | 'mode' | 'date_window'
+    label: string
+    value: string
+}
+
+export interface AiBriefSnapshot {
+    snapshotId: string
+    url: string
+    expiresAt: string | null
+    ttlDays: number | null
+    stateKey: string
+}
+
+export interface FormattedAiBrief {
+    format: AiBriefFormat
+    plainText: string
+    html?: string | undefined
+    snapshotUrl: string | null
+}
+
+export interface AiBudgetExceededInfo {
+    scope: AiTokenBudgetScope | null
+    resetAt: string | null
+    retryAfter: number | null
+    formattedResetAt: string | null
+}
+
+export interface UseTableAiOptions<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    schema: ComputedRef<TableSchema> | Readonly<Ref<TableSchema>>
+    endpoints: ComputedRef<TableEndpoints> | Readonly<Ref<TableEndpoints>>
+    schemaHash?: ComputedRef<string> | Readonly<Ref<string>> | undefined
+    queryState: Readonly<Ref<TableQueryState>>
+    httpClient: TableHttpClient
+    transport?: TableTransport | undefined
+    applyQueryState: (patch: Partial<TableQueryState>) => void
+    getUiSnapshot?: (() => AiUiSnapshot) | undefined
+    applyUiSnapshot?: ((snapshot: AiUiSnapshot) => void) | undefined
+    getRowPinning?: (() => RowPinningState) | undefined
+    captureRowPinningSnapshot?: (() => RowPinningUndoSnapshot<TCells>) | undefined
+    applyRowPinningBatch?: ((operation: RowPinningBatchOperation<TCells>) => void) | undefined
+    restoreRowPinningSnapshot?: ((snapshot: RowPinningUndoSnapshot<TCells>) => void) | undefined
+    openCompareModal?:
+        | ((
+              rows?: readonly TableRow<TCells>[],
+              options?: CompareModalOpenOptions,
+          ) => void)
+        | undefined
+    applySelectionPatch?: ((patch: AiDiagnosticSelectionPatch) => void) | undefined
+    getImportMapping?: (() => Record<string, string>) | undefined
+    setImportMapping?: ((mapping: Record<string, string>) => void) | undefined
+    getLinkedTargetTables?: (() => readonly string[]) | undefined
+    captureRowDrillDownSnapshot?: (() => RowDrillDownUndoSnapshot<TCells>) | undefined
+    executeRowDrillDown?:
+        | ((input: RowDrillDownExecution<TCells>) => Promise<RowDrillDownExecutionResult>)
+        | undefined
+    restoreRowDrillDownSnapshot?: ((snapshot: RowDrillDownUndoSnapshot<TCells>) => void) | undefined
+    requestActionProposalFromTriage?:
+        | ((handoff: AiApprovalReviewHandoff) => Promise<void> | void)
+        | undefined
+    getChartSnapshot?: (() => AiChartSnapshot) | undefined
+    applyChartSnapshot?: ((snapshot: AiChartSnapshot) => void) | undefined
+    getSelection?:
+        | (() => {
+              keys: readonly string[]
+              excluded_keys: readonly string[]
+              select_all_matching: boolean
+              cohort?: Record<string, unknown> | null | undefined
+          })
+        | undefined
+    closeActionDialog?: (() => void) | undefined
+    executeConfirmedAiAction?:
+        | ((opts: {
+              payload: ActionExecutionPayload
+              isBulkEdit: boolean
+              actionKey: string
+              contextRowKey?: string | undefined
+              onSuccess: () => void
+              onAiConflict: (err: TableHttpError) => void
+              onAiValidationError: (errors: Record<string, string[]>, rawError: TableHttpError) => void
+              onUnhandledError: (err: Error) => void
+          }) => Promise<boolean>)
+        | undefined
+    validateActionFieldWithPrecognition?:
+        | ((opts: {
+              fieldName: string
+              isBulkEdit: boolean
+              payload: ActionExecutionPayload
+              currentErrors: Record<string, string[]>
+              onUpdateErrors: (nextErrors: Record<string, string[]>) => void
+          }) => Promise<boolean>)
+        | undefined
+    selectedRowKeys?: ComputedRef<readonly string[]> | Readonly<Ref<readonly string[]>> | undefined
+    dirtyCells?: Readonly<Ref<ReadonlyMap<string, DirtyCellChange>>> | undefined
+    stageCellChange?:
+        | ((
+              rowKey: string,
+              columnKey: string,
+              value: unknown,
+              options?: StageCellChangeOptions,
+          ) => void)
+        | undefined
+    toggleBatchEditMode?: ((enabled?: boolean) => void) | undefined
+    getFormattingRules?: (() => readonly ConditionalFormattingRule[]) | undefined
+    setDraftFormattingRules?:
+        | ((rules: readonly ConditionalFormattingRule[] | null) => void)
+        | undefined
+    saveFormattingRules?:
+        | ((rules: readonly ConditionalFormattingRule[]) => Promise<boolean | void>)
+        | undefined
+    canEditFormattingRules?: Readonly<Ref<boolean>> | undefined
+    activeViewId?: Readonly<Ref<string | null>> | undefined
+    saveFormulaColumn?: ((payload: FormulaSaveSetPayload) => Promise<boolean | void>) | undefined
+    getActiveViewId?: (() => string | null) | undefined
+    getViews?: (() => readonly SavedViewSchema[]) | undefined
+    getCurrentViewState?: (() => SavedViewStateSchema) | undefined
+    saveView?: ((input: SaveViewInput) => Promise<SavedViewSchema | null>) | undefined
+    updateView?: ((viewId: string, input: UpdateViewInput) => Promise<SavedViewSchema | null>) | undefined
+    applyView?: ((viewId: string | null) => void) | undefined
+    getViewError?: (() => string | null) | undefined
+    getQuickCreateValues?: (() => Record<string, unknown>) | undefined
+    getQuickCreateErrors?: (() => Record<string, string[]>) | undefined
+    applyQuickCreatePrefill?:
+        | ((values: Record<string, unknown>, errors: Record<string, string[]>) => void)
+        | undefined
+    pluginTranslator?: TabulaTranslator | undefined
+    createBriefSnapshot?:
+        | ((state: NonPaginatedTableQueryState) => Promise<CreateSnapshotResponse | null>)
+        | undefined
+    auditBriefCopy?:
+        | ((payload: {
+              format: AiBriefFormat
+              includedSnapshot: boolean
+              snapshotId: string | null
+          }) => void)
+        | undefined
+    onError?: ((error: Error) => void) | undefined
+}
+
+export interface AiConversationTurnEntry {
+    id: string
+    prompt: string
+    applied_explanation: string
+    applied_patch: AiQueryPatch
+    previous_state: TableQueryState
+    applied_at: number
+    response_locale?: string | null | undefined
+    response_dir?: 'ltr' | 'rtl' | null | undefined
+}
+export interface UseTableAiReturn<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    canQuery: ComputedRef<boolean>
+    canColumnVisibility: ComputedRef<boolean>
+    canColumnLayout: ComputedRef<boolean>
+    canPinRows: ComputedRef<boolean>
+    canCompareRows: ComputedRef<boolean>
+    canRowDrillDown: ComputedRef<boolean>
+    canOpenAssistant: ComputedRef<boolean>
+    canChartComposer: ComputedRef<boolean>
+    canSummarize: ComputedRef<boolean>
+    canImportAssist: ComputedRef<boolean>
+    canProposeAction: ComputedRef<boolean>
+    canProposeBulkAction: ComputedRef<boolean>
+    canBatchEdit: ComputedRef<boolean>
+    canFormatRules: ComputedRef<boolean>
+    canAuthorFormula: ComputedRef<boolean>
+    assistantMode: ShallowRef<AiAssistantMode>
+    setAssistantMode: (mode: AiAssistantMode) => void
+    canSavedViews: ComputedRef<boolean>
+    canQuickCreatePrefill: ComputedRef<boolean>
+    canExportPrefill: ComputedRef<boolean>
+    canSchedulePrefill: ComputedRef<boolean>
+    canAlertPrefill: ComputedRef<boolean>
+    canViewNavigation: ComputedRef<boolean>
+    canMultiTurn: ComputedRef<boolean>
+    maxTurns: ComputedRef<number>
+    canMultiLanguage: ComputedRef<boolean>
+    canWhatIfSimulation: ComputedRef<boolean>
+    canTriageApprovals: ComputedRef<boolean>
+    canDiagnose: ComputedRef<boolean>
+    linkedTargetTables: ComputedRef<readonly string[]>
+    canCopyBrief: ComputedRef<boolean>
+    canAttachBriefSnapshot: ComputedRef<boolean>
+    canVoiceInput: ComputedRef<boolean>
+    canPromptLibrary: ComputedRef<boolean>
+    canSavePrompts: ComputedRef<boolean>
+    canSharePrompts: ComputedRef<boolean>
+    queryStatus: Readonly<Ref<AiQueryStatus>>
+    prompt: Readonly<Ref<string>>
+    proposal: Readonly<Ref<AiQueryProposalResponse<TCells> | null>>
+    excludedChipKeys: Readonly<Ref<ReadonlySet<string>>>
+    excludedPinRowKeys: Readonly<Ref<ReadonlySet<string>>>
+    excludedCompareRowKeys: Readonly<Ref<ReadonlySet<string>>>
+    compareDifferencesOnly: Readonly<Ref<boolean>>
+    lastAppliedCompare: Readonly<Ref<LastAppliedAiCompare<TCells> | null>>
+    previousStateSnapshot: Readonly<Ref<TableQueryState | null>>
+    previousUiSnapshot: Readonly<Ref<AiUiSnapshot | null>>
+    previousRowPinningSnapshot: Readonly<Ref<RowPinningUndoSnapshot<TCells> | null>>
+    previousRowDrillDownSnapshot: Readonly<Ref<RowDrillDownUndoSnapshot<TCells> | null>>
+    previousChartSnapshot: Readonly<Ref<AiChartSnapshot | null>>
+    stagedChartFilters: Readonly<Ref<Record<string, FilterValue>>>
+    chartPreviewStatus: Readonly<Ref<'idle' | 'loading' | 'error'>>
+    chartPreviewOverride: Readonly<Ref<AiChartResolveResponse | null>>
+    lastAppliedExplanation: Readonly<Ref<string | null>>
+    lastAppliedPinSummary: Readonly<
+        Ref<{ action: 'pin' | 'unpin'; position: 'top' | 'bottom' | null; count: number } | null>
+    >
+    lastAppliedDrillDownSummary: Readonly<Ref<RowDrillDownAppliedSummary | null>>
+    conversationHistory: Readonly<Ref<readonly AiConversationTurnEntry[]>>
+    turnCount: ComputedRef<number>
+    lastAppliedLocale: Readonly<Ref<string | null>>
+    lastAppliedDir: Readonly<Ref<'ltr' | 'rtl' | null>>
+    queryError: Readonly<Ref<string | null>>
+    queryErrorDetail: Readonly<Ref<string | null>>
+    queryBudgetExceeded: Readonly<Ref<AiBudgetExceededInfo | null>>
+    pendingExportPrefill: Readonly<Ref<AiExportPrefill | null>>
+    pendingSchedulePrefill: Readonly<Ref<AiSchedulePrefill | null>>
+    pendingAlertPrefill: Readonly<Ref<AiAlertPrefill | null>>
+    summaryStatus: Readonly<Ref<AiAsyncStatus>>
+    summary: Readonly<Ref<AiSummaryResponse | null>>
+    summaryQueryState: Readonly<Ref<NonPaginatedTableQueryState | null>>
+    summaryError: Readonly<Ref<string | null>>
+    summaryErrorDetail: Readonly<Ref<string | null>>
+    briefSnapshot: Readonly<Ref<AiBriefSnapshot | null>>
+    briefSnapshotStatus: Readonly<Ref<'idle' | 'creating' | 'ready' | 'error'>>
+    briefSnapshotError: Readonly<Ref<string | null>>
+    summaryBudgetExceeded: Readonly<Ref<AiBudgetExceededInfo | null>>
+    importAssistStatus: Readonly<Ref<AiAsyncStatus>>
+    importAssist: Readonly<Ref<AiImportAssistResponse | null>>
+    importAssistError: Readonly<Ref<string | null>>
+    importAssistErrorDetail: Readonly<Ref<string | null>>
+    actionProposalStatus: Readonly<Ref<AiActionProposalStatus>>
+    actionProposal: Readonly<Ref<AiActionProposalResponse | null>>
+    actionProposalError: Readonly<Ref<string | null>>
+    actionInputValues: Ref<Record<string, unknown>>
+    actionCheckedFields: Ref<Record<string, boolean>>
+    actionInputErrors: Readonly<Ref<Record<string, string[]>>>
+    actionDeselectedKeys: Readonly<Ref<ReadonlySet<string>>>
+    actionSelectedRowKey: Ref<string | null>
+    actionItemsSearch: Readonly<Ref<string>>
+    actionItemsPerPage: Readonly<Ref<number>>
+    actionDrift: Readonly<Ref<AiActionDriftState | null>>
+    actionDangerAcknowledged: Ref<boolean>
+    actionDangerPhraseInput: Ref<string>
+    actionSelectedCount: ComputedRef<number>
+    canConfirmAiAction: ComputedRef<boolean>
+    batchEditStatus: Readonly<Ref<AiBatchEditStatus>>
+    batchEditPrompt: Readonly<Ref<string>>
+    batchEditResult: Readonly<Ref<AiBatchEditStagingResponse | null>>
+    batchEditError: Readonly<Ref<string | null>>
+    batchEditErrorDetail: Readonly<Ref<string | null>>
+    batchEditPreservedManualCount: Readonly<Ref<number>>
+    formattingStatus: Readonly<Ref<AiFormattingStatus>>
+    formattingPrompt: Readonly<Ref<string>>
+    formattingProposal: Readonly<Ref<AiFormattingProposalResponse | null>>
+    excludedFormattingRuleIds: Readonly<Ref<ReadonlySet<string>>>
+    formattingPreviewRules: ComputedRef<readonly ConditionalFormattingRule[]>
+    previousFormattingRulesSnapshot: Readonly<Ref<readonly ConditionalFormattingRule[] | null>>
+    lastFormattingExplanation: Readonly<Ref<string | null>>
+    formattingError: Readonly<Ref<string | null>>
+    formattingErrorDetail: Readonly<Ref<string | null>>
+    formulaStatus: Readonly<Ref<AiAsyncStatus>>
+    formulaProposal: Readonly<Ref<AiFormulaProposalResponse | null>>
+    formulaError: Readonly<Ref<string | null>>
+    formulaErrorDetail: Readonly<Ref<string | null>>
+    savedViewStatus: Readonly<Ref<AiSavedViewStatus>>
+    savedViewPrompt: Readonly<Ref<string>>
+    savedViewProposal: Readonly<Ref<AiSavedViewProposalResponse | null>>
+    savedViewDraft: Readonly<Ref<AiSavedViewDraft | null>>
+    excludedSavedViewChipKeys: Readonly<Ref<ReadonlySet<string>>>
+    savedViewError: Readonly<Ref<string | null>>
+    savedViewErrorDetail: Readonly<Ref<string | null>>
+    lastSavedView: Readonly<Ref<SavedViewSchema | null>>
+    quickCreateStatus: Readonly<Ref<AiAsyncStatus>>
+    quickCreateSnippet: Readonly<Ref<string>>
+    quickCreateProposal: Readonly<Ref<AiQuickCreateProposalResponse | null>>
+    quickCreateFilledFields: Readonly<Ref<Readonly<Record<string, AiQuickCreateFieldMeta>>>>
+    quickCreateMissingFields: ComputedRef<readonly AiQuickCreateMissingField[]>
+    quickCreateError: Readonly<Ref<string | null>>
+    quickCreateErrorDetail: Readonly<Ref<string | null>>
+    canUndoQuickCreatePrefill: ComputedRef<boolean>
+    canInvestigateOutliers: ComputedRef<boolean>
+    outlierStatus: Readonly<Ref<AiAsyncStatus>>
+    outlierInvestigation: Readonly<Ref<AiOutlierInvestigationResponse | null>>
+    outlierError: Readonly<Ref<string | null>>
+    outlierErrorDetail: Readonly<Ref<string | null>>
+    activeOutlierCardId: Readonly<Ref<string | null>>
+    whatIfStatus: Readonly<Ref<AiAsyncStatus>>
+    whatIfPrompt: Readonly<Ref<string>>
+    whatIfResult: Readonly<Ref<AiWhatIfSimulationResponse | null>>
+    whatIfError: Readonly<Ref<string | null>>
+    whatIfErrorDetail: Readonly<Ref<string | null>>
+    triageStatus: Readonly<Ref<AiAsyncStatus>>
+    triage: Readonly<Ref<AiApprovalTriageResponse | null>>
+    triageError: Readonly<Ref<string | null>>
+    triageErrorDetail: Readonly<Ref<string | null>>
+    lastAppliedTriageChipId: Readonly<Ref<string | null>>
+    triageHandoffNotice: Readonly<Ref<string | null>>
+    diagnosticStatus: Readonly<Ref<AiAsyncStatus>>
+    diagnosticResult: Readonly<Ref<AiDiagnosticResponse | null>>
+    diagnosticError: Readonly<Ref<string | null>>
+    diagnosticErrorDetail: Readonly<Ref<string | null>>
+    importAssistBudgetExceeded: Readonly<Ref<AiBudgetExceededInfo | null>>
+    promptLibraryStatus: Readonly<Ref<AiAsyncStatus>>
+    promptTemplates: Readonly<Ref<readonly AiPromptTemplateSchema[]>>
+    promptLibraryError: Readonly<Ref<string | null>>
+    promptOwnedCount: Readonly<Ref<number>>
+    activePromptTemplateId: Readonly<Ref<string | null>>
+    setPrompt: (value: string) => void
+    submitAiQuery: (
+        prompt: string,
+        options?: {
+            mergeMode?: 'merge' | 'replace' | undefined
+            intent?: AiQueryIntent | undefined
+            responseLocale?: string | null | undefined
+        },
+    ) => Promise<AiQueryProposalResponse<TCells> | null>
+    toggleProposalChip: (chipKey: string) => void
+    toggleProposalPinRow: (rowKey: string) => void
+    setAllProposalPinRows: (included: boolean) => void
+    toggleProposalCompareRow: (rowKey: string) => void
+    setCompareDifferencesOnly: (value: boolean) => void
+    reopenLastAiComparison: () => void
+    applyAiProposal: () => Promise<void>
+    applyAiProposalAndStagePrefill: () => AiWorkflowPrefill | null
+    clearPendingPrefill: (kind?: 'export' | 'schedule' | 'alert') => void
+    discardAiProposal: () => void
+    undoLastAiQuery: () => void
+    stepBackToTurn: (turnIndex: number) => void
+    resetConversation: (options?: { restoreInitialState?: boolean | undefined }) => void
+    updateProposedChartSpec: (
+        patch: Partial<AiChartResolveRequestPayload['spec']>,
+        filterOverride?: Record<string, FilterValue>,
+    ) => Promise<AiChartResolveResponse | null>
+    resolveChartForState: (
+        spec: AiChartProposalSpec,
+        state: Partial<TableQueryState>,
+    ) => Promise<AiChartResolveResponse | null>
+    requestAiSummary: (
+        focusPrompt?: string,
+        options?: { responseLocale?: string | null | undefined },
+    ) => Promise<AiSummaryResponse | null>
+    clearAiSummary: () => void
+    ensureBriefSnapshot: () => Promise<AiBriefSnapshot | null>
+    clearBriefSnapshot: () => void
+    recordBriefCopy: (format: AiBriefFormat, snapshot: AiBriefSnapshot | null) => void
+    requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
+    applyAiImportSuggestions: (minConfidence?: number) => Record<string, string>
+    proposeAiAction: (
+        prompt: string,
+        opts?: { contextRowKey?: string | null; includeSelection?: boolean },
+    ) => Promise<AiActionProposalResponse | null>
+    fetchAiActionItemsPage: (
+        page: number,
+        opts?: { search?: string; perPage?: number },
+    ) => Promise<void>
+    refreshAiActionProposal: () => Promise<void>
+    toggleAiActionRow: (rowKey: string) => void
+    toggleAiActionPageSelection: (selectAllOnPage: boolean) => void
+    resetAiActionDeselections: () => void
+    selectAiActionSingleRow: (rowKey: string) => void
+    validateAiActionField: (fieldName: string) => Promise<void>
+    confirmAiAction: () => Promise<void>
+    dismissAiActionProposal: () => void
+    setBatchEditPrompt: (value: string) => void
+    requestAiBatchEdits: (
+        prompt: string,
+        options?: { useSelection?: boolean | undefined; overwriteManual?: boolean | undefined },
+    ) => Promise<AiBatchEditStagingResponse | null>
+    applyBatchEditTargetFilter: () => void
+    clearAiBatchEdit: () => void
+    setFormattingPrompt: (value: string) => void
+    submitAiFormatting: (
+        prompt: string,
+        options?: { mergeMode?: 'merge' | 'replace' | undefined },
+    ) => Promise<AiFormattingProposalResponse | null>
+    toggleProposedFormattingRule: (ruleId: string) => void
+    saveAiFormattingProposal: () => Promise<boolean>
+    discardAiFormattingProposal: () => void
+    undoLastAiFormatting: () => Promise<boolean>
+    resetFormattingState: () => void
+    authorFormula: (
+        prompt: string,
+        options?: { existingFormula?: AiFormulaExistingDraft | null | undefined },
+    ) => Promise<AiFormulaProposalResponse | null>
+    clearFormulaProposal: () => void
+    saveFormulaProposal: (payload: SaveFormulaProposalInput) => Promise<boolean>
+    setSavedViewPrompt: (value: string) => void
+    submitAiSavedView: (prompt: string) => Promise<AiSavedViewProposalResponse | null>
+    updateSavedViewDraft: (patch: Partial<AiSavedViewDraft>) => void
+    toggleSavedViewProposalChip: (chipKey: string) => void
+    confirmAiSavedView: () => Promise<SavedViewSchema | null>
+    discardAiSavedViewProposal: () => void
+    setQuickCreateSnippet: (value: string) => void
+    submitAiQuickCreate: (
+        snippet: string,
+        options?: { mergeMode?: AiQuickCreateMergeMode | undefined },
+    ) => Promise<AiQuickCreateProposalResponse | null>
+    clearQuickCreateFieldHighlight: (fieldName: string) => void
+    undoQuickCreatePrefill: () => void
+    dismissQuickCreatePrefill: () => void
+    requestOutlierInvestigation: (
+        prompt?: string | null,
+    ) => Promise<AiOutlierInvestigationResponse | null>
+    applyOutlierCard: (card: AiOutlierInvestigationCard) => void
+    clearOutlierInvestigation: () => void
+    setWhatIfPrompt: (value: string) => void
+    submitWhatIfSimulation: (prompt?: string) => Promise<AiWhatIfSimulationResponse | null>
+    recalculateWhatIfSimulation: (
+        override: AiWhatIfSpecOverride,
+    ) => Promise<AiWhatIfSimulationResponse | null>
+    applyWhatIfScopeToView: () => boolean
+    clearWhatIfSimulation: () => void
+    requestApprovalTriage: (
+        prompt?: string | null,
+        options?: { forceRefresh?: boolean | undefined },
+    ) => Promise<AiApprovalTriageResponse | null>
+    applyApprovalTriageChip: (chip: AiApprovalFilterChip) => void
+    handoffApprovalTriageToBulkReview: (handoff: AiApprovalReviewHandoff) => Promise<void>
+    clearApprovalTriage: () => void
+    diagnoseMissingRecord: (
+        promptOrLookup: string | AiDiagnosticLookupClause[],
+    ) => Promise<AiDiagnosticResponse | null>
+    diagnoseActionEligibility: (params: {
+        rowKeys: string[]
+        actionKey?: string | null | undefined
+        actionScope?: AiDiagnosticActionScope | null | undefined
+        prompt?: string | null | undefined
+        selectAllMatching?: boolean | undefined
+    }) => Promise<AiDiagnosticResponse | null>
+    diagnosePrompt: (
+        prompt: string,
+        selectedRowKeys?: string[],
+    ) => Promise<AiDiagnosticResponse | null>
+    applyDiagnosticRemediation: (remediation: AiDiagnosticRemediation) => void
+    clearDiagnostics: () => void
+    loadPromptLibrary: (force?: boolean) => Promise<readonly AiPromptTemplateSchema[]>
+    selectPromptTemplate: (templateId: string | null) => void
+    runPromptTemplate: (
+        template: AiPromptTemplateSchema,
+        params: Record<string, string | number | null>,
+        requestOptions?: { mergeMode?: 'merge' | 'replace' | undefined },
+    ) => Promise<AiQueryProposalResponse<TCells> | AiSummaryResponse | null>
+    savePromptTemplate: (payload: AiPromptSavePayload) => Promise<AiPromptTemplateSchema | null>
+    updatePromptTemplate: (
+        templateId: string,
+        payload: Partial<AiPromptSavePayload>,
+    ) => Promise<AiPromptTemplateSchema | null>
+    deletePromptTemplate: (templateId: string) => Promise<boolean>
+    cancelAiRequests: () => void
+}
+
 export interface UseServerTableReturn<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > {
@@ -574,6 +1307,7 @@ export interface UseServerTableReturn<
     transportMode: ComputedRef<TransportMode | (string & {})>
     density: Ref<TableDensity>
     wrapMode: Ref<WrapMode>
+    columnWrapModes?: Ref<Record<string, WrapMode>> | undefined
     columnVisibility: Ref<ColumnVisibilityState>
     columnOrder: Ref<ColumnOrderState>
     columnPinning: Ref<ColumnPinningState>
@@ -603,6 +1337,7 @@ export interface UseServerTableReturn<
     pinColumn: (key: string, position: PinPosition | false) => void
     setDensity: (nextDensity: TableDensity) => void
     setWrapMode: (nextMode: WrapMode) => void
+    setColumnWrapMode?: ((key: string, mode: WrapMode | null) => void) | undefined
     autoFitColumn: (columnKey: string, widthPx?: number) => void
     savePreferences: () => Promise<void>
     resetPreferences: () => Promise<void>
@@ -616,6 +1351,7 @@ export interface UseServerTableReturn<
     setDraftFormattingRules: (rules: readonly ConditionalFormattingRule[] | null) => void
     saveFormattingRules: (rules: readonly ConditionalFormattingRule[]) => Promise<boolean>
     preloadFormattingEvaluator: () => Promise<void>
+    countFormattingRuleMatches: (rule: ConditionalFormattingRule) => number | null
     views: ComputedRef<readonly SavedViewSchema[]>
     activeViewId: Readonly<Ref<string | null>>
     isSavingView: ComputedRef<boolean>
@@ -625,7 +1361,9 @@ export interface UseServerTableReturn<
     updateView: (viewId: string, input: UpdateViewInput) => Promise<SavedViewSchema | null>
     deleteView: (viewId: string) => Promise<boolean>
     duplicateView: (viewId: string, name?: string) => Promise<SavedViewSchema | null>
-    createShareableSnapshot: () => Promise<CreateSnapshotResponse | null>
+    createShareableSnapshot: (
+        options?: CreateShareableSnapshotOptions,
+    ) => Promise<CreateSnapshotResponse | null>
     applyColumnSet: (setKey: string) => void
     linkedSourceState: ComputedRef<TableLinkSelection | null>
     isLinkedEmpty: ComputedRef<boolean>
@@ -775,8 +1513,11 @@ export interface UseServerTableReturn<
     setGroupBy: (key: string | null) => void
     groups: ComputedRef<readonly TableGroupItem[]>
     charts: ComputedRef<Record<string, TableChartSeries>>
+    composedCharts: Readonly<Ref<readonly ComposedAiChartEntry[]>>
     isChartsExpanded: Readonly<Ref<boolean>>
     toggleCharts: (expanded?: boolean) => Promise<void>
+    removeComposedChart: (key: string) => void
+    updateComposedChartType: (key: string, nextType: AiChartType | 'pie') => Promise<void>
     activeFilterPresets: ComputedRef<readonly string[]>
     toggleFilterPreset: (key: string) => void
     isBatchEditMode: Readonly<Ref<boolean>>
@@ -790,12 +1531,11 @@ export interface UseServerTableReturn<
         rowKey: string,
         columnKey: string,
         value: unknown,
-        options?: {
-            interaction?: string | undefined
-            payload?: Record<string, unknown> | undefined
-            version?: string | null | undefined
-        },
+        options?: StageCellChangeOptions,
     ) => void
+    revertCellChange: (rowKey: string, columnKey: string) => void
+    discardAiStagedChanges: () => void
+    aiStagedCount: ComputedRef<number>
     commitBatchChanges: () => Promise<BatchComponentInteractionResponse<TCells>>
     discardBatchChanges: () => void
     pinRow: (rowKey: string, position: 'top' | 'bottom' | false) => void
@@ -832,8 +1572,14 @@ export interface UseServerTableReturn<
     triggerRowAction: (action: ActionSchema, row: TableRow<TCells>) => Promise<void>
     copyRowsToClipboard: (format: ClipboardFormat, scope?: ClipboardScope) => Promise<string>
     compareModalRows: Readonly<Ref<readonly TableRow<TCells>[] | null>>
-    openCompareModal: (rows?: readonly TableRow<TCells>[]) => void
+    compareModalOptions: Readonly<Ref<CompareModalOpenOptions | null>>
+    openCompareModal: (
+        rows?: readonly TableRow<TCells>[],
+        options?: CompareModalOpenOptions,
+    ) => void
     closeCompareModal: () => void
+    detailFocusTarget: Readonly<Ref<RowDrillDownFocusTarget | null>>
+    drillDownRowCache: Readonly<Ref<Record<string, TableRow<TCells>>>>
     virtualWindow: ComputedRef<VirtualWindowState>
     scrollToRow: (index: number) => void
     /**
@@ -843,6 +1589,7 @@ export interface UseServerTableReturn<
      */
     remeasure: () => void
     virtualChunkStats: ComputedRef<VirtualChunkStats>
+    ai: UseTableAiReturn<TCells>
 }
 
 export interface FormulaInputPayload {
@@ -852,6 +1599,8 @@ export interface FormulaInputPayload {
     format: FormulaOutputFormat
     decimals?: number | undefined
     currency?: string | null | undefined
+    currency_code?: string | null | undefined
+    prefix?: string | null | undefined
     suffix?: string | null | undefined
     sql_sortable?: boolean | undefined
 }
@@ -899,6 +1648,7 @@ export interface ViewModeComponentProps<
     schema: TableSchema
     meta: PaginationMeta
     viewProps: TProps
+    viewOptions?: Record<string, string | number | boolean | null> | undefined
     isFetching: boolean
     isPlaceholderData: boolean
     resolveCellComponent: (col: ColumnSchema) => Component | null
@@ -1063,6 +1813,67 @@ export type DataTableNamedSlots<
         | ((props: {
               meta: PaginationMeta
               table: UseServerTableReturn<TCells>
+          }) => unknown)
+        | undefined
+    'ai-bar'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn<TCells>
+          }) => unknown)
+        | undefined
+    'ai-summary'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn<TCells>
+          }) => unknown)
+        | undefined
+    'ai-action-confirm-modal'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn<TCells>
+              proposal: AiActionProposalResponse | null
+          }) => unknown)
+        | undefined
+    'formatting-modal'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              open: boolean
+              close: () => void
+          }) => unknown)
+        | undefined
+    'ai-formatting-prompt'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn<TCells>
+              open: boolean
+              close: () => void
+          }) => unknown)
+        | undefined
+    'ai-formatting-preview'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn<TCells>
+              editInModal: () => void
+          }) => unknown)
+        | undefined
+    'ai-saved-view'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn<TCells>
+              open: boolean
+              close: () => void
+          }) => unknown)
+        | undefined
+    'ai-what-if'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn<TCells>
+          }) => unknown)
+        | undefined
+    'ai-diagnostics'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn<TCells>
           }) => unknown)
         | undefined
 }

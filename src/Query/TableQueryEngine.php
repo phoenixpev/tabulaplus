@@ -574,7 +574,8 @@ final class TableQueryEngine
             $query = $this->buildScopedQuery($context, forListing: true, hiddenColumnKeys: $hiddenColumnKeys);
         }
 
-        if ($isDatePaginated) {
+        // ai_row_drill_down already applies DateWindowResolver in buildScopedQuery() and needs bounded Simple LIMIT + accurate hasMore.
+        if ($isDatePaginated && $context->endpoint !== 'ai_row_drill_down') {
             return $this->paginateDateWindow($query, $context, $activeMode);
         }
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tabula\Query;
 
 use Carbon\CarbonImmutable;
+use Carbon\CarbonInterface;
 use DateTimeZone;
 use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Query\Builder as QueryBuilder;
@@ -19,6 +20,40 @@ final class DateWindowResolver
 {
     /** @var list<string> */
     public const array PERIODS = ['day', 'week', 'month', 'quarter'];
+
+    public const int MAX_NATURAL_WINDOW_DAYS = 366;
+
+    public const int MIN_YEAR = 1970;
+
+    public const int MAX_YEAR = 2100;
+
+    /** @var array<string, int> */
+    private const array MONTH_NAMES = [
+        'january' => 1,
+        'jan' => 1,
+        'february' => 2,
+        'feb' => 2,
+        'march' => 3,
+        'mar' => 3,
+        'april' => 4,
+        'apr' => 4,
+        'may' => 5,
+        'june' => 6,
+        'jun' => 6,
+        'july' => 7,
+        'jul' => 7,
+        'august' => 8,
+        'aug' => 8,
+        'september' => 9,
+        'sep' => 9,
+        'sept' => 9,
+        'october' => 10,
+        'oct' => 10,
+        'november' => 11,
+        'nov' => 11,
+        'december' => 12,
+        'dec' => 12,
+    ];
 
     /**
      * @return array{
@@ -104,6 +139,514 @@ final class DateWindowResolver
             'next_end' => $resolved['next_end'],
             'label' => $resolved['label'],
         ];
+    }
+
+    /**
+     * Deterministically resolve a natural-language or structured calendar window expression
+     * in the table's local timezone. Returns null if unrecognized or out of safety bounds.
+     *
+     * @return array{
+     *     start: string,
+     *     end: string,
+     *     period: 'day'|'week'|'month'|'quarter',
+     *     clamped_period: bool,
+     *     original_period: 'day'|'week'|'month'|'quarter',
+     *     label: string,
+     *     expression: string,
+     *     utc_start: CarbonImmutable,
+     *     utc_end: CarbonImmutable,
+     * }|null
+     */
+    public static function resolveNaturalExpression(
+        string $expression,
+        string $timezone,
+        ?CarbonImmutable $anchorNow = null,
+        ?TableViewMode $viewMode = null,
+    ): ?array {
+        $rawTrimmed = trim($expression);
+
+        if ($rawTrimmed === '' || preg_match('/(?:^|\s)-\s*\d/', $rawTrimmed) === 1) {
+            return null;
+        }
+
+        $tz = self::resolveTimezone($timezone);
+        $anchor = ($anchorNow ?? CarbonImmutable::now('UTC'))->setTimezone($tz);
+        $anchorNoon = CarbonImmutable::create($anchor->year, $anchor->month, $anchor->day, 12, 0, 0, $tz);
+
+        if ($anchorNoon === null) {
+            return null;
+        }
+
+        $normalized = strtolower(trim((string) preg_replace('/[\s_-]+/', ' ', $rawTrimmed)));
+
+        $resolvedBounds = self::matchNaturalBounds($rawTrimmed, $normalized, $anchorNoon, $tz);
+
+        if ($resolvedBounds === null) {
+            return null;
+        }
+
+        [$startLocal, $endLocal, $originalPeriod] = $resolvedBounds;
+        $startLocal = $startLocal->startOfDay();
+        $endLocal = $endLocal->endOfDay();
+
+        if ($startLocal->year < self::MIN_YEAR
+            || $startLocal->year > self::MAX_YEAR
+            || $endLocal->year < self::MIN_YEAR
+            || $endLocal->year > self::MAX_YEAR) {
+            return null;
+        }
+
+        $inclusiveDays = self::countInclusiveCalendarDays($startLocal, $endLocal);
+
+        if ($inclusiveDays < 1 || $inclusiveDays > self::MAX_NATURAL_WINDOW_DAYS) {
+            return null;
+        }
+
+        $period = $originalPeriod;
+        $clampedPeriod = false;
+
+        if ($viewMode !== null) {
+            $allowed = $viewMode->supportedDatePeriods();
+
+            if ($allowed !== [] && ! in_array($originalPeriod, $allowed, true)) {
+                $clamped = self::clampPeriodToAllowed($originalPeriod, $allowed);
+
+                if ($clamped !== $originalPeriod) {
+                    $period = $clamped;
+                    $clampedPeriod = true;
+                }
+            }
+        }
+
+        $startStr = $startLocal->toDateString();
+        $endStr = $endLocal->toDateString();
+
+        return [
+            'start' => $startStr,
+            'end' => $endStr,
+            'period' => $period,
+            'clamped_period' => $clampedPeriod,
+            'original_period' => $originalPeriod,
+            'label' => self::formatChipLabel($startStr, $endStr, $period, $tz),
+            'expression' => $rawTrimmed,
+            'utc_start' => $startLocal->startOfDay()->utc(),
+            'utc_end' => $endLocal->endOfDay()->utc(),
+        ];
+    }
+
+    /**
+     * Format a clear human-readable preview chip label for a date window.
+     * Example: "November 2026 (Month · 2026-11-01 – 2026-11-30)" or "Q4 2026 (Quarter · 2026-10-01 – 2026-12-31)".
+     */
+    public static function formatChipLabel(
+        string $start,
+        string $end,
+        ?string $period,
+        string $timezone = 'UTC',
+    ): string {
+        $tz = self::resolveTimezone($timezone);
+        $startStr = trim($start);
+        $endStr = trim($end);
+        $normalizedPeriod = $period !== null && trim($period) !== '' ? strtolower(trim($period)) : null;
+        $periodLabel = $normalizedPeriod !== null ? ucfirst($normalizedPeriod) : null;
+
+        if ($startStr === '' && $endStr === '') {
+            return $periodLabel ?? 'Cleared';
+        }
+
+        $startLocal = self::parseStrictIsoDate($startStr, $tz) ?? self::parseLocalDate($startStr, $tz);
+        $endLocal = self::parseStrictIsoDate($endStr, $tz) ?? self::parseLocalDate($endStr, $tz);
+
+        if ($startLocal === null || $endLocal === null) {
+            if ($startStr !== '' && $endStr !== '') {
+                return "{$startStr} – {$endStr}";
+            }
+
+            return $startStr !== '' ? "From {$startStr}" : "Until {$endStr}";
+        }
+
+        $startDay = $startLocal->startOfDay();
+        $endDay = $endLocal->startOfDay();
+
+        if ($endDay->lt($startDay)) {
+            $endDay = $startDay;
+        }
+
+        $days = self::countInclusiveCalendarDays($startDay, $endDay);
+
+        if ($startDay->isSameDay($endDay)) {
+            $base = $startDay->format('M j, Y');
+
+            return $periodLabel !== null ? "{$base} ({$periodLabel})" : $base;
+        }
+
+        $periodPrefix = $periodLabel !== null ? "{$periodLabel} · " : '';
+        $isoStart = $startDay->toDateString();
+        $isoEnd = $endDay->toDateString();
+
+        if ($startDay->isStartOfMonth() && $endDay->isSameDay($startDay->endOfMonth())) {
+            return sprintf('%s (%s%s – %s)', $startDay->format('F Y'), $periodPrefix, $isoStart, $isoEnd);
+        }
+
+        if ($startDay->isSameDay($startDay->startOfQuarter()) && $endDay->isSameDay($startDay->endOfQuarter())) {
+            return sprintf('Q%d %s (%s%s – %s)', $startDay->quarter, $startDay->format('Y'), $periodPrefix, $isoStart, $isoEnd);
+        }
+
+        if ($startDay->month === 1 && $startDay->day === 1 && $endDay->month === 12 && $endDay->day === 31 && $startDay->year === $endDay->year) {
+            return sprintf('%s (%s%s – %s)', $startDay->format('Y'), $periodPrefix, $isoStart, $isoEnd);
+        }
+
+        $rangeLabel = self::formatRangeLabel($startDay, $endDay);
+
+        if ($days === 7 && $normalizedPeriod === 'week') {
+            return "{$rangeLabel} (Week)";
+        }
+
+        return "{$rangeLabel} ({$days} days)";
+    }
+
+    /**
+     * Clamp an incompatible granularity to the closest allowed granularity in $allowed.
+     *
+     * @param  'day'|'week'|'month'|'quarter'  $period
+     * @param  non-empty-list<string>  $allowed
+     * @return 'day'|'week'|'month'|'quarter'
+     */
+    public static function clampPeriodToAllowed(string $period, array $allowed): string
+    {
+        if (in_array($period, $allowed, true)) {
+            return $period;
+        }
+
+        $fallbackMap = [
+            'quarter' => ['month', 'week', 'day'],
+            'month' => ['quarter', 'week', 'day'],
+            'week' => ['month', 'quarter', 'day'],
+            'day' => ['week', 'month', 'quarter'],
+        ];
+
+        foreach ($fallbackMap[$period] ?? ['quarter', 'month', 'week', 'day'] as $candidate) {
+            if (in_array($candidate, $allowed, true)) {
+                return $candidate;
+            }
+        }
+
+        foreach (['quarter', 'month', 'week', 'day'] as $candidate) {
+            if (in_array($candidate, $allowed, true)) {
+                return $candidate;
+            }
+        }
+
+        return $period;
+    }
+
+    public static function countInclusiveCalendarDays(CarbonImmutable $startLocal, CarbonImmutable $endLocal): int
+    {
+        $startUtc = CarbonImmutable::createFromFormat('!Y-m-d', $startLocal->toDateString(), 'UTC');
+        $endUtc = CarbonImmutable::createFromFormat('!Y-m-d', $endLocal->toDateString(), 'UTC');
+
+        if ($startUtc === null || $endUtc === null || $endUtc->lt($startUtc)) {
+            return 0;
+        }
+
+        return (int) $startUtc->diffInDays($endUtc) + 1;
+    }
+
+    public static function parseStrictIsoDate(string $value, string $timezone = 'UTC'): ?CarbonImmutable
+    {
+        $trimmed = trim($value);
+
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $trimmed, $m) !== 1) {
+            return null;
+        }
+
+        $year = (int) $m[1];
+        $month = (int) $m[2];
+        $day = (int) $m[3];
+
+        if ($year < self::MIN_YEAR || $year > self::MAX_YEAR || ! checkdate($month, $day, $year)) {
+            return null;
+        }
+
+        $tz = self::resolveTimezone($timezone);
+
+        return CarbonImmutable::create($year, $month, $day, 12, 0, 0, $tz);
+    }
+
+    /**
+     * @return array{0: CarbonImmutable, 1: CarbonImmutable, 2: 'day'|'week'|'month'|'quarter'}|null
+     */
+    private static function matchNaturalBounds(
+        string $rawTrimmed,
+        string $normalized,
+        CarbonImmutable $anchorNoon,
+        string $tz,
+    ): ?array {
+        if ($normalized === 'today') {
+            return [$anchorNoon, $anchorNoon, 'day'];
+        }
+
+        if ($normalized === 'tomorrow') {
+            $day = $anchorNoon->addDay();
+
+            return [$day, $day, 'day'];
+        }
+
+        if ($normalized === 'yesterday') {
+            $day = $anchorNoon->subDay();
+
+            return [$day, $day, 'day'];
+        }
+
+        $explicitDate = self::parseStrictIsoDate($rawTrimmed, $tz);
+
+        if ($explicitDate !== null) {
+            return [$explicitDate, $explicitDate, 'day'];
+        }
+
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $rawTrimmed) === 1) {
+            return null;
+        }
+
+        if ($normalized === 'this week' || $normalized === 'current week') {
+            return [
+                $anchorNoon->startOfWeek(CarbonInterface::MONDAY),
+                $anchorNoon->endOfWeek(CarbonInterface::SUNDAY),
+                'week',
+            ];
+        }
+
+        if ($normalized === 'next week') {
+            $target = $anchorNoon->addWeek();
+
+            return [
+                $target->startOfWeek(CarbonInterface::MONDAY),
+                $target->endOfWeek(CarbonInterface::SUNDAY),
+                'week',
+            ];
+        }
+
+        if ($normalized === 'last week' || $normalized === 'previous week') {
+            $target = $anchorNoon->subWeek();
+
+            return [
+                $target->startOfWeek(CarbonInterface::MONDAY),
+                $target->endOfWeek(CarbonInterface::SUNDAY),
+                'week',
+            ];
+        }
+
+        if (preg_match('/^(next|last|past)\s+(\d+)\s+weeks?$/', $normalized, $m) === 1) {
+            $dir = $m[1];
+            $n = (int) $m[2];
+
+            if ($n < 1 || $n > 52) {
+                return null;
+            }
+
+            $period = $n <= 4 ? 'week' : 'month';
+
+            if ($dir === 'next') {
+                return [$anchorNoon->addDay(), $anchorNoon->addWeeks($n), $period];
+            }
+
+            return [$anchorNoon->subWeeks($n)->addDay(), $anchorNoon, $period];
+        }
+
+        if (preg_match('/^(next|last|past)\s+(\d+)\s+days?$/', $normalized, $m) === 1) {
+            $dir = $m[1];
+            $n = (int) $m[2];
+
+            if ($n < 1 || $n > self::MAX_NATURAL_WINDOW_DAYS) {
+                return null;
+            }
+
+            $period = match (true) {
+                $n <= 3 => 'day',
+                $n <= 14 => 'week',
+                $n <= 62 => 'month',
+                default => 'quarter',
+            };
+
+            if ($dir === 'next') {
+                return [$anchorNoon, $anchorNoon->addDays($n - 1), $period];
+            }
+
+            return [$anchorNoon->subDays($n - 1), $anchorNoon, $period];
+        }
+
+        if ($normalized === 'this month' || $normalized === 'current month') {
+            return [$anchorNoon->startOfMonth(), $anchorNoon->endOfMonth(), 'month'];
+        }
+
+        if ($normalized === 'next month') {
+            $target = $anchorNoon->startOfMonth()->addMonthNoOverflow();
+
+            return [$target->startOfMonth(), $target->endOfMonth(), 'month'];
+        }
+
+        if ($normalized === 'last month' || $normalized === 'previous month') {
+            $target = $anchorNoon->startOfMonth()->subMonthNoOverflow();
+
+            return [$target->startOfMonth(), $target->endOfMonth(), 'month'];
+        }
+
+        if (preg_match('/^(next|last|past)\s+(\d+)\s+months?$/', $normalized, $m) === 1) {
+            $dir = $m[1];
+            $n = (int) $m[2];
+
+            if ($n < 1 || $n > 12) {
+                return null;
+            }
+
+            $period = $n === 1 ? 'month' : 'quarter';
+            $anchorMonthStart = $anchorNoon->startOfMonth();
+
+            if ($dir === 'next') {
+                return [
+                    $anchorMonthStart->addMonthNoOverflow()->startOfMonth(),
+                    $anchorMonthStart->addMonthsNoOverflow($n)->endOfMonth(),
+                    $period,
+                ];
+            }
+
+            return [
+                $anchorMonthStart->subMonthsNoOverflow($n)->startOfMonth(),
+                $anchorMonthStart->subMonthNoOverflow()->endOfMonth(),
+                $period,
+            ];
+        }
+
+        if (preg_match('/^(\d{4})-(\d{2})$/', $rawTrimmed, $m) === 1) {
+            $year = (int) $m[1];
+            $month = (int) $m[2];
+
+            if ($year < self::MIN_YEAR || $year > self::MAX_YEAR || $month < 1 || $month > 12) {
+                return null;
+            }
+
+            $target = CarbonImmutable::create($year, $month, 1, 12, 0, 0, $tz);
+
+            return $target !== null ? [$target->startOfMonth(), $target->endOfMonth(), 'month'] : null;
+        }
+
+        if ($normalized === 'this quarter' || $normalized === 'current quarter') {
+            return [$anchorNoon->startOfQuarter(), $anchorNoon->endOfQuarter(), 'quarter'];
+        }
+
+        if ($normalized === 'next quarter') {
+            $target = $anchorNoon->startOfQuarter()->addMonthsNoOverflow(3)->startOfQuarter();
+
+            return [$target->startOfQuarter(), $target->endOfQuarter(), 'quarter'];
+        }
+
+        if ($normalized === 'last quarter' || $normalized === 'previous quarter') {
+            $target = $anchorNoon->startOfQuarter()->subMonthsNoOverflow(3)->startOfQuarter();
+
+            return [$target->startOfQuarter(), $target->endOfQuarter(), 'quarter'];
+        }
+
+        if (preg_match('/^(next|last|past)\s+(\d+)\s+quarters?$/', $normalized, $m) === 1) {
+            $dir = $m[1];
+            $n = (int) $m[2];
+
+            if ($n < 1 || $n > 4) {
+                return null;
+            }
+
+            $anchorQuarterStart = $anchorNoon->startOfQuarter();
+
+            if ($dir === 'next') {
+                return [
+                    $anchorQuarterStart->addMonthsNoOverflow(3)->startOfQuarter(),
+                    $anchorQuarterStart->addMonthsNoOverflow(3 * $n)->endOfQuarter(),
+                    'quarter',
+                ];
+            }
+
+            return [
+                $anchorQuarterStart->subMonthsNoOverflow(3 * $n)->startOfQuarter(),
+                $anchorQuarterStart->subMonthsNoOverflow(3)->endOfQuarter(),
+                'quarter',
+            ];
+        }
+
+        if (preg_match('/^q([1-4])(?:\s+(\d{4}))?$/', $normalized, $m) === 1
+            || preg_match('/^(\d{4})\s+q([1-4])$/', $normalized, $mRev) === 1) {
+            if (isset($mRev) && $mRev !== []) {
+                $year = (int) $mRev[1];
+                $quarter = (int) $mRev[2];
+            } else {
+                $quarter = (int) $m[1];
+                $year = isset($m[2]) ? (int) $m[2] : $anchorNoon->year;
+            }
+
+            if ($year < self::MIN_YEAR || $year > self::MAX_YEAR) {
+                return null;
+            }
+
+            $target = CarbonImmutable::create($year, (($quarter - 1) * 3) + 1, 1, 12, 0, 0, $tz);
+
+            return $target !== null ? [$target->startOfQuarter(), $target->endOfQuarter(), 'quarter'] : null;
+        }
+
+        if (preg_match('/^(this|current|next|last|previous)\s+year$/', $normalized, $m) === 1) {
+            $year = match ($m[1]) {
+                'next' => $anchorNoon->year + 1,
+                'last', 'previous' => $anchorNoon->year - 1,
+                default => $anchorNoon->year,
+            };
+
+            if ($year < self::MIN_YEAR || $year > self::MAX_YEAR) {
+                return null;
+            }
+
+            $start = CarbonImmutable::create($year, 1, 1, 12, 0, 0, $tz);
+            $end = CarbonImmutable::create($year, 12, 31, 12, 0, 0, $tz);
+
+            return ($start !== null && $end !== null) ? [$start, $end, 'quarter'] : null;
+        }
+
+        if (preg_match('/^(\d{4})$/', $normalized, $m) === 1) {
+            $year = (int) $m[1];
+
+            if ($year < self::MIN_YEAR || $year > self::MAX_YEAR) {
+                return null;
+            }
+
+            $start = CarbonImmutable::create($year, 1, 1, 12, 0, 0, $tz);
+            $end = CarbonImmutable::create($year, 12, 31, 12, 0, 0, $tz);
+
+            return ($start !== null && $end !== null) ? [$start, $end, 'quarter'] : null;
+        }
+
+        if (preg_match('/^([a-z]+)(?:\s+(\d{4}))?$/', $normalized, $m) === 1 && isset(self::MONTH_NAMES[$m[1]])) {
+            $month = self::MONTH_NAMES[$m[1]];
+            $year = isset($m[2]) ? (int) $m[2] : $anchorNoon->year;
+
+            if ($year < self::MIN_YEAR || $year > self::MAX_YEAR) {
+                return null;
+            }
+
+            $target = CarbonImmutable::create($year, $month, 1, 12, 0, 0, $tz);
+
+            return $target !== null ? [$target->startOfMonth(), $target->endOfMonth(), 'month'] : null;
+        }
+
+        if (preg_match('/^(\d{4})\s+([a-z]+)$/', $normalized, $m) === 1 && isset(self::MONTH_NAMES[$m[2]])) {
+            $year = (int) $m[1];
+            $month = self::MONTH_NAMES[$m[2]];
+
+            if ($year < self::MIN_YEAR || $year > self::MAX_YEAR) {
+                return null;
+            }
+
+            $target = CarbonImmutable::create($year, $month, 1, 12, 0, 0, $tz);
+
+            return $target !== null ? [$target->startOfMonth(), $target->endOfMonth(), 'month'] : null;
+        }
+
+        return null;
     }
 
     public static function applyRangeToQuery(?object $query, TableQueryContext $context, TableViewMode $viewMode): void
@@ -281,7 +824,7 @@ final class DateWindowResolver
     {
         return match ($period) {
             'day' => [$anchor->startOfDay(), $anchor->endOfDay()],
-            'week' => [$anchor->startOfWeek()->startOfDay(), $anchor->endOfWeek()->endOfDay()],
+            'week' => [$anchor->startOfWeek(CarbonInterface::MONDAY)->startOfDay(), $anchor->endOfWeek(CarbonInterface::SUNDAY)->endOfDay()],
             'quarter' => [$anchor->startOfQuarter()->startOfDay(), $anchor->endOfQuarter()->endOfDay()],
             default => [$anchor->startOfMonth()->startOfDay(), $anchor->endOfMonth()->endOfDay()],
         };

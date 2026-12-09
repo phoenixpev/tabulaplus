@@ -14,7 +14,7 @@ import type {
     TableRefreshPayload,
     TableRow,
 } from '../types/wire'
-import { isEmptyFilterValue } from '../utils/queryState'
+import { isEmptyFilterValue, sanitizeViewOptions } from '../utils/queryState'
 import { createDefaultHttpClient } from './httpClient'
 import {
     buildTableGetUrl,
@@ -33,6 +33,8 @@ export function normalizeQueryStateForKey(state: TableQueryState): TableQuerySta
             sortedFilters[key] = value
         }
     }
+
+    const viewOptions = sanitizeViewOptions(state.view_options)
 
     return {
         page: state.page,
@@ -54,6 +56,7 @@ export function normalizeQueryStateForKey(state: TableQueryState): TableQuerySta
         ...(state.date_start ? { date_start: state.date_start } : {}),
         ...(state.date_end ? { date_end: state.date_end } : {}),
         ...(state.date_period ? { date_period: state.date_period } : {}),
+        ...(viewOptions !== undefined ? { view_options: viewOptions } : {}),
     }
 }
 

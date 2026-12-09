@@ -14,6 +14,7 @@ use App\Models\Order;
 use App\Models\Team;
 use App\Policies\OrderPolicy;
 use App\Tables\ActionsShowcaseTable;
+use App\Tables\AiAssistantShowcaseTable;
 use App\Tables\ComponentsCatalogTable;
 use App\Tables\CustomersDashboardTable;
 use App\Tables\DetailsAndQueryingTable;
@@ -342,3 +343,7 @@ Route::get('/demo/unpaginated', static fn (Request $request) => Inertia::render(
     'activeSlice' => UnpaginatedStressSliceTable::resolveSlice($request),
     'totalOrdersCount' => Order::query()->count(),
 ]))->name('demo.unpaginated');
+
+Route::table('/demo/ai-assistant', AiAssistantShowcaseTable::class)
+    ->name('demo.ai-assistant')
+    ->withPage('Demo/AiAssistant');

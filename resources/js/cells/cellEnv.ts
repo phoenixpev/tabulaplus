@@ -11,10 +11,12 @@ import {
 import { useTabulaContext } from '../plugin'
 import type {
     DirtyCellChange,
+    StageCellChangeOptions,
     TableIconName,
     TabulaFormatters,
     TabulaIconEntry,
 } from '../types/components'
+import type { TableSchema } from '../types/schema'
 
 export interface SearchHighlightSpec {
     pattern: RegExp
@@ -57,6 +59,7 @@ export interface TabulaCellEnvironment {
     precognitionEnabled: ComputedRef<boolean>
     formatters: TabulaFormatters
     icons: Partial<Record<TableIconName, TabulaIconEntry>>
+    schema?: ComputedRef<TableSchema> | undefined
     isBatchEditMode: Readonly<Ref<boolean>>
     dirtyCells: Readonly<Ref<ReadonlyMap<string, DirtyCellChange>>>
     stageCellChange?:
@@ -64,13 +67,10 @@ export interface TabulaCellEnvironment {
               rowKey: string,
               columnKey: string,
               value: unknown,
-              options?: {
-                  interaction?: string | undefined
-                  payload?: Record<string, unknown> | undefined
-                  version?: string | null | undefined
-              },
+              options?: StageCellChangeOptions,
           ) => void)
         | undefined
+    revertCellChange?: ((rowKey: string, columnKey: string) => void) | undefined
     validateCellInteraction?:
         | ((
               rowKey: string,

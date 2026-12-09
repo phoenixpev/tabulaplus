@@ -14,7 +14,19 @@ use Illuminate\Support\Collection;
 use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
+use Tabula\Actions\QuickCreateConfig;
 use Tabula\Actions\SelectionConfig;
+use Tabula\Ai\AiActionCatalogBuilder;
+use Tabula\Ai\AiChartCapabilityGate;
+use Tabula\Ai\AiCompareRowsSettingsResolver;
+use Tabula\Ai\AiConfig;
+use Tabula\Ai\AiSchemaSanitizer;
+use Tabula\Ai\Bridges\AiApprovalBridge;
+use Tabula\Ai\ConditionalFormattingBridge;
+use Tabula\Ai\Formulas\AiFormulaBridge;
+use Tabula\Ai\Prompts\AiPromptLibraryManager;
+use Tabula\Ai\Prompts\Stores\DatabaseAiPromptLibraryStore;
+use Tabula\Ai\Prompts\Stores\PromptStoreSupport;
 use Tabula\Alerts\AlertManager;
 use Tabula\Approvals\ApprovalEngine;
 use Tabula\Automations\DeliveryChannelManager;
@@ -31,10 +43,12 @@ use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
 use Tabula\Components\RowComponent;
+use Tabula\Contracts\ProvidesFormulaBridgeConfig;
 use Tabula\Contracts\RowKeyEncoder;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Enums\ActionType;
 use Tabula\Enums\ActionVariant;
+use Tabula\Enums\ChartType;
 use Tabula\Enums\ExpandMode;
 use Tabula\Enums\PaginationMode;
 use Tabula\Exceptions\FormulaSyntaxException;
@@ -59,6 +73,7 @@ use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
+use Tabula\Snapshots\SnapshotManager;
 use Tabula\Support\ContainerConfig;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
@@ -93,6 +108,11 @@ final class TablePayloadSerializer
         private readonly ?ScheduledExportManager $scheduledExportManager = null,
         private readonly ?AlertManager $alertManager = null,
         private readonly ?DeliveryChannelManager $deliveryChannelManager = null,
+        private readonly ?AiCompareRowsSettingsResolver $compareSettingsResolver = null,
+        private readonly ?AiActionCatalogBuilder $actionCatalogBuilder = null,
+        private readonly ?ConditionalFormattingBridge $formattingBridge = null,
+        private readonly ?SnapshotManager $snapshotManager = null,
+        private readonly ?AiPromptLibraryManager $promptLibraryManager = null,
     ) {}
 
     public static function flushRequestCache(?Request $request = null): void
@@ -556,6 +576,7 @@ final class TablePayloadSerializer
             $schema['broadcast'] = null;
             $schema['command_palette'] = false;
             $schema['conditional_formatting'] = null;
+            $schema['ai'] = null;
 
             if (is_array($schema['row_component'] ?? null)) {
                 $schema['row_component']['interactions'] = [];
@@ -625,6 +646,35 @@ final class TablePayloadSerializer
                     'reorderable' => false,
                     'shareable_snapshots' => false,
                     'embed_read_only' => true,
+                    'ai_query' => false,
+                    'ai_summarize' => false,
+                    'ai_import_assist' => false,
+                    'ai_column_visibility' => false,
+                    'ai_column_layout' => false,
+                    'ai_pin_rows' => false,
+                    'ai_compare_rows' => false,
+                    'ai_actions' => false,
+                    'ai_bulk_actions' => false,
+                    'ai_batch_edits' => false,
+                    'ai_conditional_formatting' => false,
+                    'ai_formula_columns' => false,
+                    'ai_saved_views' => false,
+                    'ai_quick_create' => false,
+                    'ai_export_prefill' => false,
+                    'ai_schedule_prefill' => false,
+                    'ai_alert_prefill' => false,
+                    'ai_view_navigation' => false,
+                    'ai_multi_turn' => false,
+                    'ai_multi_language' => false,
+                    'ai_outlier_investigation' => false,
+                    'ai_what_if_simulation' => false,
+                    'ai_row_drill_down' => false,
+                    'ai_approval_triage' => false,
+                    'ai_diagnostics' => false,
+                    'ai_chart_composer' => false,
+                    'ai_copyable_brief' => false,
+                    'ai_voice_input' => false,
+                    'ai_prompt_library' => false,
                 ];
 
                 if (array_key_exists('formula_columns_manage', $schema['capabilities'])) {
@@ -836,6 +886,23 @@ final class TablePayloadSerializer
             'row_details' => null,
             'tree_children' => null,
             'scoped' => null,
+            'ai_query' => null,
+            'ai_chart_resolve' => null,
+            'ai_summarize' => null,
+            'ai_import_assist' => null,
+            'ai_action_propose' => null,
+            'ai_action_items' => null,
+            'ai_batch_edits' => null,
+            'ai_conditional_formatting' => null,
+            'ai_formula' => null,
+            'ai_saved_views' => null,
+            'ai_quick_create' => null,
+            'ai_investigate' => null,
+            'ai_what_if' => null,
+            'ai_approval_triage' => null,
+            'ai_diagnose' => null,
+            'ai_prompts' => null,
+            'ai_prompt_item' => null,
         ];
 
         return $payload;
@@ -915,6 +982,7 @@ final class TablePayloadSerializer
         ?TableBuilder $builder = null,
         ?array $rowLockMap = null,
         ?TreeExecutionState $treeState = null,
+        bool $includeEagerDetails = true,
     ): array {
         $pageModels = $models instanceof Collection ? $models : Collection::make($models);
 
@@ -938,7 +1006,17 @@ final class TablePayloadSerializer
             endpoint: 'set',
         );
 
-        return $this->serializeBatchRows($table, $config, $builder, $context, $pageModels, $request, rowLockMap: $rowLockMap, treeState: $treeState);
+        return $this->serializeBatchRows(
+            $table,
+            $config,
+            $builder,
+            $context,
+            $pageModels,
+            $request,
+            rowLockMap: $rowLockMap,
+            treeState: $treeState,
+            includeEagerDetails: $includeEagerDetails,
+        );
     }
 
     public function resolveRowVersion(TableConfig $config, mixed $row): ?string
@@ -1085,9 +1163,304 @@ final class TablePayloadSerializer
             && PolicyResolver::authorizeAlerts($alertConfig, $table, $config, $request);
 
         $quickCreateConfig = $table->quickCreate();
-        $quickCreateSchema = ($quickCreateConfig !== null && PolicyResolver::authorizeQuickCreate($quickCreateConfig, $table, $config, $request))
-            ? $quickCreateConfig->toSchema($request)
-            : null;
+        $quickCreateAuthorized = $quickCreateConfig instanceof QuickCreateConfig
+            && PolicyResolver::authorizeQuickCreate($quickCreateConfig, $table, $config, $request);
+        $quickCreateSchema = $quickCreateAuthorized ? $quickCreateConfig->toSchema($request) : null;
+
+        $shareableSnapshotsEnabled = $config->allowsShareableSnapshots()
+            && PolicyResolver::authorizeShareableSnapshot($table, $config, $request)
+            && $this->resolveSnapshotManager()->isStoreAvailable();
+
+        $aiConfig = $config->getAiConfig();
+        $aiQueryEnabled = false;
+        $aiSummarizeEnabled = false;
+        $aiImportAssistEnabled = false;
+        $aiColumnVisibilityEnabled = false;
+        $aiColumnLayoutEnabled = false;
+        $aiPinRowsEnabled = false;
+        $aiCompareRowsEnabled = false;
+        $compareSettings = null;
+        $aiActionsEnabled = false;
+        $aiBulkActionsEnabled = false;
+        $aiBatchEditsEnabled = false;
+        $aiConditionalFormattingEnabled = false;
+        $aiFormulaEnabled = false;
+        $aiSavedViewsEnabled = false;
+        $aiQuickCreateEnabled = false;
+        $aiExportPrefillEnabled = false;
+        $aiSchedulePrefillEnabled = false;
+        $aiAlertPrefillEnabled = false;
+        $aiViewNavigationEnabled = false;
+        $aiMultiTurnEnabled = false;
+        $aiMultiLanguageEnabled = false;
+        $aiOutlierInvestigationEnabled = false;
+        $aiWhatIfEnabled = false;
+        $aiRowDrillDownCapability = false;
+        $aiApprovalTriageEnabled = false;
+        $aiDiagnosticsEnabled = false;
+        $aiChartComposerEnabled = false;
+        $aiCopyableBriefEnabled = false;
+        $aiVoiceInputEnabled = false;
+        $aiPromptLibraryEnabled = false;
+        $aiSchema = null;
+
+        $formattingBridge = $this->formattingBridge ?? new ConditionalFormattingBridge;
+        $conditionalFormattingEnabled = $formattingBridge->isFeaturePresent()
+            && $formattingBridge->allowsConditionalFormatting($config);
+
+        $formulaConfig = $builder->formulaColumnsConfig();
+        $formulaBridgeConfig = null;
+        $hasPluginBridge = false;
+
+        if ($formulaConfig === null) {
+            foreach ($config->getPlugins() as $plugin) {
+                if ($plugin instanceof ProvidesFormulaBridgeConfig) {
+                    $hasPluginBridge = true;
+
+                    break;
+                }
+            }
+        }
+
+        if ($formulaConfig !== null || $hasPluginBridge) {
+            $formulaBridgeConfig = Container::getInstance()->make(AiFormulaBridge::class)->resolveConfig($table, $config, $request);
+        }
+
+        if ($aiConfig instanceof AiConfig) {
+            $aiQueryEnabled = $aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
+            $aiSummarizeEnabled = $aiConfig->allowsSummarize() && PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request);
+            $aiImportAssistEnabled = $importsEnabled && $aiConfig->allowsImportAssist() && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
+            $aiColumnVisibilityEnabled = $aiQueryEnabled && $aiConfig->allowsColumnVisibility() && $config->allowsColumnVisibility();
+            $aiColumnLayoutEnabled = $aiQueryEnabled
+                && $aiConfig->allowsColumnLayout()
+                && ($config->allowsColumnOrdering() || $config->allowsColumnPinning() || $config->allowsDensityToggle() || $config->allowsWrapToggle());
+            $aiPinRowsEnabled = $config->allowsRowPinning() && $aiConfig->allowsPinRows() && PolicyResolver::authorizeAi($aiConfig, 'pin_rows', $table, $config, $request);
+
+            if ($aiConfig->allowsCompareRows()) {
+                $resolver = $this->compareSettingsResolver ?? new AiCompareRowsSettingsResolver;
+                $compareSettings = $resolver->resolve($table, $config, $request, $builder);
+                $aiCompareRowsEnabled = $compareSettings !== null
+                    && PolicyResolver::authorizeAi($aiConfig, 'compare_rows', $table, $config, $request);
+
+                if (! $aiCompareRowsEnabled) {
+                    $compareSettings = null;
+                }
+            }
+
+            $aiBatchEditsEnabled = $config->allowsBatchCellEditing()
+                && $aiConfig->allowsBatchEdits()
+                && PolicyResolver::authorizeAi($aiConfig, 'batch_edits', $table, $config, $request);
+
+            if ($table->dataSource() === null) {
+                $catalogBuilder = $this->actionCatalogBuilder ?? new AiActionCatalogBuilder;
+                $aiActionsEnabled = $aiConfig->allowsActions()
+                    && $catalogBuilder->hasAnyCallableAction($table, $config, $aiConfig, $request, 'row');
+                $aiBulkActionsEnabled = $aiConfig->allowsBulkActions()
+                    && $catalogBuilder->hasAnyCallableAction($table, $config, $aiConfig, $request, 'bulk');
+            }
+
+            $aiConditionalFormattingEnabled = $conditionalFormattingEnabled
+                && $formattingBridge->canManageConditionalFormatting($config, $request)
+                && $aiConfig->allowsConditionalFormatting()
+                && PolicyResolver::authorizeAi($aiConfig, 'conditional_formatting', $table, $config, $request);
+            $aiFormulaEnabled = $formulaBridgeConfig !== null
+                && $formulaBridgeConfig->authorizedToManage
+                && $aiConfig->allowsFormulaColumns()
+                && PolicyResolver::authorizeAi($aiConfig, 'formula_columns', $table, $config, $request);
+            $aiSavedViewsEnabled = $aiConfig->allowsSavedViews() && PolicyResolver::authorizeAi($aiConfig, 'saved_views', $table, $config, $request);
+
+            if ($aiConfig->allowsQuickCreate()
+                && $quickCreateAuthorized
+                && $quickCreateConfig->getFields() !== []
+                && PolicyResolver::authorizeAi($aiConfig, 'quick_create', $table, $config, $request)
+            ) {
+                $container = Container::getInstance();
+                $sanitizer = $container->bound(AiSchemaSanitizer::class)
+                    ? $container->make(AiSchemaSanitizer::class)
+                    : new AiSchemaSanitizer;
+                $aiQuickCreateEnabled = $sanitizer->buildQuickCreateSchema($table, $config, $quickCreateConfig, $aiConfig, $request)->fields !== [];
+            }
+
+            $aiExportPrefillEnabled = $exportsEnabled && $aiConfig->allowsExportPrefill() && PolicyResolver::authorizeAi($aiConfig, 'export_prefill', $table, $config, $request);
+            $aiSchedulePrefillEnabled = $exportsEnabled && $aiConfig->allowsSchedulePrefill() && PolicyResolver::authorizeAi($aiConfig, 'schedule_prefill', $table, $config, $request);
+            $aiAlertPrefillEnabled = $aiConfig->allowsAlertPrefill() && PolicyResolver::authorizeAi($aiConfig, 'alert_prefill', $table, $config, $request);
+            $aiViewNavigationEnabled = $aiQueryEnabled && $aiConfig->allowsViewNavigation();
+            $aiMultiTurnEnabled = $aiQueryEnabled && $aiConfig->allowsMultiTurn();
+            $aiOutlierInvestigationEnabled = $aiConfig->allowsOutlierInvestigation() && PolicyResolver::authorizeAi($aiConfig, 'outlier_investigation', $table, $config, $request);
+            $aiWhatIfEnabled = $aiConfig->allowsWhatIfSimulation() && PolicyResolver::authorizeAi($aiConfig, 'what_if_simulation', $table, $config, $request);
+
+            $aiDiagnosticsEnabled = $aiConfig->allowsDiagnostics() && PolicyResolver::authorizeAi($aiConfig, 'diagnostics', $table, $config, $request);
+            $aiChartComposerEnabled = AiChartCapabilityGate::isEnabled($table, $config, $aiConfig, $request, $builder);
+            $aiCopyableBriefEnabled = $aiSummarizeEnabled && $aiConfig->allowsCopyableBrief();
+            $aiVoiceInputEnabled = $aiQueryEnabled && $aiConfig->allowsVoiceInput();
+
+            $hasExpandableRow = $rowComponent instanceof ExpandableRow;
+            $linkBusMode = $aiConfig->getRowDrillDownLinkBusMode();
+            $serverLinkedTables = $aiConfig->getRowDrillDownLinkedTables();
+            $hasServerLinkBus = match ($linkBusMode) {
+                'disabled' => false,
+                'enabled' => true,
+                default => $serverLinkedTables !== [],
+            };
+            $drillDownAuthorized = $aiConfig->allowsRowDrillDown()
+                && PolicyResolver::authorizeAi($aiConfig, 'row_drill_down', $table, $config, $request);
+            $aiRowDrillDownCapability = $drillDownAuthorized && ($hasExpandableRow || $hasServerLinkBus);
+            $rowDrillDownSchemaActive = $drillDownAuthorized && ($hasExpandableRow || $linkBusMode !== 'disabled');
+
+            $rowDrillDownSchema = null;
+
+            if ($rowDrillDownSchemaActive) {
+                $rowDrillDownSchema = [
+                    'enabled' => true,
+                    'can_open_detail' => $hasExpandableRow,
+                    'link_bus_mode' => $linkBusMode,
+                    'presentation' => $hasExpandableRow ? $rowComponent->getPresentation()->value : null,
+                    'detail_tabs' => $hasExpandableRow ? $this->formatAiOptionList($aiConfig->getRowDrillDownDetailTabs()) : [],
+                    'sub_tables' => $hasExpandableRow ? $this->formatAiOptionList($aiConfig->getRowDrillDownSubTables()) : [],
+                    'linked_tables' => $linkBusMode !== 'disabled' ? $this->formatAiOptionList($serverLinkedTables) : [],
+                ];
+            }
+
+            $approvalTriageContext = ($aiConfig->allowsApprovalTriage() && $request->user() !== null)
+                ? AiApprovalBridge::resolveContext($table, $config, $aiConfig, $request)
+                : null;
+            $aiApprovalTriageEnabled = $approvalTriageContext !== null
+                && PolicyResolver::authorizeAi($aiConfig, 'approval_triage', $table, $config, $request);
+
+            if ($aiQueryEnabled
+                || $aiSummarizeEnabled
+                || $aiImportAssistEnabled
+                || $aiPinRowsEnabled
+                || $aiCompareRowsEnabled
+                || $aiActionsEnabled
+                || $aiBulkActionsEnabled
+                || $aiBatchEditsEnabled
+                || $aiConditionalFormattingEnabled
+                || $aiFormulaEnabled
+                || $aiSavedViewsEnabled
+                || $aiQuickCreateEnabled
+                || $aiExportPrefillEnabled
+                || $aiSchedulePrefillEnabled
+                || $aiAlertPrefillEnabled
+                || $aiOutlierInvestigationEnabled
+                || $aiWhatIfEnabled
+                || $rowDrillDownSchemaActive
+                || $aiApprovalTriageEnabled
+                || $aiDiagnosticsEnabled
+                || $aiChartComposerEnabled
+            ) {
+                $aiMultiLanguageEnabled = $aiConfig->allowsMultiLanguage();
+                $aiSchema = [
+                    'query' => $aiQueryEnabled,
+                    'summarize' => $aiSummarizeEnabled,
+                    'import_assist' => $aiImportAssistEnabled,
+                    'column_visibility' => $aiColumnVisibilityEnabled,
+                    'column_layout' => $aiColumnLayoutEnabled,
+                    'pin_rows' => $aiPinRowsEnabled,
+                    'pin_rows_max' => $aiPinRowsEnabled ? $aiConfig->getMaxPinRows() : 0,
+                    'compare_rows' => $aiCompareRowsEnabled,
+                    'compare_rows_min' => $compareSettings?->minRows ?? 2,
+                    'compare_rows_max' => $compareSettings?->maxRows ?? 4,
+                    'actions' => $aiActionsEnabled,
+                    'bulk_actions' => $aiBulkActionsEnabled,
+                    'require_typed_confirm_for_danger' => $aiConfig->requiresTypedConfirmForDanger(),
+                    'batch_edits' => $aiBatchEditsEnabled,
+                    'conditional_formatting' => $aiConditionalFormattingEnabled,
+                    'saved_views' => $aiSavedViewsEnabled,
+                    'quick_create' => $aiQuickCreateEnabled,
+                    'export_prefill' => $aiExportPrefillEnabled,
+                    'schedule_prefill' => $aiSchedulePrefillEnabled,
+                    'alert_prefill' => $aiAlertPrefillEnabled,
+                    'view_navigation' => $aiViewNavigationEnabled,
+                    'multi_language' => $aiMultiLanguageEnabled,
+                    'outlier_investigation' => $aiOutlierInvestigationEnabled,
+                    'diagnostics' => $aiDiagnosticsEnabled,
+                    'chart_composer' => $aiChartComposerEnabled,
+                    'chart_types' => $aiChartComposerEnabled
+                        ? array_values(array_map(
+                            static fn (ChartType $type): string => $type->value,
+                            $aiConfig->getChartTypes(),
+                        ))
+                        : [],
+                    'copyable_brief' => $aiCopyableBriefEnabled,
+                    'copyable_brief_default_snapshot' => $aiCopyableBriefEnabled && $shareableSnapshotsEnabled && $aiConfig->copyableBriefDefaultIncludeSnapshot(),
+                    'copyable_brief_audit' => $aiCopyableBriefEnabled && $aiConfig->shouldAuditBriefCopies(),
+                    'brief_title' => $aiCopyableBriefEnabled ? $aiConfig->getBriefTitle() : null,
+                    'snapshot_ttl_days' => $shareableSnapshotsEnabled ? $config->getShareableSnapshotTtlDays() : null,
+                    'voice_input' => $aiVoiceInputEnabled,
+                    'voice_auto_submit_to_preview' => $aiVoiceInputEnabled && $aiConfig->allowsVoiceAutoSubmitToPreview(),
+                    'voice_max_duration_seconds' => $aiConfig->getVoiceMaxDurationSeconds(),
+                    'max_prompt_length' => $aiConfig->getMaxPromptLength(),
+                    'max_quick_create_snippet_length' => $aiConfig->getMaxQuickCreateSnippetLength(),
+                    'merge_mode' => $aiConfig->getMergeMode(),
+                    'formatting_merge_mode' => $aiConfig->getFormattingMergeMode(),
+                    'example_prompts' => $aiConfig->getExamplePrompts(),
+                    'formatting_example_prompts' => $aiConditionalFormattingEnabled ? $aiConfig->getFormattingExamplePrompts() : [],
+                    'quick_create_example_snippets' => $aiConfig->getQuickCreateExampleSnippets(),
+                    'allow_row_sample' => $aiConfig->allowsRowSample(),
+                    'multi_turn' => $aiMultiTurnEnabled,
+                    'max_turns' => $aiMultiTurnEnabled ? $aiConfig->getMaxTurns() : 0,
+                    'row_drill_down' => $rowDrillDownSchema,
+                ];
+
+                if ($aiBatchEditsEnabled) {
+                    $aiSchema['batch_edit_max_changes'] = max(
+                        1,
+                        min(
+                            $config->getMaxChangesPerBatch(),
+                            $aiConfig->getMaxBatchEditChanges() ?? $config->getMaxChangesPerBatch(),
+                        ),
+                    );
+                    $aiSchema['batch_edit_example_prompts'] = $aiConfig->getBatchEditExamplePrompts();
+                }
+
+                if ($aiFormulaEnabled) {
+                    $aiSchema['formula_columns'] = true;
+                    $aiSchema['formula_example_prompts'] = $aiConfig->getFormulaExamplePrompts();
+                }
+
+                if ($aiMultiLanguageEnabled) {
+                    $aiSchema['response_locale_mode'] = $aiConfig->getResponseLocaleMode();
+                }
+
+                if ($aiWhatIfEnabled) {
+                    $aiSchema['what_if_simulation'] = true;
+                    $aiSchema['what_if_example_prompts'] = $aiConfig->getWhatIfSimulationExamplePrompts();
+                }
+
+                if ($aiApprovalTriageEnabled) {
+                    $aiSchema['approval_triage'] = true;
+                    $aiSchema['approval_triage_chain_key'] = $approvalTriageContext->chainKey;
+                    $aiSchema['approval_triage_handoff_mode'] = $approvalTriageContext->handoffMode;
+                    $aiSchema['approval_triage_example_prompts'] = $aiConfig->getApprovalTriageExamplePrompts();
+                }
+
+                if (($aiQueryEnabled || $aiSummarizeEnabled)
+                    && $aiConfig->allowsPromptLibrary()
+                    && PolicyResolver::authorizeAiPromptLibrary($aiConfig, 'list', $table, $config, $request)) {
+                    $aiPromptLibraryEnabled = true;
+                    $store = $this->resolvePromptLibraryManager()->resolveForTable($aiConfig);
+                    $user = $request->user();
+                    $hasActorIdentity = PromptStoreSupport::resolveActorOrSessionOwner($request) !== null;
+                    $canSavePrompts = $aiConfig->allowsSavedPrompts()
+                        && $store->isWritable()
+                        && ! ($store instanceof DatabaseAiPromptLibraryStore && $user === null)
+                        && $hasActorIdentity
+                        && PolicyResolver::authorizeAiPromptLibrary($aiConfig, 'create', $table, $config, $request);
+                    $canSharePrompts = $canSavePrompts
+                        && $user !== null
+                        && PolicyResolver::authorizeAiPromptLibrary($aiConfig, 'share', $table, $config, $request);
+
+                    $aiSchema['prompt_library'] = [
+                        'enabled' => true,
+                        'can_save' => $canSavePrompts,
+                        'can_share' => $canSharePrompts,
+                        'max_saved_prompts' => $aiConfig->getMaxSavedPrompts(),
+                        'code_prompt_count' => count($aiConfig->getPromptTemplates()),
+                    ];
+                }
+            }
+        }
 
         $columnSetSchemas = [];
 
@@ -1158,6 +1531,7 @@ final class TablePayloadSerializer
             'column_pinning' => $config->allowsColumnPinning(),
             'column_resizing' => $config->allowsColumnResizing(),
             'density_toggle' => $config->allowsDensityToggle(),
+            'wrap_toggle' => $config->allowsWrapToggle(),
             'keyboard_navigation' => $config->allowsKeyboardNavigation(),
             'row_expanding' => $rowComponent instanceof ExpandableRow,
             'row_selection' => $rowSelectionEnabled,
@@ -1180,16 +1554,48 @@ final class TablePayloadSerializer
             'table_alerts' => $alertsEnabled,
             'printable' => $config->isPrintable(),
             'reorderable' => $config->isReorderable() && PolicyResolver::authorizeReorder($table, $config, $request),
-            'shareable_snapshots' => $config->allowsShareableSnapshots(),
+            'shareable_snapshots' => $shareableSnapshotsEnabled,
             'conditional_formatting' => $config->allowsConditionalFormatting(),
+            'ai_query' => $aiQueryEnabled,
+            'ai_summarize' => $aiSummarizeEnabled,
+            'ai_import_assist' => $aiImportAssistEnabled,
+            'ai_column_visibility' => $aiColumnVisibilityEnabled,
+            'ai_column_layout' => $aiColumnLayoutEnabled,
+            'ai_pin_rows' => $aiPinRowsEnabled,
+            'ai_compare_rows' => $aiCompareRowsEnabled,
+            'ai_actions' => $aiActionsEnabled,
+            'ai_bulk_actions' => $aiBulkActionsEnabled,
+            'ai_batch_edits' => $aiBatchEditsEnabled,
+            'ai_conditional_formatting' => $aiConditionalFormattingEnabled,
+            'ai_formula_columns' => $aiFormulaEnabled,
+            'ai_saved_views' => $aiSavedViewsEnabled,
+            'ai_quick_create' => $aiQuickCreateEnabled,
+            'ai_export_prefill' => $aiExportPrefillEnabled,
+            'ai_schedule_prefill' => $aiSchedulePrefillEnabled,
+            'ai_alert_prefill' => $aiAlertPrefillEnabled,
+            'ai_view_navigation' => $aiViewNavigationEnabled,
+            'ai_multi_turn' => $aiMultiTurnEnabled,
+            'ai_multi_language' => $aiMultiLanguageEnabled,
+            'ai_outlier_investigation' => $aiOutlierInvestigationEnabled,
+            'ai_what_if_simulation' => $aiWhatIfEnabled,
+            'ai_row_drill_down' => $aiRowDrillDownCapability,
+            'ai_approval_triage' => $aiApprovalTriageEnabled,
+            'ai_diagnostics' => $aiDiagnosticsEnabled,
+            'ai_chart_composer' => $aiChartComposerEnabled,
+            'ai_copyable_brief' => $aiCopyableBriefEnabled,
+            'ai_voice_input' => $aiVoiceInputEnabled,
+            'ai_prompt_library' => $aiPromptLibraryEnabled,
         ];
 
         $formulasSchema = null;
-        $formulaConfig = $builder->formulaColumnsConfig();
 
-        if ($formulaConfig !== null && $formulaConfig->canManage($request)) {
-            $capabilities['formula_columns_manage'] = true;
-            $formulasSchema = $this->buildFormulasSchema($table, $builder, $formulaConfig, $request);
+        if ($formulaConfig !== null) {
+            if ($formulaConfig->canManage($request)) {
+                $capabilities['formula_columns_manage'] = true;
+                $formulasSchema = $this->buildFormulasSchema($table, $builder, $formulaConfig, $request);
+            }
+        } elseif ($formulaBridgeConfig !== null) {
+            $capabilities['formula_columns_manage'] = $formulaBridgeConfig->authorizedToManage;
         }
 
         $schemaPayload = [
@@ -1283,6 +1689,7 @@ final class TablePayloadSerializer
                     ),
                 )
                 : null,
+            'ai' => $aiSchema,
         ];
 
         if ($formulasSchema !== null) {
@@ -1936,6 +2343,7 @@ final class TablePayloadSerializer
         ?bool $broadcastEnabled = null,
         ?array $rowLockMap = null,
         ?TreeExecutionState $treeState = null,
+        bool $includeEagerDetails = true,
     ): array {
         if ($pageModels->isEmpty()) {
             return [];
@@ -2034,6 +2442,7 @@ final class TablePayloadSerializer
             rowLockMap: $rowLockMap,
             broadcastEnabled: $broadcastEnabled,
             treeState: $treeState,
+            includeEagerDetails: $includeEagerDetails,
         );
 
         $rows = [];
@@ -2110,6 +2519,7 @@ final class TablePayloadSerializer
         ?array $rowLockMap = null,
         ?bool $broadcastEnabled = null,
         ?TreeExecutionState $treeState = null,
+        bool $includeEagerDetails = true,
     ): array {
         $columns = [];
 
@@ -2199,7 +2609,7 @@ final class TablePayloadSerializer
             'versionColumn' => $config->getVersionColumn(),
             'rowComponent' => $rowComponent,
             'isExpandableRow' => $rowComponent instanceof ExpandableRow,
-            'isEagerExpandable' => $rowComponent instanceof ExpandableRow && $rowComponent->getMode() === ExpandMode::Eager,
+            'isEagerExpandable' => $includeEagerDetails && $rowComponent instanceof ExpandableRow && $rowComponent->getMode() === ExpandMode::Eager,
             'rowInteractions' => $rowInteractions,
             'columns' => $columns,
             'selectionConfig' => $selectionConfig,
@@ -2950,6 +3360,32 @@ final class TablePayloadSerializer
             : new RowLockManager;
     }
 
+    private function resolveSnapshotManager(): SnapshotManager
+    {
+        if ($this->snapshotManager !== null) {
+            return $this->snapshotManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(SnapshotManager::class)
+            ? $container->make(SnapshotManager::class)
+            : new SnapshotManager;
+    }
+
+    private function resolvePromptLibraryManager(): AiPromptLibraryManager
+    {
+        if ($this->promptLibraryManager !== null) {
+            return $this->promptLibraryManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AiPromptLibraryManager::class)
+            ? $container->make(AiPromptLibraryManager::class)
+            : new AiPromptLibraryManager;
+    }
+
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  list<Column<mixed>>  $visibleColumns
@@ -3192,5 +3628,20 @@ final class TablePayloadSerializer
         return $container->bound(DeliveryChannelManager::class)
             ? $container->make(DeliveryChannelManager::class)
             : new DeliveryChannelManager;
+    }
+
+    /**
+     * @param  array<string, string>  $map
+     * @return list<array{key: string, label: string}>
+     */
+    private function formatAiOptionList(array $map): array
+    {
+        $options = [];
+
+        foreach ($map as $key => $label) {
+            $options[] = ['key' => $key, 'label' => $label];
+        }
+
+        return $options;
     }
 }

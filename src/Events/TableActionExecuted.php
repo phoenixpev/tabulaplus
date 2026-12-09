@@ -18,6 +18,7 @@ final class TableActionExecuted
      * @param  class-string<AbstractTable>  $tableClass
      * @param  list<string>  $affectedKeys
      * @param  list<string>  $changedFields
+     * @param  array<string, mixed>  $meta
      */
     public function __construct(
         public readonly string $tableClass,
@@ -29,5 +30,6 @@ final class TableActionExecuted
         public readonly array $changedFields = [],
         public readonly mixed $user = null,
         public readonly ?string $ip = null,
+        public readonly array $meta = [],
     ) {}
 }

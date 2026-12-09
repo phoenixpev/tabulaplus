@@ -1,7 +1,14 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, defineAsyncComponent, nextTick, shallowRef, watch, type Component } from 'vue'
-import { useTabulaContext } from '../plugin'
-import { unwrapComponentEntry } from '../registry/unwrapComponent'
+import {
+    computed,
+    defineAsyncComponent,
+    nextTick,
+    onScopeDispose,
+    shallowRef,
+    useId,
+    useTemplateRef,
+    watch,
+} from 'vue'
 import type {
     DataTableUiClasses,
     TableComponentEntry,
@@ -16,22 +23,79 @@ import type {
     TableRow,
 } from '../types/wire'
 import { extractApprovalTrailData } from '../utils/approvals'
-import {
-    extractKeyValuePairs,
-    extractStats,
-    resolveSectionComponentProps,
-    resolveSubTableKey,
-} from '../utils/rowDetail'
+import { escapeSelectorAttr } from '../utils/dom'
+import { isPlainRecord } from '../utils/guards'
+import { computeRovingIndex } from '../utils/menuKeyboard'
+import { resolveSubTableKey } from '../utils/rowDetail'
 import {
     ACTION_VARIANT_CLASSES,
     resolveRowActionDisabledReason,
     resolveRowActionLabel,
 } from './rowHelpers'
+import TableDetailSection from '@tabula/components/TableDetailSection.vue'
 
 const EmbeddedDataTable = defineAsyncComponent(() => import('@tabula/components/DataTable.vue'))
 const TableApprovalTrail = defineAsyncComponent(
     () => import('@tabula/components/TableApprovalTrail.vue'),
 )
+
+interface DetailNestedTab {
+    key: string
+    label: string
+    sections: RowDetailSection[]
+}
+
+function extractDetailTabs(section: RowDetailSection): DetailNestedTab[] {
+    const rawTabs = section.data['tabs']
+    if (!Array.isArray(rawTabs)) {
+        return []
+    }
+    const tabs: DetailNestedTab[] = []
+    for (const entry of rawTabs) {
+        if (!isPlainRecord(entry)) {
+            continue
+        }
+        const key = typeof entry['key'] === 'string' ? entry['key'] : ''
+        if (key === '') {
+            continue
+        }
+        const label =
+            typeof entry['label'] === 'string' && entry['label'] !== ''
+                ? entry['label']
+                : key
+        const rawSections = Array.isArray(entry['sections']) ? entry['sections'] : []
+        const sections = rawSections.filter(isPlainRecord) as unknown as RowDetailSection[]
+        tabs.push({ key, label, sections })
+    }
+    return tabs
+}
+
+function sectionMatchesSubTable(section: RowDetailSection, targetKey: string): boolean {
+    if (section.type === 'sub_table') {
+        return resolveSubTableKey(section) === targetKey || section.key === targetKey
+    }
+    if (section.type === 'tabs') {
+        return extractDetailTabs(section).some((tab) =>
+            tab.sections.some((child) => sectionMatchesSubTable(child, targetKey)),
+        )
+    }
+    return false
+}
+
+function collectReferencedSubTables(
+    sections: readonly RowDetailSection[],
+    referenced: Set<string>,
+): void {
+    for (const section of sections) {
+        if (section.type === 'sub_table') {
+            referenced.add(resolveSubTableKey(section))
+        } else if (section.type === 'tabs') {
+            for (const tab of extractDetailTabs(section)) {
+                collectReferencedSubTables(tab.sections, referenced)
+            }
+        }
+    }
+}
 
 const {
     table: tableState,
@@ -55,17 +119,38 @@ const slots = defineSlots<{
     }) => unknown
 }>()
 
-const plugin = useTabulaContext()
+const instanceId = useId()
+const detailRootEl = useTemplateRef<HTMLElement>('detailRootEl')
 const activeSectionTab = shallowRef<string | null>(null)
+const activeNestedTabs = shallowRef<Record<string, string>>({})
+const highlightedSubTableKey = shallowRef<string | null>(null)
+
+let subTableHighlightTimer: ReturnType<typeof setTimeout> | undefined
+let focusSeq = 0
+
+function clearSubTableHighlightTimer(): void {
+    if (subTableHighlightTimer !== undefined) {
+        clearTimeout(subTableHighlightTimer)
+        subTableHighlightTimer = undefined
+    }
+}
+
+onScopeDispose(() => {
+    clearSubTableHighlightTimer()
+})
 
 watch(
     () => row._key,
     () => {
+        focusSeq++
         activeSectionTab.value = null
+        activeNestedTabs.value = {}
+        highlightedSubTableKey.value = null
+        clearSubTableHighlightTimer()
     },
 )
 
-watch(activeSectionTab, () => {
+watch([activeSectionTab, activeNestedTabs], () => {
     void nextTick(() => tableState.remeasure?.())
 })
 
@@ -126,34 +211,162 @@ const unreferencedSubTables = computed<Array<[string, TableInitialPayload]>>(() 
         return []
     }
     const referenced = new Set<string>()
-    for (const section of detail.value?.sections ?? []) {
-        if (section.type === 'sub_table') {
-            referenced.add(resolveSubTableKey(section))
-        }
-    }
+    collectReferencedSubTables(detail.value?.sections ?? [], referenced)
     return Object.entries(subTables).filter(([key]) => !referenced.has(key))
 })
 
-function resolveSectionSubTable(section: RowDetailSection): TableInitialPayload | null {
-    const inlinePayload = section.data['payload']
-    if (
-        inlinePayload !== null &&
-        typeof inlinePayload === 'object' &&
-        'contract_version' in inlinePayload
-    ) {
-        return inlinePayload as TableInitialPayload
-    }
-    return detail.value?.sub_tables?.[resolveSubTableKey(section)] ?? null
-}
-
-function resolveSectionComponent(section: RowDetailSection): Component | null {
-    const name = section.data['component']
-    if (typeof name !== 'string' || name === '') {
+function resolveSelectedNestedTab(sectionKey: string, tabs: readonly DetailNestedTab[]): string | null {
+    if (tabs.length === 0) {
         return null
     }
-    const entry = components?.[name] ?? plugin.components[name]
-    return entry ? unwrapComponentEntry(entry) : null
+    const current = activeNestedTabs.value[sectionKey]
+    if (current && tabs.some((tab) => tab.key === current)) {
+        return current
+    }
+    return tabs[0]?.key ?? null
 }
+
+function selectNestedTab(sectionKey: string, tabKey: string): void {
+    activeNestedTabs.value = {
+        ...activeNestedTabs.value,
+        [sectionKey]: tabKey,
+    }
+}
+
+function onFlatTabKeydown(event: KeyboardEvent, currentIndex: number): void {
+    const tabs = sectionTabs.value
+    const nextIndex = computeRovingIndex(event.key, currentIndex, tabs.length, {
+        orientation: 'horizontal',
+        rtl: tableState.schema.value.dir === 'rtl',
+    })
+    if (nextIndex === null) {
+        return
+    }
+    const nextTab = tabs[nextIndex]
+    if (nextTab === undefined) {
+        return
+    }
+    event.preventDefault()
+    activeSectionTab.value = nextTab
+    const tablist = (event.currentTarget as HTMLElement | null)?.closest('[role="tablist"]')
+    const buttons = tablist?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+    buttons?.[nextIndex]?.focus()
+}
+
+function onNestedTabKeydown(
+    event: KeyboardEvent,
+    sectionKey: string,
+    tabs: readonly DetailNestedTab[],
+    currentIndex: number,
+): void {
+    const nextIndex = computeRovingIndex(event.key, currentIndex, tabs.length, {
+        orientation: 'horizontal',
+        rtl: tableState.schema.value.dir === 'rtl',
+    })
+    if (nextIndex === null) {
+        return
+    }
+    const nextTab = tabs[nextIndex]
+    if (!nextTab) {
+        return
+    }
+    event.preventDefault()
+    selectNestedTab(sectionKey, nextTab.key)
+    const tablist = (event.currentTarget as HTMLElement | null)?.closest('[role="tablist"]')
+    const buttons = tablist?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+    buttons?.[nextIndex]?.focus()
+}
+
+watch(
+    () => [detail.value, tableState.detailFocusTarget.value] as const,
+    async ([currentDetail, target]) => {
+        if (!currentDetail || !target || target.rowKey !== row._key) {
+            return
+        }
+
+        const seq = ++focusSeq
+
+        if (target.detailTab) {
+            const lowerTargetTab = target.detailTab.toLowerCase()
+            const matchedFlat = sectionTabs.value.find(
+                (tab) => tab === target.detailTab || tab.toLowerCase() === lowerTargetTab,
+            )
+            if (matchedFlat) {
+                activeSectionTab.value = matchedFlat
+            }
+        } else if (target.subTableKey) {
+            const containingFlat = currentDetail.sections.find(
+                (sec) => sec.tab && sectionMatchesSubTable(sec, target.subTableKey!),
+            )
+            if (containingFlat?.tab) {
+                activeSectionTab.value = containingFlat.tab
+            }
+        }
+
+        const nextNested: Record<string, string> = { ...activeNestedTabs.value }
+        let nestedChanged = false
+        for (const section of currentDetail.sections) {
+            if (section.type !== 'tabs') {
+                continue
+            }
+            const tabs = extractDetailTabs(section)
+            if (tabs.length === 0) {
+                continue
+            }
+            let matchedTab: DetailNestedTab | undefined
+            if (target.detailTab) {
+                const lowerTargetTab = target.detailTab.toLowerCase()
+                matchedTab = tabs.find(
+                    (tab) =>
+                        tab.key === target.detailTab ||
+                        tab.label.toLowerCase() === lowerTargetTab,
+                )
+            }
+            if (!matchedTab && target.subTableKey) {
+                matchedTab = tabs.find((tab) =>
+                    tab.sections.some((child) =>
+                        sectionMatchesSubTable(child, target.subTableKey!),
+                    ),
+                )
+            }
+            if (matchedTab && nextNested[section.key] !== matchedTab.key) {
+                nextNested[section.key] = matchedTab.key
+                nestedChanged = true
+            }
+        }
+        if (nestedChanged) {
+            activeNestedTabs.value = nextNested
+        }
+
+        if (target.subTableKey) {
+            const subKey = target.subTableKey
+            highlightedSubTableKey.value = subKey
+            clearSubTableHighlightTimer()
+            subTableHighlightTimer = setTimeout(() => {
+                highlightedSubTableKey.value = null
+                subTableHighlightTimer = undefined
+            }, 2500)
+
+            await nextTick()
+            if (
+                seq !== focusSeq ||
+                tableState.detailFocusTarget.value?.rowKey !== row._key
+            ) {
+                return
+            }
+
+            const escaped = escapeSelectorAttr(subKey)
+            const prefixedEscaped = escapeSelectorAttr(`sub_table:${subKey}`)
+            const root = detailRootEl.value
+            const subEl =
+                root?.querySelector<HTMLElement>(`[data-tabula-sub-table-key="${escaped}"]`) ??
+                root?.querySelector<HTMLElement>(`[data-tabula-sub-table="${escaped}"]`) ??
+                root?.querySelector<HTMLElement>(`[data-tabula-sub-table="${prefixedEscaped}"]`)
+            subEl?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+        }
+    },
+    { immediate: true },
+)
 
 async function onDetailAction(action: ActionSchema): Promise<void> {
     await tableState.triggerAction(action, 'detail', row)
@@ -161,7 +374,7 @@ async function onDetailAction(action: ActionSchema): Promise<void> {
 </script>
 
 <template>
-    <div data-tabula-row-detail class="space-y-4 text-start text-sm text-tabula-text">
+    <div ref="detailRootEl" data-tabula-row-detail class="space-y-4 text-start text-sm text-tabula-text">
         <slot
             v-if="slots['row-detail']"
             name="row-detail"
@@ -230,100 +443,159 @@ async function onDetailAction(action: ActionSchema): Promise<void> {
                     </div>
                 </div>
 
-                <div v-if="sectionTabs.length > 0" role="tablist" class="flex flex-wrap gap-1 border-b border-tabula-border">
+                <div
+                    v-if="sectionTabs.length > 0"
+                    role="tablist"
+                    class="flex flex-wrap gap-1 border-b border-tabula-border"
+                >
                     <button
-                        v-for="tabName in sectionTabs"
+                        v-for="(tabName, tabIdx) in sectionTabs"
                         :key="tabName"
                         type="button"
                         role="tab"
                         :aria-selected="selectedTab === tabName"
-                        class="min-h-8 border-b-2 px-3 py-1 text-xs font-medium transition-colors"
+                        :tabindex="selectedTab === tabName ? 0 : -1"
+                        :data-tabula-detail-tab="tabName"
+                        class="min-h-8 border-b-2 px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
                         :class="
                             selectedTab === tabName
                                 ? 'border-tabula-accent text-tabula-accent'
                                 : 'border-transparent text-tabula-muted hover:text-tabula-text'
                         "
                         @click="activeSectionTab = tabName"
+                        @keydown="onFlatTabKeydown($event, tabIdx)"
                     >
                         {{ tabName }}
                     </button>
                 </div>
 
-                <div
-                    v-for="section in visibleSections"
-                    :key="section.key"
-                    :data-tabula-detail-section="section.key"
-                    class="space-y-2"
-                >
-                    <h5 v-if="section.title" class="text-xs font-semibold uppercase tracking-wide text-tabula-muted">
-                        {{ section.title }}
-                    </h5>
-
+                <template v-for="section in visibleSections" :key="section.key">
                     <div
-                        v-if="section.type === 'stats'"
-                        class="grid grid-cols-2 gap-3 sm:grid-cols-4"
+                        v-if="section.type === 'tabs'"
+                        :data-tabula-detail-section="section.key"
+                        class="space-y-3"
                     >
                         <div
-                            v-for="(stat, idx) in extractStats(section.data)"
-                            :key="idx"
-                            class="rounded-md border border-tabula-border bg-tabula-surface px-3 py-2"
+                            v-if="extractDetailTabs(section).length > 0"
+                            role="tablist"
+                            class="flex flex-wrap gap-1 border-b border-tabula-border"
                         >
-                            <p class="text-[11px] font-medium text-tabula-muted">{{ stat.label }}</p>
-                            <p class="mt-0.5 text-base font-semibold tabular-nums text-tabula-text">{{ stat.value }}</p>
-                            <p v-if="stat.helper" class="text-[11px] text-tabula-muted">{{ stat.helper }}</p>
+                            <button
+                                v-for="(nestedTab, nestedIdx) in extractDetailTabs(section)"
+                                :key="nestedTab.key"
+                                :id="`${instanceId}-tab-${section.key}-${nestedTab.key}`"
+                                type="button"
+                                role="tab"
+                                :aria-selected="resolveSelectedNestedTab(section.key, extractDetailTabs(section)) === nestedTab.key"
+                                :aria-controls="`${instanceId}-panel-${section.key}-${nestedTab.key}`"
+                                :tabindex="resolveSelectedNestedTab(section.key, extractDetailTabs(section)) === nestedTab.key ? 0 : -1"
+                                :data-tabula-detail-tab="nestedTab.key"
+                                class="min-h-8 border-b-2 px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                :class="
+                                    resolveSelectedNestedTab(section.key, extractDetailTabs(section)) === nestedTab.key
+                                        ? 'border-tabula-accent text-tabula-accent'
+                                        : 'border-transparent text-tabula-muted hover:text-tabula-text'
+                                "
+                                @click="selectNestedTab(section.key, nestedTab.key)"
+                                @keydown="onNestedTabKeydown($event, section.key, extractDetailTabs(section), nestedIdx)"
+                            >
+                                {{ nestedTab.label }}
+                            </button>
                         </div>
+
+                        <template
+                            v-for="nestedTab in extractDetailTabs(section)"
+                            :key="nestedTab.key"
+                        >
+                            <div
+                                v-if="resolveSelectedNestedTab(section.key, extractDetailTabs(section)) === nestedTab.key"
+                                :id="`${instanceId}-panel-${section.key}-${nestedTab.key}`"
+                                role="tabpanel"
+                                :aria-labelledby="`${instanceId}-tab-${section.key}-${nestedTab.key}`"
+                                class="space-y-4"
+                            >
+                                <template
+                                    v-for="childSection in nestedTab.sections"
+                                    :key="childSection.key"
+                                >
+                                    <div
+                                        v-if="
+                                            childSection.type === 'approval_trail' &&
+                                            extractApprovalTrailData(childSection) !== null
+                                        "
+                                        :data-tabula-detail-section="childSection.key"
+                                        class="space-y-2"
+                                    >
+                                        <h5
+                                            v-if="childSection.title"
+                                            class="text-xs font-semibold uppercase tracking-wide text-tabula-muted"
+                                        >
+                                            {{ childSection.title }}
+                                        </h5>
+                                        <TableApprovalTrail
+                                            :data="extractApprovalTrailData(childSection)!"
+                                            :locale="tableState.schema.value.locale"
+                                            :timezone="tableState.schema.value.timezone"
+                                        />
+                                    </div>
+                                    <TableDetailSection
+                                        v-else
+                                        :table="tableState"
+                                        :row="row"
+                                        :detail="detail"
+                                        :section="childSection"
+                                        :components="components"
+                                        :ui="ui"
+                                        :highlighted-sub-table-key="highlightedSubTableKey"
+                                    />
+                                </template>
+                            </div>
+                        </template>
                     </div>
 
-                    <dl
-                        v-else-if="section.type === 'fields' || section.type === 'key_value'"
-                        class="grid grid-cols-1 gap-x-6 gap-y-2 rounded-md border border-tabula-border bg-tabula-surface p-3 sm:grid-cols-2 lg:grid-cols-3"
-                    >
-                        <div v-for="(item, idx) in extractKeyValuePairs(section.data)" :key="idx">
-                            <dt class="text-[11px] font-medium text-tabula-muted">{{ item.label }}</dt>
-                            <dd class="text-xs font-medium text-tabula-text">{{ item.value }}</dd>
-                        </div>
-                    </dl>
-
-                    <component
-                        :is="resolveSectionComponent(section)"
-                        v-else-if="section.type === 'component' && resolveSectionComponent(section) !== null"
-                        v-bind="resolveSectionComponentProps(section)"
-                        :row="row"
-                        :invoke="
-                            (interaction: string, payload?: Record<string, unknown>) =>
-                                tableState.invokeCellInteraction(row._key, null, interaction, payload)
-                        "
-                    />
-
-                    <TableApprovalTrail
+                    <div
                         v-else-if="
                             section.type === 'approval_trail' &&
                             approvalTrailBySectionKey.has(section.key)
                         "
-                        :data="approvalTrailBySectionKey.get(section.key)!"
-                        :locale="tableState.schema.value.locale"
-                        :timezone="tableState.schema.value.timezone"
-                    />
-
-                    <div
-                        v-else-if="section.type === 'sub_table' && resolveSectionSubTable(section) !== null"
-                        :data-tabula-sub-table="section.key"
+                        :data-tabula-detail-section="section.key"
+                        class="space-y-2"
                     >
-                        <EmbeddedDataTable
-                            :initial="resolveSectionSubTable(section) ?? undefined"
-                            :options="{ syncUrl: false }"
-                            transport="fetch"
-                            :components="components"
-                            :ui="ui"
-                            variant="embedded"
+                        <h5
+                            v-if="section.title"
+                            class="text-xs font-semibold uppercase tracking-wide text-tabula-muted"
+                        >
+                            {{ section.title }}
+                        </h5>
+                        <TableApprovalTrail
+                            :data="approvalTrailBySectionKey.get(section.key)!"
+                            :locale="tableState.schema.value.locale"
+                            :timezone="tableState.schema.value.timezone"
                         />
                     </div>
-                </div>
+
+                    <TableDetailSection
+                        v-else
+                        :table="tableState"
+                        :row="row"
+                        :detail="detail"
+                        :section="section"
+                        :components="components"
+                        :ui="ui"
+                        :highlighted-sub-table-key="highlightedSubTableKey"
+                    />
+                </template>
 
                 <div
                     v-for="[subKey, subPayload] in unreferencedSubTables"
                     :key="subKey"
                     :data-tabula-sub-table="subKey"
+                    :data-tabula-sub-table-key="subKey"
+                    :class="
+                        highlightedSubTableKey === subKey
+                            ? 'rounded-tabula ring-2 ring-tabula-accent/60 transition-shadow'
+                            : undefined
+                    "
                 >
                     <EmbeddedDataTable
                         :initial="subPayload"

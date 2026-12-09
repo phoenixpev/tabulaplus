@@ -49,11 +49,55 @@ export function cleanFilterMap(
     return cleaned
 }
 
+const UNSAFE_VIEW_OPTION_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+/**
+ * Normalizes `view_options` by sorting keys, stripping prototype-pollution keys and
+ * empty (`''` / `undefined`) entries, and returning `undefined` when nothing remains.
+ */
+export function sanitizeViewOptions(
+    viewOptions: Readonly<Record<string, unknown>> | null | undefined,
+): Record<string, string | number | boolean | null> | undefined {
+    if (
+        viewOptions === null ||
+        viewOptions === undefined ||
+        typeof viewOptions !== 'object' ||
+        Array.isArray(viewOptions)
+    ) {
+        return undefined
+    }
+    const cleaned: Record<string, string | number | boolean | null> = {}
+    let count = 0
+    for (const key of Object.keys(viewOptions).sort()) {
+        if (UNSAFE_VIEW_OPTION_KEYS.has(key)) {
+            continue
+        }
+        const value = viewOptions[key]
+        if (
+            value === null ||
+            typeof value === 'string' ||
+            typeof value === 'number' ||
+            typeof value === 'boolean'
+        ) {
+            if (typeof value === 'number' && !Number.isFinite(value)) {
+                continue
+            }
+            if (value === '') {
+                continue
+            }
+            cleaned[key] = value
+            count++
+        }
+    }
+    return count > 0 ? cleaned : undefined
+}
+
 /**
  * Creates a shallow-isolated copy of a `TableQueryState` (cloning sort clauses,
- * filter map, and filter presets).
+ * filter map, filter presets, and non-empty view_options).
  */
 export function cloneQueryState(state: TableQueryState): TableQueryState {
+    const viewOptions = sanitizeViewOptions(state.view_options)
     return {
         page: state.page,
         cursor: state.cursor,
@@ -71,6 +115,7 @@ export function cloneQueryState(state: TableQueryState): TableQueryState {
         ...(state.date_start !== undefined ? { date_start: state.date_start } : {}),
         ...(state.date_end !== undefined ? { date_end: state.date_end } : {}),
         ...(state.date_period !== undefined ? { date_period: state.date_period } : {}),
+        ...(viewOptions !== undefined ? { view_options: viewOptions } : {}),
     }
 }
 
@@ -79,6 +124,7 @@ export function cloneQueryState(state: TableQueryState): TableQueryState {
  * for action/export payloads operating across filtered cohorts.
  */
 export function toNonPaginatedQueryState(state: TableQueryState): NonPaginatedTableQueryState {
+    const viewOptions = sanitizeViewOptions(state.view_options)
     return {
         sort: state.sort.map((clause) => ({ ...clause })),
         search: state.search,
@@ -93,6 +139,7 @@ export function toNonPaginatedQueryState(state: TableQueryState): NonPaginatedTa
         ...(state.date_start ? { date_start: state.date_start } : {}),
         ...(state.date_end ? { date_end: state.date_end } : {}),
         ...(state.date_period ? { date_period: state.date_period } : {}),
+        ...(viewOptions !== undefined ? { view_options: viewOptions } : {}),
     }
 }
 
@@ -163,6 +210,7 @@ export function appendSerializedQueryEntry(
  * to detect when selection/expansion resets are needed.
  */
 export function resetFingerprint(state: TableQueryState): string {
+    const viewOptions = sanitizeViewOptions(state.view_options)
     return JSON.stringify({
         per_page: state.per_page,
         sort: state.sort,
@@ -176,5 +224,6 @@ export function resetFingerprint(state: TableQueryState): string {
         date_start: state.date_start ?? null,
         date_end: state.date_end ?? null,
         date_period: state.date_period ?? null,
+        ...(viewOptions !== undefined ? { view_options: viewOptions } : {}),
     })
 }

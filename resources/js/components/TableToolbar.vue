@@ -47,6 +47,14 @@ const emit = defineEmits<{
     'open-formatting': []
     'open-formula-builder': [formula: FormulaColumnMetaSchema | null]
     'toggle-sidebar': []
+    'open-ai-query': []
+    'open-ai-summary': []
+    'open-ai-batch-edits': []
+    'open-ai-formula': []
+    'open-ai-investigate': []
+    'open-ai-what-if': []
+    'open-ai-triage': []
+    'open-ai-diagnose': []
 }>()
 
 const slots = defineSlots<{
@@ -76,8 +84,34 @@ const commandIcon = computed(() => resolveIcon('command', plugin.icons))
 const scheduleIcon = computed(() => resolveIcon('clock', plugin.icons))
 const bellIcon = computed(() => resolveIcon('bell', plugin.icons))
 const formattingIcon = computed(() => resolveIcon('sparkles', plugin.icons))
+const sparklesIcon = formattingIcon
+const listIcon = computed(() => resolveIcon('list', plugin.icons))
+const summarizeIcon = computed(() => resolveIcon('barChart', plugin.icons))
+const pencilIcon = computed(() => resolveIcon('pencil', plugin.icons))
+const whatIfIcon = computed(() => resolveIcon('sliders', plugin.icons))
+const triageIcon = computed(() => resolveIcon('inbox', plugin.icons))
 
 const isMinimal = computed(() => isMinimalTheme(tableState.schema.value))
+
+const canOpenQueryMode = computed<boolean>(() => {
+    const ai = tableState.ai
+    if (!ai) {
+        return false
+    }
+    return Boolean(
+        ai.canQuery.value ||
+            ai.canRowDrillDown.value ||
+            ai.canPinRows.value ||
+            ai.canCompareRows.value ||
+            ai.canExportPrefill.value ||
+            ai.canSchedulePrefill.value ||
+            ai.canAlertPrefill.value,
+    )
+})
+
+const canOpenQueryOrActionBar = computed<boolean>(() =>
+    Boolean(canOpenQueryMode.value || tableState.ai?.canProposeAction.value),
+)
 
 const showCustomizer = computed(() => {
     const caps = tableState.schema.value.capabilities
@@ -499,6 +533,119 @@ defineExpose({
                     variant="toolbar"
                     @select="onCopyFormat"
                 />
+
+                <button
+                    v-if="canOpenQueryOrActionBar"
+                    type="button"
+                    data-tabula-ai-query-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-query')"
+                >
+                    <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>
+                        {{
+                            canOpenQueryMode
+                                ? translate(tableState.schema.value, plugin.t, 'ai.ask_label')
+                                : translate(tableState.schema.value, plugin.t, 'ai.actions.title')
+                        }}
+                    </span>
+                </button>
+
+                <button
+                    v-else-if="tableState.ai?.canInvestigateOutliers.value"
+                    type="button"
+                    data-tabula-ai-investigate-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-investigate')"
+                >
+                    <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>
+                        {{
+                            translate(
+                                tableState.schema.value,
+                                plugin.t,
+                                'ai.investigate_outliers_label',
+                            )
+                        }}
+                    </span>
+                </button>
+
+                <button
+                    v-if="!tableState.ai?.canOpenAssistant.value && tableState.ai?.canAuthorFormula.value"
+                    type="button"
+                    data-tabula-ai-formula-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-formula')"
+                >
+                    <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'ai.mode_formula') }}</span>
+                </button>
+
+                <button
+                    v-if="!(tableState.ai?.canOpenAssistant?.value ?? tableState.ai?.canQuery.value) && tableState.ai?.canDiagnose.value"
+                    type="button"
+                    data-tabula-ai-diagnose-open
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-diagnose')"
+                >
+                    <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'ai.diagnose_open') }}</span>
+                </button>
+
+                <button
+                    v-if="!(tableState.ai?.canOpenAssistant?.value ?? tableState.ai?.canQuery.value) && tableState.ai?.canPromptLibrary.value"
+                    type="button"
+                    data-tabula-ai-prompts-toolbar-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-query')"
+                >
+                    <component :is="listIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'ai.prompts_label') }}</span>
+                </button>
+
+                <button
+                    v-if="tableState.ai?.canSummarize.value"
+                    type="button"
+                    data-tabula-ai-summarize-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-summary')"
+                >
+                    <component :is="summarizeIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'ai.summarize_label') }}</span>
+                </button>
+
+                <button
+                    v-if="tableState.ai?.canBatchEdit.value"
+                    type="button"
+                    data-tabula-ai-batch-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-batch-edits')"
+                >
+                    <component :is="pencilIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'ai.mode_batch_edits') }}</span>
+                </button>
+
+                <button
+                    v-if="tableState.ai?.canWhatIfSimulation.value"
+                    type="button"
+                    data-tabula-ai-what-if-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-what-if')"
+                >
+                    <component :is="whatIfIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'ai.what_if_label') }}</span>
+                </button>
+
+                <button
+                    v-if="tableState.ai?.canTriageApprovals.value"
+                    type="button"
+                    data-tabula-ai-triage-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-triage')"
+                >
+                    <component :is="triageIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'ai.triage_label') }}</span>
+                </button>
 
                 <button
                     v-if="tableState.schema.value.command_palette"

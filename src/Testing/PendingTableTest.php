@@ -21,12 +21,14 @@ use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Tabula\AbstractTable;
+use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\ApprovalConflictException;
 use Tabula\Exceptions\ApprovalSubmissionException;
 use Tabula\Exceptions\InvalidScopeTokenException;
 use Tabula\Exceptions\MakerCheckerViolationException;
 use Tabula\Exceptions\TableQueryTimeoutException;
 use Tabula\Http\Controllers\TableActionController;
+use Tabula\Http\Controllers\TableAiController;
 use Tabula\Http\Controllers\TableExportController;
 use Tabula\Http\Controllers\TableFilterOptionsController;
 use Tabula\Http\Controllers\TableGetController;
@@ -461,6 +463,9 @@ final class PendingTableTest
         ?array $cohort = null,
         ?int $expectedCount = null,
         ?string $impactToken = null,
+        ?string $aiActionToken = null,
+        ?bool $dangerConfirmed = null,
+        ?string $dangerConfirmPhrase = null,
     ): TableTestResponse {
         [$table, $config] = $this->resolveTableAndConfig();
         $payload = $this->buildBulkActionPayload(
@@ -476,6 +481,18 @@ final class PendingTableTest
             impactToken: $impactToken,
         );
 
+        if ($aiActionToken !== null) {
+            $payload['ai_action_token'] = $aiActionToken;
+        }
+
+        if ($dangerConfirmed !== null) {
+            $payload['danger_confirmed'] = $dangerConfirmed;
+        }
+
+        if ($dangerConfirmPhrase !== null) {
+            $payload['danger_confirm_phrase'] = $dangerConfirmPhrase;
+        }
+
         return $this->dispatchAction($table, $config, $payload);
     }
 
@@ -487,15 +504,157 @@ final class PendingTableTest
         Model|string|int $row,
         array $input = [],
         string $scope = 'row',
+        ?string $aiActionToken = null,
+        ?bool $dangerConfirmed = null,
+        ?string $dangerConfirmPhrase = null,
     ): TableTestResponse {
         [$table, $config] = $this->resolveTableAndConfig();
 
-        return $this->dispatchAction($table, $config, [
+        $payload = [
             'scope' => $scope,
             'action' => $actionKey,
             'row_key' => $this->encodeRowIdentifier($table, $config, $row),
             'input' => $input,
-        ]);
+        ];
+
+        if ($aiActionToken !== null) {
+            $payload['ai_action_token'] = $aiActionToken;
+        }
+
+        if ($dangerConfirmed !== null) {
+            $payload['danger_confirmed'] = $dangerConfirmed;
+        }
+
+        if ($dangerConfirmPhrase !== null) {
+            $payload['danger_confirm_phrase'] = $dangerConfirmPhrase;
+        }
+
+        return $this->dispatchAction($table, $config, $payload);
+    }
+
+    /**
+     * @param  array{keys?: list<Model|string|int>, excluded_keys?: list<Model|string|int>, select_all_matching?: bool, cohort?: array<string, mixed>}|null  $selection
+     */
+    public function proposeAiAction(
+        string $prompt,
+        Model|string|int|null $contextRow = null,
+        ?array $selection = null,
+        int $page = 1,
+        ?int $perPage = null,
+    ): TableTestResponse {
+        [$table, $config] = $this->resolveTableAndConfig();
+
+        $body = [
+            'prompt' => $prompt,
+            'state' => $this->buildQueryParameters($config),
+            'page' => $page,
+        ];
+
+        if ($perPage !== null) {
+            $body['per_page'] = $perPage;
+        }
+
+        if ($contextRow !== null) {
+            $body['context_row_key'] = $this->encodeRowIdentifier($table, $config, $contextRow);
+        }
+
+        if ($selection !== null) {
+            $encodedKeys = array_map(
+                fn (Model|string|int $row): string => $this->encodeRowIdentifier($table, $config, $row),
+                $selection['keys'] ?? [],
+            );
+            $encodedExcluded = array_map(
+                fn (Model|string|int $row): string => $this->encodeRowIdentifier($table, $config, $row),
+                $selection['excluded_keys'] ?? [],
+            );
+
+            $body['selection'] = [
+                'keys' => array_values($encodedKeys),
+                'excluded_keys' => array_values($encodedExcluded),
+                'select_all_matching' => (bool) ($selection['select_all_matching'] ?? false),
+                ...(isset($selection['cohort']) ? ['cohort' => $selection['cohort']] : []),
+            ];
+        }
+
+        $url = $this->resolveMountedEndpointUrl($table, $config, 'ai_action_propose');
+
+        if ($url !== null && method_exists($this->testCase, 'postJson')) {
+            /** @var TestResponse<Response> $httpResponse */
+            $httpResponse = $this->testCase->postJson($url, $body, $this->headers);
+
+            return $this->wrapTestResponse($httpResponse);
+        }
+
+        return $this->dispatchUnmounted(
+            'POST',
+            '/tabula/test/'.$table->name().'/ai/action/propose',
+            $body,
+            [],
+            fn (Request $request): Response => $this->app->make(TableAiController::class)->handleProposeActionForTable($table, $request),
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $input
+     * @param  list<Model|string|int>|null  $excludedRows
+     */
+    public function aiActionItems(
+        string $aiActionToken,
+        int $page = 1,
+        ?int $perPage = null,
+        ?string $search = null,
+        bool $refresh = false,
+        ?array $input = null,
+        ?array $excludedRows = null,
+        Model|string|int|null $selectedRow = null,
+    ): TableTestResponse {
+        [$table, $config] = $this->resolveTableAndConfig();
+
+        $body = [
+            'ai_action_token' => $aiActionToken,
+            'page' => $page,
+            'refresh' => $refresh,
+        ];
+
+        if ($perPage !== null) {
+            $body['per_page'] = $perPage;
+        }
+
+        if ($search !== null) {
+            $body['search'] = $search;
+        }
+
+        if ($input !== null) {
+            $body['input'] = $input;
+        }
+
+        if ($excludedRows !== null) {
+            $body['excluded_keys'] = array_values(array_map(
+                fn (Model|string|int $row): string => $this->encodeRowIdentifier($table, $config, $row),
+                $excludedRows,
+            ));
+        }
+
+        if ($selectedRow !== null) {
+            $body['selected_row_key'] = $this->encodeRowIdentifier($table, $config, $selectedRow);
+        }
+
+        $url = $this->resolveMountedEndpointUrl($table, $config, 'ai_action_items');
+
+        if ($url !== null && method_exists($this->testCase, 'postJson')) {
+            /** @var TestResponse<Response> $httpResponse */
+            $httpResponse = $this->testCase->postJson($url, $body, $this->headers);
+
+            return $this->wrapTestResponse($httpResponse);
+        }
+
+        return $this->dispatchUnmounted(
+            'POST',
+            '/tabula/test/'.$table->name().'/ai/action/items',
+            $body,
+            [],
+            fn (Request $request): Response => $this->app->make(TableAiController::class)->handleActionItemsForTable($table, $request),
+        );
     }
 
     /**
@@ -932,7 +1091,7 @@ final class PendingTableTest
         $registry = $this->app->make(TableRouteRegistry::class);
 
         try {
-            $endpoints = $registry->endpointsFor($table, $config, Request::create('/'));
+            $endpoints = $registry->endpointsFor($table, $config, $this->createSyntheticRequest('GET', '/'));
         } catch (Throwable) {
             return null;
         }
@@ -1008,6 +1167,8 @@ final class PendingTableTest
             ], 409);
         } catch (ValidationException|AuthorizationException|HttpExceptionInterface|TableQueryTimeoutException $e) {
             $response = $this->app->make(ExceptionHandler::class)->render($request, $e);
+        } catch (AiProposalException $e) {
+            $response = $e->render($request);
         } catch (InvalidScopeTokenException $e) {
             $response = new JsonResponse(['message' => $e->getMessage()], 403);
         }

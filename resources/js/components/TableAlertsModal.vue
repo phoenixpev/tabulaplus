@@ -30,22 +30,24 @@ import type {
     TableAlertsSchema,
 } from '../types/automations'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
-import type { SavedViewStateSchema } from '../types/wire'
+import type { AiAlertPrefill, SavedViewStateSchema } from '../types/wire'
+
+type AlertModalPrefill =
+    | {
+          savedViewId?: string | null | undefined
+      }
+    | (AiAlertPrefill & { savedViewId?: string | null | undefined })
 
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
     open: boolean
-    prefill?:
-        | {
-              savedViewId?: string | null | undefined
-          }
-        | null
-        | undefined
+    prefill?: AlertModalPrefill | null | undefined
     ui?: DataTableUiClasses | undefined
 }>()
 
 const emit = defineEmits<{
     close: []
+    'clear-prefill': []
 }>()
 
 const plugin = useTabulaContext()
@@ -56,6 +58,7 @@ const plusIcon = computed(() => resolveIcon('plus', plugin.icons))
 const pencilIcon = computed(() => resolveIcon('pencil', plugin.icons))
 const trashIcon = computed(() => resolveIcon('trash', plugin.icons))
 const chevronDownIcon = computed(() => resolveIcon('chevronDown', plugin.icons))
+const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 
 const dialogRef = useTemplateRef<HTMLElement>('alertsDialogEl')
 const automations = useTableAutomations(props.table)
@@ -63,7 +66,7 @@ const automations = useTableAutomations(props.table)
 useDialogFocusTrap(
     computed(() => props.open),
     dialogRef,
-    () => emit('close'),
+    () => onClose(),
 )
 
 const activeTab = shallowRef<'list' | 'form'>('list')
@@ -75,6 +78,7 @@ const statusMessage = shallowRef<string | null>(null)
 const localRecipientError = shallowRef<string | null>(null)
 const localNameError = shallowRef<string | null>(null)
 const localThresholdError = shallowRef<string | null>(null)
+const isPrefillBannerVisible = shallowRef(false)
 
 const formName = shallowRef('')
 const formSavedViewId = shallowRef<string>('')
@@ -187,36 +191,105 @@ const quotaDisplay = computed(() => {
     })
 })
 
-function resetForm(prefill?: { savedViewId?: string | null | undefined } | null): void {
+function isAiAlertPrefill(
+    prefill: AlertModalPrefill | null | undefined,
+): prefill is AiAlertPrefill & { savedViewId?: string | null | undefined } {
+    return Boolean(prefill && 'condition' in prefill && prefill.condition !== undefined)
+}
+
+function hasAlertPrefillValues(
+    prefill: AlertModalPrefill | null | undefined,
+): prefill is AlertModalPrefill {
+    if (!prefill) {
+        return false
+    }
+    return Boolean(
+        isAiAlertPrefill(prefill) ||
+            ('savedViewId' in prefill && prefill.savedViewId !== undefined),
+    )
+}
+
+function resetForm(prefill?: AlertModalPrefill | null): void {
     const cfg = alertConfig.value
+    const aiPrefill = isAiAlertPrefill(prefill) ? prefill : null
     editingAlertId.value = null
     originalSavedViewId.value = null
     editingOriginalState.value = null
     localRecipientError.value = null
     localNameError.value = null
     localThresholdError.value = null
+    isPrefillBannerVisible.value = aiPrefill !== null
     automations.clearErrors()
 
     const defaultViewId =
-        prefill?.savedViewId !== undefined
+        prefill && 'savedViewId' in prefill && prefill.savedViewId !== undefined
             ? (prefill.savedViewId ?? '')
             : (props.table.activeViewId.value ?? '')
 
-    formName.value = ''
     formSavedViewId.value = defaultViewId
-    formMetric.value = cfg.metrics[0]?.key ?? 'row_count'
-    formOperator.value = cfg.operators[0] ?? 'gt'
-    formThreshold.value = 10
-    formCooldownMinutes.value = Math.max(cfg.min_cooldown_minutes, cfg.default_cooldown_minutes)
-    formOnlyOnStateChange.value = true
-    formNotifyOnRecovery.value = false
-    formCadence.value = cfg.presets.includes('hourly')
-        ? { preset: 'hourly', hour: null, minute: 0, day_of_week: null, day_of_month: null }
-        : buildDefaultCadence(cfg.presets)
-    formTimezone.value = cfg.default_timezone || props.table.schema.value.timezone || 'UTC'
-    formChannel.value = cfg.channels[0]?.key ?? 'mail'
-    formRecipients.value = []
+
+    if (aiPrefill) {
+        formName.value = aiPrefill.name ?? ''
+        formMetric.value = cfg.metrics.some((m) => m.key === aiPrefill.condition.metric)
+            ? aiPrefill.condition.metric
+            : (cfg.metrics[0]?.key ?? 'row_count')
+        formOperator.value = cfg.operators.includes(aiPrefill.condition.operator)
+            ? aiPrefill.condition.operator
+            : (cfg.operators[0] ?? 'gt')
+        formThreshold.value = aiPrefill.condition.threshold
+        formCooldownMinutes.value = Math.min(
+            10080,
+            Math.max(cfg.min_cooldown_minutes, aiPrefill.condition.cooldown_minutes),
+        )
+        formOnlyOnStateChange.value = aiPrefill.condition.only_on_state_change
+        formNotifyOnRecovery.value =
+            cfg.allow_recovery_notification && Boolean(aiPrefill.condition.notify_on_recovery)
+
+        const preset = cfg.presets.includes(aiPrefill.cadence.preset)
+            ? aiPrefill.cadence.preset
+            : cfg.presets.includes('hourly')
+              ? 'hourly'
+              : (cfg.presets[0] ?? 'hourly')
+        formCadence.value = {
+            preset,
+            hour: aiPrefill.cadence.hour ?? (preset === 'hourly' ? null : 9),
+            minute: aiPrefill.cadence.minute ?? 0,
+            day_of_week: aiPrefill.cadence.day_of_week ?? 1,
+            day_of_month: aiPrefill.cadence.day_of_month ?? 1,
+        }
+        formTimezone.value =
+            aiPrefill.timezone || cfg.default_timezone || props.table.schema.value.timezone || 'UTC'
+        formChannel.value = cfg.channels.some((c) => c.key === aiPrefill.channel)
+            ? aiPrefill.channel
+            : (cfg.channels[0]?.key ?? 'mail')
+        formRecipients.value = aiPrefill.recipients.filter((r) => r !== 'self')
+    } else {
+        formName.value = ''
+        formMetric.value = cfg.metrics[0]?.key ?? 'row_count'
+        formOperator.value = cfg.operators[0] ?? 'gt'
+        formThreshold.value = 10
+        formCooldownMinutes.value = Math.max(cfg.min_cooldown_minutes, cfg.default_cooldown_minutes)
+        formOnlyOnStateChange.value = true
+        formNotifyOnRecovery.value = false
+        formCadence.value = cfg.presets.includes('hourly')
+            ? { preset: 'hourly', hour: null, minute: 0, day_of_week: null, day_of_month: null }
+            : buildDefaultCadence(cfg.presets)
+        formTimezone.value = cfg.default_timezone || props.table.schema.value.timezone || 'UTC'
+        formChannel.value = cfg.channels[0]?.key ?? 'mail'
+        formRecipients.value = []
+    }
     recipientDraft.value = ''
+}
+
+function onResetPrefill(): void {
+    resetForm(null)
+    emit('clear-prefill')
+}
+
+function onClose(): void {
+    isPrefillBannerVisible.value = false
+    emit('clear-prefill')
+    emit('close')
 }
 
 function showListTab(): void {
@@ -269,19 +342,29 @@ function startEdit(item: TableAlertRecordSchema): void {
 }
 
 watch(
-    () => props.open,
-    (isOpen) => {
+    [() => props.open, () => props.prefill],
+    ([isOpen, prefill], prev) => {
+        const wasOpen = prev?.[0] ?? false
+        const prevPrefill = prev?.[1] ?? null
         props.table.registerActiveOverlay('alerts-modal', isOpen)
-        if (isOpen) {
+        if (!isOpen) {
+            return
+        }
+        if (!wasOpen) {
             statusMessage.value = null
             void automations.fetchAlerts()
-            if (props.prefill && props.prefill.savedViewId !== undefined) {
-                resetForm(props.prefill)
+            if (hasAlertPrefillValues(prefill)) {
+                resetForm(prefill)
                 activeTab.value = 'form'
             } else {
                 resetForm(null)
                 activeTab.value = 'list'
             }
+            return
+        }
+        if (prefill !== prevPrefill && hasAlertPrefillValues(prefill)) {
+            resetForm(prefill)
+            activeTab.value = 'form'
         }
     },
     { immediate: true },
@@ -582,8 +665,8 @@ async function onDeleteAlert(id: string): Promise<void> {
         v-if="props.open"
         data-tabula-alerts-modal
         class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-        @click.self="emit('close')"
-        @keydown.escape.prevent.stop="emit('close')"
+        @click.self="onClose"
+        @keydown.escape.prevent.stop="onClose"
     >
         <div
             ref="alertsDialogEl"
@@ -616,7 +699,7 @@ async function onDeleteAlert(id: string): Promise<void> {
                     type="button"
                     :aria-label="translate(props.table.schema.value, plugin.t, 'accessibility.close_modal')"
                     class="inline-flex min-h-7 min-w-7 items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    @click="emit('close')"
+                    @click="onClose"
                 >
                     <component :is="closeIcon" class="h-4 w-4" />
                 </button>
@@ -902,6 +985,37 @@ async function onDeleteAlert(id: string): Promise<void> {
                 class="mt-4 space-y-4"
                 @submit.prevent="onSubmit"
             >
+                <div
+                    v-if="isPrefillBannerVisible"
+                    data-tabula-ai-prefill-banner
+                    role="status"
+                    class="rounded-md border border-tabula-accent/40 bg-tabula-accent/10 px-3 py-2 text-xs text-tabula-text"
+                >
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex items-center gap-1.5 font-medium">
+                            <component :is="sparklesIcon" class="h-3.5 w-3.5 shrink-0 text-tabula-accent" />
+                            <span>{{ translate(props.table.schema.value, plugin.t, 'ai.prefill_modal_banner') }}</span>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <button
+                                type="button"
+                                data-tabula-ai-prefill-reset
+                                class="inline-flex min-h-7 items-center rounded border border-tabula-border bg-tabula-surface px-2 py-0.5 text-[11px] font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                @click="onResetPrefill"
+                            >
+                                {{ translate(props.table.schema.value, plugin.t, 'ai.prefill_reset') }}
+                            </button>
+                            <button
+                                type="button"
+                                :aria-label="translate(props.table.schema.value, plugin.t, 'ai.dismiss')"
+                                class="inline-flex min-h-7 min-w-7 items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                @click="isPrefillBannerVisible = false"
+                            >
+                                <component :is="closeIcon" class="h-3.5 w-3.5" />
+                            </button>
+                        </div>
+                    </div>
+                </div>
                 <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div class="flex flex-col gap-1">
                         <label

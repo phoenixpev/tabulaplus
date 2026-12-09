@@ -24,6 +24,10 @@ import type {
     ActionExecutionResponse,
     BulkActionDryRunPayload,
     BulkActionDryRunResponse,
+    AiActionItemsRequestPayload,
+    AiActionItemsResponse,
+    AiActionProposalResponse,
+    AiActionProposeRequestPayload,
     BulkActionStatusResponse,
     ComponentInteractionResponse,
     DeleteFormulaColumnResponse,
@@ -130,6 +134,18 @@ export interface MockImportStatusCall {
     statusUrl: string
 }
 
+export interface MockAiProposeActionCall {
+    endpoint: string
+    payload: AiActionProposeRequestPayload
+    options?: Pick<WriteRequestOptions, 'signal'> | undefined
+}
+
+export interface MockAiActionItemsCall {
+    endpoint: string
+    payload: AiActionItemsRequestPayload
+    options?: Pick<WriteRequestOptions, 'signal'> | undefined
+}
+
 export type MockGetHandler<TRow extends TableRow = TableRow> = (
     call: MockGetCall,
 ) => TableRefreshPayload<TRow['cells'], TRow> | Promise<TableRefreshPayload<TRow['cells'], TRow>>
@@ -179,6 +195,14 @@ export type MockImportStatusHandler = (
     statusUrl: string,
 ) => ImportStatusResponse | Promise<ImportStatusResponse>
 
+export type MockAiProposeActionHandler = (
+    call: MockAiProposeActionCall,
+) => AiActionProposalResponse | Promise<AiActionProposalResponse>
+
+export type MockAiActionItemsHandler = (
+    call: MockAiActionItemsCall,
+) => AiActionItemsResponse | Promise<AiActionItemsResponse>
+
 export interface CreateMockTransportOptions<TRow extends TableRow = TableRow> {
     mode?: TransportMode | (string & {}) | undefined
     getHandler?: MockGetHandler<TRow> | undefined
@@ -193,6 +217,8 @@ export interface CreateMockTransportOptions<TRow extends TableRow = TableRow> {
     importPreviewHandler?: MockImportPreviewHandler | undefined
     importCommitHandler?: MockImportCommitHandler | undefined
     importStatusHandler?: MockImportStatusHandler | undefined
+    aiProposeActionHandler?: MockAiProposeActionHandler | undefined
+    aiActionItemsHandler?: MockAiActionItemsHandler | undefined
     filterOptionsHandler?:
         | ((
               endpoint: string,
@@ -221,6 +247,8 @@ export interface MockTableTransport<TRow extends TableRow = TableRow> extends Ta
     readonly importPreviewCalls: readonly MockImportPreviewCall[]
     readonly importCommitCalls: readonly MockImportCommitCall[]
     readonly importStatusCalls: readonly MockImportStatusCall[]
+    readonly aiProposeActionCalls: readonly MockAiProposeActionCall[]
+    readonly aiActionItemsCalls: readonly MockAiActionItemsCall[]
     readonly prefetchRowDetailsCalls: readonly string[]
     resetCalls(): void
     setGetHandler(handler: MockGetHandler<TRow> | undefined): void
@@ -235,6 +263,8 @@ export interface MockTableTransport<TRow extends TableRow = TableRow> extends Ta
     setImportPreviewHandler(handler: MockImportPreviewHandler | undefined): void
     setImportCommitHandler(handler: MockImportCommitHandler | undefined): void
     setImportStatusHandler(handler: MockImportStatusHandler | undefined): void
+    setAiProposeActionHandler(handler: MockAiProposeActionHandler | undefined): void
+    setAiActionItemsHandler(handler: MockAiActionItemsHandler | undefined): void
     enqueueGetResponse(response: TableRefreshPayload<TRow['cells'], TRow> | Error): void
     enqueueSetResponse(response: unknown | Error): void
     enqueueActionResponse(response: ActionExecutionResponse | Error): void
@@ -250,6 +280,8 @@ export interface MockTableTransport<TRow extends TableRow = TableRow> extends Ta
     enqueueImportPreviewResponse(response: ImportPreviewResponse | Error): void
     enqueueImportCommitResponse(response: ImportCommitResponse | Error): void
     enqueueImportStatusResponse(response: ImportStatusResponse | Error): void
+    enqueueAiProposeActionResponse(response: AiActionProposalResponse | Error): void
+    enqueueAiActionItemsResponse(response: AiActionItemsResponse | Error): void
 }
 
 function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -296,6 +328,8 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
     const importPreviewCalls: MockImportPreviewCall[] = []
     const importCommitCalls: MockImportCommitCall[] = []
     const importStatusCalls: MockImportStatusCall[] = []
+    const aiProposeActionCalls: MockAiProposeActionCall[] = []
+    const aiActionItemsCalls: MockAiActionItemsCall[] = []
     const prefetchRowDetailsCalls: string[] = []
     const mockSchedules: ScheduledReportRecordSchema[] = []
     const mockAlerts: TableAlertRecordSchema[] = []
@@ -313,6 +347,8 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
     const importPreviewQueue: Array<ImportPreviewResponse | Error> = []
     const importCommitQueue: Array<ImportCommitResponse | Error> = []
     const importStatusQueue: Array<ImportStatusResponse | Error> = []
+    const aiProposeActionQueue: Array<AiActionProposalResponse | Error> = []
+    const aiActionItemsQueue: Array<AiActionItemsResponse | Error> = []
 
     let activeGetHandler: MockGetHandler | undefined = options.getHandler
     let activeSetHandler: MockSetHandler | undefined = options.setHandler
@@ -328,6 +364,10 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
         options.importPreviewHandler
     let activeImportCommitHandler: MockImportCommitHandler | undefined = options.importCommitHandler
     let activeImportStatusHandler: MockImportStatusHandler | undefined = options.importStatusHandler
+    let activeAiProposeActionHandler: MockAiProposeActionHandler | undefined =
+        options.aiProposeActionHandler
+    let activeAiActionItemsHandler: MockAiActionItemsHandler | undefined =
+        options.aiActionItemsHandler
 
     const activeConnections = new Set<{
         refresh: (refreshOptions?: {
@@ -387,6 +427,8 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
         importPreviewCalls,
         importCommitCalls,
         importStatusCalls,
+        aiProposeActionCalls,
+        aiActionItemsCalls,
         prefetchRowDetailsCalls,
 
         resetCalls(): void {
@@ -405,6 +447,8 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             importPreviewCalls.length = 0
             importCommitCalls.length = 0
             importStatusCalls.length = 0
+            aiProposeActionCalls.length = 0
+            aiActionItemsCalls.length = 0
             prefetchRowDetailsCalls.length = 0
         },
 
@@ -454,6 +498,14 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
 
         setImportStatusHandler(handler: MockImportStatusHandler | undefined): void {
             activeImportStatusHandler = handler
+        },
+
+        setAiProposeActionHandler(handler: MockAiProposeActionHandler | undefined): void {
+            activeAiProposeActionHandler = handler
+        },
+
+        setAiActionItemsHandler(handler: MockAiActionItemsHandler | undefined): void {
+            activeAiActionItemsHandler = handler
         },
 
         enqueueGetResponse(response: TableRefreshPayload<TRow['cells'], TRow> | Error): void {
@@ -508,6 +560,14 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
 
         enqueueImportStatusResponse(response: ImportStatusResponse | Error): void {
             importStatusQueue.push(response)
+        },
+
+        enqueueAiProposeActionResponse(response: AiActionProposalResponse | Error): void {
+            aiProposeActionQueue.push(response)
+        },
+
+        enqueueAiActionItemsResponse(response: AiActionItemsResponse | Error): void {
+            aiActionItemsQueue.push(response)
         },
 
         connect<TBoundRow extends TableRow = TRow>(
@@ -879,10 +939,13 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             }
 
             if (payload.operation === 'create_snapshot') {
+                const snapshotId = `01JMOCKSNAP${String(setCalls.length).padStart(15, '0')}`
                 return {
                     ok: true,
-                    snapshot_id: `snap_${setCalls.length}`,
-                    url: `/tabula/test-table?tb_s=snap_${setCalls.length}`,
+                    snapshot_id: snapshotId,
+                    url: `/tabula/test-table?snapshot=${snapshotId}`,
+                    expires_at: '2026-12-23T01:15:50Z',
+                    ttl_days: 14,
                 } as TResponse
             }
 
@@ -1239,6 +1302,10 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
                 return response as TResponse
             }
 
+            if (payload.operation === 'audit_ai_brief_copy') {
+                return { ok: true } as TResponse
+            }
+
             const defaultResponse: ComponentInteractionResponse = {
                 ok: true,
                 status: 'success',
@@ -1592,6 +1659,144 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
                 skipped: 0,
                 error_report_url: null,
                 error: null,
+            }
+        },
+
+        async aiProposeAction(
+            endpoint: string,
+            payload: AiActionProposeRequestPayload,
+            writeOptions?: Pick<WriteRequestOptions, 'signal'>,
+        ): Promise<AiActionProposalResponse> {
+            const call: MockAiProposeActionCall = {
+                endpoint,
+                payload,
+                ...(writeOptions !== undefined ? { options: writeOptions } : {}),
+            }
+            aiProposeActionCalls.push(call)
+
+            if (writeOptions?.signal?.aborted) {
+                throw new DOMException('Aborted', 'AbortError')
+            }
+
+            if (aiProposeActionQueue.length > 0) {
+                const queued = aiProposeActionQueue.shift()
+                if (queued instanceof Error) {
+                    throw queued
+                }
+                if (queued !== undefined) {
+                    return await awaitWithAbort(Promise.resolve(queued), writeOptions?.signal)
+                }
+            }
+
+            if (activeAiProposeActionHandler !== undefined) {
+                return await awaitWithAbort(
+                    Promise.resolve(activeAiProposeActionHandler(call)),
+                    writeOptions?.signal,
+                )
+            }
+
+            return {
+                proposal_id: 'mock_ai_action_prop_1',
+                action_key: 'mock_action',
+                action_label: 'Mock Action',
+                action_description: null,
+                action_variant: 'default',
+                scope: 'bulk',
+                is_bulk_edit: false,
+                fields: [],
+                confirm: null,
+                target_mode: 'query',
+                selection_mode: 'matching',
+                explanation: 'Mock AI action proposal.',
+                confidence: 0.9,
+                ambiguities: [],
+                dropped_fields: [],
+                input_values: {},
+                checked_fields: [],
+                input_errors: {},
+                has_input_dependent_rules: false,
+                requires_danger_ack: false,
+                danger_confirm_phrase: null,
+                requires_row_choice: false,
+                can_execute: true,
+                will_queue: false,
+                eligible_count: 0,
+                skipped_count: 0,
+                skipped_reasons: [],
+                impacts: [],
+                warnings: [],
+                blockers: [],
+                affected_items: {
+                    columns: [],
+                    rows: [],
+                    meta: {
+                        page: payload.page ?? 1,
+                        per_page: payload.per_page ?? 25,
+                        total: 0,
+                        last_page: 1,
+                        search: '',
+                        has_more: false,
+                    },
+                },
+                ai_action_token: 'tb_ai_act_mock',
+                impact_token: null,
+                expires_at: '2026-12-09T02:00:00Z',
+                state_hash: 'mock_state_hash',
+            }
+        },
+
+        async aiActionItems(
+            endpoint: string,
+            payload: AiActionItemsRequestPayload,
+            writeOptions?: Pick<WriteRequestOptions, 'signal'>,
+        ): Promise<AiActionItemsResponse> {
+            const call: MockAiActionItemsCall = {
+                endpoint,
+                payload,
+                ...(writeOptions !== undefined ? { options: writeOptions } : {}),
+            }
+            aiActionItemsCalls.push(call)
+
+            if (writeOptions?.signal?.aborted) {
+                throw new DOMException('Aborted', 'AbortError')
+            }
+
+            if (aiActionItemsQueue.length > 0) {
+                const queued = aiActionItemsQueue.shift()
+                if (queued instanceof Error) {
+                    throw queued
+                }
+                if (queued !== undefined) {
+                    return await awaitWithAbort(Promise.resolve(queued), writeOptions?.signal)
+                }
+            }
+
+            if (activeAiActionItemsHandler !== undefined) {
+                return await awaitWithAbort(
+                    Promise.resolve(activeAiActionItemsHandler(call)),
+                    writeOptions?.signal,
+                )
+            }
+
+            return {
+                affected_items: {
+                    columns: [],
+                    rows: [],
+                    meta: {
+                        page: payload.page ?? 1,
+                        per_page: payload.per_page ?? 25,
+                        total: 0,
+                        last_page: 1,
+                        search: payload.search ?? '',
+                        has_more: false,
+                    },
+                },
+                ...(payload.refresh && payload.excluded_keys !== undefined
+                    ? { excluded_keys: [] }
+                    : {}),
+                ...(payload.refresh && payload.selected_row_key
+                    ? { selected_row_valid: false }
+                    : {}),
             }
         },
 

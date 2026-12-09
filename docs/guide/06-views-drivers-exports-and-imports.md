@@ -47,8 +47,10 @@ Publish the config file via `php artisan vendor:publish --tag=tabula-config`:
 | `tabula.generator.*` | `table_namespace: 'App\\Tables'`, `table_path: null` (`app_path('Tables')`), `model_paths: null` (`[app_path('Models')]`), `extra_sensitive_patterns: []`, `async_options_row_threshold: 50`, `default_per_page: 25`, `per_page_options: [10, 25, 50, 100]` | `tabula:generate` / `make:table --table=` schema scaffolder defaults |
 | `tabula.debug` | `false` (`TABULA_DEBUG`) | Emits `TableDebugFooter` query/timing telemetry |
 | `tabula.security.*` | `row_key_encoder: 'encrypted'`, `bind_row_keys_to_table: true`, `bind_row_keys_to_route_scope: true`, `bind_row_keys_to_user: false`, `encrypt_inertia_history: 'auto'` | HMAC-SIV row key scoping and Inertia history encryption |
-| `tabula.routing.*` | `middleware: ['web']`, `export_throttle: '10,1'`, `filter_options_throttle: '60,1'`, `action_preview_throttle: '30,1'` | Base route middleware and built-in rate limits |
+| `tabula.routing.*` | `middleware: ['web']`, `export_throttle: '10,1'`, `filter_options_throttle: '60,1'`, `action_preview_throttle: '30,1'`, `ai_throttle: '20,1'`, `ai_action_propose_throttle: 20`, `ai_action_items_throttle: 60`, `ai_approval_triage_throttle: null` | Base route middleware and built-in rate limits |
 | `tabula.approvals.*` | `enabled: false`, `store: 'null'` (`TABULA_APPROVAL_STORE`), `submission_driver: 'chain'` (`TABULA_APPROVAL_SUBMISSION_DRIVER`), `retention_days: null`, `role_checker: null` | Multi-stage approval store (`null`, `database`, `json_column`), submission driver (`chain`, `status`, `callback`, `null`), retention, and custom role checker |
+| `tabula.ai.*` | `driver: 'null'` (`TABULA_AI_DRIVER`), `expose_error_details: false` (`TABULA_AI_EXPOSE_ERROR_DETAILS`), `max_prompt_length: 500`, `max_quick_create_snippet_length: 2000`, `max_output_tokens: 1024`, `multi_turn_max_turns: 5`, `max_pin_rows: 10`, `max_compare_rows: 4`, `batch_edit_max_changes: null`, `cache_store: null`, `cache_ttl_seconds: 300`, `summary_cache_ttl_seconds: 120`, `quick_create_cache_ttl_seconds: 0`, `outlier_cache_ttl_seconds: 120`, `outlier_max_execution_ms: 3000`, `what_if_cache_ttl_seconds: 120`, `what_if_max_rows: 25000`, `formula_preview_rows: 5` (`TABULA_AI_FORMULA_PREVIEW_ROWS`), `diagnostics_cache_ttl_seconds: 60`, `diagnostics_max_execution_ms: 3000`, `daily_limit: null`, `multi_language: false`, `response_locale_mode: 'table_locale'`, `allowed_response_locales: []`, `actions.*` (`ttl_seconds: 300`, `default_per_page: 25`, `max_per_page: 100`, `max_affected_rows: 2000`, `hard_max_affected_rows: 10000`, `max_preview_columns: 6`, `max_row_candidates: 200`, `require_typed_confirm_for_danger: true`, `read_only_transaction: true`), `row_drill_down_candidate_limit: 10`, `approval_triage` (`cache_ttl_seconds: 60`, `handoff_ttl_seconds: 300`, `due_soon_hours: 24`, `max_scan_rows: 2000`, `hard_max_scan_rows: 10000`, `read_only_transaction: true`), `voice_max_duration_seconds: 30`, `prompt_library` (`driver: 'null'`, `allow_shared_prompts: false`, `max_prompts_per_user_per_table: 25`, `max_shared_prompts_per_table: 50`), `drivers.null`, `drivers.array`, `drivers.gemini` (`GEMINI_API_KEY`, `GEMINI_MODEL: 'gemini-3.5-flash-lite'`, `GEMINI_BASE_URL`, `GEMINI_NAME`, `GEMINI_PROJECT_NAME`, `GEMINI_PROJECT_NUMBER`, `TABULA_AI_GEMINI_TIMEOUT: 20`, `TABULA_AI_GEMINI_CONNECT_TIMEOUT: 5`, `TABULA_AI_GEMINI_TEMPERATURE: 0.1`, `TABULA_AI_GEMINI_MAX_OUTPUT_TOKENS: 2048`) | Opt-in schema-constrained AI assistant adapter (`'null'`, `'array'`, `'gemini'`, or custom via `Tabula::extendAiDriver()`), column visibility/layout, row pinning & comparison, confirmed actions, batch cell edit staging, conditional formatting, safe formula columns, multi-turn context bounds, quick-create/outlier/what-if caps, multi-language reply policy, row drill-down, approval triage, diagnostics, voice duration, and prompt library defaults |
+| `tabula.ai.token_budgets.*` | `enabled: false` (`TABULA_AI_TOKEN_BUDGETS_ENABLED`), `store: 'cache'` (`TABULA_AI_TOKEN_BUDGET_STORE`), `timezone: 'UTC'` (`TABULA_AI_TOKEN_BUDGET_TIMEZONE`), `limits` (`TABULA_AI_USER_DAILY_TOKENS`, `TABULA_AI_USER_MONTHLY_TOKENS`, `TABULA_AI_TENANT_DAILY_TOKENS`, `TABULA_AI_TENANT_MONTHLY_TOKENS` — all `null`), `warning_threshold_percent: 80`, `reserve_estimated_tokens: true`, `min_reserve_tokens: 256`, `reservation_ttl_seconds: 120`, `chars_per_token: 4`, `weighting` (`mode: 'total'`, `input_weight: 1.0`, `output_weight: 1.0`, `thought_weight: 1.0`, `cached_weight: 0.25`), `missing_tenant_behavior: 'reject'`, `tenant_resolver: null`, `stores.cache` (`prefix: 'tabula:ai:budget'`, `lock_seconds: 10`, `lock_wait_seconds: 3`), `stores.database` (`table: 'tabula_ai_token_usage'`, `retention_days: 90`) | Opt-in per-user & per-tenant AI token budget caps, pre-flight reservations, weighting, and usage metering stores (`'cache'`, `'database'`, `'array'`, `'null'`, or custom via `Tabula::extendAiTokenBudgetStore()`) |
 
 </details>
 
@@ -117,7 +119,10 @@ $config
 
 ### 3. Shareable Snapshots (`ShareableSnapshot`)
 
-Enable `$config->shareableSnapshots(enabled: true, ttlDays: 30)` to let users mint short `?snapshot=<ulid>` URLs via `create_snapshot` (`POST {uri}/set`), stored in cache or `tabula_shareable_snapshots` (`tabula.snapshots.driver`).
+Enable `$config->shareableSnapshots(enabled: true, ttlDays: 30, authorize: fn (Request $req): bool => ...)` to let users mint short `?snapshot=<ulid>` URLs via `create_snapshot` (`POST {uri}/set`, supporting `source: 'views_bar' | 'ai_brief'` and returning `snapshot_id`, `url`, `expires_at`, and `ttl_days`), stored in cache or `tabula_shareable_snapshots` (`tabula.snapshots.driver`).
+
+- **Gating & Authorization:** `TablePayloadSerializer` enables `capabilities.shareable_snapshots` only when `$config->allowsShareableSnapshots()`, `PolicyResolver::authorizeShareableSnapshot()` passes (explicit `$authorize` closure, or `createSnapshot` policy/Gate ability when `$config->usesPolicy()`), and `SnapshotManager::isStoreAvailable()` confirms the configured driver is usable.
+- **State Preservation & Audit:** `SavedViewData::sanitizeState()` preserves validated `date_start`, `date_end` (with `date_end >= date_start`), and `date_period` alongside columns, filters, search, tabs, presets, grouping, and view mode. When `tabula.observability.events` is `true`, creating a snapshot dispatches `Tabula\Events\TableSnapshotCreated` (`snapshotId`, `source`, `expiresAt`, `tenantScope`, `actorId`).
 
 ---
 
@@ -168,6 +173,14 @@ Self-service scheduled reports and threshold alerts are opt-in (`'null'` drivers
 
 </details>
 
+<details>
+<summary>Optional database tables for saved AI prompt templates &amp; durable AI token budgets</summary>
+
+- **AI Prompt Library (`tabula_ai_prompt_templates`):** Code-defined `AiConfig::prompts([...])` and the `'array'`/`'cache'` `AiPromptLibraryStore` drivers require zero migrations. If you opt into `tabula.ai.prompt_library.driver = 'database'` (or `$ai->promptLibraryStore('database')`), publish the optional migration separately via `php artisan vendor:publish --tag=tabula-ai-prompt-library-migrations`.
+- **AI token usage & budgets (`tabula_ai_token_usage`):** The default `'cache'` store requires zero migrations. If you choose `'database'` (`TABULA_AI_TOKEN_BUDGET_STORE=database` or `$budget->store('database')`), publish the optional migration separately with `php artisan vendor:publish --tag=tabula-ai-token-budgets-migration` and migrate `tabula_ai_token_usage` (`ulid('id')`, `scope_type`, `subject_key`, `tenant_id`, `actor_id`, `window_type`, `window_key`, `window_resets_at`, `billable_tokens`, `reserved_tokens`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `thought_tokens`, `cached_tokens`, `request_count`, `json('active_reservations')`, `threshold_notified_percent`, `threshold_notified_at`; unique index on `(scope_type, subject_key, window_type, window_key)`).
+
+</details>
+
 ---
 
 ## Multi-Table Namespacing & Linked Tables
@@ -176,7 +189,7 @@ When rendering multiple tables on one page, namespace URL query keys and coordin
 
 - **URL Namespacing:** Set `$config->urlParamPrefix('orders')` (or chain `$ordersTable->withUrlPrefix('orders')`). `UrlStateCoordinator` reads/writes `?orders[page]=2&orders[filters][status]=pending` without colliding across sibling `<DataTable>` instances.
 - **Federated Search:** Use `useFederatedTableSearch(['orders', 'invoices'])` (backed by `tableSearchCoordinator`) to broadcast a single global search input across registered tables and display per-table hit counts.
-- **Master-Detail Linking (`tableLinkBus`):** `useServerTable()` automatically publishes the active selected/focused row on any table to `tableLinkBus.publish(tableName, row)`. Configure `linked_from` (`LinkedFromSchema`) on a child table schema (`{ source_table: 'orders', target_filter: 'order_id', source_key: 'id', empty_behavior: 'show_empty' }`), or subscribe directly with `useTableLinkBus().getSelection('orders')`, so selecting an Order filters the child Invoices table automatically.
+- **Master-Detail Linking (`tableLinkBus`):** `useServerTable()` automatically publishes the active selected/focused row on any table to `tableLinkBus.publish(tableName, row)`. Configure `linked_from` (`LinkedFromSchema`) on a child table schema (`{ source_table: 'orders', target_filter: 'order_id', source_key: 'id', empty_behavior: 'show_empty' }`), or subscribe directly with `useTableLinkBus().getSelection('orders')`, so selecting an Order filters the child Invoices table automatically. `tableLinkBus` also exposes `getLinkedTargets(sourceTable)`, `getCurrentSelection(tableName)`, and `restoreSelection(tableName, selection)` for automatic target discovery and undo in AI `rowDrillDown()`.
 
 ---
 
@@ -460,7 +473,7 @@ public function import(): ?ImportConfig
 
 ## Pruning Temporary Artifacts (`tabula:prune`)
 
-Schedule daily cleanup of expired snapshots, temporary import previews/error CSVs, queued export files, completed bulk batch status records, export governance artifacts (expired approvals, quota event windows, and audit records older than `tabula.exports.governance.audit_retention_days`), aged `tabula_alert_runs` entries (older than `tabula.alerts.run_history_retention_days`, default `30` days), and aged terminal approval requests (when `tabula.approvals.retention_days` is set; missing optional tables are skipped safely):
+Schedule daily cleanup of expired snapshots, temporary import previews/error CSVs, queued export files, completed bulk batch status records, export governance artifacts (expired approvals, quota event windows, and audit records older than `tabula.exports.governance.audit_retention_days`), aged `tabula_alert_runs` entries (older than `tabula.alerts.run_history_retention_days`, default `30` days), aged terminal approval requests (when `tabula.approvals.retention_days` is set), and expired `tabula_ai_token_usage` rows (older than `tabula.ai.token_budgets.stores.database.retention_days`, default `90`, when using the `'database'` store; missing optional tables are skipped safely):
 
 ```bash
 php artisan tabula:prune

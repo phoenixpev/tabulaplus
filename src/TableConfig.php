@@ -15,6 +15,7 @@ use InvalidArgumentException;
 use ReflectionEnum;
 use ReflectionNamedType;
 use Tabula\Actions\SelectionConfig;
+use Tabula\Ai\AiConfig;
 use Tabula\Columns\ColumnSet;
 use Tabula\Contracts\CustomFieldProvider;
 use Tabula\Contracts\TablePlugin;
@@ -97,6 +98,8 @@ class TableConfig
 
     private bool $densityToggle = true;
 
+    private bool $wrapToggle = true;
+
     private bool $keyboardNavigation;
 
     private TabCountMode $tabCountsMode;
@@ -151,6 +154,9 @@ class TableConfig
     private bool $shareableSnapshots = false;
 
     private int $shareableSnapshotTtlDays;
+
+    /** @var (Closure(Request): bool)|null */
+    private ?Closure $shareableSnapshotAuthorize = null;
 
     private ?Closure $manageLockedViews = null;
 
@@ -297,6 +303,19 @@ class TableConfig
 
     private bool|Closure $formattingAuthorize = true;
 
+    private ?AiConfig $aiConfig = null;
+
+    private bool $rowComparison = false;
+
+    private int $compareMinRows = 2;
+
+    private int $compareMaxRows = 4;
+
+    /** @var list<string>|null */
+    private ?array $compareColumns = null;
+
+    private bool $compareHighlightDifferencesOnly = false;
+
     public function __construct()
     {
         $config = ContainerConfig::config();
@@ -346,6 +365,9 @@ class TableConfig
         if ($this->virtualized) {
             $this->paginationMode = PaginationMode::None;
         }
+
+        $configuredMaxCompare = $this->configInt($config, 'tabula.ai.max_compare_rows', 4);
+        $this->compareMaxRows = max($this->compareMinRows, min(AiConfig::HARD_MAX_COMPARE_ROWS, $configuredMaxCompare));
     }
 
     public static function make(): self
@@ -672,6 +694,18 @@ class TableConfig
     public function allowsDensityToggle(): bool
     {
         return $this->densityToggle;
+    }
+
+    public function allowWrapToggle(bool $enabled = true): self
+    {
+        $this->wrapToggle = $enabled;
+
+        return $this;
+    }
+
+    public function allowsWrapToggle(): bool
+    {
+        return $this->wrapToggle;
     }
 
     public function keyboardNavigation(bool $enabled = true): self
@@ -1042,10 +1076,17 @@ class TableConfig
         return $this->filterLayout;
     }
 
-    public function shareableSnapshots(bool $enabled = true, int $ttlDays = 30): self
-    {
+    /**
+     * @param  (Closure(Request): bool)|null  $authorize
+     */
+    public function shareableSnapshots(
+        bool $enabled = true,
+        int $ttlDays = 30,
+        ?Closure $authorize = null,
+    ): self {
         $this->shareableSnapshots = $enabled;
         $this->shareableSnapshotTtlDays = max(1, $ttlDays);
+        $this->shareableSnapshotAuthorize = $authorize;
 
         return $this;
     }
@@ -1058,6 +1099,14 @@ class TableConfig
     public function getShareableSnapshotTtlDays(): int
     {
         return $this->shareableSnapshotTtlDays;
+    }
+
+    /**
+     * @return (Closure(Request): bool)|null
+     */
+    public function getShareableSnapshotAuthorize(): ?Closure
+    {
+        return $this->shareableSnapshotAuthorize;
     }
 
     public function manageLockedViews(Closure $authorize): self
@@ -1635,6 +1684,33 @@ class TableConfig
         return $this;
     }
 
+    public function ai(AiConfig|Closure|bool $config = true): self
+    {
+        if ($config === false) {
+            $this->aiConfig = null;
+
+            return $this;
+        }
+
+        if ($config === true) {
+            $this->aiConfig = AiConfig::make();
+
+            return $this;
+        }
+
+        if ($config instanceof Closure) {
+            $ai = $this->aiConfig ?? AiConfig::make();
+            $config($ai);
+            $this->aiConfig = $ai;
+
+            return $this;
+        }
+
+        $this->aiConfig = $config;
+
+        return $this;
+    }
+
     public function allowConditionalFormatting(
         bool $enabled = true,
         ?int $maxRules = null,
@@ -1676,6 +1752,45 @@ class TableConfig
         $this->formattingAllowCuratedPalette = $allowCuratedPalette;
         $this->formattingAllowExportStyling = $allowExportStyling;
         $this->formattingAuthorize = $authorize;
+
+        return $this;
+    }
+
+    public function getAiConfig(): ?AiConfig
+    {
+        return $this->aiConfig;
+    }
+
+    /**
+     * @param  list<string>|null  $columns
+     */
+    public function allowRowComparison(
+        bool $enabled = true,
+        int $minRows = 2,
+        ?int $maxRows = null,
+        ?array $columns = null,
+        bool $highlightDifferencesOnly = false,
+    ): self {
+        $this->rowComparison = $enabled;
+        $this->compareMinRows = max(2, $minRows);
+
+        $defaultMax = ContainerConfig::int('tabula.ai.max_compare_rows', 4);
+        $resolvedMax = $maxRows ?? $defaultMax;
+        $this->compareMaxRows = max(
+            $this->compareMinRows,
+            min(AiConfig::HARD_MAX_COMPARE_ROWS, $resolvedMax),
+        );
+
+        if ($columns !== null) {
+            $this->compareColumns = array_values(array_unique(array_filter(
+                array_map(static fn (mixed $col): string => trim((string) $col), $columns),
+                static fn (string $col): bool => $col !== '',
+            )));
+        } else {
+            $this->compareColumns = null;
+        }
+
+        $this->compareHighlightDifferencesOnly = $highlightDifferencesOnly;
 
         return $this;
     }
@@ -1774,6 +1889,34 @@ class TableConfig
     public function allowsFormattingExportStyling(): bool
     {
         return $this->formattingAllowExportStyling;
+    }
+
+    public function allowsRowComparison(): bool
+    {
+        return $this->rowComparison;
+    }
+
+    public function getCompareMinRows(): int
+    {
+        return $this->compareMinRows;
+    }
+
+    public function getCompareMaxRows(): int
+    {
+        return $this->compareMaxRows;
+    }
+
+    /**
+     * @return list<string>|null
+     */
+    public function getCompareColumns(): ?array
+    {
+        return $this->compareColumns;
+    }
+
+    public function compareHighlightsDifferencesOnly(): bool
+    {
+        return $this->compareHighlightDifferencesOnly;
     }
 
     private function configString(?ConfigRepository $config, string $key, string $default): string

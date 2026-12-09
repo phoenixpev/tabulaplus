@@ -87,7 +87,10 @@ export const defaultIcons: Record<
     | 'sparkles'
     | 'barChart'
     | 'command'
-    | 'bell',
+    | 'bell'
+    | 'scale'
+    | 'microphone'
+    | 'stop',
     Component
 > = {
     sortAsc: /*#__PURE__*/ createSvgIcon('SortAsc', [{ tag: 'path', attrs: { d: 'M10 15V5m0 0l-4 4m4-4l4 4' } }]),
@@ -272,6 +275,18 @@ export const defaultIcons: Record<
     bell: /*#__PURE__*/ createSvgIcon('Bell', [
         { tag: 'path', attrs: { d: 'M15 13.5H5l1.2-1.8V8.5a3.8 3.8 0 017.6 0v3.2l1.2 1.8z' } },
         { tag: 'path', attrs: { d: 'M8.5 13.5a1.5 1.5 0 003 0' } },
+    ]),
+    scale: /*#__PURE__*/ createSvgIcon('Scale', [
+        { tag: 'path', attrs: { d: 'M10 3.5v13M6.5 16.5h7M4.5 6.5h11' } },
+        { tag: 'path', attrs: { d: 'M4.5 6.5L2.5 11a2 2 0 004 0l-2-4.5z' } },
+        { tag: 'path', attrs: { d: 'M15.5 6.5L13.5 11a2 2 0 004 0l-2-4.5z' } },
+    ]),
+    microphone: /*#__PURE__*/ createSvgIcon('Microphone', [
+        { tag: 'rect', attrs: { x: '7.5', y: '3', width: '5', height: '8.5', rx: '2.5' } },
+        { tag: 'path', attrs: { d: 'M5 10a5 5 0 0010 0M10 15v2.5M7.5 17.5h5' } },
+    ]),
+    stop: /*#__PURE__*/ createSvgIcon('Stop', [
+        { tag: 'rect', attrs: { x: '5.5', y: '5.5', width: '9', height: '9', rx: '1.5' } },
     ]),
 }
 

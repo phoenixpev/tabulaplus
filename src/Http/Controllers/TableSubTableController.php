@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tabula\Http\Controllers;
 
+use Illuminate\Container\Container;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -29,6 +30,7 @@ final class TableSubTableController
         private readonly TableRowDetailController $rowDetailController,
         private readonly ?TableLockController $lockController = null,
         private readonly ?TableTreeChildrenController $treeChildrenController = null,
+        private readonly ?TableAiController $aiController = null,
     ) {}
 
     public function get(Request $request): Response
@@ -156,6 +158,163 @@ final class TableSubTableController
             },
             checkContract: false,
         );
+    }
+
+    public function aiQuery(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleQueryForTable($table, $request),
+        );
+    }
+
+    public function aiChartResolve(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleResolveChartForTable($table, $request),
+        );
+    }
+
+    public function aiSummarize(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleSummarizeForTable($table, $request),
+        );
+    }
+
+    public function aiImportAssist(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleImportAssistForTable($table, $request),
+        );
+    }
+
+    public function aiActionPropose(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleProposeActionForTable($table, $request),
+        );
+    }
+
+    public function aiActionItems(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleActionItemsForTable($table, $request),
+        );
+    }
+
+    public function aiBatchEdits(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleBatchEditsForTable($table, $request),
+        );
+    }
+
+    public function aiConditionalFormatting(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleConditionalFormattingForTable($table, $request),
+        );
+    }
+
+    public function aiFormula(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleFormulaForTable($table, $request),
+        );
+    }
+
+    public function aiSavedViews(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleSavedViewsForTable($table, $request),
+        );
+    }
+
+    public function aiQuickCreate(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleQuickCreateForTable($table, $request),
+        );
+    }
+
+    public function aiInvestigate(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleInvestigateForTable($table, $request),
+        );
+    }
+
+    public function aiWhatIf(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleWhatIfForTable($table, $request),
+        );
+    }
+
+    public function aiApprovalTriage(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleApprovalTriageForTable($table, $request),
+        );
+    }
+
+    public function aiDiagnose(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleDiagnoseForTable($table, $request),
+        );
+    }
+
+    public function aiPromptsIndex(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleListPromptsForTable($table, $request),
+        );
+    }
+
+    public function aiPromptsStore(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleStorePromptForTable($table, $request),
+        );
+    }
+
+    public function aiPromptsUpdate(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleUpdatePromptForTable($table, $request),
+        );
+    }
+
+    public function aiPromptsDestroy(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleDestroyPromptForTable($table, $request),
+        );
+    }
+
+    private function resolveAiController(): TableAiController
+    {
+        return $this->aiController ?? Container::getInstance()->make(TableAiController::class);
     }
 
     /**

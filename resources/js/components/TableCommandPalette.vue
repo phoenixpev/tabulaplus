@@ -12,6 +12,7 @@ interface CommandItem {
     category: string
     label: string
     keywords: string
+    badges?: readonly string[] | undefined
     execute: () => void | Promise<void>
 }
 
@@ -26,12 +27,26 @@ const emit = defineEmits<{
     'open-export': []
     'open-import': []
     'open-formatting': []
+    'open-ai-query': [prompt?: string]
+    'open-ai-action': []
+    'open-ai-summary': []
+    'open-ai-batch-edits': []
+    'open-ai-formatting': []
+    'open-ai-formula': []
+    'open-ai-saved-view': []
+    'open-ai-quick-create': []
+    'open-ai-investigate': []
+    'open-ai-what-if': []
+    'open-ai-triage': []
+    'open-ai-diagnose': []
+    'open-ai-prompt': [templateId: string]
 }>()
 
 const plugin = useTabulaContext()
 const commandIcon = computed(() => resolveIcon('command', plugin.icons))
 const searchIcon = computed(() => resolveIcon('search', plugin.icons))
 const closeIcon = computed(() => resolveIcon('x', plugin.icons))
+const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 
 const panelRef = useTemplateRef<HTMLElement>('panelEl')
 const searchQuery = shallowRef('')
@@ -50,6 +65,9 @@ watch(
         if (isOpen) {
             searchQuery.value = ''
             activeIndex.value = 0
+            if (props.table.ai?.canPromptLibrary.value) {
+                void props.table.ai.loadPromptLibrary()
+            }
         }
     },
     { immediate: true },
@@ -57,6 +75,20 @@ watch(
 
 onScopeDispose(() => {
     props.table.registerActiveOverlay('command-palette', false)
+})
+
+const canOpenAiBar = computed<boolean>(() => {
+    const ai = props.table.ai
+    if (!ai) {
+        return false
+    }
+    return Boolean(
+        ai.canQuery.value ||
+            ai.canRowDrillDown.value ||
+            ai.canExportPrefill.value ||
+            ai.canSchedulePrefill.value ||
+            ai.canAlertPrefill.value,
+    )
 })
 
 const allCommands = computed<CommandItem[]>(() => {
@@ -237,6 +269,181 @@ const allCommands = computed<CommandItem[]>(() => {
         })
     }
 
+    if (canOpenAiBar.value) {
+        list.push({
+            id: 'ai:query',
+            category: 'AI',
+            label: props.table.ai?.canQuery.value
+                ? 'Ask AI to filter this table'
+                : 'Ask AI assistant',
+            keywords: 'ai ask natural language filter sort query export schedule alert',
+            execute: () => emit('open-ai-query'),
+        })
+    }
+
+    if (props.table.ai?.canPinRows.value) {
+        list.push({
+            id: 'ai:pin-rows',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.pin_rows_command_label'),
+            keywords: 'ai pin unpin rows top bottom sticky',
+            execute: () => emit('open-ai-query'),
+        })
+    }
+
+    if (props.table.ai?.canRowDrillDown?.value) {
+        list.push({
+            id: 'ai:row-drill-down',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.drill_down_command_label'),
+            keywords: 'ai row detail subtable drill down focus linked table inspect open',
+            execute: () => emit('open-ai-query'),
+        })
+    }
+
+    if (props.table.ai?.canCompareRows.value) {
+        list.push({
+            id: 'ai:compare-rows',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.compare_rows_command_label'),
+            keywords: 'ai compare rows diff side by side',
+            execute: () => emit('open-ai-query'),
+        })
+    }
+
+    if (props.table.ai?.canProposeAction.value) {
+        list.push({
+            id: 'ai:action',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.actions.propose_mode'),
+            keywords: 'ai action propose bulk row confirm',
+            execute: () => emit('open-ai-action'),
+        })
+    }
+    if (props.table.ai?.canSummarize.value) {
+        list.push({
+            id: 'ai:summarize',
+            category: 'AI',
+            label: 'Summarize current view with AI',
+            keywords: 'ai summarize summary aggregates insights anomalies',
+            execute: () => emit('open-ai-summary'),
+        })
+    }
+
+    if (props.table.ai?.canBatchEdit.value) {
+        list.push({
+            id: 'ai:batch_edits',
+            category: 'AI',
+            label: 'Stage batch cell edits with AI',
+            keywords: 'ai batch edit stage bulk update cells',
+            execute: () => emit('open-ai-batch-edits'),
+        })
+    }
+
+    if (props.table.ai?.canFormatRules.value) {
+        list.push({
+            id: 'ai:conditional-formatting',
+            category: 'AI',
+            label: 'Generate conditional formatting rules with AI',
+            keywords: 'ai conditional formatting highlight color style rules',
+            execute: () => emit('open-ai-formatting'),
+        })
+    }
+
+    if (props.table.ai?.canAuthorFormula.value) {
+        list.push({
+            id: 'ai:formula',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.mode_formula'),
+            keywords: 'ai formula column calculate expression derived',
+            execute: () => emit('open-ai-formula'),
+        })
+    }
+
+    if (props.table.ai?.canSavedViews.value) {
+        list.push({
+            id: 'ai:saved_view',
+            category: 'AI',
+            label: 'Create or update a saved view with AI',
+            keywords: 'ai saved view create update layout columns',
+            execute: () => emit('open-ai-saved-view'),
+        })
+    }
+
+    if (props.table.ai?.canQuickCreatePrefill.value) {
+        list.push({
+            id: 'ai:quick-create',
+            category: 'AI',
+            label: 'Draft new row with AI',
+            keywords: 'ai quick create draft prefill extract snippet new row',
+            execute: () => emit('open-ai-quick-create'),
+        })
+    }
+
+    if (props.table.ai?.canInvestigateOutliers.value) {
+        list.push({
+            id: 'ai:investigate',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.investigate_outliers_label'),
+            keywords: 'ai investigate outliers anomalies data quality diagnostics',
+            execute: () => emit('open-ai-investigate'),
+        })
+    }
+
+    if (props.table.ai?.canWhatIfSimulation.value) {
+        list.push({
+            id: 'ai:what-if',
+            category: 'AI',
+            label: 'Run AI What-If simulation',
+            keywords: 'ai what if simulate impact forecast discount markup scenario',
+            execute: () => emit('open-ai-what-if'),
+        })
+    }
+
+    if (props.table.ai?.canTriageApprovals.value) {
+        list.push({
+            id: 'ai:approval-triage',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.triage_command_label'),
+            keywords: 'ai approval triage queue pending sla overdue maker checker',
+            execute: () => emit('open-ai-triage'),
+        })
+    }
+
+    if (props.table.ai?.canDiagnose.value) {
+        list.push({
+            id: 'ai:diagnose',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.diagnose_command_label'),
+            keywords: 'ai diagnose missing disabled blocked why record action',
+            execute: () => emit('open-ai-diagnose'),
+        })
+    }
+
+    if (props.table.ai?.canPromptLibrary.value) {
+        for (const tpl of props.table.ai.promptTemplates.value) {
+            const badges: string[] = []
+            if (tpl.parameters.length > 0) {
+                badges.push(
+                    translate(schema, plugin.t, 'ai.prompts_inputs_count', {
+                        count: tpl.parameters.length,
+                    }),
+                )
+            }
+            if (tpl.scope === 'team') {
+                badges.push(translate(schema, plugin.t, 'ai.prompts_scope_team'))
+            }
+            list.push({
+                id: `ai-prompt:${tpl.id}`,
+                category: tpl.category ? `AI Prompt · ${tpl.category}` : 'AI Prompt',
+                label: tpl.title,
+                keywords: `ai prompt shortcut ${tpl.scope} ${tpl.target} ${tpl.category ?? ''} ${tpl.title} ${tpl.description ?? ''} ${tpl.template} ${tpl.parameters.map((p) => p.key).join(' ')}`,
+                badges,
+                execute: () => emit('open-ai-prompt', tpl.id),
+            })
+        }
+    }
+
     return list
 })
 
@@ -253,6 +460,13 @@ const filteredCommands = computed<CommandItem[]>(() => {
     )
 })
 
+const canAiAskFallback = computed<boolean>(
+    () =>
+        Boolean(props.table.ai?.canOpenAssistant?.value ?? props.table.ai?.canQuery.value) &&
+        searchQuery.value.trim() !== '' &&
+        filteredCommands.value.length === 0,
+)
+
 watch(filteredCommands, (next) => {
     if (next.length === 0) {
         activeIndex.value = 0
@@ -264,6 +478,15 @@ watch(filteredCommands, (next) => {
 async function runCommand(item: CommandItem): Promise<void> {
     emit('close')
     await item.execute()
+}
+
+function runAiFallback(): void {
+    const promptText = searchQuery.value.trim()
+    if (promptText === '') {
+        return
+    }
+    emit('close')
+    emit('open-ai-query', promptText)
 }
 
 function onInputKeydown(event: KeyboardEvent): void {
@@ -285,6 +508,11 @@ function onInputKeydown(event: KeyboardEvent): void {
         return
     }
     if (event.key === 'Enter') {
+        if (canAiAskFallback.value) {
+            event.preventDefault()
+            runAiFallback()
+            return
+        }
         const selected = filteredCommands.value[activeIndex.value]
         if (selected) {
             event.preventDefault()
@@ -350,8 +578,26 @@ function onSearchInput(event: Event): void {
                 aria-label="Commands"
                 class="max-h-72 overflow-y-auto p-1.5"
             >
+                <button
+                    v-if="canAiAskFallback"
+                    type="button"
+                    role="option"
+                    aria-selected="true"
+                    data-tabula-command-item="ai:ask-fallback"
+                    class="flex w-full items-center justify-between gap-3 rounded-md bg-tabula-accent/15 px-3 py-2 text-start text-xs text-tabula-accent transition-colors"
+                    @click="runAiFallback"
+                >
+                    <span class="flex min-w-0 items-center gap-2 font-medium">
+                        <component :is="sparklesIcon" class="h-3.5 w-3.5 shrink-0" />
+                        <span class="truncate">Ask AI: "{{ searchQuery.trim() }}"</span>
+                    </span>
+                    <span class="shrink-0 rounded bg-tabula-surface px-1.5 py-0.5 text-[10px] font-medium text-tabula-accent">
+                        AI
+                    </span>
+                </button>
+
                 <p
-                    v-if="filteredCommands.length === 0"
+                    v-else-if="filteredCommands.length === 0"
                     class="px-3 py-6 text-center text-xs text-tabula-muted"
                 >
                     {{ translate(props.table.schema.value, plugin.t, 'command_palette.no_results') }}
@@ -377,8 +623,17 @@ function onSearchInput(event: Event): void {
                         <component :is="commandIcon" class="h-3.5 w-3.5 shrink-0 text-tabula-muted" />
                         <span class="truncate">{{ item.label }}</span>
                     </span>
-                    <span class="shrink-0 rounded bg-tabula-surface-subtle px-1.5 py-0.5 text-[10px] font-medium text-tabula-muted">
-                        {{ item.category }}
+                    <span class="flex shrink-0 items-center gap-1">
+                        <span
+                            v-for="badge in item.badges ?? []"
+                            :key="badge"
+                            class="rounded bg-tabula-surface px-1.5 py-0.5 text-[10px] font-medium text-tabula-accent"
+                        >
+                            {{ badge }}
+                        </span>
+                        <span class="rounded bg-tabula-surface-subtle px-1.5 py-0.5 text-[10px] font-medium text-tabula-muted">
+                            {{ item.category }}
+                        </span>
                     </span>
                 </button>
             </div>

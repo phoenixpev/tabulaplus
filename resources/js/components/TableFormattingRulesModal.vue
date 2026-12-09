@@ -231,10 +231,18 @@ function syncDraftToTable(nextRules: ConditionalFormattingRule[]): void {
     }
 }
 
+function restoreOrClearDraftRules(): void {
+    if (props.table.ai?.formattingStatus.value === 'preview') {
+        props.table.setDraftFormattingRules(props.table.ai.formattingPreviewRules.value)
+        return
+    }
+    props.table.setDraftFormattingRules(null)
+}
+
 function initializeSession(): void {
     void props.table.preloadFormattingEvaluator()
     localValidationError.value = null
-    const base = normalizePriorities(cloneRuleList(props.table.formattingRules.value))
+    const base = normalizePriorities(cloneRuleList(props.table.effectiveFormattingRules.value))
 
     const targetCol = props.initialTargetColumn ?? null
     if (
@@ -272,7 +280,7 @@ watch(
         if (isOpen) {
             initializeSession()
         } else {
-            props.table.setDraftFormattingRules(null)
+            restoreOrClearDraftRules()
         }
     },
     { immediate: true },
@@ -280,12 +288,12 @@ watch(
 
 onScopeDispose(() => {
     props.table.registerActiveOverlay('formatting-modal', false)
-    props.table.setDraftFormattingRules(null)
+    restoreOrClearDraftRules()
 })
 
 function onCancel(): void {
     localValidationError.value = null
-    props.table.setDraftFormattingRules(null)
+    restoreOrClearDraftRules()
     emit('close')
 }
 
@@ -357,9 +365,16 @@ async function onSave(): Promise<void> {
     }
 
     localValidationError.value = null
-    const ok = await props.table.saveFormattingRules(normalized)
-    if (ok) {
-        emit('close')
+    try {
+        const ok = await props.table.saveFormattingRules(normalized)
+        if (ok) {
+            if (props.table.ai?.formattingStatus.value === 'preview') {
+                props.table.ai.resetFormattingState()
+            }
+            emit('close')
+        }
+    } catch {
+        // Error message is already stored in props.table.formattingError for inline display.
     }
 }
 
