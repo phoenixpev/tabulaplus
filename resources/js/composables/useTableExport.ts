@@ -151,6 +151,9 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
             ...(exportOptions.scope === 'selected' && options.selectAllMatching.value
                 ? { expected_count: options.selectedCount.value }
                 : {}),
+            ...(exportOptions.xlsx_layout !== undefined
+                ? { xlsx_layout: exportOptions.xlsx_layout }
+                : {}),
             query,
         }
 

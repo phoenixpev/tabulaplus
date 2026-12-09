@@ -160,6 +160,7 @@ return [
         'ready' => 'Export ready.',
         'download' => 'Download export',
         'failed' => 'Export failed.',
+        'xlsx_layout' => 'Excel layout',
     ],
 
     'imports' => [
@@ -354,5 +355,20 @@ return [
         'loading_query' => 'Translating query...',
         'loading_summary' => 'Generating summary...',
         'loading_import' => 'Analyzing import headers...',
+        'prefill_kind_export' => 'Export',
+        'prefill_kind_schedule' => 'Scheduled Report',
+        'prefill_kind_alert' => 'Threshold Alert',
+        'prefill_review_notice' => 'Opens the review modal — nothing is exported or saved until you confirm.',
+        'prefill_modal_banner' => 'Pre-filled by AI — review before confirming.',
+        'prefill_modal_banner_dlp_reason' => 'Please select or enter an export justification before exporting.',
+        'prefill_reset' => 'Reset',
+        'apply_and_review_export' => 'Apply filters & review export…',
+        'apply_and_review_schedule' => 'Apply filters & review schedule…',
+        'apply_and_review_alert' => 'Apply filters & review alert…',
+        'review_export' => 'Review export…',
+        'review_schedule' => 'Review schedule…',
+        'review_alert' => 'Review alert…',
+        'apply_filters_only' => 'Apply filters only',
+        'prefill_selected_scope_fallback' => 'No rows are currently selected; switched export scope to all filtered rows.',
     ],
 ];

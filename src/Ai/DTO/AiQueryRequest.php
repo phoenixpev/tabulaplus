@@ -19,6 +19,7 @@ final readonly class AiQueryRequest
         public array $currentState,
         public string $mergeMode,
         public int $maxOutputTokens,
+        public string $intent = 'auto',
     ) {}
 
     /**
@@ -26,7 +27,7 @@ final readonly class AiQueryRequest
      */
     public function toArray(): array
     {
-        return [
+        $data = [
             'table_name' => $this->tableName,
             'prompt' => $this->prompt,
             'schema' => $this->schema->toArray(),
@@ -34,5 +35,11 @@ final readonly class AiQueryRequest
             'merge_mode' => $this->mergeMode,
             'max_output_tokens' => $this->maxOutputTokens,
         ];
+
+        if ($this->intent !== 'auto') {
+            $data['intent'] = $this->intent;
+        }
+
+        return $data;
     }
 }

@@ -24,6 +24,12 @@ class AiConfig
 
     protected bool $importAssist = false;
 
+    protected bool $exportPrefill = false;
+
+    protected bool $schedulePrefill = false;
+
+    protected bool $alertPrefill = false;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -33,6 +39,12 @@ class AiConfig
     protected bool|Closure|null $authorizeSummarize = null;
 
     protected bool|Closure|null $authorizeImportAssist = null;
+
+    protected bool|Closure|null $authorizeExportPrefill = null;
+
+    protected bool|Closure|null $authorizeSchedulePrefill = null;
+
+    protected bool|Closure|null $authorizeAlertPrefill = null;
 
     protected ?string $throttle = null;
 
@@ -150,6 +162,27 @@ class AiConfig
         return $this;
     }
 
+    public function exportPrefill(bool $enabled = true): static
+    {
+        $this->exportPrefill = $enabled;
+
+        return $this;
+    }
+
+    public function schedulePrefill(bool $enabled = true): static
+    {
+        $this->schedulePrefill = $enabled;
+
+        return $this;
+    }
+
+    public function alertPrefill(bool $enabled = true): static
+    {
+        $this->alertPrefill = $enabled;
+
+        return $this;
+    }
+
     public function authorize(bool|Closure $callback): static
     {
         $this->authorize = $callback;
@@ -175,6 +208,27 @@ class AiConfig
     public function authorizeImportAssist(bool|Closure $callback): static
     {
         $this->authorizeImportAssist = $callback;
+
+        return $this;
+    }
+
+    public function authorizeExportPrefill(bool|Closure $callback): static
+    {
+        $this->authorizeExportPrefill = $callback;
+
+        return $this;
+    }
+
+    public function authorizeSchedulePrefill(bool|Closure $callback): static
+    {
+        $this->authorizeSchedulePrefill = $callback;
+
+        return $this;
+    }
+
+    public function authorizeAlertPrefill(bool|Closure $callback): static
+    {
+        $this->authorizeAlertPrefill = $callback;
 
         return $this;
     }
@@ -366,12 +420,35 @@ class AiConfig
         return $this->importAssist;
     }
 
+    public function allowsExportPrefill(): bool
+    {
+        return $this->exportPrefill;
+    }
+
+    public function allowsSchedulePrefill(): bool
+    {
+        return $this->schedulePrefill;
+    }
+
+    public function allowsAlertPrefill(): bool
+    {
+        return $this->alertPrefill;
+    }
+
+    public function allowsAnyPrefill(): bool
+    {
+        return $this->exportPrefill || $this->schedulePrefill || $this->alertPrefill;
+    }
+
     public function isCapabilityEnabled(string $capability): bool
     {
         return match ($capability) {
             'query' => $this->query,
             'summarize' => $this->summarize,
             'import_assist' => $this->importAssist,
+            'export_prefill' => $this->exportPrefill,
+            'schedule_prefill' => $this->schedulePrefill,
+            'alert_prefill' => $this->alertPrefill,
             default => false,
         };
     }
@@ -515,6 +592,9 @@ class AiConfig
             'query' => $this->authorizeQuery,
             'summarize' => $this->authorizeSummarize,
             'import_assist' => $this->authorizeImportAssist,
+            'export_prefill' => $this->authorizeExportPrefill,
+            'schedule_prefill' => $this->authorizeSchedulePrefill,
+            'alert_prefill' => $this->authorizeAlertPrefill,
             default => null,
         };
     }

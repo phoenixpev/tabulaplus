@@ -8,6 +8,7 @@ import {
     shallowRef,
     useTemplateRef,
     watch,
+    type Component,
 } from 'vue'
 import { provideTabulaCellEnv } from '../cells/cellEnv'
 import { useServerTable } from '../composables/useServerTable'
@@ -19,6 +20,7 @@ import {
 } from '../formatters'
 import { useTabulaContext } from '../plugin'
 import { builtInCellComponents } from '../registry/componentRegistry'
+import { unwrapComponentEntry } from '../registry/unwrapComponent'
 import { builtInViewModes } from '../registry/viewModeRegistry'
 import { normalizeMaxHeight, resolveMobileBreakpointMaxPx } from '../utils/layout'
 import { getFilterSlotNames, getPrefixedSlotNames } from '../utils/slots'
@@ -131,6 +133,10 @@ const hasOpenedActionModal = shallowRef(
 const hasOpenedManagedModal = shallowRef(tableState.managedModal.value !== null)
 const hasOpenedExport = shallowRef(false)
 const hasOpenedImport = shallowRef(false)
+const isScheduleModalOpen = shallowRef(false)
+const hasOpenedScheduleModal = shallowRef(false)
+const isAlertsModalOpen = shallowRef(false)
+const hasOpenedAlertsModal = shallowRef(false)
 const hasOpenedCommandPalette = shallowRef(false)
 const hasOpenedCompareModal = shallowRef(false)
 const hasOpenedContextMenu = shallowRef(false)
@@ -203,9 +209,69 @@ function onRowContextMenu(row: TableRow<TCells>, event: MouseEvent): void {
     }
 }
 
+const canOpenAiBar = computed<boolean>(() =>
+    Boolean(
+        tableState.ai.canQuery.value ||
+            tableState.ai.canExportPrefill.value ||
+            tableState.ai.canSchedulePrefill.value ||
+            tableState.ai.canAlertPrefill.value,
+    ),
+)
+
+function resolveOptionalBridgeModal(key: string): Component | null {
+    const entry =
+        props.components?.[key] ??
+        props.options?.components?.[key] ??
+        plugin.components[key]
+    return entry ? unwrapComponentEntry(entry) : null
+}
+
+const scheduleModalComponent = computed(() =>
+    tableState.schema.value.capabilities.scheduled_reports
+        ? resolveOptionalBridgeModal('tabula:schedule-modal')
+        : null,
+)
+
+const alertsModalComponent = computed(() =>
+    tableState.schema.value.capabilities.table_alerts
+        ? resolveOptionalBridgeModal('tabula:alerts-modal')
+        : null,
+)
+
 function openExportModal(): void {
     hasOpenedExport.value = true
     isExportModalOpen.value = true
+}
+
+function closeExportModal(): void {
+    isExportModalOpen.value = false
+    tableState.ai.clearPendingPrefill('export')
+}
+
+function closeScheduleModal(): void {
+    isScheduleModalOpen.value = false
+    tableState.ai.clearPendingPrefill('schedule')
+}
+
+function closeAlertsModal(): void {
+    isAlertsModalOpen.value = false
+    tableState.ai.clearPendingPrefill('alert')
+}
+
+function onOpenAiPrefill(kind: 'export' | 'schedule' | 'alert'): void {
+    if (kind === 'export') {
+        openExportModal()
+        return
+    }
+    if (kind === 'schedule' && tableState.schema.value.capabilities.scheduled_reports) {
+        hasOpenedScheduleModal.value = true
+        isScheduleModalOpen.value = true
+        return
+    }
+    if (kind === 'alert' && tableState.schema.value.capabilities.table_alerts) {
+        hasOpenedAlertsModal.value = true
+        isAlertsModalOpen.value = true
+    }
 }
 
 function openImportModal(): void {
@@ -214,7 +280,7 @@ function openImportModal(): void {
 }
 
 function openAiAssistantBar(initialPrompt?: string): void {
-    if (!tableState.ai.canQuery.value) {
+    if (!canOpenAiBar.value) {
         return
     }
     hasOpenedAiBar.value = true
@@ -258,7 +324,7 @@ function closeAiSummaryDrawer(): void {
 
 function onRunSummaryFollowUp(followUpPrompt: string): void {
     isAiSummaryOpen.value = false
-    if (tableState.ai.canQuery.value) {
+    if (canOpenAiBar.value) {
         openAiAssistantBar(followUpPrompt)
     }
 }
@@ -584,12 +650,14 @@ function onRootKeydown(event: KeyboardEvent): void {
             v-else-if="
                 hasOpenedAiBar &&
                 tableState.schema.value.ai !== null &&
-                tableState.schema.value.capabilities.ai_query
+                tableState.schema.value.ai !== undefined &&
+                canOpenAiBar
             "
             :table="tableState"
             :open="isAiBarOpen"
             :ui="effectiveUi"
             @close="closeAiAssistantBar"
+            @open-prefill="onOpenAiPrefill"
         />
 
         <slot
@@ -878,8 +946,38 @@ function onRootKeydown(event: KeyboardEvent): void {
             v-if="hasOpenedExport"
             :table="tableState"
             :open="isExportModalOpen"
+            :prefill="tableState.ai.pendingExportPrefill.value"
             :ui="effectiveUi"
-            @close="isExportModalOpen = false"
+            @close="closeExportModal"
+            @clear-prefill="tableState.ai.clearPendingPrefill('export')"
+        />
+        <component
+            :is="scheduleModalComponent"
+            v-if="
+                hasOpenedScheduleModal &&
+                scheduleModalComponent !== null &&
+                tableState.schema.value.capabilities.scheduled_reports
+            "
+            :table="tableState"
+            :open="isScheduleModalOpen"
+            :prefill="tableState.ai.pendingSchedulePrefill.value"
+            :ui="effectiveUi"
+            @close="closeScheduleModal"
+            @clear-prefill="tableState.ai.clearPendingPrefill('schedule')"
+        />
+        <component
+            :is="alertsModalComponent"
+            v-if="
+                hasOpenedAlertsModal &&
+                alertsModalComponent !== null &&
+                tableState.schema.value.capabilities.table_alerts
+            "
+            :table="tableState"
+            :open="isAlertsModalOpen"
+            :prefill="tableState.ai.pendingAlertPrefill.value"
+            :ui="effectiveUi"
+            @close="closeAlertsModal"
+            @clear-prefill="tableState.ai.clearPendingPrefill('alert')"
         />
         <TableImportModal
             v-if="hasOpenedImport"

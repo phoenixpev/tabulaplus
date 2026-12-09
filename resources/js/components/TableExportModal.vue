@@ -5,56 +5,35 @@ import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
+import type { XlsxMultiSelectMode } from '../types/schema'
+import type { AiExportPrefill } from '../types/wire'
 import { computeProgressPercent } from '../utils/progress'
 import { sanitizeSafeUrl } from '../utils/url'
 
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
     open: boolean
+    prefill?: AiExportPrefill | null | undefined
     ui?: DataTableUiClasses | undefined
 }>()
 
 const emit = defineEmits<{
     close: []
+    'clear-prefill': []
 }>()
 
 const plugin = useTabulaContext()
 const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const downloadIcon = computed(() => resolveIcon('arrowDownTray', plugin.icons))
+const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 
 const dialogRef = useTemplateRef<HTMLElement>('exportDialogEl')
 const selectedFormat = shallowRef<string>('csv')
 const selectedScope = shallowRef<'filtered' | 'selected' | 'page'>('filtered')
 const selectedColumns = ref<string[]>([])
-
-useDialogFocusTrap(
-    computed(() => props.open),
-    dialogRef,
-    () => emit('close'),
-)
-
-watch(
-    () => props.open,
-    (isOpen) => {
-        props.table.registerActiveOverlay('export-modal', isOpen)
-        if (isOpen) {
-            const formats = props.table.schema.value.exports?.formats ?? []
-            if (formats.length > 0 && !formats.some((f) => f.key === selectedFormat.value)) {
-                selectedFormat.value = formats[0]?.key ?? 'csv'
-            }
-            if (selectedColumns.value.length === 0) {
-                selectedColumns.value = props.table.table
-                    .getVisibleLeafColumns()
-                    .map((col) => col.id)
-            }
-        }
-    },
-    { immediate: true },
-)
-
-onScopeDispose(() => {
-    props.table.registerActiveOverlay('export-modal', false)
-})
+const selectedXlsxLayout = shallowRef<XlsxMultiSelectMode | undefined>(undefined)
+const isPrefillBannerVisible = shallowRef(false)
+const showedSelectedScopeFallback = shallowRef(false)
 
 const formats = computed(
     () =>
@@ -71,6 +50,121 @@ const allowColumnSelection = computed(
 const allowScopeSelection = computed(
     () => props.table.schema.value.exports?.allow_scope_selection ?? true,
 )
+
+const xlsxLayouts = computed(() => props.table.schema.value.exports?.xlsx_layouts ?? [])
+
+const defaultXlsxLayout = computed<XlsxMultiSelectMode | undefined>(
+    () => props.table.schema.value.exports?.default_xlsx_layout ?? xlsxLayouts.value[0]?.key,
+)
+
+const requiresDlpReason = computed<boolean>(() =>
+    Boolean(props.table.schema.value.exports?.governance?.reason?.required),
+)
+
+function getVisibleColumnIds(): string[] {
+    return props.table.table.getVisibleLeafColumns().map((col) => col.id)
+}
+
+function applyPrefillToForm(prefill: AiExportPrefill): void {
+    isPrefillBannerVisible.value = true
+    showedSelectedScopeFallback.value = false
+
+    const availableFormats = formats.value
+    if (availableFormats.some((f) => f.key === prefill.format)) {
+        selectedFormat.value = prefill.format
+    } else if (
+        availableFormats.length > 0 &&
+        !availableFormats.some((f) => f.key === selectedFormat.value)
+    ) {
+        selectedFormat.value = availableFormats[0]?.key ?? 'csv'
+    }
+
+    if (allowScopeSelection.value) {
+        if (prefill.scope === 'selected' && props.table.selectedCount.value === 0) {
+            selectedScope.value = 'filtered'
+            showedSelectedScopeFallback.value = true
+        } else {
+            selectedScope.value = prefill.scope
+        }
+    } else {
+        selectedScope.value = 'filtered'
+    }
+
+    if (allowColumnSelection.value) {
+        if (prefill.columns && prefill.columns.length > 0) {
+            const validKeys = new Set(props.table.schema.value.columns.map((col) => col.key))
+            const intersected = prefill.columns.filter((key) => validKeys.has(key))
+            selectedColumns.value =
+                intersected.length > 0 ? intersected : getVisibleColumnIds()
+        } else {
+            selectedColumns.value = getVisibleColumnIds()
+        }
+    }
+
+    if (
+        selectedFormat.value === 'xlsx' &&
+        prefill.xlsx_layout != null &&
+        xlsxLayouts.value.some((layout) => layout.key === prefill.xlsx_layout)
+    ) {
+        selectedXlsxLayout.value = prefill.xlsx_layout
+    } else {
+        selectedXlsxLayout.value = defaultXlsxLayout.value
+    }
+}
+
+useDialogFocusTrap(
+    computed(() => props.open),
+    dialogRef,
+    () => onClose(),
+)
+
+watch(
+    [() => props.open, () => props.prefill],
+    ([isOpen, prefill], prev) => {
+        const wasOpen = prev?.[0] ?? false
+        const prevPrefill = prev?.[1] ?? null
+
+        props.table.registerActiveOverlay('export-modal', isOpen)
+        if (!isOpen) {
+            return
+        }
+
+        if (prefill != null && (!wasOpen || prefill !== prevPrefill)) {
+            applyPrefillToForm(prefill)
+            return
+        }
+
+        if (prefill == null) {
+            isPrefillBannerVisible.value = false
+            showedSelectedScopeFallback.value = false
+        }
+
+        if (!wasOpen) {
+            const availableFormats = formats.value
+            if (
+                availableFormats.length > 0 &&
+                !availableFormats.some((f) => f.key === selectedFormat.value)
+            ) {
+                selectedFormat.value = availableFormats[0]?.key ?? 'csv'
+            }
+            if (selectedColumns.value.length === 0) {
+                selectedColumns.value = getVisibleColumnIds()
+            }
+            if (
+                xlsxLayouts.value.length > 0 &&
+                (selectedXlsxLayout.value === undefined ||
+                    !xlsxLayouts.value.some((l) => l.key === selectedXlsxLayout.value))
+            ) {
+                selectedXlsxLayout.value = defaultXlsxLayout.value
+            }
+        }
+    },
+    { immediate: true },
+)
+
+onScopeDispose(() => {
+    props.table.registerActiveOverlay('export-modal', false)
+})
 
 const progressPercent = computed(() => {
     const state = props.table.exportState.value
@@ -89,16 +183,35 @@ function toggleColumn(key: string): void {
     }
 }
 
+function onResetPrefill(): void {
+    selectedFormat.value = formats.value[0]?.key ?? 'csv'
+    selectedScope.value = 'filtered'
+    selectedColumns.value = getVisibleColumnIds()
+    selectedXlsxLayout.value = defaultXlsxLayout.value
+    isPrefillBannerVisible.value = false
+    showedSelectedScopeFallback.value = false
+    emit('clear-prefill')
+}
+
 async function onStartExport(): Promise<void> {
+    const includeXlsxLayout =
+        selectedFormat.value === 'xlsx' &&
+        selectedXlsxLayout.value !== undefined &&
+        xlsxLayouts.value.length > 0
+
     await props.table.startExport({
         format: selectedFormat.value,
         scope: selectedScope.value,
         ...(allowColumnSelection.value ? { columns: selectedColumns.value } : {}),
+        ...(includeXlsxLayout ? { xlsx_layout: selectedXlsxLayout.value } : {}),
     })
 }
 
 function onClose(): void {
     props.table.cancelExportPolling()
+    isPrefillBannerVisible.value = false
+    showedSelectedScopeFallback.value = false
+    emit('clear-prefill')
     emit('close')
 }
 </script>
@@ -134,6 +247,45 @@ function onClose(): void {
             </div>
 
             <div class="mt-4 space-y-4">
+                <div
+                    v-if="isPrefillBannerVisible"
+                    data-tabula-ai-prefill-banner
+                    role="status"
+                    class="rounded-md border border-tabula-accent/40 bg-tabula-accent/10 px-3 py-2 text-xs text-tabula-text"
+                >
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex items-center gap-1.5 font-medium">
+                            <component :is="sparklesIcon" class="h-3.5 w-3.5 shrink-0 text-tabula-accent" />
+                            <span>{{ translate(props.table.schema.value, plugin.t, 'ai.prefill_modal_banner') }}</span>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <button
+                                type="button"
+                                data-tabula-ai-prefill-reset
+                                class="inline-flex min-h-7 items-center rounded border border-tabula-border bg-tabula-surface px-2 py-0.5 text-[11px] font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                @click="onResetPrefill"
+                            >
+                                {{ translate(props.table.schema.value, plugin.t, 'ai.prefill_reset') }}
+                            </button>
+                            <button
+                                type="button"
+                                :aria-label="translate(props.table.schema.value, plugin.t, 'ai.dismiss')"
+                                class="inline-flex min-h-7 min-w-7 items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                @click="isPrefillBannerVisible = false"
+                            >
+                                <component :is="closeIcon" class="h-3.5 w-3.5" />
+                            </button>
+                        </div>
+                    </div>
+                    <p
+                        v-if="requiresDlpReason"
+                        data-tabula-ai-prefill-dlp-notice
+                        class="mt-1 text-[11px] text-amber-800 dark:text-amber-200"
+                    >
+                        {{ translate(props.table.schema.value, plugin.t, 'ai.prefill_modal_banner_dlp_reason') }}
+                    </p>
+                </div>
+
                 <div class="space-y-1.5">
                     <span class="block text-xs font-medium text-tabula-muted">
                         {{ translate(props.table.schema.value, plugin.t, 'exports.format') }}
@@ -161,6 +313,37 @@ function onClose(): void {
                     </div>
                 </div>
 
+                <div
+                    v-if="selectedFormat === 'xlsx' && xlsxLayouts.length > 1"
+                    data-tabula-export-layout-group
+                    class="space-y-1.5"
+                >
+                    <span class="block text-xs font-medium text-tabula-muted">
+                        {{ translate(props.table.schema.value, plugin.t, 'exports.xlsx_layout') }}
+                    </span>
+                    <div class="flex flex-col gap-1.5 sm:flex-row sm:flex-wrap">
+                        <label
+                            v-for="layoutOpt in xlsxLayouts"
+                            :key="layoutOpt.key"
+                            class="inline-flex min-h-8 cursor-pointer items-center gap-2 rounded border px-2.5 py-1 text-xs"
+                            :class="
+                                selectedXlsxLayout === layoutOpt.key
+                                    ? 'border-tabula-accent bg-tabula-accent/10 text-tabula-accent'
+                                    : 'border-tabula-border bg-tabula-surface text-tabula-text'
+                            "
+                        >
+                            <input
+                                v-model="selectedXlsxLayout"
+                                type="radio"
+                                :value="layoutOpt.key"
+                                :data-tabula-export-layout="layoutOpt.key"
+                                class="h-3.5 w-3.5 text-tabula-accent"
+                            />
+                            <span>{{ layoutOpt.label }}</span>
+                        </label>
+                    </div>
+                </div>
+
                 <div v-if="allowScopeSelection" class="space-y-1.5">
                     <span class="block text-xs font-medium text-tabula-muted">Rows</span>
                     <div class="flex flex-col gap-1.5 sm:flex-row sm:flex-wrap">
@@ -171,6 +354,7 @@ function onClose(): void {
                                 value="filtered"
                                 data-tabula-export-scope="filtered"
                                 class="h-3.5 w-3.5 text-tabula-accent"
+                                @change="showedSelectedScopeFallback = false"
                             />
                             <span>{{ translate(props.table.schema.value, plugin.t, 'exports.scope_filtered') }}</span>
                         </label>
@@ -186,6 +370,7 @@ function onClose(): void {
                                 data-tabula-export-scope="selected"
                                 :disabled="props.table.selectedCount.value === 0"
                                 class="h-3.5 w-3.5 text-tabula-accent"
+                                @change="showedSelectedScopeFallback = false"
                             />
                             <span>{{ translate(props.table.schema.value, plugin.t, 'exports.scope_selected') }} ({{ props.table.selectedCount.value }})</span>
                         </label>
@@ -197,10 +382,18 @@ function onClose(): void {
                                 value="page"
                                 data-tabula-export-scope="page"
                                 class="h-3.5 w-3.5 text-tabula-accent"
+                                @change="showedSelectedScopeFallback = false"
                             />
                             <span>{{ translate(props.table.schema.value, plugin.t, 'exports.scope_page') }}</span>
                         </label>
                     </div>
+                    <p
+                        v-if="showedSelectedScopeFallback"
+                        data-tabula-ai-prefill-scope-fallback
+                        class="text-[11px] text-amber-700 dark:text-amber-300"
+                    >
+                        {{ translate(props.table.schema.value, plugin.t, 'ai.prefill_selected_scope_fallback') }}
+                    </p>
                 </div>
 
                 <div v-if="allowColumnSelection" class="space-y-1.5">

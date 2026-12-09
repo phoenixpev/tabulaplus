@@ -15,6 +15,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
     close: []
+    'open-prefill': [kind: 'export' | 'schedule' | 'alert']
 }>()
 
 const plugin = useTabulaContext()
@@ -23,9 +24,13 @@ const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const undoIcon = computed(() => resolveIcon('arrowUturnLeft', plugin.icons))
 const checkIcon = computed(() => resolveIcon('check', plugin.icons))
 const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
+const exportPrefillIcon = computed(() => resolveIcon('arrowDownTray', plugin.icons))
+const schedulePrefillIcon = computed(() => resolveIcon('clock', plugin.icons))
+const alertPrefillIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
 
 const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
 const localPrompt = shallowRef(props.table.ai.prompt.value)
+const transitionAnnouncement = shallowRef('')
 
 watch(
     () => props.table.ai.prompt.value,
@@ -60,6 +65,48 @@ const isLoading = computed<boolean>(() => props.table.ai.queryStatus.value === '
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
 
+const activePrefill = computed(() => activeProposal.value?.prefill ?? null)
+
+const prefillName = computed<string | null>(() => {
+    const prefill = activePrefill.value
+    if (!prefill) {
+        return null
+    }
+    const rawName = prefill.schedule?.name ?? prefill.alert?.name ?? null
+    if (typeof rawName !== 'string') {
+        return null
+    }
+    const trimmed = rawName.trim()
+    return trimmed !== '' ? trimmed : null
+})
+
+const prefillKindIcon = computed(() => {
+    const kind = activePrefill.value?.kind
+    if (kind === 'export') {
+        return exportPrefillIcon.value
+    }
+    if (kind === 'schedule') {
+        return schedulePrefillIcon.value
+    }
+    return alertPrefillIcon.value
+})
+
+function resolvePrefillKindLabel(kind: 'export' | 'schedule' | 'alert'): string {
+    const s = props.table.schema.value
+    if (kind === 'export') {
+        return translate(s, plugin.t, 'ai.prefill_kind_export')
+    }
+    if (kind === 'schedule') {
+        return translate(s, plugin.t, 'ai.prefill_kind_schedule')
+    }
+    return translate(s, plugin.t, 'ai.prefill_kind_alert')
+}
+
+const prefillKindLabel = computed<string>(() => {
+    const kind = activePrefill.value?.kind
+    return kind ? resolvePrefillKindLabel(kind) : ''
+})
+
 const allChipsExcluded = computed<boolean>(() => {
     const current = activeProposal.value
     if (!current || current.applied_chips.length === 0) {
@@ -69,6 +116,35 @@ const allChipsExcluded = computed<boolean>(() => {
     return current.applied_chips.every((chip) => excluded.has(buildProposalChipKey(chip)))
 })
 
+const applyPrefillCtaLabel = computed<string>(() => {
+    const current = activeProposal.value
+    const kind = current?.prefill?.kind
+    if (!current || !kind) {
+        return ''
+    }
+    const hasQueryChips = current.applied_chips.length > 0 && !allChipsExcluded.value
+    const s = props.table.schema.value
+    if (kind === 'export') {
+        return translate(
+            s,
+            plugin.t,
+            hasQueryChips ? 'ai.apply_and_review_export' : 'ai.review_export',
+        )
+    }
+    if (kind === 'schedule') {
+        return translate(
+            s,
+            plugin.t,
+            hasQueryChips ? 'ai.apply_and_review_schedule' : 'ai.review_schedule',
+        )
+    }
+    return translate(
+        s,
+        plugin.t,
+        hasQueryChips ? 'ai.apply_and_review_alert' : 'ai.review_alert',
+    )
+})
+
 const liveAnnouncement = computed<string>(() => {
     const status = props.table.ai.queryStatus.value
     const s = props.table.schema.value
@@ -76,7 +152,13 @@ const liveAnnouncement = computed<string>(() => {
         return translate(s, plugin.t, 'ai.loading_query')
     }
     if (status === 'proposal' && activeProposal.value !== null) {
+        if (activePrefill.value !== null) {
+            return `${activeProposal.value.explanation} ${prefillKindLabel.value}. ${translate(s, plugin.t, 'ai.prefill_review_notice')}`
+        }
         return activeProposal.value.explanation
+    }
+    if (transitionAnnouncement.value !== '') {
+        return transitionAnnouncement.value
     }
     if (status === 'applied') {
         return translate(s, plugin.t, 'ai.applied_notice')
@@ -115,15 +197,33 @@ function onSubmit(): void {
     if (localPrompt.value.trim() === '' || isLoading.value) {
         return
     }
+    transitionAnnouncement.value = ''
     void props.table.ai.submitAiQuery(localPrompt.value)
 }
 
 function onSelectExample(example: string): void {
     const maxLen = maxPromptLength.value
     const clamped = maxLen > 0 && example.length > maxLen ? example.slice(0, maxLen) : example
+    transitionAnnouncement.value = ''
     localPrompt.value = clamped
     props.table.ai.setPrompt(clamped)
     void props.table.ai.submitAiQuery(clamped)
+}
+
+function onApplyAndOpenPrefill(): void {
+    const staged = props.table.ai.applyAiProposalAndStagePrefill()
+    if (!staged) {
+        return
+    }
+    const kindLabel = resolvePrefillKindLabel(staged.kind)
+    const notice = translate(props.table.schema.value, plugin.t, 'ai.prefill_review_notice')
+    transitionAnnouncement.value = `${kindLabel}: ${notice}`
+    emit('open-prefill', staged.kind)
+}
+
+function onApplyFiltersOnly(): void {
+    transitionAnnouncement.value = ''
+    props.table.ai.applyAiProposal()
 }
 
 function onRefine(): void {
@@ -131,10 +231,12 @@ function onRefine(): void {
 }
 
 function onDismissProposal(): void {
+    transitionAnnouncement.value = ''
     props.table.ai.discardAiProposal()
 }
 
 function onClose(): void {
+    transitionAnnouncement.value = ''
     if (isLoading.value || props.table.ai.queryStatus.value === 'proposal') {
         props.table.ai.discardAiProposal()
     }
@@ -306,6 +408,48 @@ function onClose(): void {
             </div>
 
             <div
+                v-if="activePrefill !== null"
+                data-tabula-ai-prefill-preview
+                :data-tabula-ai-prefill-kind="activePrefill.kind"
+                class="mt-2.5 rounded-md border border-tabula-border bg-tabula-surface-subtle/70 p-2.5 text-start"
+            >
+                <div class="flex flex-wrap items-center gap-2">
+                    <span
+                        class="inline-flex items-center gap-1.5 rounded-full bg-tabula-accent/15 px-2.5 py-0.5 text-[11px] font-medium text-tabula-accent"
+                    >
+                        <component :is="prefillKindIcon" class="h-3.5 w-3.5 shrink-0" />
+                        <span>{{ prefillKindLabel }}</span>
+                    </span>
+                    <span
+                        v-if="prefillName"
+                        data-tabula-ai-prefill-name
+                        class="min-w-0 truncate text-xs font-medium text-tabula-text"
+                    >
+                        {{ prefillName }}
+                    </span>
+                </div>
+
+                <div
+                    v-if="activePrefill.chips.length > 0"
+                    class="mt-2 flex flex-wrap items-center gap-1.5"
+                >
+                    <span
+                        v-for="chip in activePrefill.chips"
+                        :key="chip.key"
+                        :data-tabula-ai-prefill-chip="chip.key"
+                        class="inline-flex min-h-6 items-center gap-1 rounded-full border border-tabula-border bg-tabula-surface px-2.5 py-0.5 text-xs text-tabula-text"
+                    >
+                        <span class="font-medium text-tabula-muted">{{ chip.label }}:</span>
+                        <span>{{ chip.value_label }}</span>
+                    </span>
+                </div>
+
+                <p class="mt-2 text-[11px] text-tabula-muted">
+                    {{ translate(props.table.schema.value, plugin.t, 'ai.prefill_review_notice') }}
+                </p>
+            </div>
+
+            <div
                 v-if="activeProposal.dropped_fields.length > 0 || activeProposal.ambiguities.length > 0"
                 data-tabula-ai-dropped-warning
                 class="mt-2.5 space-y-1 rounded-md border border-amber-300 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200"
@@ -328,12 +472,35 @@ function onClose(): void {
             </div>
 
             <div class="mt-3 flex flex-wrap items-center gap-2">
+                <template v-if="activePrefill !== null">
+                    <button
+                        type="button"
+                        :data-tabula-ai-apply-prefill="activePrefill.kind"
+                        class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click="onApplyAndOpenPrefill"
+                    >
+                        <component :is="prefillKindIcon" class="h-3.5 w-3.5" />
+                        <span>{{ applyPrefillCtaLabel }}</span>
+                    </button>
+                    <button
+                        v-if="activeProposal.applied_chips.length > 0"
+                        type="button"
+                        data-tabula-ai-apply-filters-only
+                        :disabled="allChipsExcluded"
+                        class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click="onApplyFiltersOnly"
+                    >
+                        <component :is="checkIcon" class="h-3.5 w-3.5" />
+                        <span>{{ translate(props.table.schema.value, plugin.t, 'ai.apply_filters_only') }}</span>
+                    </button>
+                </template>
                 <button
+                    v-else
                     type="button"
                     data-tabula-ai-apply
                     :disabled="allChipsExcluded"
                     class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    @click="props.table.ai.applyAiProposal()"
+                    @click="onApplyFiltersOnly"
                 >
                     <component :is="checkIcon" class="h-3.5 w-3.5" />
                     <span>{{ translate(props.table.schema.value, plugin.t, 'ai.apply') }}</span>
