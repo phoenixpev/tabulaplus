@@ -14,6 +14,7 @@ use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\BooleanColumn;
 use Tabula\Columns\Column;
+use Tabula\Columns\ColumnSet;
 use Tabula\Columns\CountColumn;
 use Tabula\Columns\DateColumn;
 use Tabula\Columns\EnumColumn;
@@ -89,6 +90,10 @@ final class AiSchemaSanitizer
             ? (is_object($user) ? spl_object_id($user).':' : '').(string) $user->getAuthIdentifier()
             : 'guest';
 
+        $columnVisibilityEnabled = $aiConfig->allowsQuery()
+            && $aiConfig->allowsColumnVisibility()
+            && $config->allowsColumnVisibility();
+
         $cacheKey = implode("\0", [
             spl_object_id($table),
             spl_object_id($config),
@@ -96,6 +101,7 @@ final class AiSchemaSanitizer
             $locale,
             $timezone,
             $userKey,
+            $columnVisibilityEnabled ? '1' : '0',
         ]);
 
         $bucket = self::$requestSchemaCache[$request] ?? [];
@@ -113,6 +119,8 @@ final class AiSchemaSanitizer
 
         $columns = [];
         $sortableColumns = [];
+        $exposedColumnKeys = [];
+        $toggleableColumns = [];
 
         foreach ($builder->columns() as $column) {
             if (! $column->isVisible($request)) {
@@ -128,6 +136,8 @@ final class AiSchemaSanitizer
             if (isset($sensitiveKeys[$colKey]) || isset($excludedColumns[$colKey])) {
                 continue;
             }
+
+            $exposedColumnKeys[$colKey] = true;
 
             $entry = [
                 'key' => $colKey,
@@ -145,10 +155,51 @@ final class AiSchemaSanitizer
                 $entry['unit'] = $column->getUnit();
             }
 
+            if ($columnVisibilityEnabled) {
+                $isToggleable = $column->isToggleable();
+                $hiddenByDefault = $column->isHiddenByDefault();
+
+                $entry['toggleable'] = $isToggleable;
+                $entry['hidden_by_default'] = $hiddenByDefault;
+
+                if ($isToggleable) {
+                    $toggleableColumns[] = [
+                        'key' => $colKey,
+                        'label' => $column->getLabel(),
+                        'hidden_by_default' => $hiddenByDefault,
+                    ];
+                }
+            }
+
             $columns[] = $entry;
 
             if ($column->isSortable()) {
                 $sortableColumns[] = $colKey;
+            }
+        }
+
+        $columnSets = [];
+
+        if ($columnVisibilityEnabled) {
+            foreach ($builder->columnSets() as $set) {
+                if (! $set instanceof ColumnSet || ! $set->isVisible($request)) {
+                    continue;
+                }
+
+                $allowedSetCols = array_values(array_filter(
+                    $set->getColumns(),
+                    static fn (string $k): bool => isset($exposedColumnKeys[$k]),
+                ));
+
+                if ($allowedSetCols === []) {
+                    continue;
+                }
+
+                $columnSets[] = [
+                    'key' => $set->getKey(),
+                    'label' => $set->getLabel(),
+                    'columns' => $allowedSetCols,
+                ];
             }
         }
 
@@ -249,7 +300,7 @@ final class AiSchemaSanitizer
         $systemContext = $aiConfig->getSystemContext();
         $currentDate = CarbonImmutable::now($timezone)->toDateString();
 
-        $schemaHash = hash('sha256', json_encode([
+        $hashPayload = [
             'table_name' => $table->name(),
             'locale' => $locale,
             'timezone' => $timezone,
@@ -266,7 +317,15 @@ final class AiSchemaSanitizer
             'view_modes' => $viewModes,
             'per_page_options' => $perPageOptions,
             'system_context' => $systemContext,
-        ], JSON_THROW_ON_ERROR));
+        ];
+
+        if ($columnVisibilityEnabled) {
+            $hashPayload['column_visibility_enabled'] = true;
+            $hashPayload['toggleable_columns'] = $toggleableColumns;
+            $hashPayload['column_sets'] = $columnSets;
+        }
+
+        $schemaHash = hash('sha256', json_encode($hashPayload, JSON_THROW_ON_ERROR));
 
         $schema = new AiTableSchema(
             tableName: $table->name(),
@@ -287,6 +346,9 @@ final class AiSchemaSanitizer
             viewModes: $viewModes,
             perPageOptions: $perPageOptions,
             systemContext: $systemContext,
+            columnVisibilityEnabled: $columnVisibilityEnabled,
+            toggleableColumns: $toggleableColumns,
+            columnSets: $columnSets,
         );
 
         $bucket = self::$requestSchemaCache[$request] ?? [];

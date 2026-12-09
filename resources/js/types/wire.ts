@@ -745,14 +745,40 @@ export interface ImportStatusResponse {
     error: string | null
 }
 
+export interface AiQueryUiStatePayload {
+    column_visibility?: Record<string, boolean> | undefined
+}
+
 export interface AiQueryRequestPayload {
     prompt: string
     state: Partial<TableQueryState>
     merge_mode?: 'merge' | 'replace' | undefined
+    ui_state?: AiQueryUiStatePayload | undefined
 }
 
+export interface AiUiPatch {
+    show_columns?: string[] | undefined
+    hide_columns?: string[] | undefined
+    visible_columns?: string[] | undefined
+    column_set?: string | null | undefined
+}
+
+export type AiProposedChipType =
+    | 'search'
+    | 'filter'
+    | 'sort'
+    | 'tab'
+    | 'preset'
+    | 'group_by'
+    | 'mode'
+    | 'date_window'
+    | 'hide_column'
+    | 'show_column'
+    | 'visible_columns'
+    | 'column_set'
+
 export interface AiProposedChip {
-    type: 'search' | 'filter' | 'sort' | 'tab' | 'preset' | 'group_by' | 'mode' | 'date_window'
+    type: AiProposedChipType
     key: string
     label: string
     value_label: string
@@ -776,6 +802,7 @@ export interface AiQueryProposalResponse {
     proposal_id: string
     schema_hash: string
     patch: AiQueryPatch
+    ui_patch?: AiUiPatch | null | undefined
     validated_state: TableQueryState
     applied_chips: AiProposedChip[]
     explanation: string

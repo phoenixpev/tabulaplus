@@ -18,6 +18,7 @@ use Tabula\Ai\Drivers\NullAiDriver;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryRequest;
+use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Drivers\Preferences\PreferenceManager;
@@ -69,6 +70,7 @@ final class TableAiService
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, mixed>  $rawCurrentState
+     * @param  array<string, mixed>  $rawUiState
      */
     public function query(
         AbstractTable $table,
@@ -78,6 +80,7 @@ final class TableAiService
         string $rawPrompt,
         array $rawCurrentState = [],
         ?string $mergeMode = null,
+        array $rawUiState = [],
     ): AiQueryProposal {
         $start = hrtime(true);
         $prompt = $this->sanitizePrompt($rawPrompt, $aiConfig, required: true);
@@ -91,6 +94,7 @@ final class TableAiService
 
         $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request);
         $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
+        $currentUiState = $this->normalizeUiState($schema, $rawUiState);
         $driverName = $this->aiManager->resolveDriverName($config);
         $cacheTtl = $aiConfig->getCacheTtlSeconds();
         $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
@@ -105,6 +109,8 @@ final class TableAiService
                 locale: $schema->locale,
                 timezone: $schema->timezone,
                 request: $request,
+                columnVisibilityEnabled: $schema->columnVisibilityEnabled,
+                currentUiState: $currentUiState,
             )
             : null;
 
@@ -142,6 +148,7 @@ final class TableAiService
             currentState: $currentState,
             mergeMode: $effectiveMergeMode,
             maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+            currentUiState: $currentUiState,
         );
 
         try {
@@ -178,6 +185,7 @@ final class TableAiService
                 mergeMode: $effectiveMergeMode,
                 request: $request,
                 cached: false,
+                currentUiState: $currentUiState,
             );
         } catch (AiProposalException $e) {
             $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
@@ -804,8 +812,73 @@ final class TableAiService
     }
 
     /**
+     * @param  array<string, mixed>  $rawUiState
+     * @return array{column_visibility?: array<string, bool>}
+     */
+    private function normalizeUiState(AiTableSchema $schema, array $rawUiState): array
+    {
+        if (! $schema->columnVisibilityEnabled || $rawUiState === []) {
+            return [];
+        }
+
+        $rawVis = $rawUiState['column_visibility'] ?? null;
+
+        if (! is_array($rawVis) || $rawVis === []) {
+            return [];
+        }
+
+        $exposedKeys = [];
+
+        foreach ($schema->columns as $col) {
+            if (is_string($col['key'] ?? null) && $col['key'] !== '') {
+                $exposedKeys[$col['key']] = true;
+            }
+        }
+
+        if ($exposedKeys === []) {
+            return [];
+        }
+
+        $maxColumns = count($schema->columns);
+        $visibility = [];
+
+        foreach ($rawVis as $rawKey => $value) {
+            $key = (string) $rawKey;
+
+            if (in_array($key, ['__proto__', 'constructor', 'prototype'], true) || ! isset($exposedKeys[$key])) {
+                continue;
+            }
+
+            if (! is_bool($value) && ! is_int($value) && (! is_string($value) || $value === '')) {
+                continue;
+            }
+
+            $boolVal = filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+
+            if ($boolVal === null) {
+                continue;
+            }
+
+            $visibility[$key] = $boolVal;
+
+            if (count($visibility) >= $maxColumns) {
+                break;
+            }
+        }
+
+        if ($visibility === []) {
+            return [];
+        }
+
+        ksort($visibility);
+
+        return ['column_visibility' => $visibility];
+    }
+
+    /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, mixed>  $currentState
+     * @param  array{column_visibility?: array<string, bool>}  $currentUiState
      */
     private function buildQueryCacheKey(
         AbstractTable $table,
@@ -817,6 +890,8 @@ final class TableAiService
         string $locale,
         string $timezone,
         Request $request,
+        bool $columnVisibilityEnabled = false,
+        array $currentUiState = [],
     ): string {
         $stateForHash = $currentState;
         unset($stateForHash['now']);
@@ -836,6 +911,10 @@ final class TableAiService
             'locale' => $locale,
             'timezone' => $timezone,
         ];
+
+        if ($columnVisibilityEnabled && $currentUiState !== []) {
+            $components['context_ui_state_hash'] = hash('sha256', json_encode($currentUiState, JSON_THROW_ON_ERROR));
+        }
 
         return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
     }
@@ -940,6 +1019,8 @@ final class TableAiService
         $ambiguities = is_array($cachedPayload['ambiguities'] ?? null) ? array_values(array_map('strval', $cachedPayload['ambiguities'])) : [];
         /** @var list<string> $droppedFields */
         $droppedFields = is_array($cachedPayload['dropped_fields'] ?? null) ? array_values(array_map('strval', $cachedPayload['dropped_fields'])) : [];
+        /** @var array<string, mixed> $uiPatch */
+        $uiPatch = is_array($cachedPayload['ui_patch'] ?? null) ? $cachedPayload['ui_patch'] : [];
 
         return new AiQueryProposal(
             proposalId: (string) Str::ulid(),
@@ -953,6 +1034,7 @@ final class TableAiService
             cached: true,
             schemaHash: is_string($cachedPayload['schema_hash'] ?? null) ? $cachedPayload['schema_hash'] : $schemaHash,
             usage: null,
+            uiPatch: $uiPatch,
         );
     }
 

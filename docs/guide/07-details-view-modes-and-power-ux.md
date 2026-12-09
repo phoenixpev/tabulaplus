@@ -234,12 +234,14 @@ Tabula::extendAiDriver('openai', fn ($app, array $cfg) => $app->make(OpenAiTable
 $config->ai(static function (AiConfig $ai): void {
     $ai->driver('openai') // optional override; falls back to config('tabula.ai.driver')
         ->query(true)
+        ->columnVisibility(true) // opt-in AI column hide/show & ColumnSet switching (default: false)
         ->summarize(true)
         ->importAssist(true)
         ->mergeMode('merge') // 'merge' (default) or 'replace'
         ->examplePrompts([
             'High-value pending orders from last 30 days',
             'Top 50 overdue shipments sorted by amount',
+            'Hide Notes and switch to Finance columns',
         ])
         ->systemContext('Amounts are stored in minor units (cents).')
         ->maxPromptLength(500)
@@ -254,7 +256,8 @@ $config->ai(static function (AiConfig $ai): void {
 });
 ```
 
-- **Natural-language query translation (`POST {uri}/ai/query`):** `AiSchemaSanitizer` builds `AiTableSchema` (with `toOutputJsonSchema()` generating a Draft 2020-12 JSON Schema constrained to authorized columns, filters, sorts, tabs, presets, groups, view modes, and date windows, placing `explanation` before `proposed_state` with schema field descriptions to improve structured-output adherence). `AiQueryProposalValidator` validates the driver's `AiQueryDriverResponse` through `TableRequestValidator` and returns an `AiQueryProposal` (`applied_chips`, `patch`, `validated_state`, `dropped_fields`, `ambiguities`, `confidence`). On the frontend, `<TableToolbar>` and `<TableCommandPalette>` (`Ask AI: "..."` fallback) open the lazy `<TableAiAssistantBar>` where users can toggle individual chips, click **Apply**, refine, dismiss, or **Undo** (`undoLastAiQuery()`).
+- **Natural-language query translation (`POST {uri}/ai/query`):** `AiSchemaSanitizer` builds `AiTableSchema` (with `toOutputJsonSchema()` generating a Draft 2020-12 JSON Schema constrained to authorized columns, filters, sorts, tabs, presets, groups, view modes, and date windows, placing `explanation` before `proposed_state` with schema field descriptions to improve structured-output adherence). `AiQueryProposalValidator` validates the driver's `AiQueryDriverResponse` through `TableRequestValidator` and returns an `AiQueryProposal` (`applied_chips`, `patch`, `validated_state`, `dropped_fields`, `ambiguities`, `confidence`, and optional `ui_patch`). On the frontend, `<TableToolbar>` and `<TableCommandPalette>` (`Ask AI: "..."` fallback) open the lazy `<TableAiAssistantBar>` where users can toggle individual chips, click **Apply**, refine, dismiss, or **Undo** (`undoLastAiQuery()`).
+- **Opt-in AI column visibility & `ColumnSet` switching (`AiConfig::columnVisibility()`):** Disabled by default (`false`) and gated on both `AiConfig::allowsQuery()` and `TableConfig::allowsColumnVisibility()`. When enabled, `AiSchemaSanitizer` exposes authorized `toggleableColumns` and `columnSets` in `AiTableSchema` (and `ui_patch` in `toOutputJsonSchema()`), `useTableAi` forwards current `ui_state.column_visibility`, and validated `ui_patch` directives (`show_columns`, `hide_columns`, `visible_columns`, `column_set`) render preview chips (`hide_column`, `show_column`, `visible_columns`, `column_set`). Pure UI-only proposals (`patch: {}`) apply `columnVisibility` and `ColumnSet` `columnOrder` instantaneously with zero server data refetch, persist to `PreferenceStore`, and roll back cleanly via `undoLastAiQuery()` (`previousUiSnapshot`).
 - **Aggregate executive summary (`POST {uri}/ai/summarize`):** Runs `TableQueryEngine` for counts, summaries, grouped subtotals, charts, and tab counts into `AiAggregateSnapshot` (sending zero raw rows unless `allowRowSample(true, maxRows: 5)` and optional `redactSampleRow()` are opted in). `<TableAiSummaryDrawer>` renders the headline, bullets, privacy badge, severity-tagged anomalies (`info` | `warning` | `critical`), and clickable `suggested_follow_ups` that pre-fill `<TableAiAssistantBar>`.
 - **Smart import mapping (`POST {uri}/ai/import-assist`):** Analyzes uploaded CSV/XLSX headers against `ImportColumn` definitions (without sending cell values unless `allowImportSampleValues(true)` is opted in). Inside `<TableImportModal>`, `<TableAiImportSuggestions>` displays confidence-scored header mappings, normalization hints (`trim`, `lowercase`, `uppercase`, `date_format`, `currency_strip`, `boolean_map`, `enum_map`, `custom`), and one-click application to the column mapping state.
 

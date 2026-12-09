@@ -16,6 +16,7 @@ final readonly class AiQueryProposal
      * @param  list<array{type: string, key: string, label: string, value_label: string}>  $appliedChips
      * @param  list<string>  $ambiguities
      * @param  list<string>  $droppedFields
+     * @param  array<string, mixed>  $uiPatch
      */
     public function __construct(
         public string $proposalId,
@@ -29,6 +30,7 @@ final readonly class AiQueryProposal
         public bool $cached,
         public string $schemaHash,
         public ?AiTokenUsage $usage = null,
+        public array $uiPatch = [],
     ) {}
 
     public function withCached(bool $cached): self
@@ -45,6 +47,7 @@ final readonly class AiQueryProposal
             cached: $cached,
             schemaHash: $this->schemaHash,
             usage: $this->usage,
+            uiPatch: $this->uiPatch,
         );
     }
 
@@ -53,7 +56,7 @@ final readonly class AiQueryProposal
      */
     public function toArray(): array
     {
-        return [
+        $data = [
             'proposal_id' => $this->proposalId,
             'schema_hash' => $this->schemaHash,
             'patch' => $this->patch,
@@ -65,5 +68,11 @@ final readonly class AiQueryProposal
             'dropped_fields' => $this->droppedFields,
             'cached' => $this->cached,
         ];
+
+        if ($this->uiPatch !== []) {
+            $data['ui_patch'] = $this->uiPatch;
+        }
+
+        return $data;
     }
 }

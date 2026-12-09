@@ -507,12 +507,19 @@ export type AiQueryStatus = 'idle' | 'loading' | 'proposal' | 'applied' | 'error
 
 export type AiAsyncStatus = 'idle' | 'loading' | 'ready' | 'error'
 
+export interface AiUiSnapshot {
+    columnVisibility: ColumnVisibilityState
+    columnOrder?: ColumnOrderState | undefined
+}
+
 export interface UseTableAiOptions {
     schema: ComputedRef<TableSchema> | Readonly<Ref<TableSchema>>
     endpoints: ComputedRef<TableEndpoints> | Readonly<Ref<TableEndpoints>>
     queryState: Readonly<Ref<TableQueryState>>
     httpClient: TableHttpClient
     applyQueryState: (patch: Partial<TableQueryState>) => void
+    getUiSnapshot?: (() => AiUiSnapshot) | undefined
+    applyUiSnapshot?: ((snapshot: AiUiSnapshot) => void) | undefined
     getImportMapping?: (() => Record<string, string>) | undefined
     setImportMapping?: ((mapping: Record<string, string>) => void) | undefined
     pluginTranslator?: TabulaTranslator | undefined
@@ -521,6 +528,7 @@ export interface UseTableAiOptions {
 
 export interface UseTableAiReturn {
     canQuery: ComputedRef<boolean>
+    canColumnVisibility: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
@@ -528,6 +536,7 @@ export interface UseTableAiReturn {
     proposal: Readonly<Ref<AiQueryProposalResponse | null>>
     excludedChipKeys: Readonly<Ref<ReadonlySet<string>>>
     previousStateSnapshot: Readonly<Ref<TableQueryState | null>>
+    previousUiSnapshot: Readonly<Ref<AiUiSnapshot | null>>
     lastAppliedExplanation: Readonly<Ref<string | null>>
     queryError: Readonly<Ref<string | null>>
     queryErrorDetail: Readonly<Ref<string | null>>

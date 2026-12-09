@@ -1,6 +1,8 @@
 import { computed, onScopeDispose, shallowRef, type Ref } from 'vue'
+import type { ColumnOrderState, ColumnVisibilityState } from '@tanstack/vue-table'
 import { translate } from '../formatters'
 import { TableHttpError } from '../transports/types'
+import { mergeColumnOrder } from '../utils/columnPreferences'
 import {
     cleanFilterMap,
     cloneQueryState,
@@ -10,9 +12,11 @@ import {
 import type {
     AiAsyncStatus,
     AiQueryStatus,
+    AiUiSnapshot,
     UseTableAiOptions,
     UseTableAiReturn,
 } from '../types/components'
+import type { TableSchema } from '../types/schema'
 import type { FilterValue, TableQueryState } from '../types/state'
 import type {
     AiImportAssistRequestPayload,
@@ -23,6 +27,7 @@ import type {
     AiQueryRequestPayload,
     AiSummaryRequestPayload,
     AiSummaryResponse,
+    AiUiPatch,
 } from '../types/wire'
 
 const GENERIC_HTTP_STATUS_MESSAGES = new Set([
@@ -86,8 +91,186 @@ function isAbortError(err: unknown): boolean {
     return err instanceof Error && err.name === 'AbortError'
 }
 
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
 function buildProposalChipKey(chip: Pick<AiProposedChip, 'type' | 'key'>): string {
     return `${chip.type}:${chip.key}`
+}
+
+/** Returns true when at least one non-excluded query field remains in `patch`. */
+function hasEffectiveQueryField(patch: AiQueryPatch, excluded: ReadonlySet<string>): boolean {
+    if (patch.search !== undefined && !excluded.has('search:search')) {
+        return true
+    }
+    if (
+        patch.filters !== undefined &&
+        Object.keys(patch.filters).some((key) => !excluded.has(`filter:${key}`))
+    ) {
+        return true
+    }
+    if (
+        patch.sort !== undefined &&
+        (patch.sort.length === 0 || patch.sort.some((clause) => !excluded.has(`sort:${clause.column}`)))
+    ) {
+        return true
+    }
+    if (patch.tab !== undefined && !(patch.tab !== null && excluded.has(`tab:${patch.tab}`))) {
+        return true
+    }
+    if (
+        patch.filter_presets !== undefined &&
+        (patch.filter_presets.length === 0 ||
+            patch.filter_presets.some((presetKey) => !excluded.has(`preset:${presetKey}`)))
+    ) {
+        return true
+    }
+    if (
+        patch.group_by !== undefined &&
+        !(patch.group_by !== null && excluded.has(`group_by:${patch.group_by}`))
+    ) {
+        return true
+    }
+    if (patch.mode !== undefined && !excluded.has(`mode:${patch.mode}`)) {
+        return true
+    }
+    if (patch.per_page !== undefined) {
+        return true
+    }
+    if (
+        (patch.date_start !== undefined ||
+            patch.date_end !== undefined ||
+            patch.date_period !== undefined) &&
+        !excluded.has('date_window:date_window')
+    ) {
+        return true
+    }
+    return false
+}
+
+/**
+ * Resolves the next column visibility (and optional column order for a ColumnSet)
+ * from an AI `ui_patch`, enforcing toggleable locks and the minimum-1-visible-column invariant.
+ */
+export function buildAppliedUiSnapshot(
+    uiPatch: AiUiPatch | null | undefined,
+    currentSnapshot: AiUiSnapshot,
+    schema: TableSchema,
+    excluded: ReadonlySet<string>,
+): AiUiSnapshot | null {
+    if (!uiPatch || !schema.capabilities.column_visibility) {
+        return null
+    }
+
+    const colByKey = new Map(
+        schema.columns
+            .filter((col) => !UNSAFE_OBJECT_KEYS.has(col.key))
+            .map((col) => [col.key, col]),
+    )
+
+    const colSetKey =
+        typeof uiPatch.column_set === 'string' &&
+        uiPatch.column_set !== '' &&
+        !UNSAFE_OBJECT_KEYS.has(uiPatch.column_set) &&
+        !excluded.has(`column_set:${uiPatch.column_set}`)
+            ? uiPatch.column_set
+            : null
+    const matchedColSet =
+        colSetKey !== null ? schema.column_sets.find((s) => s.key === colSetKey) : undefined
+
+    const activeVisibleColumns =
+        matchedColSet === undefined &&
+        Array.isArray(uiPatch.visible_columns) &&
+        !excluded.has('visible_columns:visible_columns')
+            ? uiPatch.visible_columns.filter((k) => !UNSAFE_OBJECT_KEYS.has(k) && colByKey.has(k))
+            : []
+
+    const activeShow = Array.isArray(uiPatch.show_columns)
+        ? uiPatch.show_columns.filter(
+              (k) =>
+                  !UNSAFE_OBJECT_KEYS.has(k) &&
+                  !excluded.has(`show_column:${k}`) &&
+                  colByKey.get(k)?.toggleable === true,
+          )
+        : []
+    const activeShowSet = new Set(activeShow)
+
+    const activeHide = Array.isArray(uiPatch.hide_columns)
+        ? uiPatch.hide_columns.filter(
+              (k) =>
+                  !UNSAFE_OBJECT_KEYS.has(k) &&
+                  !excluded.has(`hide_column:${k}`) &&
+                  !activeShowSet.has(k) &&
+                  colByKey.get(k)?.toggleable === true,
+          )
+        : []
+
+    if (
+        matchedColSet === undefined &&
+        activeVisibleColumns.length === 0 &&
+        activeShow.length === 0 &&
+        activeHide.length === 0
+    ) {
+        return null
+    }
+
+    const nextVisibility: ColumnVisibilityState = {}
+    for (const [key, value] of Object.entries(currentSnapshot.columnVisibility)) {
+        if (!UNSAFE_OBJECT_KEYS.has(key) && typeof value === 'boolean') {
+            nextVisibility[key] = value
+        }
+    }
+
+    const baseVisibleSet =
+        matchedColSet !== undefined
+            ? new Set(
+                  matchedColSet.columns.filter((k) => !UNSAFE_OBJECT_KEYS.has(k) && colByKey.has(k)),
+              )
+            : activeVisibleColumns.length > 0
+              ? new Set(activeVisibleColumns)
+              : null
+
+    if (baseVisibleSet !== null) {
+        for (const col of schema.columns) {
+            if (UNSAFE_OBJECT_KEYS.has(col.key)) {
+                continue
+            }
+            nextVisibility[col.key] =
+                baseVisibleSet.has(col.key) || (!col.toggleable && !col.hidden_by_default)
+        }
+    }
+
+    const nextOrder: ColumnOrderState | undefined =
+        matchedColSet !== undefined
+            ? mergeColumnOrder(
+                  matchedColSet.columns,
+                  schema.columns.map((c) => c.key),
+              )
+            : undefined
+
+    for (const key of activeShow) {
+        nextVisibility[key] = true
+    }
+    for (const key of activeHide) {
+        nextVisibility[key] = false
+    }
+
+    for (const col of schema.columns) {
+        if (!UNSAFE_OBJECT_KEYS.has(col.key) && !col.toggleable && !col.hidden_by_default) {
+            nextVisibility[col.key] = true
+        }
+    }
+
+    const visibleCount = schema.columns.filter(
+        (c) => (nextVisibility[c.key] ?? !c.hidden_by_default) !== false,
+    ).length
+    if (visibleCount === 0) {
+        return null
+    }
+
+    return {
+        columnVisibility: nextVisibility,
+        ...(nextOrder !== undefined ? { columnOrder: nextOrder } : {}),
+    }
 }
 
 function buildAppliedPatch(
@@ -231,6 +414,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const proposal = shallowRef<AiQueryProposalResponse | null>(null)
     const excludedChipKeys = shallowRef<ReadonlySet<string>>(new Set())
     const previousStateSnapshot = shallowRef<TableQueryState | null>(null)
+    const previousUiSnapshot = shallowRef<AiUiSnapshot | null>(null)
     const lastAppliedExplanation = shallowRef<string | null>(null)
     const queryError = shallowRef<string | null>(null)
     const queryErrorDetail = shallowRef<string | null>(null)
@@ -261,6 +445,16 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
                 s.ai.query &&
                 s.capabilities.ai_query &&
                 options.endpoints.value.ai_query,
+        )
+    })
+
+    const canColumnVisibility = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            canQuery.value &&
+                s.ai?.column_visibility &&
+                s.capabilities.ai_column_visibility &&
+                s.capabilities.column_visibility,
         )
     })
 
@@ -378,10 +572,26 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         queryErrorDetail.value = null
         excludedChipKeys.value = new Set()
 
+        let uiStatePayload: AiQueryRequestPayload['ui_state']
+        if (canColumnVisibility.value && options.getUiSnapshot) {
+            const currentUi = options.getUiSnapshot()
+            const columnVisibilityPayload: Record<string, boolean> = {}
+            for (const col of options.schema.value.columns) {
+                if (UNSAFE_OBJECT_KEYS.has(col.key)) {
+                    continue
+                }
+                const rawVal = currentUi.columnVisibility[col.key]
+                columnVisibilityPayload[col.key] =
+                    rawVal !== undefined ? Boolean(rawVal) : !col.hidden_by_default
+            }
+            uiStatePayload = { column_visibility: columnVisibilityPayload }
+        }
+
         const body: AiQueryRequestPayload = {
             prompt: trimmed,
             state: toNonPaginatedQueryState(options.queryState.value),
             merge_mode: mergeMode,
+            ...(uiStatePayload !== undefined ? { ui_state: uiStatePayload } : {}),
         }
 
         try {
@@ -436,22 +646,57 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             return
         }
 
-        const currentState = options.queryState.value
-        const snapshot = cloneQueryState(currentState)
-        const mergeMode =
-            lastProposalMergeMode ?? options.schema.value.ai?.merge_mode ?? 'merge'
-        const defaultTab = options.schema.value.tabs[0]?.key ?? null
-
-        const appliedPatch = buildAppliedPatch(
+        const hasEffectiveQueryPatch = hasEffectiveQueryField(
             currentProposal.patch,
-            snapshot,
             excludedChipKeys.value,
-            mergeMode,
-            options.schema.value.default_sort,
-            defaultTab,
         )
+        const currentUiSnapshot =
+            canColumnVisibility.value && options.getUiSnapshot ? options.getUiSnapshot() : null
+        const nextUiSnapshot =
+            currentUiSnapshot !== null && options.applyUiSnapshot
+                ? buildAppliedUiSnapshot(
+                      currentProposal.ui_patch,
+                      currentUiSnapshot,
+                      options.schema.value,
+                      excludedChipKeys.value,
+                  )
+                : null
 
-        previousStateSnapshot.value = snapshot
+        if (!hasEffectiveQueryPatch && nextUiSnapshot === null) {
+            return
+        }
+
+        const currentState = options.queryState.value
+        let appliedQueryPatch: Partial<TableQueryState> | null = null
+        let nextStateSnapshot: TableQueryState | null = null
+
+        if (hasEffectiveQueryPatch) {
+            nextStateSnapshot = cloneQueryState(currentState)
+            const mergeMode =
+                lastProposalMergeMode ?? options.schema.value.ai?.merge_mode ?? 'merge'
+            const defaultTab = options.schema.value.tabs[0]?.key ?? null
+
+            appliedQueryPatch = buildAppliedPatch(
+                currentProposal.patch,
+                nextStateSnapshot,
+                excludedChipKeys.value,
+                mergeMode,
+                options.schema.value.default_sort,
+                defaultTab,
+            )
+        }
+
+        previousStateSnapshot.value = nextStateSnapshot
+        previousUiSnapshot.value =
+            nextUiSnapshot !== null && currentUiSnapshot !== null
+                ? {
+                      columnVisibility: { ...currentUiSnapshot.columnVisibility },
+                      ...(nextUiSnapshot.columnOrder !== undefined &&
+                      currentUiSnapshot.columnOrder !== undefined
+                          ? { columnOrder: [...currentUiSnapshot.columnOrder] }
+                          : {}),
+                  }
+                : null
         lastAppliedExplanation.value = currentProposal.explanation
         proposal.value = null
         excludedChipKeys.value = new Set()
@@ -459,7 +704,12 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         queryErrorDetail.value = null
         queryStatus.value = 'applied'
 
-        options.applyQueryState(appliedPatch)
+        if (nextUiSnapshot !== null) {
+            options.applyUiSnapshot?.(nextUiSnapshot)
+        }
+        if (appliedQueryPatch !== null) {
+            options.applyQueryState(appliedQueryPatch)
+        }
     }
 
     function discardAiProposal(): void {
@@ -468,28 +718,45 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         excludedChipKeys.value = new Set()
         queryError.value = null
         queryErrorDetail.value = null
-        queryStatus.value = previousStateSnapshot.value !== null ? 'applied' : 'idle'
+        queryStatus.value =
+            previousStateSnapshot.value !== null || previousUiSnapshot.value !== null
+                ? 'applied'
+                : 'idle'
     }
 
     function undoLastAiQuery(): void {
-        const snapshot = previousStateSnapshot.value
-        if (!snapshot) {
+        const stateSnapshot = previousStateSnapshot.value
+        const uiSnapshot = previousUiSnapshot.value
+        if (!stateSnapshot && !uiSnapshot) {
             return
         }
 
-        const currentState = options.queryState.value
-        const restored = cloneQueryState(snapshot)
-        if (currentState.date_start !== undefined && snapshot.date_start === undefined) {
-            restored.date_start = undefined
-        }
-        if (currentState.date_end !== undefined && snapshot.date_end === undefined) {
-            restored.date_end = undefined
-        }
-        if (currentState.date_period !== undefined && snapshot.date_period === undefined) {
-            restored.date_period = undefined
+        let restoredQuery: TableQueryState | null = null
+        if (stateSnapshot) {
+            const currentState = options.queryState.value
+            restoredQuery = cloneQueryState(stateSnapshot)
+            if (currentState.date_start !== undefined && stateSnapshot.date_start === undefined) {
+                restoredQuery.date_start = undefined
+            }
+            if (currentState.date_end !== undefined && stateSnapshot.date_end === undefined) {
+                restoredQuery.date_end = undefined
+            }
+            if (currentState.date_period !== undefined && stateSnapshot.date_period === undefined) {
+                restoredQuery.date_period = undefined
+            }
         }
 
+        const restoredUi: AiUiSnapshot | null = uiSnapshot
+            ? {
+                  columnVisibility: { ...uiSnapshot.columnVisibility },
+                  ...(uiSnapshot.columnOrder !== undefined
+                      ? { columnOrder: [...uiSnapshot.columnOrder] }
+                      : {}),
+              }
+            : null
+
         previousStateSnapshot.value = null
+        previousUiSnapshot.value = null
         lastAppliedExplanation.value = null
         proposal.value = null
         excludedChipKeys.value = new Set()
@@ -497,7 +764,12 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         queryErrorDetail.value = null
         queryStatus.value = 'idle'
 
-        options.applyQueryState(restored)
+        if (restoredUi) {
+            options.applyUiSnapshot?.(restoredUi)
+        }
+        if (restoredQuery) {
+            options.applyQueryState(restoredQuery)
+        }
     }
 
     async function requestAiSummary(
@@ -653,7 +925,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             queryStatus.value =
                 proposal.value !== null
                     ? 'proposal'
-                    : previousStateSnapshot.value !== null
+                    : previousStateSnapshot.value !== null || previousUiSnapshot.value !== null
                       ? 'applied'
                       : 'idle'
         }
@@ -671,6 +943,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
 
     return {
         canQuery,
+        canColumnVisibility,
         canSummarize,
         canImportAssist,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
@@ -678,6 +951,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         proposal: proposal as Readonly<Ref<AiQueryProposalResponse | null>>,
         excludedChipKeys: excludedChipKeys as Readonly<Ref<ReadonlySet<string>>>,
         previousStateSnapshot: previousStateSnapshot as Readonly<Ref<TableQueryState | null>>,
+        previousUiSnapshot: previousUiSnapshot as Readonly<Ref<AiUiSnapshot | null>>,
         lastAppliedExplanation: lastAppliedExplanation as Readonly<Ref<string | null>>,
         queryError: queryError as Readonly<Ref<string | null>>,
         queryErrorDetail: queryErrorDetail as Readonly<Ref<string | null>>,
