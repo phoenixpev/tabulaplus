@@ -15,6 +15,7 @@ use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
 use Tabula\Actions\SelectionConfig;
+use Tabula\Approvals\ApprovalEngine;
 use Tabula\Broadcasting\TableBroadcastHelper;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
@@ -22,6 +23,7 @@ use Tabula\Columns\ColumnGroup;
 use Tabula\Columns\ColumnSet;
 use Tabula\Columns\ComputedColumn;
 use Tabula\Components\CellComponent;
+use Tabula\Components\Cells\ApprovalStatusCell;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
@@ -1657,6 +1659,33 @@ final class TablePayloadSerializer
         $rowActions = $this->flattenAuthorizedActions($builder->rowActions(), $request);
         $bulkActions = $this->flattenAuthorizedActions($builder->bulkActions(), $request);
 
+        $approvalChains = [];
+
+        foreach ($context->visibleColumns as $column) {
+            $comp = $column->getComponent();
+
+            if ($comp instanceof ApprovalStatusCell && $comp->getChain() !== null) {
+                $chain = $comp->getChain();
+                $approvalChains[$chain->getKey()] = $chain;
+            }
+        }
+
+        foreach (array_merge($rowActions, $bulkActions) as $actionItem) {
+            $chain = $actionItem->getChain();
+
+            if ($chain !== null) {
+                $approvalChains[$chain->getKey()] = $chain;
+            }
+        }
+
+        if ($approvalChains !== []) {
+            $approvalEngine = ApprovalEngine::resolveInstance();
+
+            foreach ($approvalChains as $chain) {
+                $approvalEngine->preloadForPage($chain, $pageModels, $request);
+            }
+        }
+
         $actionAuthManyMaps = [];
 
         foreach ($rowActions as $action) {
@@ -1954,6 +1983,10 @@ final class TablePayloadSerializer
             $cells[$colKey] = $component->serializeValue($rawValue, $row);
             $rowProps = $component->rowProps($row, $rawValue, $request);
 
+            if ($component instanceof ApprovalStatusCell) {
+                $cells[$colKey] = $rowProps !== [] ? $rowProps : null;
+            }
+
             if ($rowProps !== []) {
                 $componentProps[$colKey] = $rowProps;
             }
@@ -2054,12 +2087,26 @@ final class TablePayloadSerializer
             $rowAction = $actionDescriptor['action'];
             $authorized = $this->resolveBatchAuthorization($actionDescriptor['batchMap'], $rawKey, $encodedKey)
                 ?? PolicyResolver::authorizeAction($rowAction, $table, $config, $request, $row);
+            $actionKey = $actionDescriptor['key'];
 
             if (! $authorized) {
+                if (
+                    $rowAction->showsWhenDisabled()
+                    && PolicyResolver::authorizeActionForSchema($rowAction, $table, $config, $request)
+                ) {
+                    $disabledReason = $rowAction->resolveDisabledReason($row, $request);
+
+                    if ($disabledReason !== null && $disabledReason !== '') {
+                        $allowedRowActions[] = $actionKey;
+                        $meta = $rowAction->resolveRowMeta($row, $request);
+                        $meta['disabled_reason'] = $disabledReason;
+                        $actionMeta[$actionKey] = $meta;
+                    }
+                }
+
                 continue;
             }
 
-            $actionKey = $actionDescriptor['key'];
             $allowedRowActions[] = $actionKey;
             $meta = $rowAction->resolveRowMeta($row, $request);
 
@@ -2314,7 +2361,7 @@ final class TablePayloadSerializer
      */
     private function serializeDetailSingleAction(Action $action, mixed $row, Request $request): array
     {
-        $schema = $action->toSchema($request, forBulk: false);
+        $schema = $action->toSchemaForRow($row, $request, forBulk: false);
         $schema['label'] = $action->getLabel($row, $request);
 
         if ($action->getType() === ActionType::Route) {

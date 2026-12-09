@@ -27,6 +27,9 @@ export function useServerTable<
     })
 }
 export { default as ActionButtonCell } from './cells/ActionButtonCell.vue'
+export const ApprovalStatusCell = defineAsyncComponent(
+    () => import('./cells/ApprovalStatusCell.vue'),
+)
 export { default as AvatarCell } from './cells/AvatarCell.vue'
 export { default as BadgeCell } from './cells/BadgeCell.vue'
 export { default as BooleanCell } from './cells/BooleanCell.vue'
@@ -143,4 +146,10 @@ export const TableRowContextMenu = defineAsyncComponent(
 )
 export const TableCompareRowsModal = defineAsyncComponent(
     () => import('@tabula/components/TableCompareRowsModal.vue'),
+)
+export const TableApprovalTrail = defineAsyncComponent(
+    () => import('@tabula/components/TableApprovalTrail.vue'),
+)
+export const TableBulkPartialFailureNotice = defineAsyncComponent(
+    () => import('@tabula/components/TableBulkPartialFailureNotice.vue'),
 )

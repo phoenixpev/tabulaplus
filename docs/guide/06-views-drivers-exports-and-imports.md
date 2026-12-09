@@ -38,6 +38,7 @@ Publish the config file via `php artisan vendor:publish --tag=tabula-config`:
 | `tabula.debug` | `false` (`TABULA_DEBUG`) | Emits `TableDebugFooter` query/timing telemetry |
 | `tabula.security.*` | `row_key_encoder: 'encrypted'`, `bind_row_keys_to_table: true`, `bind_row_keys_to_route_scope: true`, `bind_row_keys_to_user: false`, `encrypt_inertia_history: 'auto'` | HMAC-SIV row key scoping and Inertia history encryption |
 | `tabula.routing.*` | `middleware: ['web']`, `export_throttle: '10,1'`, `filter_options_throttle: '60,1'`, `action_preview_throttle: '30,1'` | Base route middleware and built-in rate limits |
+| `tabula.approvals.*` | `enabled: false`, `store: 'null'` (`TABULA_APPROVAL_STORE`), `submission_driver: 'chain'` (`TABULA_APPROVAL_SUBMISSION_DRIVER`), `retention_days: null`, `role_checker: null` | Multi-stage approval store (`null`, `database`, `json_column`), submission driver (`chain`, `status`, `callback`, `null`), retention, and custom role checker |
 
 </details>
 
@@ -49,6 +50,11 @@ Publish the config file via `php artisan vendor:publish --tag=tabula-config`:
 
 - **Preferences & Saved Views (`PreferenceStore`):** `'client'` *(localStorage)*, `'null'`, `'session'`, `'database'`. Register custom drivers with `Tabula::extendPreferenceDriver('redis', fn ($app, $cfg) => new RedisPreferenceStore(...))`.
 - **Query State Persistence (`StateStore`):** `'url'` *(default, bookmarkable query string)*, `'session'`, `'database'`. Register custom drivers with `Tabula::extendStateDriver('redis', fn ($app, $cfg) => ...)`.
+
+### `ApprovalStore` Drivers & Migrations
+
+- **Built-in `ApprovalStore` drivers:** `'null'` *(default opt-in)*, `'database'` (`DatabaseApprovalStore`, normalized request/step tables with `lockForUpdate()`, unique vote constraint, and `scope_resolver` tenant isolation), and `'json_column'` (`JsonColumnApprovalStore`, zero-migration JSON column `'approval_state'` on the subject model). Register custom stores via `Tabula::extendApprovalStore('redis', fn ($app, $cfg) => ...)` and select per chain with `$chain->store('database')`.
+- **Opt-in approval migrations:** Publish the two approval tables separately via `php artisan vendor:publish --tag=tabula-approvals-migrations` (`tabula_approval_requests` and `tabula_approval_steps`).
 
 Use `$config->preferenceDriver('database')` and `$config->stateDriver('session')` to override drivers per table. When `'database'` is enabled globally, supply `tabula.preferences.drivers.database.scope_resolver` (`fn (?Request $req): ?string => ...`) to isolate records by tenant/team ID.
 
@@ -214,7 +220,7 @@ public function import(): ?ImportConfig
 
 ## Pruning Temporary Artifacts (`tabula:prune`)
 
-Schedule daily cleanup of expired snapshots, temporary import previews/error CSVs, queued export files, and completed bulk batch status records:
+Schedule daily cleanup of expired snapshots, temporary import previews/error CSVs, queued export files, completed bulk batch status records, and aged terminal approval requests (when `tabula.approvals.retention_days` is set):
 
 ```bash
 php artisan tabula:prune

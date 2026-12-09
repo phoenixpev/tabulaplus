@@ -33,11 +33,11 @@ Every subclass inherits from `Tabula\Columns\Column`:
 
 ---
 
-## All 24 Built-In Cell Components
+## All 25 Built-In Cell Components
 
-Assign any `CellComponent` via `$column->component(...)`. Tabula ships **24 PHP classes** in `Tabula\Components\Cells` (mapping to 23 Vue components; `EnumCell` reuses `tabula:badge`):
+Assign any `CellComponent` via `$column->component(...)`. Tabula ships **25 PHP classes** in `Tabula\Components\Cells` (mapping to 24 Vue components; `EnumCell` reuses `tabula:badge`):
 
-### Display Cells (16)
+### Display Cells (17)
 
 - **`TextCell`** (`monospace`, `copyable`, `emptyText`)
 - **`TruncatedTextCell`** (`maxLength`, `tooltip`, `expandable`, `showFullTextIn(FullTextDisplay::Hover|Popover|Modal)`, `infoButton(true)`, `modalTitle(...)`)
@@ -55,6 +55,7 @@ Assign any `CellComponent` via `$column->component(...)`. Tabula ships **24 PHP 
 - **`StatusDotCell`** (`colors`, `labels`, `defaultTone`, `pulse(array|Closure)`)
 - **`TagListCell`** (`maxVisible`, `separator`, `labelAttribute`, `valueAttribute`, `colors`)
 - **`MaskedTextCell`** (`maskUsing(Closure)`, `revealable(authorize: ..., autoHideSeconds: 15, auditEvent: true)`, `revealAuthorizeMany(Closure)`, `exportUnmasked(bool|Closure)`) — unrevealed values never leave the server; authorized clicks fire `reveal` on `/set` and optionally dispatch `TableSensitiveValueRevealed`.
+- **`ApprovalStatusCell`** (`make(?ApprovalChain $chain)`, `chain()`, `showSlaBadge()`, `showQuorumCount()`, `compact()`) — renders multi-stage approval status, quorum progress, SLA countdown/overdue badge, and external reference link (`tabula:approval-status`; see [Multi-Stage Approvals](05-actions-selection-and-prefill.md#multi-stage-approvals-maker-checker--submission-drivers)).
 
 ### Interactive & Editable Cells (8)
 

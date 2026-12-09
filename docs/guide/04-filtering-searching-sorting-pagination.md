@@ -4,7 +4,7 @@ Large operational tables fail either by starving the database with unbounded `CO
 
 ---
 
-## Built-In Filter Types (9 Classes)
+## Built-In Filter Types (10 Classes)
 
 All filters extend `Tabula\Filters\Filter` and inherit `column()`, `jsonPath()`, `dependsOn()`, `clearOnParentChange()`, `disabledWhenParentEmpty()`, `query()`, `default()`, `placeholder()`, `visible()`, and `meta()`:
 
@@ -19,6 +19,7 @@ All filters extend `Tabula\Filters\Filter` and inherit `column()`, `jsonPath()`,
 | `HasRelationFilter` | Relation existence/count predicate (`relation('items')`, `constraint(Closure)`, `allowCount()`) |
 | `CallbackFilter` | Custom input (`inputType('text'\|'number'\|'date'\|'select')`, `rules()`, `options()`, `query()`) |
 | `QueryBuilderFilter` | Nested AND/OR boolean rule builder (`fields(list<RuleField>)`, `maxDepth(2)`, `maxRules(15)`) |
+| `ApprovalFilter` | Multi-stage approval filter (`ApprovalFilter::make('approval_status', $chain)` for `pending_my_approval`, `pending_any`, `overdue`, `approved`, `rejected`, `stage:{key}`; or `ApprovalFilter::pendingMyApproval($chain)` boolean toggle) |
 
 ### Rolling `DatePreset`s & `DateRangeFilter`
 
