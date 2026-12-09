@@ -139,9 +139,13 @@ describe('AI Assistant Vue Components & Lazy Chunking', () => {
         expect(wrapper.find('[data-tabula-ai-query-trigger]').exists()).toBe(false)
         expect(wrapper.find('[data-tabula-ai-formula-trigger]').exists()).toBe(false)
         expect(wrapper.find('[data-tabula-ai-summarize-trigger]').exists()).toBe(false)
+        expect(wrapper.find('[data-tabula-ai-investigate-trigger]').exists()).toBe(false)
+        expect(wrapper.find('[data-tabula-ai-what-if-trigger]').exists()).toBe(false)
         expect(wrapper.find('[data-tabula-ai-assistant-bar]').exists()).toBe(false)
         expect(wrapper.find('[data-tabula-ai-summary-drawer]').exists()).toBe(false)
         expect(wrapper.find('[data-tabula-formula-modal]').exists()).toBe(false)
+        expect(wrapper.find('[data-tabula-ai-outlier-cards]').exists()).toBe(false)
+        expect(wrapper.find('[data-tabula-ai-what-if-drawer]').exists()).toBe(false)
 
         // Command palette hides AI entries when disabled
         await wrapper.find('[data-tabula-command-palette-trigger]').trigger('click')
@@ -150,6 +154,8 @@ describe('AI Assistant Vue Components & Lazy Chunking', () => {
         expect(wrapper.find('[data-tabula-command-item="ai:query"]').exists()).toBe(false)
         expect(wrapper.find('[data-tabula-command-item="ai:summarize"]').exists()).toBe(false)
         expect(wrapper.find('[data-tabula-command-item="ai:formula"]').exists()).toBe(false)
+        expect(wrapper.find('[data-tabula-command-item="ai:investigate"]').exists()).toBe(false)
+        expect(wrapper.find('[data-tabula-command-item="ai:what-if"]').exists()).toBe(false)
         wrapper.unmount()
     })
 
@@ -205,6 +211,8 @@ describe('AI Assistant Vue Components & Lazy Chunking', () => {
             'TableAiImportSuggestions.vue',
             'TableAiFormulaPrompt.vue',
             'TableAiFormulaModal.vue',
+            'TableAiOutlierCards.vue',
+            'TableAiWhatIfDrawer.vue',
         ]) {
             expect(entryModules.some((id) => id.endsWith(`/${aiFile}`))).toBe(false)
             expect(asyncModules.some((id) => id.endsWith(`/${aiFile}`))).toBe(true)
@@ -630,11 +638,13 @@ describe('AI Assistant Vue Components & Lazy Chunking', () => {
                     ai_query: true,
                     ai_summarize: true,
                     ai_import_assist: false,
+                    ai_what_if_simulation: true,
                 },
                 ai: {
                     query: true,
                     summarize: true,
                     import_assist: false,
+                    what_if_simulation: true,
                     max_prompt_length: 120,
                     merge_mode: 'merge',
                     example_prompts: [],
@@ -654,6 +664,8 @@ describe('AI Assistant Vue Components & Lazy Chunking', () => {
                     h('div', { 'data-custom-ai-bar': 'true' }, String(ai.canQuery.value)),
                 'ai-summary': ({ ai }) =>
                     h('div', { 'data-custom-ai-summary': 'true' }, String(ai.canSummarize.value)),
+                'ai-what-if': ({ ai }) =>
+                    h('div', { 'data-custom-ai-what-if': 'true' }, String(ai.canWhatIfSimulation.value)),
             },
         })
         await vi.dynamicImportSettled()
@@ -661,6 +673,7 @@ describe('AI Assistant Vue Components & Lazy Chunking', () => {
 
         expect(slotted.find('[data-custom-ai-bar="true"]').text()).toBe('true')
         expect(slotted.find('[data-custom-ai-summary="true"]').text()).toBe('true')
+        expect(slotted.find('[data-custom-ai-what-if="true"]').text()).toBe('true')
 
         // Import Step 2 should NOT mount TableAiImportSuggestions when ai_import_assist is false
         transport.enqueueImportPreviewResponse({

@@ -18,16 +18,19 @@ use Tabula\Ai\DTO\AiQueryDriverResponse;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
+use Tabula\Ai\DTO\AiWhatIfSimulationDriverResponse;
+use Tabula\Ai\DTO\AiWhatIfSimulationRequest;
 use Tabula\Contracts\ConditionalFormattingAiDriver;
 use Tabula\Contracts\TableAiActionDriver;
 use Tabula\Contracts\TableAiBatchEditDriver;
 use Tabula\Contracts\TableAiFormulaDriver;
+use Tabula\Contracts\TableAiSimulationDriver;
 use Tabula\Exceptions\AiDriverUnavailableException;
 
 /**
  * Default zero-dependency AI driver throwing AiDriverUnavailableException when no provider is configured.
  */
-final class NullAiDriver implements ConditionalFormattingAiDriver, TableAiActionDriver, TableAiBatchEditDriver, TableAiFormulaDriver
+final class NullAiDriver implements ConditionalFormattingAiDriver, TableAiActionDriver, TableAiBatchEditDriver, TableAiFormulaDriver, TableAiSimulationDriver
 {
     public function translateQuery(AiQueryRequest $request): AiQueryDriverResponse
     {
@@ -60,6 +63,11 @@ final class NullAiDriver implements ConditionalFormattingAiDriver, TableAiAction
     }
 
     public function authorFormula(AiFormulaRequest $request): AiFormulaDriverResponse
+    {
+        throw AiDriverUnavailableException::unconfigured('null');
+    }
+
+    public function proposeWhatIfSimulation(AiWhatIfSimulationRequest $request): AiWhatIfSimulationDriverResponse
     {
         throw AiDriverUnavailableException::unconfigured('null');
     }

@@ -50,6 +50,11 @@ class ListView extends TableViewMode
         return $this->customIcon ?? 'list';
     }
 
+    public function viewType(): string
+    {
+        return 'list';
+    }
+
     public function titleColumn(?string $column): static
     {
         $this->titleColumn = $column;

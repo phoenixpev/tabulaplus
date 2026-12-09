@@ -14,11 +14,27 @@ import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import {
     buildProposalChipKey,
+    countExtractedQuickCreateFields,
+    findExcludedModeChip,
     getIncludedCompareRows,
     hasActiveProposalQueryChanges,
+    isProposalChipDisabledByExcludedMode,
+    isProposalChipEffectivelyExcluded,
+    isViewModeDatePaginated,
 } from '../composables/useTableAi'
 import { computeRovingIndex } from '../utils/menuKeyboard'
-import type { AiAssistantMode, DataTableUiClasses, UseServerTableReturn } from '../types/components'
+import {
+    normalizeBcp47Locale,
+    primaryLanguageSubtag,
+    resolveAiTextDirection,
+    type ResolvedAiTextDirection,
+} from '../utils/locale'
+import type {
+    AiAssistantMode,
+    AiConversationTurnEntry,
+    DataTableUiClasses,
+    UseServerTableReturn,
+} from '../types/components'
 import type { AiFormulaProposalResponse, AiProposedChip } from '../types/wire'
 
 const TableAiRowPinPreview = defineAsyncComponent(
@@ -26,6 +42,9 @@ const TableAiRowPinPreview = defineAsyncComponent(
 )
 const TableAiComparePreview = defineAsyncComponent(
     () => import('@tabula/components/TableAiComparePreview.vue'),
+)
+const TableAiOutlierCards = defineAsyncComponent(
+    () => import('@tabula/components/TableAiOutlierCards.vue'),
 )
 
 const props = defineProps<{
@@ -40,6 +59,9 @@ const emit = defineEmits<{
     close: []
     'update:mode': [mode: AiAssistantMode]
     'open-formula-proposal': [proposal: AiFormulaProposalResponse]
+    'open-ai-saved-view': [initialPrompt?: string]
+    'focus-quick-create': []
+    'open-prefill': [kind: 'export' | 'schedule' | 'alert']
 }>()
 
 const plugin = useTabulaContext()
@@ -58,6 +80,12 @@ const pinIcon = computed(() => resolveIcon('pin', plugin.icons))
 const slidersIcon = computed(() => resolveIcon('sliders', plugin.icons))
 const listIcon = computed(() => resolveIcon('list', plugin.icons))
 const refreshIcon = computed(() => resolveIcon('refresh', plugin.icons))
+const exportPrefillIcon = computed(() => resolveIcon('arrowDownTray', plugin.icons))
+const schedulePrefillIcon = computed(() => resolveIcon('clock', plugin.icons))
+const alertPrefillIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
+const layoutGridIcon = computed(() => resolveIcon('layoutGrid', plugin.icons))
+const calendarIcon = computed(() => resolveIcon('calendar', plugin.icons))
+const chevronDownIcon = computed(() => resolveIcon('chevronDown', plugin.icons))
 
 const UI_CHIP_TYPES = new Set<AiProposedChip['type']>([
     'hide_column',
@@ -76,18 +104,25 @@ const UI_CHIP_TYPES = new Set<AiProposedChip['type']>([
     'column_wrap',
 ])
 
+const threadListId = useId()
 const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
 const modeTablistRef = useTemplateRef<HTMLElement>('modeTablistEl')
 const queryTabId = useId()
 const actionTabId = useId()
 const batchTabId = useId()
 const formulaTabId = useId()
+const quickCreateTabId = useId()
 const tabPanelId = useId()
 
 const localPrompt = shallowRef(props.table.ai.prompt.value)
-const undoAnnouncement = shallowRef('')
 const localBatchPrompt = shallowRef(props.table.ai.batchEditPrompt.value)
 const localFormulaPrompt = shallowRef('')
+const localSnippet = shallowRef(props.table.ai.quickCreateSnippet.value)
+const undoAnnouncement = shallowRef('')
+const transitionAnnouncement = shallowRef('')
+const hasUndoneLastQuery = shallowRef(false)
+const isThreadExpanded = shallowRef(false)
+const threadNotice = shallowRef<string | null>(null)
 const useCurrentSelection = shallowRef(props.table.selectedCount.value > 0)
 const limitToSelection = shallowRef(true)
 const localMode = shallowRef<AiAssistantMode>(
@@ -95,9 +130,27 @@ const localMode = shallowRef<AiAssistantMode>(
 )
 
 const canOpenQueryAssistant = computed<boolean>(() => props.table.ai.canOpenAssistant.value)
+const canQueryOrPrefill = computed<boolean>(() =>
+    Boolean(
+        props.table.ai.canQuery.value ||
+            props.table.ai.canExportPrefill.value ||
+            props.table.ai.canSchedulePrefill.value ||
+            props.table.ai.canAlertPrefill.value,
+    ),
+)
+const canPinOrCompare = computed<boolean>(() =>
+    Boolean(props.table.ai.canPinRows.value || props.table.ai.canCompareRows.value),
+)
+const canSubmitQueryEndpoint = computed<boolean>(
+    () => canQueryOrPrefill.value || canPinOrCompare.value,
+)
+const canInvestigateOutliers = computed<boolean>(
+    () => props.table.ai.canInvestigateOutliers.value,
+)
 const canProposeAction = computed<boolean>(() => props.table.ai.canProposeAction.value)
 const canBatchEdit = computed<boolean>(() => props.table.ai.canBatchEdit.value)
 const canAuthorFormula = computed<boolean>(() => props.table.ai.canAuthorFormula.value)
+const canQuickCreate = computed<boolean>(() => props.table.ai.canQuickCreatePrefill.value)
 
 const availableModes = computed<readonly AiAssistantMode[]>(() => {
     const modes: AiAssistantMode[] = []
@@ -113,14 +166,21 @@ const availableModes = computed<readonly AiAssistantMode[]>(() => {
     if (canAuthorFormula.value) {
         modes.push('formula')
     }
+    if (canQuickCreate.value) {
+        modes.push('quick-create')
+    }
     return modes
 })
 
 const useFormulaGroupSwitch = computed<boolean>(
-    () => canAuthorFormula.value && !canProposeAction.value && !canBatchEdit.value,
+    () =>
+        canAuthorFormula.value &&
+        !canProposeAction.value &&
+        !canBatchEdit.value &&
+        !canQuickCreate.value,
 )
 const hasTablistSwitch = computed<boolean>(
-    () => availableModes.value.length > 1 && !useFormulaGroupSwitch.value,
+    () => !useFormulaGroupSwitch.value && (availableModes.value.length > 1 || canQuickCreate.value),
 )
 
 function isModeAvailable(mode: AiAssistantMode): boolean {
@@ -148,8 +208,11 @@ const isBatchMode = computed<boolean>(
 const isFormulaMode = computed<boolean>(
     () => resolvedMode.value === 'formula' && canAuthorFormula.value,
 )
+const isQuickCreateMode = computed<boolean>(
+    () => resolvedMode.value === 'quick-create' && canQuickCreate.value,
+)
 const isQueryMode = computed<boolean>(
-    () => !isActionMode.value && !isBatchMode.value && !isFormulaMode.value,
+    () => !isActionMode.value && !isBatchMode.value && !isFormulaMode.value && !isQuickCreateMode.value,
 )
 
 const tabIds = computed<Record<AiAssistantMode, string>>(() => ({
@@ -157,6 +220,7 @@ const tabIds = computed<Record<AiAssistantMode, string>>(() => ({
     action: actionTabId,
     batch_edits: batchTabId,
     formula: formulaTabId,
+    'quick-create': quickCreateTabId,
 }))
 
 const activeTabId = computed<string>(() => tabIds.value[resolvedMode.value])
@@ -199,9 +263,39 @@ watch(
 )
 
 watch(
+    () => props.table.ai.quickCreateSnippet.value,
+    (nextSnippet) => {
+        if (nextSnippet !== localSnippet.value) {
+            localSnippet.value = nextSnippet
+        }
+    },
+    { immediate: true, flush: 'sync' },
+)
+
+watch(
+    () => props.table.ai.turnCount.value,
+    (count) => {
+        if (count === 0) {
+            isThreadExpanded.value = false
+        }
+    },
+)
+
+watch(
+    [() => props.table.ai.queryStatus.value, () => props.table.ai.proposal.value],
+    () => {
+        threadNotice.value = null
+    },
+    { flush: 'sync' },
+)
+
+watch(
     [() => props.open, () => props.initialMode],
     ([isOpen, nextInitial]) => {
         if (!isOpen) {
+            hasUndoneLastQuery.value = false
+            transitionAnnouncement.value = ''
+            threadNotice.value = null
             return
         }
         if (props.mode === undefined && nextInitial !== undefined && isModeAvailable(nextInitial)) {
@@ -211,6 +305,7 @@ watch(
     },
     { immediate: true, flush: 'sync' },
 )
+
 watch(
     () => props.open,
     async (isOpen) => {
@@ -227,9 +322,14 @@ watch(
 
 watch(
     () => props.table.ai.queryStatus.value,
-    (status) => {
-        if (status !== 'idle') {
+    (nextStatus, prevStatus) => {
+        if (prevStatus === 'applied' && nextStatus === 'idle') {
+            hasUndoneLastQuery.value = true
+            transitionAnnouncement.value = ''
+        } else if (nextStatus !== 'idle') {
+            hasUndoneLastQuery.value = false
             undoAnnouncement.value = ''
+            transitionAnnouncement.value = ''
         }
     },
     { flush: 'sync' },
@@ -286,9 +386,29 @@ watch(
         }
     },
 )
+
 const maxPromptLength = computed<number>(
     () => props.table.schema.value.ai?.max_prompt_length ?? 500,
 )
+const maxQuickCreateLength = computed<number>(
+    () => props.table.schema.value.ai?.max_quick_create_snippet_length ?? 2000,
+)
+const activeMaxLength = computed<number>(() =>
+    isQuickCreateMode.value ? maxQuickCreateLength.value : maxPromptLength.value,
+)
+
+const hasActiveThread = computed<boolean>(
+    () => props.table.ai.canMultiTurn.value && props.table.ai.turnCount.value > 0,
+)
+
+const turnCountLabel = computed<string>(() => {
+    const count = props.table.ai.turnCount.value
+    const s = props.table.schema.value
+    if (count === 1) {
+        return translate(s, plugin.t, 'ai.thread_turn_single')
+    }
+    return translate(s, plugin.t, 'ai.thread_turns_count', { count })
+})
 
 const examplePrompts = computed<readonly string[]>(() => {
     const ai = props.table.schema.value.ai
@@ -297,6 +417,9 @@ const examplePrompts = computed<readonly string[]>(() => {
     }
     if (isFormulaMode.value) {
         return ai?.formula_example_prompts ?? []
+    }
+    if (isQuickCreateMode.value) {
+        return ai?.quick_create_example_snippets ?? []
     }
     return ai?.example_prompts ?? []
 })
@@ -308,8 +431,17 @@ const activeInputValue = computed<string>(() => {
     if (isFormulaMode.value) {
         return localFormulaPrompt.value
     }
+    if (isQuickCreateMode.value) {
+        return localSnippet.value
+    }
     return localPrompt.value
 })
+
+const isQueryLoading = computed<boolean>(() => props.table.ai.queryStatus.value === 'loading')
+const isQuickCreateLoading = computed<boolean>(
+    () => props.table.ai.quickCreateStatus.value === 'loading',
+)
+const isOutlierLoading = computed<boolean>(() => props.table.ai.outlierStatus.value === 'loading')
 
 const isLoading = computed<boolean>(() => {
     if (isBatchMode.value) {
@@ -321,8 +453,15 @@ const isLoading = computed<boolean>(() => {
     if (isFormulaMode.value) {
         return props.table.ai.formulaStatus.value === 'loading'
     }
-    return props.table.ai.queryStatus.value === 'loading'
+    if (isQuickCreateMode.value) {
+        return isQuickCreateLoading.value
+    }
+    return isQueryLoading.value
 })
+
+const isAnyLoading = computed<boolean>(
+    () => isLoading.value || (isQueryMode.value && isOutlierLoading.value),
+)
 
 const activeError = computed<string | null>(() => {
     if (isBatchMode.value) {
@@ -334,6 +473,9 @@ const activeError = computed<string | null>(() => {
     if (isFormulaMode.value) {
         return null
     }
+    if (isQuickCreateMode.value) {
+        return props.table.ai.quickCreateError.value
+    }
     return props.table.ai.queryError.value
 })
 
@@ -344,11 +486,139 @@ const activeErrorDetail = computed<string | null>(() => {
     if (isActionMode.value || isFormulaMode.value) {
         return null
     }
+    if (isQuickCreateMode.value) {
+        return props.table.ai.quickCreateErrorDetail.value
+    }
     return props.table.ai.queryErrorDetail.value
 })
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
 const activeBatchResult = computed(() => props.table.ai.batchEditResult.value)
+const activeQuickCreateProposal = computed(() => props.table.ai.quickCreateProposal.value)
+const quickCreateMissingFields = computed(() => props.table.ai.quickCreateMissingFields.value)
+const quickCreateExtractedCount = computed<number>(() =>
+    countExtractedQuickCreateFields(activeQuickCreateProposal.value),
+)
+const activePrefill = computed(() => activeProposal.value?.prefill ?? null)
+
+const prefillName = computed<string | null>(() => {
+    const prefill = activePrefill.value
+    if (!prefill) {
+        return null
+    }
+    const rawName = prefill.schedule?.name ?? prefill.alert?.name ?? null
+    if (typeof rawName !== 'string') {
+        return null
+    }
+    const trimmed = rawName.trim()
+    return trimmed !== '' ? trimmed : null
+})
+
+const prefillKindIcon = computed(() => {
+    const kind = activePrefill.value?.kind
+    if (kind === 'export') {
+        return exportPrefillIcon.value
+    }
+    if (kind === 'schedule') {
+        return schedulePrefillIcon.value
+    }
+    return alertPrefillIcon.value
+})
+
+function resolvePrefillKindLabel(kind: 'export' | 'schedule' | 'alert'): string {
+    const s = props.table.schema.value
+    if (kind === 'export') {
+        return translate(s, plugin.t, 'ai.prefill_kind_export')
+    }
+    if (kind === 'schedule') {
+        return translate(s, plugin.t, 'ai.prefill_kind_schedule')
+    }
+    return translate(s, plugin.t, 'ai.prefill_kind_alert')
+}
+
+const prefillKindLabel = computed<string>(() => {
+    const kind = activePrefill.value?.kind
+    return kind ? resolvePrefillKindLabel(kind) : ''
+})
+
+const excludedModeChip = computed<AiProposedChip | null>(() => {
+    const current = activeProposal.value
+    if (!current) {
+        return null
+    }
+    return findExcludedModeChip(current.applied_chips, props.table.ai.excludedChipKeys.value)
+})
+
+const currentModeIsDatePaginated = computed<boolean>(() =>
+    isViewModeDatePaginated(props.table.schema.value, props.table.queryState.value.mode),
+)
+
+const DROPPED_FIELDS_SENTINEL = '\uE000TABULA_DROPPED_FIELDS\uE001'
+
+const proposalTextMeta = computed<ResolvedAiTextDirection>(() =>
+    resolveAiTextDirection(
+        activeProposal.value?.response_dir,
+        activeProposal.value?.response_locale,
+        props.table.schema.value.dir,
+        props.table.schema.value.locale,
+    ),
+)
+
+const appliedTextMeta = computed<ResolvedAiTextDirection>(() =>
+    resolveAiTextDirection(
+        props.table.ai.lastAppliedDir.value,
+        props.table.ai.lastAppliedLocale.value,
+        props.table.schema.value.dir,
+        props.table.schema.value.locale,
+    ),
+)
+
+const liveAnnouncementMeta = computed<ResolvedAiTextDirection>(() => {
+    if (
+        isQueryMode.value &&
+        threadNotice.value === null &&
+        props.table.ai.queryStatus.value === 'proposal' &&
+        activeProposal.value !== null
+    ) {
+        return proposalTextMeta.value
+    }
+    return {
+        lang: normalizeBcp47Locale(props.table.schema.value.locale) ?? 'en',
+        dir: props.table.schema.value.dir,
+    }
+})
+
+const normalizedResponseLocale = computed<string | null>(() =>
+    normalizeBcp47Locale(activeProposal.value?.response_locale),
+)
+
+const responseLocalePrimary = computed<string | null>(() =>
+    primaryLanguageSubtag(normalizedResponseLocale.value),
+)
+
+const showResponseLocaleBadge = computed<boolean>(() => {
+    if (!props.table.ai.canMultiLanguage.value || responseLocalePrimary.value === null) {
+        return false
+    }
+    const schemaPrimary = primaryLanguageSubtag(props.table.schema.value.locale) ?? 'en'
+    return responseLocalePrimary.value !== schemaPrimary
+})
+
+const droppedFieldsSegments = computed<string[]>(() => {
+    const templateWithSentinel = translate(
+        props.table.schema.value,
+        plugin.t,
+        'ai.dropped_fields_notice',
+        { fields: DROPPED_FIELDS_SENTINEL },
+    )
+    if (templateWithSentinel.includes(DROPPED_FIELDS_SENTINEL)) {
+        return templateWithSentinel.split(DROPPED_FIELDS_SENTINEL)
+    }
+    if (templateWithSentinel.includes(':fields')) {
+        return templateWithSentinel.split(':fields')
+    }
+    return [templateWithSentinel]
+})
 
 const batchEmptyDetails = computed<string>(() => {
     const res = activeBatchResult.value
@@ -390,6 +660,12 @@ const regionAriaLabel = computed<string>(() => {
     if (isFormulaMode.value) {
         return translate(s, plugin.t, 'ai.formula_label')
     }
+    if (isQuickCreateMode.value) {
+        return translate(s, plugin.t, 'ai.quick_create_mode_label')
+    }
+    if (!canSubmitQueryEndpoint.value && canInvestigateOutliers.value) {
+        return translate(s, plugin.t, 'ai.investigate_outliers_label')
+    }
     return translate(s, plugin.t, 'ai.ask_label')
 })
 
@@ -404,7 +680,16 @@ const inputPlaceholder = computed<string>(() => {
     if (isFormulaMode.value) {
         return translate(s, plugin.t, 'ai.formula_placeholder')
     }
+    if (isQuickCreateMode.value) {
+        return translate(s, plugin.t, 'ai.quick_create_placeholder')
+    }
+    if (!canSubmitQueryEndpoint.value && canInvestigateOutliers.value) {
+        return translate(s, plugin.t, 'ai.summary_focus_placeholder')
+    }
     if (props.table.ai.canQuery.value) {
+        if (hasActiveThread.value) {
+            return translate(s, plugin.t, 'ai.refine_placeholder')
+        }
         if (props.table.ai.canColumnLayout.value) {
             return translate(s, plugin.t, 'ai.ask_placeholder_layout')
         }
@@ -433,6 +718,12 @@ const inputAriaLabel = computed<string>(() => {
     if (isFormulaMode.value) {
         return translate(s, plugin.t, 'ai.formula_label')
     }
+    if (isQuickCreateMode.value) {
+        return translate(s, plugin.t, 'ai.quick_create_mode_label')
+    }
+    if (!canSubmitQueryEndpoint.value && canInvestigateOutliers.value) {
+        return translate(s, plugin.t, 'ai.investigate_outliers_label')
+    }
     return translate(s, plugin.t, 'ai.ask_label')
 })
 
@@ -447,6 +738,9 @@ const submitLabel = computed<string>(() => {
     if (isFormulaMode.value) {
         return translate(s, plugin.t, 'ai.formula_generate')
     }
+    if (isQuickCreateMode.value) {
+        return translate(s, plugin.t, 'ai.quick_create_submit')
+    }
     return translate(s, plugin.t, 'ai.submit')
 })
 
@@ -460,6 +754,9 @@ const loadingLabel = computed<string>(() => {
     }
     if (isFormulaMode.value) {
         return translate(s, plugin.t, 'ai.loading_formula')
+    }
+    if (isQuickCreateMode.value) {
+        return translate(s, plugin.t, 'ai.quick_create_loading')
     }
     return translate(s, plugin.t, 'ai.loading_query')
 })
@@ -476,6 +773,7 @@ function resolveChipIcon(type: AiProposedChip['type']): Component | null {
             return eyeIcon.value
         case 'visible_columns':
         case 'column_set':
+        case 'view_option':
             return columnsIcon.value
         case 'column_order':
         case 'move_columns_first':
@@ -492,9 +790,30 @@ function resolveChipIcon(type: AiProposedChip['type']): Component | null {
             return listIcon.value
         case 'reset_layout':
             return refreshIcon.value
+        case 'mode':
+            return layoutGridIcon.value
+        case 'date_window':
+            return calendarIcon.value
         default:
             return null
     }
+}
+
+function isChipDisabledByExcludedMode(chip: AiProposedChip): boolean {
+    return isProposalChipDisabledByExcludedMode(
+        chip,
+        excludedModeChip.value,
+        currentModeIsDatePaginated.value,
+    )
+}
+
+function isChipEffectivelyExcluded(chip: AiProposedChip): boolean {
+    return isProposalChipEffectivelyExcluded(
+        chip,
+        props.table.ai.excludedChipKeys.value,
+        excludedModeChip.value,
+        currentModeIsDatePaginated.value,
+    )
 }
 
 const chipRenderEntries = computed(() => {
@@ -502,10 +821,10 @@ const chipRenderEntries = computed(() => {
     if (!current) {
         return []
     }
-    const excluded = props.table.ai.excludedChipKeys.value
     return current.applied_chips.map((chip) => {
         const chipKey = buildProposalChipKey(chip)
-        const isExcluded = excluded.has(chipKey)
+        const isCoupledDisabled = isChipDisabledByExcludedMode(chip)
+        const isExcluded = isChipEffectivelyExcluded(chip)
         const isUi = isUiChip(chip)
         const icon = resolveChipIcon(chip.type)
         const classes = isExcluded
@@ -513,8 +832,16 @@ const chipRenderEntries = computed(() => {
             : isUi
               ? 'border-tabula-accent/70 bg-tabula-surface-subtle text-tabula-text'
               : 'border-tabula-accent bg-tabula-accent/10 text-tabula-text'
-        return { chip, chipKey, isExcluded, isUi, icon, classes }
+        return { chip, chipKey, isExcluded, isCoupledDisabled, isUi, icon, classes }
     })
+})
+
+const allChipsExcluded = computed<boolean>(() => {
+    const current = activeProposal.value
+    if (!current) {
+        return false
+    }
+    return current.applied_chips.every((chip) => isChipEffectivelyExcluded(chip))
 })
 
 const hasActiveQueryChanges = computed<boolean>(() => {
@@ -525,7 +852,14 @@ const hasActiveQueryChanges = computed<boolean>(() => {
     if (!current) {
         return false
     }
-    if (hasActiveProposalQueryChanges(current, props.table.ai.excludedChipKeys.value)) {
+    if (
+        hasActiveProposalQueryChanges(
+            current,
+            props.table.ai.excludedChipKeys.value,
+            props.table.schema.value,
+            props.table.queryState.value.mode,
+        )
+    ) {
         return true
     }
     const hasRawPatch = Object.values(current.patch).some((v) => v !== undefined)
@@ -538,7 +872,8 @@ const hasActiveQueryChanges = computed<boolean>(() => {
         !hasRawPatch &&
         !hasRawUiPatch &&
         current.row_pinning == null &&
-        current.compare_rows == null
+        current.compare_rows == null &&
+        current.prefill == null
     )
 })
 
@@ -609,6 +944,35 @@ const applyButtonLabel = computed<string>(() => {
     return translate(s, plugin.t, 'ai.apply')
 })
 
+const applyPrefillCtaLabel = computed<string>(() => {
+    const current = activeProposal.value
+    const kind = current?.prefill?.kind
+    if (!current || !kind) {
+        return ''
+    }
+    const hasQueryChips = current.applied_chips.length > 0 && !allChipsExcluded.value
+    const s = props.table.schema.value
+    if (kind === 'export') {
+        return translate(
+            s,
+            plugin.t,
+            hasQueryChips ? 'ai.apply_and_review_export' : 'ai.review_export',
+        )
+    }
+    if (kind === 'schedule') {
+        return translate(
+            s,
+            plugin.t,
+            hasQueryChips ? 'ai.apply_and_review_schedule' : 'ai.review_schedule',
+        )
+    }
+    return translate(
+        s,
+        plugin.t,
+        hasQueryChips ? 'ai.apply_and_review_alert' : 'ai.review_alert',
+    )
+})
+
 const appliedNoticeText = computed<string>(() => {
     const s = props.table.schema.value
     const pinSummary = props.table.ai.lastAppliedPinSummary.value
@@ -673,24 +1037,75 @@ const liveAnnouncement = computed<string>(() => {
         }
         return ''
     }
+    if (isQuickCreateMode.value) {
+        const qStatus = props.table.ai.quickCreateStatus.value
+        if (qStatus === 'loading') {
+            return translate(s, plugin.t, 'ai.quick_create_loading')
+        }
+        if (activeQuickCreateProposal.value !== null) {
+            if (quickCreateMissingFields.value.length > 0) {
+                return translate(s, plugin.t, 'ai.quick_create_missing_summary', {
+                    count: quickCreateMissingFields.value.length,
+                })
+            }
+            return translate(s, plugin.t, 'ai.quick_create_ready_summary', {
+                count: quickCreateExtractedCount.value,
+            })
+        }
+        if (qStatus === 'error' && props.table.ai.quickCreateError.value) {
+            return props.table.ai.quickCreateError.value
+        }
+        return ''
+    }
+
+    if (threadNotice.value !== null) {
+        return threadNotice.value
+    }
     const status = props.table.ai.queryStatus.value
+    const outlierStatus = props.table.ai.outlierStatus.value
     if (status === 'loading') {
         return translate(s, plugin.t, 'ai.loading_query')
     }
+    if (outlierStatus === 'loading') {
+        return translate(s, plugin.t, 'ai.investigate_outliers_loading')
+    }
     if (status === 'proposal' && activeProposal.value !== null) {
+        if (activePrefill.value !== null) {
+            return `${activeProposal.value.explanation} ${prefillKindLabel.value}. ${translate(s, plugin.t, 'ai.prefill_review_notice')}`
+        }
         if (compareProposal.value?.status === 'ready') {
             return `${activeProposal.value.explanation} Found ${selectedCompareCount.value} rows to compare. Review and open comparison.`
         }
         return activeProposal.value.explanation
     }
+    if (transitionAnnouncement.value !== '') {
+        return transitionAnnouncement.value
+    }
     if (status === 'applied') {
+        if (
+            props.table.ai.activeOutlierCardId.value !== null &&
+            props.table.ai.lastAppliedExplanation.value
+        ) {
+            return translate(s, plugin.t, 'ai.investigate_outliers_inspecting_notice', {
+                title: props.table.ai.lastAppliedExplanation.value,
+            })
+        }
         return appliedNoticeText.value
+    }
+    if (status === 'idle' && undoAnnouncement.value !== '') {
+        return undoAnnouncement.value
+    }
+    if (status === 'idle' && hasUndoneLastQuery.value) {
+        return translate(s, plugin.t, 'ai.undone_notice')
     }
     if (status === 'error' && props.table.ai.queryError.value) {
         return props.table.ai.queryError.value
     }
-    if (status === 'idle' && undoAnnouncement.value !== '') {
-        return undoAnnouncement.value
+    if (outlierStatus === 'error' && props.table.ai.outlierError.value) {
+        return props.table.ai.outlierError.value
+    }
+    if (outlierStatus === 'ready' && props.table.ai.outlierInvestigation.value !== null) {
+        return props.table.ai.outlierInvestigation.value.summary
     }
     return ''
 })
@@ -706,7 +1121,13 @@ function getModeTabLabel(mode: AiAssistantMode): string {
     if (mode === 'formula') {
         return translate(s, plugin.t, 'ai.mode_formula')
     }
-    return translate(s, plugin.t, 'ai.mode_query')
+    if (mode === 'quick-create') {
+        return translate(s, plugin.t, 'ai.quick_create_mode_label')
+    }
+    if (!canSubmitQueryEndpoint.value && canInvestigateOutliers.value) {
+        return translate(s, plugin.t, 'ai.investigate_outliers_label')
+    }
+    return translate(s, plugin.t, canQuickCreate.value ? 'ai.query_mode_label' : 'ai.mode_query')
 }
 
 function selectMode(next: AiAssistantMode, focusPrompt = false): void {
@@ -744,8 +1165,20 @@ function onModeKeydown(event: KeyboardEvent, currentIndex: number): void {
     })
 }
 
-function onToggleChip(chipKey: string): void {
-    props.table.ai.toggleProposalChip(chipKey)
+function resolveTurnExplanationMeta(turn: AiConversationTurnEntry): ResolvedAiTextDirection {
+    return resolveAiTextDirection(
+        turn.response_dir,
+        turn.response_locale,
+        props.table.schema.value.dir,
+        props.table.schema.value.locale,
+    )
+}
+
+function onToggleChip(chip: AiProposedChip): void {
+    if (isChipDisabledByExcludedMode(chip)) {
+        return
+    }
+    props.table.ai.toggleProposalChip(buildProposalChipKey(chip))
 }
 
 function onPromptInput(event: Event): void {
@@ -753,7 +1186,7 @@ function onPromptInput(event: Event): void {
     if (!(target instanceof HTMLInputElement)) {
         return
     }
-    const maxLen = maxPromptLength.value
+    const maxLen = activeMaxLength.value
     const value =
         maxLen > 0 && target.value.length > maxLen ? target.value.slice(0, maxLen) : target.value
     if (value !== target.value) {
@@ -764,6 +1197,9 @@ function onPromptInput(event: Event): void {
         props.table.ai.setBatchEditPrompt(value)
     } else if (isFormulaMode.value) {
         localFormulaPrompt.value = value
+    } else if (isQuickCreateMode.value) {
+        localSnippet.value = value
+        props.table.ai.setQuickCreateSnippet(value)
     } else {
         localPrompt.value = value
         props.table.ai.setPrompt(value)
@@ -786,15 +1222,18 @@ async function submitFormulaPrompt(rawPrompt: string): Promise<void> {
     }
 }
 
-function onSubmit(): void {
-    if (activeInputValue.value.trim() === '' || isLoading.value || isBatchSelectionBlocked.value) {
-        return
-    }
+async function onSubmit(): Promise<void> {
     if (isBatchMode.value) {
+        if (localBatchPrompt.value.trim() === '' || isLoading.value || isBatchSelectionBlocked.value) {
+            return
+        }
         submitBatchPrompt(localBatchPrompt.value)
         return
     }
     if (isActionMode.value) {
+        if (localPrompt.value.trim() === '' || isLoading.value) {
+            return
+        }
         void props.table.ai.proposeAiAction(localPrompt.value, {
             includeSelection:
                 useCurrentSelection.value && props.table.selectedCount.value > 0,
@@ -802,14 +1241,51 @@ function onSubmit(): void {
         return
     }
     if (isFormulaMode.value) {
+        if (localFormulaPrompt.value.trim() === '' || isLoading.value) {
+            return
+        }
         void submitFormulaPrompt(localFormulaPrompt.value)
         return
     }
-    void props.table.ai.submitAiQuery(localPrompt.value)
+    if (isQuickCreateMode.value) {
+        if (localSnippet.value.trim() === '' || isQuickCreateLoading.value) {
+            return
+        }
+        const result = await props.table.ai.submitAiQuickCreate(localSnippet.value)
+        if (result !== null) {
+            emit('focus-quick-create')
+        }
+        return
+    }
+    if (canSubmitQueryEndpoint.value) {
+        if (localPrompt.value.trim() === '' || isQueryLoading.value) {
+            return
+        }
+        transitionAnnouncement.value = ''
+        threadNotice.value = null
+        void props.table.ai.submitAiQuery(localPrompt.value)
+        return
+    }
+    if (canInvestigateOutliers.value && !isOutlierLoading.value) {
+        transitionAnnouncement.value = ''
+        threadNotice.value = null
+        const trimmed = localPrompt.value.trim()
+        void props.table.ai.requestOutlierInvestigation(trimmed === '' ? null : trimmed)
+    }
 }
 
-function onSelectExample(example: string): void {
-    const maxLen = maxPromptLength.value
+function onInvestigateOutliers(): void {
+    if (!canInvestigateOutliers.value || isOutlierLoading.value) {
+        return
+    }
+    transitionAnnouncement.value = ''
+    threadNotice.value = null
+    const trimmed = localPrompt.value.trim()
+    void props.table.ai.requestOutlierInvestigation(trimmed === '' ? null : trimmed)
+}
+
+async function onSelectExample(example: string): Promise<void> {
+    const maxLen = activeMaxLength.value
     const clamped = maxLen > 0 && example.length > maxLen ? example.slice(0, maxLen) : example
     if (isBatchMode.value) {
         localBatchPrompt.value = clamped
@@ -824,7 +1300,18 @@ function onSelectExample(example: string): void {
         void submitFormulaPrompt(clamped)
         return
     }
+    if (isQuickCreateMode.value) {
+        localSnippet.value = clamped
+        props.table.ai.setQuickCreateSnippet(clamped)
+        const result = await props.table.ai.submitAiQuickCreate(clamped)
+        if (result !== null) {
+            emit('focus-quick-create')
+        }
+        return
+    }
+    transitionAnnouncement.value = ''
     localPrompt.value = clamped
+    threadNotice.value = null
     props.table.ai.setPrompt(clamped)
     if (isActionMode.value) {
         void props.table.ai.proposeAiAction(clamped, {
@@ -833,7 +1320,29 @@ function onSelectExample(example: string): void {
         })
         return
     }
-    void props.table.ai.submitAiQuery(clamped)
+    if (canSubmitQueryEndpoint.value) {
+        void props.table.ai.submitAiQuery(clamped)
+        return
+    }
+    if (canInvestigateOutliers.value && !isOutlierLoading.value) {
+        void props.table.ai.requestOutlierInvestigation(clamped)
+    }
+}
+
+function onApplyAndOpenPrefill(): void {
+    const staged = props.table.ai.applyAiProposalAndStagePrefill()
+    if (!staged) {
+        return
+    }
+    const kindLabel = resolvePrefillKindLabel(staged.kind)
+    const notice = translate(props.table.schema.value, plugin.t, 'ai.prefill_review_notice')
+    transitionAnnouncement.value = `${kindLabel}: ${notice}`
+    emit('open-prefill', staged.kind)
+}
+
+function onApplyFiltersOnly(): void {
+    transitionAnnouncement.value = ''
+    props.table.ai.applyAiProposal()
 }
 
 function onToggleIncludeSelection(event: Event): void {
@@ -848,22 +1357,59 @@ function onRefine(): void {
 }
 
 function onDismissProposal(): void {
+    transitionAnnouncement.value = ''
+    threadNotice.value = null
     props.table.ai.discardAiProposal()
 }
 
 function onUndo(): void {
     const hadPinUndo = props.table.ai.lastAppliedPinSummary.value !== null
+    const hadPureUiUndo =
+        !hadPinUndo &&
+        props.table.ai.previousUiSnapshot.value !== null &&
+        props.table.ai.previousStateSnapshot.value === null
+    transitionAnnouncement.value = ''
+    threadNotice.value = null
     props.table.ai.undoLastAiQuery()
-    undoAnnouncement.value = translate(
+    undoAnnouncement.value = hadPinUndo
+        ? translate(props.table.schema.value, plugin.t, 'ai.pin_rows_undone')
+        : hadPureUiUndo
+          ? translate(props.table.schema.value, plugin.t, 'ai.undo')
+          : ''
+}
+
+function onStepBackTurn(turnIndex: number): void {
+    transitionAnnouncement.value = ''
+    props.table.ai.stepBackToTurn(turnIndex)
+    threadNotice.value = translate(
         props.table.schema.value,
         plugin.t,
-        hadPinUndo ? 'ai.pin_rows_undone' : 'ai.undo',
+        'ai.turn_undone_notice',
     )
 }
 
+function onResetConversation(): void {
+    isThreadExpanded.value = false
+    transitionAnnouncement.value = ''
+    props.table.ai.resetConversation()
+    threadNotice.value = translate(
+        props.table.schema.value,
+        plugin.t,
+        'ai.conversation_reset_notice',
+    )
+    promptInputRef.value?.focus()
+}
+
+function onOpenSavedView(): void {
+    const trimmed = localPrompt.value.trim()
+    emit('open-ai-saved-view', trimmed !== '' ? trimmed : undefined)
+}
+
 function onClose(): void {
+    transitionAnnouncement.value = ''
+    threadNotice.value = null
     const wasQueryLoading = isQueryMode.value && props.table.ai.queryStatus.value === 'loading'
-    if (isLoading.value) {
+    if (isAnyLoading.value) {
         props.table.ai.cancelAiRequests()
     }
     if (isQueryMode.value && (wasQueryLoading || props.table.ai.queryStatus.value === 'proposal')) {
@@ -885,7 +1431,12 @@ function onClose(): void {
         :class="props.ui?.aiBar"
         @keydown.escape.prevent.stop="onClose"
     >
-        <p class="sr-only" aria-live="polite">
+        <p
+            class="sr-only"
+            aria-live="polite"
+            :lang="liveAnnouncementMeta.lang"
+            :dir="liveAnnouncementMeta.dir"
+        >
             {{ liveAnnouncement }}
         </p>
 
@@ -930,6 +1481,8 @@ function onClose(): void {
                     role="tab"
                     :data-tabula-ai-mode="modeOption"
                     :data-tabula-ai-mode-option="modeOption"
+                    :data-tabula-ai-mode-query="modeOption === 'query' ? '' : undefined"
+                    :data-tabula-ai-mode-quick-create="modeOption === 'quick-create' ? '' : undefined"
                     :aria-selected="resolvedMode === modeOption ? 'true' : 'false'"
                     :aria-controls="tabPanelId"
                     :tabindex="resolvedMode === modeOption ? 0 : -1"
@@ -966,9 +1519,10 @@ function onClose(): void {
                 <input
                     ref="promptInputEl"
                     type="text"
+                    dir="auto"
                     data-tabula-ai-prompt-input
                     :value="activeInputValue"
-                    :maxlength="maxPromptLength"
+                    :maxlength="activeMaxLength"
                     :placeholder="inputPlaceholder"
                     :aria-label="inputAriaLabel"
                     class="min-h-9 w-full rounded-md border border-tabula-border bg-tabula-surface ps-9 pe-16 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-0"
@@ -978,7 +1532,7 @@ function onClose(): void {
                     data-tabula-ai-char-count
                     class="pointer-events-none absolute inset-y-0 end-0 flex items-center pe-2.5 text-[11px] tabular-nums text-tabula-muted"
                 >
-                    {{ activeInputValue.length }}/{{ maxPromptLength }}
+                    {{ activeInputValue.length }}/{{ activeMaxLength }}
                 </span>
             </div>
 
@@ -1003,7 +1557,7 @@ function onClose(): void {
             </label>
 
             <button
-                v-if="isLoading"
+                v-if="isAnyLoading"
                 type="button"
                 data-tabula-ai-cancel
                 class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
@@ -1012,7 +1566,7 @@ function onClose(): void {
                 {{ translate(props.table.schema.value, plugin.t, 'ai.cancel') }}
             </button>
             <button
-                v-else
+                v-else-if="isActionMode || isBatchMode || isFormulaMode || isQuickCreateMode || canSubmitQueryEndpoint"
                 type="button"
                 data-tabula-ai-submit
                 :disabled="activeInputValue.trim() === '' || isBatchSelectionBlocked"
@@ -1021,6 +1575,45 @@ function onClose(): void {
             >
                 <component :is="isBatchMode ? pencilIcon : sparklesIcon" class="h-3.5 w-3.5" />
                 <span>{{ submitLabel }}</span>
+            </button>
+
+            <button
+                v-if="isQueryMode && props.table.ai.canSavedViews.value"
+                type="button"
+                data-tabula-ai-query-to-view
+                class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                @click="onOpenSavedView"
+            >
+                <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                <span>
+                    {{
+                        translate(
+                            props.table.schema.value,
+                            plugin.t,
+                            'ai.saved_view_save_as_with_ai',
+                        )
+                    }}
+                </span>
+            </button>
+
+            <button
+                v-if="isQueryMode && canInvestigateOutliers"
+                type="button"
+                data-tabula-ai-investigate-outliers
+                :disabled="isOutlierLoading"
+                class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                @click="onInvestigateOutliers"
+            >
+                <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                <span>
+                    {{
+                        translate(
+                            props.table.schema.value,
+                            plugin.t,
+                            'ai.investigate_outliers_label',
+                        )
+                    }}
+                </span>
             </button>
 
             <button
@@ -1089,11 +1682,111 @@ function onClose(): void {
         </p>
 
         <div
+            v-if="isQueryMode && hasActiveThread"
+            data-tabula-ai-thread
+            class="mt-2"
+            :class="props.ui?.aiThread"
+        >
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+                <button
+                    type="button"
+                    data-tabula-ai-thread-toggle
+                    :aria-expanded="isThreadExpanded"
+                    :aria-controls="threadListId"
+                    class="inline-flex min-h-7 items-center gap-1.5 rounded-full border border-tabula-border bg-tabula-surface px-2.5 py-0.5 text-xs font-medium text-tabula-text transition-colors hover:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="isThreadExpanded = !isThreadExpanded"
+                >
+                    <component
+                        :is="chevronDownIcon"
+                        class="h-3.5 w-3.5 text-tabula-muted transition-transform"
+                        :class="isThreadExpanded ? 'rotate-180' : ''"
+                    />
+                    <span class="tabular-nums">{{ turnCountLabel }}</span>
+                </button>
+                <span aria-hidden="true" class="text-tabula-muted">&middot;</span>
+                <button
+                    type="button"
+                    data-tabula-ai-reset-conversation
+                    class="inline-flex min-h-7 items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-tabula-muted transition-colors hover:bg-tabula-surface hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="onResetConversation"
+                >
+                    <component :is="refreshIcon" class="h-3.5 w-3.5" />
+                    <span>{{ translate(props.table.schema.value, plugin.t, 'ai.reset_conversation') }}</span>
+                </button>
+            </div>
+
+            <ol
+                v-if="isThreadExpanded"
+                :id="threadListId"
+                data-tabula-ai-thread-list
+                class="mt-2 space-y-1.5 rounded-tabula border border-tabula-border bg-tabula-surface p-2"
+            >
+                <li
+                    v-for="(turn, index) in props.table.ai.conversationHistory.value"
+                    :key="turn.id"
+                    :data-tabula-ai-thread-turn="index"
+                    class="flex items-start justify-between gap-2 rounded-md border border-tabula-border/70 bg-tabula-surface-subtle/50 px-2.5 py-1.5 text-xs"
+                >
+                    <div class="min-w-0 flex-1 space-y-0.5 text-start">
+                        <div class="flex items-baseline gap-1.5">
+                            <span
+                                class="shrink-0 font-mono text-[11px] font-medium tabular-nums text-tabula-accent"
+                            >
+                                #{{ index + 1 }}
+                            </span>
+                            <bdi dir="auto" class="break-words font-medium text-tabula-text">
+                                {{ turn.prompt }}
+                            </bdi>
+                        </div>
+                        <p
+                            :lang="resolveTurnExplanationMeta(turn).lang"
+                            :dir="resolveTurnExplanationMeta(turn).dir"
+                            class="break-words text-start text-[11px] text-tabula-muted"
+                        >
+                            {{ turn.applied_explanation }}
+                        </p>
+                    </div>
+                    <button
+                        type="button"
+                        :data-tabula-ai-turn-undo="index"
+                        :aria-label="
+                            translate(props.table.schema.value, plugin.t, 'ai.step_back_turn', {
+                                turn: index + 1,
+                            })
+                        "
+                        class="inline-flex min-h-7 min-w-7 shrink-0 items-center justify-center rounded-md border border-tabula-border bg-tabula-surface px-2 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click="onStepBackTurn(index)"
+                    >
+                        <component :is="undoIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                    </button>
+                </li>
+            </ol>
+
+            <p
+                v-if="
+                    isThreadExpanded &&
+                    props.table.ai.turnCount.value >= props.table.ai.maxTurns.value
+                "
+                data-tabula-ai-thread-limit-notice
+                class="mt-1.5 text-[11px] text-tabula-muted"
+            >
+                {{
+                    translate(props.table.schema.value, plugin.t, 'ai.thread_limit_notice', {
+                        max: props.table.ai.maxTurns.value,
+                    })
+                }}
+            </p>
+        </div>
+
+        <div
             v-if="
                 !isActionMode &&
                 activeInputValue.trim() === '' &&
                 examplePrompts.length > 0 &&
-                (isBatchMode || isFormulaMode || props.table.ai.queryStatus.value !== 'proposal')
+                (isBatchMode ||
+                    isFormulaMode ||
+                    isQuickCreateMode ||
+                    (!hasActiveThread && props.table.ai.queryStatus.value !== 'proposal'))
             "
             class="mt-2 flex flex-wrap items-center gap-1.5"
         >
@@ -1211,6 +1904,37 @@ function onClose(): void {
             </div>
         </template>
 
+        <div
+            v-else-if="isQuickCreateMode && activeQuickCreateProposal !== null"
+            data-tabula-ai-quick-create-summary
+            class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-tabula-border bg-tabula-surface px-3 py-2 text-xs"
+        >
+            <div class="min-w-0 flex-1 space-y-0.5">
+                <p class="font-medium text-tabula-text">
+                    {{
+                        quickCreateMissingFields.length > 0
+                            ? translate(props.table.schema.value, plugin.t, 'ai.quick_create_missing_summary', {
+                                  count: quickCreateMissingFields.length,
+                              })
+                            : translate(props.table.schema.value, plugin.t, 'ai.quick_create_ready_summary', {
+                                  count: quickCreateExtractedCount,
+                              })
+                    }}
+                </p>
+                <p class="text-[11px] text-tabula-muted">
+                    {{ translate(props.table.schema.value, plugin.t, 'ai.quick_create_review_notice') }}
+                </p>
+            </div>
+            <button
+                type="button"
+                data-tabula-ai-quick-create-review-cta
+                class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                @click="emit('focus-quick-create')"
+            >
+                <span>{{ translate(props.table.schema.value, plugin.t, 'ai.quick_create_review_cta') }}</span>
+            </button>
+        </div>
+
         <template v-else-if="isQueryMode">
             <div
                 v-if="props.table.ai.queryStatus.value === 'proposal' && activeProposal !== null"
@@ -1219,19 +1943,38 @@ function onClose(): void {
                 :class="props.ui?.aiProposal"
             >
                 <div class="flex flex-wrap items-start justify-between gap-2">
-                    <p class="text-xs font-medium text-tabula-text">
+                    <p
+                        data-tabula-ai-explanation
+                        :lang="proposalTextMeta.lang"
+                        :dir="proposalTextMeta.dir"
+                        class="text-start text-xs font-medium text-tabula-text"
+                    >
                         {{ activeProposal.explanation }}
                     </p>
-                    <span
-                        data-tabula-ai-confidence
-                        class="inline-flex shrink-0 items-center rounded-full bg-tabula-accent/15 px-2 py-0.5 text-[11px] font-medium text-tabula-accent"
-                    >
-                        {{
-                            translate(props.table.schema.value, plugin.t, 'ai.confidence', {
-                                percent: Math.round(activeProposal.confidence * 100),
-                            })
-                        }}
-                    </span>
+                    <div class="flex shrink-0 items-center gap-1.5">
+                        <span
+                            v-if="showResponseLocaleBadge && normalizedResponseLocale !== null && responseLocalePrimary !== null"
+                            data-tabula-ai-response-locale
+                            :aria-label="
+                                translate(props.table.schema.value, plugin.t, 'ai.response_locale_badge', {
+                                    locale: normalizedResponseLocale,
+                                })
+                            "
+                            class="inline-flex shrink-0 items-center rounded-full border border-tabula-border bg-tabula-surface-subtle px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-tabula-muted"
+                        >
+                            {{ responseLocalePrimary.toUpperCase() }}
+                        </span>
+                        <span
+                            data-tabula-ai-confidence
+                            class="inline-flex shrink-0 items-center rounded-full bg-tabula-accent/15 px-2 py-0.5 text-[11px] font-medium text-tabula-accent"
+                        >
+                            {{
+                                translate(props.table.schema.value, plugin.t, 'ai.confidence', {
+                                    percent: Math.round(activeProposal.confidence * 100),
+                                })
+                            }}
+                        </span>
+                    </div>
                 </div>
 
                 <div
@@ -1244,19 +1987,25 @@ function onClose(): void {
                         type="button"
                         :data-tabula-ai-proposal-chip="entry.chipKey"
                         :data-tabula-ai-chip-kind="entry.isUi ? 'ui' : 'query'"
+                        :data-tabula-ai-chip-type="entry.chip.type"
+                        :data-tabula-ai-chip-coupled-disabled="
+                            entry.isCoupledDisabled ? 'true' : undefined
+                        "
                         :aria-pressed="!entry.isExcluded"
+                        :aria-disabled="entry.isCoupledDisabled ? 'true' : undefined"
                         class="inline-flex min-h-7 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                        :class="entry.classes"
-                        @click="onToggleChip(entry.chipKey)"
+                        :class="[entry.classes, entry.isCoupledDisabled ? 'cursor-not-allowed' : '']"
+                        @click="onToggleChip(entry.chip)"
                     >
                         <component
                             :is="entry.icon"
                             v-if="entry.icon !== null"
+                            aria-hidden="true"
                             class="h-3.5 w-3.5 shrink-0"
-                            :class="{ 'text-tabula-accent': !entry.isExcluded }"
+                            :class="{ 'text-tabula-accent': !entry.isExcluded && entry.isUi }"
                         />
                         <span class="font-medium text-tabula-muted">{{ entry.chip.label }}:</span>
-                        <span>{{ entry.chip.value_label }}</span>
+                        <span><bdi dir="auto">{{ entry.chip.value_label }}</bdi></span>
                     </button>
                 </div>
 
@@ -1278,21 +2027,77 @@ function onClose(): void {
                 />
 
                 <div
+                    v-if="activePrefill !== null"
+                    data-tabula-ai-prefill-preview
+                    :data-tabula-ai-prefill-kind="activePrefill.kind"
+                    class="mt-2.5 rounded-md border border-tabula-border bg-tabula-surface-subtle/70 p-2.5 text-start"
+                >
+                    <div class="flex flex-wrap items-center gap-2">
+                        <span
+                            class="inline-flex items-center gap-1.5 rounded-full bg-tabula-accent/15 px-2.5 py-0.5 text-[11px] font-medium text-tabula-accent"
+                        >
+                            <component :is="prefillKindIcon" class="h-3.5 w-3.5 shrink-0" />
+                            <span>{{ prefillKindLabel }}</span>
+                        </span>
+                        <span
+                            v-if="prefillName"
+                            data-tabula-ai-prefill-name
+                            class="min-w-0 truncate text-xs font-medium text-tabula-text"
+                        >
+                            {{ prefillName }}
+                        </span>
+                    </div>
+
+                    <div
+                        v-if="activePrefill.chips.length > 0"
+                        class="mt-2 flex flex-wrap items-center gap-1.5"
+                    >
+                        <span
+                            v-for="chip in activePrefill.chips"
+                            :key="chip.key"
+                            :data-tabula-ai-prefill-chip="chip.key"
+                            class="inline-flex min-h-6 items-center gap-1 rounded-full border border-tabula-border bg-tabula-surface px-2.5 py-0.5 text-xs text-tabula-text"
+                        >
+                            <span class="font-medium text-tabula-muted">{{ chip.label }}:</span>
+                            <span>{{ chip.value_label }}</span>
+                        </span>
+                    </div>
+
+                    <p class="mt-2 text-[11px] text-tabula-muted">
+                        {{ translate(props.table.schema.value, plugin.t, 'ai.prefill_review_notice') }}
+                    </p>
+                </div>
+
+                <div
                     v-if="activeProposal.dropped_fields.length > 0 || activeProposal.ambiguities.length > 0"
                     data-tabula-ai-dropped-warning
                     class="mt-2.5 space-y-1 rounded-md border border-amber-300 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200"
                 >
-                    <p v-if="activeProposal.dropped_fields.length > 0" class="flex items-start gap-1.5 font-medium">
+                    <p
+                        v-if="activeProposal.dropped_fields.length > 0"
+                        :lang="props.table.schema.value.locale"
+                        :dir="props.table.schema.value.dir"
+                        class="flex items-start gap-1.5 text-start font-medium"
+                    >
                         <component :is="alertIcon" class="mt-0.5 h-3.5 w-3.5 shrink-0" />
                         <span>
-                            {{
-                                translate(props.table.schema.value, plugin.t, 'ai.dropped_fields_notice', {
-                                    fields: activeProposal.dropped_fields.join(', '),
-                                })
-                            }}
+                            <template v-for="(segment, segIdx) in droppedFieldsSegments" :key="segIdx">
+                                {{ segment }}<template
+                                    v-if="
+                                        segIdx < droppedFieldsSegments.length - 1 ||
+                                        (droppedFieldsSegments.length === 1 && activeProposal.dropped_fields.length > 0)
+                                    "
+                                ><template v-if="droppedFieldsSegments.length === 1">{{ ' ' }}</template><template v-for="(field, fieldIdx) in activeProposal.dropped_fields" :key="`${segIdx}-${fieldIdx}`"><template v-if="fieldIdx > 0">, </template><bdi dir="ltr">{{ field }}</bdi></template></template>
+                            </template>
                         </span>
                     </p>
-                    <ul v-if="activeProposal.ambiguities.length > 0" class="list-disc space-y-0.5 ps-5">
+                    <ul
+                        v-if="activeProposal.ambiguities.length > 0"
+                        data-tabula-ai-ambiguities
+                        :lang="proposalTextMeta.lang"
+                        :dir="proposalTextMeta.dir"
+                        class="list-disc space-y-0.5 ps-5 text-start"
+                    >
                         <li v-for="(amb, idx) in activeProposal.ambiguities" :key="idx">
                             {{ amb }}
                         </li>
@@ -1300,12 +2105,35 @@ function onClose(): void {
                 </div>
 
                 <div class="mt-3 flex flex-wrap items-center gap-2">
+                    <template v-if="activePrefill !== null">
+                        <button
+                            type="button"
+                            :data-tabula-ai-apply-prefill="activePrefill.kind"
+                            class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                            @click="onApplyAndOpenPrefill"
+                        >
+                            <component :is="prefillKindIcon" class="h-3.5 w-3.5" />
+                            <span>{{ applyPrefillCtaLabel }}</span>
+                        </button>
+                        <button
+                            v-if="activeProposal.applied_chips.length > 0"
+                            type="button"
+                            data-tabula-ai-apply-filters-only
+                            :disabled="allChipsExcluded"
+                            class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                            @click="onApplyFiltersOnly"
+                        >
+                            <component :is="checkIcon" class="h-3.5 w-3.5" />
+                            <span>{{ translate(props.table.schema.value, plugin.t, 'ai.apply_filters_only') }}</span>
+                        </button>
+                    </template>
                     <button
+                        v-else
                         type="button"
                         data-tabula-ai-apply
                         :disabled="isApplyDisabled"
                         class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                        @click="props.table.ai.applyAiProposal()"
+                        @click="onApplyFiltersOnly"
                     >
                         <component
                             :is="
@@ -1345,15 +2173,36 @@ function onClose(): void {
                 class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-tabula-border bg-tabula-surface px-3 py-2 text-xs"
             >
                 <div class="min-w-0 flex-1">
-                    <span class="font-medium text-tabula-text">
-                        {{ appliedNoticeText }}
-                    </span>
                     <span
-                        v-if="props.table.ai.lastAppliedExplanation.value"
-                        class="ms-2 text-tabula-muted"
+                        v-if="
+                            props.table.ai.activeOutlierCardId.value !== null &&
+                            props.table.ai.lastAppliedExplanation.value
+                        "
+                        class="font-medium text-tabula-text"
                     >
-                        {{ props.table.ai.lastAppliedExplanation.value }}
+                        {{
+                            translate(
+                                props.table.schema.value,
+                                plugin.t,
+                                'ai.investigate_outliers_inspecting_notice',
+                                { title: props.table.ai.lastAppliedExplanation.value },
+                            )
+                        }}
                     </span>
+                    <template v-else>
+                        <span class="font-medium text-tabula-text">
+                            {{ appliedNoticeText }}
+                        </span>
+                        <bdi
+                            v-if="props.table.ai.lastAppliedExplanation.value"
+                            data-tabula-ai-applied-explanation
+                            :lang="appliedTextMeta.lang"
+                            :dir="appliedTextMeta.dir"
+                            class="ms-2 text-tabula-muted"
+                        >
+                            {{ props.table.ai.lastAppliedExplanation.value }}
+                        </bdi>
+                    </template>
                 </div>
                 <div class="flex shrink-0 flex-wrap items-center gap-2">
                     <button
@@ -1370,7 +2219,9 @@ function onClose(): void {
                         v-if="
                             props.table.ai.previousStateSnapshot.value !== null ||
                             props.table.ai.previousUiSnapshot.value !== null ||
-                            props.table.ai.previousRowPinningSnapshot.value !== null
+                            props.table.ai.previousRowPinningSnapshot.value !== null ||
+                            (props.table.ai.canMultiTurn.value &&
+                                props.table.ai.conversationHistory.value.length > 0)
                         "
                         type="button"
                         data-tabula-ai-undo
@@ -1384,5 +2235,12 @@ function onClose(): void {
             </div>
         </template>
         </div>
+
+        <TableAiOutlierCards
+            v-if="isQueryMode && canInvestigateOutliers && props.table.ai.outlierStatus.value !== 'idle'"
+            :table="props.table"
+            :ui="props.ui"
+            @inspect="props.table.ai.applyOutlierCard($event)"
+        />
     </div>
 </template>

@@ -31,6 +31,10 @@ const emit = defineEmits<{
     'open-ai-batch-edits': []
     'open-ai-formatting': []
     'open-ai-formula': []
+    'open-ai-saved-view': []
+    'open-ai-quick-create': []
+    'open-ai-investigate': []
+    'open-ai-what-if': []
 }>()
 
 const plugin = useTabulaContext()
@@ -63,6 +67,19 @@ watch(
 
 onScopeDispose(() => {
     props.table.registerActiveOverlay('command-palette', false)
+})
+
+const canOpenAiBar = computed<boolean>(() => {
+    const ai = props.table.ai
+    if (!ai) {
+        return false
+    }
+    return Boolean(
+        ai.canQuery.value ||
+            ai.canExportPrefill.value ||
+            ai.canSchedulePrefill.value ||
+            ai.canAlertPrefill.value,
+    )
 })
 
 const allCommands = computed<CommandItem[]>(() => {
@@ -233,12 +250,14 @@ const allCommands = computed<CommandItem[]>(() => {
         })
     }
 
-    if (props.table.ai?.canQuery.value) {
+    if (canOpenAiBar.value) {
         list.push({
             id: 'ai:query',
             category: 'AI',
-            label: 'Ask AI to filter this table',
-            keywords: 'ai ask natural language filter sort query',
+            label: props.table.ai?.canQuery.value
+                ? 'Ask AI to filter this table'
+                : 'Ask AI assistant',
+            keywords: 'ai ask natural language filter sort query export schedule alert',
             execute: () => emit('open-ai-query'),
         })
     }
@@ -310,6 +329,46 @@ const allCommands = computed<CommandItem[]>(() => {
             label: translate(schema, plugin.t, 'ai.mode_formula'),
             keywords: 'ai formula column calculate expression derived',
             execute: () => emit('open-ai-formula'),
+        })
+    }
+
+    if (props.table.ai?.canSavedViews.value) {
+        list.push({
+            id: 'ai:saved_view',
+            category: 'AI',
+            label: 'Create or update a saved view with AI',
+            keywords: 'ai saved view create update layout columns',
+            execute: () => emit('open-ai-saved-view'),
+        })
+    }
+
+    if (props.table.ai?.canQuickCreatePrefill.value) {
+        list.push({
+            id: 'ai:quick-create',
+            category: 'AI',
+            label: 'Draft new row with AI',
+            keywords: 'ai quick create draft prefill extract snippet new row',
+            execute: () => emit('open-ai-quick-create'),
+        })
+    }
+
+    if (props.table.ai?.canInvestigateOutliers.value) {
+        list.push({
+            id: 'ai:investigate',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.investigate_outliers_label'),
+            keywords: 'ai investigate outliers anomalies data quality diagnostics',
+            execute: () => emit('open-ai-investigate'),
+        })
+    }
+
+    if (props.table.ai?.canWhatIfSimulation.value) {
+        list.push({
+            id: 'ai:what-if',
+            category: 'AI',
+            label: 'Run AI What-If simulation',
+            keywords: 'ai what if simulate impact forecast discount markup scenario',
+            execute: () => emit('open-ai-what-if'),
         })
     }
 

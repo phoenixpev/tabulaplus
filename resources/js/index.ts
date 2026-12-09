@@ -174,3 +174,15 @@ export const TableAiFormulaPrompt = defineAsyncComponent(
 export const TableAiFormulaModal = defineAsyncComponent(
     () => import('@tabula/components/TableAiFormulaModal.vue'),
 )
+export const TableAiSavedViewPreview = defineAsyncComponent(
+    () => import('@tabula/components/TableAiSavedViewPreview.vue'),
+)
+export const TableAiQuickCreatePopover = defineAsyncComponent(
+    () => import('@tabula/components/TableAiQuickCreatePopover.vue'),
+)
+export const TableAiOutlierCards = defineAsyncComponent(
+    () => import('@tabula/components/TableAiOutlierCards.vue'),
+)
+export const TableAiWhatIfDrawer = defineAsyncComponent(
+    () => import('@tabula/components/TableAiWhatIfDrawer.vue'),
+)

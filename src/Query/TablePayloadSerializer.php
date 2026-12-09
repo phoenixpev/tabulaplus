@@ -14,10 +14,12 @@ use Illuminate\Support\Collection;
 use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
+use Tabula\Actions\QuickCreateConfig;
 use Tabula\Actions\SelectionConfig;
 use Tabula\Ai\AiActionCatalogBuilder;
 use Tabula\Ai\AiCompareRowsSettingsResolver;
 use Tabula\Ai\AiConfig;
+use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Ai\ConditionalFormattingBridge;
 use Tabula\Ai\Formulas\AiFormulaBridge;
 use Tabula\Broadcasting\TableBroadcastHelper;
@@ -554,6 +556,16 @@ final class TablePayloadSerializer
                     'ai_batch_edits' => false,
                     'ai_conditional_formatting' => false,
                     'ai_formula_columns' => false,
+                    'ai_saved_views' => false,
+                    'ai_quick_create' => false,
+                    'ai_export_prefill' => false,
+                    'ai_schedule_prefill' => false,
+                    'ai_alert_prefill' => false,
+                    'ai_view_navigation' => false,
+                    'ai_multi_turn' => false,
+                    'ai_multi_language' => false,
+                    'ai_outlier_investigation' => false,
+                    'ai_what_if_simulation' => false,
                 ]);
 
                 if (array_key_exists('formula_columns_manage', $schema['capabilities'])) {
@@ -730,6 +742,10 @@ final class TablePayloadSerializer
             'ai_batch_edits' => null,
             'ai_conditional_formatting' => null,
             'ai_formula' => null,
+            'ai_saved_views' => null,
+            'ai_quick_create' => null,
+            'ai_investigate' => null,
+            'ai_what_if' => null,
         ];
 
         return $payload;
@@ -956,6 +972,11 @@ final class TablePayloadSerializer
         $importConfig = $table->import();
         $importsEnabled = $importConfig !== null && PolicyResolver::authorizeImport($importConfig, $table, $config, $request);
 
+        $quickCreateConfig = $table->quickCreate();
+        $quickCreateAuthorized = $quickCreateConfig instanceof QuickCreateConfig
+            && PolicyResolver::authorizeQuickCreate($quickCreateConfig, $table, $config, $request);
+        $quickCreateSchema = $quickCreateAuthorized ? $quickCreateConfig->toSchema($request) : null;
+
         $aiConfig = $config->getAiConfig();
         $aiQueryEnabled = false;
         $aiSummarizeEnabled = false;
@@ -970,6 +991,16 @@ final class TablePayloadSerializer
         $aiBatchEditsEnabled = false;
         $aiConditionalFormattingEnabled = false;
         $aiFormulaEnabled = false;
+        $aiSavedViewsEnabled = false;
+        $aiQuickCreateEnabled = false;
+        $aiExportPrefillEnabled = false;
+        $aiSchedulePrefillEnabled = false;
+        $aiAlertPrefillEnabled = false;
+        $aiViewNavigationEnabled = false;
+        $aiMultiTurnEnabled = false;
+        $aiMultiLanguageEnabled = false;
+        $aiOutlierInvestigationEnabled = false;
+        $aiWhatIfEnabled = false;
         $aiSchema = null;
 
         $formattingBridge = $this->formattingBridge ?? new ConditionalFormattingBridge;
@@ -1035,8 +1066,47 @@ final class TablePayloadSerializer
                 && $formulaBridgeConfig->authorizedToManage
                 && $aiConfig->allowsFormulaColumns()
                 && PolicyResolver::authorizeAi($aiConfig, 'formula_columns', $table, $config, $request);
+            $aiSavedViewsEnabled = $aiConfig->allowsSavedViews() && PolicyResolver::authorizeAi($aiConfig, 'saved_views', $table, $config, $request);
 
-            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled || $aiPinRowsEnabled || $aiCompareRowsEnabled || $aiActionsEnabled || $aiBulkActionsEnabled || $aiBatchEditsEnabled || $aiConditionalFormattingEnabled || $aiFormulaEnabled) {
+            if ($aiConfig->allowsQuickCreate()
+                && $quickCreateAuthorized
+                && $quickCreateConfig->getFields() !== []
+                && PolicyResolver::authorizeAi($aiConfig, 'quick_create', $table, $config, $request)
+            ) {
+                $container = Container::getInstance();
+                $sanitizer = $container->bound(AiSchemaSanitizer::class)
+                    ? $container->make(AiSchemaSanitizer::class)
+                    : new AiSchemaSanitizer;
+                $aiQuickCreateEnabled = $sanitizer->buildQuickCreateSchema($table, $config, $quickCreateConfig, $aiConfig, $request)->fields !== [];
+            }
+
+            $aiExportPrefillEnabled = $exportsEnabled && $aiConfig->allowsExportPrefill() && PolicyResolver::authorizeAi($aiConfig, 'export_prefill', $table, $config, $request);
+            $aiSchedulePrefillEnabled = $exportsEnabled && $aiConfig->allowsSchedulePrefill() && PolicyResolver::authorizeAi($aiConfig, 'schedule_prefill', $table, $config, $request);
+            $aiAlertPrefillEnabled = $aiConfig->allowsAlertPrefill() && PolicyResolver::authorizeAi($aiConfig, 'alert_prefill', $table, $config, $request);
+            $aiViewNavigationEnabled = $aiQueryEnabled && $aiConfig->allowsViewNavigation();
+            $aiMultiTurnEnabled = $aiQueryEnabled && $aiConfig->allowsMultiTurn();
+            $aiOutlierInvestigationEnabled = $aiConfig->allowsOutlierInvestigation() && PolicyResolver::authorizeAi($aiConfig, 'outlier_investigation', $table, $config, $request);
+            $aiWhatIfEnabled = $aiConfig->allowsWhatIfSimulation() && PolicyResolver::authorizeAi($aiConfig, 'what_if_simulation', $table, $config, $request);
+
+            if ($aiQueryEnabled
+                || $aiSummarizeEnabled
+                || $aiImportAssistEnabled
+                || $aiPinRowsEnabled
+                || $aiCompareRowsEnabled
+                || $aiActionsEnabled
+                || $aiBulkActionsEnabled
+                || $aiBatchEditsEnabled
+                || $aiConditionalFormattingEnabled
+                || $aiFormulaEnabled
+                || $aiSavedViewsEnabled
+                || $aiQuickCreateEnabled
+                || $aiExportPrefillEnabled
+                || $aiSchedulePrefillEnabled
+                || $aiAlertPrefillEnabled
+                || $aiOutlierInvestigationEnabled
+                || $aiWhatIfEnabled
+            ) {
+                $aiMultiLanguageEnabled = $aiConfig->allowsMultiLanguage();
                 $aiSchema = [
                     'query' => $aiQueryEnabled,
                     'summarize' => $aiSummarizeEnabled,
@@ -1053,12 +1123,24 @@ final class TablePayloadSerializer
                     'require_typed_confirm_for_danger' => $aiConfig->requiresTypedConfirmForDanger(),
                     'batch_edits' => $aiBatchEditsEnabled,
                     'conditional_formatting' => $aiConditionalFormattingEnabled,
+                    'saved_views' => $aiSavedViewsEnabled,
+                    'quick_create' => $aiQuickCreateEnabled,
+                    'export_prefill' => $aiExportPrefillEnabled,
+                    'schedule_prefill' => $aiSchedulePrefillEnabled,
+                    'alert_prefill' => $aiAlertPrefillEnabled,
+                    'view_navigation' => $aiViewNavigationEnabled,
+                    'multi_language' => $aiMultiLanguageEnabled,
+                    'outlier_investigation' => $aiOutlierInvestigationEnabled,
                     'max_prompt_length' => $aiConfig->getMaxPromptLength(),
+                    'max_quick_create_snippet_length' => $aiConfig->getMaxQuickCreateSnippetLength(),
                     'merge_mode' => $aiConfig->getMergeMode(),
                     'formatting_merge_mode' => $aiConfig->getFormattingMergeMode(),
                     'example_prompts' => $aiConfig->getExamplePrompts(),
                     'formatting_example_prompts' => $aiConditionalFormattingEnabled ? $aiConfig->getFormattingExamplePrompts() : [],
+                    'quick_create_example_snippets' => $aiConfig->getQuickCreateExampleSnippets(),
                     'allow_row_sample' => $aiConfig->allowsRowSample(),
+                    'multi_turn' => $aiMultiTurnEnabled,
+                    'max_turns' => $aiMultiTurnEnabled ? $aiConfig->getMaxTurns() : 0,
                 ];
 
                 if ($aiBatchEditsEnabled) {
@@ -1076,13 +1158,17 @@ final class TablePayloadSerializer
                     $aiSchema['formula_columns'] = true;
                     $aiSchema['formula_example_prompts'] = $aiConfig->getFormulaExamplePrompts();
                 }
+
+                if ($aiMultiLanguageEnabled) {
+                    $aiSchema['response_locale_mode'] = $aiConfig->getResponseLocaleMode();
+                }
+
+                if ($aiWhatIfEnabled) {
+                    $aiSchema['what_if_simulation'] = true;
+                    $aiSchema['what_if_example_prompts'] = $aiConfig->getWhatIfSimulationExamplePrompts();
+                }
             }
         }
-
-        $quickCreateConfig = $table->quickCreate();
-        $quickCreateSchema = ($quickCreateConfig !== null && PolicyResolver::authorizeQuickCreate($quickCreateConfig, $table, $config, $request))
-            ? $quickCreateConfig->toSchema($request)
-            : null;
 
         $columnSetSchemas = [];
 
@@ -1208,6 +1294,16 @@ final class TablePayloadSerializer
                 'ai_conditional_formatting' => $aiConditionalFormattingEnabled,
                 'ai_formula_columns' => $aiFormulaEnabled,
                 ...($formulaBridgeConfig !== null ? ['formula_columns_manage' => $formulaBridgeConfig->authorizedToManage] : []),
+                'ai_saved_views' => $aiSavedViewsEnabled,
+                'ai_quick_create' => $aiQuickCreateEnabled,
+                'ai_export_prefill' => $aiExportPrefillEnabled,
+                'ai_schedule_prefill' => $aiSchedulePrefillEnabled,
+                'ai_alert_prefill' => $aiAlertPrefillEnabled,
+                'ai_view_navigation' => $aiViewNavigationEnabled,
+                'ai_multi_turn' => $aiMultiTurnEnabled,
+                'ai_multi_language' => $aiMultiLanguageEnabled,
+                'ai_outlier_investigation' => $aiOutlierInvestigationEnabled,
+                'ai_what_if_simulation' => $aiWhatIfEnabled,
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',

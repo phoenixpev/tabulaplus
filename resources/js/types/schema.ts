@@ -83,6 +83,18 @@ export interface TableCapabilities {
     ai_batch_edits?: boolean | undefined
     ai_conditional_formatting?: boolean | undefined
     ai_formula_columns?: boolean | undefined
+    ai_saved_views?: boolean | undefined
+    ai_quick_create?: boolean | undefined
+    ai_export_prefill?: boolean | undefined
+    ai_schedule_prefill?: boolean | undefined
+    ai_alert_prefill?: boolean | undefined
+    ai_view_navigation?: boolean | undefined
+    scheduled_reports?: boolean | undefined
+    table_alerts?: boolean | undefined
+    ai_multi_turn?: boolean | undefined
+    ai_multi_language?: boolean | undefined
+    ai_outlier_investigation?: boolean | undefined
+    ai_what_if_simulation?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -110,6 +122,12 @@ export interface ActionFieldOptionsMap {
     options: Record<string, ActionFieldOption[]>
 }
 
+export interface ActionFieldMoneyMeta {
+    currency: string | null
+    currency_field: string | null
+    in_minor_units: boolean | null
+}
+
 export interface ActionFieldSchema {
     name: string
     label: string
@@ -123,6 +141,7 @@ export interface ActionFieldSchema {
     visible_when?: ActionFieldCondition | null | undefined
     required_when?: ActionFieldCondition | null | undefined
     bulk_edit?: boolean | undefined
+    money?: ActionFieldMoneyMeta | undefined
 }
 
 export interface ActionRouteSchema {
@@ -407,6 +426,22 @@ export interface SearchSchema {
     structured?: boolean | undefined
 }
 
+export type XlsxMultiSelectMode = 'delimited' | 'slots' | 'child_sheet' | 'matrix'
+
+export interface ExportXlsxLayoutOption {
+    key: XlsxMultiSelectMode
+    label: string
+    description?: string | undefined
+}
+
+export interface ExportGovernanceHintSchema {
+    reason?: {
+        required: boolean
+        [key: string]: unknown
+    } | null | undefined
+    [key: string]: unknown
+}
+
 export interface ExportFormatSchema {
     key: string
     label: string
@@ -416,6 +451,9 @@ export interface ExportSchema {
     formats: ExportFormatSchema[]
     allow_column_selection: boolean
     allow_scope_selection: boolean
+    xlsx_layouts?: ExportXlsxLayoutOption[] | undefined
+    default_xlsx_layout?: XlsxMultiSelectMode | undefined
+    governance?: ExportGovernanceHintSchema | null | undefined
 }
 
 export interface ImportColumnSchema {
@@ -604,6 +642,8 @@ export interface TableFormulasSchema {
     definitions: FormulaColumnMetaSchema[]
 }
 
+export type AiResponseLocaleMode = 'table_locale' | 'match_prompt'
+
 export interface TableAiSchema {
     query: boolean
     summarize: boolean
@@ -623,13 +663,28 @@ export interface TableAiSchema {
     batch_edit_example_prompts?: string[] | undefined
     conditional_formatting?: boolean | undefined
     formula_columns?: boolean | undefined
+    saved_views?: boolean | undefined
+    quick_create?: boolean | undefined
+    export_prefill?: boolean | undefined
+    schedule_prefill?: boolean | undefined
+    alert_prefill?: boolean | undefined
+    view_navigation?: boolean | undefined
+    multi_language?: boolean | undefined
+    response_locale_mode?: AiResponseLocaleMode | undefined
+    outlier_investigation?: boolean | undefined
+    what_if_simulation?: boolean | undefined
     max_prompt_length: number
+    max_quick_create_snippet_length?: number | undefined
     merge_mode: 'merge' | 'replace'
     formatting_merge_mode?: 'merge' | 'replace' | undefined
     example_prompts: string[]
     formatting_example_prompts?: string[] | undefined
     formula_example_prompts?: string[] | undefined
+    quick_create_example_snippets?: readonly string[] | undefined
+    what_if_example_prompts?: readonly string[] | undefined
     allow_row_sample: boolean
+    multi_turn?: boolean | undefined
+    max_turns?: number | undefined
 }
 
 export interface TableSchema {
@@ -691,4 +746,6 @@ export interface TableSchema {
     conditional_formatting?: ConditionalFormattingConfigSchema | null | undefined
     formulas?: TableFormulasSchema | null | undefined
     ai?: TableAiSchema | null | undefined
+    scheduled_reports?: Record<string, unknown> | null | undefined
+    alerts?: Record<string, unknown> | null | undefined
 }

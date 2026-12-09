@@ -61,6 +61,7 @@ final class TableRequestValidator
         'date_end',
         'calendar_end',
         'date_period',
+        'view_options',
     ];
 
     public function __construct(
@@ -101,6 +102,7 @@ final class TableRequestValidator
 
         $targetMode = $this->resolveTargetViewMode($rawInput, $authorizedTabs, $modeConfig);
         $perPageConfig = TableViewMode::resolvePerPageConfig($config, $targetMode);
+        $modeOptionRules = $targetMode?->viewOptionValidationRules($builder, $request) ?? [];
 
         if (
             ! array_key_exists('per_page', $explicitInput)
@@ -116,7 +118,19 @@ final class TableRequestValidator
             }
         }
 
-        $rules = $this->buildRules($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $rawInput, $modeConfig['allowed'], $groupConfig['allowed'], $allowedPresets, $perPageConfig['options']);
+        if (! array_key_exists('view_options', $explicitInput) && array_key_exists('view_options', $rawInput)) {
+            if ($modeOptionRules === []) {
+                unset($rawInput['view_options']);
+            } elseif (is_array($rawInput['view_options'])) {
+                foreach (array_keys($rawInput['view_options']) as $inheritedOptKey) {
+                    if (! array_key_exists((string) $inheritedOptKey, $modeOptionRules)) {
+                        unset($rawInput['view_options'][$inheritedOptKey]);
+                    }
+                }
+            }
+        }
+
+        $rules = $this->buildRules($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $rawInput, $modeConfig['allowed'], $groupConfig['allowed'], $allowedPresets, $perPageConfig['options'], $targetMode, $modeOptionRules);
         $visibleFilterKeys = array_map(
             static fn (Filter $filter): string => $filter->getKey(),
             $visibleFilters,
@@ -140,8 +154,10 @@ final class TableRequestValidator
             $unknownFilterKeys = $remainingUnknown;
         }
 
+        $unknownViewOptionKeys = $this->normalizeViewOptionsForValidation($rawInput, $modeOptionRules, $config);
+
         $effectivePerPage = $this->resolveEffectivePerPage($rawInput, $perPageConfig['options'], $perPageConfig['default']);
-        $validator = $this->makeValidator($rawInput, $rules, $unknownFilterKeys, $config, $effectivePerPage);
+        $validator = $this->makeValidator($rawInput, $rules, $unknownFilterKeys, $config, $effectivePerPage, $unknownViewOptionKeys);
 
         if ($validator->fails()) {
             if (! $isWebPageVisit) {
@@ -158,6 +174,7 @@ final class TableRequestValidator
                 $targetMode,
                 $perPageConfig['options'],
                 $perPageConfig['default'],
+                $unknownViewOptionKeys,
             );
         } else {
             /** @var array<string, mixed> $validated */
@@ -190,8 +207,9 @@ final class TableRequestValidator
 
         $targetMode = $this->resolveTargetViewMode($rawInput, $authorizedTabs, $modeConfig);
         $perPageConfig = TableViewMode::resolvePerPageConfig($config, $targetMode);
+        $modeOptionRules = $targetMode?->viewOptionValidationRules($builder, $request) ?? [];
 
-        $rules = $this->buildRules($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $rawInput, $modeConfig['allowed'], $groupConfig['allowed'], $allowedPresets, $perPageConfig['options']);
+        $rules = $this->buildRules($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $rawInput, $modeConfig['allowed'], $groupConfig['allowed'], $allowedPresets, $perPageConfig['options'], $targetMode, $modeOptionRules);
         $rules['now'] = ['nullable', 'date'];
         $rules['timezone'] = ['nullable', 'string', 'max:64'];
 
@@ -218,8 +236,10 @@ final class TableRequestValidator
             $unknownFilterKeys = $remainingUnknown;
         }
 
+        $unknownViewOptionKeys = $this->normalizeViewOptionsForValidation($rawInput, $modeOptionRules, $config);
+
         $effectivePerPage = $this->resolveEffectivePerPage($rawInput, $perPageConfig['options'], $perPageConfig['default']);
-        $validator = $this->makeValidator($rawInput, $rules, $unknownFilterKeys, $config, $effectivePerPage);
+        $validator = $this->makeValidator($rawInput, $rules, $unknownFilterKeys, $config, $effectivePerPage, $unknownViewOptionKeys);
 
         if ($validator->fails()) {
             throw new ValidationException($validator);
@@ -270,6 +290,7 @@ final class TableRequestValidator
             datePeriod: $state->datePeriod,
             rangeOffset: $state->rangeOffset,
             rangeLimit: $state->rangeLimit,
+            viewOptions: $state->viewOptions,
         );
     }
 
@@ -1141,6 +1162,14 @@ final class TableRequestValidator
             $input['filters'] = $normalizedFilters;
         }
 
+        if (array_key_exists('view_options', $input)) {
+            if ($input['view_options'] === '') {
+                $input['view_options'] = null;
+            } elseif (is_array($input['view_options'])) {
+                $input['view_options'] = $this->coerceEmptyStringsToNull($input['view_options']);
+            }
+        }
+
         return $input;
     }
 
@@ -1172,6 +1201,7 @@ final class TableRequestValidator
      * @param  list<string>  $allowedGroups
      * @param  list<string>  $allowedPresets
      * @param  list<int>|null  $perPageOptions
+     * @param  array<string, list<mixed>>  $modeOptionRules
      * @return array<string, list<mixed>>
      */
     private function buildRules(
@@ -1186,6 +1216,8 @@ final class TableRequestValidator
         array $allowedGroups = [],
         array $allowedPresets = [],
         ?array $perPageOptions = null,
+        ?TableViewMode $targetMode = null,
+        array $modeOptionRules = [],
     ): array {
         $sortableKeys = [];
 
@@ -1233,7 +1265,15 @@ final class TableRequestValidator
             'mode' => ['nullable', 'string', 'max:64', Rule::in($allowedModes)],
             'date_start' => ['nullable', 'date'],
             'date_end' => ['nullable', 'date', 'after_or_equal:date_start'],
-            'date_period' => ['nullable', 'string', Rule::in(DateWindowResolver::PERIODS)],
+            'date_period' => [
+                'nullable',
+                'string',
+                Rule::in(
+                    ($targetMode !== null && $targetMode->isDatePaginated())
+                        ? ($targetMode->supportedDatePeriods() ?: DateWindowResolver::PERIODS)
+                        : DateWindowResolver::PERIODS
+                ),
+            ],
             'range_offset' => $config->isVirtualized()
                 ? ['nullable', 'integer', 'min:0']
                 : ['prohibited'],
@@ -1262,7 +1302,84 @@ final class TableRequestValidator
             }
         }
 
+        if ($modeOptionRules === []) {
+            $rules['view_options'] = $config->usesStrictApiValidation()
+                ? ['nullable', 'array', 'max:0']
+                : ['nullable', 'array'];
+        } else {
+            $rules['view_options'] = ['nullable', 'array'];
+
+            foreach ($modeOptionRules as $optKey => $optRules) {
+                $rules["view_options.{$optKey}"] = $optRules;
+            }
+        }
+
         return $rules;
+    }
+
+    /**
+     * Normalize `view_options` according to mode rules and strict API validation, returning unknown keys that must fail.
+     *
+     * @param  array<string, mixed>  $rawInput
+     * @param  array<string, list<mixed>>  $modeOptionRules
+     * @return list<string>
+     */
+    private function normalizeViewOptionsForValidation(array &$rawInput, array $modeOptionRules, TableConfig $config): array
+    {
+        if (! isset($rawInput['view_options']) || ! is_array($rawInput['view_options'])) {
+            return [];
+        }
+
+        if ($modeOptionRules === []) {
+            if ($config->usesStrictApiValidation()) {
+                return [];
+            }
+
+            $prototypeKeys = [];
+
+            foreach (array_keys($rawInput['view_options']) as $optKey) {
+                $strKey = (string) $optKey;
+
+                if (self::isPrototypePollutionKey($strKey)) {
+                    $prototypeKeys[] = $strKey;
+                }
+            }
+
+            if ($prototypeKeys === []) {
+                $rawInput['view_options'] = [];
+            }
+
+            return $prototypeKeys;
+        }
+
+        $allowedKeys = array_flip(array_map('strval', array_keys($modeOptionRules)));
+        $unknown = [];
+
+        foreach ($rawInput['view_options'] as $optKey => $_) {
+            $strKey = (string) $optKey;
+
+            if (! isset($allowedKeys[$strKey])) {
+                $unknown[] = $strKey;
+            }
+        }
+
+        if ($config->usesStrictApiValidation() || $unknown === []) {
+            return $unknown;
+        }
+
+        $remainingUnknown = [];
+
+        foreach ($unknown as $unknownKey) {
+            if (self::isPrototypePollutionKey($unknownKey)) {
+                $remainingUnknown[] = $unknownKey;
+
+                continue;
+            }
+
+            unset($rawInput['view_options'][$unknownKey]);
+        }
+
+        return $remainingUnknown;
     }
 
     /**
@@ -1294,6 +1411,7 @@ final class TableRequestValidator
      * @param  array<string, mixed>  $rawInput
      * @param  array<string, list<mixed>>  $rules
      * @param  list<string>  $unknownFilterKeys
+     * @param  list<string>  $unknownViewOptionKeys
      */
     private function makeValidator(
         array $rawInput,
@@ -1301,6 +1419,7 @@ final class TableRequestValidator
         array $unknownFilterKeys,
         ?TableConfig $config = null,
         int $effectivePerPage = 1,
+        array $unknownViewOptionKeys = [],
     ): \Illuminate\Validation\Validator {
         $validator = Validator::make($rawInput, $rules);
         $guardrails = $config?->resolveGuardrails();
@@ -1325,9 +1444,13 @@ final class TableRequestValidator
         $safeMaxOffset = PHP_INT_MAX - max(1, $effectiveRangeLimit);
         $safeMaxPage = intdiv(PHP_INT_MAX, max(1, $effectivePerPage));
 
-        $validator->after(static function (\Illuminate\Validation\Validator $v) use ($rawInput, $unknownFilterKeys, $guardrails, $isUnpaginated, $isVirtualized, $safeMaxOffset, $safeMaxPage): void {
+        $validator->after(static function (\Illuminate\Validation\Validator $v) use ($rawInput, $unknownFilterKeys, $unknownViewOptionKeys, $guardrails, $isUnpaginated, $isVirtualized, $safeMaxOffset, $safeMaxPage): void {
             foreach ($unknownFilterKeys as $unknownKey) {
                 $v->errors()->add("filters.{$unknownKey}", "Unknown filter [{$unknownKey}].");
+            }
+
+            foreach ($unknownViewOptionKeys as $unknownOptKey) {
+                $v->errors()->add("view_options.{$unknownOptKey}", "Unknown view option [{$unknownOptKey}].");
             }
 
             $rawCursor = $rawInput['cursor'] ?? null;
@@ -1358,7 +1481,7 @@ final class TableRequestValidator
                 }
             }
 
-            foreach (['filters', 'sort', 'filter_presets'] as $targetKey) {
+            foreach (['filters', 'sort', 'filter_presets', 'view_options'] as $targetKey) {
                 if (isset($rawInput[$targetKey]) && is_array($rawInput[$targetKey]) && self::hasPrototypePollutionKeys($rawInput[$targetKey])) {
                     $v->errors()->add($targetKey, 'Invalid prototype key in request payload.');
                 }
@@ -1459,6 +1582,7 @@ final class TableRequestValidator
      * @param  array<string, list<mixed>>  $rules
      * @param  list<string>  $unknownFilterKeys
      * @param  list<int>  $allowedPerPageOptions
+     * @param  list<string>  $unknownViewOptionKeys
      * @return array<string, mixed>
      */
     private function handleInvalidWebQuery(
@@ -1471,6 +1595,7 @@ final class TableRequestValidator
         ?TableViewMode $targetMode = null,
         array $allowedPerPageOptions = [],
         ?int $defaultPerPage = null,
+        array $unknownViewOptionKeys = [],
     ): array {
         $behavior = $this->resolveInvalidWebQueryBehavior();
 
@@ -1501,6 +1626,10 @@ final class TableRequestValidator
 
         foreach ($unknownFilterKeys as $unknownKey) {
             unset($cleaned['filters'][$unknownKey]);
+        }
+
+        foreach ($unknownViewOptionKeys as $unknownOptKey) {
+            unset($cleaned['view_options'][$unknownOptKey]);
         }
 
         $resolvedDefaultPerPage = max(1, $defaultPerPage ?? TableViewMode::resolvePerPageConfig($config, $targetMode)['default']);
@@ -1768,6 +1897,19 @@ final class TableRequestValidator
         $rangeLimit = $isVirtualized && isset($validated['range_limit'])
             ? (int) $validated['range_limit']
             : null;
+        $viewOptions = [];
+
+        if (isset($validated['view_options']) && is_array($validated['view_options'])) {
+            foreach ($validated['view_options'] as $optKey => $optVal) {
+                $strKey = (string) $optKey;
+
+                if ($strKey === '' || self::isPrototypePollutionKey($strKey) || $optVal === null || $optVal === '') {
+                    continue;
+                }
+
+                $viewOptions[$strKey] = $optVal;
+            }
+        }
 
         return new TableQueryState(
             page: $page,
@@ -1788,6 +1930,7 @@ final class TableRequestValidator
             datePeriod: $datePeriod,
             rangeOffset: $rangeOffset,
             rangeLimit: $rangeLimit,
+            viewOptions: $viewOptions,
         );
     }
 

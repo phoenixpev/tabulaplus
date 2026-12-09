@@ -175,7 +175,11 @@ Every mounted `Route::table('/orders', OrdersTable::class)` registers the follow
 | `ai.batch_edits` | `POST {uri}/ai/batch-edits` | `TableAiController@batchEdits` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
 | `ai.conditional_formatting` | `POST {uri}/ai/conditional-formatting` | `TableAiController@conditionalFormatting` (dual-gated on `FEAT-06` + `AiConfig::conditionalFormatting(true)`, throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
 | `ai.formula` | `POST {uri}/ai/formula` | `TableAiController@formula` (dual-gated on formula config + `AiConfig::formulaColumns(true)`, throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
-| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `action`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details`, `ai.query`, `ai.summarize`, `ai.import_assist`, `ai.action.propose`, `ai.action.items`, `ai.batch_edits`, `ai.conditional_formatting`, `ai.formula` |
+| `ai.saved_views` | `POST {uri}/ai/saved-views` | `TableAiController@savedViews` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
+| `ai.quick_create` | `POST {uri}/ai/quick-create` | `TableAiController@quickCreate` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
+| `ai.investigate` | `POST {uri}/ai/investigate` | `TableAiController@investigate` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
+| `ai.what_if` | `POST {uri}/ai/what-if` | `TableAiController@whatIf` (opt-in via `AiConfig::whatIfSimulation()`; throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
+| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `action`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details`, `ai.query`, `ai.summarize`, `ai.import_assist`, `ai.action.propose`, `ai.action.items`, `ai.batch_edits`, `ai.conditional_formatting`, `ai.formula`, `ai.saved_views`, `ai.quick_create`, `ai.investigate`, `ai.what_if` |
 
 </details>
 
