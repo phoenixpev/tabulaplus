@@ -86,13 +86,13 @@ describe('DemoLayout.vue', () => {
         document.body.innerHTML = ''
     })
 
-    it('renders all 17 showcase routes as live links with Live badges and Orders Directory back link', () => {
+    it('renders all 18 showcase routes as live links with Live badges and Orders Directory back link', () => {
         const wrapper = mountDemoLayout()
 
         try {
             const nav = wrapper.get('nav[aria-label="Showcase navigation"]')
             const items = nav.findAll('li')
-            expect(items).toHaveLength(17)
+            expect(items).toHaveLength(18)
 
             for (const expected of DEFAULT_DEMO_NAV) {
                 expect(expected.status).toBe('live')
@@ -102,7 +102,7 @@ describe('DemoLayout.vue', () => {
             }
 
             const liveLinks = nav.findAll('a')
-            expect(liveLinks).toHaveLength(17)
+            expect(liveLinks).toHaveLength(18)
             const hrefs = liveLinks.map((link) => link.attributes('href'))
             expect(hrefs).toEqual(DEFAULT_DEMO_NAV.map((item) => item.href))
             expect(hrefs).toContain('/demo/paginated-pages')
@@ -113,6 +113,7 @@ describe('DemoLayout.vue', () => {
             expect(hrefs).toContain('/demo/stress-test')
             expect(hrefs).toContain('/demo/infinite-scroll')
             expect(hrefs).toContain('/demo/unpaginated')
+            expect(hrefs).toContain('/demo/ai-assistant')
             for (const link of liveLinks) {
                 expect(link.text()).toContain('Live')
                 expect(link.text()).not.toContain('Upcoming')
@@ -192,9 +193,25 @@ describe('DemoLayout.vue', () => {
         } finally {
             teamScopedRouteWrapper.unmount()
         }
+
+        inertiaMocks.page.url = '/demo/ai-assistant'
+        inertiaMocks.page.props = {
+            appName: 'Tabula Showcase',
+            demoNav: cloneNav(),
+        }
+
+        const aiRouteWrapper = mountDemoLayout()
+        try {
+            const currentEls = aiRouteWrapper.findAll('[aria-current="page"]')
+            expect(currentEls).toHaveLength(1)
+            expect(currentEls[0].attributes('href')).toBe('/demo/ai-assistant')
+            expect(currentEls[0].text()).toContain('AI Assistant')
+        } finally {
+            aiRouteWrapper.unmount()
+        }
     })
 
-    it('renders Inertia Link for all 17 showcase routes even if legacy upcoming status is passed', () => {
+    it('renders Inertia Link for all 18 showcase routes even if legacy upcoming status is passed', () => {
         inertiaMocks.page.url = '/demo/orders'
         inertiaMocks.page.props = {
             appName: 'Tabula Showcase',

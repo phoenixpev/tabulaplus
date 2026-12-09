@@ -141,3 +141,12 @@ export const TableRowContextMenu = defineAsyncComponent(
 export const TableCompareRowsModal = defineAsyncComponent(
     () => import('@tabula/components/TableCompareRowsModal.vue'),
 )
+export const TableAiAssistantBar = defineAsyncComponent(
+    () => import('@tabula/components/TableAiAssistantBar.vue'),
+)
+export const TableAiSummaryDrawer = defineAsyncComponent(
+    () => import('@tabula/components/TableAiSummaryDrawer.vue'),
+)
+export const TableAiImportSuggestions = defineAsyncComponent(
+    () => import('@tabula/components/TableAiImportSuggestions.vue'),
+)

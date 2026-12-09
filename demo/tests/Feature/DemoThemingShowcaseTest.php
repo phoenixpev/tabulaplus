@@ -48,7 +48,7 @@ class DemoThemingShowcaseTest extends TestCase
             ->assertOk()
             ->assertInertia(function (Assert $page) use ($shouldExist, &$props): void {
                 $page->component('Demo/Theming', shouldExist: $shouldExist)
-                    ->has('demoNav', 17)
+                    ->has('demoNav', 18)
                     ->where('demoNav.12.key', 'enterprise')
                     ->where('demoNav.12.active', false)
                     ->where('demoNav.13', [
@@ -66,6 +66,8 @@ class DemoThemingShowcaseTest extends TestCase
                     ->where('demoNav.15.active', false)
                     ->where('demoNav.16.key', 'unpaginated')
                     ->where('demoNav.16.active', false)
+                    ->where('demoNav.17.key', 'ai-assistant')
+                    ->where('demoNav.17.active', false)
                     ->where('themingTable.schema.name', 'theming_showcase')
                     ->where('themingTable.schema.inertia_prop', 'themingTable')
                     ->where('themingTable.schema.url_param_prefix', 'theming')

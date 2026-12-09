@@ -136,6 +136,7 @@ export type DemoPageKey =
     | 'stressTest'
     | 'infiniteScroll'
     | 'unpaginated'
+    | 'aiAssistant'
 
 export type UnpaginatedTabKey = 'orders' | 'stress'
 export type UnpaginatedSliceSize = 500 | 1000 | 2500 | 5000
@@ -642,6 +643,15 @@ export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
         href: '/demo/unpaginated',
         milestone: 'M12',
         description: 'PaginationMode::None, Zero LIMIT/OFFSET & Slice Scaling',
+        status: 'live',
+        active: false,
+    },
+    {
+        key: 'ai-assistant',
+        label: 'AI Assistant',
+        href: '/demo/ai-assistant',
+        milestone: 'AI',
+        description: 'NL Query, Executive Summary, Import Assist & Command Palette',
         status: 'live',
         active: false,
     },

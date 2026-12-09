@@ -206,6 +206,9 @@ export interface TableEndpoints {
     filter_options: string | null
     row_details: string | null
     scoped: string | null
+    ai_query?: string | null | undefined
+    ai_summarize?: string | null | undefined
+    ai_import_assist?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -742,12 +745,122 @@ export interface ImportStatusResponse {
     error: string | null
 }
 
+export interface AiQueryRequestPayload {
+    prompt: string
+    state: Partial<TableQueryState>
+    merge_mode?: 'merge' | 'replace' | undefined
+}
+
+export interface AiProposedChip {
+    type: 'search' | 'filter' | 'sort' | 'tab' | 'preset' | 'group_by' | 'mode' | 'date_window'
+    key: string
+    label: string
+    value_label: string
+}
+
+export interface AiQueryPatch {
+    search?: string | null | undefined
+    filters?: Record<string, FilterValue> | undefined
+    sort?: SortClause[] | undefined
+    tab?: string | null | undefined
+    filter_presets?: string[] | undefined
+    group_by?: string | null | undefined
+    mode?: string | undefined
+    per_page?: number | undefined
+    date_start?: string | null | undefined
+    date_end?: string | null | undefined
+    date_period?: DatePeriod | null | undefined
+}
+
+export interface AiQueryProposalResponse {
+    proposal_id: string
+    schema_hash: string
+    patch: AiQueryPatch
+    validated_state: TableQueryState
+    applied_chips: AiProposedChip[]
+    explanation: string
+    confidence: number
+    ambiguities: string[]
+    dropped_fields: string[]
+    cached: boolean
+}
+
+export interface AiSummaryRequestPayload {
+    state: NonPaginatedTableQueryState
+    prompt?: string | null | undefined
+}
+
+export interface AiSummaryAnomaly {
+    severity: 'info' | 'warning' | 'critical'
+    title: string
+    detail: string
+    metric?: string | null | undefined
+}
+
+export interface AiSummaryResponse {
+    headline: string
+    bullets: string[]
+    anomalies: AiSummaryAnomaly[]
+    suggested_follow_ups: string[]
+    based_on_row_count: number | null
+    included_row_sample: boolean
+    cached: boolean
+    generated_at: string
+}
+
+export interface AiImportAssistRequestPayload {
+    import_token: string
+}
+
+export interface AiImportMappingSuggestion {
+    column_key: string
+    suggested_header: string | null
+    confidence: number
+    reason: string
+    source: 'ai' | 'heuristic'
+}
+
+export interface AiImportNormalizationSuggestion {
+    column_key: string
+    header: string
+    kind:
+        | 'trim'
+        | 'lowercase'
+        | 'uppercase'
+        | 'date_format'
+        | 'currency_strip'
+        | 'boolean_map'
+        | 'enum_map'
+        | 'custom'
+    description: string
+    example_before?: string | null | undefined
+    example_after?: string | null | undefined
+    value_map?: Record<string, string> | undefined
+}
+
+export interface AiImportAssistResponse {
+    import_token: string
+    suggestions: AiImportMappingSuggestion[]
+    normalizations: AiImportNormalizationSuggestion[]
+    unmapped_headers: string[]
+    warnings: string[]
+    cached: boolean
+}
+
 export interface TabulaErrorPayload {
     message?: string | undefined
+    error?: string | undefined
     code?: string | null | undefined
+    provider?: string | null | undefined
+    model?: string | null | undefined
+    reason?: string | null | undefined
+    detail?: string | null | undefined
+    retry_after?: number | undefined
     errors?: Record<string, string[]> | undefined
     row?: TableRow | undefined
     conflicts?: BatchVersionConflictItem[] | undefined
     expected_count?: number | undefined
     actual_count?: number | undefined
+    ambiguities?: string[] | undefined
+    dropped_fields?: string[] | undefined
 }

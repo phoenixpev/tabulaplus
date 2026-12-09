@@ -1,0 +1,38 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tabula\Events;
+
+use Illuminate\Foundation\Events\Dispatchable;
+use Tabula\AbstractTable;
+use Tabula\Ai\DTO\AiTokenUsage;
+
+/**
+ * Audit and observability event dispatched for AI capability executions when config('tabula.observability.events') is enabled.
+ */
+final class TableAiQueryExecuted
+{
+    use Dispatchable;
+
+    /**
+     * @param  class-string<AbstractTable>  $tableClass
+     * @param  'query'|'summarize'|'import_assist'  $capability
+     * @param  'ok'|'empty'|'error'|'rate_limited'  $status
+     * @param  list<string>  $droppedFields
+     */
+    public function __construct(
+        public readonly string $tableClass,
+        public readonly string $tableName,
+        public readonly string $capability,
+        public readonly string $driver,
+        public readonly string $actorId,
+        public readonly string $promptHash,
+        public readonly bool $cacheHit,
+        public readonly float $durationMs,
+        public readonly array $droppedFields,
+        public readonly ?AiTokenUsage $usage,
+        public readonly string $status,
+        public readonly mixed $user = null,
+    ) {}
+}

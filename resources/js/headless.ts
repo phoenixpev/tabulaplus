@@ -16,6 +16,7 @@ export { useTableExport } from './composables/useTableExport'
 export type { UseTableExportOptions, UseTableExportReturn } from './composables/useTableExport'
 export { useTableImport } from './composables/useTableImport'
 export type { UseTableImportOptions, UseTableImportReturn } from './composables/useTableImport'
+export { useTableAi } from './composables/useTableAi'
 export {
     useComponentInteractions,
 } from './composables/useComponentInteractions'

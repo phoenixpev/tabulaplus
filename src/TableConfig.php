@@ -15,6 +15,7 @@ use InvalidArgumentException;
 use ReflectionEnum;
 use ReflectionNamedType;
 use Tabula\Actions\SelectionConfig;
+use Tabula\Ai\AiConfig;
 use Tabula\Columns\ColumnSet;
 use Tabula\Contracts\TablePlugin;
 use Tabula\Enums\BroadcastMode;
@@ -259,6 +260,8 @@ class TableConfig
     private string $rowActionsMenuTriggerStyle = 'ellipsis';
 
     private string $urlHistoryMode;
+
+    private ?AiConfig $aiConfig = null;
 
     public function __construct()
     {
@@ -1546,6 +1549,38 @@ class TableConfig
     public function getCacheStore(): ?string
     {
         return $this->cacheStore;
+    }
+
+    public function ai(AiConfig|Closure|bool $config = true): self
+    {
+        if ($config === false) {
+            $this->aiConfig = null;
+
+            return $this;
+        }
+
+        if ($config === true) {
+            $this->aiConfig = AiConfig::make();
+
+            return $this;
+        }
+
+        if ($config instanceof Closure) {
+            $ai = $this->aiConfig ?? AiConfig::make();
+            $config($ai);
+            $this->aiConfig = $ai;
+
+            return $this;
+        }
+
+        $this->aiConfig = $config;
+
+        return $this;
+    }
+
+    public function getAiConfig(): ?AiConfig
+    {
+        return $this->aiConfig;
     }
 
     private function configString(?ConfigRepository $config, string $key, string $default): string

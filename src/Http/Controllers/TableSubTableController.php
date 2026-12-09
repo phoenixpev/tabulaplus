@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tabula\Http\Controllers;
 
+use Illuminate\Container\Container;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -28,6 +29,7 @@ final class TableSubTableController
         private readonly TableFilterOptionsController $filterOptionsController,
         private readonly TableRowDetailController $rowDetailController,
         private readonly ?TableLockController $lockController = null,
+        private readonly ?TableAiController $aiController = null,
     ) {}
 
     public function get(Request $request): Response
@@ -128,6 +130,35 @@ final class TableSubTableController
             },
             checkContract: false,
         );
+    }
+
+    public function aiQuery(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleQueryForTable($table, $request),
+        );
+    }
+
+    public function aiSummarize(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleSummarizeForTable($table, $request),
+        );
+    }
+
+    public function aiImportAssist(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleImportAssistForTable($table, $request),
+        );
+    }
+
+    private function resolveAiController(): TableAiController
+    {
+        return $this->aiController ?? Container::getInstance()->make(TableAiController::class);
     }
 
     /**

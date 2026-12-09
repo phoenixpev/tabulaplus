@@ -47,6 +47,9 @@ import type { ActiveFilterChip, FilterValue, TableQueryState } from './state'
 import type { TableHttpClient, TableTransport } from './transport'
 import type {
     ActionResult,
+    AiImportAssistResponse,
+    AiQueryProposalResponse,
+    AiSummaryResponse,
     BatchComponentInteractionItem,
     BatchComponentInteractionResponse,
     BulkActionBatchStatus,
@@ -64,6 +67,7 @@ import type {
     TableChartSeries,
     TableDebugTelemetry,
     TableDynamicPayload,
+    TableEndpoints,
     TableGroupItem,
     TableInitialPayload,
     TablePrefillDraftEdit,
@@ -204,6 +208,9 @@ export interface DataTableUiClasses {
     realtimeBanner?: string | undefined
     globalSearch?: string | undefined
     compareModal?: string | undefined
+    aiBar?: string | undefined
+    aiProposal?: string | undefined
+    aiSummaryDrawer?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -496,6 +503,58 @@ export interface VirtualChunkStats {
     cachedRows: number
 }
 
+export type AiQueryStatus = 'idle' | 'loading' | 'proposal' | 'applied' | 'error'
+
+export type AiAsyncStatus = 'idle' | 'loading' | 'ready' | 'error'
+
+export interface UseTableAiOptions {
+    schema: ComputedRef<TableSchema> | Readonly<Ref<TableSchema>>
+    endpoints: ComputedRef<TableEndpoints> | Readonly<Ref<TableEndpoints>>
+    queryState: Readonly<Ref<TableQueryState>>
+    httpClient: TableHttpClient
+    applyQueryState: (patch: Partial<TableQueryState>) => void
+    getImportMapping?: (() => Record<string, string>) | undefined
+    setImportMapping?: ((mapping: Record<string, string>) => void) | undefined
+    pluginTranslator?: TabulaTranslator | undefined
+    onError?: ((error: Error) => void) | undefined
+}
+
+export interface UseTableAiReturn {
+    canQuery: ComputedRef<boolean>
+    canSummarize: ComputedRef<boolean>
+    canImportAssist: ComputedRef<boolean>
+    queryStatus: Readonly<Ref<AiQueryStatus>>
+    prompt: Readonly<Ref<string>>
+    proposal: Readonly<Ref<AiQueryProposalResponse | null>>
+    excludedChipKeys: Readonly<Ref<ReadonlySet<string>>>
+    previousStateSnapshot: Readonly<Ref<TableQueryState | null>>
+    lastAppliedExplanation: Readonly<Ref<string | null>>
+    queryError: Readonly<Ref<string | null>>
+    queryErrorDetail: Readonly<Ref<string | null>>
+    summaryStatus: Readonly<Ref<AiAsyncStatus>>
+    summary: Readonly<Ref<AiSummaryResponse | null>>
+    summaryError: Readonly<Ref<string | null>>
+    summaryErrorDetail: Readonly<Ref<string | null>>
+    importAssistStatus: Readonly<Ref<AiAsyncStatus>>
+    importAssist: Readonly<Ref<AiImportAssistResponse | null>>
+    importAssistError: Readonly<Ref<string | null>>
+    importAssistErrorDetail: Readonly<Ref<string | null>>
+    setPrompt: (value: string) => void
+    submitAiQuery: (
+        prompt: string,
+        options?: { mergeMode?: 'merge' | 'replace' | undefined },
+    ) => Promise<AiQueryProposalResponse | null>
+    toggleProposalChip: (chipKey: string) => void
+    applyAiProposal: () => void
+    discardAiProposal: () => void
+    undoLastAiQuery: () => void
+    requestAiSummary: (focusPrompt?: string) => Promise<AiSummaryResponse | null>
+    clearAiSummary: () => void
+    requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
+    applyAiImportSuggestions: (minConfidence?: number) => Record<string, string>
+    cancelAiRequests: () => void
+}
+
 export interface UseServerTableReturn<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > {
@@ -762,6 +821,7 @@ export interface UseServerTableReturn<
      */
     remeasure: () => void
     virtualChunkStats: ComputedRef<VirtualChunkStats>
+    ai: UseTableAiReturn
 }
 
 export interface ViewModeComponentProps<
@@ -925,6 +985,18 @@ export type DataTableNamedSlots<
         | ((props: {
               meta: PaginationMeta
               table: UseServerTableReturn<TCells>
+          }) => unknown)
+        | undefined
+    'ai-bar'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn
+          }) => unknown)
+        | undefined
+    'ai-summary'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn
           }) => unknown)
         | undefined
 }

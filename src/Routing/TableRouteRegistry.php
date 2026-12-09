@@ -18,6 +18,7 @@ use ReflectionNamedType;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
+use Tabula\Ai\AiConfig;
 use Tabula\Exceptions\AmbiguousTableRouteException;
 use Tabula\Query\TablePrefill;
 use Tabula\Security\PolicyResolver;
@@ -142,7 +143,7 @@ final class TableRouteRegistry
                 return [];
             }
 
-            return $this->buildScopedEndpoints($definition, $table, $scopeToken);
+            return $this->buildScopedEndpoints($definition, $table, $config, $request, $scopeToken);
         }
 
         $definition = $this->resolveForTable($table::class, $config->getRouteNamePrefix());
@@ -176,12 +177,17 @@ final class TableRouteRegistry
                 'import.preview' => 'import_preview',
                 'filter.options' => 'filter_options',
                 'row.details' => 'row_details',
+                'ai.query' => 'ai_query',
+                'ai.summarize' => 'ai_summarize',
+                'ai.import_assist' => 'ai_import_assist',
                 'scoped.get' => 'scoped',
                 default => $capability,
             };
 
             $urls[$key] = $url;
         }
+
+        $aiUrls = $this->resolveAiEndpointUrls($table, $config, $request, $urls);
 
         return [
             'page' => $urls['page'] ?? null,
@@ -197,6 +203,9 @@ final class TableRouteRegistry
             'filter_options' => $urls['filter_options'] ?? null,
             'row_details' => $urls['row_details'] ?? null,
             'scoped' => $urls['scoped'] ?? null,
+            'ai_query' => $aiUrls['ai_query'],
+            'ai_summarize' => $aiUrls['ai_summarize'],
+            'ai_import_assist' => $aiUrls['ai_import_assist'],
         ];
     }
 
@@ -206,6 +215,8 @@ final class TableRouteRegistry
     private function buildScopedEndpoints(
         TableRouteDefinition $definition,
         AbstractTable $table,
+        TableConfig $config,
+        Request $request,
         string $scopeToken,
     ): array {
         $normalizedParams = $this->normalizeRouteParameters($table->context()->routeParameters());
@@ -235,6 +246,9 @@ final class TableRouteRegistry
                 'import.preview' => 'import_preview',
                 'filter.options' => 'filter_options',
                 'row.details' => 'row_details',
+                'ai.query' => 'ai_query',
+                'ai.summarize' => 'ai_summarize',
+                'ai.import_assist' => 'ai_import_assist',
                 default => $short,
             };
 
@@ -244,6 +258,7 @@ final class TableRouteRegistry
         $scopedTemplate = isset($definition->endpoints['scoped.get'])
             ? $this->generateEndpointUrl($definition->endpoints['scoped.get'], $normalizedParams)
             : null;
+        $aiUrls = $this->resolveAiEndpointUrls($table, $config, $request, $urls);
 
         return [
             'page' => null,
@@ -259,6 +274,49 @@ final class TableRouteRegistry
             'filter_options' => $urls['filter_options'] ?? null,
             'row_details' => $urls['row_details'] ?? null,
             'scoped' => $scopedTemplate,
+            'ai_query' => $aiUrls['ai_query'],
+            'ai_summarize' => $aiUrls['ai_summarize'],
+            'ai_import_assist' => $aiUrls['ai_import_assist'],
+        ];
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, string>  $urls
+     * @return array{ai_query: string|null, ai_summarize: string|null, ai_import_assist: string|null}
+     */
+    private function resolveAiEndpointUrls(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        array $urls,
+    ): array {
+        $aiConfig = $config->getAiConfig();
+
+        if (! $aiConfig instanceof AiConfig) {
+            return [
+                'ai_query' => null,
+                'ai_summarize' => null,
+                'ai_import_assist' => null,
+            ];
+        }
+
+        $canQuery = isset($urls['ai_query'])
+            && $aiConfig->allowsQuery()
+            && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
+
+        $canSummarize = isset($urls['ai_summarize'])
+            && $aiConfig->allowsSummarize()
+            && PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request);
+
+        $canImportAssist = isset($urls['ai_import_assist'])
+            && $aiConfig->allowsImportAssist()
+            && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
+
+        return [
+            'ai_query' => $canQuery ? $urls['ai_query'] : null,
+            'ai_summarize' => $canSummarize ? $urls['ai_summarize'] : null,
+            'ai_import_assist' => $canImportAssist ? $urls['ai_import_assist'] : null,
         ];
     }
 

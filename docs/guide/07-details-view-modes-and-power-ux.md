@@ -190,4 +190,76 @@ OrdersTable::flushCache();
 
 ---
 
+## Schema-Constrained AI Assistant (`TableConfig::ai()`)
+
+Opt in per table via `$config->ai()` and a configured `Tabula\Contracts\TableAiDriver` (`config('tabula.ai.driver')`, defaulting to `'null'`; built-in drivers include `'null'`, `'array'`, and opt-in `'gemini'`). Tabula never executes LLM-generated SQL: the AI driver receives only an actor-authorized, sensitivity-stripped schema or aggregate snapshot, and every proposed state change requires explicit human confirmation:
+
+### Built-In `gemini` Driver (`GeminiAiDriver`)
+
+To use Google Gemini without writing a custom driver, set `TABULA_AI_DRIVER=gemini` (or `$ai->driver('gemini')` per table) and configure `GEMINI_API_KEY`:
+
+```dotenv
+TABULA_AI_DRIVER=gemini
+GEMINI_API_KEY=your-gemini-api-key
+GEMINI_MODEL=gemini-3.5-flash-lite
+# Optional metadata / tuning overrides:
+# GEMINI_BASE_URL=https://generativelanguage.googleapis.com/v1beta
+# GEMINI_NAME=tabula-app
+# GEMINI_PROJECT_NAME=analytics
+# GEMINI_PROJECT_NUMBER=123456789
+# TABULA_AI_GEMINI_TIMEOUT=20
+# TABULA_AI_GEMINI_CONNECT_TIMEOUT=5
+# TABULA_AI_GEMINI_TEMPERATURE=0.1
+# TABULA_AI_GEMINI_MAX_OUTPUT_TOKENS=2048
+```
+
+- Uses Laravel's built-in `Http` client with `x-goog-api-key` header authentication (never URL query params) and Draft 2020-12 `responseJsonSchema` structured outputs against `{base_url}/models/{model}:generateContent`.
+- Fails closed with HTTP `503` (`ai_driver_unavailable`) when `api_key` is blank, validates HTTPS-only `base_url` and traversal-safe `model` identifiers, maps upstream `429` responses to `AiRateLimitException` (`Retry-After`), scrubs API keys/tokens from upstream errors (`502 ai_driver_error`), and records `usageMetadata` token counts into `TableAiQueryExecuted`.
+- `AiManager::driver('gemini')` still respects custom overrides (`Tabula::extendAiDriver('gemini', ...)` and `tabula.ai.drivers.gemini.driver`) ahead of the built-in `GeminiAiDriver`.
+
+### Custom Drivers & Per-Table `AiConfig`
+
+```php
+use App\Services\OpenAiTableDriver;
+use Illuminate\Http\Request;
+use Tabula\Ai\AiConfig;
+use Tabula\Tabula;
+
+// Register your application's TableAiDriver once (e.g., AppServiceProvider::boot):
+Tabula::extendAiDriver('openai', fn ($app, array $cfg) => $app->make(OpenAiTableDriver::class));
+```
+
+```php
+// Inside AbstractTable::configure(TableConfig $config):
+$config->ai(static function (AiConfig $ai): void {
+    $ai->driver('openai') // optional override; falls back to config('tabula.ai.driver')
+        ->query(true)
+        ->summarize(true)
+        ->importAssist(true)
+        ->mergeMode('merge') // 'merge' (default) or 'replace'
+        ->examplePrompts([
+            'High-value pending orders from last 30 days',
+            'Top 50 overdue shipments sorted by amount',
+        ])
+        ->systemContext('Amounts are stored in minor units (cents).')
+        ->maxPromptLength(500)
+        ->maxOutputTokens(1024)
+        ->cacheTtlSeconds(300)
+        ->summaryCacheTtlSeconds(120)
+        ->throttle('20,1')
+        ->dailyLimit(100)
+        ->excludeColumns(['internal_cost_cents'])
+        ->excludeFilters(['internal_audit_flag'])
+        ->authorize(fn (Request $req): bool => $req->user() !== null);
+});
+```
+
+- **Natural-language query translation (`POST {uri}/ai/query`):** `AiSchemaSanitizer` builds `AiTableSchema` (with `toOutputJsonSchema()` generating a Draft 2020-12 JSON Schema constrained to authorized columns, filters, sorts, tabs, presets, groups, view modes, and date windows, placing `explanation` before `proposed_state` with schema field descriptions to improve structured-output adherence). `AiQueryProposalValidator` validates the driver's `AiQueryDriverResponse` through `TableRequestValidator` and returns an `AiQueryProposal` (`applied_chips`, `patch`, `validated_state`, `dropped_fields`, `ambiguities`, `confidence`). On the frontend, `<TableToolbar>` and `<TableCommandPalette>` (`Ask AI: "..."` fallback) open the lazy `<TableAiAssistantBar>` where users can toggle individual chips, click **Apply**, refine, dismiss, or **Undo** (`undoLastAiQuery()`).
+- **Aggregate executive summary (`POST {uri}/ai/summarize`):** Runs `TableQueryEngine` for counts, summaries, grouped subtotals, charts, and tab counts into `AiAggregateSnapshot` (sending zero raw rows unless `allowRowSample(true, maxRows: 5)` and optional `redactSampleRow()` are opted in). `<TableAiSummaryDrawer>` renders the headline, bullets, privacy badge, severity-tagged anomalies (`info` | `warning` | `critical`), and clickable `suggested_follow_ups` that pre-fill `<TableAiAssistantBar>`.
+- **Smart import mapping (`POST {uri}/ai/import-assist`):** Analyzes uploaded CSV/XLSX headers against `ImportColumn` definitions (without sending cell values unless `allowImportSampleValues(true)` is opted in). Inside `<TableImportModal>`, `<TableAiImportSuggestions>` displays confidence-scored header mappings, normalization hints (`trim`, `lowercase`, `uppercase`, `date_format`, `currency_strip`, `boolean_map`, `enum_map`, `custom`), and one-click application to the column mapping state.
+
+> **Security, Events & Testing:** See [AI Assistant Privacy & Proposal Validation](09-security-datasources-cli-and-testing.md#ai-assistant-privacy--proposal-validation) and [Testing AI Tables (`Tabula::fakeAi()`)](09-security-datasources-cli-and-testing.md#testing-ai-tables-tabulafakeai).
+
+---
+
 **Next:** [08 · Frontend, Transports & Theming](08-frontend-transports-and-theming.md)

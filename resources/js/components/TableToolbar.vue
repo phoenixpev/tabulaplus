@@ -42,6 +42,8 @@ const emit = defineEmits<{
     'open-export': []
     'open-import': []
     'toggle-sidebar': []
+    'open-ai-query': []
+    'open-ai-summary': []
 }>()
 
 const slots = defineSlots<{
@@ -68,6 +70,8 @@ const exportIcon = computed(() => resolveIcon('arrowDownTray', plugin.icons))
 const importIcon = computed(() => resolveIcon('upload', plugin.icons))
 const printIcon = computed(() => resolveIcon('printer', plugin.icons))
 const commandIcon = computed(() => resolveIcon('command', plugin.icons))
+const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
+const summarizeIcon = computed(() => resolveIcon('barChart', plugin.icons))
 
 const isMinimal = computed(() => isMinimalTheme(tableState.schema.value))
 
@@ -468,6 +472,28 @@ defineExpose({
                     variant="toolbar"
                     @select="onCopyFormat"
                 />
+
+                <button
+                    v-if="tableState.ai?.canQuery.value"
+                    type="button"
+                    data-tabula-ai-query-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-query')"
+                >
+                    <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'ai.ask_label') }}</span>
+                </button>
+
+                <button
+                    v-if="tableState.ai?.canSummarize.value"
+                    type="button"
+                    data-tabula-ai-summarize-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-summary')"
+                >
+                    <component :is="summarizeIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'ai.summarize_label') }}</span>
+                </button>
 
                 <button
                     v-if="tableState.schema.value.command_palette"

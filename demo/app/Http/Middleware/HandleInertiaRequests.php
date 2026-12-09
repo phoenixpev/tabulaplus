@@ -208,6 +208,13 @@ class HandleInertiaRequests extends Middleware
                 'milestone' => 'M12',
                 'description' => 'PaginationMode::None, Zero LIMIT/OFFSET & Slice Scaling',
             ],
+            [
+                'key' => 'ai-assistant',
+                'label' => 'AI Assistant',
+                'href' => '/demo/ai-assistant',
+                'milestone' => 'AI',
+                'description' => 'NL Query, Executive Summary, Import Assist & Command Palette',
+            ],
         ];
 
         return array_map(

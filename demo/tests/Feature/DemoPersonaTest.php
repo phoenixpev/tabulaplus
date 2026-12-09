@@ -32,7 +32,7 @@ class DemoPersonaTest extends TestCase
                     'name' => 'Guest Visitor',
                     'email' => null,
                 ])
-                ->has('demoNav', 17)
+                ->has('demoNav', 18)
                 ->where('demoNav.0', [
                     'key' => 'orders',
                     'label' => 'Core Orders',
@@ -135,6 +135,15 @@ class DemoPersonaTest extends TestCase
                     'href' => '/demo/unpaginated',
                     'milestone' => 'M12',
                     'description' => 'PaginationMode::None, Zero LIMIT/OFFSET & Slice Scaling',
+                    'status' => 'live',
+                    'active' => false,
+                ])
+                ->where('demoNav.17', [
+                    'key' => 'ai-assistant',
+                    'label' => 'AI Assistant',
+                    'href' => '/demo/ai-assistant',
+                    'milestone' => 'AI',
+                    'description' => 'NL Query, Executive Summary, Import Assist & Command Palette',
                     'status' => 'live',
                     'active' => false,
                 ])
@@ -360,6 +369,18 @@ class DemoPersonaTest extends TestCase
                 ->where('demoNav.15.active', false)
                 ->where('demoNav.16.status', 'live')
                 ->where('demoNav.16.active', true)
+                ->where('demoNav.17.status', 'live')
+                ->where('demoNav.17.active', false)
+            );
+
+        $this->get('/demo/ai-assistant')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/AiAssistant', shouldExist: is_file(resource_path('js/Pages/Demo/AiAssistant.vue')))
+                ->where('demoNav.16.status', 'live')
+                ->where('demoNav.16.active', false)
+                ->where('demoNav.17.status', 'live')
+                ->where('demoNav.17.active', true)
             );
     }
 }
