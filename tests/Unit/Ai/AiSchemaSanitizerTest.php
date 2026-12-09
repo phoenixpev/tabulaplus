@@ -439,4 +439,74 @@ final class AiSchemaSanitizerTest extends TestCase
         $closureConfig->ai(false);
         $this->assertNull($closureConfig->getAiConfig());
     }
+
+    public function test_builds_row_pinning_schema_only_when_dual_gated_and_isolates_schema_hash(): void
+    {
+        $table = new class extends AbstractTable
+        {
+            public function query(): Builder
+            {
+                return Order::query();
+            }
+
+            public function columns(): array
+            {
+                return [
+                    TextColumn::make('order_number', 'Order #')->sortable(),
+                    MoneyColumn::make('amount_cents', 'Amount')->sortable(),
+                ];
+            }
+
+            public function filters(): array
+            {
+                return [
+                    SelectFilter::make('status')->options(['pending' => 'Pending', 'paid' => 'Paid']),
+                ];
+            }
+        };
+
+        $sanitizer = new AiSchemaSanitizer;
+        $request = Request::create('/orders');
+
+        $noPinConfig = TableConfig::make();
+        $pinTableConfig = TableConfig::make()->allowRowPinning();
+
+        $queryOnlyAi = AiConfig::make()->query(true)->pinRows(false);
+        $dualPinAi = AiConfig::make()->query(true)->pinRows(true, maxRows: 7);
+        $pinOnlyAi = AiConfig::make()->query(false)->pinRows(true, maxRows: 5);
+
+        // Missing allowRowPinning() -> fail-closed.
+        $failClosedSchema = $sanitizer->buildSchema($table, $noPinConfig, $dualPinAi, $request);
+        $this->assertFalse($failClosedSchema->pinRowsEnabled);
+        $this->assertSame(0, $failClosedSchema->maxPinRows);
+        $this->assertArrayNotHasKey('pin_rows_enabled', $failClosedSchema->toArray());
+        $this->assertArrayNotHasKey('row_pinning', $failClosedSchema->toOutputJsonSchema()['properties']);
+
+        // query + pinRows enabled -> nullable row_pinning property, optional in root required.
+        $dualSchema = $sanitizer->buildSchema($table, $pinTableConfig, $dualPinAi, $request);
+        $this->assertTrue($dualSchema->pinRowsEnabled);
+        $this->assertSame(7, $dualSchema->maxPinRows);
+        $this->assertTrue($dualSchema->queryEnabled);
+        $this->assertNotSame($failClosedSchema->schemaHash, $dualSchema->schemaHash);
+
+        $dualJson = $dualSchema->toOutputJsonSchema();
+        $this->assertArrayHasKey('row_pinning', $dualJson['properties']);
+        $this->assertSame(['object', 'null'], $dualJson['properties']['row_pinning']['type']);
+        $this->assertSame(7, $dualJson['properties']['row_pinning']['properties']['limit']['maximum']);
+        $this->assertSame(['explanation', 'proposed_state', 'confidence', 'ambiguities'], $dualJson['required']);
+
+        // pin-only (query=false, pinRows=true) -> locks proposed_state to empty object and marks row_pinning required.
+        $pinOnlySchema = $sanitizer->buildSchema($table, $pinTableConfig, $pinOnlyAi, $request);
+        $this->assertTrue($pinOnlySchema->pinRowsEnabled);
+        $this->assertFalse($pinOnlySchema->queryEnabled);
+        $this->assertSame(5, $pinOnlySchema->maxPinRows);
+        $this->assertNotSame($dualSchema->schemaHash, $pinOnlySchema->schemaHash);
+
+        $pinOnlyJson = $pinOnlySchema->toOutputJsonSchema();
+        $this->assertSame(['explanation', 'proposed_state', 'row_pinning', 'confidence', 'ambiguities'], $pinOnlyJson['required']);
+        $this->assertInstanceOf(stdClass::class, $pinOnlyJson['properties']['proposed_state']['properties']);
+
+        $queryOnlySchema = $sanitizer->buildSchema($table, $pinTableConfig, $queryOnlyAi, $request);
+        $this->assertFalse($queryOnlySchema->pinRowsEnabled);
+    }
 }

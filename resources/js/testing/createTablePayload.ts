@@ -136,6 +136,7 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_query: false,
         ai_summarize: false,
         ai_import_assist: false,
+        ai_pin_rows: false,
     }
 }
 
@@ -144,6 +145,8 @@ function createDefaultAiSchema(): TableAiSchema {
         query: true,
         summarize: false,
         import_assist: false,
+        pin_rows: false,
+        pin_rows_max: 10,
         max_prompt_length: 500,
         merge_mode: 'merge',
         example_prompts: [],

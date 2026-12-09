@@ -41,6 +41,7 @@ use Tabula\Imports\ImportColumn;
 use Tabula\Imports\ImportConfig;
 use Tabula\Query\TableExecutionResult;
 use Tabula\Query\TableQueryEngine;
+use Tabula\Security\PolicyResolver;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
@@ -89,6 +90,13 @@ final class AiSchemaSanitizer
             ? (is_object($user) ? spl_object_id($user).':' : '').(string) $user->getAuthIdentifier()
             : 'guest';
 
+        $pinRowsEnabled = $config->allowsRowPinning()
+            && $aiConfig->allowsPinRows()
+            && PolicyResolver::authorizeAi($aiConfig, 'pin_rows', $table, $config, $request);
+        $maxPinRows = $pinRowsEnabled ? $aiConfig->getMaxPinRows() : 0;
+        $queryEnabled = $aiConfig->allowsQuery()
+            && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
+
         $cacheKey = implode("\0", [
             spl_object_id($table),
             spl_object_id($config),
@@ -96,6 +104,9 @@ final class AiSchemaSanitizer
             $locale,
             $timezone,
             $userKey,
+            $pinRowsEnabled ? '1' : '0',
+            (string) $maxPinRows,
+            $queryEnabled ? '1' : '0',
         ]);
 
         $bucket = self::$requestSchemaCache[$request] ?? [];
@@ -266,6 +277,9 @@ final class AiSchemaSanitizer
             'view_modes' => $viewModes,
             'per_page_options' => $perPageOptions,
             'system_context' => $systemContext,
+            'pin_rows_enabled' => $pinRowsEnabled,
+            'max_pin_rows' => $maxPinRows,
+            'query_enabled' => $queryEnabled,
         ], JSON_THROW_ON_ERROR));
 
         $schema = new AiTableSchema(
@@ -287,6 +301,9 @@ final class AiSchemaSanitizer
             viewModes: $viewModes,
             perPageOptions: $perPageOptions,
             systemContext: $systemContext,
+            pinRowsEnabled: $pinRowsEnabled,
+            maxPinRows: $maxPinRows,
+            queryEnabled: $queryEnabled,
         );
 
         $bucket = self::$requestSchemaCache[$request] ?? [];

@@ -12,6 +12,7 @@ final readonly class AiQueryDriverResponse
     /**
      * @param  array<string, mixed>  $proposedState
      * @param  list<string>  $ambiguities
+     * @param  array<string, mixed>|null  $proposedRowPinning
      */
     public function __construct(
         public array $proposedState,
@@ -20,6 +21,7 @@ final readonly class AiQueryDriverResponse
         public array $ambiguities = [],
         public ?AiTokenUsage $usage = null,
         public ?string $model = null,
+        public ?array $proposedRowPinning = null,
     ) {}
 
     /**
@@ -29,6 +31,7 @@ final readonly class AiQueryDriverResponse
     {
         return [
             'proposed_state' => $this->proposedState,
+            'proposed_row_pinning' => $this->proposedRowPinning,
             'explanation' => $this->explanation,
             'confidence' => $this->confidence,
             'ambiguities' => $this->ambiguities,

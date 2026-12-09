@@ -291,6 +291,28 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this;
     }
 
+    public function assertNoRowKeysOrPiiSent(): self
+    {
+        Assert::assertNotEmpty($this->recordedQueries, 'Expected at least one AI query request to be recorded.');
+
+        foreach ($this->recordedQueries as $queryRequest) {
+            $payload = $queryRequest->toArray();
+            Assert::assertArrayNotHasKey('pinned_rows', $payload, 'Client pinned_rows tokens must never be sent to AI driver.');
+            Assert::assertArrayNotHasKey('rows', $payload, 'Row records must never be sent to AI driver.');
+            Assert::assertArrayNotHasKey('pinned_rows', $queryRequest->currentState, 'Client pinned_rows must never leak into currentState.');
+            Assert::assertArrayNotHasKey('rows', $queryRequest->currentState, 'Raw rows must never leak into currentState.');
+
+            $encoded = json_encode($payload, JSON_THROW_ON_ERROR);
+            Assert::assertStringNotContainsString('tb1_', $encoded, 'HMAC-SIV row key token leaked into AI query request.');
+
+            foreach ($queryRequest->schema->columns as $column) {
+                Assert::assertNotSame('masked', $column['type'] ?? null, 'Masked column must not appear in AI schema.');
+            }
+        }
+
+        return $this;
+    }
+
     private function throwIfFailing(string $capability): void
     {
         if (isset($this->capabilityFailures[$capability])) {
@@ -325,9 +347,28 @@ final class ArrayFakeAiDriver implements TableAiDriver
      */
     private function normalizeQueryResponse(array $data): AiQueryDriverResponse
     {
-        $proposedState = array_key_exists('proposed_state', $data) && is_array($data['proposed_state'])
-            ? $data['proposed_state']
-            : $data;
+        if (array_key_exists('proposed_state', $data) && is_array($data['proposed_state'])) {
+            $proposedState = $data['proposed_state'];
+        } else {
+            $proposedState = $data;
+            unset(
+                $proposedState['row_pinning'],
+                $proposedState['proposed_row_pinning'],
+                $proposedState['explanation'],
+                $proposedState['confidence'],
+                $proposedState['ambiguities'],
+                $proposedState['usage'],
+                $proposedState['model'],
+            );
+        }
+
+        $proposedRowPinning = null;
+
+        if (array_key_exists('row_pinning', $data) && is_array($data['row_pinning'])) {
+            $proposedRowPinning = $data['row_pinning'];
+        } elseif (array_key_exists('proposed_row_pinning', $data) && is_array($data['proposed_row_pinning'])) {
+            $proposedRowPinning = $data['proposed_row_pinning'];
+        }
 
         $explanation = is_string($data['explanation'] ?? null)
             ? $data['explanation']
@@ -349,6 +390,7 @@ final class ArrayFakeAiDriver implements TableAiDriver
             ambiguities: $ambiguities,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
+            proposedRowPinning: $proposedRowPinning,
         );
     }
 

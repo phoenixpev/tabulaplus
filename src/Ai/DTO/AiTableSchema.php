@@ -41,6 +41,9 @@ final readonly class AiTableSchema
         public array $viewModes,
         public array $perPageOptions,
         public ?string $systemContext = null,
+        public bool $pinRowsEnabled = false,
+        public int $maxPinRows = 0,
+        public bool $queryEnabled = true,
     ) {}
 
     /**
@@ -48,7 +51,7 @@ final readonly class AiTableSchema
      */
     public function toArray(): array
     {
-        return [
+        $schema = [
             'table_name' => $this->tableName,
             'schema_hash' => $this->schemaHash,
             'locale' => $this->locale,
@@ -68,6 +71,14 @@ final readonly class AiTableSchema
             'per_page_options' => $this->perPageOptions,
             'system_context' => $this->systemContext,
         ];
+
+        if ($this->pinRowsEnabled || ! $this->queryEnabled) {
+            $schema['pin_rows_enabled'] = $this->pinRowsEnabled;
+            $schema['max_pin_rows'] = $this->maxPinRows;
+            $schema['query_enabled'] = $this->queryEnabled;
+        }
+
+        return $schema;
     }
 
     /**
@@ -199,35 +210,91 @@ final readonly class AiTableSchema
             'enum' => [...DateWindowResolver::PERIODS, null],
         ];
 
+        $proposedStateSchema = $this->queryEnabled
+            ? [
+                'type' => 'object',
+                'description' => 'Target table state patch implementing every filter, sort, search, tab, group_by, mode, or per_page mentioned in explanation; in merge mode, include only fields requested by the user.',
+                'additionalProperties' => false,
+                'properties' => $proposedStateProps === [] ? new stdClass : $proposedStateProps,
+            ]
+            : [
+                'type' => 'object',
+                'description' => 'Query state changes are disabled for this table; always emit an empty object {}.',
+                'additionalProperties' => false,
+                'properties' => new stdClass,
+            ];
+
+        $required = ['explanation', 'proposed_state', 'confidence', 'ambiguities'];
+        $rootProperties = [
+            'explanation' => [
+                'type' => 'string',
+                'maxLength' => 500,
+            ],
+            'proposed_state' => $proposedStateSchema,
+        ];
+
+        if ($this->pinRowsEnabled) {
+            $maxPin = max(1, $this->maxPinRows);
+            $rowPinningProps = [
+                'unpin' => [
+                    'type' => 'boolean',
+                    'description' => 'Set true to unpin matching (or all) pinned rows; false to pin rows.',
+                ],
+                'unpin_all' => [
+                    'type' => 'boolean',
+                    'description' => 'Only when unpin is true: set true to unpin all currently pinned rows (or all rows in the specified position band).',
+                ],
+                'position' => [
+                    'type' => ['string', 'null'],
+                    'enum' => ['top', 'bottom', null],
+                    'description' => 'Target band ("top" or "bottom") when pinning; optional band filter when unpinning.',
+                ],
+                'limit' => [
+                    'type' => 'integer',
+                    'minimum' => 1,
+                    'maximum' => $maxPin,
+                    'description' => "Maximum number of matching rows to pin (1..{$maxPin}).",
+                ],
+                'filter_state' => $proposedStateProps['filters'],
+            ];
+
+            foreach (['search', 'sort', 'tab', 'filter_presets', 'date_start', 'date_end', 'date_period'] as $sharedKey) {
+                if (isset($proposedStateProps[$sharedKey])) {
+                    $rowPinningProps[$sharedKey] = $proposedStateProps[$sharedKey];
+                }
+            }
+
+            $rootProperties['row_pinning'] = [
+                'type' => ['object', 'null'],
+                'description' => "Optional row-matching rule to pin up to {$maxPin} matching rows to 'top' or 'bottom', or unpin matching/all currently pinned rows. Emit null when the user is not asking to pin or unpin rows. NEVER invent row IDs; express matching strictly via filter_state, search, sort, tab, filter_presets, date fields, and limit.",
+                'additionalProperties' => false,
+                'properties' => $rowPinningProps,
+            ];
+
+            if (! $this->queryEnabled) {
+                $required = ['explanation', 'proposed_state', 'row_pinning', 'confidence', 'ambiguities'];
+            }
+        }
+
+        $rootProperties['confidence'] = [
+            'type' => 'number',
+            'minimum' => 0,
+            'maximum' => 1,
+        ];
+        $rootProperties['ambiguities'] = [
+            'type' => 'array',
+            'items' => [
+                'type' => 'string',
+                'maxLength' => 240,
+            ],
+        ];
+
         return [
             '$schema' => 'https://json-schema.org/draft/2020-12/schema',
             'type' => 'object',
             'additionalProperties' => false,
-            'required' => ['explanation', 'proposed_state', 'confidence', 'ambiguities'],
-            'properties' => [
-                'explanation' => [
-                    'type' => 'string',
-                    'maxLength' => 500,
-                ],
-                'proposed_state' => [
-                    'type' => 'object',
-                    'description' => 'Target table state patch implementing every filter, sort, search, tab, group_by, mode, or per_page mentioned in explanation; in merge mode, include only fields requested by the user.',
-                    'additionalProperties' => false,
-                    'properties' => $proposedStateProps === [] ? new stdClass : $proposedStateProps,
-                ],
-                'confidence' => [
-                    'type' => 'number',
-                    'minimum' => 0,
-                    'maximum' => 1,
-                ],
-                'ambiguities' => [
-                    'type' => 'array',
-                    'items' => [
-                        'type' => 'string',
-                        'maxLength' => 240,
-                    ],
-                ],
-            ],
+            'required' => $required,
+            'properties' => $rootProperties,
         ];
     }
 

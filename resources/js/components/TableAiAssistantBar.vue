@@ -1,11 +1,15 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import { buildProposalChipKey } from '../composables/useTableAi'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { AiProposedChip } from '../types/wire'
+
+const TableAiRowPinPreview = defineAsyncComponent(
+    () => import('@tabula/components/TableAiRowPinPreview.vue'),
+)
 
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
@@ -26,6 +30,7 @@ const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
 
 const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
 const localPrompt = shallowRef(props.table.ai.prompt.value)
+const undoAnnouncement = shallowRef('')
 
 watch(
     () => props.table.ai.prompt.value,
@@ -48,8 +53,24 @@ watch(
     { immediate: true },
 )
 
+watch(
+    () => props.table.ai.queryStatus.value,
+    (status) => {
+        if (status !== 'idle') {
+            undoAnnouncement.value = ''
+        }
+    },
+    { flush: 'sync' },
+)
+
 const maxPromptLength = computed<number>(
     () => props.table.schema.value.ai?.max_prompt_length ?? 500,
+)
+
+const promptPlaceholder = computed<string>(() =>
+    props.table.ai.canQuery.value
+        ? translate(props.table.schema.value, plugin.t, 'ai.ask_placeholder')
+        : translate(props.table.schema.value, plugin.t, 'ai.pin_rows_command_label'),
 )
 
 const examplePrompts = computed<readonly string[]>(
@@ -60,13 +81,54 @@ const isLoading = computed<boolean>(() => props.table.ai.queryStatus.value === '
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
 
-const allChipsExcluded = computed<boolean>(() => {
+const hasApplicableChips = computed<boolean>(() => {
     const current = activeProposal.value
     if (!current || current.applied_chips.length === 0) {
         return false
     }
     const excluded = props.table.ai.excludedChipKeys.value
-    return current.applied_chips.every((chip) => excluded.has(buildProposalChipKey(chip)))
+    return current.applied_chips.some((chip) => !excluded.has(buildProposalChipKey(chip)))
+})
+
+const hasApplicablePinRows = computed<boolean>(() => {
+    const pinProposal = activeProposal.value?.row_pinning
+    if (!pinProposal || pinProposal.rows.length === 0) {
+        return false
+    }
+    const excluded = props.table.ai.excludedPinRowKeys.value
+    return pinProposal.rows.some((row) => !excluded.has(row.key))
+})
+
+const canApplyProposal = computed<boolean>(() => {
+    const current = activeProposal.value
+    if (!current) {
+        return false
+    }
+    if (hasApplicableChips.value || hasApplicablePinRows.value) {
+        return true
+    }
+    return current.applied_chips.length === 0 && current.row_pinning == null
+})
+
+const appliedNoticeText = computed<string>(() => {
+    const s = props.table.schema.value
+    const pinSummary = props.table.ai.lastAppliedPinSummary.value
+    if (pinSummary !== null) {
+        if (pinSummary.action === 'unpin') {
+            return translate(s, plugin.t, 'ai.pin_rows_unpinned', {
+                count: pinSummary.count,
+            })
+        }
+        if (pinSummary.position === 'bottom') {
+            return translate(s, plugin.t, 'ai.pin_rows_applied_bottom', {
+                count: pinSummary.count,
+            })
+        }
+        return translate(s, plugin.t, 'ai.pin_rows_applied_top', {
+            count: pinSummary.count,
+        })
+    }
+    return translate(s, plugin.t, 'ai.applied_notice')
 })
 
 const liveAnnouncement = computed<string>(() => {
@@ -79,10 +141,13 @@ const liveAnnouncement = computed<string>(() => {
         return activeProposal.value.explanation
     }
     if (status === 'applied') {
-        return translate(s, plugin.t, 'ai.applied_notice')
+        return appliedNoticeText.value
     }
     if (status === 'error' && props.table.ai.queryError.value) {
         return props.table.ai.queryError.value
+    }
+    if (status === 'idle' && undoAnnouncement.value !== '') {
+        return undoAnnouncement.value
     }
     return ''
 })
@@ -134,6 +199,18 @@ function onDismissProposal(): void {
     props.table.ai.discardAiProposal()
 }
 
+function onUndo(): void {
+    const hadPinUndo = props.table.ai.lastAppliedPinSummary.value !== null
+    props.table.ai.undoLastAiQuery()
+    if (hadPinUndo) {
+        undoAnnouncement.value = translate(
+            props.table.schema.value,
+            plugin.t,
+            'ai.pin_rows_undone',
+        )
+    }
+}
+
 function onClose(): void {
     if (isLoading.value || props.table.ai.queryStatus.value === 'proposal') {
         props.table.ai.discardAiProposal()
@@ -170,7 +247,7 @@ function onClose(): void {
                     data-tabula-ai-prompt-input
                     :value="localPrompt"
                     :maxlength="maxPromptLength"
-                    :placeholder="translate(props.table.schema.value, plugin.t, 'ai.ask_placeholder')"
+                    :placeholder="promptPlaceholder"
                     :aria-label="translate(props.table.schema.value, plugin.t, 'ai.ask_label')"
                     class="min-h-9 w-full rounded-md border border-tabula-border bg-tabula-surface ps-9 pe-16 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-0"
                     @input="onPromptInput"
@@ -305,6 +382,16 @@ function onClose(): void {
                 </button>
             </div>
 
+            <TableAiRowPinPreview
+                v-if="activeProposal.row_pinning != null"
+                :proposal="activeProposal.row_pinning"
+                :excluded-row-keys="props.table.ai.excludedPinRowKeys.value"
+                :schema="props.table.schema.value"
+                :ui="props.ui"
+                @toggle-row="props.table.ai.toggleProposalPinRow($event)"
+                @toggle-all="props.table.ai.setAllProposalPinRows($event)"
+            />
+
             <div
                 v-if="activeProposal.dropped_fields.length > 0 || activeProposal.ambiguities.length > 0"
                 data-tabula-ai-dropped-warning
@@ -331,7 +418,7 @@ function onClose(): void {
                 <button
                     type="button"
                     data-tabula-ai-apply
-                    :disabled="allChipsExcluded"
+                    :disabled="!canApplyProposal"
                     class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     @click="props.table.ai.applyAiProposal()"
                 >
@@ -364,7 +451,7 @@ function onClose(): void {
         >
             <div class="min-w-0 flex-1">
                 <span class="font-medium text-tabula-text">
-                    {{ translate(props.table.schema.value, plugin.t, 'ai.applied_notice') }}
+                    {{ appliedNoticeText }}
                 </span>
                 <span
                     v-if="props.table.ai.lastAppliedExplanation.value"
@@ -377,7 +464,7 @@ function onClose(): void {
                 type="button"
                 data-tabula-ai-undo
                 class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                @click="props.table.ai.undoLastAiQuery()"
+                @click="onUndo"
             >
                 <component :is="undoIcon" class="h-3.5 w-3.5 text-tabula-muted" />
                 <span>{{ translate(props.table.schema.value, plugin.t, 'ai.undo') }}</span>

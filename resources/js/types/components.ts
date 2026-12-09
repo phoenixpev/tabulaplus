@@ -210,6 +210,7 @@ export interface DataTableUiClasses {
     compareModal?: string | undefined
     aiBar?: string | undefined
     aiProposal?: string | undefined
+    aiPinPreview?: string | undefined
     aiSummaryDrawer?: string | undefined
 }
 
@@ -507,28 +508,62 @@ export type AiQueryStatus = 'idle' | 'loading' | 'proposal' | 'applied' | 'error
 
 export type AiAsyncStatus = 'idle' | 'loading' | 'ready' | 'error'
 
-export interface UseTableAiOptions {
+export interface RowPinningUndoSnapshot<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    rowPinning: RowPinningState
+    pinnedRowCache: Record<string, TableRow<TCells>>
+    manuallyUnpinnedKeys: readonly string[]
+}
+
+export interface RowPinningBatchOperation<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    action: 'pin' | 'unpin'
+    position?: 'top' | 'bottom' | undefined
+    rows: readonly {
+        key: string
+        row?: TableRow<TCells> | null | undefined
+    }[]
+}
+
+export interface UseTableAiOptions<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
     schema: ComputedRef<TableSchema> | Readonly<Ref<TableSchema>>
     endpoints: ComputedRef<TableEndpoints> | Readonly<Ref<TableEndpoints>>
     queryState: Readonly<Ref<TableQueryState>>
     httpClient: TableHttpClient
     applyQueryState: (patch: Partial<TableQueryState>) => void
+    getRowPinning?: (() => RowPinningState) | undefined
+    captureRowPinningSnapshot?: (() => RowPinningUndoSnapshot<TCells>) | undefined
+    applyRowPinningBatch?: ((operation: RowPinningBatchOperation<TCells>) => void) | undefined
+    restoreRowPinningSnapshot?: ((snapshot: RowPinningUndoSnapshot<TCells>) => void) | undefined
     getImportMapping?: (() => Record<string, string>) | undefined
     setImportMapping?: ((mapping: Record<string, string>) => void) | undefined
     pluginTranslator?: TabulaTranslator | undefined
     onError?: ((error: Error) => void) | undefined
 }
 
-export interface UseTableAiReturn {
+export interface UseTableAiReturn<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
     canQuery: ComputedRef<boolean>
+    canPinRows: ComputedRef<boolean>
+    canOpenAssistant: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
-    proposal: Readonly<Ref<AiQueryProposalResponse | null>>
+    proposal: Readonly<Ref<AiQueryProposalResponse<TCells> | null>>
     excludedChipKeys: Readonly<Ref<ReadonlySet<string>>>
+    excludedPinRowKeys: Readonly<Ref<ReadonlySet<string>>>
     previousStateSnapshot: Readonly<Ref<TableQueryState | null>>
+    previousRowPinningSnapshot: Readonly<Ref<RowPinningUndoSnapshot<TCells> | null>>
     lastAppliedExplanation: Readonly<Ref<string | null>>
+    lastAppliedPinSummary: Readonly<
+        Ref<{ action: 'pin' | 'unpin'; position: 'top' | 'bottom' | null; count: number } | null>
+    >
     queryError: Readonly<Ref<string | null>>
     queryErrorDetail: Readonly<Ref<string | null>>
     summaryStatus: Readonly<Ref<AiAsyncStatus>>
@@ -543,8 +578,10 @@ export interface UseTableAiReturn {
     submitAiQuery: (
         prompt: string,
         options?: { mergeMode?: 'merge' | 'replace' | undefined },
-    ) => Promise<AiQueryProposalResponse | null>
+    ) => Promise<AiQueryProposalResponse<TCells> | null>
     toggleProposalChip: (chipKey: string) => void
+    toggleProposalPinRow: (rowKey: string) => void
+    setAllProposalPinRows: (included: boolean) => void
     applyAiProposal: () => void
     discardAiProposal: () => void
     undoLastAiQuery: () => void
@@ -821,7 +858,7 @@ export interface UseServerTableReturn<
      */
     remeasure: () => void
     virtualChunkStats: ComputedRef<VirtualChunkStats>
-    ai: UseTableAiReturn
+    ai: UseTableAiReturn<TCells>
 }
 
 export interface ViewModeComponentProps<
@@ -990,13 +1027,13 @@ export type DataTableNamedSlots<
     'ai-bar'?:
         | ((props: {
               table: UseServerTableReturn<TCells>
-              ai: UseTableAiReturn
+              ai: UseTableAiReturn<TCells>
           }) => unknown)
         | undefined
     'ai-summary'?:
         | ((props: {
               table: UseServerTableReturn<TCells>
-              ai: UseTableAiReturn
+              ai: UseTableAiReturn<TCells>
           }) => unknown)
         | undefined
 }

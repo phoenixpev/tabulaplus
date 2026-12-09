@@ -305,6 +305,11 @@ final class TableRouteRegistry
             && $aiConfig->allowsQuery()
             && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
 
+        $canPinRows = isset($urls['ai_query'])
+            && $config->allowsRowPinning()
+            && $aiConfig->allowsPinRows()
+            && PolicyResolver::authorizeAi($aiConfig, 'pin_rows', $table, $config, $request);
+
         $canSummarize = isset($urls['ai_summarize'])
             && $aiConfig->allowsSummarize()
             && PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request);
@@ -314,7 +319,7 @@ final class TableRouteRegistry
             && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
 
         return [
-            'ai_query' => $canQuery ? $urls['ai_query'] : null,
+            'ai_query' => ($canQuery || $canPinRows) ? $urls['ai_query'] : null,
             'ai_summarize' => $canSummarize ? $urls['ai_summarize'] : null,
             'ai_import_assist' => $canImportAssist ? $urls['ai_import_assist'] : null,
         ];

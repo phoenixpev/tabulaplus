@@ -1010,6 +1010,99 @@ final class GeminiAiDriverTest extends TestCase
         $this->assertStringNotContainsString('"current_state":[]', $secondUser);
     }
 
+    public function test_translate_query_supports_row_pinning_instructions_and_maps_proposed_row_pinning(): void
+    {
+        Http::fake([
+            'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent' => Http::response([
+                'candidates' => [[
+                    'finishReason' => 'STOP',
+                    'content' => ['parts' => [[
+                        'text' => json_encode([
+                            'explanation' => 'Pinning top 3 paid orders.',
+                            'proposed_state' => new \stdClass,
+                            'row_pinning' => [
+                                'unpin' => false,
+                                'position' => 'top',
+                                'limit' => 3,
+                                'filter_state' => ['status' => 'paid'],
+                                'sort' => [['column' => 'amount_cents', 'direction' => 'desc']],
+                            ],
+                            'confidence' => 0.96,
+                            'ambiguities' => [],
+                        ], JSON_THROW_ON_ERROR),
+                    ]]],
+                ]],
+            ], 200),
+        ]);
+
+        $driver = new GeminiAiDriver(apiKey: 'secret-pin-key');
+        $pinSchema = new AiTableSchema(
+            tableName: 'orders',
+            schemaHash: 'hash_pin',
+            locale: 'en',
+            timezone: 'UTC',
+            currentDate: '2026-12-08',
+            searchEnabled: true,
+            structuredSearch: false,
+            searchMaxLength: 100,
+            columns: [
+                ['key' => 'order_number', 'label' => 'Order #', 'type' => 'text'],
+                ['key' => 'amount_cents', 'label' => 'Amount', 'type' => 'money'],
+            ],
+            sortableColumns: ['amount_cents'],
+            maxSortColumns: 2,
+            filters: [
+                [
+                    'key' => 'status',
+                    'label' => 'Status',
+                    'type' => 'select',
+                    'options' => [
+                        ['value' => 'pending', 'label' => 'Pending'],
+                        ['value' => 'paid', 'label' => 'Paid'],
+                    ],
+                ],
+            ],
+            tabs: [],
+            filterPresets: [],
+            groupByOptions: [],
+            viewModes: [],
+            perPageOptions: [10, 25, 50],
+            systemContext: null,
+            pinRowsEnabled: true,
+            maxPinRows: 5,
+            queryEnabled: false,
+        );
+
+        $response = $driver->translateQuery(new AiQueryRequest(
+            tableName: 'orders',
+            prompt: 'Pin top 3 paid orders to top',
+            schema: $pinSchema,
+            currentState: [],
+            mergeMode: 'merge',
+            maxOutputTokens: 1024,
+            pinnedTopCount: 2,
+            pinnedBottomCount: 1,
+        ));
+
+        $this->assertSame([], $response->proposedState);
+        $this->assertIsArray($response->proposedRowPinning);
+        $this->assertSame('top', $response->proposedRowPinning['position']);
+        $this->assertSame(3, $response->proposedRowPinning['limit']);
+
+        $recorded = Http::recorded();
+        $this->assertCount(1, $recorded);
+        $sentData = $recorded[0][0]->data();
+        $systemText = (string) ($sentData['systemInstruction']['parts'][0]['text'] ?? '');
+        $userText = (string) ($sentData['contents'][0]['parts'][0]['text'] ?? '');
+        $sentSchema = $sentData['generationConfig']['responseJsonSchema'] ?? [];
+
+        $this->assertStringContainsString('Row pinning (row_pinning)', $systemText);
+        $this->assertStringContainsString('"pinned_counts":{"top":2,"bottom":1}', $userText);
+        $this->assertStringNotContainsString('tb1_', $userText);
+        $this->assertArrayHasKey('row_pinning', $sentSchema['properties'] ?? []);
+        $this->assertSame(['explanation', 'proposed_state', 'row_pinning', 'confidence', 'ambiguities'], $sentSchema['required'] ?? null);
+    }
+
     private function makeSchema(): AiTableSchema
     {
         return new AiTableSchema(

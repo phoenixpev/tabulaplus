@@ -196,6 +196,7 @@ describe('AI Assistant Vue Components & Lazy Chunking', () => {
 
         for (const aiFile of [
             'TableAiAssistantBar.vue',
+            'TableAiRowPinPreview.vue',
             'TableAiSummaryDrawer.vue',
             'TableAiImportSuggestions.vue',
         ]) {

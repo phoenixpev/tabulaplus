@@ -325,6 +325,20 @@ const DEFAULT_I18N: Record<string, string> = {
     'ai.loading_query': 'Translating request...',
     'ai.loading_summary': 'Summarizing aggregates...',
     'ai.loading_import': 'Analyzing import headers...',
+    'ai.pin_rows_top_heading': 'Pin :count of :total rows to top',
+    'ai.pin_rows_bottom_heading': 'Pin :count of :total rows to bottom',
+    'ai.unpin_rows_heading': 'Unpin :count of :total rows',
+    'ai.pin_rows_cap_notice': 'Showing first :limit matches (table maximum: :max)',
+    'ai.pin_rows_empty': 'No authorized rows matched this pinning rule.',
+    'ai.pin_rows_select_all': 'Select all',
+    'ai.pin_rows_deselect_all': 'Deselect all',
+    'ai.pin_rows_currently_top': 'Pinned top',
+    'ai.pin_rows_currently_bottom': 'Pinned bottom',
+    'ai.pin_rows_applied_top': 'Pinned :count rows to top via AI',
+    'ai.pin_rows_applied_bottom': 'Pinned :count rows to bottom via AI',
+    'ai.pin_rows_unpinned': 'Unpinned :count rows via AI',
+    'ai.pin_rows_undone': 'Restored previous pinned rows',
+    'ai.pin_rows_command_label': 'Pin or unpin rows with AI',
 }
 
 export function getCachedNumberFormatter(

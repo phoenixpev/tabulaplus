@@ -420,6 +420,10 @@ final class PolicyResolver
         TableConfig $config,
         Request $request,
     ): bool {
+        if ($capability === 'pin_rows' && ! $config->allowsRowPinning()) {
+            return false;
+        }
+
         if (! $aiConfig->isCapabilityEnabled($capability)) {
             return false;
         }
@@ -447,6 +451,7 @@ final class PolicyResolver
                 'query' => 'aiQuery',
                 'summarize' => 'aiSummarize',
                 'import_assist' => 'aiImportAssist',
+                'pin_rows' => 'aiPinRows',
                 default => null,
             };
 
@@ -741,7 +746,7 @@ final class PolicyResolver
         }
 
         if (! self::resolvePolicyMethodMeta($policy::class, $ability)['exists']) {
-            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist'], true)) {
+            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiPinRows'], true)) {
                 return Gate::has($ability)
                     ? Gate::forUser($user)->allows($ability, $target)
                     : true;

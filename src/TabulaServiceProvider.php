@@ -12,6 +12,8 @@ use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\UndoTokenStore;
 use Tabula\Ai\AiManager;
 use Tabula\Ai\AiQueryProposalValidator;
+use Tabula\Ai\AiRowPinProposalValidator;
+use Tabula\Ai\AiRowPinResolver;
 use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Ai\TableAiService;
 use Tabula\Console\DiffComponentsCommand;
@@ -208,9 +210,26 @@ final class TabulaServiceProvider extends ServiceProvider
         $this->app->singleton(AiSchemaSanitizer::class);
 
         $this->app->singleton(
+            AiRowPinProposalValidator::class,
+            static fn (Container $app): AiRowPinProposalValidator => new AiRowPinProposalValidator(
+                $app->make(TableRequestValidator::class),
+            ),
+        );
+
+        $this->app->singleton(
+            AiRowPinResolver::class,
+            static fn (Container $app): AiRowPinResolver => new AiRowPinResolver(
+                $app->make(TableQueryEngine::class),
+                $app->make(TablePayloadSerializer::class),
+                $app->make(RowKeyEncoderManager::class),
+            ),
+        );
+
+        $this->app->singleton(
             AiQueryProposalValidator::class,
             static fn (Container $app): AiQueryProposalValidator => new AiQueryProposalValidator(
                 $app->make(TableRequestValidator::class),
+                $app->make(AiRowPinProposalValidator::class),
             ),
         );
 
@@ -225,6 +244,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(ImportPreviewService::class),
                 $app->make(ActorResolver::class),
                 $app->make(PreferenceManager::class),
+                $app->make(AiRowPinResolver::class),
             ),
         );
     }

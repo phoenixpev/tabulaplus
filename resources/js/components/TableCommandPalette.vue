@@ -239,6 +239,16 @@ const allCommands = computed<CommandItem[]>(() => {
         })
     }
 
+    if (props.table.ai?.canPinRows.value) {
+        list.push({
+            id: 'ai:pin-rows',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.pin_rows_command_label'),
+            keywords: 'ai pin unpin rows top bottom sticky',
+            execute: () => emit('open-ai-query'),
+        })
+    }
+
     if (props.table.ai?.canSummarize.value) {
         list.push({
             id: 'ai:summarize',
@@ -267,7 +277,7 @@ const filteredCommands = computed<CommandItem[]>(() => {
 
 const canAiAskFallback = computed<boolean>(
     () =>
-        Boolean(props.table.ai?.canQuery.value) &&
+        Boolean(props.table.ai?.canOpenAssistant.value) &&
         searchQuery.value.trim() !== '' &&
         filteredCommands.value.length === 0,
 )
