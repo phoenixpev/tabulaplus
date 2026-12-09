@@ -1,7 +1,8 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { effectScope, nextTick, type EffectScope } from 'vue'
+import { computed, effectScope, nextTick, shallowRef, type EffectScope } from 'vue'
 import { useServerTable } from '../../resources/js/composables/useServerTable'
+import { useTableAi } from '../../resources/js/composables/useTableAi'
 import { TabulaPlugin } from '../../resources/js/plugin'
 import {
     TableHttpError,
@@ -9,9 +10,13 @@ import {
     createFilterSchema,
     createMockTransport,
     createTablePayload,
+    createTableRow,
 } from '../../resources/js/testing'
+import type { RowDrillDownExecutionResult, RowDrillDownUndoSnapshot } from '../../resources/js/types/components'
 import type { TableHttpClient, TableHttpRequest, TableHttpResponse } from '../../resources/js/types/transport'
 import type {
+    AiApprovalFilterChip,
+    AiApprovalReviewHandoff,
     AiImportAssistResponse,
     AiQueryProposalResponse,
     AiSummaryResponse,
@@ -782,5 +787,195 @@ describe('useTableAi', () => {
         })
         expect(table.importState.value.mapping).toEqual(merged)
         expect(transport.importCommitCalls).toHaveLength(0)
+    })
+
+    it('coordinates row drill-down and approval triage state cleanly when both capabilities coexist', async () => {
+        const transport = createMockTransport()
+        const targetRow = createTableRow({
+            _key: 'row_42',
+            _expandable: true,
+            cells: { id: 42, name: 'Acme Expense', total: 15000 },
+        })
+        const payload = createAiEnabledPayload({
+            schema: {
+                capabilities: {
+                    row_expanding: true,
+                    ai_query: false,
+                    ai_summarize: false,
+                    ai_row_drill_down: true,
+                    ai_approval_triage: true,
+                },
+                ai: {
+                    query: false,
+                    summarize: false,
+                    import_assist: false,
+                    max_prompt_length: 500,
+                    merge_mode: 'replace',
+                    example_prompts: [],
+                    allow_row_sample: false,
+                    row_drill_down: {
+                        enabled: true,
+                        can_open_detail: true,
+                        link_bus_mode: 'enabled',
+                        presentation: 'slide_over',
+                        detail_tabs: [{ key: 'overview', label: 'Overview' }],
+                        sub_tables: [],
+                        linked_tables: [{ key: 'invoices', label: 'Invoices' }],
+                    },
+                    approval_triage: true,
+                    approval_triage_chain_key: 'expense_approval',
+                    approval_triage_handoff_mode: 'feat03_filter_and_select',
+                },
+            },
+            rows: [targetRow],
+            state: { tab: 'open' },
+        })
+
+        const drillDownProposal: AiQueryProposalResponse = {
+            proposal_id: 'prop_coexist_1',
+            schema_hash: 'mock-schema-hash',
+            patch: { search: 'acme' },
+            validated_state: { ...payload.state, tab: 'all', search: 'acme' },
+            applied_chips: [{ type: 'search', key: 'search', label: 'Search', value_label: 'acme' }],
+            row_drill_down: {
+                matched: true,
+                has_more_matches: false,
+                rule: {
+                    action: 'both',
+                    detail_tab: 'overview',
+                    sub_table_key: null,
+                    target_linked_tables: ['invoices'],
+                    rule_chips: [],
+                },
+                target: {
+                    key: targetRow._key,
+                    primary_label: 'Acme Expense',
+                    summary_cells: [],
+                    presentation: 'slide_over',
+                    detail_tab: 'overview',
+                    detail_tab_label: 'Overview',
+                    sub_table_key: null,
+                    sub_table_label: null,
+                    linked_tables: [{ key: 'invoices', label: 'Invoices' }],
+                    row: targetRow,
+                },
+            },
+            explanation: 'Opened Acme Expense.',
+            confidence: 0.95,
+            ambiguities: [],
+            dropped_fields: [],
+            cached: false,
+        }
+
+        const { client } = createStubHttpClient(() => ({
+            status: 200,
+            headers: {},
+            data: drillDownProposal,
+        }))
+
+        // 1. useServerTable exposes both capabilities even when ai_query and ai_summarize are false
+        const { table } = createScopedTable(payload, {
+            transport,
+            httpClient: client,
+            syncUrl: false,
+        })
+        expect(table.ai.canQuery.value).toBe(false)
+        expect(table.ai.canRowDrillDown.value).toBe(true)
+        expect(table.ai.canOpenAssistant.value).toBe(true)
+        expect(table.ai.canTriageApprovals.value).toBe(true)
+
+        // 2. Direct useTableAi test for async applySeq race + state clearing across triage and drill-down
+        const schemaRef = computed(() => payload.schema)
+        const endpointsRef = shallowRef(payload.endpoints)
+        const queryStateRef = shallowRef(payload.state)
+        const pendingDrillDown = createAbortablePromise<RowDrillDownExecutionResult>()
+        const restoreSpy = vi.fn()
+        const emptyDrillSnapshot: RowDrillDownUndoSnapshot = {
+            expanded: {},
+            activeDrawerRowKey: null,
+            focusedRowKey: null,
+            detailFocusTarget: null,
+            linkBusSelection: null,
+            explicitLinkBusRow: null,
+            openedViaFallbackDrawer: false,
+        }
+
+        const scope = effectScope()
+        activeScopes.push(scope)
+        let ai!: ReturnType<typeof useTableAi>
+        scope.run(() => {
+            ai = useTableAi({
+                schema: schemaRef,
+                endpoints: endpointsRef,
+                queryState: queryStateRef,
+                httpClient: client,
+                applyQueryState: (patch) => {
+                    queryStateRef.value = { ...queryStateRef.value, ...patch }
+                },
+                getLinkedTargetTables: () => ['invoices'],
+                captureRowDrillDownSnapshot: () => emptyDrillSnapshot,
+                executeRowDrillDown: () => pendingDrillDown.promise,
+                restoreRowDrillDownSnapshot: restoreSpy,
+            })
+        })
+
+        const handoff: AiApprovalReviewHandoff = {
+            mode: 'feat03_filter_and_select',
+            action_key: 'approve',
+            action_label: 'Approve',
+            scope: 'bulk',
+            cta_label: 'Review overdue',
+            eligible_count_estimate: 2,
+            allows_partial_failures: true,
+            maker_checker_enforced: true,
+            target_query: { filters: { status: 'unpaid' } },
+            triage_handoff_token: null,
+        }
+        const triageChip: AiApprovalFilterChip = {
+            id: 'chip_overdue',
+            label: 'Overdue',
+            description: 'Overdue items',
+            tone: 'danger',
+            estimated_count: 2,
+            merge_mode: 'merge',
+            patch: { filters: { status: 'unpaid' } },
+            applied_chips: [],
+        }
+
+        // Handoff sets triageHandoffNotice; subsequent applyAiProposal clears it and applies defaultTab ('all')
+        await ai.handoffApprovalTriageToBulkReview(handoff)
+        expect(ai.triageHandoffNotice.value).toContain('Approve')
+
+        await ai.submitAiQuery('open acme')
+        const applyPromise = ai.applyAiProposal()
+        expect(ai.lastAppliedTriageChipId.value).toBeNull()
+        expect(ai.triageHandoffNotice.value).toBeNull()
+        expect(queryStateRef.value.tab).toBe('all')
+        expect(ai.previousRowDrillDownSnapshot.value).toEqual(emptyDrillSnapshot)
+        expect(ai.lastAppliedDrillDownSummary.value?.primaryLabel).toBe('Acme Expense')
+
+        // Applying a triage chip while executeRowDrillDown is still pending bumps applySeq & clears drill-down state
+        const staleDrillDownPromise = pendingDrillDown
+        ai.applyApprovalTriageChip(triageChip)
+        expect(ai.lastAppliedTriageChipId.value).toBe('chip_overdue')
+        expect(ai.previousRowDrillDownSnapshot.value).toBeNull()
+        expect(ai.lastAppliedDrillDownSummary.value).toBeNull()
+
+        staleDrillDownPromise.resolve({
+            openedDetail: true,
+            openedMode: 'slide_over',
+            openedViaFallbackDrawer: false,
+            publishedLinkBus: true,
+            linkedTargets: ['invoices'],
+        })
+        await applyPromise
+        expect(ai.lastAppliedDrillDownSummary.value).toBeNull()
+
+        // undoLastAiQuery resets both triage & drill-down state cleanly
+        ai.undoLastAiQuery()
+        expect(ai.lastAppliedTriageChipId.value).toBeNull()
+        expect(ai.triageHandoffNotice.value).toBeNull()
+        expect(ai.lastAppliedDrillDownSummary.value).toBeNull()
+        expect(ai.previousRowDrillDownSnapshot.value).toBeNull()
     })
 })

@@ -20,6 +20,7 @@ use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\QuickCreateConfig;
 use Tabula\Ai\AiConfig;
+use Tabula\Ai\Bridges\AiApprovalBridge;
 use Tabula\Columns\Column;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
@@ -432,6 +433,16 @@ final class PolicyResolver
             }
         }
 
+        if ($capability === 'approval_triage') {
+            if ($request->user() === null) {
+                return false;
+            }
+
+            if (! AiApprovalBridge::isAvailableForTable($table, $config, $aiConfig, $request)) {
+                return false;
+            }
+        }
+
         $capabilityAuth = $aiConfig->isCapabilityAuthorized($capability, $request);
 
         if ($capabilityAuth !== null) {
@@ -448,6 +459,7 @@ final class PolicyResolver
                 'summarize' => 'aiSummarize',
                 'import_assist' => 'aiImportAssist',
                 'row_drill_down' => 'aiRowDrillDown',
+                'approval_triage' => 'aiApprovalTriage',
                 default => null,
             };
 
@@ -742,7 +754,7 @@ final class PolicyResolver
         }
 
         if (! self::resolvePolicyMethodMeta($policy::class, $ability)['exists']) {
-            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiRowDrillDown'], true)) {
+            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiRowDrillDown', 'aiApprovalTriage'], true)) {
                 return Gate::has($ability)
                     ? Gate::forUser($user)->allows($ability, $target)
                     : true;

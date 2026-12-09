@@ -54,6 +54,38 @@ final readonly class AiTableSchema
         public array $linkedTables = [],
     ) {}
 
+    public function withQueryEnabled(bool $enabled = true): self
+    {
+        return new self(
+            tableName: $this->tableName,
+            schemaHash: $this->schemaHash,
+            locale: $this->locale,
+            timezone: $this->timezone,
+            currentDate: $this->currentDate,
+            searchEnabled: $this->searchEnabled,
+            structuredSearch: $this->structuredSearch,
+            searchMaxLength: $this->searchMaxLength,
+            columns: $this->columns,
+            sortableColumns: $this->sortableColumns,
+            maxSortColumns: $this->maxSortColumns,
+            filters: $this->filters,
+            tabs: $this->tabs,
+            filterPresets: $this->filterPresets,
+            groupByOptions: $this->groupByOptions,
+            viewModes: $this->viewModes,
+            perPageOptions: $this->perPageOptions,
+            systemContext: $this->systemContext,
+            queryEnabled: $enabled,
+            rowDrillDownEnabled: $this->rowDrillDownEnabled,
+            canOpenDetail: $this->canOpenDetail,
+            canFocusLinkBus: $this->canFocusLinkBus,
+            detailPresentation: $this->detailPresentation,
+            detailTabs: $this->detailTabs,
+            subTables: $this->subTables,
+            linkedTables: $this->linkedTables,
+        );
+    }
+
     /**
      * @return array<string, mixed>
      */

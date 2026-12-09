@@ -27,6 +27,10 @@ class AiConfig
 
     protected bool $importAssist = false;
 
+    protected bool $approvalTriage = false;
+
+    protected ?object $approvalTriageChain = null;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -36,6 +40,8 @@ class AiConfig
     protected bool|Closure|null $authorizeSummarize = null;
 
     protected bool|Closure|null $authorizeImportAssist = null;
+
+    protected bool|Closure|null $authorizeApprovalTriage = null;
 
     protected ?string $throttle = null;
 
@@ -101,6 +107,30 @@ class AiConfig
 
     protected bool|Closure|null $authorizeRowDrillDown = null;
 
+    protected ?string $approvalTriageAmountColumn = null;
+
+    protected float $approvalTriageAmountDivisor = 1.0;
+
+    protected ?string $approvalTriageCurrencyColumn = null;
+
+    protected string $approvalTriageDefaultCurrency = 'USD';
+
+    /** @var array<string, float> */
+    protected array $approvalTriageHighValueThresholds = [];
+
+    protected ?float $approvalTriageDefaultHighValueThreshold = null;
+
+    protected int $approvalTriageDueSoonHours = 24;
+
+    protected int $approvalTriageMaxScanRows = 2000;
+
+    protected int $approvalTriageCacheTtlSeconds = 60;
+
+    protected int $approvalTriageHandoffTtlSeconds = 300;
+
+    /** @var list<string> */
+    protected array $approvalTriageExamplePrompts = [];
+
     final protected function __construct()
     {
         $repo = ContainerConfig::config();
@@ -142,6 +172,29 @@ class AiConfig
             $candidateLimit = $repo->get('tabula.ai.row_drill_down_candidate_limit', 10);
             if (is_numeric($candidateLimit)) {
                 $this->rowDrillDownCandidateLimit = max(1, min(self::HARD_MAX_DRILL_DOWN_CANDIDATES, (int) $candidateLimit));
+            }
+
+            $dueSoonHours = $repo->get('tabula.ai.approval_triage.due_soon_hours', 24);
+            if (is_numeric($dueSoonHours)) {
+                $this->approvalTriageDueSoonHours = max(1, min(168, (int) $dueSoonHours));
+            }
+
+            $hardMaxScan = $repo->get('tabula.ai.approval_triage.hard_max_scan_rows', 10000);
+            $hardCap = is_numeric($hardMaxScan) ? max(50, (int) $hardMaxScan) : 10000;
+
+            $maxScanRows = $repo->get('tabula.ai.approval_triage.max_scan_rows', 2000);
+            if (is_numeric($maxScanRows)) {
+                $this->approvalTriageMaxScanRows = max(50, min($hardCap, (int) $maxScanRows));
+            }
+
+            $triageCacheTtl = $repo->get('tabula.ai.approval_triage.cache_ttl_seconds', 60);
+            if (is_numeric($triageCacheTtl)) {
+                $this->approvalTriageCacheTtlSeconds = max(0, (int) $triageCacheTtl);
+            }
+
+            $triageHandoffTtl = $repo->get('tabula.ai.approval_triage.handoff_ttl_seconds', 300);
+            if (is_numeric($triageHandoffTtl)) {
+                $this->approvalTriageHandoffTtlSeconds = max(30, min(900, (int) $triageHandoffTtl));
             }
         }
     }
@@ -286,6 +339,17 @@ class AiConfig
         return $this;
     }
 
+    public function approvalTriage(bool $enabled = true, ?object $chain = null): static
+    {
+        $this->approvalTriage = $enabled;
+
+        if ($chain !== null || ! $enabled) {
+            $this->approvalTriageChain = $chain;
+        }
+
+        return $this;
+    }
+
     public function authorize(bool|Closure $callback): static
     {
         $this->authorize = $callback;
@@ -311,6 +375,116 @@ class AiConfig
     public function authorizeImportAssist(bool|Closure $callback): static
     {
         $this->authorizeImportAssist = $callback;
+
+        return $this;
+    }
+
+    public function authorizeApprovalTriage(bool|Closure $callback): static
+    {
+        $this->authorizeApprovalTriage = $callback;
+
+        return $this;
+    }
+
+    public function approvalTriageAmountColumn(
+        ?string $column,
+        int|float $divisor = 1,
+        ?string $currencyColumn = null,
+        string $defaultCurrency = 'USD',
+    ): static {
+        $this->approvalTriageAmountColumn = is_string($column) && trim($column) !== '' ? trim($column) : null;
+        $this->approvalTriageAmountDivisor = (float) $divisor > 0.0 ? (float) $divisor : 1.0;
+        $this->approvalTriageCurrencyColumn = is_string($currencyColumn) && trim($currencyColumn) !== '' ? trim($currencyColumn) : null;
+        $cleanCurrency = strtoupper(substr((string) preg_replace('/[^A-Za-z]/', '', trim($defaultCurrency)), 0, 6));
+        $this->approvalTriageDefaultCurrency = $cleanCurrency !== '' ? $cleanCurrency : 'USD';
+
+        return $this;
+    }
+
+    /**
+     * @param  array<string, int|float>  $thresholdsByCurrency
+     */
+    public function approvalTriageHighValueThresholds(array $thresholdsByCurrency, ?float $defaultThreshold = null): static
+    {
+        $normalized = [];
+
+        foreach ($thresholdsByCurrency as $currency => $threshold) {
+            if (! is_string($currency) || ! is_numeric($threshold)) {
+                continue;
+            }
+
+            $code = strtoupper(substr((string) preg_replace('/[^A-Za-z]/', '', trim($currency)), 0, 6));
+
+            if ($code === '' || (float) $threshold < 0.0) {
+                continue;
+            }
+
+            $normalized[$code] = (float) $threshold;
+        }
+
+        $this->approvalTriageHighValueThresholds = $normalized;
+        $this->approvalTriageDefaultHighValueThreshold = ($defaultThreshold !== null && $defaultThreshold >= 0.0)
+            ? (float) $defaultThreshold
+            : null;
+
+        return $this;
+    }
+
+    public function approvalTriageDueSoonHours(int $hours): static
+    {
+        $this->approvalTriageDueSoonHours = max(1, min(168, $hours));
+
+        return $this;
+    }
+
+    public function approvalTriageMaxScanRows(int $maxRows): static
+    {
+        $hardMax = max(50, ContainerConfig::int('tabula.ai.approval_triage.hard_max_scan_rows', 10000, 50));
+        $this->approvalTriageMaxScanRows = max(50, min($hardMax, $maxRows));
+
+        return $this;
+    }
+
+    public function approvalTriageCacheTtlSeconds(int $seconds): static
+    {
+        $this->approvalTriageCacheTtlSeconds = max(0, $seconds);
+
+        return $this;
+    }
+
+    public function approvalTriageHandoffTtlSeconds(int $seconds): static
+    {
+        $this->approvalTriageHandoffTtlSeconds = max(30, min(900, $seconds));
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>  $prompts
+     */
+    public function approvalTriageExamplePrompts(array $prompts): static
+    {
+        $sanitized = [];
+
+        foreach ($prompts as $prompt) {
+            if (! is_scalar($prompt)) {
+                continue;
+            }
+
+            $clean = trim((string) preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string) $prompt));
+
+            if ($clean === '') {
+                continue;
+            }
+
+            $sanitized[] = mb_substr($clean, 0, 120);
+
+            if (count($sanitized) >= 4) {
+                break;
+            }
+        }
+
+        $this->approvalTriageExamplePrompts = $sanitized;
 
         return $this;
     }
@@ -552,6 +726,70 @@ class AiConfig
         return $this->rowDrillDownCandidateLimit;
     }
 
+    public function allowsApprovalTriage(): bool
+    {
+        return $this->approvalTriage;
+    }
+
+    public function getApprovalTriageChain(): ?object
+    {
+        return $this->approvalTriageChain;
+    }
+
+    /**
+     * @return array{column: string|null, divisor: float, currency_column: string|null, default_currency: string}
+     */
+    public function getApprovalTriageAmountConfig(): array
+    {
+        return [
+            'column' => $this->approvalTriageAmountColumn,
+            'divisor' => $this->approvalTriageAmountDivisor,
+            'currency_column' => $this->approvalTriageCurrencyColumn,
+            'default_currency' => $this->approvalTriageDefaultCurrency,
+        ];
+    }
+
+    /**
+     * @return array<string, float>
+     */
+    public function getApprovalTriageHighValueThresholds(): array
+    {
+        return $this->approvalTriageHighValueThresholds;
+    }
+
+    public function getApprovalTriageDefaultHighValueThreshold(): ?float
+    {
+        return $this->approvalTriageDefaultHighValueThreshold;
+    }
+
+    public function getApprovalTriageDueSoonHours(): int
+    {
+        return $this->approvalTriageDueSoonHours;
+    }
+
+    public function getApprovalTriageMaxScanRows(): int
+    {
+        return $this->approvalTriageMaxScanRows;
+    }
+
+    public function getApprovalTriageCacheTtlSeconds(): int
+    {
+        return $this->approvalTriageCacheTtlSeconds;
+    }
+
+    public function getApprovalTriageHandoffTtlSeconds(): int
+    {
+        return $this->approvalTriageHandoffTtlSeconds;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getApprovalTriageExamplePrompts(): array
+    {
+        return $this->approvalTriageExamplePrompts;
+    }
+
     public function isCapabilityEnabled(string $capability): bool
     {
         return match ($capability) {
@@ -559,6 +797,7 @@ class AiConfig
             'summarize' => $this->summarize,
             'import_assist' => $this->importAssist,
             'row_drill_down' => $this->rowDrillDown,
+            'approval_triage' => $this->approvalTriage,
             default => false,
         };
     }
@@ -703,6 +942,7 @@ class AiConfig
             'summarize' => $this->authorizeSummarize,
             'import_assist' => $this->authorizeImportAssist,
             'row_drill_down' => $this->authorizeRowDrillDown,
+            'approval_triage' => $this->authorizeApprovalTriage,
             default => null,
         };
     }

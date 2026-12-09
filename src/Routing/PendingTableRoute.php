@@ -254,6 +254,7 @@ final class PendingTableRoute
         $aiQueryUri = $baseUri === '' ? 'ai/query' : "{$baseUri}/ai/query";
         $aiSummarizeUri = $baseUri === '' ? 'ai/summarize' : "{$baseUri}/ai/summarize";
         $aiImportAssistUri = $baseUri === '' ? 'ai/import-assist' : "{$baseUri}/ai/import-assist";
+        $aiApprovalTriageUri = $baseUri === '' ? 'ai/approval-triage' : "{$baseUri}/ai/approval-triage";
         $scopedUri = $baseUri === '' ? 'scoped/{scope}' : "{$baseUri}/scoped/{scope}";
 
         $enabled = $this->resolveEnabledEndpoints();
@@ -288,6 +289,7 @@ final class PendingTableRoute
             $aiQueryUri,
             $aiSummarizeUri,
             $aiImportAssistUri,
+            $aiApprovalTriageUri,
             $scopedUri,
             $getThrottle,
             $aiThrottle,
@@ -421,6 +423,12 @@ final class PendingTableRoute
                 $endpoints['ai.import_assist'] = (string) $aiImportAssistRoute->getName();
             }
 
+            if ($enabled['ai.approval_triage']) {
+                $aiApprovalTriageRoute = $this->router->post($aiApprovalTriageUri, [TableAiController::class, 'approvalTriage'])->name('ai.approval_triage');
+                $this->applyRouteOptions($aiApprovalTriageRoute, 'ai.approval_triage', $getThrottle, $aiThrottle);
+                $endpoints['ai.approval_triage'] = (string) $aiApprovalTriageRoute->getName();
+            }
+
             $this->registerScopedRoutes($scopedUri, $enabled, $getThrottle, $aiThrottle, $endpoints);
         });
 
@@ -476,6 +484,7 @@ final class PendingTableRoute
             'scoped.ai.query' => ['post', "{$scopedUri}/ai/query", 'aiQuery'],
             'scoped.ai.summarize' => ['post', "{$scopedUri}/ai/summarize", 'aiSummarize'],
             'scoped.ai.import_assist' => ['post', "{$scopedUri}/ai/import-assist", 'aiImportAssist'],
+            'scoped.ai.approval_triage' => ['post', "{$scopedUri}/ai/approval-triage", 'aiApprovalTriage'],
         ];
 
         foreach ($definitions as $key => [$method, $uri, $actionMethod]) {
@@ -519,6 +528,7 @@ final class PendingTableRoute
             'ai.query' => true,
             'ai.summarize' => true,
             'ai.import_assist' => true,
+            'ai.approval_triage' => true,
             'scoped.get' => true,
             'scoped.set' => true,
             'scoped.lock.release' => true,
@@ -538,6 +548,7 @@ final class PendingTableRoute
             'scoped.ai.query' => true,
             'scoped.ai.summarize' => true,
             'scoped.ai.import_assist' => true,
+            'scoped.ai.approval_triage' => true,
         ];
 
         if ($this->only !== null) {
@@ -570,6 +581,7 @@ final class PendingTableRoute
             $enabled['ai.query'] = $aiGroupEnabled || in_array('ai.query', $this->only, true);
             $enabled['ai.summarize'] = $aiGroupEnabled || in_array('ai.summarize', $this->only, true);
             $enabled['ai.import_assist'] = $aiGroupEnabled || in_array('ai.import_assist', $this->only, true);
+            $enabled['ai.approval_triage'] = $aiGroupEnabled || in_array('ai.approval_triage', $this->only, true);
 
             $scopedEnabled = in_array('scoped', $this->only, true);
             $scopedAiWildcard = in_array('scoped.ai.*', $this->only, true);
@@ -649,7 +661,7 @@ final class PendingTableRoute
             $enabled['scoped.import.status'] = false;
         }
 
-        foreach (['import.template', 'import.preview', 'import.errors', 'import.status', 'filter.options', 'row.details', 'ai.query', 'ai.summarize', 'ai.import_assist'] as $sub) {
+        foreach (['import.template', 'import.preview', 'import.errors', 'import.status', 'filter.options', 'row.details', 'ai.query', 'ai.summarize', 'ai.import_assist', 'ai.approval_triage'] as $sub) {
             if (in_array($sub, $this->except, true)) {
                 $enabled[$sub] = false;
             }
@@ -659,15 +671,18 @@ final class PendingTableRoute
             $enabled['ai.query'] = false;
             $enabled['ai.summarize'] = false;
             $enabled['ai.import_assist'] = false;
+            $enabled['ai.approval_triage'] = false;
             $enabled['scoped.ai.query'] = false;
             $enabled['scoped.ai.summarize'] = false;
             $enabled['scoped.ai.import_assist'] = false;
+            $enabled['scoped.ai.approval_triage'] = false;
         }
 
         if (in_array('scoped.ai.*', $this->except, true)) {
             $enabled['scoped.ai.query'] = false;
             $enabled['scoped.ai.summarize'] = false;
             $enabled['scoped.ai.import_assist'] = false;
+            $enabled['scoped.ai.approval_triage'] = false;
         }
 
         if (in_array('scoped', $this->except, true)) {
@@ -756,7 +771,15 @@ final class PendingTableRoute
             }
         }
 
-        if (in_array($endpoint, ['ai.query', 'ai.summarize', 'ai.import_assist', 'scoped.ai.query', 'scoped.ai.summarize', 'scoped.ai.import_assist'], true)) {
+        if (in_array($endpoint, ['ai.approval_triage', 'scoped.ai.approval_triage'], true)) {
+            $throttle = $aiThrottle
+                ?? $this->resolveConfiguredThrottle('tabula.routing.ai_approval_triage_throttle', '')
+                ?? $this->resolveConfiguredThrottle('tabula.routing.ai_throttle', '20,1');
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
+        } elseif (in_array($endpoint, ['ai.query', 'ai.summarize', 'ai.import_assist', 'scoped.ai.query', 'scoped.ai.summarize', 'scoped.ai.import_assist'], true)) {
             $throttle = $aiThrottle ?? $this->resolveConfiguredThrottle('tabula.routing.ai_throttle', '20,1');
 
             if ($throttle !== null) {

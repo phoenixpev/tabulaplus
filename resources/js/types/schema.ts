@@ -72,6 +72,7 @@ export interface TableCapabilities {
     ai_summarize?: boolean | undefined
     ai_import_assist?: boolean | undefined
     ai_row_drill_down?: boolean | undefined
+    ai_approval_triage?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -486,6 +487,10 @@ export interface TableAiSchema {
     example_prompts: string[]
     allow_row_sample: boolean
     row_drill_down?: TableAiRowDrillDownSchema | null | undefined
+    approval_triage?: boolean | undefined
+    approval_triage_chain_key?: string | null | undefined
+    approval_triage_handoff_mode?: 'feat14_confirm_modal' | 'feat03_filter_and_select' | null | undefined
+    approval_triage_example_prompts?: string[] | undefined
 }
 
 export interface TableSchema {

@@ -150,6 +150,9 @@ export const TableAiRowDrillDownPreview = defineAsyncComponent(
 export const TableAiSummaryDrawer = defineAsyncComponent(
     () => import('@tabula/components/TableAiSummaryDrawer.vue'),
 )
+export const TableAiApprovalTriagePanel = defineAsyncComponent(
+    () => import('@tabula/components/TableAiApprovalTriagePanel.vue'),
+)
 export const TableAiImportSuggestions = defineAsyncComponent(
     () => import('@tabula/components/TableAiImportSuggestions.vue'),
 )
