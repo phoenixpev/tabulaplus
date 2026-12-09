@@ -644,6 +644,11 @@ const densitySelectionSummaryPadding = computed(() => densityTokens.value.select
 
 const cellWrapClass = computed(() => resolveWrapModeClass(tableController.wrapMode.value))
 
+function resolveCellWrapClass(columnKey: string): string {
+    const override = tableController.columnWrapModes?.value[columnKey]
+    return override ? resolveWrapModeClass(override) : cellWrapClass.value
+}
+
 function getHeaderSlot(key: string) {
     return slots[`header-${key}`]
 }
@@ -1114,6 +1119,7 @@ watch(
     () => [
         tableController.density.value,
         tableController.wrapMode.value,
+        tableController.columnWrapModes?.value,
         isMinimal.value,
         tableController.schema.value.virtualization?.row_height,
     ],
@@ -1513,6 +1519,7 @@ watch(
         visibleLeafColumnKey,
         () => tableController.density.value,
         () => tableController.wrapMode.value,
+        () => tableController.columnWrapModes?.value,
         isMinimal,
     ],
     () => {
@@ -1768,6 +1775,7 @@ watch(
         () => bodyRows.value.length,
         () => tableController.density.value,
         () => tableController.wrapMode.value,
+        () => tableController.columnWrapModes?.value,
     ],
     () => {
         measureLayoutMetrics()
@@ -3633,7 +3641,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                     class="align-middle"
                                     :class="[
                                         densityCellPadding,
-                                        cellWrapClass,
+                                        resolveCellWrapClass(cell.column.id),
                                         columnRenderMeta.get(cell.column.id)?.alignClass ?? '',
                                         columnRenderMeta.get(cell.column.id)?.tbodyPinClass ?? '',
                                         getCellToneClass(block.row.original, cell.column.id),

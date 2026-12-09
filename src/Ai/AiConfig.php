@@ -24,6 +24,8 @@ class AiConfig
 
     protected bool $importAssist = false;
 
+    protected bool $columnLayout = false;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -146,6 +148,13 @@ class AiConfig
     public function importAssist(bool $enabled = true): static
     {
         $this->importAssist = $enabled;
+
+        return $this;
+    }
+
+    public function columnLayout(bool $enabled = true): static
+    {
+        $this->columnLayout = $enabled;
 
         return $this;
     }
@@ -364,6 +373,11 @@ class AiConfig
     public function allowsImportAssist(): bool
     {
         return $this->importAssist;
+    }
+
+    public function allowsColumnLayout(): bool
+    {
+        return $this->columnLayout;
     }
 
     public function isCapabilityEnabled(string $capability): bool

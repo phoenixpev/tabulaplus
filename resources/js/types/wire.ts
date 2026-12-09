@@ -133,6 +133,7 @@ export interface ColumnPreferencesState {
     pinned: ColumnPinningPreference
     widths?: Record<string, number> | undefined
     wrap_mode?: WrapMode | undefined
+    wrap_modes?: Record<string, WrapMode> | undefined
 }
 
 export interface SavedViewStateSchema {
@@ -745,14 +746,70 @@ export interface ImportStatusResponse {
     error: string | null
 }
 
+export interface AiQueryUiStatePayload {
+    column_visibility?: Record<string, boolean> | undefined
+    column_order?: string[] | undefined
+    column_pinning?:
+        | {
+              left?: string[] | undefined
+              right?: string[] | undefined
+          }
+        | undefined
+    density?: TableDensity | undefined
+    wrap?: WrapMode | undefined
+    column_wrap?: Record<string, WrapMode> | undefined
+}
+
 export interface AiQueryRequestPayload {
     prompt: string
     state: Partial<TableQueryState>
     merge_mode?: 'merge' | 'replace' | undefined
+    ui_state?: AiQueryUiStatePayload | undefined
 }
 
+export interface AiUiPatch {
+    show_columns?: string[] | undefined
+    hide_columns?: string[] | undefined
+    visible_columns?: string[] | undefined
+    column_set?: string | null | undefined
+    column_order?: string[] | undefined
+    move_columns_first?: string[] | undefined
+    move_columns_last?: string[] | undefined
+    pin_left?: string[] | undefined
+    pin_right?: string[] | undefined
+    unpin_columns?: string[] | undefined
+    density?: TableDensity | null | undefined
+    wrap?: WrapMode | null | undefined
+    column_wrap?: Record<string, WrapMode> | null | undefined
+    reset_layout?: boolean | undefined
+}
+
+export type AiProposedChipType =
+    | 'search'
+    | 'filter'
+    | 'sort'
+    | 'tab'
+    | 'preset'
+    | 'group_by'
+    | 'mode'
+    | 'date_window'
+    | 'hide_column'
+    | 'show_column'
+    | 'visible_columns'
+    | 'column_set'
+    | 'reset_layout'
+    | 'column_order'
+    | 'move_columns_first'
+    | 'move_columns_last'
+    | 'pin_left'
+    | 'pin_right'
+    | 'unpin_column'
+    | 'density'
+    | 'wrap'
+    | 'column_wrap'
+
 export interface AiProposedChip {
-    type: 'search' | 'filter' | 'sort' | 'tab' | 'preset' | 'group_by' | 'mode' | 'date_window'
+    type: AiProposedChipType
     key: string
     label: string
     value_label: string
@@ -776,6 +833,7 @@ export interface AiQueryProposalResponse {
     proposal_id: string
     schema_hash: string
     patch: AiQueryPatch
+    ui_patch?: AiUiPatch | null | undefined
     validated_state: TableQueryState
     applied_chips: AiProposedChip[]
     explanation: string

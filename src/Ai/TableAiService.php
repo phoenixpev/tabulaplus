@@ -18,9 +18,12 @@ use Tabula\Ai\Drivers\NullAiDriver;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryRequest;
+use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Drivers\Preferences\PreferenceManager;
+use Tabula\Enums\TableDensity;
+use Tabula\Enums\WrapMode;
 use Tabula\Events\TableAiQueryExecuted;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
@@ -69,6 +72,7 @@ final class TableAiService
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, mixed>  $rawCurrentState
+     * @param  array<string, mixed>  $rawUiState
      */
     public function query(
         AbstractTable $table,
@@ -78,6 +82,7 @@ final class TableAiService
         string $rawPrompt,
         array $rawCurrentState = [],
         ?string $mergeMode = null,
+        array $rawUiState = [],
     ): AiQueryProposal {
         $start = hrtime(true);
         $prompt = $this->sanitizePrompt($rawPrompt, $aiConfig, required: true);
@@ -91,6 +96,7 @@ final class TableAiService
 
         $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request);
         $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
+        $currentUiState = $this->normalizeUiState($schema, $rawUiState);
         $driverName = $this->aiManager->resolveDriverName($config);
         $cacheTtl = $aiConfig->getCacheTtlSeconds();
         $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
@@ -105,6 +111,7 @@ final class TableAiService
                 locale: $schema->locale,
                 timezone: $schema->timezone,
                 request: $request,
+                currentUiState: $currentUiState,
             )
             : null;
 
@@ -142,6 +149,7 @@ final class TableAiService
             currentState: $currentState,
             mergeMode: $effectiveMergeMode,
             maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+            currentUiState: $currentUiState,
         );
 
         try {
@@ -178,6 +186,7 @@ final class TableAiService
                 mergeMode: $effectiveMergeMode,
                 request: $request,
                 cached: false,
+                currentUiState: $currentUiState,
             );
         } catch (AiProposalException $e) {
             $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
@@ -804,8 +813,157 @@ final class TableAiService
     }
 
     /**
+     * Normalize incoming client ui_state strictly against the actor-exposed AI schema.
+     *
+     * @param  array<string, mixed>  $rawUiState
+     * @return array<string, mixed>
+     */
+    private function normalizeUiState(AiTableSchema $schema, array $rawUiState): array
+    {
+        if (! $schema->columnLayoutEnabled || $rawUiState === []) {
+            return [];
+        }
+
+        $cleaned = $this->stripPrototypePollution($rawUiState);
+        $caps = $schema->columnLayoutCapabilities;
+        $exposedKeys = [];
+
+        foreach ($schema->columns as $col) {
+            $colKey = is_string($col['key'] ?? null) ? $col['key'] : '';
+            if ($colKey !== '' && ! self::isPrototypePollutionKey($colKey)) {
+                $exposedKeys[$colKey] = true;
+            }
+        }
+
+        $pinnableKeys = array_flip($schema->pinnableColumns);
+        $maxCols = count($schema->columns);
+        $normalized = [];
+
+        if (($caps['ordering'] ?? false) && is_array($cleaned['column_order'] ?? null)) {
+            $order = $this->filterUiColumnList($cleaned['column_order'], $exposedKeys, $maxCols);
+            if ($order !== []) {
+                $normalized['column_order'] = $order;
+            }
+        }
+
+        if (($caps['pinning'] ?? false) && is_array($cleaned['column_pinning'] ?? null)) {
+            $rawPinning = $cleaned['column_pinning'];
+            $left = is_array($rawPinning['left'] ?? null)
+                ? $this->filterUiColumnList($rawPinning['left'], $pinnableKeys, $maxCols)
+                : [];
+            $leftSet = array_flip($left);
+            $right = is_array($rawPinning['right'] ?? null)
+                ? array_values(array_filter(
+                    $this->filterUiColumnList($rawPinning['right'], $pinnableKeys, $maxCols),
+                    static fn (string $k): bool => ! isset($leftSet[$k]),
+                ))
+                : [];
+
+            if ($left !== [] || $right !== []) {
+                $normalized['column_pinning'] = [
+                    'left' => $left,
+                    'right' => $right,
+                ];
+            }
+        }
+
+        if (($caps['density'] ?? false) && is_string($cleaned['density'] ?? null)) {
+            $density = TableDensity::tryFrom(strtolower(trim($cleaned['density'])));
+            if ($density !== null) {
+                $normalized['density'] = $density->value;
+            }
+        }
+
+        if (($caps['wrap'] ?? false) && is_string($cleaned['wrap'] ?? null)) {
+            $wrap = WrapMode::tryFrom(strtolower(trim($cleaned['wrap'])));
+            if ($wrap !== null) {
+                $normalized['wrap'] = $wrap->value;
+            }
+        }
+
+        if (($caps['wrap'] ?? false) && is_array($cleaned['column_wrap'] ?? null) && ! array_is_list($cleaned['column_wrap'])) {
+            $columnWrap = [];
+
+            foreach ($cleaned['column_wrap'] as $rawColKey => $rawMode) {
+                if (! is_string($rawColKey) || self::isPrototypePollutionKey($rawColKey) || ! isset($exposedKeys[$rawColKey]) || ! is_string($rawMode)) {
+                    continue;
+                }
+
+                $mode = WrapMode::tryFrom(strtolower(trim($rawMode)));
+                if ($mode === null) {
+                    continue;
+                }
+
+                $columnWrap[$rawColKey] = $mode->value;
+
+                if (count($columnWrap) >= $maxCols) {
+                    break;
+                }
+            }
+
+            if ($columnWrap !== []) {
+                ksort($columnWrap);
+                $normalized['column_wrap'] = $columnWrap;
+            }
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * @param  array<mixed>  $rawList
+     * @param  array<string, int|true>  $allowedKeys
+     * @return list<string>
+     */
+    private function filterUiColumnList(array $rawList, array $allowedKeys, int $maxItems): array
+    {
+        $filtered = [];
+        $seen = [];
+
+        foreach ($rawList as $item) {
+            if (! is_string($item) || $item === '' || self::isPrototypePollutionKey($item) || ! isset($allowedKeys[$item]) || isset($seen[$item])) {
+                continue;
+            }
+
+            $seen[$item] = true;
+            $filtered[] = $item;
+
+            if ($maxItems > 0 && count($filtered) >= $maxItems) {
+                break;
+            }
+        }
+
+        return $filtered;
+    }
+
+    /**
+     * @param  array<mixed>  $data
+     * @return array<mixed>
+     */
+    private function stripPrototypePollution(array $data): array
+    {
+        $clean = [];
+
+        foreach ($data as $key => $value) {
+            if (self::isPrototypePollutionKey($key)) {
+                continue;
+            }
+
+            $clean[$key] = is_array($value) ? $this->stripPrototypePollution($value) : $value;
+        }
+
+        return $clean;
+    }
+
+    private static function isPrototypePollutionKey(mixed $key): bool
+    {
+        return is_string($key) && in_array($key, ['__proto__', 'constructor', 'prototype'], true);
+    }
+
+    /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, mixed>  $currentState
+     * @param  array<string, mixed>  $currentUiState
      */
     private function buildQueryCacheKey(
         AbstractTable $table,
@@ -817,6 +975,7 @@ final class TableAiService
         string $locale,
         string $timezone,
         Request $request,
+        array $currentUiState = [],
     ): string {
         $stateForHash = $currentState;
         unset($stateForHash['now']);
@@ -836,6 +995,10 @@ final class TableAiService
             'locale' => $locale,
             'timezone' => $timezone,
         ];
+
+        if ($currentUiState !== []) {
+            $components['context_ui_state_hash'] = hash('sha256', json_encode($currentUiState, JSON_THROW_ON_ERROR));
+        }
 
         return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
     }
@@ -934,6 +1097,8 @@ final class TableAiService
 
         /** @var array<string, mixed> $patch */
         $patch = is_array($cachedPayload['patch'] ?? null) ? $cachedPayload['patch'] : [];
+        /** @var array<string, mixed> $uiPatch */
+        $uiPatch = is_array($cachedPayload['ui_patch'] ?? null) ? $cachedPayload['ui_patch'] : [];
         /** @var list<array{type: string, key: string, label: string, value_label: string}> $chips */
         $chips = is_array($cachedPayload['applied_chips'] ?? null) ? array_values($cachedPayload['applied_chips']) : [];
         /** @var list<string> $ambiguities */
@@ -953,6 +1118,7 @@ final class TableAiService
             cached: true,
             schemaHash: is_string($cachedPayload['schema_hash'] ?? null) ? $cachedPayload['schema_hash'] : $schemaHash,
             usage: null,
+            uiPatch: $uiPatch,
         );
     }
 

@@ -26,12 +26,42 @@ export interface StoredPreferencesEnvelope {
                     }
                   | undefined
               widths?: Record<string, number> | undefined
+              wrap_modes?: Record<string, WrapMode> | undefined
           }
         | undefined
 }
 
 export const VALID_DENSITIES = new Set<string>(['compact', 'comfortable', 'spacious'])
 export const VALID_WRAP_MODES = new Set<string>(['truncate', 'wrap', 'nowrap'])
+const DANGEROUS_PROPERTY_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype'])
+
+/** Returns true when a key is safe against prototype pollution. */
+export function isSafePreferenceKey(key: string): boolean {
+    return key !== '' && !DANGEROUS_PROPERTY_KEYS.has(key)
+}
+
+/** Sanitizes a per-column wrap mode record against prototype-pollution keys, allowed column keys, and valid WrapMode values. */
+export function sanitizeWrapModes(
+    raw: unknown,
+    allowedKeys?: ReadonlySet<string>,
+): Record<string, WrapMode> {
+    if (!isPlainRecord(raw)) {
+        return {}
+    }
+    const result: Record<string, WrapMode> = {}
+    for (const [key, value] of Object.entries(raw)) {
+        if (!isSafePreferenceKey(key)) {
+            continue
+        }
+        if (allowedKeys !== undefined && !allowedKeys.has(key)) {
+            continue
+        }
+        if (typeof value === 'string' && VALID_WRAP_MODES.has(value)) {
+            result[key] = value as WrapMode
+        }
+    }
+    return result
+}
 
 /** Converts an unknown value into a deduplicated array of non-empty strings. */
 export function toStringArray(value: unknown): string[] {
@@ -62,11 +92,12 @@ export function parseStoredPreferences(raw: string): StoredPreferencesEnvelope |
         const widths: Record<string, number> = {}
         if (widthsRaw) {
             for (const [k, v] of Object.entries(widthsRaw)) {
-                if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+                if (isSafePreferenceKey(k) && typeof v === 'number' && Number.isFinite(v) && v > 0) {
                     widths[k] = v
                 }
             }
         }
+        const wrapModes = sanitizeWrapModes(columnsRaw['wrap_modes'])
 
         const rawDensity = parsed['density']
         const rawWrap = parsed['wrap_mode'] ?? columnsRaw['wrap_mode']
@@ -90,6 +121,7 @@ export function parseStoredPreferences(raw: string): StoredPreferencesEnvelope |
                     right: pinnedRaw ? toStringArray(pinnedRaw['right']) : [],
                 },
                 widths,
+                ...(Object.keys(wrapModes).length > 0 ? { wrap_modes: wrapModes } : {}),
             },
         }
     } catch {
@@ -115,6 +147,7 @@ export function buildSchemaDefaultColumnState(schema: TableSchema): {
     sizing: ColumnSizingMap
     density: TableDensity
     wrapMode: WrapMode
+    wrapModes: Record<string, WrapMode>
     perPage: number
 } {
     const visibility: ColumnVisibilityMap = {}
@@ -141,6 +174,7 @@ export function buildSchemaDefaultColumnState(schema: TableSchema): {
         sizing: {},
         density: schema.default_density,
         wrapMode: resolveDefaultWrapMode(schema),
+        wrapModes: {} as Record<string, WrapMode>,
         perPage: schema.default_per_page,
     }
 }
@@ -156,6 +190,7 @@ export function reconcileColumnPreferences(
     sizing: ColumnSizingMap
     density: TableDensity
     wrapMode: WrapMode
+    wrapModes: Record<string, WrapMode>
     perPage: number | null
 } {
     const colMap = new Map(schema.columns.map((col) => [col.key, col]))
@@ -231,6 +266,7 @@ export function reconcileColumnPreferences(
         sizing,
         density: stored.density ?? schema.default_density,
         wrapMode: stored.wrap_mode ?? resolveDefaultWrapMode(schema),
+        wrapModes: sanitizeWrapModes(stored.columns?.wrap_modes, allowedSet),
         perPage,
     }
 }
