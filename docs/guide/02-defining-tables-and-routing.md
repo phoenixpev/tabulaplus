@@ -155,6 +155,7 @@ Every mounted `Route::table('/orders', OrdersTable::class)` registers the follow
 | `set` | `POST {uri}/set` | `TableSetController` (mutations, views, locks, reorder, summaries) |
 | `lock.release` | `POST {uri}/lock/release` | `TableLockController@release` (CSRF-stripped for `navigator.sendBeacon` + signed URL) |
 | `action` | `POST {uri}/action` | `TableActionController@store` (row/bulk/table/detail/undo actions) |
+| `action.preview` | `POST {uri}/action/preview` | `TableActionController@preview` (read-only bulk dry-run impact preview; `tabula.routing.action_preview_throttle`) |
 | `action.modal` | `GET {uri}/action/{action}/modal` | `TableActionController@modalProps` |
 | `action.status` | `GET {uri}/action/{batchId}` | `TableActionController@status` (queued bulk progress) |
 | `export` | `POST {uri}/export` | `TableExportController@store` (`tabula.routing.export_throttle`) |
@@ -167,7 +168,7 @@ Every mounted `Route::table('/orders', OrdersTable::class)` registers the follow
 | `import.status` | `GET {uri}/import/{importId}` | `TableImportController@status` |
 | `filter.options` | `GET {uri}/filters/{filter}/options` | `TableFilterOptionsController` (`tabula.routing.filter_options_throttle`) |
 | `row.details` | `GET {uri}/row/{rowKey}/details` | `TableRowDetailController` |
-| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `action`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details` |
+| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `action`, `action.preview`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details` |
 
 </details>
 

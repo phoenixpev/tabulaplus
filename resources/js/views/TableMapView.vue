@@ -4,6 +4,7 @@ import {
     ACTION_VARIANT_CLASSES,
     buildRowCellProps,
     getVisibleRowActions as filterVisibleRowActions,
+    resolveRowActionDisabledReason,
     resolveRowActionLabel,
 } from '../components/rowHelpers'
 import { resolveIcon } from '../icons'
@@ -291,7 +292,14 @@ function getVisibleRowActions(row: TableRow<TCells>): ActionSchema[] {
                     :key="action.key"
                     type="button"
                     :data-tabula-action="action.key"
-                    class="inline-flex min-h-7 items-center rounded border px-2 py-1 text-xs font-medium focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    :disabled="resolveRowActionDisabledReason(action, selectedPin.row) !== null"
+                    :title="
+                        resolveRowActionDisabledReason(action, selectedPin.row) ??
+                        (action.icon_only
+                            ? resolveRowActionLabel(action, selectedPin.row)
+                            : undefined)
+                    "
+                    class="inline-flex min-h-7 items-center rounded border px-2 py-1 text-xs font-medium focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-45"
                     :class="ACTION_VARIANT_CLASSES[action.variant]"
                     @click="triggerRowAction(action, selectedPin.row)"
                 >

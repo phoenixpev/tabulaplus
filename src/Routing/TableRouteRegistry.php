@@ -172,6 +172,7 @@ final class TableRouteRegistry
             }
 
             $key = match ($capability) {
+                'action.preview' => 'action_preview',
                 'action.modal' => 'action_modal',
                 'action.status' => 'action_status',
                 'import.template' => 'import_template',
@@ -193,6 +194,7 @@ final class TableRouteRegistry
             'get' => $urls['get'] ?? '',
             'set' => $urls['set'] ?? null,
             'action' => $urls['action'] ?? null,
+            'action_preview' => $urls['action_preview'] ?? null,
             'action_modal' => $urls['action_modal'] ?? null,
             'action_status' => $urls['action_status'] ?? null,
             'export' => $urls['export'] ?? null,
@@ -237,6 +239,7 @@ final class TableRouteRegistry
 
             $short = substr($capability, strlen('scoped.'));
             $key = match ($short) {
+                'action.preview' => 'action_preview',
                 'action.modal' => 'action_modal',
                 'action.status' => 'action_status',
                 'import.template' => 'import_template',
@@ -260,6 +263,7 @@ final class TableRouteRegistry
             'get' => $urls['get'] ?? '',
             'set' => $urls['set'] ?? null,
             'action' => $urls['action'] ?? null,
+            'action_preview' => $urls['action_preview'] ?? null,
             'action_modal' => $urls['action_modal'] ?? null,
             'action_status' => $urls['action_status'] ?? null,
             'export' => $urls['export'] ?? null,

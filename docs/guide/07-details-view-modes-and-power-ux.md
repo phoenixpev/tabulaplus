@@ -44,7 +44,7 @@ public function rowComponent(): ?ExpandableRow
 
 Inside `OrderItemsTable::query()`, read the parent model via `$this->context()->parent('order')`, which `ScopedTableResolver` and `TableContext::withBoundParent()` bind automatically when resolving each sub-table link. `SubTableScopeToken` mints an AES-256-CTR + HMAC-SHA256-SIV `tb_sc_` token whose associated data (AAD) binds to `(rootTableName, routeScope)` (with optional `bind_row_keys_to_user` actor binding on the embedded `tb1_` `row_key` tokens) and enforces `config('tabula.expandable.max_nesting_depth', 2)`. All sub-table GET/SET/Action/Export/Import requests route automatically through `{uri}/scoped/{scope}/...` (`TableSubTableController`), preventing tampered parent IDs from leaking sibling records.
 
-Row details can also include custom registered Vue panels via `->component('app:order-map', [...])` or nested `->tabs([...])`, plus scoped `->actions([...])`.
+Row details can also include custom registered Vue panels via `->component('app:order-map', [...])`, an approval timeline via `->approvalTrail($chain)` (`<TableApprovalTrail>`), nested `->tabs([...])`, plus scoped `->actions([...])`.
 
 ---
 

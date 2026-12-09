@@ -55,6 +55,11 @@ describe('formatters', () => {
 
         expect(formatMoney(12.99, 'USD', { locale: 'en-US', inCents: false })).toBe('$12.99')
         expect(formatMoney(null, 'USD', { emptyText: 'Free' })).toBe('Free')
+
+        expect(formatMoney(1500, 'UNKNOWN', { locale: 'en-US', inCents: true })).toBe('UNKNOWN 15.00')
+        expect(formatMoney(15.5, 'unknown', { locale: 'en-US', inCents: false })).toBe('UNKNOWN 15.50')
+        expect(formatMoney(2500, 'USDT', { locale: 'en-US', inCents: true })).toBe('USDT 25.00')
+        expect(formatMoney(1299, '   ', { locale: 'en-US', inCents: true })).toBe('$12.99')
     })
 
     it('formats dates, datetimes, and relative times with timezone awareness', () => {

@@ -44,6 +44,7 @@ final class DoctorCommand extends Command
         'tabula:badge',
         'tabula:enum',
         'tabula:status-dot',
+        'tabula:approval-status',
         'tabula:tag-list',
         'tabula:editable-text',
         'tabula:editable-number',

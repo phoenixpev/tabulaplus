@@ -18,6 +18,8 @@ import type {
 import type {
     ActionExecutionPayload,
     ActionExecutionResponse,
+    BulkActionDryRunPayload,
+    BulkActionDryRunResponse,
     BulkActionStatusResponse,
     ComponentInteractionResponse,
     DeleteFormulaColumnResponse,
@@ -59,6 +61,12 @@ export interface MockActionCall {
     endpoint: string
     payload: ActionExecutionPayload
     options?: WriteRequestOptions | undefined
+}
+
+export interface MockActionPreviewCall {
+    endpoint: string
+    payload: BulkActionDryRunPayload
+    options?: Pick<WriteRequestOptions, 'precognition' | 'signal'> | undefined
 }
 
 export interface MockActionModalCall {
@@ -128,6 +136,10 @@ export type MockActionHandler = (
     call: MockActionCall,
 ) => ActionExecutionResponse | Promise<ActionExecutionResponse>
 
+export type MockActionPreviewHandler = (
+    call: MockActionPreviewCall,
+) => BulkActionDryRunResponse | Promise<BulkActionDryRunResponse>
+
 export type MockActionModalHandler = (
     endpoint: string,
 ) =>
@@ -168,6 +180,7 @@ export interface CreateMockTransportOptions<TRow extends TableRow = TableRow> {
     getHandler?: MockGetHandler<TRow> | undefined
     setHandler?: MockSetHandler | undefined
     actionHandler?: MockActionHandler | undefined
+    actionPreviewHandler?: MockActionPreviewHandler | undefined
     actionModalHandler?: MockActionModalHandler | undefined
     actionStatusHandler?: MockActionStatusHandler | undefined
     exportHandler?: MockExportHandler | undefined
@@ -192,6 +205,7 @@ export interface MockTableTransport<TRow extends TableRow = TableRow> extends Ta
     readonly getCalls: readonly MockGetCall[]
     readonly setCalls: readonly MockSetCall[]
     readonly actionCalls: readonly MockActionCall[]
+    readonly actionPreviewCalls: readonly MockActionPreviewCall[]
     readonly actionModalCalls: readonly MockActionModalCall[]
     readonly actionStatusCalls: readonly MockActionStatusCall[]
     readonly refreshCalls: readonly MockRefreshCall[]
@@ -208,6 +222,7 @@ export interface MockTableTransport<TRow extends TableRow = TableRow> extends Ta
     setGetHandler(handler: MockGetHandler<TRow> | undefined): void
     setSetHandler(handler: MockSetHandler | undefined): void
     setActionHandler(handler: MockActionHandler | undefined): void
+    setActionPreviewHandler(handler: MockActionPreviewHandler | undefined): void
     setActionModalPropsHandler(handler: MockActionModalHandler | undefined): void
     setActionStatusHandler(handler: MockActionStatusHandler | undefined): void
     setExportHandler(handler: MockExportHandler | undefined): void
@@ -219,6 +234,7 @@ export interface MockTableTransport<TRow extends TableRow = TableRow> extends Ta
     enqueueGetResponse(response: TableRefreshPayload<TRow['cells'], TRow> | Error): void
     enqueueSetResponse(response: unknown | Error): void
     enqueueActionResponse(response: ActionExecutionResponse | Error): void
+    enqueueActionPreviewResponse(response: BulkActionDryRunResponse | Error): void
     enqueueActionModalPropsResponse(
         response: Record<string, unknown> | TableInitialPayload | Error,
     ): void
@@ -264,6 +280,7 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
     const getCalls: MockGetCall[] = []
     const setCalls: MockSetCall[] = []
     const actionCalls: MockActionCall[] = []
+    const actionPreviewCalls: MockActionPreviewCall[] = []
     const actionModalCalls: MockActionModalCall[] = []
     const actionStatusCalls: MockActionStatusCall[] = []
     const refreshCalls: MockRefreshCall[] = []
@@ -280,6 +297,7 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
     const getQueue: Array<TableRefreshPayload | Error> = []
     const setQueue: Array<unknown> = []
     const actionQueue: Array<ActionExecutionResponse | Error> = []
+    const actionPreviewQueue: Array<BulkActionDryRunResponse | Error> = []
     const actionModalQueue: Array<Record<string, unknown> | TableInitialPayload | Error> = []
     const actionStatusQueue: Array<BulkActionStatusResponse | Error> = []
     const exportQueue: Array<ExportInitResponse | Error> = []
@@ -293,6 +311,8 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
     let activeGetHandler: MockGetHandler | undefined = options.getHandler
     let activeSetHandler: MockSetHandler | undefined = options.setHandler
     let activeActionHandler: MockActionHandler | undefined = options.actionHandler
+    let activeActionPreviewHandler: MockActionPreviewHandler | undefined =
+        options.actionPreviewHandler
     let activeActionModalHandler: MockActionModalHandler | undefined = options.actionModalHandler
     let activeActionStatusHandler: MockActionStatusHandler | undefined = options.actionStatusHandler
     let activeExportHandler: MockExportHandler | undefined = options.exportHandler
@@ -349,6 +369,7 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
         getCalls,
         setCalls,
         actionCalls,
+        actionPreviewCalls,
         actionModalCalls,
         actionStatusCalls,
         refreshCalls,
@@ -366,6 +387,7 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             getCalls.length = 0
             setCalls.length = 0
             actionCalls.length = 0
+            actionPreviewCalls.length = 0
             actionModalCalls.length = 0
             actionStatusCalls.length = 0
             refreshCalls.length = 0
@@ -390,6 +412,10 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
 
         setActionHandler(handler: MockActionHandler | undefined): void {
             activeActionHandler = handler
+        },
+
+        setActionPreviewHandler(handler: MockActionPreviewHandler | undefined): void {
+            activeActionPreviewHandler = handler
         },
 
         setActionModalPropsHandler(handler: MockActionModalHandler | undefined): void {
@@ -434,6 +460,10 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
 
         enqueueActionResponse(response: ActionExecutionResponse | Error): void {
             actionQueue.push(response)
+        },
+
+        enqueueActionPreviewResponse(response: BulkActionDryRunResponse | Error): void {
+            actionPreviewQueue.push(response)
         },
 
         enqueueActionModalPropsResponse(
@@ -979,6 +1009,66 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
                 row: null,
                 meta: {},
             }
+        },
+
+        async previewAction(
+            endpoint: string,
+            payload: BulkActionDryRunPayload,
+            writeOptions?: Pick<WriteRequestOptions, 'precognition' | 'signal'>,
+        ): Promise<BulkActionDryRunResponse> {
+            const call: MockActionPreviewCall = {
+                endpoint,
+                payload,
+                ...(writeOptions !== undefined ? { options: writeOptions } : {}),
+            }
+            actionPreviewCalls.push(call)
+
+            if (writeOptions?.signal?.aborted) {
+                throw new DOMException('Aborted', 'AbortError')
+            }
+
+            if (actionPreviewQueue.length > 0) {
+                const queued = actionPreviewQueue.shift()
+                if (queued instanceof Error) {
+                    throw queued
+                }
+                if (queued === undefined) {
+                    throw new Error('Unexpected empty mock action preview response.')
+                }
+                return queued
+            }
+
+            if (activeActionPreviewHandler !== undefined) {
+                return await awaitWithAbort(
+                    Promise.resolve(activeActionPreviewHandler(call)),
+                    writeOptions?.signal,
+                )
+            }
+
+            return await awaitWithAbort(
+                Promise.resolve({
+                    ok: true,
+                    action: payload.action,
+                    eligible_count: payload.keys.length,
+                    skipped_count: 0,
+                    total_matched_count: payload.keys.length,
+                    evaluated_count: payload.keys.length,
+                    is_sampled: false,
+                    evaluation_mode: 'row_scan_exact',
+                    will_queue: false,
+                    can_execute: payload.keys.length > 0,
+                    skipped_reasons: [],
+                    impacts: [],
+                    sample_columns: [],
+                    sample_rows: [],
+                    warnings: [],
+                    blockers: [],
+                    impact_token: 'tb_dr_mock_token',
+                    expires_at: '2026-12-08T20:00:00+00:00',
+                    state_hash: 'mock-state-hash',
+                }),
+                writeOptions?.signal,
+            )
         },
 
         async fetchActionModalProps<TProps = Record<string, unknown>>(

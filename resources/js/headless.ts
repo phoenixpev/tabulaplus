@@ -126,4 +126,11 @@ export {
 } from './utils/clipboard'
 export { isSameOriginSafeUrl, sanitizeSafeUrl } from './utils/url'
 export type { SanitizeSafeUrlOptions } from './utils/url'
+export {
+    extractApprovalTrailData,
+    extractPartialFailures,
+    formatApprovalProgress,
+    formatSlaRemaining,
+} from './utils/approvals'
+export type { FormatSlaRemainingOptions } from './utils/approvals'
 export type * from './types/index'
