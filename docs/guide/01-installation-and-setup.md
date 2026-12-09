@@ -240,6 +240,7 @@ Publish individual asset groups with `php artisan vendor:publish --tag=<tag>`:
 | --- | --- | --- |
 | `tabula-config` | `config/tabula.php` | `config/tabula.php` |
 | `tabula-migrations` | 4 `.php.stub` migrations | `database/migrations/YYYY_MM_DD_HHMMSS_create_tabula_*.php` |
+| `tabula-automations-migrations` | 3 optional `.php.stub` migrations (scheduled reports & alerts) | `database/migrations/YYYY_MM_DD_HHMMSS_create_tabula_*.php` |
 | `tabula-components` | `resources/js/components` | `resources/js/vendor/tabula/components` |
 | `tabula-lang` | `lang/` | `lang/vendor/tabula` |
 | `tabula-stubs` | `stubs/` | `stubs/tabula` |

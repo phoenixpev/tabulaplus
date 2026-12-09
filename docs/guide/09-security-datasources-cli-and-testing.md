@@ -1,6 +1,6 @@
 # Security, DataSources, CLI & Testing
 
-Shipping data tables to production requires airtight row-level tenancy isolation, protection against slow SQL queries and replay attacks, adapters when rows do not live in Eloquent, diagnostic tooling, and fast test helpers. This guide covers Tabula's security guarantees, pluggable `DataSource`s, all 12 Artisan commands, and full-stack testing utilities.
+Shipping data tables to production requires airtight row-level tenancy isolation, protection against slow SQL queries and replay attacks, adapters when rows do not live in Eloquent, diagnostic tooling, and fast test helpers. This guide covers Tabula's security guarantees, pluggable `DataSource`s, all 13 Artisan commands, and full-stack testing utilities.
 
 ---
 
@@ -17,12 +17,13 @@ Shipping data tables to production requires airtight row-level tenancy isolation
   - `create`: `CreateAction` and `quickCreate()`.
   - `update`: `EditAction`, `BulkEditAction`, attribute-bound cell interactions including `ToggleCell` (via `InteractsWithModelAttribute`, which sets `->policyAbility('update')`), `reorderable()`, `KanbanView` move, `CalendarView` reschedule, and presence lock acquire/heartbeat.
   - `delete`: `DeleteAction` (extends `BulkAction` and handles both single-row and bulk deletion), `restore` (`RestoreAction`), and `forceDelete` (`ForceDeleteAction`).
-  - `export` (`ExportConfig`) and `import` (`ImportConfig`).
+  - `export` (`ExportConfig`), `import` (`ImportConfig`), `scheduleExport` (`ScheduledReportConfig`, also requires `export`), and `manageAlerts` (`AlertConfig`).
 - **`ToggleAction` vs `ToggleCell`:** `Tabula\Actions\ToggleAction` has no default policy ability (`getPolicyAbility()` returns `null`), so `PolicyResolver` allows it by default unless you configure an explicit `->authorize(...)` callback or `->policyAbility('update')`. By contrast, `Tabula\Components\Cells\ToggleCell` (via `InteractsWithModelAttribute`) automatically checks `'update'`.
 - `PolicyResolver` caches policy checks inside a per-request `WeakMap<Request, array<string, bool>>` so Octane workers never leak decisions across requests. Use `AbstractTable::authorizeMany(Collection $pageModels, Request $request)` or action `->authorizeMany()` to warm N+1 policy checks per page.
+- **Background automation re-authorization & auto-pause:** Scheduled reports and alerts rehydrate the owner model via `OwnerAuthorizationGuard` (checking `tabula.automations.owner_active_resolver` and soft-deletes), re-verify table, export/alert, and Saved View permissions at run time, and fail-closed to `status = 'paused_unauthorized'` (`ScheduledExportAutoPaused` / `TableAlertAutoPaused`) if access is revoked. Guests and `publicEmbed()` payloads always receive `scheduled_reports = false` and `table_alerts = false`.
 
 > [!WARNING]
-> **Fail-open fallback for `export` and `import`:** In `PolicyResolver::evaluatePolicyObject()`, if a resolved Policy class omits an `export()` or `import()` method (and `before()` returns non-boolean) and no matching Laravel `Gate` (`Gate::has('export')` / `Gate::has('import')`) is defined, `PolicyResolver` defaults to `true` (**fail-open**). By contrast, omitted policy methods for `viewAny`, `view`, `create`, `update`, `delete`, `restore`, and `forceDelete` **fail closed (`false`)** when no matching `Gate` exists. Always define explicit `export()` and `import()` methods on your Policy class (or matching `Gate` abilities, or `->authorize(...)` callbacks on `ExportConfig` / `ImportConfig`).
+> **Fail-open fallback for `export`, `import`, `scheduleExport`, and `manageAlerts`:** In `PolicyResolver::evaluatePolicyObject()`, if a resolved Policy class omits an `export()`, `import()`, `scheduleExport()`, or `manageAlerts()` method (and `before()` returns non-boolean) and no matching Laravel `Gate` (`Gate::has(...)`) is defined, `PolicyResolver` defaults to `true` (**fail-open**). By contrast, omitted policy methods for `viewAny`, `view`, `create`, `update`, `delete`, `restore`, and `forceDelete` **fail closed (`false`)** when no matching `Gate` exists. Always define explicit policy methods (or matching `Gate` abilities, or `->authorize(...)` callbacks on `ExportConfig`, `ImportConfig`, `ScheduledReportConfig`, and `AlertConfig`).
 
 ### `tb1_` HMAC-SIV Encrypted Row Keys & Idempotency
 
@@ -56,7 +57,7 @@ $config->guardrails(function ($guardrails): void {
 
 ## Observability & Laravel Pulse
 
-When `config('tabula.observability.events')` is `true`, Tabula dispatches typed events across reads, mutations, reveals, and exports (`TableQueryExecuted`, `TableComponentInteracted`, `TableSensitiveValueRevealed`, `TableActionExecuted`, `TableExportRequested`, `TableExportCompleted`, `TableExportFailed`, `TableExportDownloaded`).
+When `config('tabula.observability.events')` is `true`, Tabula dispatches typed events across reads, mutations, reveals, and exports (`TableQueryExecuted`, `TableComponentInteracted`, `TableSensitiveValueRevealed`, `TableActionExecuted`, `TableExportRequested`, `TableExportCompleted`, `TableExportFailed`, `TableExportDownloaded`). Scheduled reports and alerts also dispatch `ScheduledExportCreated`, `ScheduledExportUpdated`, `ScheduledExportDeleted`, `ScheduledExportDelivered`, `ScheduledExportAutoPaused`, `TableAlertCreated`, `TableAlertUpdated`, `TableAlertDeleted`, `TableAlertEvaluated`, `TableAlertTriggered`, `TableAlertResolved`, `TableAlertAutoPaused`, and `TableAlertFailed`.
 - `SlowTableLogger` writes structured warnings when queries exceed `slow_threshold_ms` (default `500`).
 - Enable `tabula.observability.pulse` (`true`) to record per-table latency histograms and slow-query samples into Laravel Pulse via `TablePerformanceRecorder`.
 
@@ -79,7 +80,7 @@ Implement `Tabula\Contracts\DataSource` (declaring accurate `DataSourceCapabilit
 
 ## Artisan CLI Reference
 
-All 12 registered console commands:
+All 13 registered console commands:
 
 | Command | Signature Options & Purpose |
 | --- | --- |
@@ -93,8 +94,9 @@ All 12 registered console commands:
 | `tabula:schema` | `{table?}`, `--format=json-schema\|openapi`, `--all`, `--output=`, `--path=*` — Exports JSON Schema Draft 2020-12 or OpenAPI 3.1 fragments |
 | `tabula:fixtures` | `{table}`, `--output=`, `--pretty` — Dumps a realistic `TableInitialPayload` JSON fixture for frontend/contract tests |
 | `tabula:diff-components` | `--stat`, `--component=` — Diffs ejected files in `resources/js/vendor/tabula/components/` against package originals |
-| `tabula:prune` | *(no flags)* — Prunes expired exports, import staging files, shareable snapshots, and bulk batch statuses |
-| `tabula:run-scheduled-exports` | `--schedule=`, `--force`, `--sync`, `--now=` — Evaluates and dispatches due `ScheduledExport` jobs |
+| `tabula:prune` | *(no flags)* — Prunes expired exports, import staging files, shareable snapshots, bulk batch statuses, and aged alert run logs |
+| `tabula:run-scheduled-exports` | `--schedule=`, `--source=all\|code\|database`, `--table=`, `--tenant=`, `--dry-run`, `--force`, `--sync`, `--now=` — Evaluates and dispatches due code-defined `ScheduledExport` and database-backed scheduled export jobs |
+| `tabula:run-alerts` | `--alert=`, `--table=`, `--tenant=`, `--dry-run`, `--force`, `--sync`, `--now=` — Evaluates and dispatches due code-defined `TableAlert` and database-backed threshold/delta alert jobs |
 
 ---
 

@@ -1,6 +1,12 @@
 <?php
 
 declare(strict_types=1);
+use Tabula\Automations\Channels\MailDeliveryChannel;
+use Tabula\Automations\Channels\NotificationDeliveryChannel;
+use Tabula\Automations\Mail\ScheduledExportReadyMail;
+use Tabula\Automations\Mail\TableAlertTriggeredMail;
+use Tabula\Automations\Notifications\ScheduledExportReadyNotification;
+use Tabula\Automations\Notifications\TableAlertTriggeredNotification;
 use Tabula\Exports\Drivers\CsvExportDriver;
 use Tabula\Exports\Drivers\OpenSpoutXlsxDriver;
 
@@ -134,6 +140,72 @@ return [
     ],
     'queue' => [
         'tenancy_initializer' => null,
+        'tenancy_finalizer' => null,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Automations (Scheduled Reports & Threshold Alerts)
+    |--------------------------------------------------------------------------
+    */
+    'automations' => [
+        'owner_active_resolver' => null,
+        'max_consecutive_failures' => 5,
+        'test_throttle_per_minute' => 5,
+        'channels' => [
+            'mail' => [
+                'driver' => MailDeliveryChannel::class,
+                'attach_under_bytes' => 5 * 1024 * 1024,
+                'mailable' => ScheduledExportReadyMail::class,
+                'alert_mailable' => TableAlertTriggeredMail::class,
+            ],
+            'notification' => [
+                'driver' => NotificationDeliveryChannel::class,
+                'notification' => ScheduledExportReadyNotification::class,
+                'alert_notification' => TableAlertTriggeredNotification::class,
+            ],
+        ],
+    ],
+
+    'scheduled_reports' => [
+        'driver' => env('TABULA_SCHEDULED_REPORTS_DRIVER', 'null'),
+        'max_per_user_per_table' => 5,
+        'max_per_tenant' => null,
+        'min_interval_minutes' => 60,
+        'max_recipients' => 5,
+        'allow_run_now' => true,
+        'drivers' => [
+            'database' => [
+                'connection' => null,
+                'table' => 'tabula_scheduled_exports',
+                'scope_resolver' => null,
+            ],
+        ],
+    ],
+
+    'alerts' => [
+        'driver' => env('TABULA_ALERTS_DRIVER', 'null'),
+        'definitions' => [],
+        'max_per_user_per_table' => 10,
+        'max_per_tenant' => null,
+        'min_interval_minutes' => 60,
+        'default_cooldown_minutes' => 60,
+        'min_cooldown_minutes' => 15,
+        'max_recipients' => 5,
+        'max_execution_ms' => 5000,
+        'run_history_retention_days' => 30,
+        'queue' => [
+            'connection' => null,
+            'queue' => 'default',
+        ],
+        'drivers' => [
+            'database' => [
+                'connection' => null,
+                'alerts_table' => 'tabula_table_alerts',
+                'runs_table' => 'tabula_alert_runs',
+                'scope_resolver' => null,
+            ],
+        ],
     ],
 
     /*

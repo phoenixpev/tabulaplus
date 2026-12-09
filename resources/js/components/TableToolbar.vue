@@ -41,6 +41,8 @@ const {
 const emit = defineEmits<{
     'open-export': []
     'open-import': []
+    'open-schedule': []
+    'open-alerts': []
     'toggle-sidebar': []
 }>()
 
@@ -68,6 +70,8 @@ const exportIcon = computed(() => resolveIcon('arrowDownTray', plugin.icons))
 const importIcon = computed(() => resolveIcon('upload', plugin.icons))
 const printIcon = computed(() => resolveIcon('printer', plugin.icons))
 const commandIcon = computed(() => resolveIcon('command', plugin.icons))
+const scheduleIcon = computed(() => resolveIcon('clock', plugin.icons))
+const bellIcon = computed(() => resolveIcon('bell', plugin.icons))
 
 const isMinimal = computed(() => isMinimalTheme(tableState.schema.value))
 
@@ -524,6 +528,28 @@ defineExpose({
                 >
                     <component :is="importIcon" class="h-3.5 w-3.5 text-tabula-muted" />
                     <span>{{ translate(tableState.schema.value, plugin.t, 'imports.label') }}</span>
+                </button>
+
+                <button
+                    v-if="tableState.schema.value.capabilities.scheduled_reports === true"
+                    type="button"
+                    data-tabula-schedule-btn
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-schedule')"
+                >
+                    <component :is="scheduleIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'scheduled_reports.label') }}</span>
+                </button>
+
+                <button
+                    v-if="tableState.schema.value.capabilities.table_alerts === true"
+                    type="button"
+                    data-tabula-alerts-btn
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-alerts')"
+                >
+                    <component :is="bellIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'alerts.label') }}</span>
                 </button>
 
                 <button

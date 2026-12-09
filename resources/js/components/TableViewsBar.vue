@@ -16,6 +16,11 @@ const {
     ui?: DataTableUiClasses | undefined
 }>()
 
+const emit = defineEmits<{
+    'open-schedule': [viewId: string]
+    'open-alerts': [viewId: string]
+}>()
+
 const plugin = useTabulaContext()
 
 const lockIcon = computed(() => resolveIcon('lock', plugin.icons))
@@ -24,6 +29,8 @@ const plusIcon = computed(() => resolveIcon('plus', plugin.icons))
 const pencilIcon = computed(() => resolveIcon('pencil', plugin.icons))
 const trashIcon = computed(() => resolveIcon('trash', plugin.icons))
 const closeIcon = computed(() => resolveIcon('x', plugin.icons))
+const clockIcon = computed(() => resolveIcon('clock', plugin.icons))
+const bellIcon = computed(() => resolveIcon('bell', plugin.icons))
 
 const isModalOpen = shallowRef(false)
 const editingViewId = shallowRef<string | null>(null)
@@ -229,6 +236,28 @@ async function onCopySnapshot(): Promise<void> {
                     <component :is="copyIcon" class="h-3.5 w-3.5" />
                     <span>Duplicate</span>
                 </button>
+                <button
+                    v-if="tableState.schema.value.capabilities.scheduled_reports === true"
+                    type="button"
+                    :data-tabula-view-schedule="view.id"
+                    :title="translate(tableState.schema.value, plugin.t, 'scheduled_reports.label')"
+                    :aria-label="`${translate(tableState.schema.value, plugin.t, 'scheduled_reports.label')} ${view.name}`"
+                    class="inline-flex min-h-8 min-w-8 items-center justify-center border-s border-tabula-border text-tabula-muted hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-schedule', view.id)"
+                >
+                    <component :is="clockIcon" class="h-3.5 w-3.5" />
+                </button>
+                <button
+                    v-if="tableState.schema.value.capabilities.table_alerts === true"
+                    type="button"
+                    :data-tabula-view-alert="view.id"
+                    :title="translate(tableState.schema.value, plugin.t, 'alerts.label')"
+                    :aria-label="`${translate(tableState.schema.value, plugin.t, 'alerts.label')} ${view.name}`"
+                    class="inline-flex min-h-8 min-w-8 items-center justify-center border-s border-tabula-border text-tabula-muted hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-alerts', view.id)"
+                >
+                    <component :is="bellIcon" class="h-3.5 w-3.5" />
+                </button>
             </div>
 
             <div
@@ -289,6 +318,30 @@ async function onCopySnapshot(): Promise<void> {
                     @click="openEditModal(view)"
                 >
                     <component :is="pencilIcon" class="h-3.5 w-3.5" />
+                </button>
+
+                <button
+                    v-if="tableState.schema.value.capabilities.scheduled_reports === true"
+                    type="button"
+                    :data-tabula-view-schedule="view.id"
+                    :title="translate(tableState.schema.value, plugin.t, 'scheduled_reports.label')"
+                    :aria-label="`${translate(tableState.schema.value, plugin.t, 'scheduled_reports.label')} ${view.name}`"
+                    class="inline-flex min-h-8 min-w-8 items-center justify-center border-s border-tabula-border text-tabula-muted hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-schedule', view.id)"
+                >
+                    <component :is="clockIcon" class="h-3.5 w-3.5" />
+                </button>
+
+                <button
+                    v-if="tableState.schema.value.capabilities.table_alerts === true"
+                    type="button"
+                    :data-tabula-view-alert="view.id"
+                    :title="translate(tableState.schema.value, plugin.t, 'alerts.label')"
+                    :aria-label="`${translate(tableState.schema.value, plugin.t, 'alerts.label')} ${view.name}`"
+                    class="inline-flex min-h-8 min-w-8 items-center justify-center border-s border-tabula-border text-tabula-muted hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-alerts', view.id)"
+                >
+                    <component :is="bellIcon" class="h-3.5 w-3.5" />
                 </button>
 
                 <button

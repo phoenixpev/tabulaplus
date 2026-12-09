@@ -130,6 +130,8 @@ function createDefaultCapabilities(): TableCapabilities {
         reorderable: false,
         shareable_snapshots: false,
         clipboard_copy: false,
+        scheduled_reports: false,
+        table_alerts: false,
     }
 }
 
@@ -623,6 +625,8 @@ export function createTablePayload(
         ...(schemaOverride?.reorder_config !== undefined
             ? { reorder_config: schemaOverride.reorder_config }
             : {}),
+        scheduled_reports: schemaOverride?.scheduled_reports ?? null,
+        alerts: schemaOverride?.alerts ?? null,
     }
 
     const data = overrides.data ?? overrides.rows ?? createDefaultRows()

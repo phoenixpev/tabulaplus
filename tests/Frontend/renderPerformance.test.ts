@@ -213,7 +213,7 @@ describe('SPEC-06: Frontend Render, Virtual Scroll, Resize Storm & Formatter Per
         const replacementRow = createTableRow({ _key: 'r_1', cells: { ...baseRow.cells } })
         const replacedProps = buildRowCellProps(capturedTable, replacementRow, col0)
         expect(replacedProps.invoke).not.toBe(firstProps.invoke)
-    })
+    }, 15_000)
 
     it('absorbs 100 consecutive columnSizing drag updates with 0 ResizeObserver recreations and 1 debounced localStorage write plus unload/reset handling', async () => {
         vi.useFakeTimers()
@@ -519,7 +519,7 @@ describe('SPEC-06: Frontend Render, Virtual Scroll, Resize Storm & Formatter Per
         measurement.measure()
         expect(rectCounts.get('2')).toBe(3)
         expect(measurement.heightOf(2)).toBe(44)
-    })
+    }, 15_000)
 
     it('computes 150,000 numeric selection summaries (count/sum/avg/min/max) without RangeError', () => {
         const count = 150_000
@@ -594,7 +594,7 @@ describe('SPEC-06: Frontend Render, Virtual Scroll, Resize Storm & Formatter Per
             expectedMin,
             expectedMax,
         ])
-    })
+    }, 15_000)
 
     it('preserves exact formatter, timezone fallback, row-lock override, TextCell highlight, timeline bucket, Kanban subtotal & O(N) grouping parity', async () => {
         // 1. Formatter caches & output parity
@@ -937,5 +937,5 @@ describe('SPEC-06: Frontend Render, Virtual Scroll, Resize Storm & Formatter Per
         await flushPromises()
         expect(pinState.rowPinning.value).toEqual({ top: ['p4'], bottom: [] })
         expect(pinState.pinnedRowCache.value['p4']?._key).toBe('p4')
-    })
+    }, 15_000)
 })

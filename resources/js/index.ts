@@ -141,3 +141,9 @@ export const TableRowContextMenu = defineAsyncComponent(
 export const TableCompareRowsModal = defineAsyncComponent(
     () => import('@tabula/components/TableCompareRowsModal.vue'),
 )
+export const TableScheduleModal = defineAsyncComponent(
+    () => import('@tabula/components/TableScheduleModal.vue'),
+)
+export const TableAlertsModal = defineAsyncComponent(
+    () => import('@tabula/components/TableAlertsModal.vue'),
+)

@@ -10,6 +10,9 @@ use Illuminate\Routing\Router;
 use Illuminate\Support\ServiceProvider;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\UndoTokenStore;
+use Tabula\Alerts\AlertEvaluator;
+use Tabula\Alerts\AlertManager;
+use Tabula\Automations\DeliveryChannelManager;
 use Tabula\Console\DiffComponentsCommand;
 use Tabula\Console\DoctorCommand;
 use Tabula\Console\ExportSchemaCommand;
@@ -21,6 +24,7 @@ use Tabula\Console\MakeTableCommand;
 use Tabula\Console\MakeTableComponentCommand;
 use Tabula\Console\MakeTableViewCommand;
 use Tabula\Console\PruneCommand;
+use Tabula\Console\RunAlertsCommand;
 use Tabula\Console\RunScheduledExportsCommand;
 use Tabula\Console\TableDiscoverer;
 use Tabula\Drivers\Preferences\PreferenceManager;
@@ -28,6 +32,7 @@ use Tabula\Drivers\State\StateManager;
 use Tabula\Events\TableQueryExecuted;
 use Tabula\Exports\ExportManager;
 use Tabula\Exports\ExportStatusManager;
+use Tabula\Exports\ScheduledExportManager;
 use Tabula\Imports\ImportExecutor;
 use Tabula\Imports\ImportPreviewService;
 use Tabula\Observability\Pulse\TablePerformanceRecorder;
@@ -106,6 +111,31 @@ final class TabulaServiceProvider extends ServiceProvider
         );
 
         $this->app->singleton(ExportStatusManager::class);
+
+        $this->app->singleton(
+            DeliveryChannelManager::class,
+            static fn (Container $app): DeliveryChannelManager => new DeliveryChannelManager($app->make(TabulaManager::class)),
+        );
+
+        $this->app->singleton(
+            ScheduledExportManager::class,
+            static fn (Container $app): ScheduledExportManager => new ScheduledExportManager($app->make(TabulaManager::class)),
+        );
+
+        $this->app->singleton(
+            AlertManager::class,
+            static fn (Container $app): AlertManager => new AlertManager($app->make(TabulaManager::class)),
+        );
+
+        $this->app->singleton(
+            AlertEvaluator::class,
+            static fn (Container $app): AlertEvaluator => new AlertEvaluator(
+                $app->make(AlertManager::class),
+                $app->make(DeliveryChannelManager::class),
+                $app->make(TableQueryEngine::class),
+                $app->make(TableRequestValidator::class),
+            ),
+        );
 
         $this->app->singleton(
             ImportPreviewService::class,
@@ -239,6 +269,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 GenerateFixturesCommand::class,
                 PruneCommand::class,
                 RunScheduledExportsCommand::class,
+                RunAlertsCommand::class,
             ]);
             $this->registerPublishables();
         }
@@ -283,6 +314,25 @@ final class TabulaServiceProvider extends ServiceProvider
         self::$publishGroups['tabula-migrations'] = $migrationPublishes;
 
         foreach ($migrationPublishes as $from => $to) {
+            self::$publishes[self::class][$from] = $to;
+        }
+
+        $automationMigrationStubs = [
+            'create_tabula_scheduled_exports_table.php.stub',
+            'create_tabula_table_alerts_table.php.stub',
+            'create_tabula_alert_runs_table.php.stub',
+        ];
+        $automationPublishes = [];
+
+        foreach ($automationMigrationStubs as $offset => $stub) {
+            $timestamp = date('Y_m_d_His', $baseTimestamp + 10 + $offset);
+            $targetFilename = str_replace('.php.stub', '.php', $stub);
+            $automationPublishes[__DIR__."/../database/migrations/{$stub}"] = $this->app->databasePath("migrations/{$timestamp}_{$targetFilename}");
+        }
+
+        self::$publishGroups['tabula-automations-migrations'] = $automationPublishes;
+
+        foreach ($automationPublishes as $from => $to) {
             self::$publishes[self::class][$from] = $to;
         }
 

@@ -1,5 +1,6 @@
 export type * from './state'
 export type * from './schema'
 export type * from './wire'
+export type * from './automations'
 export type * from './transport'
 export type * from './components'

@@ -7,6 +7,7 @@ namespace Tabula;
 use Closure;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
+use Tabula\Alerts\TableAlert;
 use Tabula\Exports\ScheduledExport;
 
 /**
@@ -30,6 +31,18 @@ class TabulaManager
 
     /** @var array<string, ScheduledExport> */
     private array $scheduledExports = [];
+
+    /** @var array<string, Closure> */
+    private array $scheduledExportDriverExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $alertDriverExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $deliveryChannelExtensions = [];
+
+    /** @var array<string, TableAlert> */
+    private array $registeredAlerts = [];
 
     public function __construct(
         private readonly Container $app,
@@ -113,6 +126,73 @@ class TabulaManager
     public function clearScheduledExports(): static
     {
         $this->scheduledExports = [];
+
+        return $this;
+    }
+
+    public function extendScheduledExportDriver(string $driver, Closure $callback): static
+    {
+        $this->scheduledExportDriverExtensions[$driver] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function scheduledExportDriverExtensions(): array
+    {
+        return $this->scheduledExportDriverExtensions;
+    }
+
+    public function extendAlertDriver(string $driver, Closure $callback): static
+    {
+        $this->alertDriverExtensions[$driver] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function alertDriverExtensions(): array
+    {
+        return $this->alertDriverExtensions;
+    }
+
+    public function extendDeliveryChannel(string $channel, Closure $callback): static
+    {
+        $this->deliveryChannelExtensions[$channel] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function deliveryChannelExtensions(): array
+    {
+        return $this->deliveryChannelExtensions;
+    }
+
+    public function registerAlert(TableAlert $alert): static
+    {
+        $this->registeredAlerts[$alert->getKey()] = $alert;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, TableAlert>
+     */
+    public function registeredAlerts(): array
+    {
+        return $this->registeredAlerts;
+    }
+
+    public function clearRegisteredAlerts(): static
+    {
+        $this->registeredAlerts = [];
 
         return $this;
     }
