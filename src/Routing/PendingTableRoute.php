@@ -254,6 +254,8 @@ final class PendingTableRoute
         $aiQueryUri = $baseUri === '' ? 'ai/query' : "{$baseUri}/ai/query";
         $aiSummarizeUri = $baseUri === '' ? 'ai/summarize' : "{$baseUri}/ai/summarize";
         $aiImportAssistUri = $baseUri === '' ? 'ai/import-assist' : "{$baseUri}/ai/import-assist";
+        $aiPromptsUri = $baseUri === '' ? 'ai/prompts' : "{$baseUri}/ai/prompts";
+        $aiPromptItemUri = "{$aiPromptsUri}/{promptId}";
         $scopedUri = $baseUri === '' ? 'scoped/{scope}' : "{$baseUri}/scoped/{scope}";
 
         $enabled = $this->resolveEnabledEndpoints();
@@ -288,6 +290,8 @@ final class PendingTableRoute
             $aiQueryUri,
             $aiSummarizeUri,
             $aiImportAssistUri,
+            $aiPromptsUri,
+            $aiPromptItemUri,
             $scopedUri,
             $getThrottle,
             $aiThrottle,
@@ -421,6 +425,30 @@ final class PendingTableRoute
                 $endpoints['ai.import_assist'] = (string) $aiImportAssistRoute->getName();
             }
 
+            if ($enabled['ai.prompts.index']) {
+                $aiPromptsIndexRoute = $this->router->get($aiPromptsUri, [TableAiController::class, 'listPrompts'])->name('ai.prompts.index');
+                $this->applyRouteOptions($aiPromptsIndexRoute, 'ai.prompts.index', $getThrottle, $aiThrottle);
+                $endpoints['ai.prompts.index'] = (string) $aiPromptsIndexRoute->getName();
+            }
+
+            if ($enabled['ai.prompts.store']) {
+                $aiPromptsStoreRoute = $this->router->post($aiPromptsUri, [TableAiController::class, 'storePrompt'])->name('ai.prompts.store');
+                $this->applyRouteOptions($aiPromptsStoreRoute, 'ai.prompts.store', $getThrottle, $aiThrottle);
+                $endpoints['ai.prompts.store'] = (string) $aiPromptsStoreRoute->getName();
+            }
+
+            if ($enabled['ai.prompts.update']) {
+                $aiPromptsUpdateRoute = $this->router->patch($aiPromptItemUri, [TableAiController::class, 'updatePrompt'])->name('ai.prompts.update');
+                $this->applyRouteOptions($aiPromptsUpdateRoute, 'ai.prompts.update', $getThrottle, $aiThrottle);
+                $endpoints['ai.prompts.update'] = (string) $aiPromptsUpdateRoute->getName();
+            }
+
+            if ($enabled['ai.prompts.destroy']) {
+                $aiPromptsDestroyRoute = $this->router->delete($aiPromptItemUri, [TableAiController::class, 'destroyPrompt'])->name('ai.prompts.destroy');
+                $this->applyRouteOptions($aiPromptsDestroyRoute, 'ai.prompts.destroy', $getThrottle, $aiThrottle);
+                $endpoints['ai.prompts.destroy'] = (string) $aiPromptsDestroyRoute->getName();
+            }
+
             $this->registerScopedRoutes($scopedUri, $enabled, $getThrottle, $aiThrottle, $endpoints);
         });
 
@@ -476,6 +504,10 @@ final class PendingTableRoute
             'scoped.ai.query' => ['post', "{$scopedUri}/ai/query", 'aiQuery'],
             'scoped.ai.summarize' => ['post', "{$scopedUri}/ai/summarize", 'aiSummarize'],
             'scoped.ai.import_assist' => ['post', "{$scopedUri}/ai/import-assist", 'aiImportAssist'],
+            'scoped.ai.prompts.index' => ['get', "{$scopedUri}/ai/prompts", 'aiPromptsIndex'],
+            'scoped.ai.prompts.store' => ['post', "{$scopedUri}/ai/prompts", 'aiPromptsStore'],
+            'scoped.ai.prompts.update' => ['patch', "{$scopedUri}/ai/prompts/{promptId}", 'aiPromptsUpdate'],
+            'scoped.ai.prompts.destroy' => ['delete', "{$scopedUri}/ai/prompts/{promptId}", 'aiPromptsDestroy'],
         ];
 
         foreach ($definitions as $key => [$method, $uri, $actionMethod]) {
@@ -519,6 +551,10 @@ final class PendingTableRoute
             'ai.query' => true,
             'ai.summarize' => true,
             'ai.import_assist' => true,
+            'ai.prompts.index' => true,
+            'ai.prompts.store' => true,
+            'ai.prompts.update' => true,
+            'ai.prompts.destroy' => true,
             'scoped.get' => true,
             'scoped.set' => true,
             'scoped.lock.release' => true,
@@ -538,6 +574,10 @@ final class PendingTableRoute
             'scoped.ai.query' => true,
             'scoped.ai.summarize' => true,
             'scoped.ai.import_assist' => true,
+            'scoped.ai.prompts.index' => true,
+            'scoped.ai.prompts.store' => true,
+            'scoped.ai.prompts.update' => true,
+            'scoped.ai.prompts.destroy' => true,
         ];
 
         if ($this->only !== null) {
@@ -567,9 +607,14 @@ final class PendingTableRoute
             $enabled['import.status'] = $importGroupEnabled || in_array('import.status', $this->only, true);
 
             $aiGroupEnabled = in_array('ai', $this->only, true);
+            $aiPromptsGroupEnabled = $aiGroupEnabled || in_array('ai.prompts', $this->only, true);
             $enabled['ai.query'] = $aiGroupEnabled || in_array('ai.query', $this->only, true);
             $enabled['ai.summarize'] = $aiGroupEnabled || in_array('ai.summarize', $this->only, true);
             $enabled['ai.import_assist'] = $aiGroupEnabled || in_array('ai.import_assist', $this->only, true);
+            $enabled['ai.prompts.index'] = $aiPromptsGroupEnabled || in_array('ai.prompts.index', $this->only, true);
+            $enabled['ai.prompts.store'] = $aiPromptsGroupEnabled || in_array('ai.prompts.store', $this->only, true);
+            $enabled['ai.prompts.update'] = $aiPromptsGroupEnabled || in_array('ai.prompts.update', $this->only, true);
+            $enabled['ai.prompts.destroy'] = $aiPromptsGroupEnabled || in_array('ai.prompts.destroy', $this->only, true);
 
             $scopedEnabled = in_array('scoped', $this->only, true);
             $scopedAiWildcard = in_array('scoped.ai.*', $this->only, true);
@@ -649,25 +694,48 @@ final class PendingTableRoute
             $enabled['scoped.import.status'] = false;
         }
 
-        foreach (['import.template', 'import.preview', 'import.errors', 'import.status', 'filter.options', 'row.details', 'ai.query', 'ai.summarize', 'ai.import_assist'] as $sub) {
+        foreach (['import.template', 'import.preview', 'import.errors', 'import.status', 'filter.options', 'row.details', 'ai.query', 'ai.summarize', 'ai.import_assist', 'ai.prompts.index', 'ai.prompts.store', 'ai.prompts.update', 'ai.prompts.destroy'] as $sub) {
             if (in_array($sub, $this->except, true)) {
                 $enabled[$sub] = false;
             }
+        }
+
+        if (in_array('ai.prompts', $this->except, true)) {
+            $enabled['ai.prompts.index'] = false;
+            $enabled['ai.prompts.store'] = false;
+            $enabled['ai.prompts.update'] = false;
+            $enabled['ai.prompts.destroy'] = false;
+            $enabled['scoped.ai.prompts.index'] = false;
+            $enabled['scoped.ai.prompts.store'] = false;
+            $enabled['scoped.ai.prompts.update'] = false;
+            $enabled['scoped.ai.prompts.destroy'] = false;
         }
 
         if (in_array('ai', $this->except, true)) {
             $enabled['ai.query'] = false;
             $enabled['ai.summarize'] = false;
             $enabled['ai.import_assist'] = false;
+            $enabled['ai.prompts.index'] = false;
+            $enabled['ai.prompts.store'] = false;
+            $enabled['ai.prompts.update'] = false;
+            $enabled['ai.prompts.destroy'] = false;
             $enabled['scoped.ai.query'] = false;
             $enabled['scoped.ai.summarize'] = false;
             $enabled['scoped.ai.import_assist'] = false;
+            $enabled['scoped.ai.prompts.index'] = false;
+            $enabled['scoped.ai.prompts.store'] = false;
+            $enabled['scoped.ai.prompts.update'] = false;
+            $enabled['scoped.ai.prompts.destroy'] = false;
         }
 
         if (in_array('scoped.ai.*', $this->except, true)) {
             $enabled['scoped.ai.query'] = false;
             $enabled['scoped.ai.summarize'] = false;
             $enabled['scoped.ai.import_assist'] = false;
+            $enabled['scoped.ai.prompts.index'] = false;
+            $enabled['scoped.ai.prompts.store'] = false;
+            $enabled['scoped.ai.prompts.update'] = false;
+            $enabled['scoped.ai.prompts.destroy'] = false;
         }
 
         if (in_array('scoped', $this->except, true)) {
@@ -756,7 +824,22 @@ final class PendingTableRoute
             }
         }
 
-        if (in_array($endpoint, ['ai.query', 'ai.summarize', 'ai.import_assist', 'scoped.ai.query', 'scoped.ai.summarize', 'scoped.ai.import_assist'], true)) {
+        if (in_array($endpoint, [
+            'ai.query',
+            'ai.summarize',
+            'ai.import_assist',
+            'ai.prompts.index',
+            'ai.prompts.store',
+            'ai.prompts.update',
+            'ai.prompts.destroy',
+            'scoped.ai.query',
+            'scoped.ai.summarize',
+            'scoped.ai.import_assist',
+            'scoped.ai.prompts.index',
+            'scoped.ai.prompts.store',
+            'scoped.ai.prompts.update',
+            'scoped.ai.prompts.destroy',
+        ], true)) {
             $throttle = $aiThrottle ?? $this->resolveConfiguredThrottle('tabula.routing.ai_throttle', '20,1');
 
             if ($throttle !== null) {

@@ -2,7 +2,11 @@ import type { TableHttpClient, TableHttpRequest, TableHttpResponse } from '../ty
 import type { ActionDownloadResponse, TabulaErrorPayload } from '../types/wire'
 import { extractXsrfToken } from '../utils/http'
 import { isSameOriginSafeUrl } from '../utils/url'
-import { TableHttpError } from './types'
+import {
+    parseAiTokenBudgetScope,
+    parsePositiveFiniteNumber,
+    TableHttpError,
+} from './types'
 
 function extractDownloadFilename(disposition: string | null): string | null {
     if (!disposition) {
@@ -33,6 +37,17 @@ function isErrorPayload(value: unknown): value is TabulaErrorPayload {
 
 function readOptionalNonEmptyString(value: unknown): string | null {
     return typeof value === 'string' && value.trim() !== '' ? value : null
+}
+
+function parseRetryAfterHeader(headerValue: string | null): number | null {
+    if (headerValue === null) {
+        return null
+    }
+    const trimmed = headerValue.trim()
+    if (!/^\d+(?:\.\d+)?$/.test(trimmed)) {
+        return null
+    }
+    return parsePositiveFiniteNumber(Number(trimmed))
 }
 
 function normalizeErrorFieldMap(raw: unknown): Record<string, string[]> {
@@ -148,6 +163,11 @@ export function createDefaultHttpClient(): TableHttpClient {
                 const model = readOptionalNonEmptyString(typedPayload?.model)
                 const reason = readOptionalNonEmptyString(typedPayload?.reason)
                 const detail = readOptionalNonEmptyString(typedPayload?.detail)
+                const retryAfter =
+                    parsePositiveFiniteNumber(typedPayload?.retry_after) ??
+                    parseRetryAfterHeader(response.headers.get('retry-after'))
+                const resetAt = readOptionalNonEmptyString(typedPayload?.reset_at)
+                const budgetScope = parseAiTokenBudgetScope(typedPayload?.scope)
 
                 throw new TableHttpError({
                     message,
@@ -159,6 +179,9 @@ export function createDefaultHttpClient(): TableHttpClient {
                     model,
                     reason,
                     detail,
+                    retryAfter,
+                    resetAt,
+                    budgetScope,
                 })
             }
 

@@ -263,7 +263,81 @@ $config->ai(static function (AiConfig $ai): void {
 - **Copyable Executive Brief & Shareable Snapshot Link (`AiConfig::copyableBrief()`):** When `summarize(true)` and `copyableBrief(true)` are enabled, `<TableAiSummaryDrawer>` renders **Copy for Slack** (Slack `mrkdwn`), **Copy for Email** (dual-MIME `text/html` + `text/plain` via `ClipboardItem`), and **Copy as Markdown** (GFM) actions formatted client-side from the frozen summary and `summaryQueryState` (`resources/js/utils/aiBriefFormatter.ts`) with zero extra backend endpoints or migrations. When `shareableSnapshots()` is also enabled and authorized (and the snapshot store is available), users can toggle **Include shareable snapshot link** (defaulting from `defaultIncludeSnapshot`) to mint and attach a frozen `?snapshot=<ulid>` URL (`source: 'ai_brief'`), with a manual fallback preview if the browser blocks clipboard writes. Setting `auditCopies: true` emits a fire-and-forget `audit_ai_brief_copy` (`POST {uri}/set`) beacon that dispatches `Tabula\Events\TableAiBriefCopied`.
 - **Smart import mapping (`POST {uri}/ai/import-assist`):** Analyzes uploaded CSV/XLSX headers against `ImportColumn` definitions (without sending cell values unless `allowImportSampleValues(true)` is opted in). Inside `<TableImportModal>`, `<TableAiImportSuggestions>` displays confidence-scored header mappings, normalization hints (`trim`, `lowercase`, `uppercase`, `date_format`, `currency_strip`, `boolean_map`, `enum_map`, `custom`), and one-click application to the column mapping state.
 
-> **Security, Events & Testing:** See [AI Assistant Privacy & Proposal Validation](09-security-datasources-cli-and-testing.md#ai-assistant-privacy--proposal-validation) and [Testing AI Tables (`Tabula::fakeAi()`)](09-security-datasources-cli-and-testing.md#testing-ai-tables-tabulafakeai).
+### Opt-In AI Prompt Library & Parameterized Shortcuts (`AiConfig::promptLibrary()` / `prompts()`)
+
+Disabled by default (unless `promptLibrary(true)`, `prompts([...])`, or `promptLibraryStore(...)` is configured, and force-disabled via `promptLibrary(false)`), the AI Prompt Library lets teams expose curated code-defined shortcuts (`AiPromptTemplate`) or user/team persisted prompts (`AiPromptLibraryStore`) with typed `{param_key}` placeholders (`string`, `number`, `date`, `enum` / `select`, and actor-safe `optionsFromFilter()`):
+
+```php
+use Tabula\Ai\AiConfig;
+use Tabula\Ai\Prompts\AiPromptParameter;
+use Tabula\Ai\Prompts\AiPromptTemplate;
+
+$config->ai(
+    AiConfig::make()
+        ->query(true)
+        ->summarize(true)
+        ->promptLibrary(true)        // Opt-in saved library; omit for code-only zero-migration templates
+        ->promptLibraryStore('cache') // Or set TABULA_AI_PROMPT_LIBRARY_DRIVER=database|cache (defaults to 'null')
+        ->allowSharedPrompts(true)   // Opt-in team sharing (default: false)
+        ->manageSharedPrompts(fn ($user): bool => (bool) ($user?->isAdmin() ?? false))
+        ->maxSavedPrompts(25)
+        ->prompts([
+            AiPromptTemplate::make('orders_by_status_customer', 'Orders by Status & Customer')
+                ->category('Sales')
+                ->pinned(true)
+                ->template('Show {status} orders for {customer} over {amount}')
+                ->parameters([
+                    AiPromptParameter::fromFilter('status', 'Status')->default('paid'),
+                    AiPromptParameter::string('customer', 'Customer')->maxLength(80),
+                    AiPromptParameter::number('amount', 'Minimum Amount')->min(0)->default(5000),
+                ])
+                ->visible(fn ($user): bool => $user !== null),
+        ]),
+);
+```
+
+- **Code-only zero-migration mode:** Declaring `$ai->prompts([...])` alone enables read-only code templates (`can_save: false`, `can_share: false`) with zero storage I/O and zero migrations.
+- **Pluggable persistence (`AiPromptLibraryStore`):** Built-in drivers are `'null'` (default), `'array'`, `'cache'`, and optional `'database'` (publishable under `--tag=tabula-ai-prompt-library-migrations`), or register custom drivers via `Tabula::extendAiPromptLibraryStore()`.
+- **Lazy UX & Command Palette (`⌘K`):** Prompts are fetched on demand via `GET {uri}/ai/prompts` when opening `<TableAiAssistantBar>` or `<TableCommandPalette>`, and rendered prompts always pass through `AiPromptInterpolator` (single-pass non-recursive substitution + `maxPromptLength` enforcement) and standard human-confirmed `/ai/query` or `/ai/summarize` pipelines.
+
+### Opt-In Token Budgets & Usage Metering (`AiTokenBudgetConfig`)
+
+AI token budgets are **strictly opt-in** (`tabula.ai.token_budgets.enabled` defaults to `false`). When disabled, Tabula performs zero budget store reads/writes and adds zero UI chrome on `200 OK` responses. Enable budgets globally via `.env` (`TABULA_AI_TOKEN_BUDGETS_ENABLED=true`) or per table via `$ai->tokenBudget(...)` across four calendar-aligned windows (`user_daily`, `user_monthly`, `tenant_daily`, `tenant_monthly`):
+
+```php
+use Illuminate\Http\Request;
+use Tabula\Ai\AiConfig;
+use Tabula\Ai\AiTokenBudgetConfig;
+use Tabula\Tabula;
+
+// Optional global tenant resolver (e.g., in AppServiceProvider::boot):
+Tabula::resolveTenantUsing(fn (Request $request): ?string => $request->user()?->current_team_id);
+
+// Inside AbstractTable::configure(TableConfig $config):
+$config->ai(static function (AiConfig $ai): void {
+    $ai->tokenBudget(
+        AiTokenBudgetConfig::make()
+            ->userDaily(50_000)
+            ->userMonthly(500_000)
+            ->tenantDaily(250_000)
+            ->tenantMonthly(2_500_000)
+            ->warningThreshold(80)
+            ->weighted(input: 1.0, output: 1.0, thought: 1.0, cached: 0.25)
+            ->store('cache') // 'cache' (default, zero migrations), 'database', 'array', 'null', or custom
+            ->timezone('UTC')
+            ->reserveEstimatedTokens(enabled: true, minReserveTokens: 256, reservationTtlSeconds: 120)
+            ->charsPerToken(4)
+            ->missingTenantBehavior('reject')
+    );
+});
+```
+
+- Pass `->tokenBudget(false)` (or a `Closure(Request): (AiTokenBudgetConfig|bool|null)`) to exempt a table or assign plan-specific caps per user/request.
+- **Tenant resolution precedence:** `AiConfig::tenantResolver()` → `Tabula::resolveTenantUsing()` → `config('tabula.ai.token_budgets.tenant_resolver')` → `PreferenceManager::resolveTenantScope()` (`tabula.preferences.drivers.database.scope_resolver`).
+- **Atomic reserve & reconcile lifecycle:** Before calling the `TableAiDriver`, `AiTokenBudgetEnforcer` estimates input tokens (`AiTokenEstimator`), runs an all-or-nothing pre-flight `reserve()` across applicable windows (`AiTokenBudgetStore` using atomic cache locks in `'cache'` or `SELECT ... FOR UPDATE` row locks in `'database'`), and reconciles actual driver `AiTokenUsage` (or byte-length fallback estimates with `estimated: true` when a driver omits usage) in `reconcile()`. Failed upstream calls release the reservation without billing, and response-cache hits bypass driver calls and token charges.
+- **Custom stores & `429` UX:** Register custom backends via `Tabula::extendAiTokenBudgetStore('redis', fn ($app, array $cfg) => ...)` implementing `Tabula\Contracts\AiTokenBudgetStore`. Breached limits throw `AiTokenBudgetExceededException` (HTTP `429`, `code: 'ai_token_budget_exceeded'`, `Retry-After` header, `scope`, `reset_at`, `retry_after`), rendered by `<TableAiAssistantBar>`, `<TableAiSummaryDrawer>`, and `<TableAiImportSuggestions>` as localized budget-reset alerts with `data-tabula-ai-budget-exceeded="<scope>"`.
+
+> **Security, Events & Testing:** See [AI Assistant Privacy & Proposal Validation](09-security-datasources-cli-and-testing.md#ai-assistant-privacy--proposal-validation), [Observability & Laravel Pulse](09-security-datasources-cli-and-testing.md#observability--laravel-pulse), and [Testing AI Tables (`Tabula::fakeAi()`)](09-security-datasources-cli-and-testing.md#testing-ai-tables-tabulafakeai).
 
 ---
 

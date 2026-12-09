@@ -1010,6 +1010,68 @@ final class GeminiAiDriverTest extends TestCase
         $this->assertStringNotContainsString('"current_state":[]', $secondUser);
     }
 
+    public function test_extract_usage_parses_thought_and_cached_tokens_and_includes_thoughts_in_total_fallback(): void
+    {
+        Http::fakeSequence()
+            ->push([
+                'candidates' => [[
+                    'finishReason' => 'STOP',
+                    'content' => ['parts' => [[
+                        'text' => json_encode([
+                            'proposed_state' => ['filters' => ['status' => 'paid']],
+                            'explanation' => 'Paid orders.',
+                            'confidence' => 0.9,
+                            'ambiguities' => [],
+                        ], JSON_THROW_ON_ERROR),
+                    ]]],
+                ]],
+                'usageMetadata' => [
+                    'promptTokenCount' => 150,
+                    'candidatesTokenCount' => 40,
+                    'thoughtsTokenCount' => 60,
+                    'cachedContentTokenCount' => 80,
+                    'totalTokenCount' => 250,
+                ],
+            ], 200)
+            ->push([
+                'candidates' => [[
+                    'finishReason' => 'STOP',
+                    'content' => ['parts' => [[
+                        'text' => json_encode([
+                            'proposed_state' => ['filters' => ['status' => 'pending']],
+                            'explanation' => 'Pending orders.',
+                            'confidence' => 0.85,
+                            'ambiguities' => [],
+                        ], JSON_THROW_ON_ERROR),
+                    ]]],
+                ]],
+                'usageMetadata' => [
+                    'promptTokenCount' => 100,
+                    'candidatesTokenCount' => 30,
+                    'thoughtsTokenCount' => 20,
+                    'cachedContentTokenCount' => 50,
+                ],
+            ], 200);
+
+        $driver = new GeminiAiDriver(apiKey: 'secret-usage-key');
+
+        $first = $driver->translateQuery($this->makeQueryRequest());
+        $this->assertNotNull($first->usage);
+        $this->assertSame(150, $first->usage->inputTokens);
+        $this->assertSame(40, $first->usage->outputTokens);
+        $this->assertSame(60, $first->usage->thoughtTokens);
+        $this->assertSame(80, $first->usage->cachedTokens);
+        $this->assertSame(250, $first->usage->totalTokens);
+
+        $second = $driver->translateQuery($this->makeQueryRequest());
+        $this->assertNotNull($second->usage);
+        $this->assertSame(100, $second->usage->inputTokens);
+        $this->assertSame(30, $second->usage->outputTokens);
+        $this->assertSame(20, $second->usage->thoughtTokens);
+        $this->assertSame(50, $second->usage->cachedTokens);
+        $this->assertSame(150, $second->usage->totalTokens);
+    }
+
     private function makeSchema(): AiTableSchema
     {
         return new AiTableSchema(

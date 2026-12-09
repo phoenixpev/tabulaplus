@@ -1591,6 +1591,7 @@ export function useServerTable<
     const ai = useTableAi({
         schema,
         endpoints,
+        schemaHash,
         queryState: readonlyQueryState,
         httpClient,
         applyQueryState: applyAiStatePatch,
