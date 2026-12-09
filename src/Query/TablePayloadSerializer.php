@@ -535,6 +535,8 @@ final class TablePayloadSerializer
                     'ai_import_assist' => false,
                     'ai_multi_turn' => false,
                     'ai_multi_language' => false,
+                    'ai_outlier_investigation' => false,
+                    'ai_what_if_simulation' => false,
                 ]);
             }
 
@@ -702,6 +704,8 @@ final class TablePayloadSerializer
             'ai_query' => null,
             'ai_summarize' => null,
             'ai_import_assist' => null,
+            'ai_investigate' => null,
+            'ai_what_if' => null,
         ];
 
         return $payload;
@@ -934,6 +938,8 @@ final class TablePayloadSerializer
         $aiImportAssistEnabled = false;
         $aiMultiTurnEnabled = false;
         $aiMultiLanguageEnabled = false;
+        $aiOutlierInvestigationEnabled = false;
+        $aiWhatIfEnabled = false;
         $aiSchema = null;
 
         if ($aiConfig instanceof AiConfig) {
@@ -941,14 +947,17 @@ final class TablePayloadSerializer
             $aiSummarizeEnabled = $aiConfig->allowsSummarize() && PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request);
             $aiImportAssistEnabled = $importsEnabled && $aiConfig->allowsImportAssist() && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
             $aiMultiTurnEnabled = $aiQueryEnabled && $aiConfig->allowsMultiTurn();
+            $aiOutlierInvestigationEnabled = $aiConfig->allowsOutlierInvestigation() && PolicyResolver::authorizeAi($aiConfig, 'outlier_investigation', $table, $config, $request);
+            $aiWhatIfEnabled = $aiConfig->allowsWhatIfSimulation() && PolicyResolver::authorizeAi($aiConfig, 'what_if_simulation', $table, $config, $request);
 
-            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled) {
+            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled || $aiOutlierInvestigationEnabled || $aiWhatIfEnabled) {
                 $aiMultiLanguageEnabled = $aiConfig->allowsMultiLanguage();
                 $aiSchema = [
                     'query' => $aiQueryEnabled,
                     'summarize' => $aiSummarizeEnabled,
                     'import_assist' => $aiImportAssistEnabled,
                     'multi_language' => $aiMultiLanguageEnabled,
+                    'outlier_investigation' => $aiOutlierInvestigationEnabled,
                     'max_prompt_length' => $aiConfig->getMaxPromptLength(),
                     'merge_mode' => $aiConfig->getMergeMode(),
                     'example_prompts' => $aiConfig->getExamplePrompts(),
@@ -959,6 +968,11 @@ final class TablePayloadSerializer
 
                 if ($aiMultiLanguageEnabled) {
                     $aiSchema['response_locale_mode'] = $aiConfig->getResponseLocaleMode();
+                }
+
+                if ($aiWhatIfEnabled) {
+                    $aiSchema['what_if_simulation'] = true;
+                    $aiSchema['what_if_example_prompts'] = $aiConfig->getWhatIfSimulationExamplePrompts();
                 }
             }
         }
@@ -1083,6 +1097,8 @@ final class TablePayloadSerializer
                 'ai_import_assist' => $aiImportAssistEnabled,
                 'ai_multi_turn' => $aiMultiTurnEnabled,
                 'ai_multi_language' => $aiMultiLanguageEnabled,
+                'ai_outlier_investigation' => $aiOutlierInvestigationEnabled,
+                'ai_what_if_simulation' => $aiWhatIfEnabled,
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',

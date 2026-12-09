@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
@@ -16,6 +16,10 @@ import type {
     UseServerTableReturn,
 } from '../types/components'
 import type { AiProposedChip } from '../types/wire'
+
+const TableAiOutlierCards = defineAsyncComponent(
+    () => import('@tabula/components/TableAiOutlierCards.vue'),
+)
 
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
@@ -88,7 +92,13 @@ const examplePrompts = computed<readonly string[]>(
     () => props.table.schema.value.ai?.example_prompts ?? [],
 )
 
+const canQuery = computed<boolean>(() => props.table.ai.canQuery.value)
+const canInvestigateOutliers = computed<boolean>(
+    () => props.table.ai.canInvestigateOutliers.value,
+)
 const isLoading = computed<boolean>(() => props.table.ai.queryStatus.value === 'loading')
+const isOutlierLoading = computed<boolean>(() => props.table.ai.outlierStatus.value === 'loading')
+const isAnyLoading = computed<boolean>(() => isLoading.value || isOutlierLoading.value)
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
 
@@ -193,18 +203,36 @@ const liveAnnouncement = computed<string>(() => {
         return threadNotice.value
     }
     const status = props.table.ai.queryStatus.value
+    const outlierStatus = props.table.ai.outlierStatus.value
     const s = props.table.schema.value
     if (status === 'loading') {
         return translate(s, plugin.t, 'ai.loading_query')
+    }
+    if (outlierStatus === 'loading') {
+        return translate(s, plugin.t, 'ai.investigate_outliers_loading')
     }
     if (status === 'proposal' && activeProposal.value !== null) {
         return activeProposal.value.explanation
     }
     if (status === 'applied') {
+        if (
+            props.table.ai.activeOutlierCardId.value !== null &&
+            props.table.ai.lastAppliedExplanation.value
+        ) {
+            return translate(s, plugin.t, 'ai.investigate_outliers_inspecting_notice', {
+                title: props.table.ai.lastAppliedExplanation.value,
+            })
+        }
         return translate(s, plugin.t, 'ai.applied_notice')
     }
     if (status === 'error' && props.table.ai.queryError.value) {
         return props.table.ai.queryError.value
+    }
+    if (outlierStatus === 'error' && props.table.ai.outlierError.value) {
+        return props.table.ai.outlierError.value
+    }
+    if (outlierStatus === 'ready' && props.table.ai.outlierInvestigation.value !== null) {
+        return props.table.ai.outlierInvestigation.value.summary
     }
     return ''
 })
@@ -243,11 +271,28 @@ function onPromptInput(event: Event): void {
 }
 
 function onSubmit(): void {
-    if (localPrompt.value.trim() === '' || isLoading.value) {
+    if (canQuery.value) {
+        if (localPrompt.value.trim() === '' || isLoading.value) {
+            return
+        }
+        threadNotice.value = null
+        void props.table.ai.submitAiQuery(localPrompt.value)
+        return
+    }
+    if (canInvestigateOutliers.value && !isOutlierLoading.value) {
+        threadNotice.value = null
+        const trimmed = localPrompt.value.trim()
+        void props.table.ai.requestOutlierInvestigation(trimmed === '' ? null : trimmed)
+    }
+}
+
+function onInvestigateOutliers(): void {
+    if (!canInvestigateOutliers.value || isOutlierLoading.value) {
         return
     }
     threadNotice.value = null
-    void props.table.ai.submitAiQuery(localPrompt.value)
+    const trimmed = localPrompt.value.trim()
+    void props.table.ai.requestOutlierInvestigation(trimmed === '' ? null : trimmed)
 }
 
 function onSelectExample(example: string): void {
@@ -256,7 +301,13 @@ function onSelectExample(example: string): void {
     localPrompt.value = clamped
     threadNotice.value = null
     props.table.ai.setPrompt(clamped)
-    void props.table.ai.submitAiQuery(clamped)
+    if (canQuery.value) {
+        void props.table.ai.submitAiQuery(clamped)
+        return
+    }
+    if (canInvestigateOutliers.value && !isOutlierLoading.value) {
+        void props.table.ai.requestOutlierInvestigation(clamped)
+    }
 }
 
 function onRefine(): void {
@@ -298,6 +349,9 @@ function onClose(): void {
     if (isLoading.value || props.table.ai.queryStatus.value === 'proposal') {
         props.table.ai.discardAiProposal()
     }
+    if (isOutlierLoading.value) {
+        props.table.ai.cancelAiRequests()
+    }
     emit('close')
 }
 </script>
@@ -306,7 +360,13 @@ function onClose(): void {
     <div
         v-if="props.open"
         role="region"
-        :aria-label="translate(props.table.schema.value, plugin.t, 'ai.ask_label')"
+        :aria-label="
+            translate(
+                props.table.schema.value,
+                plugin.t,
+                canQuery ? 'ai.ask_label' : 'ai.investigate_outliers_label',
+            )
+        "
         data-tabula-ai-assistant-bar
         data-tabula-no-print
         class="border-b border-tabula-border bg-tabula-surface-subtle/60 px-4 py-3 text-start text-tabula-text sm:px-5"
@@ -336,8 +396,22 @@ function onClose(): void {
                     data-tabula-ai-prompt-input
                     :value="localPrompt"
                     :maxlength="maxPromptLength"
-                    :placeholder="promptPlaceholder"
-                    :aria-label="translate(props.table.schema.value, plugin.t, 'ai.ask_label')"
+                    :placeholder="
+                        canQuery
+                            ? promptPlaceholder
+                            : translate(
+                                  props.table.schema.value,
+                                  plugin.t,
+                                  'ai.summary_focus_placeholder',
+                              )
+                    "
+                    :aria-label="
+                        translate(
+                            props.table.schema.value,
+                            plugin.t,
+                            canQuery ? 'ai.ask_label' : 'ai.investigate_outliers_label',
+                        )
+                    "
                     class="min-h-9 w-full rounded-md border border-tabula-border bg-tabula-surface ps-9 pe-16 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-0"
                     @input="onPromptInput"
                 />
@@ -350,7 +424,7 @@ function onClose(): void {
             </div>
 
             <button
-                v-if="isLoading"
+                v-if="isAnyLoading"
                 type="button"
                 data-tabula-ai-cancel
                 class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
@@ -359,7 +433,7 @@ function onClose(): void {
                 {{ translate(props.table.schema.value, plugin.t, 'ai.cancel') }}
             </button>
             <button
-                v-else
+                v-else-if="canQuery"
                 type="submit"
                 data-tabula-ai-submit
                 :disabled="localPrompt.trim() === ''"
@@ -367,6 +441,26 @@ function onClose(): void {
             >
                 <component :is="sparklesIcon" class="h-3.5 w-3.5" />
                 <span>{{ translate(props.table.schema.value, plugin.t, 'ai.submit') }}</span>
+            </button>
+
+            <button
+                v-if="canInvestigateOutliers"
+                type="button"
+                data-tabula-ai-investigate-outliers
+                :disabled="isOutlierLoading"
+                class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                @click="onInvestigateOutliers"
+            >
+                <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                <span>
+                    {{
+                        translate(
+                            props.table.schema.value,
+                            plugin.t,
+                            'ai.investigate_outliers_label',
+                        )
+                    }}
+                </span>
             </button>
 
             <button
@@ -660,18 +754,36 @@ function onClose(): void {
             class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-tabula-border bg-tabula-surface px-3 py-2 text-xs"
         >
             <div class="min-w-0 flex-1">
-                <span class="font-medium text-tabula-text">
-                    {{ translate(props.table.schema.value, plugin.t, 'ai.applied_notice') }}
-                </span>
-                <bdi
-                    v-if="props.table.ai.lastAppliedExplanation.value"
-                    data-tabula-ai-applied-explanation
-                    :lang="appliedTextMeta.lang"
-                    :dir="appliedTextMeta.dir"
-                    class="ms-2 text-tabula-muted"
+                <span
+                    v-if="
+                        props.table.ai.activeOutlierCardId.value !== null &&
+                        props.table.ai.lastAppliedExplanation.value
+                    "
+                    class="font-medium text-tabula-text"
                 >
-                    {{ props.table.ai.lastAppliedExplanation.value }}
-                </bdi>
+                    {{
+                        translate(
+                            props.table.schema.value,
+                            plugin.t,
+                            'ai.investigate_outliers_inspecting_notice',
+                            { title: props.table.ai.lastAppliedExplanation.value },
+                        )
+                    }}
+                </span>
+                <template v-else>
+                    <span class="font-medium text-tabula-text">
+                        {{ translate(props.table.schema.value, plugin.t, 'ai.applied_notice') }}
+                    </span>
+                    <bdi
+                        v-if="props.table.ai.lastAppliedExplanation.value"
+                        data-tabula-ai-applied-explanation
+                        :lang="appliedTextMeta.lang"
+                        :dir="appliedTextMeta.dir"
+                        class="ms-2 text-tabula-muted"
+                    >
+                        {{ props.table.ai.lastAppliedExplanation.value }}
+                    </bdi>
+                </template>
             </div>
             <button
                 type="button"
@@ -683,5 +795,12 @@ function onClose(): void {
                 <span>{{ translate(props.table.schema.value, plugin.t, 'ai.undo') }}</span>
             </button>
         </div>
+
+        <TableAiOutlierCards
+            v-if="canInvestigateOutliers && props.table.ai.outlierStatus.value !== 'idle'"
+            :table="props.table"
+            :ui="props.ui"
+            @inspect="props.table.ai.applyOutlierCard($event)"
+        />
     </div>
 </template>

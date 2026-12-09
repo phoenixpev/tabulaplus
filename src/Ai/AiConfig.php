@@ -33,6 +33,10 @@ class AiConfig
 
     protected int $maxTurns = self::DEFAULT_MAX_TURNS;
 
+    protected bool $outlierInvestigation = false;
+
+    protected bool $whatIfSimulation = false;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -42,6 +46,10 @@ class AiConfig
     protected bool|Closure|null $authorizeSummarize = null;
 
     protected bool|Closure|null $authorizeImportAssist = null;
+
+    protected bool|Closure|null $authorizeOutlierInvestigation = null;
+
+    protected bool|Closure|null $authorizeWhatIfSimulation = null;
 
     protected ?string $throttle = null;
 
@@ -59,10 +67,35 @@ class AiConfig
 
     protected bool $explicitSummaryCacheTtlSeconds = false;
 
+    protected int $outlierCacheTtlSeconds = 120;
+
+    protected bool $explicitOutlierCacheTtlSeconds = false;
+
+    protected int $outlierMaxProfiledColumns = 12;
+
+    protected int $outlierMaxCards = 3;
+
+    protected int $outlierRowScanCap = 10000;
+
+    protected float $outlierSigmaThreshold = 2.5;
+
+    protected ?int $outlierMaxExecutionMs = null;
+
+    protected int $whatIfSimulationCacheTtlSeconds = 120;
+
+    protected bool $explicitWhatIfSimulationCacheTtlSeconds = false;
+
+    protected int $whatIfSimulationMaxRows = 25_000;
+
+    protected int $whatIfSimulationMaxGroups = 25;
+
     protected ?string $cacheStore = null;
 
     /** @var list<string> */
     protected array $excludedColumns = [];
+
+    /** @var list<string> */
+    protected array $whatIfSimulationExcludedColumns = [];
 
     /** @var list<string> */
     protected array $excludedFilters = [];
@@ -83,6 +116,9 @@ class AiConfig
 
     /** @var list<string> */
     protected array $examplePrompts = [];
+
+    /** @var list<string> */
+    protected array $whatIfSimulationExamplePrompts = [];
 
     protected ?string $systemContext = null;
 
@@ -124,6 +160,26 @@ class AiConfig
             $summaryTtl = $repo->get('tabula.ai.summary_cache_ttl_seconds', 120);
             if (is_numeric($summaryTtl)) {
                 $this->summaryCacheTtlSeconds = max(0, (int) $summaryTtl);
+            }
+
+            $outlierTtl = $repo->get('tabula.ai.outlier_cache_ttl_seconds', 120);
+            if (is_numeric($outlierTtl)) {
+                $this->outlierCacheTtlSeconds = max(0, (int) $outlierTtl);
+            }
+
+            $outlierMaxMs = $repo->get('tabula.ai.outlier_max_execution_ms', 3000);
+            if (is_numeric($outlierMaxMs) && (int) $outlierMaxMs > 0) {
+                $this->outlierMaxExecutionMs = max(250, min(15000, (int) $outlierMaxMs));
+            }
+
+            $whatIfTtl = $repo->get('tabula.ai.what_if_cache_ttl_seconds', 120);
+            if (is_numeric($whatIfTtl)) {
+                $this->whatIfSimulationCacheTtlSeconds = max(0, (int) $whatIfTtl);
+            }
+
+            $whatIfMaxRows = $repo->get('tabula.ai.what_if_max_rows', 25_000);
+            if (is_numeric($whatIfMaxRows)) {
+                $this->whatIfSimulationMaxRows = max(100, min(100_000, (int) $whatIfMaxRows));
             }
 
             $store = $repo->get('tabula.ai.cache_store');
@@ -203,6 +259,20 @@ class AiConfig
         return $this;
     }
 
+    public function outlierInvestigation(bool $enabled = true): static
+    {
+        $this->outlierInvestigation = $enabled;
+
+        return $this;
+    }
+
+    public function whatIfSimulation(bool $enabled = true): static
+    {
+        $this->whatIfSimulation = $enabled;
+
+        return $this;
+    }
+
     public function authorize(bool|Closure $callback): static
     {
         $this->authorize = $callback;
@@ -228,6 +298,20 @@ class AiConfig
     public function authorizeImportAssist(bool|Closure $callback): static
     {
         $this->authorizeImportAssist = $callback;
+
+        return $this;
+    }
+
+    public function authorizeOutlierInvestigation(bool|Closure $callback): static
+    {
+        $this->authorizeOutlierInvestigation = $callback;
+
+        return $this;
+    }
+
+    public function authorizeWhatIfSimulation(bool|Closure $callback): static
+    {
+        $this->authorizeWhatIfSimulation = $callback;
 
         return $this;
     }
@@ -276,6 +360,71 @@ class AiConfig
         return $this;
     }
 
+    public function outlierCacheTtlSeconds(int $seconds): static
+    {
+        $this->outlierCacheTtlSeconds = max(0, $seconds);
+        $this->explicitOutlierCacheTtlSeconds = true;
+
+        return $this;
+    }
+
+    public function outlierMaxProfiledColumns(int $max): static
+    {
+        $this->outlierMaxProfiledColumns = max(1, min(20, $max));
+
+        return $this;
+    }
+
+    public function outlierMaxCards(int $max): static
+    {
+        $this->outlierMaxCards = max(1, min(5, $max));
+
+        return $this;
+    }
+
+    public function outlierRowScanCap(int $rows): static
+    {
+        $this->outlierRowScanCap = max(100, min(50000, $rows));
+
+        return $this;
+    }
+
+    public function outlierSigmaThreshold(float $sigma): static
+    {
+        $this->outlierSigmaThreshold = max(1.5, min(5.0, $sigma));
+
+        return $this;
+    }
+
+    public function outlierMaxExecutionMs(?int $ms): static
+    {
+        $this->outlierMaxExecutionMs = $ms !== null ? max(250, min(15000, $ms)) : null;
+
+        return $this;
+    }
+
+    public function whatIfSimulationCacheTtlSeconds(int $seconds): static
+    {
+        $this->whatIfSimulationCacheTtlSeconds = max(0, $seconds);
+        $this->explicitWhatIfSimulationCacheTtlSeconds = true;
+
+        return $this;
+    }
+
+    public function whatIfSimulationMaxRows(int $maxRows): static
+    {
+        $this->whatIfSimulationMaxRows = max(100, min(100_000, $maxRows));
+
+        return $this;
+    }
+
+    public function whatIfSimulationMaxGroups(int $maxGroups): static
+    {
+        $this->whatIfSimulationMaxGroups = max(5, min(100, $maxGroups));
+
+        return $this;
+    }
+
     public function cacheStore(?string $store): static
     {
         $this->cacheStore = is_string($store) && trim($store) !== '' ? trim($store) : null;
@@ -288,10 +437,17 @@ class AiConfig
      */
     public function excludeColumns(array $keys): static
     {
-        $this->excludedColumns = array_values(array_unique(array_filter(
-            array_map('strval', $keys),
-            static fn (string $k): bool => $k !== '',
-        )));
+        $this->excludedColumns = $this->sanitizeKeyList($keys);
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>  $keys
+     */
+    public function whatIfSimulationExcludeColumns(array $keys): static
+    {
+        $this->whatIfSimulationExcludedColumns = $this->sanitizeKeyList($keys);
 
         return $this;
     }
@@ -301,10 +457,7 @@ class AiConfig
      */
     public function excludeFilters(array $keys): static
     {
-        $this->excludedFilters = array_values(array_unique(array_filter(
-            array_map('strval', $keys),
-            static fn (string $k): bool => $k !== '',
-        )));
+        $this->excludedFilters = $this->sanitizeKeyList($keys);
 
         return $this;
     }
@@ -360,27 +513,17 @@ class AiConfig
      */
     public function examplePrompts(array $prompts): static
     {
-        $sanitized = [];
+        $this->examplePrompts = $this->sanitizePromptList($prompts);
 
-        foreach ($prompts as $prompt) {
-            if (! is_scalar($prompt)) {
-                continue;
-            }
+        return $this;
+    }
 
-            $clean = trim((string) preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string) $prompt));
-
-            if ($clean === '') {
-                continue;
-            }
-
-            $sanitized[] = mb_substr($clean, 0, 120);
-
-            if (count($sanitized) >= 6) {
-                break;
-            }
-        }
-
-        $this->examplePrompts = $sanitized;
+    /**
+     * @param  list<string>  $prompts
+     */
+    public function whatIfSimulationExamplePrompts(array $prompts): static
+    {
+        $this->whatIfSimulationExamplePrompts = $this->sanitizePromptList($prompts);
 
         return $this;
     }
@@ -539,12 +682,24 @@ class AiConfig
         return $this->maxTurns;
     }
 
+    public function allowsOutlierInvestigation(): bool
+    {
+        return $this->outlierInvestigation;
+    }
+
+    public function allowsWhatIfSimulation(): bool
+    {
+        return $this->whatIfSimulation;
+    }
+
     public function isCapabilityEnabled(string $capability): bool
     {
         return match ($capability) {
             'query' => $this->query,
             'summarize' => $this->summarize,
             'import_assist' => $this->importAssist,
+            'outlier_investigation' => $this->outlierInvestigation,
+            'what_if_simulation' => $this->whatIfSimulation,
             default => false,
         };
     }
@@ -613,6 +768,67 @@ class AiConfig
         return $this->summaryCacheTtlSeconds;
     }
 
+    public function getOutlierCacheTtlSeconds(): int
+    {
+        if ($this->explicitOutlierCacheTtlSeconds) {
+            return $this->outlierCacheTtlSeconds;
+        }
+
+        if ($this->explicitCacheTtlSeconds) {
+            return $this->cacheTtlSeconds === 0 ? 0 : $this->cacheTtlSeconds;
+        }
+
+        return $this->outlierCacheTtlSeconds;
+    }
+
+    public function getOutlierMaxProfiledColumns(): int
+    {
+        return $this->outlierMaxProfiledColumns;
+    }
+
+    public function getOutlierMaxCards(): int
+    {
+        return $this->outlierMaxCards;
+    }
+
+    public function getOutlierRowScanCap(): int
+    {
+        return $this->outlierRowScanCap;
+    }
+
+    public function getOutlierSigmaThreshold(): float
+    {
+        return $this->outlierSigmaThreshold;
+    }
+
+    public function getOutlierMaxExecutionMs(): ?int
+    {
+        return $this->outlierMaxExecutionMs;
+    }
+
+    public function getWhatIfSimulationCacheTtlSeconds(): int
+    {
+        if ($this->explicitWhatIfSimulationCacheTtlSeconds) {
+            return $this->whatIfSimulationCacheTtlSeconds;
+        }
+
+        if ($this->explicitCacheTtlSeconds) {
+            return $this->cacheTtlSeconds === 0 ? 0 : $this->cacheTtlSeconds;
+        }
+
+        return $this->whatIfSimulationCacheTtlSeconds;
+    }
+
+    public function getWhatIfSimulationMaxRows(): int
+    {
+        return $this->whatIfSimulationMaxRows;
+    }
+
+    public function getWhatIfSimulationMaxGroups(): int
+    {
+        return $this->whatIfSimulationMaxGroups;
+    }
+
     public function getCacheStore(): ?string
     {
         return $this->cacheStore;
@@ -624,6 +840,14 @@ class AiConfig
     public function getExcludedColumns(): array
     {
         return $this->excludedColumns;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getWhatIfSimulationExcludedColumns(): array
+    {
+        return $this->whatIfSimulationExcludedColumns;
     }
 
     /**
@@ -677,6 +901,14 @@ class AiConfig
         return $this->examplePrompts;
     }
 
+    /**
+     * @return list<string>
+     */
+    public function getWhatIfSimulationExamplePrompts(): array
+    {
+        return $this->whatIfSimulationExamplePrompts;
+    }
+
     public function getSystemContext(): ?string
     {
         return $this->systemContext;
@@ -714,8 +946,51 @@ class AiConfig
             'query' => $this->authorizeQuery,
             'summarize' => $this->authorizeSummarize,
             'import_assist' => $this->authorizeImportAssist,
+            'outlier_investigation' => $this->authorizeOutlierInvestigation,
+            'what_if_simulation' => $this->authorizeWhatIfSimulation,
             default => null,
         };
+    }
+
+    /**
+     * @param  list<string>  $keys
+     * @return list<string>
+     */
+    private function sanitizeKeyList(array $keys): array
+    {
+        return array_values(array_unique(array_filter(
+            array_map('strval', $keys),
+            static fn (string $k): bool => $k !== '',
+        )));
+    }
+
+    /**
+     * @param  list<string>  $prompts
+     * @return list<string>
+     */
+    private function sanitizePromptList(array $prompts): array
+    {
+        $sanitized = [];
+
+        foreach ($prompts as $prompt) {
+            if (! is_scalar($prompt)) {
+                continue;
+            }
+
+            $clean = trim((string) preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string) $prompt));
+
+            if ($clean === '') {
+                continue;
+            }
+
+            $sanitized[] = mb_substr($clean, 0, 120);
+
+            if (count($sanitized) >= 6) {
+                break;
+            }
+        }
+
+        return $sanitized;
     }
 
     private function evaluateAuthCallback(bool|Closure $callback, Request $request): bool

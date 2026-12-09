@@ -237,19 +237,35 @@ $config->ai(static function (AiConfig $ai): void {
         ->multiTurn(true, maxTurns: 5) // opt-in stateless client-held follow-up refinement (default: false; clamped 1..10)
         ->summarize(true)
         ->importAssist(true)
+        ->outlierInvestigation(true) // opt-in aggregate-only outlier & quality findings
+        ->outlierMaxProfiledColumns(12)
+        ->outlierMaxCards(3)
+        ->outlierRowScanCap(10000)
+        ->outlierSigmaThreshold(2.5)
+        ->outlierMaxExecutionMs(3000)
+        ->outlierCacheTtlSeconds(120)
+        ->whatIfSimulation(true) // strictly opt-in (default false)
         ->mergeMode('merge') // 'merge' (default) or 'replace'
         ->examplePrompts([
             'High-value pending orders from last 30 days',
             'Top 50 overdue shipments sorted by amount',
+        ])
+        ->whatIfSimulationExamplePrompts([
+            '10% discount on paid orders',
+            '+$5 surcharge on priority shipments by status',
         ])
         ->systemContext('Amounts are stored in minor units (cents).')
         ->maxPromptLength(500)
         ->maxOutputTokens(1024)
         ->cacheTtlSeconds(300)
         ->summaryCacheTtlSeconds(120)
+        ->whatIfSimulationCacheTtlSeconds(120)
+        ->whatIfSimulationMaxRows(25000)
+        ->whatIfSimulationMaxGroups(25)
         ->throttle('20,1')
         ->dailyLimit(100)
         ->excludeColumns(['internal_cost_cents'])
+        ->whatIfSimulationExcludeColumns(['margin_cents'])
         ->excludeFilters(['internal_audit_flag'])
         ->multiLanguage(true, responseLocaleMode: 'match_prompt') // or ->responseLocaleMode('table_locale' | 'match_prompt')
         ->allowedResponseLocales(['en', 'es', 'fr', 'ar', 'pt-BR'])
@@ -258,6 +274,7 @@ $config->ai(static function (AiConfig $ai): void {
                 'pending' => ['pendiente', 'en attente', 'قيد الانتظار'],
             ],
         ])
+        ->authorizeWhatIfSimulation(fn (Request $req): bool => $req->user() !== null)
         ->authorize(fn (Request $req): bool => $req->user() !== null);
 });
 ```
@@ -266,6 +283,8 @@ $config->ai(static function (AiConfig $ai): void {
 - **Aggregate executive summary (`POST {uri}/ai/summarize`):** Runs `TableQueryEngine` for counts, summaries, grouped subtotals, charts, and tab counts into `AiAggregateSnapshot` (sending zero raw rows unless `allowRowSample(true, maxRows: 5)` and optional `redactSampleRow()` are opted in). `<TableAiSummaryDrawer>` renders the headline, bullets, privacy badge, severity-tagged anomalies (`info` | `warning` | `critical`), and clickable `suggested_follow_ups` that pre-fill `<TableAiAssistantBar>`.
 - **Smart import mapping (`POST {uri}/ai/import-assist`):** Analyzes uploaded CSV/XLSX headers against `ImportColumn` definitions (without sending cell values unless `allowImportSampleValues(true)` is opted in). Inside `<TableImportModal>`, `<TableAiImportSuggestions>` displays confidence-scored header mappings, normalization hints (`trim`, `lowercase`, `uppercase`, `date_format`, `currency_strip`, `boolean_map`, `enum_map`, `custom`), and one-click application to the column mapping state.
 - **Opt-in multi-language prompting & locale-aware / RTL replies:** Disabled by default (`config/tabula.php` keys `ai.multi_language: false`, `ai.response_locale_mode: 'table_locale'`, `ai.allowed_response_locales: []`). Opt in globally or per table via `AiConfig::multiLanguage()`, `responseLocaleMode()` (`'table_locale'` replies in the table's locale; `'match_prompt'` replies in the prompt's language or an explicit client `response_locale` hint constrained by `allowedResponseLocales()`), and `enumSynonyms()` (attached as `synonyms` hints on select/enum options in query schemas only, never summary schemas, while requiring canonical schema keys/directions/enum values in `proposed_state`). When enabled, `schema.ai` exposes `multi_language` and `response_locale_mode`, `schema.capabilities.ai_multi_language` is `true`, and `ai/query`, `ai/summarize`, and `ai/import-assist` payloads include `response_locale` (normalized BCP-47 tag) and `response_dir` (`'ltr'` | `'rtl'`).
+- **Aggregate outlier & data-quality investigation (`POST {uri}/ai/investigate`):** Profiles bounded column statistics (`p05`/`p25`/`p50`/`p75`/`p95`, Tukey IQR fences, future dates, missing fields, allowlisted enum skew, and cross-column null anomalies) strictly in SQL/PHP inside `TableGuardrails::runWithTimeout()` without sending any raw rows or free-text cell contents—even when `allowRowSample(true)` is set. Drivers implementing `OutlierInvestigationAiDriver` return validated remediation cards (`<TableAiOutlierCards>`) with 1-click preview filters and `undoLastAiQuery()`.
+- **Read-only "What-If" impact simulation (`POST {uri}/ai/what-if`):** Opt in via `$ai->whatIfSimulation(true)` (requires a driver implementing `Tabula\Contracts\TableAiSimulationDriver`, such as built-in `'array'` or `'gemini'`; custom legacy drivers implementing only `TableAiDriver` return HTTP `503` `ai_driver_unavailable` with `reason: 'unsupported_capability'`). `AiSchemaSanitizer::buildWhatIfCatalog()` exposes only actor-authorized, non-sensitive numeric/currency columns (`MoneyColumn`/`NumberColumn`) and dimensions (`RowGroup`, `EnumColumn`, `BooleanColumn`) into a Draft 2020-12 structured output schema without sending any row data. `AiWhatIfSimulationValidator` validates `TableAiSimulationDriver::proposeWhatIfSimulation()` or zero-LLM `spec_override` tweaks across 7 closed-world operations (`discount_percent`, `markup_percent`, `multiply_percent`, `add_constant`, `set_constant`, `cap_max`, `floor_min`), optional bounds (`clamp_min`, `clamp_max`), non-negative guards, and `scope_patch`. `AiWhatIfSimulationEngine` then computes live Before/After/Delta impacts strictly inside `$table->query()` + actor scope using parameterized aggregate SQL (`AiWhatIfSqlCompiler`) or bounded `chunked_php` fallback (`whatIfSimulationMaxRows`), grouping strictly by ISO-4217 currency (`multi_currency: true`, `summary: null`, `combined_total_omitted_reason: 'heterogeneous_currencies'` when `> 1` currency) and capping dimension breakdowns with a reconciled `__tabula_other__` bucket. On the frontend, `<TableAiWhatIfDrawer>` renders read-only Before/After cards, inline `spec_override` recalculation (`0` LLM tokens), and safe filter/handoff actions.
 
 > **Security, Events & Testing:** See [AI Assistant Privacy & Proposal Validation](09-security-datasources-cli-and-testing.md#ai-assistant-privacy--proposal-validation) and [Testing AI Tables (`Tabula::fakeAi()`)](09-security-datasources-cli-and-testing.md#testing-ai-tables-tabulafakeai).
 

@@ -10,13 +10,15 @@ use Tabula\Ai\DTO\AiQueryDriverResponse;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
-use Tabula\Contracts\TableAiDriver;
+use Tabula\Ai\DTO\AiWhatIfSimulationDriverResponse;
+use Tabula\Ai\DTO\AiWhatIfSimulationRequest;
+use Tabula\Contracts\TableAiSimulationDriver;
 use Tabula\Exceptions\AiDriverUnavailableException;
 
 /**
  * Default zero-dependency AI driver throwing AiDriverUnavailableException when no provider is configured.
  */
-final class NullAiDriver implements TableAiDriver
+final class NullAiDriver implements TableAiSimulationDriver
 {
     public function translateQuery(AiQueryRequest $request): AiQueryDriverResponse
     {
@@ -29,6 +31,11 @@ final class NullAiDriver implements TableAiDriver
     }
 
     public function suggestImportMapping(AiImportAssistRequest $request): AiImportAssistDriverResponse
+    {
+        throw AiDriverUnavailableException::unconfigured('null');
+    }
+
+    public function proposeWhatIfSimulation(AiWhatIfSimulationRequest $request): AiWhatIfSimulationDriverResponse
     {
         throw AiDriverUnavailableException::unconfigured('null');
     }

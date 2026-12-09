@@ -138,6 +138,8 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_import_assist: false,
         ai_multi_turn: false,
         ai_multi_language: false,
+        ai_outlier_investigation: false,
+        ai_what_if_simulation: false,
     }
 }
 
@@ -147,6 +149,7 @@ function createDefaultAiSchema(): TableAiSchema {
         summarize: false,
         import_assist: false,
         multi_language: false,
+        outlier_investigation: false,
         max_prompt_length: 500,
         merge_mode: 'merge',
         example_prompts: [],
@@ -737,6 +740,8 @@ export function createTablePayload(
         ai_query: '/tabula/test-table/ai/query',
         ai_summarize: '/tabula/test-table/ai/summarize',
         ai_import_assist: '/tabula/test-table/ai/import-assist',
+        ai_investigate: '/tabula/test-table/ai/investigate',
+        ai_what_if: '/tabula/test-table/ai/what-if',
         ...(overrides.endpoints ?? {}),
     }
 
