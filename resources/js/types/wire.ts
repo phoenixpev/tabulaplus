@@ -180,6 +180,16 @@ export interface TablePrefillPayload {
     rows_prefilled?: boolean | undefined
 }
 
+export interface ExportQuotaBucketStatus {
+    scope: 'actor' | 'tenant'
+    metric: 'rows' | 'jobs'
+    window_seconds: number
+    limit: number
+    used: number
+    remaining: number
+    reset_at: string
+}
+
 export interface TableDynamicPayload {
     tab_counts: Record<string, number>
     views: SavedViewSchema[]
@@ -190,6 +200,7 @@ export interface TableDynamicPayload {
     }
     client_storage_scope: string
     prefill?: TablePrefillPayload | null | undefined
+    export_quota?: readonly ExportQuotaBucketStatus[] | null | undefined
 }
 
 export interface TableEndpoints {
@@ -633,6 +644,36 @@ export interface ExportRequestPayload {
         page?: number | undefined
         per_page?: number | undefined
     }
+    reason_code?: string | null | undefined
+    reason_note?: string | null | undefined
+}
+
+export interface ExportApprovalMeta {
+    status: 'pending_approval' | 'approved' | 'rejected' | 'expired'
+    expires_at: string | null
+    decided_at?: string | null | undefined
+    rejection_reason?: string | null | undefined
+    can_approve?: boolean | undefined
+    approve_url?: string | null | undefined
+    reject_url?: string | null | undefined
+}
+
+export interface ExportQuotaExceededDetail {
+    scope: 'actor' | 'tenant'
+    metric: 'rows' | 'jobs'
+    window_seconds: number
+    limit: number
+    used: number
+    remaining: number
+    requested: number
+    reset_at: string
+}
+
+export interface ExportQuotaExceededPayload {
+    message: string
+    code: 'export_quota_exceeded'
+    retry_after: number
+    quota: ExportQuotaExceededDetail
 }
 
 export type ExportInitResponse =
@@ -653,15 +694,34 @@ export type ExportInitResponse =
           status: 'pending' | 'processing'
           status_url: string
           poll_interval_ms: number
+          fingerprint?: string | null | undefined
+      }
+    | {
+          mode: 'pending_approval'
+          export_id: string
+          status: 'pending_approval'
+          status_url: string
+          poll_interval_ms: number
+          fingerprint?: string | null | undefined
+          approval: ExportApprovalMeta
       }
 
 export interface ExportStatusResponse {
     export_id: string
-    status: 'pending' | 'processing' | 'completed' | 'failed'
+    status:
+        | 'pending'
+        | 'processing'
+        | 'completed'
+        | 'failed'
+        | 'pending_approval'
+        | 'rejected'
+        | 'expired'
     processed_rows: number
     total_rows: number | null
     download_url: string | null
     error: string | null
+    fingerprint?: string | null | undefined
+    approval?: ExportApprovalMeta | null | undefined
 }
 
 export interface FilterOptionsResponse {
@@ -750,4 +810,6 @@ export interface TabulaErrorPayload {
     conflicts?: BatchVersionConflictItem[] | undefined
     expected_count?: number | undefined
     actual_count?: number | undefined
+    retry_after?: number | undefined
+    quota?: ExportQuotaExceededDetail | undefined
 }

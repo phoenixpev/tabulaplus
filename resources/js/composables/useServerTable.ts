@@ -4237,6 +4237,7 @@ export function useServerTable<
         cancelExportPolling: tableExport.cancelExportPolling,
         resetExport: tableExport.resetExport,
         downloadReadyExport: tableExport.downloadReadyExport,
+        checkExportStatus: tableExport.checkExportStatus,
         importState: tableImport.importState,
         downloadImportTemplate: tableImport.downloadImportTemplate,
         uploadImportPreview: tableImport.uploadImportPreview,

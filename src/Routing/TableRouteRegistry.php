@@ -155,7 +155,7 @@ final class TableRouteRegistry
         $urls = [];
 
         foreach ($definition->endpoints as $capability => $routeName) {
-            if (in_array($capability, ['export.status', 'export.download', 'import.status', 'import.errors', 'lock.release', 'embed'], true)) {
+            if (in_array($capability, ['export.status', 'export.download', 'export.approve', 'export.reject', 'import.status', 'import.errors', 'lock.release', 'embed'], true)) {
                 continue;
             }
 
@@ -217,7 +217,7 @@ final class TableRouteRegistry
                 continue;
             }
 
-            if (in_array($capability, ['scoped.export.status', 'scoped.export.download', 'scoped.import.status', 'scoped.import.errors', 'scoped.lock.release'], true)) {
+            if (in_array($capability, ['scoped.export.status', 'scoped.export.download', 'scoped.export.approve', 'scoped.export.reject', 'scoped.import.status', 'scoped.import.errors', 'scoped.lock.release'], true)) {
                 continue;
             }
 
@@ -320,6 +320,16 @@ final class TableRouteRegistry
     public function exportDownloadSignedUrl(AbstractTable $table, TableConfig $config, string $exportId, int $ttlMinutes): ?string
     {
         return $this->buildSignedCapabilityUrl($table, $config, 'export.download', ['exportId' => $exportId], $ttlMinutes);
+    }
+
+    public function exportApproveUrl(AbstractTable $table, TableConfig $config, string $exportId): ?string
+    {
+        return $this->buildCapabilityUrl($table, $config, 'export.approve', ['exportId' => $exportId]);
+    }
+
+    public function exportRejectUrl(AbstractTable $table, TableConfig $config, string $exportId): ?string
+    {
+        return $this->buildCapabilityUrl($table, $config, 'export.reject', ['exportId' => $exportId]);
     }
 
     public function importStatusUrl(AbstractTable $table, TableConfig $config, string $importId): ?string
@@ -599,8 +609,12 @@ final class TableRouteRegistry
         } elseif (in_array($routeName, [
             $definition->endpoints['export.status'] ?? null,
             $definition->endpoints['export.download'] ?? null,
+            $definition->endpoints['export.approve'] ?? null,
+            $definition->endpoints['export.reject'] ?? null,
             $definition->endpoints['scoped.export.status'] ?? null,
             $definition->endpoints['scoped.export.download'] ?? null,
+            $definition->endpoints['scoped.export.approve'] ?? null,
+            $definition->endpoints['scoped.export.reject'] ?? null,
         ], true)) {
             $stripParams[] = 'exportId';
         } elseif (in_array($routeName, [

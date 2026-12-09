@@ -237,6 +237,8 @@ final class PendingTableRoute
         $exportUri = $baseUri === '' ? 'export' : "{$baseUri}/export";
         $exportDownloadUri = "{$exportUri}/{exportId}/download";
         $exportStatusUri = "{$exportUri}/{exportId}";
+        $exportApproveUri = "{$exportUri}/{exportId}/approve";
+        $exportRejectUri = "{$exportUri}/{exportId}/reject";
         $importUri = $baseUri === '' ? 'import' : "{$baseUri}/import";
         $importTemplateUri = "{$importUri}/template";
         $importPreviewUri = "{$importUri}/preview";
@@ -268,6 +270,8 @@ final class PendingTableRoute
             $exportUri,
             $exportDownloadUri,
             $exportStatusUri,
+            $exportApproveUri,
+            $exportRejectUri,
             $importUri,
             $importTemplateUri,
             $importPreviewUri,
@@ -345,6 +349,18 @@ final class PendingTableRoute
                 $exportStatusRoute = $this->router->get($exportStatusUri, [TableExportController::class, 'status'])->name('export.status');
                 $this->applyRouteOptions($exportStatusRoute, 'export.status', $getThrottle);
                 $endpoints['export.status'] = (string) $exportStatusRoute->getName();
+            }
+
+            if ($enabled['export.approve']) {
+                $exportApproveRoute = $this->router->post($exportApproveUri, [TableExportController::class, 'approve'])->name('export.approve');
+                $this->applyRouteOptions($exportApproveRoute, 'export.approve', $getThrottle);
+                $endpoints['export.approve'] = (string) $exportApproveRoute->getName();
+            }
+
+            if ($enabled['export.reject']) {
+                $exportRejectRoute = $this->router->post($exportRejectUri, [TableExportController::class, 'reject'])->name('export.reject');
+                $this->applyRouteOptions($exportRejectRoute, 'export.reject', $getThrottle);
+                $endpoints['export.reject'] = (string) $exportRejectRoute->getName();
             }
 
             if ($enabled['import.template']) {
@@ -433,6 +449,8 @@ final class PendingTableRoute
             'scoped.export' => ['post', "{$scopedUri}/export", 'export'],
             'scoped.export.download' => ['get', "{$scopedUri}/export/{exportId}/download", 'exportDownload'],
             'scoped.export.status' => ['get', "{$scopedUri}/export/{exportId}", 'exportStatus'],
+            'scoped.export.approve' => ['post', "{$scopedUri}/export/{exportId}/approve", 'exportApprove'],
+            'scoped.export.reject' => ['post', "{$scopedUri}/export/{exportId}/reject", 'exportReject'],
             'scoped.import.template' => ['get', "{$scopedUri}/import/template", 'importTemplate'],
             'scoped.import.preview' => ['post', "{$scopedUri}/import/preview", 'importPreview'],
             'scoped.import.errors' => ['get', "{$scopedUri}/import/{importId}/errors", 'importErrors'],
@@ -473,6 +491,8 @@ final class PendingTableRoute
             'export' => true,
             'export.download' => true,
             'export.status' => true,
+            'export.approve' => true,
+            'export.reject' => true,
             'import.template' => true,
             'import.preview' => true,
             'import.errors' => true,
@@ -489,6 +509,8 @@ final class PendingTableRoute
             'scoped.export' => true,
             'scoped.export.download' => true,
             'scoped.export.status' => true,
+            'scoped.export.approve' => true,
+            'scoped.export.reject' => true,
             'scoped.import.template' => true,
             'scoped.import.preview' => true,
             'scoped.import.errors' => true,
@@ -516,6 +538,8 @@ final class PendingTableRoute
             $enabled['export'] = $exportGroupEnabled;
             $enabled['export.download'] = $exportGroupEnabled || in_array('export.download', $this->only, true);
             $enabled['export.status'] = $exportGroupEnabled || in_array('export.status', $this->only, true);
+            $enabled['export.approve'] = $exportGroupEnabled || in_array('export.approve', $this->only, true);
+            $enabled['export.reject'] = $exportGroupEnabled || in_array('export.reject', $this->only, true);
 
             $importGroupEnabled = in_array('import', $this->only, true);
             $enabled['import'] = $importGroupEnabled;
@@ -573,9 +597,13 @@ final class PendingTableRoute
             $enabled['export'] = false;
             $enabled['export.download'] = false;
             $enabled['export.status'] = false;
+            $enabled['export.approve'] = false;
+            $enabled['export.reject'] = false;
             $enabled['scoped.export'] = false;
             $enabled['scoped.export.download'] = false;
             $enabled['scoped.export.status'] = false;
+            $enabled['scoped.export.approve'] = false;
+            $enabled['scoped.export.reject'] = false;
         }
 
         if (in_array('export.download', $this->except, true)) {
@@ -584,6 +612,14 @@ final class PendingTableRoute
 
         if (in_array('export.status', $this->except, true)) {
             $enabled['export.status'] = false;
+        }
+
+        if (in_array('export.approve', $this->except, true)) {
+            $enabled['export.approve'] = false;
+        }
+
+        if (in_array('export.reject', $this->except, true)) {
+            $enabled['export.reject'] = false;
         }
 
         if (in_array('import', $this->except, true)) {

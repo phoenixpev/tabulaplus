@@ -65,6 +65,8 @@ export default defineConfig({
     test: {
         environment: 'happy-dom',
         include: ['tests/Frontend/**/*.test.ts'],
+        pool: 'threads',
+        maxWorkers: 2,
         clearMocks: true,
         restoreMocks: true,
     },

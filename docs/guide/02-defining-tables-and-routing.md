@@ -160,6 +160,8 @@ Every mounted `Route::table('/orders', OrdersTable::class)` registers the follow
 | `export` | `POST {uri}/export` | `TableExportController@store` (`tabula.routing.export_throttle`) |
 | `export.download` | `GET {uri}/export/{exportId}/download` | `TableExportController@download` (signed download) |
 | `export.status` | `GET {uri}/export/{exportId}` | `TableExportController@status` |
+| `export.approve` | `POST {uri}/export/{exportId}/approve` | `TableExportController@approve` (dual-control export approval) |
+| `export.reject` | `POST {uri}/export/{exportId}/reject` | `TableExportController@reject` (dual-control export rejection) |
 | `import.template` | `GET {uri}/import/template` | `TableImportController@template` |
 | `import.preview` | `POST {uri}/import/preview` | `TableImportController@preview` |
 | `import.errors` | `GET {uri}/import/{importId}/errors` | `TableImportController@errors` |

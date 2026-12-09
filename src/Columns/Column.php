@@ -32,6 +32,7 @@ use Tabula\Components\CustomCell;
 use Tabula\Enums\Alignment;
 use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PinPosition;
+use Tabula\Enums\RedactionStrategy;
 use Tabula\Enums\WrapMode;
 use Tabula\Exceptions\InvalidEditableColumnException;
 use Tabula\Exports\ExportValueExtractor;
@@ -139,6 +140,12 @@ class Column
 
     /** @var array{relation_path: string, parent_attr: string, child_attr: string, path_delimiter: string}|null */
     protected ?array $exportHierarchyConfig = null;
+
+    protected bool $sensitive = false;
+
+    protected ?string $sensitivityCategory = null;
+
+    protected RedactionStrategy|Closure|null $exportRedaction = null;
 
     /** @var array<string, mixed> */
     protected array $meta = [];
@@ -828,6 +835,45 @@ class Column
     public function hasExportFormatter(): bool
     {
         return $this->exportFormatter !== null;
+    }
+
+    public function sensitive(bool|string $sensitive = true): static
+    {
+        if (is_string($sensitive)) {
+            $trimmed = trim($sensitive);
+            $this->sensitive = $trimmed !== '';
+            $this->sensitivityCategory = $trimmed !== '' ? $trimmed : null;
+        } else {
+            $this->sensitive = $sensitive;
+
+            if (! $sensitive) {
+                $this->sensitivityCategory = null;
+            }
+        }
+
+        return $this;
+    }
+
+    public function exportRedaction(RedactionStrategy|Closure $strategy): static
+    {
+        $this->exportRedaction = $strategy;
+
+        return $this;
+    }
+
+    public function isSensitive(): bool
+    {
+        return $this->sensitive || $this->component instanceof MaskedTextCell;
+    }
+
+    public function getSensitivityCategory(): ?string
+    {
+        return $this->sensitivityCategory;
+    }
+
+    public function getExportRedaction(): RedactionStrategy|Closure|null
+    {
+        return $this->exportRedaction;
     }
 
     /**

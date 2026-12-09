@@ -1,5 +1,6 @@
 import { shallowRef, type ComputedRef, type Ref } from 'vue'
 import {
+    TableHttpError,
     generateIdempotencyKey,
     triggerBlobDownload,
     triggerUrlDownload,
@@ -8,10 +9,17 @@ import { toNonPaginatedQueryState } from '../utils/queryState'
 import { sanitizeSafeUrl } from '../utils/url'
 import { useStatusPoller } from './useStatusPoller'
 import type { StartExportOptions, TableExportState } from '../types/components'
-import type { TableSchema } from '../types/schema'
+import type { ExportReasonSchema, TableSchema } from '../types/schema'
 import type { TableQueryState } from '../types/state'
 import type { TableTransport } from '../types/transport'
-import type { ExportRequestPayload, PaginationMeta, TableEndpoints } from '../types/wire'
+import type {
+    ExportQuotaExceededDetail,
+    ExportQuotaExceededPayload,
+    ExportRequestPayload,
+    ExportStatusResponse,
+    PaginationMeta,
+    TableEndpoints,
+} from '../types/wire'
 
 export interface UseTableExportOptions {
     schema: ComputedRef<TableSchema>
@@ -33,6 +41,84 @@ export interface UseTableExportReturn {
     cancelExportPolling: () => void
     resetExport: () => void
     downloadReadyExport: () => void
+    checkExportStatus: () => Promise<void>
+}
+
+export function isExportReasonNoteRequired(
+    reason: ExportReasonSchema,
+    reasonCode: string,
+): boolean {
+    if (reason.presets.length === 0) {
+        return reason.required
+    }
+    const selectedPreset = reason.presets.find((preset) => preset.code === reasonCode)
+    if (selectedPreset?.requires_note) {
+        return true
+    }
+    return reason.required && (reasonCode === '' || reasonCode === 'other')
+}
+
+export function isExportReasonSatisfied(
+    reason: ExportReasonSchema,
+    reasonCode: string,
+    reasonNote: string,
+): boolean {
+    if (reason.presets.length > 0 && reason.required && reasonCode === '') {
+        return false
+    }
+    const trimmedLen = reasonNote.trim().length
+    if (reason.max_length > 0 && trimmedLen > reason.max_length) {
+        return false
+    }
+    if (isExportReasonNoteRequired(reason, reasonCode)) {
+        return trimmedLen >= Math.max(1, reason.min_length)
+    }
+    if (trimmedLen > 0 && reason.min_length > 0 && trimmedLen < reason.min_length) {
+        return false
+    }
+    return true
+}
+
+function isQuotaExceededDetail(value: unknown): value is ExportQuotaExceededDetail {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+        return false
+    }
+    const candidate = value as Record<string, unknown>
+    return (
+        (candidate['scope'] === 'actor' || candidate['scope'] === 'tenant') &&
+        (candidate['metric'] === 'rows' || candidate['metric'] === 'jobs') &&
+        typeof candidate['window_seconds'] === 'number' &&
+        typeof candidate['limit'] === 'number' &&
+        typeof candidate['used'] === 'number' &&
+        typeof candidate['remaining'] === 'number' &&
+        typeof candidate['requested'] === 'number' &&
+        typeof candidate['reset_at'] === 'string'
+    )
+}
+
+function extractQuotaExceededPayload(
+    err: TableHttpError,
+    fallbackMessage: string,
+): ExportQuotaExceededPayload | null {
+    const raw = err.payload
+    if (!raw || !isQuotaExceededDetail(raw.quota)) {
+        return null
+    }
+    return {
+        message: typeof raw.message === 'string' && raw.message !== '' ? raw.message : fallbackMessage,
+        code: 'export_quota_exceeded',
+        retry_after: typeof raw.retry_after === 'number' ? raw.retry_after : 0,
+        quota: raw.quota,
+    }
+}
+
+function isTerminalExportStatus(status: ExportStatusResponse): boolean {
+    return (
+        status.status === 'completed' ||
+        status.status === 'failed' ||
+        status.status === 'rejected' ||
+        status.status === 'expired'
+    )
 }
 
 function createInitialExportState(): TableExportState {
@@ -44,51 +130,86 @@ function createInitialExportState(): TableExportState {
         downloadUrl: null,
         filename: null,
         error: null,
+        fieldErrors: undefined,
+        fingerprint: null,
+        approval: null,
+        quotaExceeded: null,
     }
 }
 
 export function useTableExport(options: UseTableExportOptions): UseTableExportReturn {
     const exportState = shallowRef<TableExportState>(createInitialExportState())
+    let activeStatusUrl: string | null = null
+    let requestEpoch = 0
+    let checkingStatusEpoch: number | null = null
+
+    function applyProgressStatus(status: ExportStatusResponse): void {
+        exportState.value = {
+            ...exportState.value,
+            status: status.status === 'pending_approval' ? 'pending_approval' : 'queued',
+            exportId: status.export_id,
+            processedRows: status.processed_rows,
+            totalRows: status.total_rows,
+            ...(status.fingerprint !== undefined ? { fingerprint: status.fingerprint } : {}),
+            ...(status.approval !== undefined ? { approval: status.approval } : {}),
+        }
+    }
+
+    function applyTerminalStatus(status: ExportStatusResponse): void {
+        activeStatusUrl = null
+        const metaPatch = {
+            ...(status.fingerprint !== undefined ? { fingerprint: status.fingerprint } : {}),
+            ...(status.approval !== undefined ? { approval: status.approval } : {}),
+        }
+
+        if (status.status === 'completed') {
+            const safeUrl = sanitizeSafeUrl(status.download_url)
+            exportState.value = {
+                ...exportState.value,
+                status: 'ready',
+                exportId: status.export_id,
+                processedRows: status.processed_rows,
+                totalRows: status.total_rows,
+                downloadUrl: safeUrl || null,
+                error: null,
+                ...metaPatch,
+            }
+            if (safeUrl) {
+                triggerUrlDownload(safeUrl)
+            }
+            return
+        }
+
+        if (status.status === 'rejected' || status.status === 'expired') {
+            exportState.value = {
+                ...exportState.value,
+                status: status.status,
+                exportId: status.export_id,
+                processedRows: status.processed_rows,
+                totalRows: status.total_rows,
+                downloadUrl: null,
+                error: status.approval?.rejection_reason ?? status.error ?? null,
+                ...metaPatch,
+            }
+            return
+        }
+
+        exportState.value = {
+            ...exportState.value,
+            status: 'failed',
+            exportId: status.export_id,
+            processedRows: status.processed_rows,
+            totalRows: status.total_rows,
+            error: status.error ?? 'Export failed.',
+            ...metaPatch,
+        }
+    }
 
     const poller = useStatusPoller({
         fetchStatus: (statusUrl) => options.transport.pollExportStatus(statusUrl),
-        isTerminal: (status) => status.status === 'completed' || status.status === 'failed',
-        onProgress: (status) => {
-            exportState.value = {
-                ...exportState.value,
-                status: 'queued',
-                exportId: status.export_id,
-                processedRows: status.processed_rows,
-                totalRows: status.total_rows,
-            }
-        },
-        onTerminal: (status) => {
-            if (status.status === 'completed') {
-                const safeUrl = sanitizeSafeUrl(status.download_url)
-                exportState.value = {
-                    ...exportState.value,
-                    status: 'ready',
-                    exportId: status.export_id,
-                    processedRows: status.processed_rows,
-                    totalRows: status.total_rows,
-                    downloadUrl: safeUrl || null,
-                    error: null,
-                }
-                if (safeUrl) {
-                    triggerUrlDownload(safeUrl)
-                }
-                return
-            }
-
-            exportState.value = {
-                ...exportState.value,
-                status: 'failed',
-                exportId: status.export_id,
-                processedRows: status.processed_rows,
-                totalRows: status.total_rows,
-                error: status.error ?? 'Export failed.',
-            }
-        },
+        isTerminal: isTerminalExportStatus,
+        onProgress: applyProgressStatus,
+        onTerminal: applyTerminalStatus,
         onError: (errObj) => {
             exportState.value = {
                 ...exportState.value,
@@ -104,8 +225,48 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
     }
 
     function resetExport(): void {
+        requestEpoch++
+        activeStatusUrl = null
         cancelExportPolling()
         exportState.value = createInitialExportState()
+    }
+
+    async function checkExportStatus(): Promise<void> {
+        const statusUrl = activeStatusUrl
+        const epoch = requestEpoch
+        if (!statusUrl || checkingStatusEpoch === epoch) {
+            return
+        }
+        checkingStatusEpoch = epoch
+        try {
+            const status = await options.transport.pollExportStatus(statusUrl)
+            if (epoch !== requestEpoch) {
+                return
+            }
+            if (isTerminalExportStatus(status)) {
+                poller.cancelPolling()
+                applyTerminalStatus(status)
+                return
+            }
+            applyProgressStatus(status)
+        } catch (err) {
+            if (epoch !== requestEpoch) {
+                return
+            }
+            poller.cancelPolling()
+            activeStatusUrl = null
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            exportState.value = {
+                ...exportState.value,
+                status: 'failed',
+                error: errObj.message,
+            }
+            options.onError?.(errObj)
+        } finally {
+            if (checkingStatusEpoch === epoch) {
+                checkingStatusEpoch = null
+            }
+        }
     }
 
     async function startExport(exportOptions: StartExportOptions): Promise<void> {
@@ -114,6 +275,8 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
             throw new Error('Table export endpoint is not configured.')
         }
 
+        const epoch = ++requestEpoch
+        activeStatusUrl = null
         const seq = poller.cancelPolling()
 
         const effectiveScope: 'filtered' | 'selected' | 'page' =
@@ -121,11 +284,15 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
                 ? 'filtered'
                 : exportOptions.scope
 
+        const governance = options.schema.value.exports?.governance ?? null
+        const columnRedactions = governance?.column_redactions
         const allowColumnSelection = options.schema.value.exports?.allow_column_selection !== false
         const columns = allowColumnSelection
             ? exportOptions.columns && exportOptions.columns.length > 0
                 ? [...exportOptions.columns]
-                : [...options.visibleColumnKeys.value]
+                : options.visibleColumnKeys.value.filter(
+                      (key) => columnRedactions?.[key] !== 'omit',
+                  )
             : []
 
         const baseQuery = toNonPaginatedQueryState(options.queryState.value)
@@ -138,6 +305,7 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
                   }
                 : baseQuery
 
+        const hasReasonGovernance = Boolean(governance?.reason)
         const payload: ExportRequestPayload = {
             format: exportOptions.format,
             scope: effectiveScope,
@@ -152,6 +320,18 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
                 ? { expected_count: options.selectedCount.value }
                 : {}),
             query,
+            ...(hasReasonGovernance && exportOptions.reasonCode !== undefined
+                ? {
+                      reason_code:
+                          exportOptions.reasonCode === '' ? null : exportOptions.reasonCode,
+                  }
+                : {}),
+            ...(hasReasonGovernance && exportOptions.reasonNote !== undefined
+                ? {
+                      reason_note:
+                          exportOptions.reasonNote === '' ? null : exportOptions.reasonNote,
+                  }
+                : {}),
         }
 
         exportState.value = {
@@ -165,6 +345,10 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
             downloadUrl: null,
             filename: null,
             error: null,
+            fieldErrors: undefined,
+            fingerprint: null,
+            approval: null,
+            quotaExceeded: null,
         }
 
         try {
@@ -172,7 +356,7 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
                 idempotencyKey: generateIdempotencyKey(),
             })
 
-            if (!poller.isCurrentToken(seq)) {
+            if (epoch !== requestEpoch || !poller.isCurrentToken(seq)) {
                 return
             }
 
@@ -206,17 +390,59 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
                 return
             }
 
+            activeStatusUrl = response.status_url
+
+            if (response.mode === 'pending_approval') {
+                exportState.value = {
+                    ...exportState.value,
+                    status: 'pending_approval',
+                    exportId: response.export_id,
+                    fingerprint: response.fingerprint ?? null,
+                    approval: response.approval,
+                }
+                poller.startPolling(response.status_url, response.poll_interval_ms)
+                return
+            }
+
             exportState.value = {
                 ...exportState.value,
                 status: 'queued',
                 exportId: response.export_id,
+                ...(response.fingerprint !== undefined
+                    ? { fingerprint: response.fingerprint }
+                    : {}),
             }
             poller.startPolling(response.status_url, response.poll_interval_ms)
         } catch (err) {
-            if (!poller.isCurrentToken(seq)) {
+            if (epoch !== requestEpoch || !poller.isCurrentToken(seq)) {
                 return
             }
             const errObj = err instanceof Error ? err : new Error(String(err))
+            if (err instanceof TableHttpError) {
+                if (err.status === 422) {
+                    exportState.value = {
+                        ...exportState.value,
+                        status: 'failed',
+                        error: errObj.message,
+                        fieldErrors: err.errors,
+                        quotaExceeded: null,
+                    }
+                    options.onError?.(errObj)
+                    return
+                }
+                if (err.status === 429 && err.code === 'export_quota_exceeded') {
+                    const quotaExceeded = extractQuotaExceededPayload(err, errObj.message)
+                    exportState.value = {
+                        ...exportState.value,
+                        status: 'failed',
+                        error: quotaExceeded?.message ?? errObj.message,
+                        fieldErrors: undefined,
+                        quotaExceeded,
+                    }
+                    options.onError?.(errObj)
+                    return
+                }
+            }
             exportState.value = {
                 ...exportState.value,
                 status: 'failed',
@@ -239,5 +465,6 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
         cancelExportPolling,
         resetExport,
         downloadReadyExport,
+        checkExportStatus,
     }
 }

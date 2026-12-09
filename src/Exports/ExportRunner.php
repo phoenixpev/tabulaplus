@@ -18,6 +18,10 @@ use Tabula\Columns\Column;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Contracts\DataSource;
 use Tabula\Enums\PaginationMode;
+use Tabula\Enums\RedactionStrategy;
+use Tabula\Exports\Governance\ExportRedactionPlan;
+use Tabula\Exports\Governance\ExportRedactionProfile;
+use Tabula\Exports\Governance\ExportValueRedactor;
 use Tabula\Filters\Filter;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
@@ -43,6 +47,7 @@ final class ExportRunner
         ?array $requestedKeys = null,
         ?ExportConfig $exportConfig = null,
         bool $strict = false,
+        ?ExportRedactionPlan $redactionPlan = null,
     ): array {
         /** @var array<string, Column<mixed>> $visibleByKey */
         $visibleByKey = [];
@@ -53,18 +58,30 @@ final class ExportRunner
             }
         }
 
+        $isColumnPermitted = static function (Column $col, string $key) use ($request, $redactionPlan): bool {
+            if (! $col->isExportable()) {
+                return false;
+            }
+
+            if ($redactionPlan !== null && $redactionPlan->isOmitted($key)) {
+                return false;
+            }
+
+            $component = $col->getComponent();
+
+            if ($component instanceof MaskedTextCell && ! $component->allowsExportUnmasked($request)) {
+                return $redactionPlan !== null && $redactionPlan->allowsMaskedCell($key);
+            }
+
+            return true;
+        };
+
         if (! $strict) {
             /** @var array<string, Column<mixed>> $exportableByKey */
             $exportableByKey = [];
 
             foreach ($visibleByKey as $key => $col) {
-                if (! $col->isExportable()) {
-                    continue;
-                }
-
-                $component = $col->getComponent();
-
-                if ($component instanceof MaskedTextCell && ! $component->allowsExportUnmasked($request)) {
+                if (! $isColumnPermitted($col, $key)) {
                     continue;
                 }
 
@@ -89,11 +106,13 @@ final class ExportRunner
         $requested = $requestedKeys ?? [];
 
         if ($requested !== [] && $exportConfig !== null && ! $exportConfig->allowsColumnSelection()) {
-            $defaultKeys = array_keys(array_filter(
-                $visibleByKey,
-                static fn (Column $col): bool => $col->isExportable()
-                    && (! ($col->getComponent() instanceof MaskedTextCell) || $col->getComponent()->allowsExportUnmasked($request)),
-            ));
+            $defaultKeys = [];
+
+            foreach ($visibleByKey as $key => $col) {
+                if ($isColumnPermitted($col, $key)) {
+                    $defaultKeys[] = $key;
+                }
+            }
 
             if ($requested !== $defaultKeys) {
                 throw ValidationException::withMessages([
@@ -105,14 +124,8 @@ final class ExportRunner
         if ($requested === []) {
             $selected = [];
 
-            foreach ($visibleByKey as $col) {
-                if (! $col->isExportable()) {
-                    continue;
-                }
-
-                $component = $col->getComponent();
-
-                if ($component instanceof MaskedTextCell && ! $component->allowsExportUnmasked($request)) {
+            foreach ($visibleByKey as $key => $col) {
+                if (! $isColumnPermitted($col, $key)) {
                     continue;
                 }
 
@@ -145,12 +158,20 @@ final class ExportRunner
                 ]);
             }
 
+            if ($redactionPlan !== null && $redactionPlan->isOmitted($key)) {
+                throw ValidationException::withMessages([
+                    'columns' => ["Column [{$key}] is restricted by export redaction policy."],
+                ]);
+            }
+
             $component = $col->getComponent();
 
             if ($component instanceof MaskedTextCell && ! $component->allowsExportUnmasked($request)) {
-                throw ValidationException::withMessages([
-                    'columns' => ["Sensitive column [{$key}] cannot be exported without unmasked opt-in."],
-                ]);
+                if ($redactionPlan === null || ! $redactionPlan->allowsMaskedCell($key)) {
+                    throw ValidationException::withMessages([
+                        'columns' => ["Sensitive column [{$key}] cannot be exported without unmasked opt-in."],
+                    ]);
+                }
             }
 
             $selected[] = $col;
@@ -295,6 +316,8 @@ final class ExportRunner
         ?TableQueryContext $queryContext = null,
         ?Request $request = null,
         PaginationMode $paginationMode = PaginationMode::Offset,
+        ?ExportRedactionPlan $redactionPlan = null,
+        ?ExportRedactionProfile $redactionProfile = null,
     ): Generator {
         $effectiveRequest = $request ?? $queryContext?->request ?? Request::create('/');
 
@@ -322,7 +345,7 @@ final class ExportRunner
             }
 
             foreach ($pageModels as $row) {
-                yield self::extractRow($row, $columns, $effectiveRequest);
+                yield self::extractRow($row, $columns, $effectiveRequest, $redactionPlan, $redactionProfile);
             }
 
             if ($onChunk !== null) {
@@ -353,7 +376,7 @@ final class ExportRunner
             }
 
             foreach ($results as $row) {
-                yield self::extractRow($row, $columns, $effectiveRequest);
+                yield self::extractRow($row, $columns, $effectiveRequest, $redactionPlan, $redactionProfile);
                 $lastId = $row->getAttribute($rowKey);
             }
 
@@ -440,8 +463,12 @@ final class ExportRunner
         int $chunkSize,
         ?callable $extractRow = null,
         ?callable $onChunkProcessed = null,
+        ?ExportRedactionPlan $redactionPlan = null,
+        ?ExportRedactionProfile $redactionProfile = null,
     ): Generator {
-        $extractor = $extractRow ?? self::extractRow(...);
+        $extractor = $extractRow ?? ($redactionPlan !== null
+            ? static fn (mixed $row, array $cols, Request $req): array => self::extractRow($row, $cols, $req, $redactionPlan, $redactionProfile)
+            : self::extractRow(...));
 
         if ($scope === 'selected') {
             $rows = [];
@@ -514,6 +541,7 @@ final class ExportRunner
         ?string $password = null,
         bool $sanitizeFormulas = true,
         bool $includeXlsxLookups = true,
+        ?ExportRedactionPlan $redactionPlan = null,
     ): array {
         $options = [
             'metadata_header' => $metadataHeader,
@@ -524,12 +552,18 @@ final class ExportRunner
 
         if ($includeXlsxLookups) {
             $columnKeys = array_map(static fn (Column $col): string => $col->getKey(), $exportColumns);
+            $lookupAllowedKeys = $redactionPlan !== null
+                ? array_values(array_filter(
+                    $columnKeys,
+                    static fn (string $k): bool => $redactionPlan->strategyFor($k) === RedactionStrategy::Allow->value,
+                ))
+                : $columnKeys;
             $lookupSheets = XlsxLookupSheet::resolveForColumns(
                 columns: $exportColumns,
                 explicitSheets: $exportConfig->resolveLookupSheets($request),
                 request: $request,
                 includeAutoLookups: $exportConfig->shouldIncludeRelationLookups(),
-                allowedColumnKeys: $columnKeys,
+                allowedColumnKeys: $lookupAllowedKeys,
             );
             $headline = Str::headline($table->name());
             $options['sheet_name'] = $headline !== '' ? $headline : 'Data';
@@ -548,12 +582,45 @@ final class ExportRunner
      * @param  list<Column<mixed>>  $columns
      * @return list<scalar|null>
      */
-    public static function extractRow(mixed $row, array $columns, Request $request): array
-    {
+    public static function extractRow(
+        mixed $row,
+        array $columns,
+        Request $request,
+        ?ExportRedactionPlan $redactionPlan = null,
+        ?ExportRedactionProfile $redactionProfile = null,
+    ): array {
         $values = [];
 
+        if ($redactionPlan === null) {
+            foreach ($columns as $column) {
+                $val = $column->formatForExport($row, $request);
+                $values[] = is_scalar($val) || $val === null ? $val : json_encode($val, JSON_THROW_ON_ERROR);
+            }
+
+            return $values;
+        }
+
         foreach ($columns as $column) {
-            $val = $column->formatForExport($row, $request);
+            $key = $column->getKey();
+            $strategy = $redactionPlan->strategyFor($key);
+            $component = $column->getComponent();
+
+            if ($strategy === RedactionStrategy::Allow->value) {
+                if ($component instanceof MaskedTextCell && ! $component->allowsExportUnmasked($request) && $redactionPlan->allowsMaskedCell($key)) {
+                    $val = ExportValueExtractor::normalize($column->extractValue($row));
+                } else {
+                    $val = $column->formatForExport($row, $request);
+                }
+            } elseif ($component instanceof MaskedTextCell) {
+                $raw = $column->extractValue($row);
+                $val = $strategy === RedactionStrategy::Mask->value
+                    ? $component->serializeValue($raw, $row)
+                    : ExportValueRedactor::apply($raw, $strategy, $row, $column, $request, $redactionPlan, $redactionProfile);
+            } else {
+                $raw = $column->formatForExport($row, $request);
+                $val = ExportValueRedactor::apply($raw, $strategy, $row, $column, $request, $redactionPlan, $redactionProfile);
+            }
+
             $values[] = is_scalar($val) || $val === null ? $val : json_encode($val, JSON_THROW_ON_ERROR);
         }
 

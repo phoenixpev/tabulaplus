@@ -6,6 +6,7 @@ namespace Tabula\Http\Controllers;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Container\Container;
 use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -19,14 +20,25 @@ use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
 use Tabula\Enums\ExecutionMode;
+use Tabula\Enums\ExportApprovalStatus;
 use Tabula\Enums\PaginationMode;
 use Tabula\Events\TableExportDownloaded;
+use Tabula\Events\TableExportQuotaExceeded;
 use Tabula\Events\TableExportRequested;
+use Tabula\Exceptions\ExportGovernanceException;
+use Tabula\Exceptions\ExportQuotaExceededException;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exports\ExportConfig;
 use Tabula\Exports\ExportManager;
 use Tabula\Exports\ExportRunner;
 use Tabula\Exports\ExportStatusManager;
+use Tabula\Exports\Governance\ExportApprovalConfig;
+use Tabula\Exports\Governance\ExportApprovalManager;
+use Tabula\Exports\Governance\ExportAuditContext;
+use Tabula\Exports\Governance\ExportAuditLogger;
+use Tabula\Exports\Governance\ExportGovernanceConfig;
+use Tabula\Exports\Governance\ExportGovernanceEvaluator;
+use Tabula\Exports\Governance\ExportQuotaManager;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Jobs\GenerateTableExportJob;
 use Tabula\Query\TableExecutionContext;
@@ -39,9 +51,10 @@ use Tabula\Security\IdempotencyStore;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\TableBuilder;
+use Throwable;
 
 /**
- * Handles POST {uri}/export, GET {uri}/export/{exportId}, and signed GET {uri}/export/{exportId}/download.
+ * Handles POST {uri}/export, GET {uri}/export/{exportId}, signed GET {uri}/export/{exportId}/download, and governance approve/reject endpoints.
  */
 final class TableExportController
 {
@@ -56,6 +69,10 @@ final class TableExportController
         private readonly ActorResolver $actorResolver,
         private readonly ExportManager $exportManager,
         private readonly ExportStatusManager $statusManager,
+        private readonly ?ExportGovernanceEvaluator $governance = null,
+        private readonly ?ExportQuotaManager $quotaManager = null,
+        private readonly ?ExportApprovalManager $approvalManager = null,
+        private readonly ?ExportAuditLogger $auditLogger = null,
     ) {}
 
     public function store(Request $request): Response|Responsable
@@ -83,8 +100,10 @@ final class TableExportController
         }
 
         $builder = TableBuilder::resolve($table, $config, $request);
+        $evaluator = $this->resolveGovernanceEvaluator();
+        $governance = $evaluator->resolveConfig($exportConfig, $table);
 
-        return $this->idempotency->execute($request, $table->name(), 'export', function () use ($table, $config, $exportConfig, $builder, $request): Response {
+        return $this->idempotency->execute($request, $table->name(), 'export', function () use ($table, $config, $exportConfig, $builder, $request, $evaluator, $governance): Response {
             $allowedFormats = $exportConfig->getFormatKeys();
 
             $validatedMeta = $request->validate([
@@ -112,6 +131,20 @@ final class TableExportController
             $requestedColumns = isset($validatedMeta['columns']) && is_array($validatedMeta['columns'])
                 ? array_values($validatedMeta['columns'])
                 : [];
+
+            $visibleColumns = array_values(array_filter(
+                $builder->columns(),
+                static fn (Column $c): bool => $c->isVisible($request),
+            ));
+
+            $reason = ['code' => null, 'note' => null];
+            $redactionPlan = null;
+
+            if ($governance !== null) {
+                $reason = $evaluator->validateReason($request, $governance);
+                $redactionPlan = $evaluator->resolveRedactionPlan($visibleColumns, $requestedColumns, $governance, $request);
+            }
+
             $exportColumns = ExportRunner::resolveColumns(
                 $builder,
                 $config,
@@ -119,6 +152,7 @@ final class TableExportController
                 $requestedColumns,
                 $exportConfig,
                 strict: true,
+                redactionPlan: $redactionPlan,
             );
 
             $rawIds = [];
@@ -232,128 +266,342 @@ final class TableExportController
             $exportId = (string) Str::ulid();
             $actorId = $this->actorResolver->resolve($request);
             $filename = $exportConfig->resolveFilename($request, $table->name());
-            $metadataHeader = $exportConfig->hasMetadataHeader()
-                ? $this->buildMetadataHeader($table, $state, $request, $actorId)
-                : [];
+            $metadataHeader = [];
             $watermark = $exportConfig->resolveWatermark($request);
             $password = $exportConfig->resolvePassword($request);
             $sanitizeFormulas = $exportConfig->shouldSanitizeFormulas();
             $columnKeys = array_map(static fn (Column $c): string => $c->getKey(), $exportColumns);
 
-            $driverOptions = ExportRunner::buildXlsxDriverOptions(
-                table: $table,
-                exportConfig: $exportConfig,
-                exportColumns: $exportColumns,
-                request: $request,
-                metadataHeader: $metadataHeader,
-                watermark: $watermark,
-                password: $password,
-                sanitizeFormulas: $sanitizeFormulas,
-                includeXlsxLookups: ! $isQueued && $format === 'xlsx',
-            );
+            $auditContext = null;
+            $quotaReserved = false;
+            $tenantScope = null;
+            $quotaManager = $this->resolveQuotaManager();
+            $auditLogger = $this->resolveAuditLogger();
 
-            $driver = $this->exportManager->driver($format, $driverOptions);
+            if ($governance !== null) {
+                $tenantScope = $evaluator->resolveTenantScope($request);
+                $quotaConfig = $governance->getQuota();
 
-            $this->dispatchEvent(new TableExportRequested(
-                tableClass: $table::class,
-                tableName: $table->name(),
-                exportId: $exportId,
-                format: $format,
-                scope: $scope,
-                mode: $isQueued ? 'queued' : 'sync',
-                user: $request->user(),
-                ip: $request->ip(),
-            ));
-
-            if (! $isQueued) {
-                $headers = array_map(static fn (Column $col): string => $col->getLabel(), $exportColumns);
-                $rowsGenerator = $customDataSource !== null
-                    ? ExportRunner::streamDataSourceRows(
-                        dataSource: $customDataSource,
-                        table: $table,
-                        config: $config,
-                        queryContext: $queryContext,
-                        scope: $scope,
-                        rawIds: $rawIds,
-                        excludedIds: $excludedIds,
-                        exportColumns: $exportColumns,
-                        request: $request,
-                        chunkSize: $exportConfig->getChunkSize(),
-                    )
-                    : ExportRunner::streamEloquentRows(
-                        query: $query,
-                        columns: $exportColumns,
-                        scope: $scope,
-                        page: $state->page,
-                        perPage: $state->perPage,
-                        chunkSize: $exportConfig->getChunkSize(),
-                        preloadedPageModels: $cachedPageModels,
-                        table: $table,
-                        config: $config,
-                        queryContext: $queryContext,
-                        request: $request,
-                        paginationMode: $paginationMode,
+                if ($quotaConfig !== null) {
+                    $decision = $quotaManager->reserve(
+                        $exportId,
+                        $table->name(),
+                        $actorId,
+                        $tenantScope,
+                        $actualCount,
+                        $quotaConfig,
+                        $request,
                     );
 
-                return $driver->stream($filename, $headers, $rowsGenerator);
+                    if (! $decision->allowed) {
+                        $this->dispatchEvent(new TableExportQuotaExceeded(
+                            tableClass: $table::class,
+                            tableName: $table->name(),
+                            actorId: $actorId,
+                            tenantScope: $tenantScope,
+                            decision: $decision,
+                            user: $request->user(),
+                            ip: $request->ip(),
+                        ));
+
+                        throw new ExportQuotaExceededException($decision);
+                    }
+
+                    $quotaReserved = true;
+                }
             }
 
-            $ttlMinutes = $this->statusManager->ttlMinutes();
+            try {
+                if ($governance !== null && $redactionPlan !== null) {
+                    $needsApproval = $evaluator->requiresApproval($governance, $request, $actualCount, $redactionPlan, $exportColumns);
+                    $fingerprint = $evaluator->computeFingerprint(
+                        table: $table,
+                        tenantScope: $tenantScope,
+                        format: $format,
+                        scope: $scope,
+                        columnKeys: $columnKeys,
+                        plan: $redactionPlan,
+                        state: $state,
+                        rawIds: $rawIds,
+                        excludedIds: $excludedIds,
+                    );
 
-            $this->statusManager->put($exportId, [
-                'export_id' => $exportId,
-                'table_name' => $table->name(),
-                'owner_id' => $actorId,
-                'status' => 'pending',
-                'format' => $format,
-                'processed_rows' => 0,
-                'total_rows' => $actualCount,
-                'download_url' => null,
-                'error' => null,
-                'expires_at' => CarbonImmutable::now()->addMinutes($ttlMinutes)->toIso8601String(),
-            ], $ttlMinutes);
+                    $auditMode = $needsApproval ? 'pending_approval' : ($isQueued ? 'queued' : 'sync');
+                    $approvalStatus = $needsApproval
+                        ? ExportApprovalStatus::Pending->value
+                        : ExportApprovalStatus::NotRequired->value;
 
-            $executionContext = TableExecutionContext::capture(
-                table: $table,
-                config: $config,
-                state: $state,
-                request: $request,
-                actorId: $actorId,
-            );
+                    $auditContext = $evaluator->buildAuditContext(
+                        exportId: $exportId,
+                        fingerprint: $fingerprint,
+                        table: $table,
+                        tenantScope: $tenantScope,
+                        actorId: $actorId,
+                        request: $request,
+                        format: $format,
+                        scope: $scope,
+                        mode: $auditMode,
+                        rowCount: $actualCount,
+                        columnKeys: $columnKeys,
+                        plan: $redactionPlan,
+                        governance: $governance,
+                        state: $state,
+                        visibleColumns: $visibleColumns,
+                        visibleFilters: $queryContext->visibleFilters,
+                        reasonCode: $reason['code'],
+                        reasonNote: $reason['note'],
+                        approvalStatus: $approvalStatus,
+                    );
 
-            $job = new GenerateTableExportJob(
-                exportId: $exportId,
-                executionContext: $executionContext,
-                format: $format,
-                scope: $scope,
-                columnKeys: $columnKeys,
-                rawIds: $rawIds,
-                excludedIds: $excludedIds,
-                filename: $filename,
-                metadataHeader: $metadataHeader,
-                watermark: $watermark,
-                password: $password,
-                sanitizeFormulas: $sanitizeFormulas,
-                chunkSize: $exportConfig->getChunkSize(),
-            );
+                    if ($exportConfig->hasMetadataHeader()) {
+                        $headerFilters = $governance->shouldIncludeAuditFilterSnapshot()
+                            ? $auditContext->activeFilters
+                            : $evaluator->sanitizeFilters($state->filters, $visibleColumns, $queryContext->visibleFilters);
+                        $metadataHeader = $this->buildMetadataHeader($table, $state, $request, $actorId, $headerFilters);
+                        $metadataHeader = $this->appendGovernanceMetadataHeader(
+                            $metadataHeader,
+                            $governance,
+                            $reason,
+                            $redactionPlan->profileLabel ?? $redactionPlan->profileName,
+                            $fingerprint,
+                        );
+                    }
 
-            if ($exportConfig->getQueueConnection() !== null) {
-                $job->onConnection($exportConfig->getQueueConnection());
+                    if ($needsApproval) {
+                        $approvalConfig = $governance->getApproval();
+                        $approvalManager = $this->resolveApprovalManager();
+
+                        $executionContext = TableExecutionContext::capture(
+                            table: $table,
+                            config: $config,
+                            state: $state,
+                            request: $request,
+                            actorId: $actorId,
+                        );
+
+                        $approvalRecord = $approvalManager->createPending(
+                            exportId: $exportId,
+                            table: $table,
+                            tableConfig: $config,
+                            approvalConfig: $approvalConfig,
+                            governance: $governance,
+                            auditContext: $auditContext,
+                            request: $request,
+                            envelope: [
+                                'execution_context' => $executionContext,
+                                'redaction_plan' => $redactionPlan,
+                                'audit_context' => $auditContext,
+                                'scope' => $scope,
+                                'column_keys' => $columnKeys,
+                                'raw_ids' => $rawIds,
+                                'excluded_ids' => $excludedIds,
+                                'filename' => $filename,
+                                'metadata_header' => $metadataHeader,
+                                'watermark' => $watermark,
+                                'password' => $password,
+                                'sanitize_formulas' => $sanitizeFormulas,
+                                'chunk_size' => $exportConfig->getChunkSize(),
+                                'queue_connection' => $exportConfig->getQueueConnection(),
+                                'queue' => $exportConfig->getQueue(),
+                            ],
+                        );
+
+                        $canApprove = $approvalConfig->isApproverAuthorized($request)
+                            && (! $approvalConfig->disallowsSelfApproval() || $approvalRecord->ownerId !== $actorId);
+
+                        return response()->json([
+                            'mode' => 'pending_approval',
+                            'export_id' => $exportId,
+                            'status' => ExportApprovalStatus::Pending->value,
+                            'status_url' => $this->registry->exportStatusUrl($table, $config, $exportId),
+                            'poll_interval_ms' => 10000,
+                            'fingerprint' => $auditContext->fingerprint,
+                            'approval' => [
+                                'status' => ExportApprovalStatus::Pending->value,
+                                'expires_at' => $approvalRecord->expiresAt->toIso8601ZuluString(),
+                                'can_approve' => $canApprove,
+                                'approve_url' => $canApprove ? $this->registry->exportApproveUrl($table, $config, $exportId) : null,
+                                'reject_url' => $canApprove ? $this->registry->exportRejectUrl($table, $config, $exportId) : null,
+                            ],
+                        ], 202);
+                    }
+                } elseif ($exportConfig->hasMetadataHeader()) {
+                    $metadataHeader = $this->buildMetadataHeader($table, $state, $request, $actorId);
+                }
+
+                $driverOptions = ExportRunner::buildXlsxDriverOptions(
+                    table: $table,
+                    exportConfig: $exportConfig,
+                    exportColumns: $exportColumns,
+                    request: $request,
+                    metadataHeader: $metadataHeader,
+                    watermark: $watermark,
+                    password: $password,
+                    sanitizeFormulas: $sanitizeFormulas,
+                    includeXlsxLookups: ! $isQueued && $format === 'xlsx',
+                    redactionPlan: $redactionPlan,
+                );
+
+                $driver = $this->exportManager->driver($format, $driverOptions);
+
+                if (! $isQueued) {
+                    if ($quotaReserved) {
+                        $quotaManager->commit($exportId, $actualCount);
+                    }
+
+                    if ($auditContext !== null) {
+                        $auditLogger->record($auditContext, null, $governance?->getAuditStore());
+                    }
+
+                    $this->dispatchEvent(new TableExportRequested(
+                        tableClass: $table::class,
+                        tableName: $table->name(),
+                        exportId: $exportId,
+                        format: $format,
+                        scope: $scope,
+                        mode: 'sync',
+                        user: $request->user(),
+                        ip: $request->ip(),
+                        audit: $auditContext,
+                    ));
+
+                    $redactionProfile = ($governance !== null && $redactionPlan !== null && $redactionPlan->profileName !== null)
+                        ? $governance->getRedactionProfile($redactionPlan->profileName)
+                        : null;
+
+                    $headers = array_map(static fn (Column $col): string => $col->getLabel(), $exportColumns);
+                    $rowsGenerator = $customDataSource !== null
+                        ? ExportRunner::streamDataSourceRows(
+                            dataSource: $customDataSource,
+                            table: $table,
+                            config: $config,
+                            queryContext: $queryContext,
+                            scope: $scope,
+                            rawIds: $rawIds,
+                            excludedIds: $excludedIds,
+                            exportColumns: $exportColumns,
+                            request: $request,
+                            chunkSize: $exportConfig->getChunkSize(),
+                            redactionPlan: $redactionPlan,
+                            redactionProfile: $redactionProfile,
+                        )
+                        : ExportRunner::streamEloquentRows(
+                            query: $query,
+                            columns: $exportColumns,
+                            scope: $scope,
+                            page: $state->page,
+                            perPage: $state->perPage,
+                            chunkSize: $exportConfig->getChunkSize(),
+                            preloadedPageModels: $cachedPageModels,
+                            table: $table,
+                            config: $config,
+                            queryContext: $queryContext,
+                            request: $request,
+                            paginationMode: $paginationMode,
+                            redactionPlan: $redactionPlan,
+                            redactionProfile: $redactionProfile,
+                        );
+
+                    return $driver->stream($filename, $headers, $rowsGenerator);
+                }
+
+                $ttlMinutes = $this->statusManager->ttlMinutes();
+                $statusRecord = [
+                    'export_id' => $exportId,
+                    'table_name' => $table->name(),
+                    'owner_id' => $actorId,
+                    'status' => 'pending',
+                    'format' => $format,
+                    'processed_rows' => 0,
+                    'total_rows' => $actualCount,
+                    'download_url' => null,
+                    'error' => null,
+                    'expires_at' => CarbonImmutable::now()->addMinutes($ttlMinutes)->toIso8601String(),
+                ];
+
+                if ($auditContext !== null) {
+                    $statusRecord['table_class'] = $table::class;
+                    $statusRecord['route_scope'] = $evaluator->resolveRouteScope($table);
+                    $statusRecord['parent_scope'] = $evaluator->resolveParentScope($table);
+                    $statusRecord['tenant_scope'] = $auditContext->tenantScope;
+                    $statusRecord['fingerprint'] = $auditContext->fingerprint;
+                    $statusRecord['audit'] = $auditContext->toArray();
+                }
+
+                $this->statusManager->put($exportId, $statusRecord, $ttlMinutes);
+
+                if ($auditContext !== null) {
+                    $auditLogger->record($auditContext, null, $governance?->getAuditStore());
+                }
+
+                $this->dispatchEvent(new TableExportRequested(
+                    tableClass: $table::class,
+                    tableName: $table->name(),
+                    exportId: $exportId,
+                    format: $format,
+                    scope: $scope,
+                    mode: 'queued',
+                    user: $request->user(),
+                    ip: $request->ip(),
+                    audit: $auditContext,
+                ));
+
+                $executionContext = TableExecutionContext::capture(
+                    table: $table,
+                    config: $config,
+                    state: $state,
+                    request: $request,
+                    actorId: $actorId,
+                );
+
+                $job = new GenerateTableExportJob(
+                    exportId: $exportId,
+                    executionContext: $executionContext,
+                    format: $format,
+                    scope: $scope,
+                    columnKeys: $columnKeys,
+                    rawIds: $rawIds,
+                    excludedIds: $excludedIds,
+                    filename: $filename,
+                    metadataHeader: $metadataHeader,
+                    watermark: $watermark,
+                    password: $password,
+                    sanitizeFormulas: $sanitizeFormulas,
+                    chunkSize: $exportConfig->getChunkSize(),
+                    redactionPlan: $redactionPlan,
+                    auditContext: $auditContext,
+                );
+
+                if ($exportConfig->getQueueConnection() !== null) {
+                    $job->onConnection($exportConfig->getQueueConnection());
+                }
+
+                if ($exportConfig->getQueue() !== null) {
+                    $job->onQueue($exportConfig->getQueue());
+                }
+
+                dispatch($job);
+
+                $responsePayload = [
+                    'mode' => 'queued',
+                    'export_id' => $exportId,
+                    'status' => 'pending',
+                    'status_url' => $this->registry->exportStatusUrl($table, $config, $exportId),
+                    'poll_interval_ms' => 2000,
+                ];
+
+                if ($auditContext !== null) {
+                    $responsePayload['fingerprint'] = $auditContext->fingerprint;
+                }
+
+                return response()->json($responsePayload, 202);
+            } catch (Throwable $e) {
+                if ($quotaReserved) {
+                    $quotaManager->release($exportId);
+                }
+
+                throw $e;
             }
-
-            if ($exportConfig->getQueue() !== null) {
-                $job->onQueue($exportConfig->getQueue());
-            }
-
-            dispatch($job);
-
-            return response()->json([
-                'mode' => 'queued',
-                'export_id' => $exportId,
-                'status' => 'pending',
-                'status_url' => $this->registry->exportStatusUrl($table, $config, $exportId),
-                'poll_interval_ms' => 2000,
-            ], 202);
         });
     }
 
@@ -388,20 +636,83 @@ final class TableExportController
             return $this->notFoundResponse();
         }
 
-        $actorId = $this->actorResolver->resolve($request);
+        if (array_key_exists('table_class', $record) && $record['table_class'] !== $table::class) {
+            return $this->notFoundResponse();
+        }
 
-        if (($record['owner_id'] ?? null) !== $actorId) {
+        $evaluator = $this->resolveGovernanceEvaluator();
+        $governance = $evaluator->resolveConfig($exportConfig, $table);
+
+        if ($governance !== null) {
+            if (! $evaluator->matchesStatusScope($record, $table)) {
+                return $this->notFoundResponse();
+            }
+
+            if (($record['tenant_scope'] ?? null) !== $evaluator->resolveTenantScope($request)) {
+                return $this->notFoundResponse();
+            }
+
+            if ($governance->getApproval() !== null && ! array_key_exists('table_class', $record)) {
+                $approvalRecord = $this->resolveApprovalManager()->store()->get($exportId);
+
+                if ($approvalRecord !== null && ! $evaluator->matchesApprovalScope($approvalRecord, $table, $request)) {
+                    return $this->notFoundResponse();
+                }
+            }
+
+            if (($record['status'] ?? null) === ExportApprovalStatus::Pending->value) {
+                $this->resolveApprovalManager()->syncStatusIfExpired($exportId, $governance->getAuditStore());
+                $refreshed = $this->statusManager->get($exportId);
+
+                if ($refreshed !== null) {
+                    $record = $refreshed;
+                }
+            }
+        }
+
+        $actorId = $this->actorResolver->resolve($request);
+        $isOwner = ($record['owner_id'] ?? null) === $actorId;
+        $approvalConfig = $governance?->getApproval();
+        $hasApprovalMeta = is_array($record['approval'] ?? null)
+            || in_array((string) ($record['status'] ?? ''), [
+                ExportApprovalStatus::Pending->value,
+                ExportApprovalStatus::Rejected->value,
+                ExportApprovalStatus::Expired->value,
+            ], true);
+        $isApprover = $approvalConfig !== null && $hasApprovalMeta && $approvalConfig->isApproverAuthorized($request);
+
+        if (! $isOwner && ! $isApprover) {
             return $this->unauthorizedResponse();
         }
 
-        return response()->json([
+        $payload = [
             'export_id' => $record['export_id'],
             'status' => $record['status'],
             'processed_rows' => (int) ($record['processed_rows'] ?? 0),
             'total_rows' => $record['total_rows'] ?? null,
-            'download_url' => $record['download_url'] ?? null,
+            'download_url' => $isOwner ? ($record['download_url'] ?? null) : null,
             'error' => $record['error'] ?? null,
-        ]);
+        ];
+
+        if (isset($record['fingerprint']) && is_string($record['fingerprint'])) {
+            $payload['fingerprint'] = $record['fingerprint'];
+        }
+
+        if (is_array($record['approval'] ?? null)) {
+            $approvalMeta = $record['approval'];
+            $approvalStatus = (string) ($approvalMeta['status'] ?? $record['status']);
+            $canApprove = $approvalConfig !== null
+                && $approvalStatus === ExportApprovalStatus::Pending->value
+                && $approvalConfig->isApproverAuthorized($request)
+                && (! $approvalConfig->disallowsSelfApproval() || ! $isOwner);
+
+            $approvalMeta['can_approve'] = $canApprove;
+            $approvalMeta['approve_url'] = $canApprove ? $this->registry->exportApproveUrl($table, $config, $exportId) : null;
+            $approvalMeta['reject_url'] = $canApprove ? $this->registry->exportRejectUrl($table, $config, $exportId) : null;
+            $payload['approval'] = $approvalMeta;
+        }
+
+        return response()->json($payload);
     }
 
     public function download(Request $request): Response|Responsable
@@ -441,9 +752,27 @@ final class TableExportController
             return $this->notFoundResponse();
         }
 
+        if (array_key_exists('table_class', $record) && $record['table_class'] !== $table::class) {
+            return $this->notFoundResponse();
+        }
+
+        $evaluator = $this->resolveGovernanceEvaluator();
+        $governance = $evaluator->resolveConfig($exportConfig, $table);
+
+        if ($governance !== null && (
+            ! $evaluator->matchesStatusScope($record, $table)
+            || ($record['tenant_scope'] ?? null) !== $evaluator->resolveTenantScope($request)
+        )) {
+            return $this->notFoundResponse();
+        }
+
         $actorId = $this->actorResolver->resolve($request);
 
         if (($record['owner_id'] ?? null) !== $actorId) {
+            return $this->unauthorizedResponse();
+        }
+
+        if (($record['status'] ?? null) !== 'completed') {
             return $this->unauthorizedResponse();
         }
 
@@ -455,6 +784,10 @@ final class TableExportController
             return $this->notFoundResponse();
         }
 
+        $auditContext = is_array($record['audit'] ?? null)
+            ? ExportAuditContext::fromArray($record['audit'])
+            : null;
+
         $this->dispatchEvent(new TableExportDownloaded(
             tableClass: $table::class,
             exportId: $exportId,
@@ -462,17 +795,173 @@ final class TableExportController
             ip: $request->ip(),
             format: (string) ($record['format'] ?? 'csv'),
             rowCount: (int) ($record['total_rows'] ?? $record['processed_rows'] ?? 0),
+            audit: $auditContext,
         ));
+
+        if ($governance !== null) {
+            $this->resolveAuditLogger()->recordDownload($exportId, $actorId, $request->ip(), $governance->getAuditStore());
+        }
 
         return Storage::disk($disk)->download($path, $filename);
     }
 
+    public function approve(Request $request): Response|Responsable
+    {
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->handleApproveForTable($table, $request),
+        );
+    }
+
     /**
      * @param  AbstractTable<mixed>  $table
+     */
+    public function handleApproveForTable(AbstractTable $table, Request $request): JsonResponse
+    {
+        $exportId = (string) $request->route('exportId', '');
+        $approvalConfig = $this->assertApprovalDecisionPreconditions($table, $request, $exportId);
+
+        $validated = $request->validate([
+            'note' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $note = isset($validated['note']) && is_string($validated['note']) && trim($validated['note']) !== ''
+            ? trim($validated['note'])
+            : null;
+
+        $record = $this->resolveApprovalManager()->approve($exportId, $request, $note, $table);
+
+        return response()->json([
+            'ok' => true,
+            'export_id' => $record->exportId,
+            'status' => 'pending',
+            'approval' => [
+                'status' => ExportApprovalStatus::Approved->value,
+                'decided_at' => $record->decidedAt?->toIso8601ZuluString(),
+            ],
+        ]);
+    }
+
+    public function reject(Request $request): Response|Responsable
+    {
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->handleRejectForTable($table, $request),
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleRejectForTable(AbstractTable $table, Request $request): JsonResponse
+    {
+        $exportId = (string) $request->route('exportId', '');
+        $approvalConfig = $this->assertApprovalDecisionPreconditions($table, $request, $exportId);
+
+        $validated = $request->validate([
+            'reason' => [$approvalConfig->requiresRejectionReason() ? 'required' : 'nullable', 'string', 'max:500'],
+        ]);
+
+        $reason = isset($validated['reason']) && is_string($validated['reason']) && trim($validated['reason']) !== ''
+            ? trim($validated['reason'])
+            : null;
+
+        $record = $this->resolveApprovalManager()->reject($exportId, $request, $reason, $table);
+
+        return response()->json([
+            'ok' => true,
+            'export_id' => $record->exportId,
+            'status' => ExportApprovalStatus::Rejected->value,
+            'approval' => [
+                'status' => ExportApprovalStatus::Rejected->value,
+                'decided_at' => $record->decidedAt?->toIso8601ZuluString(),
+                'rejection_reason' => $record->decisionNote,
+            ],
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function assertApprovalDecisionPreconditions(
+        AbstractTable $table,
+        Request $request,
+        string $exportId,
+    ): ExportApprovalConfig {
+        $exportConfig = $table->export();
+
+        if (! $exportConfig instanceof ExportConfig) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        $evaluator = $this->resolveGovernanceEvaluator();
+        $governance = $evaluator->resolveConfig($exportConfig, $table);
+        $approvalConfig = $governance?->getApproval();
+
+        if ($governance === null || $approvalConfig === null) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        if (! $approvalConfig->isApproverAuthorized($request)) {
+            throw new ExportGovernanceException(
+                trans('tabula::tabula.errors.unauthorized'),
+                'export_governance_forbidden',
+                403,
+            );
+        }
+
+        $record = $this->resolveApprovalManager()->store()->get($exportId);
+
+        if ($record === null || ! $evaluator->matchesApprovalScope($record, $table, $request)) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        return $approvalConfig;
+    }
+
+    /**
+     * @param  list<list<scalar|null>>  $metadataHeader
+     * @param  array{code: ?string, note: ?string}  $reason
      * @return list<list<scalar|null>>
      */
-    private function buildMetadataHeader(AbstractTable $table, TableQueryState $state, Request $request, string $actorId): array
-    {
+    private function appendGovernanceMetadataHeader(
+        array $metadataHeader,
+        ExportGovernanceConfig $governance,
+        array $reason,
+        ?string $profileLabel,
+        string $fingerprint,
+    ): array {
+        $reasonConfig = $governance->getReason();
+
+        if ($reasonConfig !== null && $reasonConfig->shouldIncludeInMetadataHeader()) {
+            $parts = array_values(array_filter([$reason['code'], $reason['note']], static fn (?string $v): bool => $v !== null && $v !== ''));
+
+            if ($parts !== []) {
+                $metadataHeader[] = ['Reason', implode(' — ', $parts)];
+            }
+        }
+
+        if ($profileLabel !== null && $profileLabel !== '') {
+            $metadataHeader[] = ['Redaction Profile', $profileLabel];
+        }
+
+        $metadataHeader[] = ['Export Fingerprint', $fingerprint];
+
+        return $metadataHeader;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>|null  $sanitizedFilters
+     * @return list<list<scalar|null>>
+     */
+    private function buildMetadataHeader(
+        AbstractTable $table,
+        TableQueryState $state,
+        Request $request,
+        string $actorId,
+        ?array $sanitizedFilters = null,
+    ): array {
         $user = $request->user();
         $exportedBy = $user !== null
             ? (string) ($user->email ?? $user->name ?? $actorId)
@@ -480,9 +969,13 @@ final class TableExportController
 
         $activeFilters = [];
 
-        foreach ($state->filters as $key => $value) {
-            if ($value !== null && $value !== '' && $value !== []) {
-                $activeFilters[$key] = $value;
+        if ($sanitizedFilters !== null) {
+            $activeFilters = $sanitizedFilters;
+        } else {
+            foreach ($state->filters as $key => $value) {
+                if ($value !== null && $value !== '' && $value !== []) {
+                    $activeFilters[$key] = $value;
+                }
             }
         }
 
@@ -504,5 +997,55 @@ final class TableExportController
             ['Exported At (UTC)', CarbonImmutable::now('UTC')->toIso8601ZuluString()],
             ['Filters', $filterSummary],
         ];
+    }
+
+    private function resolveGovernanceEvaluator(): ExportGovernanceEvaluator
+    {
+        if ($this->governance !== null) {
+            return $this->governance;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(ExportGovernanceEvaluator::class)
+            ? $container->make(ExportGovernanceEvaluator::class)
+            : new ExportGovernanceEvaluator;
+    }
+
+    private function resolveQuotaManager(): ExportQuotaManager
+    {
+        if ($this->quotaManager !== null) {
+            return $this->quotaManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(ExportQuotaManager::class)
+            ? $container->make(ExportQuotaManager::class)
+            : new ExportQuotaManager;
+    }
+
+    private function resolveApprovalManager(): ExportApprovalManager
+    {
+        if ($this->approvalManager !== null) {
+            return $this->approvalManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->make(ExportApprovalManager::class);
+    }
+
+    private function resolveAuditLogger(): ExportAuditLogger
+    {
+        if ($this->auditLogger !== null) {
+            return $this->auditLogger;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(ExportAuditLogger::class)
+            ? $container->make(ExportAuditLogger::class)
+            : new ExportAuditLogger;
     }
 }

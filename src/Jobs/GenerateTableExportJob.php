@@ -23,6 +23,11 @@ use Tabula\Exports\ExportConfig;
 use Tabula\Exports\ExportManager;
 use Tabula\Exports\ExportRunner;
 use Tabula\Exports\ExportStatusManager;
+use Tabula\Exports\Governance\ExportAuditContext;
+use Tabula\Exports\Governance\ExportAuditLogger;
+use Tabula\Exports\Governance\ExportGovernanceEvaluator;
+use Tabula\Exports\Governance\ExportQuotaManager;
+use Tabula\Exports\Governance\ExportRedactionPlan;
 use Tabula\Exports\ScheduledExport;
 use Tabula\Query\TableExecutionContext;
 use Tabula\Query\TableQueryEngine;
@@ -73,6 +78,8 @@ final class GenerateTableExportJob implements ShouldQueue
         public readonly ?string $mailableClass = null,
         public readonly ?string $notificationClass = null,
         public readonly ?ExportConfig $fallbackExportConfig = null,
+        public readonly ?ExportRedactionPlan $redactionPlan = null,
+        public readonly ?ExportAuditContext $auditContext = null,
     ) {}
 
     public function handle(
@@ -83,6 +90,9 @@ final class GenerateTableExportJob implements ShouldQueue
     ): void {
         $table = null;
         $request = null;
+        $exportConfig = null;
+        $processed = 0;
+        $quotaCommitted = false;
 
         try {
             ['table' => $table, 'request' => $request, 'state' => $state, 'config' => $config] = $this->executionContext->rehydrate();
@@ -115,8 +125,20 @@ final class GenerateTableExportJob implements ShouldQueue
                 $this->columnKeys,
                 $exportConfig,
                 strict: false,
+                redactionPlan: $this->redactionPlan,
             );
             $queryContext = ExportRunner::buildQueryContext($table, $config, $state, $request, $builder);
+
+            $redactionProfile = null;
+
+            if ($this->redactionPlan !== null && $this->redactionPlan->profileName !== null) {
+                $container = Container::getInstance();
+                $evaluator = $container->bound(ExportGovernanceEvaluator::class)
+                    ? $container->make(ExportGovernanceEvaluator::class)
+                    : new ExportGovernanceEvaluator;
+                $governance = $evaluator->resolveConfig($exportConfig, $table);
+                $redactionProfile = $governance?->getRedactionProfile($this->redactionPlan->profileName);
+            }
 
             $driverOptions = ExportRunner::buildXlsxDriverOptions(
                 table: $table,
@@ -128,12 +150,12 @@ final class GenerateTableExportJob implements ShouldQueue
                 password: $this->password,
                 sanitizeFormulas: $this->sanitizeFormulas,
                 includeXlsxLookups: strtolower($this->format) === 'xlsx',
+                redactionPlan: $this->redactionPlan,
             );
 
             $driver = $exportManager->driver($this->format, $driverOptions);
 
             $headers = array_map(static fn (Column $col): string => $col->getLabel(), $exportColumns);
-            $processed = 0;
             $onChunkProcessed = function (int $chunkCount) use ($statusManager, &$processed): void {
                 $processed += $chunkCount;
                 $statusManager->update($this->exportId, [
@@ -157,6 +179,8 @@ final class GenerateTableExportJob implements ShouldQueue
                     request: $request,
                     chunkSize: $this->chunkSize,
                     onChunkProcessed: $onChunkProcessed,
+                    redactionPlan: $this->redactionPlan,
+                    redactionProfile: $redactionProfile,
                 );
             } else {
                 $query = ExportRunner::buildEloquentExportQuery(
@@ -183,6 +207,8 @@ final class GenerateTableExportJob implements ShouldQueue
                     queryContext: $queryContext,
                     request: $request,
                     paginationMode: $config->getPaginationMode(),
+                    redactionPlan: $this->redactionPlan,
+                    redactionProfile: $redactionProfile,
                 );
             }
 
@@ -232,6 +258,14 @@ final class GenerateTableExportJob implements ShouldQueue
                 'expires_at' => now()->addMinutes($ttlMinutes)->toIso8601String(),
             ]);
 
+            $this->commitQuota($processed);
+            $quotaCommitted = true;
+            $this->updateAuditStatus([
+                'status' => 'completed',
+                'row_count' => $processed,
+                'completed_at' => now()->utc()->toIso8601ZuluString(),
+            ]);
+
             $container = Container::getInstance();
 
             if ($container->bound('events')) {
@@ -245,6 +279,7 @@ final class GenerateTableExportJob implements ShouldQueue
                     rowCount: $processed,
                     downloadUrl: $downloadUrl,
                     user: $request->user(),
+                    audit: $this->auditContext,
                 ));
             }
 
@@ -252,9 +287,17 @@ final class GenerateTableExportJob implements ShouldQueue
                 $this->deliverScheduledResult($statusManager->get($this->exportId));
             }
         } catch (Throwable $e) {
+            if (! $quotaCommitted && $processed === 0) {
+                $this->releaseQuota();
+            }
+
             $statusManager->update($this->exportId, [
                 'status' => 'failed',
                 'error' => $e->getMessage(),
+            ]);
+
+            $this->updateAuditStatus([
+                'status' => 'failed',
             ]);
 
             $container = Container::getInstance();
@@ -267,10 +310,53 @@ final class GenerateTableExportJob implements ShouldQueue
                     format: $this->format,
                     error: $e->getMessage(),
                     user: $request?->user(),
+                    audit: $this->auditContext,
                 ));
             }
 
             throw $e;
+        }
+    }
+
+    private function commitQuota(int $processed): void
+    {
+        if ($this->auditContext === null) {
+            return;
+        }
+
+        $container = Container::getInstance();
+
+        if ($container->bound(ExportQuotaManager::class)) {
+            $container->make(ExportQuotaManager::class)->commit($this->exportId, $processed);
+        }
+    }
+
+    private function releaseQuota(): void
+    {
+        if ($this->auditContext === null) {
+            return;
+        }
+
+        $container = Container::getInstance();
+
+        if ($container->bound(ExportQuotaManager::class)) {
+            $container->make(ExportQuotaManager::class)->release($this->exportId);
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $attributes
+     */
+    private function updateAuditStatus(array $attributes): void
+    {
+        if ($this->auditContext === null) {
+            return;
+        }
+
+        $container = Container::getInstance();
+
+        if ($container->bound(ExportAuditLogger::class)) {
+            $container->make(ExportAuditLogger::class)->updateStatus($this->exportId, $attributes, $this->auditContext->auditStore);
         }
     }
 

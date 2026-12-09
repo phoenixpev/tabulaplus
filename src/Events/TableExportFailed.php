@@ -6,6 +6,7 @@ namespace Tabula\Events;
 
 use Illuminate\Foundation\Events\Dispatchable;
 use Tabula\AbstractTable;
+use Tabula\Exports\Governance\ExportAuditContext;
 
 /**
  * Dispatched when a queued table export job fails.
@@ -24,5 +25,6 @@ final class TableExportFailed
         public readonly string $format,
         public readonly string $error,
         public readonly mixed $user = null,
+        public readonly ?ExportAuditContext $audit = null,
     ) {}
 }

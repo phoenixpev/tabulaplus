@@ -28,6 +28,10 @@ use Tabula\Drivers\State\StateManager;
 use Tabula\Events\TableQueryExecuted;
 use Tabula\Exports\ExportManager;
 use Tabula\Exports\ExportStatusManager;
+use Tabula\Exports\Governance\ExportApprovalManager;
+use Tabula\Exports\Governance\ExportAuditLogger;
+use Tabula\Exports\Governance\ExportGovernanceEvaluator;
+use Tabula\Exports\Governance\ExportQuotaManager;
 use Tabula\Imports\ImportExecutor;
 use Tabula\Imports\ImportPreviewService;
 use Tabula\Observability\Pulse\TablePerformanceRecorder;
@@ -108,6 +112,34 @@ final class TabulaServiceProvider extends ServiceProvider
         $this->app->singleton(ExportStatusManager::class);
 
         $this->app->singleton(
+            ExportGovernanceEvaluator::class,
+            static fn (Container $app): ExportGovernanceEvaluator => new ExportGovernanceEvaluator($app->make(PreferenceManager::class)),
+        );
+
+        $this->app->singleton(
+            ExportQuotaManager::class,
+            static fn (Container $app): ExportQuotaManager => new ExportQuotaManager($app->make(TabulaManager::class)),
+        );
+
+        $this->app->singleton(
+            ExportAuditLogger::class,
+            static fn (Container $app): ExportAuditLogger => new ExportAuditLogger($app->make(TabulaManager::class)),
+        );
+
+        $this->app->singleton(
+            ExportApprovalManager::class,
+            static fn (Container $app): ExportApprovalManager => new ExportApprovalManager(
+                $app->make(ExportStatusManager::class),
+                $app->make(ExportQuotaManager::class),
+                $app->make(ExportAuditLogger::class),
+                $app->make(ExportGovernanceEvaluator::class),
+                $app->make(ActorResolver::class),
+                $app->make(TableRouteRegistry::class),
+                $app->make(TabulaManager::class),
+            ),
+        );
+
+        $this->app->singleton(
             ImportPreviewService::class,
             static fn (Container $app): ImportPreviewService => new ImportPreviewService(
                 $app->make(ActorResolver::class),
@@ -156,6 +188,10 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(TableRouteRegistry::class),
                 $app->make(PreferenceManager::class),
                 $app->make(SubTableScopeToken::class),
+                $app->make(RowLockManager::class),
+                $app->make(ExportGovernanceEvaluator::class),
+                $app->make(ExportQuotaManager::class),
+                $app->make(ActorResolver::class),
             ),
         );
 
@@ -283,6 +319,25 @@ final class TabulaServiceProvider extends ServiceProvider
         self::$publishGroups['tabula-migrations'] = $migrationPublishes;
 
         foreach ($migrationPublishes as $from => $to) {
+            self::$publishes[self::class][$from] = $to;
+        }
+
+        $governanceStubs = [
+            'create_tabula_export_audits_table.php.stub',
+            'create_tabula_export_approvals_table.php.stub',
+            'create_tabula_export_quota_events_table.php.stub',
+        ];
+        $governancePublishes = [];
+
+        foreach ($governanceStubs as $index => $stub) {
+            $timestamp = date('Y_m_d_His', $baseTimestamp + count($migrationStubs) + $index);
+            $targetFilename = str_replace('.php.stub', '.php', $stub);
+            $governancePublishes[__DIR__."/../database/migrations/{$stub}"] = $this->app->databasePath("migrations/{$timestamp}_{$targetFilename}");
+        }
+
+        self::$publishGroups['tabula-governance-migrations'] = $governancePublishes;
+
+        foreach ($governancePublishes as $from => $to) {
             self::$publishes[self::class][$from] = $to;
         }
 
