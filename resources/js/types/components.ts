@@ -47,6 +47,9 @@ import type { ActiveFilterChip, FilterValue, TableQueryState } from './state'
 import type { TableHttpClient, TableTransport } from './transport'
 import type {
     ActionResult,
+    AiApprovalFilterChip,
+    AiApprovalReviewHandoff,
+    AiApprovalTriageResponse,
     AiImportAssistResponse,
     AiQueryProposalResponse,
     AiRowDrillDownAction,
@@ -213,6 +216,7 @@ export interface DataTableUiClasses {
     aiProposal?: string | undefined
     aiDrillDownPreview?: string | undefined
     aiSummaryDrawer?: string | undefined
+    aiTriagePanel?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -572,6 +576,9 @@ export interface UseTableAiOptions<
         | ((input: RowDrillDownExecution<TCells>) => Promise<RowDrillDownExecutionResult>)
         | undefined
     restoreRowDrillDownSnapshot?: ((snapshot: RowDrillDownUndoSnapshot<TCells>) => void) | undefined
+    requestActionProposalFromTriage?:
+        | ((handoff: AiApprovalReviewHandoff) => Promise<void> | void)
+        | undefined
     pluginTranslator?: TabulaTranslator | undefined
     onError?: ((error: Error) => void) | undefined
 }
@@ -584,6 +591,7 @@ export interface UseTableAiReturn<
     canOpenAssistant: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
+    canTriageApprovals: ComputedRef<boolean>
     linkedTargetTables: ComputedRef<readonly string[]>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
@@ -603,6 +611,12 @@ export interface UseTableAiReturn<
     importAssist: Readonly<Ref<AiImportAssistResponse | null>>
     importAssistError: Readonly<Ref<string | null>>
     importAssistErrorDetail: Readonly<Ref<string | null>>
+    triageStatus: Readonly<Ref<AiAsyncStatus>>
+    triage: Readonly<Ref<AiApprovalTriageResponse | null>>
+    triageError: Readonly<Ref<string | null>>
+    triageErrorDetail: Readonly<Ref<string | null>>
+    lastAppliedTriageChipId: Readonly<Ref<string | null>>
+    triageHandoffNotice: Readonly<Ref<string | null>>
     setPrompt: (value: string) => void
     submitAiQuery: (
         prompt: string,
@@ -616,6 +630,13 @@ export interface UseTableAiReturn<
     clearAiSummary: () => void
     requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
     applyAiImportSuggestions: (minConfidence?: number) => Record<string, string>
+    requestApprovalTriage: (
+        prompt?: string | null,
+        options?: { forceRefresh?: boolean | undefined },
+    ) => Promise<AiApprovalTriageResponse | null>
+    applyApprovalTriageChip: (chip: AiApprovalFilterChip) => void
+    handoffApprovalTriageToBulkReview: (handoff: AiApprovalReviewHandoff) => Promise<void>
+    clearApprovalTriage: () => void
     cancelAiRequests: () => void
 }
 

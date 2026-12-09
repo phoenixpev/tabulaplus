@@ -14,7 +14,13 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
+use Tabula\Ai\Bridges\AiApprovalBridge;
 use Tabula\Ai\Drivers\NullAiDriver;
+use Tabula\Ai\DTO\AiAggregateSnapshot;
+use Tabula\Ai\DTO\AiApprovalTriageDriverResponse;
+use Tabula\Ai\DTO\AiApprovalTriageRequest;
+use Tabula\Ai\DTO\AiApprovalTriageResult;
+use Tabula\Ai\DTO\AiApprovalTriageSnapshot;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiRowDrillDownProposal;
@@ -22,6 +28,12 @@ use Tabula\Ai\DTO\AiRowDrillDownRule;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
+use Tabula\Ai\DTO\ResolvedApprovalTriageContext;
+use Tabula\Ai\Triage\AiApprovalPromptThresholdParser;
+use Tabula\Ai\Triage\AiApprovalTriageAggregator;
+use Tabula\Ai\Triage\AiApprovalTriageValidator;
+use Tabula\Ai\Triage\AiTriageHandoffTokenCodec;
+use Tabula\Contracts\TableAiApprovalTriageDriver;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Events\TableAiQueryExecuted;
@@ -68,6 +80,11 @@ final class TableAiService
         private readonly ActorResolver $actorResolver,
         private readonly ?PreferenceManager $preferenceManager = null,
         private readonly ?AiRowDrillDownResolver $rowDrillDownResolver = null,
+        private readonly ?AiApprovalBridge $approvalBridge = null,
+        private readonly ?AiApprovalPromptThresholdParser $promptThresholdParser = null,
+        private readonly ?AiApprovalTriageAggregator $triageAggregator = null,
+        private readonly ?AiApprovalTriageValidator $triageValidator = null,
+        private readonly ?AiTriageHandoffTokenCodec $triageTokenCodec = null,
     ) {}
 
     /**
@@ -660,6 +677,257 @@ final class TableAiService
         ];
     }
 
+    /**
+     * Compute an actor-scoped, strictly PII-free approval queue triage brief, callouts,
+     * validated filter chips, and optional bulk review handoff.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $rawState
+     */
+    public function triageApprovals(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+        ?string $rawPrompt = null,
+        array $rawState = [],
+        bool $forceRefresh = false,
+    ): AiApprovalTriageResult {
+        $start = hrtime(true);
+
+        if ($request->user() === null) {
+            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
+
+        if (! $aiConfig->allowsApprovalTriage()) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        $context = $this->resolveApprovalBridge()->resolve($table, $config, $aiConfig, $request);
+
+        if ($context === null) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        $prompt = ($rawPrompt !== null && trim($this->stripControlBytes($rawPrompt)) !== '')
+            ? $this->sanitizePrompt($rawPrompt, $aiConfig, required: false)
+            : null;
+        $promptHash = hash('sha256', $prompt ?? '');
+        $actorId = $this->actorResolver->resolve($request);
+        $driverName = $this->aiManager->resolveDriverName($config);
+
+        $state = $this->requestValidator->validateQueryStateArray($table, $config, $rawState, $request);
+
+        // Fail fast before executing SQL aggregation when no AI driver is configured.
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'approval_triage', $actorId, $promptHash, $start, $request);
+
+        $promptThreshold = $prompt !== null ? $this->resolvePromptThresholdParser()->parse($prompt) : null;
+        $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request);
+        $aggregator = $this->resolveTriageAggregator();
+        $snapshot = $aggregator->aggregate($table, $config, $aiConfig, $context, $state, $request, $promptThreshold);
+        $tenantScope = $aggregator->resolveTenantScope($request);
+        $validator = $this->resolveTriageValidator();
+        $currentState = $state->toArray();
+        $activeStateSummary = $this->buildSafeActiveStateSummary($state, $schema);
+
+        $cacheTtl = $aiConfig->getApprovalTriageCacheTtlSeconds();
+        $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
+        $cacheKey = $cacheRepo !== null
+            ? $this->buildApprovalTriageCacheKey(
+                table: $table,
+                driverName: $driverName,
+                actorId: $actorId,
+                schemaHash: $schema->schemaHash,
+                tenantScope: $tenantScope,
+                context: $context,
+                prompt: $prompt,
+                state: $currentState,
+                snapshot: $snapshot,
+                locale: $schema->locale,
+                timezone: $schema->timezone,
+            )
+            : null;
+
+        if (! $forceRefresh && $cacheRepo !== null && $cacheKey !== null) {
+            $cachedPayload = $cacheRepo->get($cacheKey);
+
+            if (is_array($cachedPayload)) {
+                $hydrated = $this->hydrateCachedApprovalTriage(
+                    cachedPayload: $cachedPayload,
+                    table: $table,
+                    aiConfig: $aiConfig,
+                    context: $context,
+                    snapshot: $snapshot,
+                    validator: $validator,
+                    actorId: $actorId,
+                    tenantScope: $tenantScope,
+                );
+
+                $this->dispatchEvent(
+                    table: $table,
+                    capability: 'approval_triage',
+                    driver: $driverName,
+                    actorId: $actorId,
+                    promptHash: $promptHash,
+                    cacheHit: true,
+                    startHrTime: $start,
+                    droppedFields: $hydrated->droppedFields,
+                    usage: null,
+                    status: 'ok',
+                    request: $request,
+                );
+
+                return $hydrated;
+            }
+        }
+
+        $this->enforceDailyLimit($table, $aiConfig, 'approval_triage', $driverName, $actorId, $promptHash, $start, $request);
+
+        try {
+            $driverResponse = $this->invokeDriverOrFallbackForTriage(
+                driver: $driver,
+                tableName: $table->name(),
+                prompt: $prompt,
+                schema: $schema,
+                context: $context,
+                activeStateSummary: $activeStateSummary,
+                snapshot: $snapshot,
+                maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+            );
+        } catch (AiDriverUnavailableException|AiRateLimitException|AiProposalException $e) {
+            $this->dispatchEvent($table, 'approval_triage', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (Throwable $e) {
+            $this->dispatchEvent($table, 'approval_triage', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $this->wrapDriverFailure($e, $driverName);
+        }
+
+        $result = $validator->validate(
+            table: $table,
+            config: $config,
+            aiConfig: $aiConfig,
+            schema: $schema,
+            context: $context,
+            snapshot: $snapshot,
+            response: $driverResponse,
+            currentState: $currentState,
+            promptThreshold: $promptThreshold,
+            prompt: $prompt,
+            actorId: $actorId,
+            tenantScope: $tenantScope,
+            request: $request,
+            cached: false,
+        );
+
+        if ($cacheRepo !== null && $cacheKey !== null && $cacheTtl > 0) {
+            $cachePayload = $result->toArray();
+
+            if (is_array($cachePayload['handoff'] ?? null)) {
+                $cachePayload['handoff']['triage_handoff_token'] = null;
+            }
+
+            $cacheRepo->put($cacheKey, $cachePayload, now()->addSeconds($cacheTtl));
+        }
+
+        $this->dispatchEvent(
+            table: $table,
+            capability: 'approval_triage',
+            driver: $driverName,
+            actorId: $actorId,
+            promptHash: $promptHash,
+            cacheHit: false,
+            startHrTime: $start,
+            droppedFields: $result->droppedFields,
+            usage: $result->usage,
+            status: 'ok',
+            request: $request,
+        );
+
+        return $result;
+    }
+
+    /**
+     * Verify a short-lived tb_ai_trg_... handoff token and return validated proposal metadata
+     * for FEAT-14 confirmed bulk review modals with decision left unselected for explicit human attestation.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $targetQuery
+     * @return array{
+     *     chain_key: string,
+     *     action_key: string,
+     *     action_label: string,
+     *     scope: 'bulk',
+     *     allows_partial_failures: bool,
+     *     maker_checker_enforced: bool,
+     *     target_query: array<string, mixed>,
+     *     validated_state: TableQueryState,
+     *     decision: null,
+     * }
+     */
+    public function verifyTriageHandoffProposal(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+        string $handoffToken,
+        array $targetQuery = [],
+    ): array {
+        if ($request->user() === null) {
+            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
+
+        if (! $aiConfig->allowsApprovalTriage()) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        $context = $this->resolveApprovalBridge()->resolve($table, $config, $aiConfig, $request);
+
+        if ($context === null) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        if (! PolicyResolver::authorizeAi($aiConfig, 'approval_triage', $table, $config, $request)
+            || $context->handoffMode !== 'feat14_confirm_modal'
+            || $context->reviewBulkActionKey === null
+        ) {
+            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
+
+        $actorId = $this->actorResolver->resolve($request);
+        $tenantScope = $this->resolveTriageAggregator()->resolveTenantScope($request);
+        $routeScope = $table->context()->scopeToken() ?? '';
+
+        $verified = $this->resolveTriageTokenCodec()->decodeAndVerify(
+            token: $handoffToken,
+            actorId: $actorId,
+            tenantScope: $tenantScope,
+            tableName: $table->name(),
+            routeScope: $routeScope,
+            chainKey: $context->chainKey,
+            actionKey: $context->reviewBulkActionKey,
+            targetQuery: $targetQuery,
+        );
+
+        $validatedState = $this->requestValidator->validateQueryStateArray($table, $config, $targetQuery, $request);
+
+        return [
+            'chain_key' => $verified['chain_key'],
+            'action_key' => $verified['action_key'],
+            'action_label' => $context->reviewBulkActionLabel ?? 'Review Approval',
+            'scope' => $verified['scope'],
+            'allows_partial_failures' => $context->reviewBulkAllowsPartialFailures,
+            'maker_checker_enforced' => $context->hasMakerChecker,
+            'target_query' => $targetQuery,
+            'validated_state' => $validatedState,
+            'decision' => null,
+        ];
+    }
+
     public function sanitizePrompt(string $rawPrompt, AiConfig $aiConfig, bool $required = true): string
     {
         $clean = trim($this->stripControlBytes($rawPrompt));
@@ -1011,7 +1279,7 @@ final class TableAiService
 
     /**
      * @param  AbstractTable<mixed>  $table
-     * @param  'query'|'summarize'|'import_assist'|'row_drill_down'  $capability
+     * @param  'query'|'summarize'|'import_assist'|'row_drill_down'|'approval_triage'  $capability
      * @param  list<string>  $droppedFields
      * @param  'ok'|'empty'|'error'|'rate_limited'  $status
      */
@@ -1071,5 +1339,346 @@ final class TableAiService
         }
 
         return (string) $cleaned;
+    }
+
+    /**
+     * @param  array<string, mixed>  $activeStateSummary
+     */
+    private function invokeDriverOrFallbackForTriage(
+        TableAiDriver $driver,
+        string $tableName,
+        ?string $prompt,
+        AiTableSchema $schema,
+        ResolvedApprovalTriageContext $context,
+        array $activeStateSummary,
+        AiApprovalTriageSnapshot $snapshot,
+        int $maxOutputTokens,
+    ): AiApprovalTriageDriverResponse {
+        if ($driver instanceof TableAiApprovalTriageDriver) {
+            return $driver->triageApprovals(new AiApprovalTriageRequest(
+                tableName: $tableName,
+                chainKey: $context->chainKey,
+                prompt: $prompt,
+                schema: $schema,
+                stageDescriptors: $context->stages,
+                approvalFilterKey: $context->approvalFilterKey,
+                pendingMyApprovalTabKey: $context->pendingMyApprovalTabKey,
+                activeStateSummary: $activeStateSummary,
+                snapshot: $snapshot,
+                maxOutputTokens: $maxOutputTokens,
+            ));
+        }
+
+        // 100% BC fallback for third-party drivers implementing only TableAiDriver (zero raw PII rows).
+        $fallbackSnapshot = new AiAggregateSnapshot(
+            totalRows: $snapshot->totalPendingVisible,
+            totalIsEstimate: false,
+            totalCapped: $snapshot->isTruncated,
+            summaries: [
+                'approval_queue' => [
+                    'pending_my_approval' => $snapshot->pendingMyApproval,
+                    'overdue_sla_count' => $snapshot->overdueSlaCount,
+                    'due_soon_sla_count' => $snapshot->dueSoonSlaCount,
+                    'max_overdue_hours' => $snapshot->maxOverdueHours,
+                    'oldest_pending_hours' => $snapshot->oldestPendingHours,
+                    'blocked_by_maker_checker_count' => $snapshot->blockedByMakerCheckerCount,
+                    'already_voted_by_actor_count' => $snapshot->alreadyVotedByActorCount,
+                    'delegated_actionable_count' => $snapshot->delegatedActionableCount,
+                    'quorum_in_progress_count' => $snapshot->quorumInProgressCount,
+                    'other_stage_pending_count' => $snapshot->otherStagePendingCount,
+                    'amount_totals_by_currency' => $snapshot->amountTotalsByCurrency,
+                    'prompt_threshold_bucket' => $snapshot->promptThresholdBucket,
+                ],
+            ],
+            groups: array_map(
+                static fn (array $stage): array => [
+                    'key' => $stage['stage_key'],
+                    'label' => $stage['stage_label'],
+                    'count' => $stage['actionable_count'],
+                    'metrics' => $stage,
+                ],
+                $snapshot->stageBreakdown,
+            ),
+            charts: [],
+            tabCounts: [
+                'pending_my_approval' => $snapshot->pendingMyApproval,
+                'overdue_sla' => $snapshot->overdueSlaCount,
+            ],
+        );
+
+        $summaryResponse = $driver->summarizeAggregates(new AiSummaryRequest(
+            tableName: $tableName,
+            prompt: $prompt ?? 'Summarize pending approvals waiting on the acting user, SLA risks, and exclusions.',
+            schema: $schema,
+            activeState: $activeStateSummary,
+            aggregates: $fallbackSnapshot,
+            sampleRows: [],
+            maxOutputTokens: $maxOutputTokens,
+        ));
+
+        $mappedCallouts = [];
+
+        foreach ($summaryResponse->anomalies as $idx => $anomaly) {
+            if (! is_array($anomaly)) {
+                continue;
+            }
+
+            $haystack = strtolower((string) (($anomaly['title'] ?? '').' '.($anomaly['detail'] ?? '')));
+            $category = match (true) {
+                str_contains($haystack, 'overdue') || str_contains($haystack, 'sla') => 'sla_breach',
+                str_contains($haystack, 'maker') || str_contains($haystack, 'four-eyes') || str_contains($haystack, 'self') => 'maker_checker_blocked',
+                str_contains($haystack, 'quorum') || str_contains($haystack, 'voted') => 'quorum_waiting',
+                str_contains($haystack, 'delegat') => 'delegated',
+                str_contains($haystack, 'high') || str_contains($haystack, 'amount') || str_contains($haystack, '$') => 'high_value',
+                default => 'stage_bottleneck',
+            };
+
+            $mappedCallouts[] = [
+                'id' => "fallback_{$idx}",
+                'category' => $category,
+                'severity' => $anomaly['severity'] ?? 'info',
+                'title' => $anomaly['title'] ?? '',
+                'detail' => $anomaly['detail'] ?? '',
+                'metric' => $anomaly['metric'] ?? null,
+                'filter_chip_id' => null,
+            ];
+        }
+
+        return new AiApprovalTriageDriverResponse(
+            headline: $summaryResponse->headline,
+            bullets: $summaryResponse->bullets,
+            priorityCallouts: $mappedCallouts,
+            filterChips: [],
+            usage: $summaryResponse->usage,
+            model: $summaryResponse->model,
+        );
+    }
+
+    /**
+     * Build a non-PII active state summary for AI driver egress (redacts raw search terms).
+     *
+     * @return array<string, mixed>
+     */
+    private function buildSafeActiveStateSummary(TableQueryState $state, AiTableSchema $schema): array
+    {
+        $allowedFilterKeys = [];
+
+        foreach ($schema->filters as $filter) {
+            if (is_string($filter['key'] ?? null)) {
+                $allowedFilterKeys[$filter['key']] = true;
+            }
+        }
+
+        $safeFilters = [];
+
+        foreach ($state->filters as $fKey => $fVal) {
+            if (isset($allowedFilterKeys[(string) $fKey])) {
+                $safeFilters[(string) $fKey] = $fVal;
+            }
+        }
+
+        return [
+            'filters' => $safeFilters,
+            'tab' => $state->tab,
+            'filter_presets' => $state->filterPresets,
+            'sort' => array_map(
+                static fn (SortClause $clause): array => $clause->toArray(),
+                $state->sort,
+            ),
+            'group_by' => $state->groupBy,
+            'view' => $state->view,
+            'mode' => $state->mode,
+            'date_start' => $state->dateStart,
+            'date_end' => $state->dateEnd,
+            'date_period' => $state->datePeriod,
+            'timezone' => $state->timezone,
+            'has_active_search' => trim($state->search) !== '',
+        ];
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $state
+     */
+    private function buildApprovalTriageCacheKey(
+        AbstractTable $table,
+        string $driverName,
+        string $actorId,
+        string $schemaHash,
+        ?string $tenantScope,
+        ResolvedApprovalTriageContext $context,
+        ?string $prompt,
+        array $state,
+        AiApprovalTriageSnapshot $snapshot,
+        string $locale,
+        string $timezone,
+    ): string {
+        $stateForHash = $state;
+        unset($stateForHash['now']);
+
+        $components = [
+            'table_class' => $table::class,
+            'table_name' => $table->name(),
+            'capability' => 'approval_triage',
+            'driver' => $driverName,
+            'actor_id' => $actorId,
+            'actor_schema_hash' => $schemaHash,
+            'tenant' => $tenantScope ?? '__global__',
+            'scope' => $table->context()->scopeToken(),
+            'route_params' => $table->context()->routeParameters(),
+            'chain_key' => $context->chainKey,
+            'handoff_mode' => $context->handoffMode,
+            'prompt' => $prompt,
+            'context_state_hash' => hash('sha256', json_encode($stateForHash, JSON_THROW_ON_ERROR)),
+            'triage_snapshot_hash' => $snapshot->snapshotHash(),
+            'locale' => $locale,
+            'timezone' => $timezone,
+        ];
+
+        return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $cachedPayload
+     */
+    private function hydrateCachedApprovalTriage(
+        array $cachedPayload,
+        AbstractTable $table,
+        AiConfig $aiConfig,
+        ResolvedApprovalTriageContext $context,
+        AiApprovalTriageSnapshot $snapshot,
+        AiApprovalTriageValidator $validator,
+        string $actorId,
+        ?string $tenantScope,
+    ): AiApprovalTriageResult {
+        $rawHandoff = is_array($cachedPayload['handoff'] ?? null) ? $cachedPayload['handoff'] : null;
+        /** @var array{mode: 'feat14_confirm_modal'|'feat03_filter_and_select', action_key: string, action_label: string, scope: 'bulk', cta_label: string, eligible_count_estimate: int, allows_partial_failures: bool, maker_checker_enforced: bool, target_query: array<string, mixed>, triage_handoff_token: string|null}|null $typedHandoff */
+        $typedHandoff = $rawHandoff !== null
+            && is_string($rawHandoff['action_key'] ?? null)
+            && is_string($rawHandoff['action_label'] ?? null)
+            && is_string($rawHandoff['cta_label'] ?? null)
+            && is_array($rawHandoff['target_query'] ?? null)
+            ? [
+                'mode' => ($rawHandoff['mode'] ?? null) === 'feat14_confirm_modal' ? 'feat14_confirm_modal' : 'feat03_filter_and_select',
+                'action_key' => $rawHandoff['action_key'],
+                'action_label' => $rawHandoff['action_label'],
+                'scope' => 'bulk',
+                'cta_label' => $rawHandoff['cta_label'],
+                'eligible_count_estimate' => (int) ($rawHandoff['eligible_count_estimate'] ?? $snapshot->pendingMyApproval),
+                'allows_partial_failures' => (bool) ($rawHandoff['allows_partial_failures'] ?? false),
+                'maker_checker_enforced' => (bool) ($rawHandoff['maker_checker_enforced'] ?? $context->hasMakerChecker),
+                'target_query' => $rawHandoff['target_query'],
+                'triage_handoff_token' => null,
+            ]
+            : null;
+
+        $refreshedHandoff = $validator->refreshHandoffToken(
+            table: $table,
+            aiConfig: $aiConfig,
+            context: $context,
+            snapshot: $snapshot,
+            existingHandoff: $typedHandoff,
+            actorId: $actorId,
+            tenantScope: $tenantScope,
+        );
+
+        /** @var list<string> $bullets */
+        $bullets = is_array($cachedPayload['bullets'] ?? null)
+            ? array_values(array_map('strval', $cachedPayload['bullets']))
+            : [];
+        /** @var list<array{id: string, category: string, severity: 'critical'|'warning'|'info', title: string, detail: string, metric: string|null, filter_chip_id: string|null}> $callouts */
+        $callouts = is_array($cachedPayload['priority_callouts'] ?? null)
+            ? array_values(array_filter($cachedPayload['priority_callouts'], 'is_array'))
+            : [];
+        /** @var list<array{id: string, label: string, description: string, tone: 'danger'|'warning'|'info'|'neutral', estimated_count: int|null, merge_mode: 'merge'|'replace', patch: array<string, mixed>, applied_chips: list<array{type: string, key: string, label: string, value_label: string}>}> $chips */
+        $chips = is_array($cachedPayload['filter_chips'] ?? null)
+            ? array_values(array_filter($cachedPayload['filter_chips'], 'is_array'))
+            : [];
+        /** @var list<string> $droppedFields */
+        $droppedFields = is_array($cachedPayload['dropped_fields'] ?? null)
+            ? array_values(array_map('strval', $cachedPayload['dropped_fields']))
+            : [];
+
+        return new AiApprovalTriageResult(
+            chainKey: is_string($cachedPayload['chain_key'] ?? null) ? $cachedPayload['chain_key'] : $context->chainKey,
+            headline: is_string($cachedPayload['headline'] ?? null) ? $cachedPayload['headline'] : '',
+            bullets: $bullets,
+            priorityCallouts: $callouts,
+            filterChips: $chips,
+            handoff: $refreshedHandoff,
+            metrics: $snapshot,
+            droppedFields: $droppedFields,
+            cached: true,
+            generatedAt: is_string($cachedPayload['generated_at'] ?? null)
+                ? $cachedPayload['generated_at']
+                : CarbonImmutable::now('UTC')->toIso8601ZuluString(),
+            usage: null,
+        );
+    }
+
+    private function resolveApprovalBridge(): AiApprovalBridge
+    {
+        if ($this->approvalBridge !== null) {
+            return $this->approvalBridge;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AiApprovalBridge::class)
+            ? $container->make(AiApprovalBridge::class)
+            : new AiApprovalBridge;
+    }
+
+    private function resolvePromptThresholdParser(): AiApprovalPromptThresholdParser
+    {
+        if ($this->promptThresholdParser !== null) {
+            return $this->promptThresholdParser;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AiApprovalPromptThresholdParser::class)
+            ? $container->make(AiApprovalPromptThresholdParser::class)
+            : new AiApprovalPromptThresholdParser;
+    }
+
+    private function resolveTriageAggregator(): AiApprovalTriageAggregator
+    {
+        if ($this->triageAggregator !== null) {
+            return $this->triageAggregator;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AiApprovalTriageAggregator::class)
+            ? $container->make(AiApprovalTriageAggregator::class)
+            : new AiApprovalTriageAggregator($this->engine, $this->preferenceManager);
+    }
+
+    private function resolveTriageValidator(): AiApprovalTriageValidator
+    {
+        if ($this->triageValidator !== null) {
+            return $this->triageValidator;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AiApprovalTriageValidator::class)
+            ? $container->make(AiApprovalTriageValidator::class)
+            : new AiApprovalTriageValidator($this->proposalValidator, $this->resolveTriageTokenCodec());
+    }
+
+    private function resolveTriageTokenCodec(): AiTriageHandoffTokenCodec
+    {
+        if ($this->triageTokenCodec !== null) {
+            return $this->triageTokenCodec;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AiTriageHandoffTokenCodec::class)
+            ? $container->make(AiTriageHandoffTokenCodec::class)
+            : new AiTriageHandoffTokenCodec;
     }
 }

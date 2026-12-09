@@ -137,6 +137,7 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_summarize: false,
         ai_import_assist: false,
         ai_row_drill_down: false,
+        ai_approval_triage: false,
     }
 }
 
@@ -734,6 +735,7 @@ export function createTablePayload(
         ai_query: '/tabula/test-table/ai/query',
         ai_summarize: '/tabula/test-table/ai/summarize',
         ai_import_assist: '/tabula/test-table/ai/import-assist',
+        ai_approval_triage: '/tabula/test-table/ai/approval-triage',
         ...(overrides.endpoints ?? {}),
     }
 

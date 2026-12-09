@@ -209,6 +209,7 @@ export interface TableEndpoints {
     ai_query?: string | null | undefined
     ai_summarize?: string | null | undefined
     ai_import_assist?: string | null | undefined
+    ai_approval_triage?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -889,6 +890,122 @@ export interface AiImportAssistResponse {
     unmapped_headers: string[]
     warnings: string[]
     cached: boolean
+}
+
+export interface AiApprovalTriageRequestPayload {
+    prompt?: string | null | undefined
+    state: NonPaginatedTableQueryState
+    force_refresh?: boolean | undefined
+}
+
+export type AiApprovalPriorityCategory =
+    | 'sla_breach'
+    | 'high_value'
+    | 'quorum_waiting'
+    | 'maker_checker_blocked'
+    | 'delegated'
+    | 'stage_bottleneck'
+
+export interface AiApprovalCurrencyTotal {
+    currency: string
+    count: number
+    sum: number
+    overdue_count: number
+    overdue_sum: number
+    max?: number | undefined
+    avg?: number | undefined
+    high_value_count: number
+    high_value_threshold: number | null
+}
+
+export interface AiApprovalTriageStageMetric {
+    stage_key: string
+    stage_label: string
+    actionable_count: number
+    overdue_count: number
+    due_soon_count: number
+    quorum_in_progress_count: number
+    maker_blocked_count: number
+    already_voted_count: number
+    amount_by_currency: AiApprovalCurrencyTotal[]
+}
+
+export interface AiApprovalPromptThresholdBucket {
+    operator: 'gte' | 'gt' | 'lte' | 'lt'
+    min_or_max_amount: number
+    currency: string | null
+    actionable_count: number
+    overdue_count: number
+    sum: number
+}
+
+export interface AiApprovalTriageMetrics {
+    pending_my_approval: number
+    overdue_sla_count: number
+    due_soon_sla_count: number
+    due_soon_window_hours: number
+    max_overdue_hours: number | null
+    oldest_pending_hours: number | null
+    blocked_by_maker_checker_count: number
+    break_glass_eligible_count: number
+    already_voted_by_actor_count: number
+    delegated_actionable_count: number
+    quorum_in_progress_count: number
+    other_stage_pending_count?: number | undefined
+    total_pending_visible: number
+    evaluated_pending_rows: number
+    is_truncated: boolean
+    amount_totals_by_currency: AiApprovalCurrencyTotal[]
+    stage_breakdown: AiApprovalTriageStageMetric[]
+    prompt_threshold_bucket?: AiApprovalPromptThresholdBucket | null | undefined
+}
+
+export interface AiApprovalPriorityCallout {
+    id: string
+    category: AiApprovalPriorityCategory
+    severity: 'critical' | 'warning' | 'info'
+    title: string
+    detail: string
+    metric?: string | null | undefined
+    filter_chip_id?: string | null | undefined
+}
+
+export interface AiApprovalFilterChip {
+    id: string
+    label: string
+    description: string
+    tone: 'danger' | 'warning' | 'info' | 'neutral'
+    estimated_count: number | null
+    merge_mode: 'merge' | 'replace'
+    patch: AiQueryPatch
+    applied_chips: AiProposedChip[]
+}
+
+export interface AiApprovalReviewHandoff {
+    mode: 'feat14_confirm_modal' | 'feat03_filter_and_select'
+    action_key: string
+    action_label: string
+    scope: 'bulk'
+    cta_label: string
+    eligible_count_estimate: number
+    allows_partial_failures: boolean
+    maker_checker_enforced: boolean
+    target_query: AiQueryPatch
+    triage_handoff_token: string | null
+}
+
+export interface AiApprovalTriageResponse {
+    chain_key: string
+    headline: string
+    bullets: string[]
+    priority_callouts: AiApprovalPriorityCallout[]
+    filter_chips: AiApprovalFilterChip[]
+    handoff: AiApprovalReviewHandoff | null
+    metrics: AiApprovalTriageMetrics
+    dropped_fields: string[]
+    pii_free_aggregates_only: true
+    cached: boolean
+    generated_at: string
 }
 
 export interface TabulaErrorPayload {

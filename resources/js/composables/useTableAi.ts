@@ -17,6 +17,10 @@ import type {
 } from '../types/components'
 import type { FilterValue, TableQueryState } from '../types/state'
 import type {
+    AiApprovalFilterChip,
+    AiApprovalReviewHandoff,
+    AiApprovalTriageRequestPayload,
+    AiApprovalTriageResponse,
     AiImportAssistRequestPayload,
     AiImportAssistResponse,
     AiProposedChip,
@@ -251,14 +255,25 @@ export function useTableAi<
     const importAssistError = shallowRef<string | null>(null)
     const importAssistErrorDetail = shallowRef<string | null>(null)
 
+    const triageStatus = shallowRef<AiAsyncStatus>('idle')
+    const triage = shallowRef<AiApprovalTriageResponse | null>(null)
+    const triageError = shallowRef<string | null>(null)
+    const triageErrorDetail = shallowRef<string | null>(null)
+    const lastAppliedTriageChipId = shallowRef<string | null>(null)
+    const triageHandoffNotice = shallowRef<string | null>(null)
+
     let lastProposalMergeMode: 'merge' | 'replace' | null = null
     let queryController: AbortController | null = null
     let summaryController: AbortController | null = null
     let importController: AbortController | null = null
+    let triageController: AbortController | null = null
+    let handoffController: AbortController | null = null
     let querySeq = 0
     let summarySeq = 0
     let importSeq = 0
     let applySeq = 0
+    let triageSeq = 0
+    let handoffSeq = 0
 
     const linkedTargetTables = computed<readonly string[]>(
         () => options.getLinkedTargetTables?.() ?? [],
@@ -311,6 +326,17 @@ export function useTableAi<
                 s.ai.import_assist &&
                 s.capabilities.ai_import_assist &&
                 options.endpoints.value.ai_import_assist,
+        )
+    })
+
+    const canTriageApprovals = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            s.ai !== null &&
+                s.ai !== undefined &&
+                s.ai.approval_triage &&
+                s.capabilities.ai_approval_triage &&
+                options.endpoints.value.ai_approval_triage,
         )
     })
 
@@ -379,6 +405,60 @@ export function useTableAi<
             importController.abort()
             importController = null
         }
+    }
+
+    function abortTriageRequest(): void {
+        triageSeq++
+        if (triageController !== null) {
+            triageController.abort()
+            triageController = null
+        }
+    }
+
+    function abortHandoffRequest(): void {
+        handoffSeq++
+        if (handoffController !== null) {
+            handoffController.abort()
+            handoffController = null
+        }
+    }
+
+    function commitAppliedAiPatch(
+        patch: AiQueryPatch,
+        applyOptions: {
+            excluded: ReadonlySet<string>
+            mergeMode: 'merge' | 'replace'
+            explanation: string | null
+            triageChipId: string | null
+        },
+    ): void {
+        applySeq++
+        const currentState = options.queryState.value
+        const snapshot = cloneQueryState(currentState)
+        const defaultTab = options.schema.value.tabs[0]?.key ?? null
+
+        const appliedPatch = buildAppliedPatch(
+            patch,
+            snapshot,
+            applyOptions.excluded,
+            applyOptions.mergeMode,
+            options.schema.value.default_sort,
+            defaultTab,
+        )
+
+        previousStateSnapshot.value = snapshot
+        previousRowDrillDownSnapshot.value = null
+        lastAppliedExplanation.value = applyOptions.explanation
+        lastAppliedDrillDownSummary.value = null
+        lastAppliedTriageChipId.value = applyOptions.triageChipId
+        triageHandoffNotice.value = null
+        proposal.value = null
+        excludedChipKeys.value = new Set()
+        queryError.value = null
+        queryErrorDetail.value = null
+        queryStatus.value = 'applied'
+
+        options.applyQueryState(appliedPatch)
     }
 
     async function submitAiQuery(
@@ -533,6 +613,8 @@ export function useTableAi<
                       linkedTargets: initialLinkedLabels,
                   }
                 : null
+        lastAppliedTriageChipId.value = null
+        triageHandoffNotice.value = null
         proposal.value = null
         excludedChipKeys.value = new Set()
         queryError.value = null
@@ -615,6 +697,8 @@ export function useTableAi<
         previousRowDrillDownSnapshot.value = null
         lastAppliedExplanation.value = null
         lastAppliedDrillDownSummary.value = null
+        lastAppliedTriageChipId.value = null
+        triageHandoffNotice.value = null
         proposal.value = null
         excludedChipKeys.value = new Set()
         queryError.value = null
@@ -773,10 +857,188 @@ export function useTableAi<
         return mergedMapping
     }
 
+    async function requestApprovalTriage(
+        rawPrompt?: string | null,
+        requestOptions?: { forceRefresh?: boolean | undefined },
+    ): Promise<AiApprovalTriageResponse | null> {
+        const endpoint = options.endpoints.value.ai_approval_triage
+        if (!canTriageApprovals.value || !endpoint) {
+            return null
+        }
+
+        abortTriageRequest()
+        const seq = triageSeq
+        const controller = new AbortController()
+        triageController = controller
+
+        triageStatus.value = 'loading'
+        triageError.value = null
+        triageErrorDetail.value = null
+        triageHandoffNotice.value = null
+
+        const trimmed = typeof rawPrompt === 'string' ? rawPrompt.trim() : ''
+        const body: AiApprovalTriageRequestPayload = {
+            state: toNonPaginatedQueryState(options.queryState.value),
+            ...(trimmed !== '' ? { prompt: trimmed } : {}),
+            ...(requestOptions?.forceRefresh ? { force_refresh: true } : {}),
+        }
+
+        try {
+            const response = await options.httpClient.request<AiApprovalTriageResponse>({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            if (seq !== triageSeq || controller.signal.aborted) {
+                return null
+            }
+
+            triageController = null
+            triage.value = response.data
+            triageError.value = null
+            triageErrorDetail.value = null
+            triageStatus.value = 'ready'
+            return response.data
+        } catch (err) {
+            if (isAbortError(err) || seq !== triageSeq || controller.signal.aborted) {
+                return null
+            }
+
+            triageController = null
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err)
+            triageError.value = primaryMessage
+            triageErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            triageStatus.value = 'error'
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    function applyApprovalTriageChip(chip: AiApprovalFilterChip): void {
+        commitAppliedAiPatch(chip.patch, {
+            excluded: new Set(),
+            mergeMode: chip.merge_mode,
+            explanation: chip.label,
+            triageChipId: chip.id,
+        })
+    }
+
+    async function handoffApprovalTriageToBulkReview(
+        handoff: AiApprovalReviewHandoff,
+    ): Promise<void> {
+        if (handoff.mode === 'feat14_confirm_modal') {
+            if (options.requestActionProposalFromTriage) {
+                triageError.value = null
+                triageErrorDetail.value = null
+                try {
+                    await options.requestActionProposalFromTriage(handoff)
+                    triageHandoffNotice.value = translate(
+                        options.schema.value,
+                        options.pluginTranslator,
+                        'ai.triage_handoff_modal_notice',
+                        { action: handoff.action_label },
+                    )
+                } catch (err) {
+                    if (isAbortError(err)) {
+                        return
+                    }
+                    const errObj = err instanceof Error ? err : new Error(String(err))
+                    const primaryMessage = formatAiError(err)
+                    triageError.value = primaryMessage
+                    triageErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+                    options.onError?.(errObj)
+                }
+                return
+            }
+
+            const rawEndpoints = options.endpoints.value as unknown as Record<string, unknown>
+            const proposeEndpoint =
+                typeof rawEndpoints['ai_action_propose'] === 'string' &&
+                rawEndpoints['ai_action_propose'].trim() !== ''
+                    ? rawEndpoints['ai_action_propose'].trim()
+                    : null
+
+            if (proposeEndpoint !== null) {
+                abortHandoffRequest()
+                const seq = handoffSeq
+                const controller = new AbortController()
+                handoffController = controller
+                triageError.value = null
+                triageErrorDetail.value = null
+
+                try {
+                    await options.httpClient.request({
+                        url: proposeEndpoint,
+                        method: 'POST',
+                        body: {
+                            triage_handoff_token: handoff.triage_handoff_token,
+                            target_query: handoff.target_query,
+                        },
+                        signal: controller.signal,
+                    })
+
+                    if (seq !== handoffSeq || controller.signal.aborted) {
+                        return
+                    }
+
+                    handoffController = null
+                    triageHandoffNotice.value = translate(
+                        options.schema.value,
+                        options.pluginTranslator,
+                        'ai.triage_handoff_modal_notice',
+                        { action: handoff.action_label },
+                    )
+                } catch (err) {
+                    if (isAbortError(err) || seq !== handoffSeq || controller.signal.aborted) {
+                        return
+                    }
+                    handoffController = null
+                    const errObj = err instanceof Error ? err : new Error(String(err))
+                    const primaryMessage = formatAiError(err)
+                    triageError.value = primaryMessage
+                    triageErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+                    options.onError?.(errObj)
+                }
+                return
+            }
+        }
+
+        commitAppliedAiPatch(handoff.target_query, {
+            excluded: new Set(),
+            mergeMode: 'merge',
+            explanation: handoff.cta_label,
+            triageChipId: null,
+        })
+        triageError.value = null
+        triageErrorDetail.value = null
+        triageHandoffNotice.value = translate(
+            options.schema.value,
+            options.pluginTranslator,
+            'ai.triage_handoff_filter_notice',
+            { action: handoff.action_label },
+        )
+    }
+
+    function clearApprovalTriage(): void {
+        abortTriageRequest()
+        abortHandoffRequest()
+        triage.value = null
+        triageError.value = null
+        triageErrorDetail.value = null
+        lastAppliedTriageChipId.value = null
+        triageHandoffNotice.value = null
+        triageStatus.value = 'idle'
+    }
+
     function cancelAiRequests(): void {
         abortQueryRequest()
         abortSummaryRequest()
         abortImportRequest()
+        abortTriageRequest()
+        abortHandoffRequest()
 
         if (queryStatus.value === 'loading') {
             queryStatus.value =
@@ -793,6 +1055,9 @@ export function useTableAi<
         if (importAssistStatus.value === 'loading') {
             importAssistStatus.value = importAssist.value !== null ? 'ready' : 'idle'
         }
+        if (triageStatus.value === 'loading') {
+            triageStatus.value = triage.value !== null ? 'ready' : 'idle'
+        }
     }
 
     onScopeDispose(() => {
@@ -805,6 +1070,7 @@ export function useTableAi<
         canOpenAssistant,
         canSummarize,
         canImportAssist,
+        canTriageApprovals,
         linkedTargetTables,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
         prompt: prompt as Readonly<Ref<string>>,
@@ -828,6 +1094,12 @@ export function useTableAi<
         importAssist: importAssist as Readonly<Ref<AiImportAssistResponse | null>>,
         importAssistError: importAssistError as Readonly<Ref<string | null>>,
         importAssistErrorDetail: importAssistErrorDetail as Readonly<Ref<string | null>>,
+        triageStatus: triageStatus as Readonly<Ref<AiAsyncStatus>>,
+        triage: triage as Readonly<Ref<AiApprovalTriageResponse | null>>,
+        triageError: triageError as Readonly<Ref<string | null>>,
+        triageErrorDetail: triageErrorDetail as Readonly<Ref<string | null>>,
+        lastAppliedTriageChipId: lastAppliedTriageChipId as Readonly<Ref<string | null>>,
+        triageHandoffNotice: triageHandoffNotice as Readonly<Ref<string | null>>,
         setPrompt,
         submitAiQuery,
         toggleProposalChip,
@@ -838,6 +1110,10 @@ export function useTableAi<
         clearAiSummary,
         requestAiImportAssist,
         applyAiImportSuggestions,
+        requestApprovalTriage,
+        applyApprovalTriageChip,
+        handoffApprovalTriageToBulkReview,
+        clearApprovalTriage,
         cancelAiRequests,
     }
 }
