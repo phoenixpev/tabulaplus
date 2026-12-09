@@ -19,6 +19,7 @@ Publish the config file via `php artisan vendor:publish --tag=tabula-config`:
 | `tabula.preferences.*` | `driver: 'client'` (`TABULA_PREFERENCE_DRIVER`), `allow_saved_views: true`, `allow_shared_views: false`, `max_views_per_user_per_table: 25` | `PreferenceStore` driver + per-user saved view caps |
 | `tabula.state.*` | `driver: 'url'` (`TABULA_STATE_DRIVER`), `session.persist_page: false` | `StateStore` driver (`url`, `session`, `database`, or custom) |
 | `tabula.exports.*` | `csv`, `mode: 'auto'`, `auto_queue_threshold: 2000`, `chunk_size: 1000`, `max_rows: 100000`, `sanitize_formulas: true`, `schedules: []` | Streaming CSV/XLSX drivers, queue disk/TTL/status store, scheduled cron exports |
+| `tabula.exports.governance.*` | `enabled: false` (`TABULA_EXPORT_GOVERNANCE`), `quota_store: 'cache'`, `quota_fail_closed: true`, `approval_store: 'cache'`, `approval_ttl_minutes: 1440`, `audit_store: 'event_only'`, `audit_retention_days: null`, `defaults.*` | Opt-in export DLP/governance: reason capture, redaction profiles, quotas, dual-control approvals, audit ledger |
 | `tabula.imports.*` | `disk: 'local'`, `path: 'tabula/imports'`, `max_file_size_kb: 10240`, `max_rows: 25000`, `auto_queue_threshold: 1000`, `ttl_minutes: 60` | Temporary upload/preview/error storage |
 | `tabula.snapshots.*` | `driver: 'cache'`, `table: 'tabula_shareable_snapshots'`, `default_ttl_days: 30` | Shareable URL snapshot storage (`cache` or `database`) |
 | `tabula.undo.default_ttl_seconds` | `30` | Default undo token TTL |
@@ -116,9 +117,13 @@ Run `php artisan vendor:publish --tag=tabula-migrations` to publish these 4 migr
 | `tabula_shareable_snapshots` | `ulid('id')`, `table_name`, `owner_type`, `owner_id`, `tenant_scope`, `json('state')`, `timestamp('expires_at')` |
 
 <details>
-<summary>Optional database table for queued export tracking</summary>
+<summary>Optional database tables for queued export tracking &amp; export governance</summary>
 
-When setting `config('tabula.exports.queue.status_store')` to `'database'` (default is `'cache'`), `DatabaseExportStatusStore` reads/writes `tabula_exports` (`id`, `table_name`, `owner_id`, `status`, `format`, `disk`, `path`, `filename`, `processed_rows`, `total_rows`, `download_url`, `error`, `expires_at`, timestamps). Create this table in your app migration if you choose database status tracking instead of cache.
+- **Queued export status tracking:** When setting `config('tabula.exports.queue.status_store')` to `'database'` (default is `'cache'`), `DatabaseExportStatusStore` reads/writes `tabula_exports` (`id`, `table_name`, `owner_id`, `status`, `format`, `disk`, `path`, `filename`, `processed_rows`, `total_rows`, `download_url`, `error`, `expires_at`, timestamps). Create this table in your app migration if you choose database status tracking instead of cache.
+- **Export governance &amp; DLP (`tabula-governance-migrations`):** Run `php artisan vendor:publish --tag=tabula-governance-migrations` to publish 3 optional `.php.stub` migrations used when enabling `'database'` drivers for export audits, approvals, or quotas:
+  - `tabula_export_audits` (`ulid('id')`, `fingerprint`, `table_class`, `table_name`, `tenant_scope`, `actor_id`, `actor_type`, `actor_identifier`, `ip_address`, `user_agent_hash`, `format`, `scope`, `mode`, `status`, `row_count`, `json('columns')`, `redaction_profile`, `json('redacted_columns')`, `json('filter_snapshot')`, `reason_code`, `reason_note`, `approval_status`, `approved_by`, `approved_at`, `rejection_reason`, `download_count`, `last_downloaded_at`, `completed_at`)
+  - `tabula_export_approvals` (`ulid('id')`, `table_name`, `tenant_scope`, `owner_id`, `status`, `row_count`, `format`, `reason_code`, `reason_note`, `longText('payload')`, `decided_by`, `decision_note`, `decided_at`, `expires_at`)
+  - `tabula_export_quota_events` (`ulid('id')`, `table_name`, `actor_id`, `tenant_scope`, `row_count`, `status`, `expires_at`)
 
 </details>
 
@@ -174,6 +179,92 @@ When `openspout/openspout` is installed, `.xlsx` exports and `.xlsx` import temp
   - `XlsxLookupSheet::fromNestedQuery(columnKey, sheetName, $parentQuery, childRelation, parentColumn, childColumn, pathDelimiter: ' > ')` for 2-level hierarchy tokens.
 - `XlsxLookupSheet::sanitizeSheetName()` enforces valid Excel `Ref_*` names capped at `31` characters, and `OpenSpoutXlsxDriver` invokes `XlsxDropdownInjector` to bind OOXML dropdown validation on unencrypted workbooks.
 
+### Export Governance & Data-Loss Prevention (DLP)
+
+Export governance is **opt-in and zero-overhead when disabled** (`tabula.exports.governance.enabled` defaults to `false`). Attach `ExportGovernanceConfig` per table via `$exportConfig->governance(...)` (or opt out of global `tabula.exports.governance.defaults` with `$exportConfig->withoutGovernance()`):
+
+```php
+use App\Models\User;
+use App\Notifications\ExportApprovalNeeded;
+use App\Notifications\ExportDecisionReady;
+use Illuminate\Http\Request;
+use Tabula\Columns\TextColumn;
+use Tabula\Enums\RedactionStrategy;
+use Tabula\Exports\ExportConfig;
+use Tabula\Exports\Governance\ExportApprovalConfig;
+use Tabula\Exports\Governance\ExportGovernanceConfig;
+use Tabula\Exports\Governance\ExportQuotaConfig;
+use Tabula\Exports\Governance\ExportReasonConfig;
+use Tabula\Exports\Governance\ExportRedactionProfile;
+
+public function columns(): array
+{
+    return [
+        TextColumn::make('customer_email', 'Email')->sensitive('pii'),
+        TextColumn::make('ssn_last4', 'SSN')->sensitive('pii')->exportRedaction(RedactionStrategy::Mask),
+    ];
+}
+
+public function export(): ?ExportConfig
+{
+    return ExportConfig::make()
+        ->formats(['csv', 'xlsx'])
+        ->withMetadataHeader(true)
+        ->governance(
+            ExportGovernanceConfig::make()
+                ->reason(
+                    ExportReasonConfig::make()
+                        ->presets([
+                            'audit' => 'Compliance Audit',
+                            'support' => ['label' => 'Customer Support', 'requires_note' => true],
+                        ])
+                        ->minLength(8)
+                        ->maxLength(500)
+                        ->allowCustomReason(true),
+                )
+                ->redactionProfiles([
+                    ExportRedactionProfile::make('analyst')
+                        ->label('Analyst (Masked PII)')
+                        ->authorize(fn (Request $req): bool => $req->user() !== null)
+                        ->defaultForSensitive(RedactionStrategy::PartialMask)
+                        ->column('ssn_last4', RedactionStrategy::Hash)
+                        ->maskMaskedCells(true),
+                    ExportRedactionProfile::make('compliance')
+                        ->label('Compliance (Unmasked)')
+                        ->authorize(fn (Request $req): bool => $req->user()?->hasRole('compliance') === true)
+                        ->allowUnmaskingMaskedCells(true),
+                ])
+                ->resolveRedactionProfile(fn (Request $req): string => $req->user()?->hasRole('compliance') ? 'compliance' : 'analyst')
+                ->quota(
+                    ExportQuotaConfig::make()
+                        ->perActor(maxRowsPerHour: 10000, maxRowsPerDay: 50000, maxJobsPerDay: 20)
+                        ->perTenant(maxRowsPerDay: 250000, maxJobsPerDay: 100)
+                        ->exemptWhen(fn (Request $req): bool => $req->user()?->hasRole('compliance') === true)
+                        ->showInModal(true),
+                )
+                ->approval(
+                    ExportApprovalConfig::make()
+                        ->rowThreshold(5000)
+                        ->whenUnmaskedSensitiveColumns(true)
+                        ->authorizeApprover('approve-exports')
+                        ->disallowSelfApproval(true)
+                        ->requireRejectionReason(true)
+                        ->ttlMinutes(1440)
+                        ->notifyApprovers(fn ($table, $record) => User::role('compliance')->get(), ExportApprovalNeeded::class)
+                        ->notifyRequester(ExportDecisionReady::class),
+                )
+                ->audit(enabled: true, store: 'database', includeFilterSnapshot: true),
+        );
+}
+```
+
+- **Justification Reasons (`ExportReasonConfig`):** Captures `reason_code` and `reason_note` on `POST {uri}/export`, enforces `minLength()` / `maxLength()` and `requireNoteWhenPreset()`, and optionally appends the reason and export fingerprint to spreadsheet metadata headers (`includeInMetadataHeader(true)`).
+- **Redaction Profiles (`ExportRedactionProfile`, `RedactionStrategy`):** Columns marked via `Column::sensitive(bool|string)` or `Column::exportRedaction(RedactionStrategy|Closure)` (and `MaskedTextCell` columns) resolve an active profile per request using `RedactionStrategy::Allow`, `Mask`, `PartialMask`, `Hash` (keyed HMAC-SHA256 using `tabula.exports.governance.hash_salt` or `app.key`), `Omit`, or `StaticPlaceholder`. Omitted columns are excluded from export headers and UI column pickers; if no profile is authorized, the request fails closed with HTTP `403`.
+- **Volume Quotas (`ExportQuotaConfig`, `QuotaScope`):** Enforces rolling hourly/daily row and job limits per `QuotaScope::Actor` and `QuotaScope::Tenant` using atomic reserve/commit/release across `'cache'`, `'database'`, or custom `Tabula::extendExportQuotaStore()` drivers. Exceeded limits dispatch `TableExportQuotaExceeded` and return HTTP `429` with `Retry-After` and `code: 'export_quota_exceeded'`. Set `tabula.exports.governance.quota_fail_closed` (`true` by default) to return HTTP `503` if the quota store is unavailable.
+- **Dual-Control Approvals (`ExportApprovalConfig`, `ExportApprovalStatus`):** Exports exceeding `rowThreshold()`, touching `whenSensitiveColumns()` / `whenUnmaskedSensitiveColumns()`, or matching `requireWhen()` pause in `pending_approval` (`mode: 'pending_approval'`), dispatch `TableExportApprovalRequested`, and await an authorized approver (`POST {uri}/export/{exportId}/approve` or `/reject`) with separation-of-duties (`disallowSelfApproval(true)`), optional `requireRejectionReason()`, and atomic resolution across `'cache'`, `'database'`, or `Tabula::extendExportApprovalStore()` (stale transitions throw `ExportApprovalConflictException` with HTTP `409`).
+- **Compliance Audit Context & Ledger (`ExportAuditContext`, `ExportAuditLogger`):** Computes a deterministic SHA-256 `fingerprint` and attaches immutable `ExportAuditContext` metadata (actor, IP, hashed user agent, redacted columns, sanitized filters, reason, approval status) to `TableExportRequested`, `TableExportCompleted`, `TableExportFailed`, and `TableExportDownloaded`. Set `audit_store` to `'event_only'` *(default)*, `'database'` (`tabula_export_audits`), or register a custom driver via `Tabula::extendExportAuditStore()`.
+- **Lazy Frontend UI (`TableExportGovernancePanel`):** `TableExportModal` dynamically imports `TableExportGovernancePanel.vue` via `defineAsyncComponent` only when `schema.exports.governance` is present, rendering reason selectors, per-column redaction badges, optional quota usage bars, live `429` retry countdowns, and `pending_approval` / `rejected` / `expired` status views.
+
 ---
 
 ## Tenant-Scoped Imports (`ImportConfig`)
@@ -213,7 +304,7 @@ public function import(): ?ImportConfig
 
 ## Pruning Temporary Artifacts (`tabula:prune`)
 
-Schedule daily cleanup of expired snapshots, temporary import previews/error CSVs, queued export files, and completed bulk batch status records:
+Schedule daily cleanup of expired snapshots, temporary import previews/error CSVs, queued export files, completed bulk batch status records, and export governance artifacts (expired approvals, quota event windows, and audit records older than `tabula.exports.governance.audit_retention_days`):
 
 ```bash
 php artisan tabula:prune

@@ -74,6 +74,16 @@ final class TableSubTableController
         return $this->dispatch($request, fn (AbstractTable $table): JsonResponse => $this->exportController->handleStatusForTable($table, $request));
     }
 
+    public function exportApprove(Request $request): Response
+    {
+        return $this->dispatch($request, fn (AbstractTable $table): JsonResponse => $this->exportController->handleApproveForTable($table, $request));
+    }
+
+    public function exportReject(Request $request): Response
+    {
+        return $this->dispatch($request, fn (AbstractTable $table): JsonResponse => $this->exportController->handleRejectForTable($table, $request));
+    }
+
     public function importTemplate(Request $request): Response
     {
         return $this->dispatch(

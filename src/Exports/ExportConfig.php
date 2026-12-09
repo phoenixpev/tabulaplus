@@ -10,6 +10,7 @@ use Illuminate\Support\Str;
 use ReflectionFunction;
 use ReflectionNamedType;
 use Tabula\Enums\ExecutionMode;
+use Tabula\Exports\Governance\ExportGovernanceConfig;
 use Tabula\Support\ContainerConfig;
 
 /**
@@ -54,6 +55,10 @@ class ExportConfig
     protected array $lookupSheets = [];
 
     protected bool $includeRelationLookups = true;
+
+    protected ?ExportGovernanceConfig $governance = null;
+
+    protected bool $governanceDisabled = false;
 
     final protected function __construct()
     {
@@ -276,6 +281,32 @@ class ExportConfig
         return $this;
     }
 
+    public function governance(ExportGovernanceConfig $config): static
+    {
+        $this->governance = $config;
+        $this->governanceDisabled = false;
+
+        return $this;
+    }
+
+    public function withoutGovernance(): static
+    {
+        $this->governance = null;
+        $this->governanceDisabled = true;
+
+        return $this;
+    }
+
+    public function getGovernance(): ?ExportGovernanceConfig
+    {
+        return $this->governance;
+    }
+
+    public function isGovernanceDisabled(): bool
+    {
+        return $this->governanceDisabled;
+    }
+
     /**
      * @return list<string>
      */
@@ -436,19 +467,27 @@ class ExportConfig
     }
 
     /**
+     * @param  array<string, mixed>|null  $governanceSchema
      * @return array{
      *     formats: list<array{key: string, label: string}>,
      *     allow_column_selection: bool,
      *     allow_scope_selection: bool,
+     *     governance?: array<string, mixed>,
      * }
      */
-    public function toSchema(): array
+    public function toSchema(?Request $request = null, ?array $governanceSchema = null): array
     {
-        return [
+        $schema = [
             'formats' => $this->toFormatsSchema(),
             'allow_column_selection' => $this->allowColumnSelection,
             'allow_scope_selection' => $this->allowScopeSelection,
         ];
+
+        if ($governanceSchema !== null) {
+            $schema['governance'] = $governanceSchema;
+        }
+
+        return $schema;
     }
 
     private function defaultFormatLabel(string $key): string

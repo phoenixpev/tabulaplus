@@ -1,12 +1,34 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import {
+    computed,
+    defineAsyncComponent,
+    onScopeDispose,
+    ref,
+    shallowRef,
+    useTemplateRef,
+    watch,
+} from 'vue'
 import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
+import { isExportReasonSatisfied } from '../composables/useTableExport'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
+import type { RedactionStrategy } from '../types/schema'
 import { computeProgressPercent } from '../utils/progress'
 import { sanitizeSafeUrl } from '../utils/url'
+
+const TableExportGovernancePanel = defineAsyncComponent(
+    () => import('@tabula/components/TableExportGovernancePanel.vue'),
+)
+
+const REDACTION_BADGE_KEYS: Record<Exclude<RedactionStrategy, 'allow'>, string> = {
+    mask: 'exports.governance.redaction_mask',
+    partial_mask: 'exports.governance.redaction_partial_mask',
+    hash: 'exports.governance.redaction_hash',
+    omit: 'exports.governance.redaction_omit',
+    static: 'exports.governance.redaction_static',
+}
 
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
@@ -26,6 +48,27 @@ const dialogRef = useTemplateRef<HTMLElement>('exportDialogEl')
 const selectedFormat = shallowRef<string>('csv')
 const selectedScope = shallowRef<'filtered' | 'selected' | 'page'>('filtered')
 const selectedColumns = ref<string[]>([])
+const reasonCode = shallowRef('')
+const reasonNote = shallowRef('')
+
+const governance = computed(() => props.table.schema.value.exports?.governance ?? null)
+
+function getColumnRedaction(key: string): Exclude<RedactionStrategy, 'allow'> | null {
+    const strategy = governance.value?.column_redactions[key]
+    return strategy && strategy !== 'allow' ? strategy : null
+}
+
+function isColumnOmitted(key: string): boolean {
+    return governance.value?.column_redactions[key] === 'omit'
+}
+
+function getColumnRedactionLabel(key: string): string {
+    const strategy = getColumnRedaction(key)
+    if (!strategy) {
+        return ''
+    }
+    return translate(props.table.schema.value, plugin.t, REDACTION_BADGE_KEYS[strategy])
+}
 
 useDialogFocusTrap(
     computed(() => props.open),
@@ -46,10 +89,24 @@ watch(
                 selectedColumns.value = props.table.table
                     .getVisibleLeafColumns()
                     .map((col) => col.id)
+                    .filter((id) => !isColumnOmitted(id))
+            } else {
+                selectedColumns.value = selectedColumns.value.filter(
+                    (id) => !isColumnOmitted(id),
+                )
             }
         }
     },
     { immediate: true },
+)
+
+watch(
+    () => governance.value?.column_redactions,
+    () => {
+        if (selectedColumns.value.some((id) => isColumnOmitted(id))) {
+            selectedColumns.value = selectedColumns.value.filter((id) => !isColumnOmitted(id))
+        }
+    },
 )
 
 onScopeDispose(() => {
@@ -72,6 +129,36 @@ const allowScopeSelection = computed(
     () => props.table.schema.value.exports?.allow_scope_selection ?? true,
 )
 
+const estimatedExportRowCount = computed<number | null>(() => {
+    if (selectedScope.value === 'selected') {
+        return props.table.selectedCount.value
+    }
+    if (selectedScope.value === 'page') {
+        return props.table.rows.value.length
+    }
+    const total = props.table.meta.value.total
+    return typeof total === 'number' ? total : null
+})
+
+const isReasonValid = computed<boolean>(() => {
+    const reason = governance.value?.reason
+    if (!reason) {
+        return true
+    }
+    return isExportReasonSatisfied(reason, reasonCode.value, reasonNote.value)
+})
+
+const hasInlineReasonFieldErrors = computed<boolean>(() => {
+    const fieldErrors = props.table.exportState.value.fieldErrors
+    if (!fieldErrors) {
+        return false
+    }
+    return Boolean(
+        (fieldErrors['reason_code'] && fieldErrors['reason_code'].length > 0) ||
+            (fieldErrors['reason_note'] && fieldErrors['reason_note'].length > 0),
+    )
+})
+
 const progressPercent = computed(() => {
     const state = props.table.exportState.value
     return computeProgressPercent(state.processedRows, state.totalRows)
@@ -82,6 +169,9 @@ const safeReadyUrl = computed(() =>
 )
 
 function toggleColumn(key: string): void {
+    if (isColumnOmitted(key)) {
+        return
+    }
     if (selectedColumns.value.includes(key)) {
         selectedColumns.value = selectedColumns.value.filter((col) => col !== key)
     } else {
@@ -90,10 +180,19 @@ function toggleColumn(key: string): void {
 }
 
 async function onStartExport(): Promise<void> {
+    const reasonConfig = governance.value?.reason
     await props.table.startExport({
         format: selectedFormat.value,
         scope: selectedScope.value,
         ...(allowColumnSelection.value ? { columns: selectedColumns.value } : {}),
+        ...(reasonConfig
+            ? {
+                  ...(reasonConfig.presets.length > 0 || reasonCode.value !== ''
+                      ? { reasonCode: reasonCode.value || null }
+                      : {}),
+                  reasonNote: reasonNote.value || null,
+              }
+            : {}),
     })
 }
 
@@ -107,6 +206,7 @@ function onClose(): void {
     <div
         v-if="props.open"
         data-tabula-export-modal
+        :dir="props.table.schema.value.dir"
         class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
         @click.self="onClose"
         @keydown.escape.prevent.stop="onClose"
@@ -116,7 +216,7 @@ function onClose(): void {
             role="dialog"
             aria-modal="true"
             aria-labelledby="tabula-export-modal-title"
-            class="w-full max-w-lg rounded-tabula border border-tabula-border bg-tabula-surface p-5 text-start text-tabula-text shadow-xl"
+            class="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-tabula border border-tabula-border bg-tabula-surface p-5 text-start text-tabula-text shadow-xl"
             :class="props.ui?.modal"
         >
             <div class="flex items-start justify-between gap-3">
@@ -211,19 +311,54 @@ function onClose(): void {
                         <label
                             v-for="col in props.table.schema.value.columns"
                             :key="col.key"
-                            class="flex cursor-pointer items-center gap-2 text-xs text-tabula-text"
+                            class="flex items-center gap-2 text-xs text-tabula-text"
+                            :class="isColumnOmitted(col.key) ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'"
                         >
                             <input
                                 type="checkbox"
-                                :checked="selectedColumns.includes(col.key)"
+                                :checked="!isColumnOmitted(col.key) && selectedColumns.includes(col.key)"
+                                :disabled="isColumnOmitted(col.key)"
+                                :aria-describedby="
+                                    getColumnRedaction(col.key)
+                                        ? `tabula-export-col-redaction-${col.key}`
+                                        : undefined
+                                "
                                 :data-tabula-export-col="col.key"
                                 class="h-4 w-4 rounded border-tabula-border text-tabula-accent"
                                 @change="toggleColumn(col.key)"
                             />
                             <span class="truncate">{{ col.label }}</span>
+                            <span
+                                v-if="getColumnRedaction(col.key)"
+                                :id="`tabula-export-col-redaction-${col.key}`"
+                                :data-tabula-export-redaction-badge="getColumnRedaction(col.key)"
+                                class="ms-auto shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
+                                :class="
+                                    isColumnOmitted(col.key)
+                                        ? 'border border-tabula-border bg-tabula-surface-subtle text-tabula-muted'
+                                        : 'border border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-100'
+                                "
+                            >
+                                {{ getColumnRedactionLabel(col.key) }}
+                            </span>
                         </label>
                     </div>
                 </div>
+
+                <TableExportGovernancePanel
+                    v-if="governance"
+                    v-model:reason-code="reasonCode"
+                    v-model:reason-note="reasonNote"
+                    :schema="props.table.schema.value"
+                    :governance="governance"
+                    :export-state="props.table.exportState.value"
+                    :quota-buckets="props.table.dynamic.value.export_quota"
+                    :selected-scope="selectedScope"
+                    :selected-columns="selectedColumns"
+                    :estimated-row-count="estimatedExportRowCount"
+                    :allow-column-selection="allowColumnSelection"
+                    @check-status="props.table.checkExportStatus()"
+                />
 
                 <div
                     v-if="props.table.exportState.value.status === 'queued'"
@@ -269,7 +404,11 @@ function onClose(): void {
                 </div>
 
                 <p
-                    v-else-if="props.table.exportState.value.status === 'failed' && props.table.exportState.value.error"
+                    v-else-if="
+                        props.table.exportState.value.status === 'failed' &&
+                        props.table.exportState.value.error &&
+                        !(governance && (props.table.exportState.value.quotaExceeded || hasInlineReasonFieldErrors))
+                    "
                     role="alert"
                     class="rounded-md bg-rose-50 px-3 py-2 text-xs text-tabula-danger dark:bg-rose-950/40"
                 >
@@ -290,7 +429,9 @@ function onClose(): void {
                         :disabled="
                             props.table.exportState.value.status === 'downloading' ||
                             props.table.exportState.value.status === 'queued' ||
-                            (allowColumnSelection && selectedColumns.length === 0)
+                            props.table.exportState.value.status === 'pending_approval' ||
+                            (allowColumnSelection && selectedColumns.length === 0) ||
+                            !isReasonValid
                         "
                         class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
                         @click="onStartExport"

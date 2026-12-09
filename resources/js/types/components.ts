@@ -53,6 +53,8 @@ import type {
     ComponentInteractionError,
     ComponentInteractionResponse,
     CreateSnapshotResponse,
+    ExportApprovalMeta,
+    ExportQuotaExceededPayload,
     FilterOptionsResponse,
     ImportPreviewResponse,
     PaginationMeta,
@@ -404,16 +406,30 @@ export interface StartExportOptions {
     format: string
     scope: 'filtered' | 'selected' | 'page'
     columns?: string[] | undefined
+    reasonCode?: string | null | undefined
+    reasonNote?: string | null | undefined
 }
 
 export interface TableExportState {
-    status: 'idle' | 'downloading' | 'queued' | 'ready' | 'failed'
+    status:
+        | 'idle'
+        | 'downloading'
+        | 'queued'
+        | 'pending_approval'
+        | 'ready'
+        | 'rejected'
+        | 'expired'
+        | 'failed'
     exportId: string | null
     processedRows: number
     totalRows: number | null
     downloadUrl: string | null
     filename: string | null
     error: string | null
+    fieldErrors?: Record<string, string[]> | undefined
+    fingerprint?: string | null | undefined
+    approval?: ExportApprovalMeta | null | undefined
+    quotaExceeded?: ExportQuotaExceededPayload | null | undefined
 }
 
 export interface TableImportState {
@@ -568,6 +584,7 @@ export interface UseServerTableReturn<
     cancelExportPolling: () => void
     resetExport: () => void
     downloadReadyExport: () => void
+    checkExportStatus: () => Promise<void>
     importState: Readonly<Ref<TableImportState>>
     downloadImportTemplate: () => Promise<void>
     uploadImportPreview: (

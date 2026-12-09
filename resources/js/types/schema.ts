@@ -394,10 +394,59 @@ export interface ExportFormatSchema {
     label: string
 }
 
+export type RedactionStrategy =
+    | 'allow'
+    | 'mask'
+    | 'partial_mask'
+    | 'hash'
+    | 'omit'
+    | 'static'
+
+export interface ExportReasonPresetSchema {
+    code: string
+    label: string
+    requires_note: boolean
+}
+
+export interface ExportReasonSchema {
+    required: boolean
+    min_length: number
+    max_length: number
+    presets: ExportReasonPresetSchema[]
+    allow_custom_reason: boolean
+}
+
+export interface ExportQuotaLimitsSchema {
+    actor_rows_per_hour?: number | null | undefined
+    actor_rows_per_day?: number | null | undefined
+    actor_jobs_per_day?: number | null | undefined
+    tenant_rows_per_day?: number | null | undefined
+    tenant_jobs_per_day?: number | null | undefined
+}
+
+export interface ExportApprovalHintsSchema {
+    enabled: boolean
+    row_threshold: number | null
+    triggers_on_sensitive_columns: boolean
+    triggers_on_unmasked_columns: boolean
+    ttl_minutes: number
+}
+
+export interface ExportGovernanceSchema {
+    reason?: ExportReasonSchema | null | undefined
+    redaction_profile?: string | null | undefined
+    redaction_profile_label?: string | null | undefined
+    /** Per-column effective strategy for current actor; only non-'allow' columns listed. */
+    column_redactions: Record<string, RedactionStrategy>
+    quota_limits?: ExportQuotaLimitsSchema | null | undefined
+    approval?: ExportApprovalHintsSchema | null | undefined
+}
+
 export interface ExportSchema {
     formats: ExportFormatSchema[]
     allow_column_selection: boolean
     allow_scope_selection: boolean
+    governance?: ExportGovernanceSchema | null | undefined
 }
 
 export interface ImportColumnSchema {

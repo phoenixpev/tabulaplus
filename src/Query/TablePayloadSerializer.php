@@ -33,6 +33,9 @@ use Tabula\Enums\ActionVariant;
 use Tabula\Enums\ExpandMode;
 use Tabula\Enums\PaginationMode;
 use Tabula\Exceptions\InvalidRowKeyException;
+use Tabula\Exports\ExportConfig;
+use Tabula\Exports\Governance\ExportGovernanceEvaluator;
+use Tabula\Exports\Governance\ExportQuotaManager;
 use Tabula\Filters\Filter;
 use Tabula\Filters\FilterPreset;
 use Tabula\Filters\QueryBuilderFilter;
@@ -40,6 +43,7 @@ use Tabula\Filters\SelectFilter;
 use Tabula\Grouping\RowGroup;
 use Tabula\Routing\SubTableScopeToken;
 use Tabula\Routing\TableRouteRegistry;
+use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
@@ -68,6 +72,9 @@ final class TablePayloadSerializer
         private readonly ?PreferenceManager $preferenceManager = null,
         private readonly ?SubTableScopeToken $scopeTokens = null,
         private readonly ?RowLockManager $rowLocks = null,
+        private readonly ?ExportGovernanceEvaluator $governanceEvaluator = null,
+        private readonly ?ExportQuotaManager $quotaManager = null,
+        private readonly ?ActorResolver $actorResolver = null,
     ) {}
 
     public static function flushRequestCache(?Request $request = null): void
@@ -139,7 +146,7 @@ final class TablePayloadSerializer
             $request,
             broadcastEnabled: $schema['broadcast'] !== null,
         );
-        $dynamic = $this->buildDynamic($table, $config, $builder, $state, $execution, $context->visibleColumns, $context->visibleFilters, $request, $data);
+        $dynamic = $this->buildDynamic($table, $config, $builder, $state, $execution, $context->visibleColumns, $context->visibleFilters, $request, $data, $schema);
         $endpoints = $this->routeRegistry->endpointsFor($table, $config, $request);
         $meta = $execution->result->toMetaArray();
 
@@ -625,7 +632,7 @@ final class TablePayloadSerializer
             $payload['dynamic']['client_storage_scope'] = null;
             $payload['dynamic']['deep_link'] = null;
             $payload['dynamic']['tab_counts'] = $payload['dynamic']['tab_counts'] ?? [];
-            unset($payload['dynamic']['saved_views']);
+            unset($payload['dynamic']['saved_views'], $payload['dynamic']['export_quota']);
 
             if (is_array($payload['dynamic']['prefill'] ?? null)) {
                 $rowsPrefilled = ($payload['dynamic']['prefill']['rows_prefilled'] ?? false) === true;
@@ -1082,7 +1089,7 @@ final class TablePayloadSerializer
                 'trigger_style' => $config->getRowActionsMenuTriggerStyle(),
             ],
             'bulk_actions' => $this->serializeActionsSchema($bulkActionItems, $table, $config, $request, forBulk: true),
-            'exports' => $exportsEnabled ? $exportConfig->toSchema() : null,
+            'exports' => $this->serializeExportsSchema($exportConfig, $exportsEnabled, $table, $visibleColumns, $request),
             'imports' => $importsEnabled ? $importConfig->toSchema() : null,
             'preference_driver' => $effectivePreferenceDriver,
             'state_driver' => $config->getStateDriver(),
@@ -1212,6 +1219,7 @@ final class TablePayloadSerializer
      * @param  list<Column<mixed>>  $visibleColumns
      * @param  list<Filter<Model>>  $visibleFilters
      * @param  list<array<string, mixed>>  $serializedRows
+     * @param  array<string, mixed>  $schema
      * @return array<string, mixed>
      */
     private function buildDynamic(
@@ -1224,6 +1232,7 @@ final class TablePayloadSerializer
         array $visibleFilters,
         Request $request,
         array $serializedRows = [],
+        array $schema = [],
     ): array {
         $preferenceManager = $this->resolvePreferenceManager();
         $store = $preferenceManager->resolveForTable($config);
@@ -1265,7 +1274,7 @@ final class TablePayloadSerializer
             ? 't_'.substr(hash('sha256', $tenantScope), 0, 12).":{$routePart}:{$userPart}"
             : "{$routePart}:{$userPart}";
 
-        return [
+        $dynamic = [
             'tab_counts' => $execution->tabCounts,
             'views' => $views,
             'preferences' => $effectivePrefs->toDynamicArray($config, $state->perPage),
@@ -1275,6 +1284,31 @@ final class TablePayloadSerializer
                 : $this->resolveDeepLink($table, $config, $builder, $execution->context, $request),
             'prefill' => $this->buildPrefillDynamic($table, $config, $builder, $execution->context, $request, $serializedRows),
         ];
+
+        if ($execution->context->endpoint !== 'embed' && is_array($schema['exports']['governance'] ?? null)) {
+            $exportConfig = $table->export();
+
+            if ($exportConfig !== null) {
+                $evaluator = $this->resolveGovernanceEvaluator();
+                $governance = $evaluator->resolveConfig($exportConfig, $table);
+                $quotaConfig = $governance?->getQuota();
+
+                if ($quotaConfig !== null && $quotaConfig->shouldShowInModal()) {
+                    $snapshot = $this->resolveQuotaManager()->snapshot(
+                        $quotaConfig,
+                        $request,
+                        $this->resolveActorResolver(),
+                        $evaluator,
+                    );
+
+                    if ($snapshot !== null) {
+                        $dynamic['export_quota'] = $snapshot->toArray();
+                    }
+                }
+            }
+        }
+
+        return $dynamic;
     }
 
     /**
@@ -2498,6 +2532,70 @@ final class TablePayloadSerializer
         return $container->bound(RowLockManager::class)
             ? $container->make(RowLockManager::class)
             : new RowLockManager;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  list<Column<mixed>>  $visibleColumns
+     * @return array<string, mixed>|null
+     */
+    private function serializeExportsSchema(
+        mixed $exportConfig,
+        bool $exportsEnabled,
+        AbstractTable $table,
+        array $visibleColumns,
+        Request $request,
+    ): ?array {
+        if (! $exportsEnabled || ! $exportConfig instanceof ExportConfig) {
+            return null;
+        }
+
+        $evaluator = $this->resolveGovernanceEvaluator();
+        $governance = $evaluator->resolveConfig($exportConfig, $table);
+        $governanceSchema = $governance !== null
+            ? $evaluator->buildSchema($governance, $visibleColumns, $request)
+            : null;
+
+        return $exportConfig->toSchema($request, $governanceSchema);
+    }
+
+    private function resolveGovernanceEvaluator(): ExportGovernanceEvaluator
+    {
+        if ($this->governanceEvaluator !== null) {
+            return $this->governanceEvaluator;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(ExportGovernanceEvaluator::class)
+            ? $container->make(ExportGovernanceEvaluator::class)
+            : new ExportGovernanceEvaluator($this->preferenceManager);
+    }
+
+    private function resolveQuotaManager(): ExportQuotaManager
+    {
+        if ($this->quotaManager !== null) {
+            return $this->quotaManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(ExportQuotaManager::class)
+            ? $container->make(ExportQuotaManager::class)
+            : new ExportQuotaManager;
+    }
+
+    private function resolveActorResolver(): ActorResolver
+    {
+        if ($this->actorResolver !== null) {
+            return $this->actorResolver;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(ActorResolver::class)
+            ? $container->make(ActorResolver::class)
+            : new ActorResolver;
     }
 
     /**

@@ -28,6 +28,15 @@ class TabulaManager
     /** @var array<string, Closure> */
     private array $rowKeyEncoderExtensions = [];
 
+    /** @var array<string, Closure> */
+    private array $exportQuotaStoreExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $exportApprovalStoreExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $exportAuditStoreExtensions = [];
+
     /** @var array<string, ScheduledExport> */
     private array $scheduledExports = [];
 
@@ -93,6 +102,51 @@ class TabulaManager
     public function rowKeyEncoderExtensions(): array
     {
         return $this->rowKeyEncoderExtensions;
+    }
+
+    public function extendExportQuotaStore(string $driver, Closure $callback): static
+    {
+        $this->exportQuotaStoreExtensions[$driver] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function exportQuotaStoreExtensions(): array
+    {
+        return $this->exportQuotaStoreExtensions;
+    }
+
+    public function extendExportApprovalStore(string $driver, Closure $callback): static
+    {
+        $this->exportApprovalStoreExtensions[$driver] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function exportApprovalStoreExtensions(): array
+    {
+        return $this->exportApprovalStoreExtensions;
+    }
+
+    public function extendExportAuditStore(string $driver, Closure $callback): static
+    {
+        $this->exportAuditStoreExtensions[$driver] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function exportAuditStoreExtensions(): array
+    {
+        return $this->exportAuditStoreExtensions;
     }
 
     public function scheduleExport(ScheduledExport $schedule): static

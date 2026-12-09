@@ -99,6 +99,10 @@ final class PendingTableTest
     /** @var array<mixed>|null */
     private ?array $prefillDraftEdits = null;
 
+    private ?string $exportReasonCode = null;
+
+    private ?string $exportReasonNote = null;
+
     /**
      * @param  class-string<AbstractTable>  $tableClass
      */
@@ -548,11 +552,25 @@ final class PendingTableTest
      * @param  list<Model|string|int>  $rows
      * @param  list<string>  $columns
      */
+    public function withExportReason(?string $code = null, ?string $note = null): self
+    {
+        $this->exportReasonCode = $code;
+        $this->exportReasonNote = $note;
+
+        return $this;
+    }
+
+    /**
+     * @param  list<Model|string|int>  $rows
+     * @param  list<string>  $columns
+     */
     public function export(
         string $format = 'csv',
         string $scope = 'filtered',
         array $rows = [],
         array $columns = [],
+        ?string $reasonCode = null,
+        ?string $reasonNote = null,
     ): TableTestResponse {
         [$table, $config] = $this->resolveTableAndConfig();
         $encodedKeys = array_map(
@@ -568,6 +586,17 @@ final class PendingTableTest
             'excluded_keys' => [],
             'query' => $this->buildQueryParameters($config),
         ];
+
+        $effectiveReasonCode = $reasonCode ?? $this->exportReasonCode;
+        $effectiveReasonNote = $reasonNote ?? $this->exportReasonNote;
+
+        if ($effectiveReasonCode !== null) {
+            $body['reason_code'] = $effectiveReasonCode;
+        }
+
+        if ($effectiveReasonNote !== null) {
+            $body['reason_note'] = $effectiveReasonNote;
+        }
 
         $url = $this->resolveMountedEndpointUrl($table, $config, 'export');
 
@@ -585,6 +614,73 @@ final class PendingTableTest
             [],
             fn (Request $request): Response => $this->app->make(TableExportController::class)->handleStoreForTable($table, $request),
         );
+    }
+
+    public function approveExport(string $exportId, ?string $note = null): TableTestResponse
+    {
+        [$table, $config] = $this->resolveTableAndConfig();
+        $body = $note !== null ? ['note' => $note] : [];
+
+        $url = $this->resolveMountedExportCapabilityUrl($table, $config, 'exportApproveUrl', $exportId);
+
+        if ($url !== null && method_exists($this->testCase, 'postJson')) {
+            /** @var TestResponse<Response> $httpResponse */
+            $httpResponse = $this->testCase->postJson($url, $body, $this->headers);
+
+            return $this->wrapTestResponse($httpResponse);
+        }
+
+        return $this->dispatchUnmounted(
+            'POST',
+            '/tabula/test/'.$table->name().'/export/'.$exportId.'/approve',
+            $body,
+            ['exportId' => $exportId],
+            fn (Request $request): Response => $this->app->make(TableExportController::class)->handleApproveForTable($table, $request),
+        );
+    }
+
+    public function rejectExport(string $exportId, ?string $reason = null): TableTestResponse
+    {
+        [$table, $config] = $this->resolveTableAndConfig();
+        $body = $reason !== null ? ['reason' => $reason] : [];
+
+        $url = $this->resolveMountedExportCapabilityUrl($table, $config, 'exportRejectUrl', $exportId);
+
+        if ($url !== null && method_exists($this->testCase, 'postJson')) {
+            /** @var TestResponse<Response> $httpResponse */
+            $httpResponse = $this->testCase->postJson($url, $body, $this->headers);
+
+            return $this->wrapTestResponse($httpResponse);
+        }
+
+        return $this->dispatchUnmounted(
+            'POST',
+            '/tabula/test/'.$table->name().'/export/'.$exportId.'/reject',
+            $body,
+            ['exportId' => $exportId],
+            fn (Request $request): Response => $this->app->make(TableExportController::class)->handleRejectForTable($table, $request),
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function resolveMountedExportCapabilityUrl(
+        AbstractTable $table,
+        TableConfig $config,
+        string $method,
+        string $exportId,
+    ): ?string {
+        /** @var TableRouteRegistry $registry */
+        $registry = $this->app->make(TableRouteRegistry::class);
+
+        try {
+            $url = $registry->{$method}($table, $config, $exportId);
+        } catch (Throwable) {
+            return null;
+        }
+
+        return is_string($url) && $url !== '' ? $url : null;
     }
 
     /**
