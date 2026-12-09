@@ -24,6 +24,25 @@ final readonly class AiTableSchema
      * @param  list<array{key: string, label: string}>  $detailTabs
      * @param  list<array{key: string, label: string}>  $subTables
      * @param  list<array{key: string, label: string}>  $linkedTables
+     * @param  list<array{
+     *     key: string,
+     *     label: string,
+     *     kind: 'date'|'enum'|'boolean'|'category',
+     *     supports_date_bucket: bool,
+     *     supports_series: bool,
+     *     matching_row_group_key: string|null,
+     * }>  $chartDimensions
+     * @param  list<array{
+     *     key: string,
+     *     label: string,
+     *     type: 'number'|'money',
+     *     unit: string|null,
+     *     currency: string|null,
+     *     currency_column: string|null,
+     *     multi_currency: bool,
+     *     currency_filter_key: string|null,
+     * }>  $chartMetrics
+     * @param  list<string>  $allowedChartTypes
      */
     public function __construct(
         public string $tableName,
@@ -52,6 +71,12 @@ final readonly class AiTableSchema
         public array $detailTabs = [],
         public array $subTables = [],
         public array $linkedTables = [],
+        public bool $chartComposerEnabled = false,
+        public array $chartDimensions = [],
+        public array $chartMetrics = [],
+        public array $allowedChartTypes = [],
+        public int $maxChartBuckets = 25,
+        public bool $allowSeriesBreakdown = true,
     ) {}
 
     public function withQueryEnabled(bool $enabled = true): self
@@ -83,6 +108,12 @@ final readonly class AiTableSchema
             detailTabs: $this->detailTabs,
             subTables: $this->subTables,
             linkedTables: $this->linkedTables,
+            chartComposerEnabled: $this->chartComposerEnabled,
+            chartDimensions: $this->chartDimensions,
+            chartMetrics: $this->chartMetrics,
+            allowedChartTypes: $this->allowedChartTypes,
+            maxChartBuckets: $this->maxChartBuckets,
+            allowSeriesBreakdown: $this->allowSeriesBreakdown,
         );
     }
 
@@ -91,7 +122,7 @@ final readonly class AiTableSchema
      */
     public function toArray(): array
     {
-        $data = [
+        $payload = [
             'table_name' => $this->tableName,
             'schema_hash' => $this->schemaHash,
             'locale' => $this->locale,
@@ -113,7 +144,7 @@ final readonly class AiTableSchema
         ];
 
         if ($this->rowDrillDownEnabled) {
-            $data['row_drill_down'] = [
+            $payload['row_drill_down'] = [
                 'can_open_detail' => $this->canOpenDetail,
                 'can_focus_link_bus' => $this->canFocusLinkBus,
                 'presentation' => $this->detailPresentation,
@@ -123,7 +154,16 @@ final readonly class AiTableSchema
             ];
         }
 
-        return $data;
+        if ($this->chartComposerEnabled) {
+            $payload['chart_composer_enabled'] = true;
+            $payload['chart_dimensions'] = $this->chartDimensions;
+            $payload['chart_metrics'] = $this->chartMetrics;
+            $payload['allowed_chart_types'] = $this->allowedChartTypes;
+            $payload['max_chart_buckets'] = $this->maxChartBuckets;
+            $payload['allow_series_breakdown'] = $this->allowSeriesBreakdown;
+        }
+
+        return $payload;
     }
 
     /**
@@ -255,6 +295,14 @@ final readonly class AiTableSchema
             'enum' => [...DateWindowResolver::PERIODS, null],
         ];
 
+        $supportsChartProposal = $this->chartComposerEnabled
+            && $this->chartDimensions !== []
+            && $this->allowedChartTypes !== [];
+
+        $proposedStateDescription = $supportsChartProposal
+            ? 'Target table state patch (filters, sort, search, tab, group_by, mode, date_*, per_page). May be {} for chart-only requests; populate filters/date window/group_by alongside chart_proposal when the prompt asks for both.'
+            : 'Target table state patch implementing every filter, sort, search, tab, group_by, mode, or per_page mentioned in explanation; in merge mode, include only fields requested by the user.';
+
         $rootProperties = [
             'explanation' => [
                 'type' => 'string',
@@ -263,7 +311,7 @@ final readonly class AiTableSchema
             'proposed_state' => $this->queryEnabled
                 ? [
                     'type' => 'object',
-                    'description' => 'Target table state patch implementing every filter, sort, search, tab, group_by, mode, or per_page mentioned in explanation; in merge mode, include only fields requested by the user.',
+                    'description' => $proposedStateDescription,
                     'additionalProperties' => false,
                     'properties' => $proposedStateProps === [] ? new stdClass : $proposedStateProps,
                 ]
@@ -272,35 +320,32 @@ final readonly class AiTableSchema
                     'additionalProperties' => false,
                     'properties' => new stdClass,
                 ],
-            'confidence' => [
-                'type' => 'number',
-                'minimum' => 0,
-                'maximum' => 1,
-            ],
-            'ambiguities' => [
-                'type' => 'array',
-                'items' => [
-                    'type' => 'string',
-                    'maxLength' => 240,
-                ],
+        ];
+
+        if ($this->rowDrillDownEnabled) {
+            $rootProperties['row_drill_down'] = $this->buildRowDrillDownOutputSchema($proposedStateProps);
+        }
+
+        if ($supportsChartProposal) {
+            $rootProperties['chart_proposal'] = $this->chartProposalJsonSchema();
+        }
+
+        $rootProperties['confidence'] = [
+            'type' => 'number',
+            'minimum' => 0,
+            'maximum' => 1,
+        ];
+        $rootProperties['ambiguities'] = [
+            'type' => 'array',
+            'items' => [
+                'type' => 'string',
+                'maxLength' => 240,
             ],
         ];
 
-        $required = ['explanation', 'proposed_state', 'confidence', 'ambiguities'];
-
-        if ($this->rowDrillDownEnabled) {
-            $rootProperties = [
-                'explanation' => $rootProperties['explanation'],
-                'proposed_state' => $rootProperties['proposed_state'],
-                'row_drill_down' => $this->buildRowDrillDownOutputSchema($proposedStateProps),
-                'confidence' => $rootProperties['confidence'],
-                'ambiguities' => $rootProperties['ambiguities'],
-            ];
-
-            if (! $this->queryEnabled) {
-                $required = ['explanation', 'proposed_state', 'row_drill_down', 'confidence', 'ambiguities'];
-            }
-        }
+        $required = ($this->rowDrillDownEnabled && ! $this->queryEnabled)
+            ? ['explanation', 'proposed_state', 'row_drill_down', 'confidence', 'ambiguities']
+            : ['explanation', 'proposed_state', 'confidence', 'ambiguities'];
 
         return [
             '$schema' => 'https://json-schema.org/draft/2020-12/schema',
@@ -308,6 +353,122 @@ final readonly class AiTableSchema
             'additionalProperties' => false,
             'required' => $required,
             'properties' => $rootProperties,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function chartProposalJsonSchema(): array
+    {
+        $chartTypeEnum = array_values($this->allowedChartTypes);
+
+        if (in_array('donut', $chartTypeEnum, true) && ! in_array('pie', $chartTypeEnum, true)) {
+            $chartTypeEnum[] = 'pie';
+        }
+
+        $dimensionKeys = array_values(array_map(
+            static fn (array $dim): string => $dim['key'],
+            $this->chartDimensions,
+        ));
+
+        $hasDateDim = false;
+        $seriesDimKeys = [];
+
+        foreach ($this->chartDimensions as $dim) {
+            if ($dim['supports_date_bucket']) {
+                $hasDateDim = true;
+            }
+
+            if ($dim['supports_series']) {
+                $seriesDimKeys[] = $dim['key'];
+            }
+        }
+
+        $metricKeys = array_values(array_map(
+            static fn (array $metric): string => $metric['key'],
+            $this->chartMetrics,
+        ));
+
+        $properties = [
+            'chart_type' => [
+                'type' => 'string',
+                'enum' => $chartTypeEnum,
+                'description' => "Visualization type restricted to enabled allowed_chart_types ('pie' is allowed when 'donut' is enabled).",
+            ],
+            'title' => [
+                'type' => 'string',
+                'maxLength' => 120,
+                'description' => "Concise human-readable chart title (e.g., 'Revenue by Region').",
+            ],
+            'x_column' => [
+                'type' => 'string',
+                'enum' => $dimensionKeys,
+                'description' => 'Allowlisted dimension key from schema.chart_dimensions.',
+            ],
+        ];
+
+        if ($hasDateDim) {
+            $properties['date_bucket'] = [
+                'type' => ['string', 'null'],
+                'enum' => ['day', 'week', 'month', 'quarter', 'year', null],
+                'description' => "Required when x_column has kind='date'; must be null for non-date dimensions.",
+            ];
+        }
+
+        if ($metricKeys !== []) {
+            $properties['aggregate'] = [
+                'type' => 'string',
+                'enum' => ['count', 'sum', 'avg', 'min', 'max'],
+                'description' => "Y-axis aggregation function. Use 'count' with metric_column=null for record counts.",
+            ];
+            $properties['metric_column'] = [
+                'type' => ['string', 'null'],
+                'enum' => [...$metricKeys, null],
+                'description' => "Allowlisted numeric/money column key from schema.chart_metrics. Must be null when aggregate='count' and non-null for sum/avg/min/max.",
+            ];
+        } else {
+            $properties['aggregate'] = [
+                'type' => 'string',
+                'enum' => ['count'],
+                'description' => "Y-axis aggregation function. Use 'count' with metric_column=null for record counts.",
+            ];
+            $properties['metric_column'] = [
+                'type' => 'null',
+                'description' => "Must be null when aggregate='count'.",
+            ];
+        }
+
+        if ($this->allowSeriesBreakdown && $seriesDimKeys !== []) {
+            $properties['series_column'] = [
+                'type' => ['string', 'null'],
+                'enum' => [...$seriesDimKeys, null],
+                'description' => 'Optional categorical breakdown dimension (omitted when allow_series_breakdown is false or chart_type is donut/pie). Must differ from x_column.',
+            ];
+        }
+
+        $properties['limit'] = [
+            'type' => 'integer',
+            'minimum' => 1,
+            'maximum' => max(1, $this->maxChartBuckets),
+            'description' => "Maximum buckets to return (capped by schema.max_chart_buckets). Use e.g. 10 for 'top 10' requests.",
+        ];
+        $properties['include_other'] = [
+            'type' => 'boolean',
+            'description' => "Roll remaining categorical buckets into an 'Other' bucket when truncated (supported for sum/count on non-date dimensions).",
+        ];
+        $properties['sort_direction'] = [
+            'type' => 'string',
+            'enum' => ['desc', 'asc'],
+            'description' => "Bucket ordering: 'asc' for chronological date series; 'desc' for top-N categorical ranking.",
+        ];
+
+        return [
+            'type' => ['object', 'null'],
+            'description' => 'Optional chart specification. Include ONLY when the user asks to chart, plot, visualize, graph, or show a visual breakdown. Use only keys from schema.chart_dimensions and schema.chart_metrics.',
+            'additionalProperties' => false,
+            'required' => ['chart_type', 'title', 'x_column', 'aggregate'],
+            'properties' => $properties,
         ];
     }
 

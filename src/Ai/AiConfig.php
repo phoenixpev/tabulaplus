@@ -10,6 +10,7 @@ use Illuminate\Support\Str;
 use InvalidArgumentException;
 use ReflectionFunction;
 use ReflectionNamedType;
+use Tabula\Enums\ChartType;
 use Tabula\Support\ContainerConfig;
 
 /**
@@ -31,6 +32,10 @@ class AiConfig
 
     protected ?object $approvalTriageChain = null;
 
+    protected bool $diagnostics = false;
+
+    protected bool $chartComposer = false;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -42,6 +47,29 @@ class AiConfig
     protected bool|Closure|null $authorizeImportAssist = null;
 
     protected bool|Closure|null $authorizeApprovalTriage = null;
+
+    protected bool|Closure|null $authorizeDiagnostics = null;
+
+    protected bool|Closure|null $authorizeChartComposer = null;
+
+    /** @var list<ChartType> */
+    protected array $chartTypes = [
+        ChartType::Bar,
+        ChartType::Line,
+        ChartType::Area,
+        ChartType::Donut,
+    ];
+
+    protected int $maxChartBuckets = 25;
+
+    protected bool $allowSeriesBreakdown = true;
+
+    protected string $multiCurrencyChartPolicy = 'split';
+
+    protected bool $requireDeclaredChartsOrGroups = false;
+
+    /** @var list<string> */
+    protected array $excludedChartColumns = [];
 
     protected ?string $throttle = null;
 
@@ -58,6 +86,20 @@ class AiConfig
     protected int $summaryCacheTtlSeconds = 120;
 
     protected bool $explicitSummaryCacheTtlSeconds = false;
+
+    protected int $diagnosticsCacheTtlSeconds = 60;
+
+    protected bool $explicitDiagnosticsCacheTtlSeconds = false;
+
+    protected int $diagnosticsMaxMatches = 5;
+
+    protected int $diagnosticsMaxRowKeys = 50;
+
+    protected ?int $diagnosticsMaxExecutionMs = null;
+
+    protected bool $diagnosticsRevealLockHolders = true;
+
+    protected bool $diagnosticsRevealPolicyMessages = false;
 
     protected ?string $cacheStore = null;
 
@@ -154,6 +196,16 @@ class AiConfig
             $summaryTtl = $repo->get('tabula.ai.summary_cache_ttl_seconds', 120);
             if (is_numeric($summaryTtl)) {
                 $this->summaryCacheTtlSeconds = max(0, (int) $summaryTtl);
+            }
+
+            $diagCacheTtl = $repo->get('tabula.ai.diagnostics_cache_ttl_seconds', 60);
+            if (is_numeric($diagCacheTtl)) {
+                $this->diagnosticsCacheTtlSeconds = max(0, (int) $diagCacheTtl);
+            }
+
+            $diagMaxMs = $repo->get('tabula.ai.diagnostics_max_execution_ms', 3000);
+            if (is_numeric($diagMaxMs)) {
+                $this->diagnosticsMaxExecutionMs = max(250, min(10000, (int) $diagMaxMs));
             }
 
             $store = $repo->get('tabula.ai.cache_store');
@@ -350,6 +402,20 @@ class AiConfig
         return $this;
     }
 
+    public function diagnostics(bool $enabled = true): static
+    {
+        $this->diagnostics = $enabled;
+
+        return $this;
+    }
+
+    public function chartComposer(bool $enabled = true): static
+    {
+        $this->chartComposer = $enabled;
+
+        return $this;
+    }
+
     public function authorize(bool|Closure $callback): static
     {
         $this->authorize = $callback;
@@ -382,6 +448,20 @@ class AiConfig
     public function authorizeApprovalTriage(bool|Closure $callback): static
     {
         $this->authorizeApprovalTriage = $callback;
+
+        return $this;
+    }
+
+    public function authorizeDiagnostics(bool|Closure $callback): static
+    {
+        $this->authorizeDiagnostics = $callback;
+
+        return $this;
+    }
+
+    public function authorizeChartComposer(bool|Closure $callback): static
+    {
+        $this->authorizeChartComposer = $callback;
 
         return $this;
     }
@@ -489,6 +569,96 @@ class AiConfig
         return $this;
     }
 
+    /**
+     * @param  list<ChartType|string>  $types
+     */
+    public function chartTypes(array $types): static
+    {
+        $resolved = [];
+
+        foreach ($types as $type) {
+            if ($type instanceof ChartType) {
+                $resolved[$type->value] = $type;
+
+                continue;
+            }
+
+            if (! is_scalar($type)) {
+                continue;
+            }
+
+            $normalized = strtolower(trim((string) $type));
+
+            if ($normalized === 'pie') {
+                $resolved[ChartType::Donut->value] = ChartType::Donut;
+
+                continue;
+            }
+
+            $enum = ChartType::tryFrom($normalized);
+
+            if ($enum !== null) {
+                $resolved[$enum->value] = $enum;
+            }
+        }
+
+        if ($resolved === []) {
+            throw new InvalidArgumentException('AiConfig::chartTypes() requires at least one valid ChartType.');
+        }
+
+        $this->chartTypes = array_values($resolved);
+
+        return $this;
+    }
+
+    public function maxChartBuckets(int $max): static
+    {
+        $globalMax = ContainerConfig::int('tabula.charts.max_buckets', 60, min: 1);
+        $this->maxChartBuckets = max(1, min($globalMax, max(2, $max)));
+
+        return $this;
+    }
+
+    public function allowSeriesBreakdown(bool $enabled = true): static
+    {
+        $this->allowSeriesBreakdown = $enabled;
+
+        return $this;
+    }
+
+    public function multiCurrencyChartPolicy(string $policy = 'split'): static
+    {
+        $normalized = strtolower(trim($policy));
+
+        if (! in_array($normalized, ['split', 'require_filter'], true)) {
+            throw new InvalidArgumentException("Invalid multiCurrencyChartPolicy [{$policy}]. Expected 'split' or 'require_filter'.");
+        }
+
+        $this->multiCurrencyChartPolicy = $normalized;
+
+        return $this;
+    }
+
+    public function requireDeclaredChartsOrGroups(bool $required = true): static
+    {
+        $this->requireDeclaredChartsOrGroups = $required;
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>  $keys
+     */
+    public function excludeChartColumns(array $keys): static
+    {
+        $this->excludedChartColumns = array_values(array_unique(array_filter(
+            array_map('strval', $keys),
+            static fn (string $k): bool => $k !== '',
+        )));
+
+        return $this;
+    }
+
     public function throttle(?string $throttle): static
     {
         $this->throttle = is_string($throttle) && trim($throttle) !== '' ? trim($throttle) : null;
@@ -529,6 +699,49 @@ class AiConfig
     {
         $this->summaryCacheTtlSeconds = max(0, $seconds);
         $this->explicitSummaryCacheTtlSeconds = true;
+
+        return $this;
+    }
+
+    public function diagnosticsCacheTtlSeconds(int $seconds): static
+    {
+        $this->diagnosticsCacheTtlSeconds = max(0, $seconds);
+        $this->explicitDiagnosticsCacheTtlSeconds = true;
+
+        return $this;
+    }
+
+    public function diagnosticsMaxMatches(int $max): static
+    {
+        $this->diagnosticsMaxMatches = max(1, min(10, $max));
+
+        return $this;
+    }
+
+    public function diagnosticsMaxRowKeys(int $max): static
+    {
+        $this->diagnosticsMaxRowKeys = max(1, min(100, $max));
+
+        return $this;
+    }
+
+    public function diagnosticsMaxExecutionMs(?int $ms): static
+    {
+        $this->diagnosticsMaxExecutionMs = $ms !== null ? max(250, min(10000, $ms)) : null;
+
+        return $this;
+    }
+
+    public function diagnosticsRevealLockHolders(bool $reveal = true): static
+    {
+        $this->diagnosticsRevealLockHolders = $reveal;
+
+        return $this;
+    }
+
+    public function diagnosticsRevealPolicyMessages(bool $reveal = true): static
+    {
+        $this->diagnosticsRevealPolicyMessages = $reveal;
 
         return $this;
     }
@@ -790,6 +1003,52 @@ class AiConfig
         return $this->approvalTriageExamplePrompts;
     }
 
+    public function allowsDiagnostics(): bool
+    {
+        return $this->diagnostics;
+    }
+
+    public function allowsChartComposer(): bool
+    {
+        return $this->chartComposer;
+    }
+
+    /**
+     * @return list<ChartType>
+     */
+    public function getChartTypes(): array
+    {
+        return $this->chartTypes;
+    }
+
+    public function getMaxChartBuckets(): int
+    {
+        return $this->maxChartBuckets;
+    }
+
+    public function allowsSeriesBreakdown(): bool
+    {
+        return $this->allowSeriesBreakdown;
+    }
+
+    public function getMultiCurrencyChartPolicy(): string
+    {
+        return $this->multiCurrencyChartPolicy;
+    }
+
+    public function requiresDeclaredChartsOrGroups(): bool
+    {
+        return $this->requireDeclaredChartsOrGroups;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getExcludedChartColumns(): array
+    {
+        return $this->excludedChartColumns;
+    }
+
     public function isCapabilityEnabled(string $capability): bool
     {
         return match ($capability) {
@@ -798,6 +1057,8 @@ class AiConfig
             'import_assist' => $this->importAssist,
             'row_drill_down' => $this->rowDrillDown,
             'approval_triage' => $this->approvalTriage,
+            'diagnostics' => $this->diagnostics,
+            'chart_composer' => $this->chartComposer,
             default => false,
         };
     }
@@ -864,6 +1125,44 @@ class AiConfig
         }
 
         return $this->summaryCacheTtlSeconds;
+    }
+
+    public function getDiagnosticsCacheTtlSeconds(): int
+    {
+        if ($this->explicitDiagnosticsCacheTtlSeconds) {
+            return $this->diagnosticsCacheTtlSeconds;
+        }
+
+        if ($this->explicitCacheTtlSeconds) {
+            return $this->cacheTtlSeconds === 0 ? 0 : $this->cacheTtlSeconds;
+        }
+
+        return $this->diagnosticsCacheTtlSeconds;
+    }
+
+    public function getDiagnosticsMaxMatches(): int
+    {
+        return $this->diagnosticsMaxMatches;
+    }
+
+    public function getDiagnosticsMaxRowKeys(): int
+    {
+        return $this->diagnosticsMaxRowKeys;
+    }
+
+    public function getDiagnosticsMaxExecutionMs(): ?int
+    {
+        return $this->diagnosticsMaxExecutionMs;
+    }
+
+    public function shouldRevealDiagnosticLockHolders(): bool
+    {
+        return $this->diagnosticsRevealLockHolders;
+    }
+
+    public function shouldRevealDiagnosticPolicyMessages(): bool
+    {
+        return $this->diagnosticsRevealPolicyMessages;
     }
 
     public function getCacheStore(): ?string
@@ -943,6 +1242,8 @@ class AiConfig
             'import_assist' => $this->authorizeImportAssist,
             'row_drill_down' => $this->authorizeRowDrillDown,
             'approval_triage' => $this->authorizeApprovalTriage,
+            'diagnostics' => $this->authorizeDiagnostics,
+            'chart_composer' => $this->authorizeChartComposer,
             default => null,
         };
     }

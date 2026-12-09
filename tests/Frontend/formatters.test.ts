@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import DateCell from '../../resources/js/cells/DateCell.vue'
@@ -215,5 +217,115 @@ describe('formatters', () => {
 
         expect(dateWrapper.find('time').text()).toBe('DATE[2026-03-01T10:00:00Z]')
         dateWrapper.unmount()
+    })
+
+    it('resolves synchronized ai.* translations and placeholder interpolations', () => {
+        expect(
+            translate(null, undefined, 'ai.triage_truncated_notice', {
+                count: 25,
+                total: 100,
+            }),
+        ).toBe('Metrics reflect the first 25 of 100 visible pending items evaluated.')
+
+        expect(translate(null, undefined, 'ai.diagnostics_not_found_headline')).toBe(
+            'No matching record was found in your accessible view.',
+        )
+        expect(translate(null, undefined, 'ai.diagnostics_not_found_summary')).toBe(
+            'No accessible record matched your lookup criteria in the current scope.',
+        )
+        expect(translate(null, undefined, 'ai.diagnostics_ambiguous_headline')).toBe(
+            'Multiple matching records found.',
+        )
+        expect(
+            translate(null, undefined, 'ai.diagnostics_ambiguous_summary', { max: 10 }),
+        ).toBe(
+            'Matched more than 10 records in your accessible view. Please provide a more specific identifier such as an order number or exact ID.',
+        )
+        expect(translate(null, undefined, 'ai.diagnostics_lookup_unresolved_headline')).toBe(
+            'Could not determine which record to look up.',
+        )
+        expect(translate(null, undefined, 'ai.diagnostics_lookup_unresolved_summary')).toBe(
+            'Try specifying a visible searchable identifier such as an order number or customer name.',
+        )
+        expect(translate(null, undefined, 'ai.diagnostics_action_unresolved_headline')).toBe(
+            'Could not determine which action to inspect.',
+        )
+        expect(translate(null, undefined, 'ai.diagnostics_action_unresolved_summary')).toBe(
+            'Select a valid action or ask about a specific action available on this table.',
+        )
+        expect(translate(null, undefined, 'ai.diagnostics_unselectable_default')).toBe(
+            'This record cannot be selected based on the table selection rules.',
+        )
+        expect(
+            translate(null, undefined, 'ai.diagnostics_unauthorized_action_default', {
+                action: 'Refund',
+            }),
+        ).toBe('Your account is not permitted to run Refund on this record.')
+        expect(
+            translate(null, undefined, 'ai.diagnostics_unauthorized_schema_default', {
+                action: 'Delete',
+            }),
+        ).toBe('Your account is not permitted to run Delete on this table.')
+        expect(translate(null, undefined, 'ai.diagnostics_another_user')).toBe('another user')
+        expect(translate(null, undefined, 'ai.diagnostics_record_not_in_scope')).toBe(
+            'This record is not accessible in your current view.',
+        )
+    })
+
+    it('keeps DEFAULT_I18N ai.* keys, placeholders, and values in sync with lang/en/tabula.php', () => {
+        const rootDir = resolve(__dirname, '../..')
+        const phpSource = readFileSync(resolve(rootDir, 'lang/en/tabula.php'), 'utf8')
+        const tsSource = readFileSync(resolve(rootDir, 'resources/js/formatters.ts'), 'utf8')
+
+        const phpAiBlockMatch = /'ai'\s*=>\s*\[([\s\S]*?)\n\s*\],/.exec(phpSource)
+        expect(phpAiBlockMatch?.[1]).toBeDefined()
+
+        const phpAiEntries: Record<string, string> = {}
+        for (const line of (phpAiBlockMatch?.[1] ?? '').split('\n')) {
+            const entryMatch = /^\s*'([^']+)'\s*=>\s*'((?:\\.|[^'\\])*)'\s*,/.exec(line)
+            if (entryMatch?.[1] !== undefined && entryMatch[2] !== undefined) {
+                phpAiEntries[entryMatch[1]] = entryMatch[2].replace(/\\(['\\])/g, '$1')
+            }
+        }
+
+        const tsBlockMatch =
+            /const DEFAULT_I18N: Record<string, string> = \{([\s\S]*?)\n\}/.exec(tsSource)
+        expect(tsBlockMatch?.[1]).toBeDefined()
+
+        const tsAiEntries: Record<string, string> = {}
+        for (const line of (tsBlockMatch?.[1] ?? '').split('\n')) {
+            const entryMatch = /^\s*'ai\.([^']+)'\s*:\s*'((?:\\.|[^'\\])*)'\s*,/.exec(line)
+            if (entryMatch?.[1] !== undefined && entryMatch[2] !== undefined) {
+                tsAiEntries[entryMatch[1]] = entryMatch[2].replace(/\\(['\\])/g, '$1')
+            }
+        }
+
+        const phpKeys = Object.keys(phpAiEntries).sort()
+        const tsKeys = Object.keys(tsAiEntries).sort()
+
+        expect(phpKeys).toHaveLength(139)
+        expect(tsKeys).toHaveLength(139)
+        expect(tsKeys).toEqual(phpKeys)
+
+        const extractPlaceholders = (template: string): string[] => {
+            const matches = template.match(/:([A-Za-z0-9_]+)/g) ?? []
+            return [...new Set(matches)].sort()
+        }
+
+        const exactValueKeyPattern =
+            /^(ask_placeholder_charts|chip_chart|chart_|drill_down_|triage_|diagnose_|diagnostics_|loading_diagnostics)/
+
+        for (const key of phpKeys) {
+            const phpVal = phpAiEntries[key]
+            const tsVal = tsAiEntries[key]
+            expect(phpVal).toBeDefined()
+            expect(tsVal).toBeDefined()
+
+            expect(extractPlaceholders(tsVal ?? '')).toEqual(extractPlaceholders(phpVal ?? ''))
+
+            if (exactValueKeyPattern.test(key)) {
+                expect(tsVal).toBe(phpVal)
+            }
+        }
     })
 })

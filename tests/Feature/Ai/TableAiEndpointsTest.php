@@ -71,9 +71,11 @@ final class TableAiEndpointsTest extends TestCase
             ->assertJsonPath('schema.capabilities.ai_query', false)
             ->assertJsonPath('schema.capabilities.ai_summarize', false)
             ->assertJsonPath('schema.capabilities.ai_import_assist', false)
+            ->assertJsonPath('schema.capabilities.ai_diagnostics', false)
             ->assertJsonPath('endpoints.ai_query', null)
             ->assertJsonPath('endpoints.ai_summarize', null)
-            ->assertJsonPath('endpoints.ai_import_assist', null);
+            ->assertJsonPath('endpoints.ai_import_assist', null)
+            ->assertJsonPath('endpoints.ai_diagnose', null);
 
         $this->assertFalse($this->app->resolved(AiManager::class));
         $this->assertFalse($this->app->resolved(TableAiService::class));
@@ -87,6 +89,10 @@ final class TableAiEndpointsTest extends TestCase
             ->assertJsonPath('code', 'not_found');
 
         $this->postJson('/orders-no-ai/ai/import-assist', ['import_token' => 'abc'])
+            ->assertStatus(404)
+            ->assertJsonPath('code', 'not_found');
+
+        $this->postJson('/orders-no-ai/ai/diagnose', ['prompt' => 'missing order'])
             ->assertStatus(404)
             ->assertJsonPath('code', 'not_found');
     }
@@ -139,9 +145,11 @@ final class TableAiEndpointsTest extends TestCase
             ->assertJsonPath('schema.capabilities.ai_query', false)
             ->assertJsonPath('schema.capabilities.ai_summarize', false)
             ->assertJsonPath('schema.capabilities.ai_import_assist', false)
+            ->assertJsonPath('schema.capabilities.ai_diagnostics', false)
             ->assertJsonPath('endpoints.ai_query', null)
             ->assertJsonPath('endpoints.ai_summarize', null)
-            ->assertJsonPath('endpoints.ai_import_assist', null);
+            ->assertJsonPath('endpoints.ai_import_assist', null)
+            ->assertJsonPath('endpoints.ai_diagnose', null);
     }
 
     public function test_route_exclusions_contract_mismatch_prompt_validation_and_sanitized_driver_errors(): void
@@ -151,10 +159,13 @@ final class TableAiEndpointsTest extends TestCase
         Route::table('/orders-err-ai', FullAiOrdersTable::class)->name('orders.err_ai');
 
         $this->assertFalse(Route::has('orders.without_ai.ai.query'));
+        $this->assertFalse(Route::has('orders.without_ai.ai.diagnose'));
         $this->assertFalse(Route::has('orders.without_ai.scoped.ai.query'));
+        $this->assertFalse(Route::has('orders.without_ai.scoped.ai.diagnose'));
         $this->assertTrue(Route::has('orders.only_query.ai.query'));
         $this->assertFalse(Route::has('orders.only_query.ai.summarize'));
         $this->assertFalse(Route::has('orders.only_query.ai.import_assist'));
+        $this->assertFalse(Route::has('orders.only_query.ai.diagnose'));
 
         // Contract mismatch -> 409.
         $this->postJson('/orders-err-ai/ai/query', ['prompt' => 'paid'], ['X-Tabula-Contract' => '999'])
@@ -886,6 +897,157 @@ final class TableAiEndpointsTest extends TestCase
             ->assertJsonPath('model', 'gemini-3.5-flash-lite')
             ->assertJsonPath('reason', 'upstream_error');
     }
+
+    public function test_diagnostics_endpoint_gating_policy_validation_unsupported_driver_scoped_and_gemini_intent(): void
+    {
+        $order = Order::create(['order_number' => 'ORD-D-1', 'status' => 'paid', 'amount_cents' => 2500]);
+        $order->items()->create(['sku' => 'SKU-DIAG-1', 'qty' => 2]);
+
+        Route::table('/orders-diag-only', DiagnosticsOnlyOrdersTable::class)->name('orders.diag_only');
+        Route::table('/orders-diag-policy', DiagnosticsPolicyOrdersTable::class)->name('orders.diag_policy');
+        Route::table('/parent-diag-sub', ParentWithDiagnosticsSubTable::class)->name('parent.diag_sub');
+
+        // 1. Diagnostics-only table (query=false, diagnostics=true) emits non-null schema.ai with diagnostics=true.
+        $payload = $this->getJson('/orders-diag-only')->assertOk();
+        $payload->assertJsonPath('schema.capabilities.ai_query', false)
+            ->assertJsonPath('schema.capabilities.ai_diagnostics', true)
+            ->assertJsonPath('schema.ai.query', false)
+            ->assertJsonPath('schema.ai.diagnostics', true)
+            ->assertJsonPath('endpoints.ai_query', null)
+            ->assertJsonPath('endpoints.ai_diagnose', '/orders-diag-only/ai/diagnose');
+
+        // 2. Contract mismatch -> 409; empty input -> 422; prototype pollution -> 422; maxRowKeys overflow -> 422.
+        $this->postJson('/orders-diag-only/ai/diagnose', ['prompt' => 'missing'], ['X-Tabula-Contract' => '999'])
+            ->assertStatus(409)
+            ->assertJsonPath('code', 'contract_mismatch');
+
+        $this->postJson('/orders-diag-only/ai/diagnose', [])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 'validation_failed');
+
+        $this->postJson('/orders-diag-only/ai/diagnose', [
+            'mode' => 'missing_record',
+            'state' => ['__proto__' => ['polluted' => true]],
+            'lookup' => [['column' => 'order_number', 'operator' => 'eq', 'value' => 'ORD-D-1']],
+        ])->assertStatus(422)
+            ->assertJsonPath('code', 'validation_failed');
+
+        $this->postJson('/orders-diag-only/ai/diagnose', [
+            'mode' => 'action_eligibility',
+            'row_keys' => ['tb1_a', 'tb1_b', 'tb1_c'],
+        ])->assertStatus(422)
+            ->assertJsonPath('code', 'validation_failed')
+            ->assertJsonValidationErrors(['row_keys']);
+
+        // 3. Policy enforcement + fail-open when aiDiagnostics is omitted on policy object.
+        $guest = new GenericUser(['id' => 1, 'role' => 'guest']);
+        $analyst = new GenericUser(['id' => 2, 'role' => 'analyst']);
+
+        $this->actingAs($guest)->getJson('/orders-diag-policy')
+            ->assertOk()
+            ->assertJsonPath('schema.capabilities.ai_diagnostics', false)
+            ->assertJsonPath('endpoints.ai_diagnose', null);
+
+        $this->actingAs($guest)->postJson('/orders-diag-policy/ai/diagnose', [
+            'lookup' => [['column' => 'order_number', 'operator' => 'eq', 'value' => 'ORD-D-1']],
+        ])->assertStatus(403)
+            ->assertJsonPath('code', 'unauthorized');
+
+        $this->actingAs($analyst)->postJson('/orders-diag-policy/ai/diagnose', [
+            'lookup' => [['column' => 'order_number', 'operator' => 'eq', 'value' => 'ORD-D-1']],
+        ])->assertOk()
+            ->assertJsonPath('status', 'already_visible');
+
+        // Policy without aiDiagnostics method fails open matching aiQuery/aiSummarize convention.
+        Route::table('/orders-diag-failopen', DiagnosticsFailOpenPolicyTable::class)->name('orders.diag_failopen');
+        $this->actingAs($guest)->postJson('/orders-diag-failopen/ai/diagnose', [
+            'lookup' => [['column' => 'order_number', 'operator' => 'eq', 'value' => 'ORD-D-1']],
+        ])->assertOk()->assertJsonPath('status', 'already_visible');
+
+        // 4. NullAiDriver on NL prompt throws 503 unsupported_capability, while direct lookup works!
+        config()->set('tabula.ai.driver', 'null');
+        $this->postJson('/orders-diag-only/ai/diagnose', [
+            'prompt' => 'Why is ORD-D-1 missing?',
+        ])->assertStatus(503)
+            ->assertJsonPath('code', 'ai_driver_unavailable')
+            ->assertJsonPath('reason', 'unsupported_capability');
+
+        // 5. Custom TableAiDriver that does NOT implement DiagnosticsAiDriver -> 503 on NL prompt, 200 on direct lookup + scoped route!
+        Tabula::extendAiDriver('legacy-no-diag', static fn (): TableAiDriver => new class implements TableAiDriver
+        {
+            public function translateQuery(AiQueryRequest $request): AiQueryDriverResponse
+            {
+                return new AiQueryDriverResponse([], 'noop');
+            }
+
+            public function summarizeAggregates(AiSummaryRequest $request): AiSummaryDriverResponse
+            {
+                return new AiSummaryDriverResponse('noop', []);
+            }
+
+            public function suggestImportMapping(AiImportAssistRequest $request): AiImportAssistDriverResponse
+            {
+                return new AiImportAssistDriverResponse([]);
+            }
+        });
+
+        $parentPayload = $this->getJson('/parent-diag-sub')->assertOk();
+        $parentKey = (string) $parentPayload->json('data.0._key');
+        $detailPayload = $this->getJson("/parent-diag-sub/row/{$parentKey}/details")->assertOk();
+        $scopedDiagnoseUrl = (string) $detailPayload->json('sub_tables.items.endpoints.ai_diagnose');
+        $this->assertStringContainsString('/scoped/', $scopedDiagnoseUrl);
+        $this->assertStringContainsString('/ai/diagnose', $scopedDiagnoseUrl);
+
+        $this->postJson($scopedDiagnoseUrl, ['prompt' => 'Why is SKU-DIAG-1 missing?'])
+            ->assertStatus(503)
+            ->assertJsonPath('code', 'ai_driver_unavailable')
+            ->assertJsonPath('reason', 'unsupported_capability');
+
+        $this->postJson($scopedDiagnoseUrl, [
+            'lookup' => [['column' => 'sku', 'operator' => 'eq', 'value' => 'SKU-DIAG-1']],
+        ])->assertOk()->assertJsonPath('status', 'already_visible');
+
+        // 6. GeminiAiDriver::extractDiagnosticIntent end-to-end with Http::fake and zero API key leak on error.
+        $secretKey = 'gemini-diag-intent-key-xyz';
+        config()->set('tabula.ai.driver', 'gemini');
+        config()->set('tabula.ai.drivers.gemini.api_key', $secretKey);
+        config()->set('tabula.ai.drivers.gemini.model', 'gemini-3.5-flash-lite');
+
+        Http::fakeSequence()
+            ->push([
+                'candidates' => [[
+                    'finishReason' => 'STOP',
+                    'content' => ['parts' => [[
+                        'text' => json_encode([
+                            'mode' => 'missing_record',
+                            'lookup' => [
+                                ['column' => 'order_number', 'operator' => 'eq', 'value' => 'ORD-D-1'],
+                            ],
+                            'action_key' => null,
+                            'action_scope' => null,
+                            'confidence' => 0.96,
+                        ], JSON_THROW_ON_ERROR),
+                    ]]],
+                ]],
+                'usageMetadata' => ['promptTokenCount' => 45, 'candidatesTokenCount' => 20, 'totalTokenCount' => 65],
+            ], 200)
+            ->push(['error' => ['message' => "Fail {$secretKey}"]], 500);
+
+        $gemOk = $this->postJson('/orders-diag-only/ai/diagnose', [
+            'prompt' => 'Why is ORD-D-1 missing from paid orders?',
+            'state' => ['filters' => ['status' => 'pending']],
+        ])->assertOk();
+
+        $gemOk->assertJsonPath('status', 'blocked')
+            ->assertJsonPath('used_ai', true)
+            ->assertJsonPath('blockers.0.category', 'filter');
+
+        $gemErr = $this->postJson('/orders-diag-only/ai/diagnose', [
+            'prompt' => 'Another diagnostic prompt',
+        ])->assertStatus(502)->assertJsonPath('code', 'ai_driver_error');
+
+        $this->assertStringNotContainsString($secretKey, (string) $gemErr->getContent());
+    }
 }
 
 final class NoAiOrdersTable extends AbstractTable
@@ -1175,6 +1337,142 @@ final class ParentWithSubTableAiOrdersTable extends AbstractTable
     {
         return ExpandableRow::make()->detail(static function (RowDetail $detail): void {
             $detail->subTable('items', SubOrderItemsAiTable::class);
+        });
+    }
+}
+
+final class DiagnosticsOnlyOrdersTable extends AbstractTable
+{
+    public function query(): Builder
+    {
+        return Order::query();
+    }
+
+    public function configure(TableConfig $config): void
+    {
+        $config->ai(
+            AiConfig::make()
+                ->query(false)
+                ->diagnostics(true)
+                ->diagnosticsMaxRowKeys(2)
+                ->diagnosticsCacheTtlSeconds(0),
+        );
+    }
+
+    public function columns(): array
+    {
+        return [
+            TextColumn::make('order_number')->searchable(),
+            TextColumn::make('status'),
+        ];
+    }
+
+    public function filters(): array
+    {
+        return [
+            SelectFilter::make('status')->options(['pending' => 'Pending', 'paid' => 'Paid']),
+        ];
+    }
+}
+
+final class DiagnosticsAiPolicy
+{
+    public function viewAny(?GenericUser $user): bool
+    {
+        return true;
+    }
+
+    public function aiDiagnostics(?GenericUser $user): bool
+    {
+        return ($user?->role ?? null) === 'analyst';
+    }
+}
+
+final class DiagnosticsFailOpenPolicyTable extends AbstractTable
+{
+    public function query(): Builder
+    {
+        return Order::query();
+    }
+
+    public function configure(TableConfig $config): void
+    {
+        $config
+            ->usePolicy(OrdersAiPolicy::class)
+            ->ai(AiConfig::make()->diagnostics(true));
+    }
+
+    public function columns(): array
+    {
+        return [TextColumn::make('order_number')->searchable()];
+    }
+}
+
+final class DiagnosticsPolicyOrdersTable extends AbstractTable
+{
+    public function query(): Builder
+    {
+        return Order::query();
+    }
+
+    public function configure(TableConfig $config): void
+    {
+        $config
+            ->usePolicy(DiagnosticsAiPolicy::class)
+            ->ai(AiConfig::make()->diagnostics(true));
+    }
+
+    public function columns(): array
+    {
+        return [TextColumn::make('order_number')->searchable()];
+    }
+}
+
+final class SubOrderItemsDiagTable extends AbstractTable
+{
+    public function query(): Builder
+    {
+        $order = $this->context()->parent('order');
+
+        return $order instanceof Order
+            ? $order->items()->getQuery()
+            : OrderItem::query()->whereRaw('1 = 0');
+    }
+
+    public function configure(TableConfig $config): void
+    {
+        $config->ai(
+            AiConfig::make()
+                ->driver('legacy-no-diag')
+                ->diagnostics(true),
+        );
+    }
+
+    public function columns(): array
+    {
+        return [
+            TextColumn::make('sku')->searchable(),
+            TextColumn::make('qty'),
+        ];
+    }
+}
+
+final class ParentWithDiagnosticsSubTable extends AbstractTable
+{
+    public function query(): Builder
+    {
+        return Order::query();
+    }
+
+    public function columns(): array
+    {
+        return [TextColumn::make('order_number')];
+    }
+
+    public function rowComponent(): ?RowComponent
+    {
+        return ExpandableRow::make()->detail(static function (RowDetail $detail): void {
+            $detail->subTable('items', SubOrderItemsDiagTable::class);
         });
     }
 }

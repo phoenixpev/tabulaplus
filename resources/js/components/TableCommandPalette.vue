@@ -28,6 +28,7 @@ const emit = defineEmits<{
     'open-ai-query': [prompt?: string]
     'open-ai-summary': []
     'open-ai-triage': []
+    'open-ai-diagnose': []
 }>()
 
 const plugin = useTabulaContext()
@@ -267,6 +268,16 @@ const allCommands = computed<CommandItem[]>(() => {
             label: translate(schema, plugin.t, 'ai.triage_command_label'),
             keywords: 'ai approval triage queue pending sla overdue maker checker',
             execute: () => emit('open-ai-triage'),
+        })
+    }
+
+    if (props.table.ai?.canDiagnose.value) {
+        list.push({
+            id: 'ai:diagnose',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.diagnose_command_label'),
+            keywords: 'ai diagnose missing disabled blocked why record action',
+            execute: () => emit('open-ai-diagnose'),
         })
     }
 

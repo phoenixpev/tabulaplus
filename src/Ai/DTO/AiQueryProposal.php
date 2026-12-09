@@ -31,6 +31,8 @@ final readonly class AiQueryProposal
         public ?AiTokenUsage $usage = null,
         public ?AiRowDrillDownRule $rowDrillDownRule = null,
         public ?AiRowDrillDownProposal $rowDrillDown = null,
+        public ?AiChartProposal $chartProposal = null,
+        public ?AiChartPreviewResult $chartPreview = null,
     ) {}
 
     public function withCached(bool $cached): self
@@ -49,6 +51,8 @@ final readonly class AiQueryProposal
             usage: $this->usage,
             rowDrillDownRule: $this->rowDrillDownRule,
             rowDrillDown: $this->rowDrillDown,
+            chartProposal: $this->chartProposal,
+            chartPreview: $this->chartPreview,
         );
     }
 
@@ -72,6 +76,29 @@ final readonly class AiQueryProposal
             usage: $this->usage,
             rowDrillDownRule: $this->rowDrillDownRule,
             rowDrillDown: $proposal,
+            chartProposal: $this->chartProposal,
+            chartPreview: $this->chartPreview,
+        );
+    }
+
+    public function withChartPreview(?AiChartPreviewResult $chartPreview): self
+    {
+        return new self(
+            proposalId: $this->proposalId,
+            validatedState: $this->validatedState,
+            patch: $this->patch,
+            appliedChips: $this->appliedChips,
+            explanation: $this->explanation,
+            confidence: $this->confidence,
+            ambiguities: $this->ambiguities,
+            droppedFields: $this->droppedFields,
+            cached: $this->cached,
+            schemaHash: $this->schemaHash,
+            usage: $this->usage,
+            rowDrillDownRule: $this->rowDrillDownRule,
+            rowDrillDown: $this->rowDrillDown,
+            chartProposal: $this->chartProposal,
+            chartPreview: $chartPreview,
         );
     }
 
@@ -97,11 +124,19 @@ final readonly class AiQueryProposal
             $payload['row_drill_down'] = $this->rowDrillDown->toArray();
         }
 
+        if ($this->chartProposal !== null) {
+            $payload['chart_proposal'] = $this->chartProposal->toArray();
+        }
+
+        if ($this->chartPreview !== null) {
+            $payload['chart_preview'] = $this->chartPreview->toArray();
+        }
+
         return $payload;
     }
 
     /**
-     * Cache-safe representation storing rule translation only (never resolved row data or tb1_ keys).
+     * Cache-safe representation storing rule/proposal specs only (never resolved row data, tb1_ keys, or live chart_preview numbers).
      *
      * @return array<string, mixed>
      */
@@ -122,6 +157,10 @@ final readonly class AiQueryProposal
 
         if ($this->rowDrillDownRule !== null) {
             $payload['row_drill_down_rule'] = $this->rowDrillDownRule->toCacheArray();
+        }
+
+        if ($this->chartProposal !== null) {
+            $payload['chart_proposal'] = $this->chartProposal->toArray();
         }
 
         return $payload;

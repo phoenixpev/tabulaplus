@@ -147,6 +147,9 @@ export const TableAiAssistantBar = defineAsyncComponent(
 export const TableAiRowDrillDownPreview = defineAsyncComponent(
     () => import('@tabula/components/TableAiRowDrillDownPreview.vue'),
 )
+export const TableAiDiagnosticsPanel = defineAsyncComponent(
+    () => import('@tabula/components/TableAiDiagnosticsPanel.vue'),
+)
 export const TableAiSummaryDrawer = defineAsyncComponent(
     () => import('@tabula/components/TableAiSummaryDrawer.vue'),
 )

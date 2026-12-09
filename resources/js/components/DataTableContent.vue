@@ -58,6 +58,7 @@ const TableRealtimeBanner = defineAsyncComponent(() => import('@tabula/component
 const TableRowContextMenu = defineAsyncComponent(() => import('@tabula/components/TableRowContextMenu.vue'))
 const TableCompareRowsModal = defineAsyncComponent(() => import('@tabula/components/TableCompareRowsModal.vue'))
 const TableAiAssistantBar = defineAsyncComponent(() => import('@tabula/components/TableAiAssistantBar.vue'))
+const TableAiDiagnosticsPanel = defineAsyncComponent(() => import('@tabula/components/TableAiDiagnosticsPanel.vue'))
 const TableAiSummaryDrawer = defineAsyncComponent(() => import('@tabula/components/TableAiSummaryDrawer.vue'))
 
 const props = withDefaults(
@@ -121,6 +122,7 @@ const isExportModalOpen = shallowRef(false)
 const isImportModalOpen = shallowRef(false)
 const isAiBarOpen = shallowRef(false)
 const hasOpenedAiBar = shallowRef(false)
+const aiBarMode = shallowRef<'query' | 'diagnose'>('query')
 const isAiSummaryOpen = shallowRef(false)
 const hasOpenedAiSummary = shallowRef(false)
 const aiSummaryMode = shallowRef<'summary' | 'approval_triage'>('summary')
@@ -214,16 +216,36 @@ function openImportModal(): void {
     isImportModalOpen.value = true
 }
 
-function openAiAssistantBar(initialPrompt?: string): void {
-    if (!tableState.ai.canOpenAssistant.value) {
+function openAiAssistantBar(
+    initialPrompt?: string,
+    mode?: 'query' | 'diagnose',
+): void {
+    const canAskOrDrillDown = tableState.ai.canOpenAssistant.value
+    if (!canAskOrDrillDown && !tableState.ai.canDiagnose.value) {
         return
     }
+    const resolvedMode: 'query' | 'diagnose' =
+        mode === 'diagnose' && tableState.ai.canDiagnose.value
+            ? 'diagnose'
+            : mode === 'query' && canAskOrDrillDown
+              ? 'query'
+              : canAskOrDrillDown
+                ? 'query'
+                : 'diagnose'
+    aiBarMode.value = resolvedMode
     hasOpenedAiBar.value = true
     isAiBarOpen.value = true
     if (typeof initialPrompt === 'string' && initialPrompt.trim() !== '') {
         const trimmed = initialPrompt.trim()
         tableState.ai.setPrompt(trimmed)
-        void tableState.ai.submitAiQuery(trimmed)
+        if (resolvedMode === 'diagnose') {
+            const rowKeys = tableState.selectAllMatching.value
+                ? tableState.selectedRowsOnPage.value.map((row) => row._key)
+                : tableState.selectedKeys.value
+            void tableState.ai.diagnosePrompt(trimmed, rowKeys)
+        } else {
+            void tableState.ai.submitAiQuery(trimmed)
+        }
     }
 }
 
@@ -235,7 +257,7 @@ function closeAiAssistantBar(): void {
     if (wasFocusInside) {
         void nextTick(() => {
             const trigger = rootRef.value?.querySelector<HTMLElement>(
-                '[data-tabula-ai-query-trigger]',
+                '[data-tabula-ai-query-trigger], [data-tabula-ai-diagnose-open]',
             )
             trigger?.focus()
         })
@@ -274,7 +296,7 @@ function closeAiSummaryDrawer(): void {
 function onRunSummaryFollowUp(followUpPrompt: string): void {
     isAiSummaryOpen.value = false
     if (tableState.ai.canOpenAssistant.value) {
-        openAiAssistantBar(followUpPrompt)
+        openAiAssistantBar(followUpPrompt, 'query')
     }
 }
 
@@ -589,9 +611,10 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-export="openExportModal"
             @open-import="openImportModal"
             @toggle-sidebar="isSidebarOpen = !isSidebarOpen"
-            @open-ai-query="openAiAssistantBar()"
+            @open-ai-query="openAiAssistantBar(undefined, 'query')"
             @open-ai-summary="openAiSummaryDrawer()"
             @open-ai-triage="openAiApprovalTriage()"
+            @open-ai-diagnose="openAiAssistantBar(undefined, 'diagnose')"
         >
             <template v-if="slots.filters" #filters="slotProps">
                 <slot name="filters" v-bind="slotProps" />
@@ -613,14 +636,37 @@ function onRootKeydown(event: KeyboardEvent): void {
         <TableAiAssistantBar
             v-else-if="
                 hasOpenedAiBar &&
-                tableState.ai.canOpenAssistant.value
+                (tableState.ai.canOpenAssistant.value || tableState.ai.canDiagnose.value)
             "
             :table="tableState"
             :open="isAiBarOpen"
+            :mode="aiBarMode"
+            :hide-diagnostics-panel="Boolean(slots['ai-diagnostics'])"
             :ui="effectiveUi"
             @close="closeAiAssistantBar"
             @open-ai-triage="openAiApprovalTriage($event)"
         />
+
+        <slot
+            v-if="slots['ai-diagnostics']"
+            name="ai-diagnostics"
+            :table="tableState"
+            :ai="tableState.ai"
+        />
+        <div
+            v-else-if="
+                !isAiBarOpen &&
+                tableState.ai.canDiagnose.value &&
+                tableState.ai.diagnosticStatus.value !== 'idle'
+            "
+            class="border-b border-tabula-border bg-tabula-surface-subtle/60 px-4 py-3 sm:px-5 [&>*:first-child]:mt-0"
+        >
+            <TableAiDiagnosticsPanel
+                :table="tableState"
+                :ui="effectiveUi"
+                :show-undo-fallback="true"
+            />
+        </div>
 
         <slot
             v-if="slots['filter-chips']"
@@ -638,7 +684,7 @@ function onRootKeydown(event: KeyboardEvent): void {
         />
 
         <TableChartStrip
-            v-if="tableState.schema.value.charts_enabled"
+            v-if="tableState.schema.value.charts_enabled || tableState.composedCharts.value.length > 0"
             :table="tableState"
             :ui="effectiveUi"
         >
@@ -739,6 +785,7 @@ function onRootKeydown(event: KeyboardEvent): void {
                     :components="resolvedOptions.components"
                     :ui="effectiveUi"
                     @row-click="onRowClick"
+                    @open-ai-diagnostics="openAiAssistantBar(undefined, 'diagnose')"
                 >
                     <template v-if="slots['mobile-card']" #mobile-card="slotProps">
                         <slot name="mobile-card" v-bind="slotProps" />
@@ -764,6 +811,7 @@ function onRootKeydown(event: KeyboardEvent): void {
                     :max-height="props.maxHeight"
                     @row-click="onRowClick"
                     @row-contextmenu="onRowContextMenu"
+                    @open-ai-diagnostics="openAiAssistantBar(undefined, 'diagnose')"
                 >
                     <template v-for="slotName in cellSlotNames" #[slotName]="slotProps">
                         <slot :name="slotName" v-bind="slotProps" />
@@ -927,9 +975,10 @@ function onRootKeydown(event: KeyboardEvent): void {
             @close="tableState.closeCommandPalette()"
             @open-export="openExportModal()"
             @open-import="openImportModal()"
-            @open-ai-query="(prompt) => openAiAssistantBar(prompt)"
+            @open-ai-query="(prompt) => openAiAssistantBar(prompt, 'query')"
             @open-ai-summary="openAiSummaryDrawer()"
             @open-ai-triage="openAiApprovalTriage()"
+            @open-ai-diagnose="openAiAssistantBar(undefined, 'diagnose')"
         />
         <slot
             v-if="slots['ai-summary']"
