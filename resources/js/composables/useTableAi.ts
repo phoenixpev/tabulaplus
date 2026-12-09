@@ -1,8 +1,20 @@
 import { computed, onScopeDispose, shallowRef, type Ref } from 'vue'
-import type { ColumnOrderState, ColumnVisibilityState } from '@tanstack/vue-table'
+import type {
+    ColumnOrderState,
+    ColumnPinningState,
+    ColumnVisibilityState,
+} from '@tanstack/vue-table'
 import { translate } from '../formatters'
 import { TableHttpError } from '../transports/types'
-import { mergeColumnOrder } from '../utils/columnPreferences'
+import {
+    VALID_DENSITIES,
+    VALID_WRAP_MODES,
+    buildSchemaDefaultColumnState,
+    isSafePreferenceKey,
+    mergeColumnOrder,
+    sanitizeWrapModes,
+} from '../utils/columnPreferences'
+import { isPlainRecord } from '../utils/guards'
 import {
     cleanFilterMap,
     cloneQueryState,
@@ -16,7 +28,7 @@ import type {
     UseTableAiOptions,
     UseTableAiReturn,
 } from '../types/components'
-import type { TableSchema } from '../types/schema'
+import type { ColumnSchema, TableDensity, TableSchema, WrapMode } from '../types/schema'
 import type { FilterValue, TableQueryState } from '../types/state'
 import type {
     AiImportAssistRequestPayload,
@@ -25,6 +37,7 @@ import type {
     AiQueryPatch,
     AiQueryProposalResponse,
     AiQueryRequestPayload,
+    AiQueryUiStatePayload,
     AiSummaryRequestPayload,
     AiSummaryResponse,
     AiUiPatch,
@@ -91,14 +104,61 @@ function isAbortError(err: unknown): boolean {
     return err instanceof Error && err.name === 'AbortError'
 }
 
-const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
-
 function buildProposalChipKey(chip: Pick<AiProposedChip, 'type' | 'key'>): string {
     return `${chip.type}:${chip.key}`
 }
 
+function dedupeValidKeys(
+    keys: readonly unknown[],
+    colByKey: ReadonlyMap<string, ColumnSchema>,
+    predicate?: (col: ColumnSchema) => boolean,
+): string[] {
+    const result: string[] = []
+    const seen = new Set<string>()
+    for (const entry of keys) {
+        if (typeof entry !== 'string' || !isSafePreferenceKey(entry) || seen.has(entry)) {
+            continue
+        }
+        const col = colByKey.get(entry)
+        if (!col || (predicate && !predicate(col))) {
+            continue
+        }
+        seen.add(entry)
+        result.push(entry)
+    }
+    return result
+}
+
+function mergeWithLockedColumns(
+    reorderedUnlocked: readonly string[],
+    baseOrder: readonly string[],
+    lockedIndices: ReadonlyMap<number, string>,
+    schemaKeys: readonly string[],
+): string[] {
+    const reordered: string[] = []
+    let unlockedCursor = 0
+    for (let idx = 0; idx < baseOrder.length; idx++) {
+        const lockedKey = lockedIndices.get(idx)
+        if (lockedKey !== undefined) {
+            reordered.push(lockedKey)
+        } else {
+            const nextUnlocked = reorderedUnlocked[unlockedCursor++]
+            if (nextUnlocked !== undefined) {
+                reordered.push(nextUnlocked)
+            }
+        }
+    }
+    while (unlockedCursor < reorderedUnlocked.length) {
+        const nextUnlocked = reorderedUnlocked[unlockedCursor++]
+        if (nextUnlocked !== undefined) {
+            reordered.push(nextUnlocked)
+        }
+    }
+    return mergeColumnOrder(reordered, schemaKeys)
+}
+
 /** Returns true when at least one non-excluded query field remains in `patch`. */
-function hasEffectiveQueryField(patch: AiQueryPatch, excluded: ReadonlySet<string>): boolean {
+function hasPatchQueryFields(patch: AiQueryPatch, excluded: ReadonlySet<string>): boolean {
     if (patch.search !== undefined && !excluded.has('search:search')) {
         return true
     }
@@ -110,7 +170,7 @@ function hasEffectiveQueryField(patch: AiQueryPatch, excluded: ReadonlySet<strin
     }
     if (
         patch.sort !== undefined &&
-        (patch.sort.length === 0 || patch.sort.some((clause) => !excluded.has(`sort:${clause.column}`)))
+        (patch.sort.length === 0 || patch.sort.some((c) => !excluded.has(`sort:${c.column}`)))
     ) {
         return true
     }
@@ -147,130 +207,423 @@ function hasEffectiveQueryField(patch: AiQueryPatch, excluded: ReadonlySet<strin
     return false
 }
 
-/**
- * Resolves the next column visibility (and optional column order for a ColumnSet)
- * from an AI `ui_patch`, enforcing toggleable locks and the minimum-1-visible-column invariant.
- */
+function filterEnabledUiPatch(
+    rawPatch: AiUiPatch | null | undefined,
+    allowVisibility: boolean,
+    allowLayout: boolean,
+): AiUiPatch | null {
+    if (!rawPatch || (!allowVisibility && !allowLayout)) {
+        return null
+    }
+    if (allowVisibility && allowLayout) {
+        return rawPatch
+    }
+    const filtered: AiUiPatch = {}
+    if (allowVisibility) {
+        if (rawPatch.show_columns !== undefined) filtered.show_columns = rawPatch.show_columns
+        if (rawPatch.hide_columns !== undefined) filtered.hide_columns = rawPatch.hide_columns
+        if (rawPatch.visible_columns !== undefined) filtered.visible_columns = rawPatch.visible_columns
+        if (rawPatch.column_set !== undefined) filtered.column_set = rawPatch.column_set
+    }
+    if (allowLayout) {
+        if (rawPatch.column_order !== undefined) filtered.column_order = rawPatch.column_order
+        if (rawPatch.move_columns_first !== undefined) filtered.move_columns_first = rawPatch.move_columns_first
+        if (rawPatch.move_columns_last !== undefined) filtered.move_columns_last = rawPatch.move_columns_last
+        if (rawPatch.pin_left !== undefined) filtered.pin_left = rawPatch.pin_left
+        if (rawPatch.pin_right !== undefined) filtered.pin_right = rawPatch.pin_right
+        if (rawPatch.unpin_columns !== undefined) filtered.unpin_columns = rawPatch.unpin_columns
+        if (rawPatch.density !== undefined) filtered.density = rawPatch.density
+        if (rawPatch.wrap !== undefined) filtered.wrap = rawPatch.wrap
+        if (rawPatch.column_wrap !== undefined) filtered.column_wrap = rawPatch.column_wrap
+        if (rawPatch.reset_layout !== undefined) filtered.reset_layout = rawPatch.reset_layout
+    }
+    return filtered
+}
+
+function capturePreviousUiSnapshot(
+    currentUiSnapshot: AiUiSnapshot,
+    nextUiSnapshot: AiUiSnapshot,
+): AiUiSnapshot {
+    const prev: AiUiSnapshot = {}
+    if (nextUiSnapshot.columnVisibility !== undefined) {
+        prev.columnVisibility = { ...(currentUiSnapshot.columnVisibility ?? {}) }
+    }
+    if (nextUiSnapshot.columnOrder !== undefined) {
+        prev.columnOrder = [...(currentUiSnapshot.columnOrder ?? [])]
+    }
+    if (nextUiSnapshot.columnPinning !== undefined) {
+        prev.columnPinning = {
+            start: [...(currentUiSnapshot.columnPinning?.start ?? [])],
+            end: [...(currentUiSnapshot.columnPinning?.end ?? [])],
+        }
+    }
+    if (nextUiSnapshot.density !== undefined) {
+        prev.density = currentUiSnapshot.density
+    }
+    if (nextUiSnapshot.wrapMode !== undefined) {
+        prev.wrapMode = currentUiSnapshot.wrapMode
+    }
+    if (nextUiSnapshot.columnWrapModes !== undefined) {
+        prev.columnWrapModes = { ...(currentUiSnapshot.columnWrapModes ?? {}) }
+    }
+    return prev
+}
+
+/** Resolves an AI ui_patch into a safe, capability-gated AiUiSnapshot with zero lost or non-pinnable/locked violations. */
 export function buildAppliedUiSnapshot(
     uiPatch: AiUiPatch | null | undefined,
     currentSnapshot: AiUiSnapshot,
     schema: TableSchema,
     excluded: ReadonlySet<string>,
 ): AiUiSnapshot | null {
-    if (!uiPatch || !schema.capabilities.column_visibility) {
+    if (!uiPatch) {
         return null
     }
 
-    const colByKey = new Map(
-        schema.columns
-            .filter((col) => !UNSAFE_OBJECT_KEYS.has(col.key))
-            .map((col) => [col.key, col]),
-    )
+    const caps = schema.capabilities
+    const safeColumns = schema.columns.filter((c) => isSafePreferenceKey(c.key))
+    const colByKey = new Map(safeColumns.map((c) => [c.key, c]))
+    const schemaKeys = safeColumns.map((c) => c.key)
+    const isOrderable = (col: ColumnSchema): boolean => col.meta?.['locked'] !== true
+    const isPinnable = (col: ColumnSchema): boolean => col.pinnable === true
+    const isToggleable = (col: ColumnSchema): boolean => col.toggleable === true
 
-    const colSetKey =
+    const activeColumnSetKey =
+        caps.column_visibility &&
         typeof uiPatch.column_set === 'string' &&
         uiPatch.column_set !== '' &&
-        !UNSAFE_OBJECT_KEYS.has(uiPatch.column_set) &&
+        isSafePreferenceKey(uiPatch.column_set) &&
         !excluded.has(`column_set:${uiPatch.column_set}`)
             ? uiPatch.column_set
-            : null
-    const matchedColSet =
-        colSetKey !== null ? schema.column_sets.find((s) => s.key === colSetKey) : undefined
-
+            : undefined
+    const matchedColumnSet = activeColumnSetKey
+        ? schema.column_sets.find((s) => s.key === activeColumnSetKey)
+        : undefined
     const activeVisibleColumns =
-        matchedColSet === undefined &&
+        caps.column_visibility &&
+        !matchedColumnSet &&
         Array.isArray(uiPatch.visible_columns) &&
+        uiPatch.visible_columns.length > 0 &&
         !excluded.has('visible_columns:visible_columns')
-            ? uiPatch.visible_columns.filter((k) => !UNSAFE_OBJECT_KEYS.has(k) && colByKey.has(k))
+            ? dedupeValidKeys(uiPatch.visible_columns, colByKey)
+            : []
+    const activeShow =
+        caps.column_visibility && Array.isArray(uiPatch.show_columns)
+            ? dedupeValidKeys(
+                  uiPatch.show_columns.filter(
+                      (k) => typeof k === 'string' && !excluded.has(`show_column:${k}`),
+                  ),
+                  colByKey,
+                  isToggleable,
+              )
+            : []
+    const activeHide =
+        caps.column_visibility && Array.isArray(uiPatch.hide_columns)
+            ? dedupeValidKeys(
+                  uiPatch.hide_columns.filter(
+                      (k) => typeof k === 'string' && !excluded.has(`hide_column:${k}`),
+                  ),
+                  colByKey,
+                  isToggleable,
+              )
             : []
 
-    const activeShow = Array.isArray(uiPatch.show_columns)
-        ? uiPatch.show_columns.filter(
-              (k) =>
-                  !UNSAFE_OBJECT_KEYS.has(k) &&
-                  !excluded.has(`show_column:${k}`) &&
-                  colByKey.get(k)?.toggleable === true,
-          )
-        : []
-    const activeShowSet = new Set(activeShow)
+    const hasAnyLayoutCap =
+        caps.column_ordering ||
+        caps.column_pinning ||
+        caps.density_toggle ||
+        caps.wrap_toggle !== false
 
-    const activeHide = Array.isArray(uiPatch.hide_columns)
-        ? uiPatch.hide_columns.filter(
-              (k) =>
-                  !UNSAFE_OBJECT_KEYS.has(k) &&
-                  !excluded.has(`hide_column:${k}`) &&
-                  !activeShowSet.has(k) &&
-                  colByKey.get(k)?.toggleable === true,
-          )
-        : []
+    const activeResetLayout =
+        hasAnyLayoutCap &&
+        uiPatch.reset_layout === true &&
+        !excluded.has('reset_layout:reset_layout')
+
+    const validColumnOrder =
+        caps.column_ordering &&
+        Array.isArray(uiPatch.column_order) &&
+        uiPatch.column_order.length > 0 &&
+        !excluded.has('column_order:column_order')
+            ? dedupeValidKeys(uiPatch.column_order, colByKey, isOrderable)
+            : []
+    const hasActiveColumnOrder = validColumnOrder.length > 0
+    const validMoveFirst =
+        caps.column_ordering &&
+        !hasActiveColumnOrder &&
+        Array.isArray(uiPatch.move_columns_first) &&
+        uiPatch.move_columns_first.length > 0 &&
+        !excluded.has('move_columns_first:move_columns_first')
+            ? dedupeValidKeys(uiPatch.move_columns_first, colByKey, isOrderable)
+            : []
+    const validMoveLast =
+        caps.column_ordering &&
+        !hasActiveColumnOrder &&
+        Array.isArray(uiPatch.move_columns_last) &&
+        uiPatch.move_columns_last.length > 0 &&
+        !excluded.has('move_columns_last:move_columns_last')
+            ? dedupeValidKeys(uiPatch.move_columns_last, colByKey, isOrderable)
+            : []
+
+    const activePinLeft =
+        caps.column_pinning && Array.isArray(uiPatch.pin_left)
+            ? dedupeValidKeys(
+                  uiPatch.pin_left.filter(
+                      (k) => typeof k === 'string' && !excluded.has(`pin_left:${k}`),
+                  ),
+                  colByKey,
+                  isPinnable,
+              )
+            : []
+    const activePinRight =
+        caps.column_pinning && Array.isArray(uiPatch.pin_right)
+            ? dedupeValidKeys(
+                  uiPatch.pin_right.filter(
+                      (k) => typeof k === 'string' && !excluded.has(`pin_right:${k}`),
+                  ),
+                  colByKey,
+                  isPinnable,
+              )
+            : []
+    const activeUnpin =
+        caps.column_pinning && Array.isArray(uiPatch.unpin_columns)
+            ? dedupeValidKeys(
+                  uiPatch.unpin_columns.filter(
+                      (k) => typeof k === 'string' && !excluded.has(`unpin_column:${k}`),
+                  ),
+                  colByKey,
+                  isPinnable,
+              )
+            : []
+
+    const activeDensity =
+        caps.density_toggle &&
+        typeof uiPatch.density === 'string' &&
+        VALID_DENSITIES.has(uiPatch.density) &&
+        !excluded.has(`density:${uiPatch.density}`)
+            ? (uiPatch.density as TableDensity)
+            : undefined
+
+    const activeWrap =
+        caps.wrap_toggle !== false &&
+        typeof uiPatch.wrap === 'string' &&
+        VALID_WRAP_MODES.has(uiPatch.wrap) &&
+        !excluded.has(`wrap:${uiPatch.wrap}`)
+            ? (uiPatch.wrap as WrapMode)
+            : undefined
+
+    const activeColumnWrap: Array<[string, WrapMode]> = []
+    if (caps.wrap_toggle !== false && isPlainRecord(uiPatch.column_wrap)) {
+        for (const [k, mode] of Object.entries(uiPatch.column_wrap)) {
+            if (
+                isSafePreferenceKey(k) &&
+                colByKey.has(k) &&
+                typeof mode === 'string' &&
+                VALID_WRAP_MODES.has(mode) &&
+                !excluded.has(`column_wrap:${k}`)
+            ) {
+                activeColumnWrap.push([k, mode as WrapMode])
+            }
+        }
+    }
+
+    const hasVisibilityOp = Boolean(
+        matchedColumnSet ||
+            activeVisibleColumns.length > 0 ||
+            activeShow.length > 0 ||
+            activeHide.length > 0,
+    )
+    const hasOrderingOp =
+        validColumnOrder.length > 0 || validMoveFirst.length > 0 || validMoveLast.length > 0
+    const hasPinningOp =
+        activePinLeft.length > 0 || activePinRight.length > 0 || activeUnpin.length > 0
+    const hasDensityOp = activeDensity !== undefined
+    const hasWrapOp = activeWrap !== undefined
+    const hasColumnWrapOp = activeColumnWrap.length > 0
 
     if (
-        matchedColSet === undefined &&
-        activeVisibleColumns.length === 0 &&
-        activeShow.length === 0 &&
-        activeHide.length === 0
+        !activeResetLayout &&
+        !hasVisibilityOp &&
+        !hasOrderingOp &&
+        !hasPinningOp &&
+        !hasDensityOp &&
+        !hasWrapOp &&
+        !hasColumnWrapOp
     ) {
         return null
     }
 
+    const defaults = buildSchemaDefaultColumnState(schema)
+
+    let nextOrder: ColumnOrderState =
+        activeResetLayout && caps.column_ordering
+            ? [...defaults.order]
+            : [...(currentSnapshot.columnOrder ?? defaults.order)]
+    let nextPinning: ColumnPinningState =
+        activeResetLayout && caps.column_pinning
+            ? { start: [...defaults.pinning.start], end: [...defaults.pinning.end] }
+            : {
+                  start: [...(currentSnapshot.columnPinning?.start ?? defaults.pinning.start)],
+                  end: [...(currentSnapshot.columnPinning?.end ?? defaults.pinning.end)],
+              }
+    let nextDensity: TableDensity =
+        activeResetLayout && caps.density_toggle
+            ? defaults.density
+            : (currentSnapshot.density ?? defaults.density)
+    let nextWrapMode: WrapMode =
+        activeResetLayout && caps.wrap_toggle !== false
+            ? defaults.wrapMode
+            : (currentSnapshot.wrapMode ?? defaults.wrapMode)
+    const nextColumnWrapModes: Record<string, WrapMode> =
+        activeResetLayout && caps.wrap_toggle !== false
+            ? {}
+            : { ...(currentSnapshot.columnWrapModes ?? {}) }
+
+    let mutatedVisibility = false
+    let mutatedOrder = activeResetLayout && caps.column_ordering
+    let mutatedPinning = activeResetLayout && caps.column_pinning
+    let mutatedDensity = activeResetLayout && caps.density_toggle
+    let mutatedWrapMode = activeResetLayout && caps.wrap_toggle !== false
+    let mutatedColumnWrapModes = activeResetLayout && caps.wrap_toggle !== false
+
     const nextVisibility: ColumnVisibilityState = {}
-    for (const [key, value] of Object.entries(currentSnapshot.columnVisibility)) {
-        if (!UNSAFE_OBJECT_KEYS.has(key) && typeof value === 'boolean') {
-            nextVisibility[key] = value
+    if (hasVisibilityOp) {
+        for (const col of safeColumns) {
+            const existing = currentSnapshot.columnVisibility?.[col.key]
+            nextVisibility[col.key] = existing !== undefined ? Boolean(existing) : !col.hidden_by_default
         }
-    }
 
-    const baseVisibleSet =
-        matchedColSet !== undefined
-            ? new Set(
-                  matchedColSet.columns.filter((k) => !UNSAFE_OBJECT_KEYS.has(k) && colByKey.has(k)),
-              )
-            : activeVisibleColumns.length > 0
-              ? new Set(activeVisibleColumns)
-              : null
-
-    if (baseVisibleSet !== null) {
-        for (const col of schema.columns) {
-            if (UNSAFE_OBJECT_KEYS.has(col.key)) {
-                continue
+        let matchedColumnSetOrder: ColumnOrderState | null = null
+        if (matchedColumnSet) {
+            const targetSet = new Set(matchedColumnSet.columns)
+            for (const col of safeColumns) {
+                nextVisibility[col.key] =
+                    targetSet.has(col.key) || (!col.toggleable && !col.hidden_by_default)
             }
-            nextVisibility[col.key] =
-                baseVisibleSet.has(col.key) || (!col.toggleable && !col.hidden_by_default)
+            matchedColumnSetOrder = mergeColumnOrder(matchedColumnSet.columns, schemaKeys)
+        } else if (activeVisibleColumns.length > 0) {
+            const visibleSet = new Set(activeVisibleColumns)
+            for (const col of safeColumns) {
+                nextVisibility[col.key] =
+                    visibleSet.has(col.key) || (!col.toggleable && !col.hidden_by_default)
+            }
+        }
+
+        // Apply hide before show so show_columns wins on conflicting keys.
+        for (const key of activeHide) {
+            if (colByKey.get(key)?.toggleable === true) {
+                nextVisibility[key] = false
+            }
+        }
+        for (const key of activeShow) {
+            if (colByKey.get(key)?.toggleable === true) {
+                nextVisibility[key] = true
+            }
+        }
+
+        for (const col of safeColumns) {
+            if (!col.toggleable && !col.hidden_by_default) {
+                nextVisibility[col.key] = true
+            }
+        }
+
+        const visibleCount = safeColumns.filter((c) => nextVisibility[c.key] !== false).length
+        if (visibleCount > 0) {
+            mutatedVisibility = true
+            if (matchedColumnSetOrder !== null) {
+                nextOrder = matchedColumnSetOrder
+                mutatedOrder = true
+            }
         }
     }
 
-    const nextOrder: ColumnOrderState | undefined =
-        matchedColSet !== undefined
-            ? mergeColumnOrder(
-                  matchedColSet.columns,
-                  schema.columns.map((c) => c.key),
-              )
-            : undefined
+    if (hasOrderingOp) {
+        const baseOrder = mergeColumnOrder(nextOrder, schemaKeys)
+        const lockedIndices = new Map<number, string>()
+        const unlockedBaseOrder: string[] = []
+        baseOrder.forEach((key, idx) => {
+            if (colByKey.get(key)?.meta?.['locked'] === true) {
+                lockedIndices.set(idx, key)
+            } else {
+                unlockedBaseOrder.push(key)
+            }
+        })
 
-    for (const key of activeShow) {
-        nextVisibility[key] = true
-    }
-    for (const key of activeHide) {
-        nextVisibility[key] = false
-    }
-
-    for (const col of schema.columns) {
-        if (!UNSAFE_OBJECT_KEYS.has(col.key) && !col.toggleable && !col.hidden_by_default) {
-            nextVisibility[col.key] = true
+        let reorderedUnlocked = unlockedBaseOrder
+        if (validColumnOrder.length > 0) {
+            reorderedUnlocked = mergeColumnOrder(validColumnOrder, unlockedBaseOrder)
+        } else {
+            const firstSet = new Set(validMoveFirst)
+            const lastFiltered = validMoveLast.filter((k) => !firstSet.has(k))
+            const lastSet = new Set(lastFiltered)
+            const middle = unlockedBaseOrder.filter((k) => !firstSet.has(k) && !lastSet.has(k))
+            reorderedUnlocked = [...validMoveFirst, ...middle, ...lastFiltered]
         }
+
+        nextOrder = mergeWithLockedColumns(reorderedUnlocked, baseOrder, lockedIndices, schemaKeys)
+        mutatedOrder = true
     }
 
-    const visibleCount = schema.columns.filter(
-        (c) => (nextVisibility[c.key] ?? !c.hidden_by_default) !== false,
-    ).length
-    if (visibleCount === 0) {
-        return null
+    if (hasPinningOp) {
+        const startFiltered = nextPinning.start.filter((k) => colByKey.get(k)?.pinnable === true)
+        const endFiltered = nextPinning.end.filter((k) => colByKey.get(k)?.pinnable === true)
+        const removed = new Set([...activeUnpin, ...activePinLeft, ...activePinRight])
+        const start = startFiltered.filter((k) => !removed.has(k))
+        const end = endFiltered.filter((k) => !removed.has(k))
+
+        for (const key of activePinLeft) {
+            if (!start.includes(key)) {
+                start.push(key)
+            }
+        }
+        const startSet = new Set(start)
+        for (const key of activePinRight) {
+            if (!startSet.has(key) && !end.includes(key)) {
+                end.push(key)
+            }
+        }
+
+        nextPinning = { start, end }
+        mutatedPinning = true
     }
 
-    return {
-        columnVisibility: nextVisibility,
-        ...(nextOrder !== undefined ? { columnOrder: nextOrder } : {}),
+    if (activeDensity !== undefined) {
+        nextDensity = activeDensity
+        mutatedDensity = true
     }
+
+    if (activeWrap !== undefined) {
+        nextWrapMode = activeWrap
+        mutatedWrapMode = true
+    }
+
+    if (activeColumnWrap.length > 0) {
+        for (const [key, mode] of activeColumnWrap) {
+            nextColumnWrapModes[key] = mode
+        }
+        mutatedColumnWrapModes = true
+    }
+
+    const result: AiUiSnapshot = {}
+    if (mutatedVisibility) {
+        result.columnVisibility = nextVisibility
+    }
+    if (mutatedOrder) {
+        result.columnOrder = nextOrder
+    }
+    if (mutatedPinning) {
+        result.columnPinning = nextPinning
+    }
+    if (mutatedDensity) {
+        result.density = nextDensity
+    }
+    if (mutatedWrapMode) {
+        result.wrapMode = nextWrapMode
+    }
+    if (mutatedColumnWrapModes) {
+        result.columnWrapModes = nextColumnWrapModes
+    }
+
+    return Object.keys(result).length > 0 ? result : null
 }
 
 function buildAppliedPatch(
@@ -458,6 +811,21 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         )
     })
 
+    const canColumnLayout = computed<boolean>(() => {
+        const s = options.schema.value
+        const caps = s.capabilities
+        const hasAnyLayoutCap =
+            caps.column_ordering ||
+            caps.column_pinning ||
+            caps.density_toggle ||
+            caps.wrap_toggle !== false
+        return Boolean(
+            canQuery.value &&
+                s.ai?.column_layout &&
+                caps.ai_column_layout &&
+                hasAnyLayoutCap,
+        )
+    })
     const canSummarize = computed<boolean>(() => {
         const s = options.schema.value
         return Boolean(
@@ -572,26 +940,74 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         queryErrorDetail.value = null
         excludedChipKeys.value = new Set()
 
-        let uiStatePayload: AiQueryRequestPayload['ui_state']
-        if (canColumnVisibility.value && options.getUiSnapshot) {
-            const currentUi = options.getUiSnapshot()
-            const columnVisibilityPayload: Record<string, boolean> = {}
-            for (const col of options.schema.value.columns) {
-                if (UNSAFE_OBJECT_KEYS.has(col.key)) {
-                    continue
-                }
-                const rawVal = currentUi.columnVisibility[col.key]
-                columnVisibilityPayload[col.key] =
-                    rawVal !== undefined ? Boolean(rawVal) : !col.hidden_by_default
-            }
-            uiStatePayload = { column_visibility: columnVisibilityPayload }
-        }
-
         const body: AiQueryRequestPayload = {
             prompt: trimmed,
             state: toNonPaginatedQueryState(options.queryState.value),
             merge_mode: mergeMode,
-            ...(uiStatePayload !== undefined ? { ui_state: uiStatePayload } : {}),
+        }
+
+        if ((canColumnVisibility.value || canColumnLayout.value) && options.getUiSnapshot) {
+            const currentUi = options.getUiSnapshot()
+            const s = options.schema.value
+            const caps = s.capabilities
+            const safeColumns = s.columns.filter((c) => isSafePreferenceKey(c.key))
+            const colByKey = new Map(safeColumns.map((c) => [c.key, c]))
+            const allowedKeys = new Set(colByKey.keys())
+            const uiState: AiQueryUiStatePayload = {}
+
+            if (canColumnVisibility.value) {
+                const visibility: Record<string, boolean> = {}
+                for (const col of safeColumns) {
+                    const val = currentUi.columnVisibility?.[col.key]
+                    visibility[col.key] = val !== undefined ? Boolean(val) : !col.hidden_by_default
+                }
+                uiState.column_visibility = visibility
+            }
+
+            if (canColumnLayout.value) {
+                if (caps.column_ordering && currentUi.columnOrder !== undefined) {
+                    uiState.column_order = dedupeValidKeys(currentUi.columnOrder, colByKey)
+                }
+                if (caps.column_pinning && currentUi.columnPinning !== undefined) {
+                    const left = dedupeValidKeys(
+                        currentUi.columnPinning.start,
+                        colByKey,
+                        (col) => col.pinnable === true,
+                    )
+                    const leftSet = new Set(left)
+                    const right = dedupeValidKeys(
+                        currentUi.columnPinning.end,
+                        colByKey,
+                        (col) => col.pinnable === true && !leftSet.has(col.key),
+                    )
+                    uiState.column_pinning = { left, right }
+                }
+                if (
+                    caps.density_toggle &&
+                    currentUi.density !== undefined &&
+                    VALID_DENSITIES.has(currentUi.density)
+                ) {
+                    uiState.density = currentUi.density
+                }
+                if (caps.wrap_toggle !== false) {
+                    if (
+                        currentUi.wrapMode !== undefined &&
+                        VALID_WRAP_MODES.has(currentUi.wrapMode)
+                    ) {
+                        uiState.wrap = currentUi.wrapMode
+                    }
+                    if (currentUi.columnWrapModes !== undefined) {
+                        uiState.column_wrap = sanitizeWrapModes(
+                            currentUi.columnWrapModes,
+                            allowedKeys,
+                        )
+                    }
+                }
+            }
+
+            if (Object.keys(uiState).length > 0) {
+                body.ui_state = uiState
+            }
         }
 
         try {
@@ -646,16 +1062,38 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             return
         }
 
-        const hasEffectiveQueryPatch = hasEffectiveQueryField(
+        const currentState = options.queryState.value
+        const stateSnapshot = cloneQueryState(currentState)
+        const mergeMode =
+            lastProposalMergeMode ?? options.schema.value.ai?.merge_mode ?? 'merge'
+        const defaultTab = options.schema.value.tabs[0]?.key ?? null
+
+        const hasEffectiveQueryPatch = hasPatchQueryFields(
             currentProposal.patch,
             excludedChipKeys.value,
         )
+        const appliedPatch = hasEffectiveQueryPatch
+            ? buildAppliedPatch(
+                  currentProposal.patch,
+                  stateSnapshot,
+                  excludedChipKeys.value,
+                  mergeMode,
+                  options.schema.value.default_sort,
+                  defaultTab,
+              )
+            : null
+
+        const gatedUiPatch = filterEnabledUiPatch(
+            currentProposal.ui_patch,
+            canColumnVisibility.value,
+            canColumnLayout.value,
+        )
         const currentUiSnapshot =
-            canColumnVisibility.value && options.getUiSnapshot ? options.getUiSnapshot() : null
+            gatedUiPatch && options.getUiSnapshot ? options.getUiSnapshot() : null
         const nextUiSnapshot =
-            currentUiSnapshot !== null && options.applyUiSnapshot
+            gatedUiPatch && currentUiSnapshot && options.applyUiSnapshot
                 ? buildAppliedUiSnapshot(
-                      currentProposal.ui_patch,
+                      gatedUiPatch,
                       currentUiSnapshot,
                       options.schema.value,
                       excludedChipKeys.value,
@@ -666,36 +1104,10 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             return
         }
 
-        const currentState = options.queryState.value
-        let appliedQueryPatch: Partial<TableQueryState> | null = null
-        let nextStateSnapshot: TableQueryState | null = null
-
-        if (hasEffectiveQueryPatch) {
-            nextStateSnapshot = cloneQueryState(currentState)
-            const mergeMode =
-                lastProposalMergeMode ?? options.schema.value.ai?.merge_mode ?? 'merge'
-            const defaultTab = options.schema.value.tabs[0]?.key ?? null
-
-            appliedQueryPatch = buildAppliedPatch(
-                currentProposal.patch,
-                nextStateSnapshot,
-                excludedChipKeys.value,
-                mergeMode,
-                options.schema.value.default_sort,
-                defaultTab,
-            )
-        }
-
-        previousStateSnapshot.value = nextStateSnapshot
+        previousStateSnapshot.value = hasEffectiveQueryPatch ? stateSnapshot : null
         previousUiSnapshot.value =
             nextUiSnapshot !== null && currentUiSnapshot !== null
-                ? {
-                      columnVisibility: { ...currentUiSnapshot.columnVisibility },
-                      ...(nextUiSnapshot.columnOrder !== undefined &&
-                      currentUiSnapshot.columnOrder !== undefined
-                          ? { columnOrder: [...currentUiSnapshot.columnOrder] }
-                          : {}),
-                  }
+                ? capturePreviousUiSnapshot(currentUiSnapshot, nextUiSnapshot)
                 : null
         lastAppliedExplanation.value = currentProposal.explanation
         proposal.value = null
@@ -704,11 +1116,11 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         queryErrorDetail.value = null
         queryStatus.value = 'applied'
 
-        if (nextUiSnapshot !== null) {
-            options.applyUiSnapshot?.(nextUiSnapshot)
+        if (nextUiSnapshot !== null && options.applyUiSnapshot) {
+            options.applyUiSnapshot(nextUiSnapshot)
         }
-        if (appliedQueryPatch !== null) {
-            options.applyQueryState(appliedQueryPatch)
+        if (appliedPatch !== null) {
+            options.applyQueryState(appliedPatch)
         }
     }
 
@@ -725,35 +1137,53 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     }
 
     function undoLastAiQuery(): void {
-        const stateSnapshot = previousStateSnapshot.value
+        const snapshot = previousStateSnapshot.value
         const uiSnapshot = previousUiSnapshot.value
-        if (!stateSnapshot && !uiSnapshot) {
+        if (!snapshot && !uiSnapshot) {
             return
         }
 
         let restoredQuery: TableQueryState | null = null
-        if (stateSnapshot) {
+        if (snapshot !== null) {
             const currentState = options.queryState.value
-            restoredQuery = cloneQueryState(stateSnapshot)
-            if (currentState.date_start !== undefined && stateSnapshot.date_start === undefined) {
-                restoredQuery.date_start = undefined
+            const restored = cloneQueryState(snapshot)
+            if (currentState.date_start !== undefined && snapshot.date_start === undefined) {
+                restored.date_start = undefined
             }
-            if (currentState.date_end !== undefined && stateSnapshot.date_end === undefined) {
-                restoredQuery.date_end = undefined
+            if (currentState.date_end !== undefined && snapshot.date_end === undefined) {
+                restored.date_end = undefined
             }
-            if (currentState.date_period !== undefined && stateSnapshot.date_period === undefined) {
-                restoredQuery.date_period = undefined
+            if (currentState.date_period !== undefined && snapshot.date_period === undefined) {
+                restored.date_period = undefined
             }
+            restoredQuery = restored
         }
 
-        const restoredUi: AiUiSnapshot | null = uiSnapshot
-            ? {
-                  columnVisibility: { ...uiSnapshot.columnVisibility },
-                  ...(uiSnapshot.columnOrder !== undefined
-                      ? { columnOrder: [...uiSnapshot.columnOrder] }
-                      : {}),
-              }
-            : null
+        let restoredUi: AiUiSnapshot | null = null
+        if (uiSnapshot !== null) {
+            restoredUi = {}
+            if (uiSnapshot.columnVisibility !== undefined) {
+                restoredUi.columnVisibility = { ...uiSnapshot.columnVisibility }
+            }
+            if (uiSnapshot.columnOrder !== undefined) {
+                restoredUi.columnOrder = [...uiSnapshot.columnOrder]
+            }
+            if (uiSnapshot.columnPinning !== undefined) {
+                restoredUi.columnPinning = {
+                    start: [...uiSnapshot.columnPinning.start],
+                    end: [...uiSnapshot.columnPinning.end],
+                }
+            }
+            if (uiSnapshot.density !== undefined) {
+                restoredUi.density = uiSnapshot.density
+            }
+            if (uiSnapshot.wrapMode !== undefined) {
+                restoredUi.wrapMode = uiSnapshot.wrapMode
+            }
+            if (uiSnapshot.columnWrapModes !== undefined) {
+                restoredUi.columnWrapModes = { ...uiSnapshot.columnWrapModes }
+            }
+        }
 
         previousStateSnapshot.value = null
         previousUiSnapshot.value = null
@@ -764,10 +1194,10 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         queryErrorDetail.value = null
         queryStatus.value = 'idle'
 
-        if (restoredUi) {
-            options.applyUiSnapshot?.(restoredUi)
+        if (restoredUi !== null && options.applyUiSnapshot) {
+            options.applyUiSnapshot(restoredUi)
         }
-        if (restoredQuery) {
+        if (restoredQuery !== null) {
             options.applyQueryState(restoredQuery)
         }
     }
@@ -944,6 +1374,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     return {
         canQuery,
         canColumnVisibility,
+        canColumnLayout,
         canSummarize,
         canImportAssist,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,

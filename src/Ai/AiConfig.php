@@ -26,6 +26,8 @@ class AiConfig
 
     protected bool $columnVisibility = false;
 
+    protected bool $columnLayout = false;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -155,6 +157,13 @@ class AiConfig
     public function columnVisibility(bool $enabled = true): static
     {
         $this->columnVisibility = $enabled;
+
+        return $this;
+    }
+
+    public function columnLayout(bool $enabled = true): static
+    {
+        $this->columnLayout = $enabled;
 
         return $this;
     }
@@ -378,6 +387,11 @@ class AiConfig
     public function allowsColumnVisibility(): bool
     {
         return $this->columnVisibility;
+    }
+
+    public function allowsColumnLayout(): bool
+    {
+        return $this->columnLayout;
     }
 
     public function isCapabilityEnabled(string $capability): bool

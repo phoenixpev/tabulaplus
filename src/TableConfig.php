@@ -89,6 +89,8 @@ class TableConfig
 
     private bool $densityToggle = true;
 
+    private bool $wrapToggle = true;
+
     private bool $keyboardNavigation;
 
     private TabCountMode $tabCountsMode;
@@ -633,6 +635,18 @@ class TableConfig
     public function allowsDensityToggle(): bool
     {
         return $this->densityToggle;
+    }
+
+    public function allowWrapToggle(bool $enabled = true): self
+    {
+        $this->wrapToggle = $enabled;
+
+        return $this;
+    }
+
+    public function allowsWrapToggle(): bool
+    {
+        return $this->wrapToggle;
     }
 
     public function keyboardNavigation(bool $enabled = true): self

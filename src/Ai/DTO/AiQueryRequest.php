@@ -11,7 +11,7 @@ final readonly class AiQueryRequest
 {
     /**
      * @param  array<string, mixed>  $currentState
-     * @param  array{column_visibility?: array<string, bool>}  $currentUiState
+     * @param  array<string, mixed>  $currentUiState  Supports column_visibility and layout keys (column_order, column_pinning, density, wrap, column_wrap)
      */
     public function __construct(
         public string $tableName,

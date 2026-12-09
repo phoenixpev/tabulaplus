@@ -11,11 +11,16 @@ use Tabula\AbstractTable;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiTableSchema;
+use Tabula\Columns\Column;
+use Tabula\Enums\TableDensity;
+use Tabula\Enums\WrapMode;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Query\DateWindowResolver;
 use Tabula\Query\TableQueryState;
 use Tabula\Query\TableRequestValidator;
+use Tabula\TableBuilder;
 use Tabula\TableConfig;
+use Tabula\Views\ColumnPreferences;
 
 /**
  * Sanitizes untrusted AI driver query proposals, validates strictly through TableRequestValidator,
@@ -39,11 +44,29 @@ final class AiQueryProposalValidator
     ];
 
     /** @var list<string> */
-    private const array ALLOWED_UI_PATCH_KEYS = [
+    private const array VISIBILITY_UI_PATCH_KEYS = [
+        'column_set',
+        'visible_columns',
         'show_columns',
         'hide_columns',
-        'visible_columns',
+    ];
+
+    /** @var list<string> */
+    private const array ALLOWED_UI_PATCH_KEYS = [
         'column_set',
+        'visible_columns',
+        'show_columns',
+        'hide_columns',
+        'reset_layout',
+        'column_order',
+        'move_columns_first',
+        'move_columns_last',
+        'pin_left',
+        'pin_right',
+        'unpin_columns',
+        'density',
+        'wrap',
+        'column_wrap',
     ];
 
     public function __construct(
@@ -53,7 +76,7 @@ final class AiQueryProposalValidator
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, mixed>  $currentState
-     * @param  array{column_visibility?: array<string, bool>}  $currentUiState
+     * @param  array<string, mixed>  $currentUiState
      */
     public function validate(
         AbstractTable $table,
@@ -395,11 +418,13 @@ final class AiQueryProposalValidator
 
         $columnSetLabels = [];
         $uiPatch = $this->sanitizeUiPatch(
+            table: $table,
             config: $config,
             aiConfig: $aiConfig,
             schema: $schema,
             rawUiPatch: $response->uiPatch,
             currentUiState: $currentUiState,
+            request: $request,
             colLabels: $colLabels,
             columnSetLabels: $columnSetLabels,
             droppedFields: $droppedFields,
@@ -416,10 +441,9 @@ final class AiQueryProposalValidator
             ? $this->sanitizeBaseState($table, $config, $currentState, $request)
             : [];
 
-        if ($patch === []) {
-            $validatedState = $this->buildStateForPureUiProposal($table, $config, $baseState, $request);
-        } else {
-            $strictConfig = (clone $config)->strictApiValidation(true);
+        $strictConfig = (clone $config)->strictApiValidation(true);
+
+        if ($patch !== []) {
             $validatedState = $this->validateIteratively(
                 table: $table,
                 strictConfig: $strictConfig,
@@ -429,8 +453,10 @@ final class AiQueryProposalValidator
                 request: $request,
                 droppedFields: $droppedFields,
                 ambiguities: $ambiguities,
-                hasUiPatch: $uiPatch !== [],
+                allowEmptyWithUiPatch: $uiPatch !== [],
             );
+        } else {
+            $validatedState = $this->validateBaseStateFallback($table, $config, $baseState, $request);
         }
 
         $appliedChips = $this->buildAppliedChips(
@@ -482,14 +508,14 @@ final class AiQueryProposalValidator
         Request $request,
         array &$droppedFields,
         array $ambiguities,
-        bool $hasUiPatch = false,
+        bool $allowEmptyWithUiPatch = false,
     ): TableQueryState {
         $maxAttempts = 40;
 
         for ($attempt = 0; $attempt < $maxAttempts; $attempt++) {
             if ($patch === []) {
-                if ($hasUiPatch) {
-                    return $this->buildStateForPureUiProposal($table, $strictConfig, $baseState, $request);
+                if ($allowEmptyWithUiPatch) {
+                    return $this->validateBaseStateFallback($table, $strictConfig, $baseState, $request);
                 }
 
                 throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
@@ -509,8 +535,8 @@ final class AiQueryProposalValidator
                     }
                     $patch = [];
 
-                    if ($hasUiPatch) {
-                        return $this->buildStateForPureUiProposal($table, $strictConfig, $baseState, $request);
+                    if ($allowEmptyWithUiPatch) {
+                        return $this->validateBaseStateFallback($table, $strictConfig, $baseState, $request);
                     }
 
                     throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
@@ -518,449 +544,16 @@ final class AiQueryProposalValidator
             }
         }
 
-        if ($hasUiPatch) {
+        if ($allowEmptyWithUiPatch) {
             foreach (array_keys($patch) as $remainingKey) {
                 $droppedFields[] = $remainingKey;
             }
             $patch = [];
 
-            return $this->buildStateForPureUiProposal($table, $strictConfig, $baseState, $request);
+            return $this->validateBaseStateFallback($table, $strictConfig, $baseState, $request);
         }
 
         throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
-    }
-
-    /**
-     * @param  AbstractTable<mixed>  $table
-     * @param  array<string, mixed>  $baseState
-     */
-    private function buildStateForPureUiProposal(
-        AbstractTable $table,
-        TableConfig $config,
-        array $baseState,
-        Request $request,
-    ): TableQueryState {
-        $lenientConfig = (clone $config)->strictApiValidation(false);
-
-        try {
-            return $this->requestValidator->validateQueryStateArray($table, $lenientConfig, $baseState, $request);
-        } catch (ValidationException) {
-            return $this->requestValidator->validateQueryStateArray($table, $lenientConfig, [], $request);
-        }
-    }
-
-    /**
-     * @param  array<string, mixed>  $rawUiPatch
-     * @param  array{column_visibility?: array<string, bool>}  $currentUiState
-     * @param  array<string, string>  $colLabels
-     * @param  array<string, string>  $columnSetLabels
-     * @param  list<string>  $droppedFields
-     * @param  list<string>  $ambiguities
-     * @return array<string, mixed>
-     */
-    private function sanitizeUiPatch(
-        TableConfig $config,
-        AiConfig $aiConfig,
-        AiTableSchema $schema,
-        array $rawUiPatch,
-        array $currentUiState,
-        array &$colLabels,
-        array &$columnSetLabels,
-        array &$droppedFields,
-        array &$ambiguities,
-    ): array {
-        $columnVisibilityEnabled = $schema->columnVisibilityEnabled
-            && $aiConfig->allowsColumnVisibility()
-            && $config->allowsColumnVisibility();
-
-        if (! $columnVisibilityEnabled) {
-            if ($rawUiPatch !== []) {
-                $droppedFields[] = 'ui_patch';
-            }
-
-            return [];
-        }
-
-        if ($rawUiPatch === []) {
-            return [];
-        }
-
-        foreach ($rawUiPatch as $rawKey => $_value) {
-            $key = (string) $rawKey;
-
-            if (self::isPrototypePollutionKey($key) || ! in_array($key, self::ALLOWED_UI_PATCH_KEYS, true)) {
-                $droppedFields[] = "ui_patch.{$key}";
-            }
-        }
-
-        $exposedColumnsByKey = [];
-        foreach ($schema->columns as $col) {
-            $colKey = is_string($col['key'] ?? null) ? $col['key'] : '';
-            if ($colKey !== '') {
-                $exposedColumnsByKey[$colKey] = true;
-            }
-        }
-
-        $toggleableColumnsByKey = [];
-        foreach ($schema->toggleableColumns as $col) {
-            $colKey = is_string($col['key'] ?? null) ? $col['key'] : '';
-            if ($colKey !== '') {
-                $toggleableColumnsByKey[$colKey] = true;
-                if (! isset($colLabels[$colKey]) && is_string($col['label'] ?? null)) {
-                    $colLabels[$colKey] = $col['label'];
-                }
-            }
-        }
-
-        $columnSetsByKey = [];
-        foreach ($schema->columnSets as $set) {
-            $setKey = is_string($set['key'] ?? null) ? $set['key'] : '';
-            if ($setKey === '') {
-                continue;
-            }
-
-            $setCols = is_array($set['columns'] ?? null)
-                ? array_values(array_filter(
-                    $set['columns'],
-                    static fn (mixed $k): bool => is_string($k) && isset($exposedColumnsByKey[$k]),
-                ))
-                : [];
-
-            if ($setCols === []) {
-                continue;
-            }
-
-            $columnSetsByKey[$setKey] = $setCols;
-            $columnSetLabels[$setKey] = is_string($set['label'] ?? null) && $set['label'] !== ''
-                ? $set['label']
-                : Str::headline($setKey);
-        }
-
-        $sanitized = [];
-        $maxColumns = count($schema->columns);
-
-        if (array_key_exists('column_set', $rawUiPatch)) {
-            $setVal = $rawUiPatch['column_set'];
-
-            if ($setVal !== null && $setVal !== '') {
-                if (is_array($setVal) && self::hasPrototypePollutionKeys($setVal)) {
-                    $droppedFields[] = 'ui_patch.column_set';
-                } elseif (! is_string($setVal) || self::isPrototypePollutionKey($setVal) || ! isset($columnSetsByKey[$setVal])) {
-                    $droppedFields[] = 'ui_patch.column_set';
-                } else {
-                    $sanitized['column_set'] = $setVal;
-                }
-            }
-        }
-
-        if (array_key_exists('visible_columns', $rawUiPatch) && $rawUiPatch['visible_columns'] !== null) {
-            if (isset($sanitized['column_set'])) {
-                $droppedFields[] = 'ui_patch.visible_columns';
-            } else {
-                $validVisible = $this->sanitizeUiPatchColumnList(
-                    rawList: $rawUiPatch['visible_columns'],
-                    field: 'visible_columns',
-                    allowedByKey: $exposedColumnsByKey,
-                    maxCount: $maxColumns,
-                    droppedFields: $droppedFields,
-                    dropEmptyArray: true,
-                );
-
-                if ($validVisible !== []) {
-                    $sanitized['visible_columns'] = $validVisible;
-                }
-            }
-        }
-
-        if (array_key_exists('show_columns', $rawUiPatch) && $rawUiPatch['show_columns'] !== null) {
-            $validShow = $this->sanitizeUiPatchColumnList(
-                rawList: $rawUiPatch['show_columns'],
-                field: 'show_columns',
-                allowedByKey: $toggleableColumnsByKey,
-                maxCount: $maxColumns,
-                droppedFields: $droppedFields,
-                dropEmptyArray: false,
-            );
-
-            if ($validShow !== []) {
-                $sanitized['show_columns'] = $validShow;
-            }
-        }
-
-        if (array_key_exists('hide_columns', $rawUiPatch) && $rawUiPatch['hide_columns'] !== null) {
-            $validHide = $this->sanitizeUiPatchColumnList(
-                rawList: $rawUiPatch['hide_columns'],
-                field: 'hide_columns',
-                allowedByKey: $toggleableColumnsByKey,
-                maxCount: $maxColumns,
-                droppedFields: $droppedFields,
-                dropEmptyArray: false,
-            );
-
-            if ($validHide !== []) {
-                $sanitized['hide_columns'] = $validHide;
-            }
-        }
-
-        // Conflict resolution: show_columns takes precedence over hide_columns.
-        if (isset($sanitized['show_columns'], $sanitized['hide_columns'])) {
-            $showLookup = array_flip($sanitized['show_columns']);
-            $filteredHide = [];
-
-            foreach ($sanitized['hide_columns'] as $colKey) {
-                if (isset($showLookup[$colKey])) {
-                    $droppedFields[] = "ui_patch.hide_columns.{$colKey}";
-
-                    continue;
-                }
-
-                $filteredHide[] = $colKey;
-            }
-
-            if ($filteredHide !== []) {
-                $sanitized['hide_columns'] = $filteredHide;
-            } else {
-                unset($sanitized['hide_columns']);
-            }
-        }
-
-        if ($sanitized === []) {
-            return [];
-        }
-
-        // Minimum-1-visible-column guard.
-        if ($schema->columns !== [] && $this->simulateVisibleColumnCount($schema, $sanitized, $currentUiState, $toggleableColumnsByKey, $columnSetsByKey) === 0) {
-            if (isset($sanitized['hide_columns'])) {
-                unset($sanitized['hide_columns']);
-                $droppedFields[] = 'ui_patch.hide_columns';
-            } elseif (isset($sanitized['visible_columns'])) {
-                unset($sanitized['visible_columns']);
-                $droppedFields[] = 'ui_patch.visible_columns';
-            }
-
-            $ambiguities[] = (string) trans('tabula::tabula.ai.min_visible_column_ambiguity');
-        }
-
-        return $sanitized;
-    }
-
-    /**
-     * @param  array<string, true>  $allowedByKey
-     * @param  list<string>  $droppedFields
-     * @return list<string>
-     */
-    private function sanitizeUiPatchColumnList(
-        mixed $rawList,
-        string $field,
-        array $allowedByKey,
-        int $maxCount,
-        array &$droppedFields,
-        bool $dropEmptyArray,
-    ): array {
-        if (! is_array($rawList)) {
-            $droppedFields[] = "ui_patch.{$field}";
-
-            return [];
-        }
-
-        if ($rawList === []) {
-            if ($dropEmptyArray) {
-                $droppedFields[] = "ui_patch.{$field}";
-            }
-
-            return [];
-        }
-
-        $valid = [];
-
-        foreach ($rawList as $itemKey => $item) {
-            if (self::isPrototypePollutionKey($itemKey)) {
-                $droppedFields[] = "ui_patch.{$field}.{$itemKey}";
-
-                continue;
-            }
-
-            if (is_array($item) && self::hasPrototypePollutionKeys($item)) {
-                $droppedFields[] = "ui_patch.{$field}";
-
-                continue;
-            }
-
-            if (! is_string($item) || $item === '' || self::isPrototypePollutionKey($item) || ! isset($allowedByKey[$item])) {
-                $suffix = is_scalar($item) && (string) $item !== '' ? '.'.(string) $item : '';
-                $droppedFields[] = "ui_patch.{$field}{$suffix}";
-
-                continue;
-            }
-
-            if (in_array($item, $valid, true)) {
-                continue;
-            }
-
-            if (count($valid) >= $maxCount) {
-                $droppedFields[] = "ui_patch.{$field}.{$item}";
-
-                continue;
-            }
-
-            $valid[] = $item;
-        }
-
-        return $valid;
-    }
-
-    /**
-     * @param  array<string, mixed>  $uiPatch
-     * @param  array{column_visibility?: array<string, bool>}  $currentUiState
-     * @param  array<string, true>  $toggleableColumnsByKey
-     * @param  array<string, list<string>>  $columnSetsByKey
-     */
-    private function simulateVisibleColumnCount(
-        AiTableSchema $schema,
-        array $uiPatch,
-        array $currentUiState,
-        array $toggleableColumnsByKey,
-        array $columnSetsByKey,
-    ): int {
-        $rawVis = is_array($currentUiState['column_visibility'] ?? null)
-            ? $currentUiState['column_visibility']
-            : [];
-
-        $simulated = [];
-        $lockedVisible = [];
-
-        foreach ($schema->columns as $col) {
-            $colKey = is_string($col['key'] ?? null) ? $col['key'] : '';
-
-            if ($colKey === '') {
-                continue;
-            }
-
-            $isToggleable = (bool) ($col['toggleable'] ?? isset($toggleableColumnsByKey[$colKey]));
-            $hiddenByDefault = (bool) ($col['hidden_by_default'] ?? false);
-
-            if (! $isToggleable && ! $hiddenByDefault) {
-                $lockedVisible[$colKey] = true;
-                $simulated[$colKey] = true;
-            } else {
-                $simulated[$colKey] = array_key_exists($colKey, $rawVis)
-                    ? (bool) $rawVis[$colKey]
-                    : ! $hiddenByDefault;
-            }
-        }
-
-        if (isset($uiPatch['column_set']) && is_string($uiPatch['column_set'])) {
-            $targetSet = array_flip($columnSetsByKey[$uiPatch['column_set']] ?? []);
-
-            foreach (array_keys($simulated) as $colKey) {
-                $simulated[$colKey] = isset($targetSet[$colKey]);
-            }
-        } elseif (isset($uiPatch['visible_columns']) && is_array($uiPatch['visible_columns'])) {
-            $visibleSet = array_flip($uiPatch['visible_columns']);
-
-            foreach (array_keys($simulated) as $colKey) {
-                $simulated[$colKey] = isset($visibleSet[$colKey]);
-            }
-        }
-
-        foreach (is_array($uiPatch['show_columns'] ?? null) ? $uiPatch['show_columns'] : [] as $colKey) {
-            if (is_string($colKey)) {
-                $simulated[$colKey] = true;
-            }
-        }
-
-        foreach (is_array($uiPatch['hide_columns'] ?? null) ? $uiPatch['hide_columns'] : [] as $colKey) {
-            if (is_string($colKey)) {
-                $simulated[$colKey] = false;
-            }
-        }
-
-        foreach (array_keys($lockedVisible) as $colKey) {
-            $simulated[$colKey] = true;
-        }
-
-        $visibleCount = 0;
-
-        foreach ($simulated as $isVisible) {
-            if ($isVisible) {
-                $visibleCount++;
-            }
-        }
-
-        return $visibleCount;
-    }
-
-    /**
-     * @param  array<string, mixed>  $uiPatch
-     * @param  array<string, string>  $colLabels
-     * @param  array<string, string>  $columnSetLabels
-     * @return list<array{type: string, key: string, label: string, value_label: string}>
-     */
-    private function buildUiAppliedChips(
-        array $uiPatch,
-        array $colLabels,
-        array $columnSetLabels,
-    ): array {
-        $chips = [];
-
-        if (isset($uiPatch['column_set']) && is_string($uiPatch['column_set'])) {
-            $setKey = $uiPatch['column_set'];
-            $chips[] = [
-                'type' => 'column_set',
-                'key' => $setKey,
-                'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_column_set'), 120),
-                'value_label' => $this->sanitizeText($columnSetLabels[$setKey] ?? Str::headline($setKey), 200),
-            ];
-        }
-
-        if (isset($uiPatch['visible_columns']) && is_array($uiPatch['visible_columns']) && $uiPatch['visible_columns'] !== []) {
-            $labels = array_map(
-                fn (string $colKey): string => $this->sanitizeText($colLabels[$colKey] ?? Str::headline($colKey), 80),
-                $uiPatch['visible_columns'],
-            );
-            $shown = array_slice($labels, 0, 4);
-            $overflow = count($labels) - count($shown);
-            $formatted = implode(', ', $shown);
-
-            if ($overflow > 0) {
-                $formatted .= " +{$overflow}";
-            }
-
-            $chips[] = [
-                'type' => 'visible_columns',
-                'key' => 'visible_columns',
-                'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_visible_columns'), 120),
-                'value_label' => $this->sanitizeText($formatted, 200),
-            ];
-        }
-
-        foreach (is_array($uiPatch['show_columns'] ?? null) ? $uiPatch['show_columns'] : [] as $colKey) {
-            if (! is_string($colKey)) {
-                continue;
-            }
-
-            $chips[] = [
-                'type' => 'show_column',
-                'key' => $colKey,
-                'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_show'), 120),
-                'value_label' => $this->sanitizeText($colLabels[$colKey] ?? Str::headline($colKey), 200),
-            ];
-        }
-
-        foreach (is_array($uiPatch['hide_columns'] ?? null) ? $uiPatch['hide_columns'] : [] as $colKey) {
-            if (! is_string($colKey)) {
-                continue;
-            }
-
-            $chips[] = [
-                'type' => 'hide_column',
-                'key' => $colKey,
-                'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_hide'), 120),
-                'value_label' => $this->sanitizeText($colLabels[$colKey] ?? Str::headline($colKey), 200),
-            ];
-        }
-
-        return $chips;
     }
 
     /**
@@ -1389,6 +982,1186 @@ final class AiQueryProposalValidator
         }
 
         return $chips;
+    }
+
+    /**
+     * Sanitize untrusted driver ui_patch against live capability gates, exposed columns, and ColumnPreferences::reconcile().
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $rawUiPatch
+     * @param  array<string, mixed>  $currentUiState
+     * @param  array<string, string>  $colLabels
+     * @param  array<string, string>  $columnSetLabels
+     * @param  list<string>  $droppedFields
+     * @param  list<string>  $ambiguities
+     * @return array<string, mixed>
+     */
+    private function sanitizeUiPatch(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        AiTableSchema $schema,
+        array $rawUiPatch,
+        array $currentUiState,
+        Request $request,
+        array &$colLabels,
+        array &$columnSetLabels,
+        array &$droppedFields,
+        array &$ambiguities,
+    ): array {
+        if ($rawUiPatch === []) {
+            return [];
+        }
+
+        $columnVisibilityEnabled = $schema->columnVisibilityEnabled
+            && $aiConfig->allowsColumnVisibility()
+            && $config->allowsColumnVisibility();
+
+        $baseLayout = $aiConfig->allowsQuery() && $aiConfig->allowsColumnLayout();
+        $layoutCapabilities = [
+            'ordering' => $baseLayout && ($schema->columnLayoutCapabilities['ordering'] ?? false) && $config->allowsColumnOrdering(),
+            'pinning' => $baseLayout && ($schema->columnLayoutCapabilities['pinning'] ?? false) && $config->allowsColumnPinning(),
+            'density' => $baseLayout && ($schema->columnLayoutCapabilities['density'] ?? false) && $config->allowsDensityToggle(),
+            'wrap' => $baseLayout && ($schema->columnLayoutCapabilities['wrap'] ?? false) && $config->allowsWrapToggle(),
+        ];
+        $anyLayoutCapability = $layoutCapabilities['ordering']
+            || $layoutCapabilities['pinning']
+            || $layoutCapabilities['density']
+            || $layoutCapabilities['wrap'];
+
+        $hasOnlyVisibilityKeys = true;
+        foreach (array_keys($rawUiPatch) as $rawKey) {
+            $key = (string) $rawKey;
+
+            if (self::isPrototypePollutionKey($key) || ! in_array($key, self::VISIBILITY_UI_PATCH_KEYS, true)) {
+                $hasOnlyVisibilityKeys = false;
+
+                break;
+            }
+        }
+
+        if (! $columnVisibilityEnabled && $hasOnlyVisibilityKeys) {
+            $droppedFields[] = 'ui_patch';
+
+            return [];
+        }
+
+        $exposedColumnsByKey = [];
+        foreach ($schema->columns as $col) {
+            $colKey = is_string($col['key'] ?? null) ? $col['key'] : '';
+            if ($colKey !== '' && ! self::isPrototypePollutionKey($colKey)) {
+                $exposedColumnsByKey[$colKey] = true;
+            }
+        }
+
+        $toggleableColumnsByKey = [];
+        if ($columnVisibilityEnabled) {
+            foreach ($schema->toggleableColumns as $col) {
+                $colKey = is_string($col['key'] ?? null) ? $col['key'] : '';
+                if ($colKey !== '') {
+                    $toggleableColumnsByKey[$colKey] = true;
+                    if (! isset($colLabels[$colKey]) && is_string($col['label'] ?? null)) {
+                        $colLabels[$colKey] = $col['label'];
+                    }
+                }
+            }
+        }
+
+        $columnSetsByKey = [];
+        if ($columnVisibilityEnabled) {
+            foreach ($schema->columnSets as $set) {
+                $setKey = is_string($set['key'] ?? null) ? $set['key'] : '';
+                if ($setKey === '') {
+                    continue;
+                }
+
+                $setCols = is_array($set['columns'] ?? null)
+                    ? array_values(array_filter(
+                        $set['columns'],
+                        static fn (mixed $k): bool => is_string($k) && isset($exposedColumnsByKey[$k]),
+                    ))
+                    : [];
+
+                if ($setCols === []) {
+                    continue;
+                }
+
+                $columnSetsByKey[$setKey] = $setCols;
+                $columnSetLabels[$setKey] = is_string($set['label'] ?? null) && $set['label'] !== ''
+                    ? $set['label']
+                    : Str::headline($setKey);
+            }
+        }
+
+        $tableVisibleColumns = [];
+        $visibleByKey = [];
+        $orderableColumnsByKey = [];
+        $pinnableColumnsByKey = [];
+
+        if ($anyLayoutCapability) {
+            $builder = TableBuilder::resolve($table, $config, $request);
+            $tableVisibleColumns = array_values(array_filter(
+                $builder->columns(),
+                static fn (Column $column): bool => $column->isVisible($request),
+            ));
+
+            foreach ($tableVisibleColumns as $column) {
+                $visibleByKey[$column->getKey()] = $column;
+            }
+
+            foreach ($schema->orderableColumns as $colKey) {
+                if (! is_string($colKey) || ! isset($exposedColumnsByKey[$colKey])) {
+                    continue;
+                }
+                if (isset($visibleByKey[$colKey]) && ($visibleByKey[$colKey]->getMeta()['locked'] ?? false) === true) {
+                    continue;
+                }
+                $orderableColumnsByKey[$colKey] = true;
+            }
+
+            foreach ($schema->pinnableColumns as $colKey) {
+                if (! is_string($colKey) || ! isset($exposedColumnsByKey[$colKey])) {
+                    continue;
+                }
+                if (isset($visibleByKey[$colKey]) && ! $visibleByKey[$colKey]->isPinnable()) {
+                    continue;
+                }
+                $pinnableColumnsByKey[$colKey] = true;
+            }
+        }
+
+        $maxCols = count($schema->columns);
+
+        $resetLayout = false;
+        $columnOrder = null;
+        $moveFirst = null;
+        $moveLast = null;
+        $pinLeft = null;
+        $pinRight = null;
+        $unpinColumns = null;
+        $density = null;
+        $wrap = null;
+        $columnWrap = null;
+
+        foreach ($rawUiPatch as $rawKey => $value) {
+            $key = (string) $rawKey;
+
+            if (self::isPrototypePollutionKey($key) || ! in_array($key, self::ALLOWED_UI_PATCH_KEYS, true)) {
+                $droppedFields[] = "ui_patch.{$key}";
+
+                continue;
+            }
+
+            if (in_array($key, self::VISIBILITY_UI_PATCH_KEYS, true)) {
+                if (! $columnVisibilityEnabled && $value !== null && $value !== [] && $value !== '') {
+                    $droppedFields[] = "ui_patch.{$key}";
+                }
+
+                continue;
+            }
+
+            if ($key === 'reset_layout') {
+                if (! $anyLayoutCapability) {
+                    if ($value !== false && $value !== null) {
+                        $droppedFields[] = 'ui_patch.reset_layout';
+                    }
+
+                    continue;
+                }
+
+                if ($value === false || $value === null) {
+                    continue;
+                }
+
+                if (! is_bool($value)) {
+                    $droppedFields[] = 'ui_patch.reset_layout';
+
+                    continue;
+                }
+
+                $resetLayout = true;
+
+                continue;
+            }
+
+            if (in_array($key, ['column_order', 'move_columns_first', 'move_columns_last'], true)) {
+                if (! $layoutCapabilities['ordering']) {
+                    if ($value !== null && $value !== []) {
+                        $droppedFields[] = "ui_patch.{$key}";
+                    }
+
+                    continue;
+                }
+
+                $sanitizedList = $this->sanitizeUiColumnList($key, $value, $orderableColumnsByKey, $maxCols, $droppedFields);
+
+                if ($key === 'column_order') {
+                    $columnOrder = $sanitizedList;
+                } elseif ($key === 'move_columns_first') {
+                    $moveFirst = $sanitizedList;
+                } else {
+                    $moveLast = $sanitizedList;
+                }
+
+                continue;
+            }
+
+            if (in_array($key, ['pin_left', 'pin_right', 'unpin_columns'], true)) {
+                if (! $layoutCapabilities['pinning']) {
+                    if ($value !== null && $value !== []) {
+                        $droppedFields[] = "ui_patch.{$key}";
+                    }
+
+                    continue;
+                }
+
+                $sanitizedList = $this->sanitizeUiColumnList($key, $value, $pinnableColumnsByKey, $maxCols, $droppedFields);
+
+                if ($key === 'pin_left') {
+                    $pinLeft = $sanitizedList;
+                } elseif ($key === 'pin_right') {
+                    $pinRight = $sanitizedList;
+                } else {
+                    $unpinColumns = $sanitizedList;
+                }
+
+                continue;
+            }
+
+            if ($key === 'density') {
+                if (! $layoutCapabilities['density']) {
+                    if ($value !== null && $value !== '') {
+                        $droppedFields[] = 'ui_patch.density';
+                    }
+
+                    continue;
+                }
+
+                if ($value === null || $value === '') {
+                    continue;
+                }
+
+                if (! is_string($value)) {
+                    $droppedFields[] = 'ui_patch.density';
+
+                    continue;
+                }
+
+                $enum = TableDensity::tryFrom(strtolower(trim($value)));
+
+                if ($enum === null) {
+                    $droppedFields[] = 'ui_patch.density';
+
+                    continue;
+                }
+
+                $density = $enum->value;
+
+                continue;
+            }
+
+            if ($key === 'wrap') {
+                if (! $layoutCapabilities['wrap']) {
+                    if ($value !== null && $value !== '') {
+                        $droppedFields[] = 'ui_patch.wrap';
+                    }
+
+                    continue;
+                }
+
+                if ($value === null || $value === '') {
+                    continue;
+                }
+
+                if (! is_string($value)) {
+                    $droppedFields[] = 'ui_patch.wrap';
+
+                    continue;
+                }
+
+                $enum = WrapMode::tryFrom(strtolower(trim($value)));
+
+                if ($enum === null) {
+                    $droppedFields[] = 'ui_patch.wrap';
+
+                    continue;
+                }
+
+                $wrap = $enum->value;
+
+                continue;
+            }
+
+            if ($key === 'column_wrap') {
+                if (! $layoutCapabilities['wrap']) {
+                    if ($value !== null && $value !== []) {
+                        $droppedFields[] = 'ui_patch.column_wrap';
+                    }
+
+                    continue;
+                }
+
+                if ($value === null || $value === []) {
+                    continue;
+                }
+
+                if (! is_array($value) || array_is_list($value)) {
+                    $droppedFields[] = 'ui_patch.column_wrap';
+
+                    continue;
+                }
+
+                $sanitizedWrapMap = [];
+
+                foreach ($value as $rawColKey => $rawMode) {
+                    $colKey = (string) $rawColKey;
+
+                    if (! is_string($rawColKey) || self::isPrototypePollutionKey($rawColKey) || ! isset($exposedColumnsByKey[$colKey])) {
+                        $droppedFields[] = "ui_patch.column_wrap.{$colKey}";
+
+                        continue;
+                    }
+
+                    if (! is_string($rawMode)) {
+                        $droppedFields[] = "ui_patch.column_wrap.{$colKey}";
+
+                        continue;
+                    }
+
+                    $modeEnum = WrapMode::tryFrom(strtolower(trim($rawMode)));
+
+                    if ($modeEnum === null) {
+                        $droppedFields[] = "ui_patch.column_wrap.{$colKey}";
+
+                        continue;
+                    }
+
+                    if ($maxCols > 0 && count($sanitizedWrapMap) >= $maxCols) {
+                        $droppedFields[] = "ui_patch.column_wrap.{$colKey}";
+
+                        continue;
+                    }
+
+                    $sanitizedWrapMap[$colKey] = $modeEnum->value;
+                }
+
+                if ($sanitizedWrapMap !== []) {
+                    $columnWrap = $sanitizedWrapMap;
+                }
+            }
+        }
+
+        // Visibility sanitization: column_set -> visible_columns -> show_columns -> hide_columns.
+        $columnSet = null;
+        $visibleColumnsPatch = null;
+        $showColumns = null;
+        $hideColumns = null;
+
+        if ($columnVisibilityEnabled) {
+            if (array_key_exists('column_set', $rawUiPatch)) {
+                $setVal = $rawUiPatch['column_set'];
+
+                if ($setVal !== null && $setVal !== '') {
+                    if (is_array($setVal) && self::hasPrototypePollutionKeys($setVal)) {
+                        $droppedFields[] = 'ui_patch.column_set';
+                    } elseif (! is_string($setVal) || self::isPrototypePollutionKey($setVal) || ! isset($columnSetsByKey[$setVal])) {
+                        $droppedFields[] = 'ui_patch.column_set';
+                    } else {
+                        $columnSet = $setVal;
+                    }
+                }
+            }
+
+            if (array_key_exists('visible_columns', $rawUiPatch) && $rawUiPatch['visible_columns'] !== null) {
+                if ($columnSet !== null) {
+                    $droppedFields[] = 'ui_patch.visible_columns';
+                } else {
+                    $visibleColumnsPatch = $this->sanitizeUiColumnList(
+                        field: 'visible_columns',
+                        rawValue: $rawUiPatch['visible_columns'],
+                        allowedKeys: $exposedColumnsByKey,
+                        maxCount: $maxCols,
+                        droppedFields: $droppedFields,
+                        dropEmptyArray: true,
+                        requireList: false,
+                    );
+                }
+            }
+
+            if (array_key_exists('show_columns', $rawUiPatch) && $rawUiPatch['show_columns'] !== null) {
+                $showColumns = $this->sanitizeUiColumnList(
+                    field: 'show_columns',
+                    rawValue: $rawUiPatch['show_columns'],
+                    allowedKeys: $toggleableColumnsByKey,
+                    maxCount: $maxCols,
+                    droppedFields: $droppedFields,
+                    dropEmptyArray: false,
+                    requireList: false,
+                );
+            }
+
+            if (array_key_exists('hide_columns', $rawUiPatch) && $rawUiPatch['hide_columns'] !== null) {
+                $hideColumns = $this->sanitizeUiColumnList(
+                    field: 'hide_columns',
+                    rawValue: $rawUiPatch['hide_columns'],
+                    allowedKeys: $toggleableColumnsByKey,
+                    maxCount: $maxCols,
+                    droppedFields: $droppedFields,
+                    dropEmptyArray: false,
+                    requireList: false,
+                );
+            }
+
+            // Visibility conflict resolution: show_columns takes precedence over hide_columns.
+            if ($showColumns !== null && $hideColumns !== null) {
+                $showLookup = array_flip($showColumns);
+                $filteredHide = [];
+
+                foreach ($hideColumns as $colKey) {
+                    if (isset($showLookup[$colKey])) {
+                        $droppedFields[] = "ui_patch.hide_columns.{$colKey}";
+
+                        continue;
+                    }
+
+                    $filteredHide[] = $colKey;
+                }
+
+                $hideColumns = $filteredHide !== [] ? $filteredHide : null;
+            }
+
+            $visibilityPatch = [];
+            if ($columnSet !== null) {
+                $visibilityPatch['column_set'] = $columnSet;
+            }
+            if ($visibleColumnsPatch !== null) {
+                $visibilityPatch['visible_columns'] = $visibleColumnsPatch;
+            }
+            if ($showColumns !== null) {
+                $visibilityPatch['show_columns'] = $showColumns;
+            }
+            if ($hideColumns !== null) {
+                $visibilityPatch['hide_columns'] = $hideColumns;
+            }
+
+            // Minimum-1-visible-column guard.
+            if ($visibilityPatch !== []
+                && $schema->columns !== []
+                && $this->simulateVisibleColumnCount($schema, $visibilityPatch, $currentUiState, $toggleableColumnsByKey, $columnSetsByKey) === 0
+            ) {
+                if ($hideColumns !== null) {
+                    $hideColumns = null;
+                    $droppedFields[] = 'ui_patch.hide_columns';
+                } elseif ($visibleColumnsPatch !== null) {
+                    $visibleColumnsPatch = null;
+                    $droppedFields[] = 'ui_patch.visible_columns';
+                }
+
+                $ambiguities[] = (string) trans('tabula::tabula.ai.min_visible_column_ambiguity');
+            }
+        }
+
+        // Ordering conflict resolution: column_order beats move_columns_first/last; move_columns_first beats move_columns_last.
+        if ($columnOrder !== null) {
+            if ($moveFirst !== null) {
+                $droppedFields[] = 'ui_patch.move_columns_first';
+                $moveFirst = null;
+            }
+
+            if ($moveLast !== null) {
+                $droppedFields[] = 'ui_patch.move_columns_last';
+                $moveLast = null;
+            }
+        } elseif ($moveFirst !== null && $moveLast !== null) {
+            $firstSet = array_flip($moveFirst);
+            $filteredLast = [];
+
+            foreach ($moveLast as $colKey) {
+                if (isset($firstSet[$colKey])) {
+                    $droppedFields[] = "ui_patch.move_columns_last.{$colKey}";
+
+                    continue;
+                }
+
+                $filteredLast[] = $colKey;
+            }
+
+            $moveLast = $filteredLast !== [] ? $filteredLast : null;
+        }
+
+        // Pinning conflict resolution: pin_left beats pin_right; pin_left/pin_right beat unpin_columns.
+        if ($pinLeft !== null && $pinRight !== null) {
+            $leftSet = array_flip($pinLeft);
+            $filteredRight = [];
+
+            foreach ($pinRight as $colKey) {
+                if (isset($leftSet[$colKey])) {
+                    $droppedFields[] = "ui_patch.pin_right.{$colKey}";
+
+                    continue;
+                }
+
+                $filteredRight[] = $colKey;
+            }
+
+            $pinRight = $filteredRight !== [] ? $filteredRight : null;
+        }
+
+        if ($unpinColumns !== null && ($pinLeft !== null || $pinRight !== null)) {
+            $pinnedSet = array_flip(array_merge($pinLeft ?? [], $pinRight ?? []));
+            $filteredUnpin = [];
+
+            foreach ($unpinColumns as $colKey) {
+                if (isset($pinnedSet[$colKey])) {
+                    $droppedFields[] = "ui_patch.unpin_columns.{$colKey}";
+
+                    continue;
+                }
+
+                $filteredUnpin[] = $colKey;
+            }
+
+            $unpinColumns = $filteredUnpin !== [] ? $filteredUnpin : null;
+        }
+
+        $uiPatch = [];
+
+        if ($columnSet !== null) {
+            $uiPatch['column_set'] = $columnSet;
+        }
+        if ($visibleColumnsPatch !== null) {
+            $uiPatch['visible_columns'] = $visibleColumnsPatch;
+        }
+        if ($showColumns !== null) {
+            $uiPatch['show_columns'] = $showColumns;
+        }
+        if ($hideColumns !== null) {
+            $uiPatch['hide_columns'] = $hideColumns;
+        }
+        if ($resetLayout) {
+            $uiPatch['reset_layout'] = true;
+        }
+        if ($columnOrder !== null) {
+            $uiPatch['column_order'] = $columnOrder;
+        }
+        if ($moveFirst !== null) {
+            $uiPatch['move_columns_first'] = $moveFirst;
+        }
+        if ($moveLast !== null) {
+            $uiPatch['move_columns_last'] = $moveLast;
+        }
+        if ($pinLeft !== null) {
+            $uiPatch['pin_left'] = $pinLeft;
+        }
+        if ($pinRight !== null) {
+            $uiPatch['pin_right'] = $pinRight;
+        }
+        if ($unpinColumns !== null) {
+            $uiPatch['unpin_columns'] = $unpinColumns;
+        }
+        if ($density !== null) {
+            $uiPatch['density'] = $density;
+        }
+        if ($wrap !== null) {
+            $uiPatch['wrap'] = $wrap;
+        }
+        if ($columnWrap !== null) {
+            $uiPatch['column_wrap'] = $columnWrap;
+        }
+
+        $hasPrefsBackedField = $resetLayout
+            || $columnOrder !== null
+            || $moveFirst !== null
+            || $moveLast !== null
+            || $pinLeft !== null
+            || $pinRight !== null
+            || $unpinColumns !== null
+            || $density !== null;
+
+        if ($hasPrefsBackedField && $anyLayoutCapability) {
+            $this->verifyReconciledPreferences(
+                table: $table,
+                config: $config,
+                visibleColumns: $tableVisibleColumns,
+                visibleByKey: $visibleByKey,
+                layoutCapabilities: $layoutCapabilities,
+                columnSetsByKey: $columnSetsByKey,
+                uiPatch: $uiPatch,
+                currentUiState: $currentUiState,
+            );
+        }
+
+        return $uiPatch;
+    }
+
+    /**
+     * @param  array<string, true>  $allowedKeys
+     * @param  list<string>  $droppedFields
+     * @return list<string>|null
+     */
+    private function sanitizeUiColumnList(
+        string $field,
+        mixed $rawValue,
+        array $allowedKeys,
+        int $maxCount,
+        array &$droppedFields,
+        bool $dropEmptyArray = false,
+        bool $requireList = true,
+    ): ?array {
+        if ($rawValue === null) {
+            return null;
+        }
+
+        if (! is_array($rawValue) || ($requireList && (! array_is_list($rawValue) || self::hasPrototypePollutionKeys($rawValue)))) {
+            $droppedFields[] = "ui_patch.{$field}";
+
+            return null;
+        }
+
+        if ($rawValue === []) {
+            if ($dropEmptyArray) {
+                $droppedFields[] = "ui_patch.{$field}";
+            }
+
+            return null;
+        }
+
+        $valid = [];
+        $seen = [];
+
+        foreach ($rawValue as $itemKey => $item) {
+            if (self::isPrototypePollutionKey($itemKey)) {
+                $droppedFields[] = "ui_patch.{$field}.{$itemKey}";
+
+                continue;
+            }
+
+            if (is_array($item) && self::hasPrototypePollutionKeys($item)) {
+                $droppedFields[] = "ui_patch.{$field}";
+
+                continue;
+            }
+
+            if (! is_string($item) || $item === '' || self::isPrototypePollutionKey($item) || ! isset($allowedKeys[$item])) {
+                $suffix = is_scalar($item) && (string) $item !== '' ? '.'.(string) $item : '';
+                $droppedFields[] = "ui_patch.{$field}{$suffix}";
+
+                continue;
+            }
+
+            if (isset($seen[$item])) {
+                continue;
+            }
+
+            if ($maxCount > 0 && count($valid) >= $maxCount) {
+                $droppedFields[] = "ui_patch.{$field}.{$item}";
+
+                continue;
+            }
+
+            $seen[$item] = true;
+            $valid[] = $item;
+        }
+
+        return $valid !== [] ? $valid : null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $uiPatch
+     * @param  array<string, mixed>  $currentUiState
+     * @param  array<string, true>  $toggleableColumnsByKey
+     * @param  array<string, list<string>>  $columnSetsByKey
+     */
+    private function simulateVisibleColumnCount(
+        AiTableSchema $schema,
+        array $uiPatch,
+        array $currentUiState,
+        array $toggleableColumnsByKey,
+        array $columnSetsByKey,
+    ): int {
+        $rawVis = is_array($currentUiState['column_visibility'] ?? null)
+            ? $currentUiState['column_visibility']
+            : [];
+
+        $simulated = [];
+        $lockedVisible = [];
+
+        foreach ($schema->columns as $col) {
+            $colKey = is_string($col['key'] ?? null) ? $col['key'] : '';
+
+            if ($colKey === '') {
+                continue;
+            }
+
+            $isToggleable = (bool) ($col['toggleable'] ?? isset($toggleableColumnsByKey[$colKey]));
+            $hiddenByDefault = (bool) ($col['hidden_by_default'] ?? false);
+
+            if (! $isToggleable && ! $hiddenByDefault) {
+                $lockedVisible[$colKey] = true;
+                $simulated[$colKey] = true;
+            } else {
+                $simulated[$colKey] = array_key_exists($colKey, $rawVis)
+                    ? (bool) $rawVis[$colKey]
+                    : ! $hiddenByDefault;
+            }
+        }
+
+        if (isset($uiPatch['column_set']) && is_string($uiPatch['column_set'])) {
+            $targetSet = array_flip($columnSetsByKey[$uiPatch['column_set']] ?? []);
+
+            foreach (array_keys($simulated) as $colKey) {
+                $simulated[$colKey] = isset($targetSet[$colKey]);
+            }
+        } elseif (isset($uiPatch['visible_columns']) && is_array($uiPatch['visible_columns'])) {
+            $visibleSet = array_flip($uiPatch['visible_columns']);
+
+            foreach (array_keys($simulated) as $colKey) {
+                $simulated[$colKey] = isset($visibleSet[$colKey]);
+            }
+        }
+
+        foreach (is_array($uiPatch['show_columns'] ?? null) ? $uiPatch['show_columns'] : [] as $colKey) {
+            if (is_string($colKey)) {
+                $simulated[$colKey] = true;
+            }
+        }
+
+        foreach (is_array($uiPatch['hide_columns'] ?? null) ? $uiPatch['hide_columns'] : [] as $colKey) {
+            if (is_string($colKey)) {
+                $simulated[$colKey] = false;
+            }
+        }
+
+        foreach (array_keys($lockedVisible) as $colKey) {
+            $simulated[$colKey] = true;
+        }
+
+        $visibleCount = 0;
+
+        foreach ($simulated as $isVisible) {
+            if ($isVisible) {
+                $visibleCount++;
+            }
+        }
+
+        return $visibleCount;
+    }
+
+    /**
+     * Authoritative ColumnPreferences::reconcile() verification ensuring 0 lost columns, preserved locked positions, and valid pins.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  list<Column<mixed>>  $visibleColumns
+     * @param  array<string, Column<mixed>>  $visibleByKey
+     * @param  array{ordering: bool, pinning: bool, density: bool, wrap: bool}  $layoutCapabilities
+     * @param  array<string, list<string>>  $columnSetsByKey
+     * @param  array<string, mixed>  $uiPatch
+     * @param  array<string, mixed>  $currentUiState
+     */
+    private function verifyReconciledPreferences(
+        AbstractTable $table,
+        TableConfig $config,
+        array $visibleColumns,
+        array $visibleByKey,
+        array $layoutCapabilities,
+        array $columnSetsByKey,
+        array &$uiPatch,
+        array $currentUiState,
+    ): void {
+        $prefsInput = [
+            'density' => $currentUiState['density'] ?? null,
+            'columns' => [
+                'order' => is_array($currentUiState['column_order'] ?? null) ? $currentUiState['column_order'] : [],
+                'pinned' => is_array($currentUiState['column_pinning'] ?? null)
+                    ? $currentUiState['column_pinning']
+                    : ['left' => [], 'right' => []],
+            ],
+        ];
+
+        $basePrefs = ColumnPreferences::fromArray($prefsInput, $table->schemaVersion())
+            ->reconcile($visibleColumns, $table, $config);
+
+        if (($uiPatch['reset_layout'] ?? false) === true) {
+            $defaults = ColumnPreferences::defaults($visibleColumns, $config, $table->schemaVersion());
+            $order = $layoutCapabilities['ordering'] ? $defaults->order : $basePrefs->order;
+            $pinned = $layoutCapabilities['pinning'] ? $defaults->pinned : $basePrefs->pinned;
+            $density = $layoutCapabilities['density'] ? $defaults->density : $basePrefs->density;
+        } else {
+            $order = $basePrefs->order;
+            $pinned = $basePrefs->pinned;
+            $density = $basePrefs->density;
+        }
+
+        if (isset($uiPatch['column_set']) && is_string($uiPatch['column_set']) && isset($columnSetsByKey[$uiPatch['column_set']])) {
+            $order = $this->mergeColumnOrder($columnSetsByKey[$uiPatch['column_set']], $order);
+        }
+
+        $lockedAt = [];
+        $unlockedBaseOrder = [];
+
+        foreach ($order as $idx => $colKey) {
+            if (isset($visibleByKey[$colKey]) && ($visibleByKey[$colKey]->getMeta()['locked'] ?? false) === true) {
+                $lockedAt[$idx] = $colKey;
+            } else {
+                $unlockedBaseOrder[] = $colKey;
+            }
+        }
+
+        if (isset($uiPatch['column_order']) && is_array($uiPatch['column_order'])) {
+            $reorderedUnlocked = $this->mergeColumnOrder($uiPatch['column_order'], $unlockedBaseOrder);
+            $order = $this->reinsertLockedColumns($reorderedUnlocked, $lockedAt, count($order));
+        } elseif (isset($uiPatch['move_columns_first']) || isset($uiPatch['move_columns_last'])) {
+            /** @var list<string> $first */
+            $first = is_array($uiPatch['move_columns_first'] ?? null) ? $uiPatch['move_columns_first'] : [];
+            /** @var list<string> $last */
+            $last = is_array($uiPatch['move_columns_last'] ?? null) ? $uiPatch['move_columns_last'] : [];
+            $firstSet = array_flip($first);
+            $lastSet = array_flip($last);
+            $middle = array_values(array_filter(
+                $unlockedBaseOrder,
+                static fn (string $k): bool => ! isset($firstSet[$k]) && ! isset($lastSet[$k]),
+            ));
+            $reorderedUnlocked = array_values([...$first, ...$middle, ...$last]);
+            $order = $this->reinsertLockedColumns($reorderedUnlocked, $lockedAt, count($order));
+        }
+
+        $removePinSet = array_flip(array_merge(
+            is_array($uiPatch['unpin_columns'] ?? null) ? $uiPatch['unpin_columns'] : [],
+            is_array($uiPatch['pin_left'] ?? null) ? $uiPatch['pin_left'] : [],
+            is_array($uiPatch['pin_right'] ?? null) ? $uiPatch['pin_right'] : [],
+        ));
+
+        $left = array_values(array_filter(
+            $pinned['left'],
+            static fn (string $k): bool => ! isset($removePinSet[$k]),
+        ));
+        $right = array_values(array_filter(
+            $pinned['right'],
+            static fn (string $k): bool => ! isset($removePinSet[$k]),
+        ));
+
+        foreach (is_array($uiPatch['pin_left'] ?? null) ? $uiPatch['pin_left'] : [] as $colKey) {
+            if (! in_array($colKey, $left, true)) {
+                $left[] = $colKey;
+            }
+        }
+
+        foreach (is_array($uiPatch['pin_right'] ?? null) ? $uiPatch['pin_right'] : [] as $colKey) {
+            if (! in_array($colKey, $left, true) && ! in_array($colKey, $right, true)) {
+                $right[] = $colKey;
+            }
+        }
+
+        if (is_string($uiPatch['density'] ?? null)) {
+            $density = $uiPatch['density'];
+        }
+
+        $candidate = new ColumnPreferences(
+            schemaVersion: $table->schemaVersion(),
+            density: $density,
+            perPage: $basePrefs->perPage,
+            visible: $basePrefs->visible,
+            order: $order,
+            pinned: ['left' => $left, 'right' => $right],
+            widths: $basePrefs->widths,
+        );
+
+        $reconciled = $candidate->reconcile($visibleColumns, $table, $config);
+
+        $visibleCount = count($visibleColumns);
+        if (count($reconciled->order) !== $visibleCount || count(array_unique($reconciled->order)) !== $visibleCount) {
+            unset($uiPatch['column_order'], $uiPatch['move_columns_first'], $uiPatch['move_columns_last']);
+        }
+
+        $leftSet = array_flip($reconciled->pinned['left']);
+        foreach ($reconciled->pinned['left'] as $colKey) {
+            if (! isset($visibleByKey[$colKey]) || ! $visibleByKey[$colKey]->isPinnable()) {
+                unset($uiPatch['pin_left']);
+
+                break;
+            }
+        }
+
+        foreach ($reconciled->pinned['right'] as $colKey) {
+            if (! isset($visibleByKey[$colKey]) || ! $visibleByKey[$colKey]->isPinnable() || isset($leftSet[$colKey])) {
+                unset($uiPatch['pin_right']);
+
+                break;
+            }
+        }
+    }
+
+    /**
+     * @param  list<string>  $preferredOrder
+     * @param  list<string>  $baseKeys
+     * @return list<string>
+     */
+    private function mergeColumnOrder(array $preferredOrder, array $baseKeys): array
+    {
+        $allowedSet = array_flip($baseKeys);
+        $ordered = [];
+        $seen = [];
+
+        foreach ($preferredOrder as $colKey) {
+            if (isset($allowedSet[$colKey]) && ! isset($seen[$colKey])) {
+                $seen[$colKey] = true;
+                $ordered[] = $colKey;
+            }
+        }
+
+        foreach ($baseKeys as $colKey) {
+            if (! isset($seen[$colKey])) {
+                $seen[$colKey] = true;
+                $ordered[] = $colKey;
+            }
+        }
+
+        return $ordered;
+    }
+
+    /**
+     * @param  list<string>  $unlockedOrder
+     * @param  array<int, string>  $lockedAt
+     * @return list<string>
+     */
+    private function reinsertLockedColumns(array $unlockedOrder, array $lockedAt, int $totalCount): array
+    {
+        if ($lockedAt === []) {
+            return $unlockedOrder;
+        }
+
+        $result = [];
+        $unlockedIdx = 0;
+        $unlockedCount = count($unlockedOrder);
+
+        for ($i = 0; $i < $totalCount; $i++) {
+            if (isset($lockedAt[$i])) {
+                $result[] = $lockedAt[$i];
+            } elseif ($unlockedIdx < $unlockedCount) {
+                $result[] = $unlockedOrder[$unlockedIdx++];
+            }
+        }
+
+        while ($unlockedIdx < $unlockedCount) {
+            $result[] = $unlockedOrder[$unlockedIdx++];
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $baseState
+     */
+    private function validateBaseStateFallback(
+        AbstractTable $table,
+        TableConfig $config,
+        array $baseState,
+        Request $request,
+    ): TableQueryState {
+        try {
+            return $this->requestValidator->validateQueryStateArray(
+                $table,
+                (clone $config)->strictApiValidation(false),
+                $baseState,
+                $request,
+            );
+        } catch (ValidationException) {
+            return $this->requestValidator->validateQueryStateArray(
+                $table,
+                (clone $config)->strictApiValidation(false),
+                [],
+                $request,
+            );
+        }
+    }
+
+    /**
+     * Build deterministic preview chips for sanitized ui_patch fields.
+     *
+     * @param  array<string, mixed>  $uiPatch
+     * @param  array<string, string>  $colLabels
+     * @param  array<string, string>  $columnSetLabels
+     * @return list<array{type: string, key: string, label: string, value_label: string}>
+     */
+    private function buildUiAppliedChips(
+        array $uiPatch,
+        array $colLabels,
+        array $columnSetLabels = [],
+    ): array {
+        $chips = [];
+
+        if (isset($uiPatch['column_set']) && is_string($uiPatch['column_set'])) {
+            $setKey = $uiPatch['column_set'];
+            $chips[] = [
+                'type' => 'column_set',
+                'key' => $setKey,
+                'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_column_set'), 120),
+                'value_label' => $this->sanitizeText($columnSetLabels[$setKey] ?? Str::headline($setKey), 200),
+            ];
+        }
+
+        if (isset($uiPatch['visible_columns']) && is_array($uiPatch['visible_columns']) && $uiPatch['visible_columns'] !== []) {
+            $chips[] = [
+                'type' => 'visible_columns',
+                'key' => 'visible_columns',
+                'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_visible_columns'), 120),
+                'value_label' => $this->sanitizeText($this->formatColumnListChipValue($uiPatch['visible_columns'], $colLabels), 200),
+            ];
+        }
+
+        foreach (is_array($uiPatch['show_columns'] ?? null) ? $uiPatch['show_columns'] : [] as $colKey) {
+            if (! is_string($colKey)) {
+                continue;
+            }
+
+            $chips[] = [
+                'type' => 'show_column',
+                'key' => $colKey,
+                'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_show'), 120),
+                'value_label' => $this->sanitizeText($colLabels[$colKey] ?? Str::headline($colKey), 200),
+            ];
+        }
+
+        foreach (is_array($uiPatch['hide_columns'] ?? null) ? $uiPatch['hide_columns'] : [] as $colKey) {
+            if (! is_string($colKey)) {
+                continue;
+            }
+
+            $chips[] = [
+                'type' => 'hide_column',
+                'key' => $colKey,
+                'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_hide'), 120),
+                'value_label' => $this->sanitizeText($colLabels[$colKey] ?? Str::headline($colKey), 200),
+            ];
+        }
+
+        if (($uiPatch['reset_layout'] ?? false) === true) {
+            $chips[] = [
+                'type' => 'reset_layout',
+                'key' => 'reset_layout',
+                'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_layout'), 120),
+                'value_label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_reset_layout_value'), 200),
+            ];
+        }
+
+        if (isset($uiPatch['column_order']) && is_array($uiPatch['column_order'])) {
+            $chips[] = [
+                'type' => 'column_order',
+                'key' => 'column_order',
+                'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_order'), 120),
+                'value_label' => $this->sanitizeText($this->formatColumnListChipValue($uiPatch['column_order'], $colLabels), 200),
+            ];
+        } elseif (isset($uiPatch['move_columns_first']) || isset($uiPatch['move_columns_last'])) {
+            if (isset($uiPatch['move_columns_first']) && is_array($uiPatch['move_columns_first'])) {
+                $chips[] = [
+                    'type' => 'move_columns_first',
+                    'key' => 'move_columns_first',
+                    'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_move_first'), 120),
+                    'value_label' => $this->sanitizeText($this->formatColumnListChipValue($uiPatch['move_columns_first'], $colLabels), 200),
+                ];
+            }
+
+            if (isset($uiPatch['move_columns_last']) && is_array($uiPatch['move_columns_last'])) {
+                $chips[] = [
+                    'type' => 'move_columns_last',
+                    'key' => 'move_columns_last',
+                    'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_move_last'), 120),
+                    'value_label' => $this->sanitizeText($this->formatColumnListChipValue($uiPatch['move_columns_last'], $colLabels), 200),
+                ];
+            }
+        }
+
+        if (isset($uiPatch['pin_left']) && is_array($uiPatch['pin_left'])) {
+            foreach ($uiPatch['pin_left'] as $colKey) {
+                $chips[] = [
+                    'type' => 'pin_left',
+                    'key' => (string) $colKey,
+                    'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_pin_left'), 120),
+                    'value_label' => $this->sanitizeText($colLabels[$colKey] ?? Str::headline((string) $colKey), 200),
+                ];
+            }
+        }
+
+        if (isset($uiPatch['pin_right']) && is_array($uiPatch['pin_right'])) {
+            foreach ($uiPatch['pin_right'] as $colKey) {
+                $chips[] = [
+                    'type' => 'pin_right',
+                    'key' => (string) $colKey,
+                    'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_pin_right'), 120),
+                    'value_label' => $this->sanitizeText($colLabels[$colKey] ?? Str::headline((string) $colKey), 200),
+                ];
+            }
+        }
+
+        if (isset($uiPatch['unpin_columns']) && is_array($uiPatch['unpin_columns'])) {
+            foreach ($uiPatch['unpin_columns'] as $colKey) {
+                $chips[] = [
+                    'type' => 'unpin_column',
+                    'key' => (string) $colKey,
+                    'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_unpin'), 120),
+                    'value_label' => $this->sanitizeText($colLabels[$colKey] ?? Str::headline((string) $colKey), 200),
+                ];
+            }
+        }
+
+        if (isset($uiPatch['density']) && is_string($uiPatch['density'])) {
+            $densityValue = $uiPatch['density'];
+            $chips[] = [
+                'type' => 'density',
+                'key' => $densityValue,
+                'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_density'), 120),
+                'value_label' => $this->sanitizeText((string) trans("tabula::tabula.columns.densities.{$densityValue}"), 200),
+            ];
+        }
+
+        if (isset($uiPatch['wrap']) && is_string($uiPatch['wrap'])) {
+            $wrapValue = $uiPatch['wrap'];
+            $chips[] = [
+                'type' => 'wrap',
+                'key' => $wrapValue,
+                'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_wrap'), 120),
+                'value_label' => $this->sanitizeText((string) trans("tabula::tabula.ai.wrap_modes.{$wrapValue}"), 200),
+            ];
+        }
+
+        if (isset($uiPatch['column_wrap']) && is_array($uiPatch['column_wrap'])) {
+            foreach ($uiPatch['column_wrap'] as $colKey => $modeValue) {
+                $strKey = (string) $colKey;
+                $strMode = (string) $modeValue;
+                $chips[] = [
+                    'type' => 'column_wrap',
+                    'key' => $strKey,
+                    'label' => $this->sanitizeText((string) trans("tabula::tabula.ai.wrap_modes.{$strMode}"), 120),
+                    'value_label' => $this->sanitizeText($colLabels[$strKey] ?? Str::headline($strKey), 200),
+                ];
+            }
+        }
+
+        return $chips;
+    }
+
+    /**
+     * @param  array<mixed>  $columnKeys
+     * @param  array<string, string>  $colLabels
+     */
+    private function formatColumnListChipValue(array $columnKeys, array $colLabels): string
+    {
+        $labels = [];
+
+        foreach ($columnKeys as $colKey) {
+            $strKey = (string) $colKey;
+            $labels[] = $this->sanitizeText($colLabels[$strKey] ?? Str::headline($strKey), 80);
+        }
+
+        if (count($labels) <= 4) {
+            return implode(', ', $labels);
+        }
+
+        $head = array_slice($labels, 0, 4);
+        $remaining = count($labels) - 4;
+
+        return implode(', ', $head)." +{$remaining}";
     }
 
     /**

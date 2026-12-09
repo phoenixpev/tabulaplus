@@ -361,7 +361,7 @@ describe('useTableAi column visibility (FEAT-12)', () => {
             schema,
             new Set(),
         )
-        expect(showBeatsHide?.columnVisibility['currency']).toBe(true)
+        expect(showBeatsHide?.columnVisibility?.['currency']).toBe(true)
 
         // Layer 3 non-toggleable guard rejects hiding order_number alone and forces true even if snapshot was false
         expect(
@@ -382,8 +382,8 @@ describe('useTableAi column visibility (FEAT-12)', () => {
             schema,
             new Set(),
         )
-        expect(forcedTrue?.columnVisibility['order_number']).toBe(true)
-        expect(forcedTrue?.columnVisibility['notes']).toBe(false)
+        expect(forcedTrue?.columnVisibility?.['order_number']).toBe(true)
+        expect(forcedTrue?.columnVisibility?.['notes']).toBe(false)
 
         // Minimum-1-visible-column guard when every column is toggleable
         const allToggleableSchema = createColumnVisibilityAiPayload({

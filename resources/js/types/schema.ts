@@ -68,10 +68,12 @@ export interface TableCapabilities {
     reorderable: boolean
     shareable_snapshots: boolean
     clipboard_copy?: boolean | undefined
+    wrap_toggle?: boolean | undefined
     ai_query?: boolean | undefined
     ai_summarize?: boolean | undefined
     ai_import_assist?: boolean | undefined
     ai_column_visibility?: boolean | undefined
+    ai_column_layout?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -467,6 +469,7 @@ export interface TableAiSchema {
     summarize: boolean
     import_assist: boolean
     column_visibility?: boolean | undefined
+    column_layout?: boolean | undefined
     max_prompt_length: number
     merge_mode: 'merge' | 'replace'
     example_prompts: string[]

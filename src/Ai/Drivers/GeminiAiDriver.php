@@ -75,7 +75,13 @@ final readonly class GeminiAiDriver implements TableAiDriver
         ];
 
         if ($request->schema->columnVisibilityEnabled) {
-            $rules[] = '5. Column visibility and ColumnSet changes belong exclusively in ui_patch (ui_patch.show_columns, ui_patch.hide_columns, ui_patch.visible_columns, ui_patch.column_set) using ONLY allowed keys from schema.toggleable_columns, schema.columns, and schema.column_sets. Never try to hide non-toggleable columns (toggleable: false). For column-only requests, leave proposed_state empty ({}) and populate ui_patch.';
+            $ruleNumber = count($rules) + 1;
+            $rules[] = "{$ruleNumber}. Column visibility and ColumnSet changes belong exclusively in ui_patch (ui_patch.show_columns, ui_patch.hide_columns, ui_patch.visible_columns, ui_patch.column_set) using ONLY allowed keys from schema.toggleable_columns, schema.columns, and schema.column_sets. Never try to hide non-toggleable columns (toggleable: false). For column-only requests, leave proposed_state empty ({}) and populate ui_patch.";
+        }
+
+        if ($request->schema->columnLayoutEnabled) {
+            $ruleNumber = count($rules) + 1;
+            $rules[] = "{$ruleNumber}. Column layout changes belong exclusively inside ui_patch using ONLY keys in schema.orderable_columns, schema.pinnable_columns, and schema.columns: prefer move_columns_first or move_columns_last over rewriting column_order when moving specific columns, use pin_left/pin_right/unpin_columns for pinning, density for row density, wrap for table-wide wrapping, column_wrap for column-specific wrapping (e.g. {\"notes\": \"wrap\"}), and reset_layout: true only when resetting defaults. Leave proposed_state empty ({}) for layout-only prompts.";
         }
 
         $systemText = implode("\n\n", [
@@ -95,7 +101,7 @@ final readonly class GeminiAiDriver implements TableAiDriver
             'current_state' => $this->normalizeCurrentStateForJson($request->currentState),
         ];
 
-        if ($request->schema->columnVisibilityEnabled && $request->currentUiState !== []) {
+        if (($request->schema->columnVisibilityEnabled || $request->schema->columnLayoutEnabled) && $request->currentUiState !== []) {
             $userPayload['current_ui_state'] = $request->currentUiState;
         }
 
@@ -126,11 +132,10 @@ final readonly class GeminiAiDriver implements TableAiDriver
         /** @var array<string, mixed> $proposedState */
         $proposedState = $data['proposed_state'];
 
-        $uiPatch = [];
-        if (array_key_exists('ui_patch', $data) && is_array($data['ui_patch']) && ! array_is_list($data['ui_patch'])) {
-            /** @var array<string, mixed> $uiPatch */
-            $uiPatch = $data['ui_patch'];
-        }
+        /** @var array<string, mixed> $uiPatch */
+        $uiPatch = is_array($data['ui_patch'] ?? null) && ! array_is_list($data['ui_patch'])
+            ? $data['ui_patch']
+            : [];
 
         $ambiguities = [];
         foreach ($data['ambiguities'] as $item) {

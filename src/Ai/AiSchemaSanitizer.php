@@ -29,6 +29,7 @@ use Tabula\Components\Cells\MoneyCell;
 use Tabula\Components\Cells\ProgressCell;
 use Tabula\Components\Cells\TagListCell;
 use Tabula\Components\Cells\ToggleCell;
+use Tabula\Enums\WrapMode;
 use Tabula\Filters\CallbackFilter;
 use Tabula\Filters\DateRangeFilter;
 use Tabula\Filters\Filter;
@@ -94,6 +95,18 @@ final class AiSchemaSanitizer
             && $aiConfig->allowsColumnVisibility()
             && $config->allowsColumnVisibility();
 
+        $baseLayout = $aiConfig->allowsQuery() && $aiConfig->allowsColumnLayout();
+        $layoutCapabilities = [
+            'ordering' => $baseLayout && $config->allowsColumnOrdering(),
+            'pinning' => $baseLayout && $config->allowsColumnPinning(),
+            'density' => $baseLayout && $config->allowsDensityToggle(),
+            'wrap' => $baseLayout && $config->allowsWrapToggle(),
+        ];
+        $columnLayoutEnabled = $layoutCapabilities['ordering']
+            || $layoutCapabilities['pinning']
+            || $layoutCapabilities['density']
+            || $layoutCapabilities['wrap'];
+
         $cacheKey = implode("\0", [
             spl_object_id($table),
             spl_object_id($config),
@@ -102,6 +115,10 @@ final class AiSchemaSanitizer
             $timezone,
             $userKey,
             $columnVisibilityEnabled ? '1' : '0',
+            $layoutCapabilities['ordering'] ? '1' : '0',
+            $layoutCapabilities['pinning'] ? '1' : '0',
+            $layoutCapabilities['density'] ? '1' : '0',
+            $layoutCapabilities['wrap'] ? '1' : '0',
         ]);
 
         $bucket = self::$requestSchemaCache[$request] ?? [];
@@ -121,6 +138,9 @@ final class AiSchemaSanitizer
         $sortableColumns = [];
         $exposedColumnKeys = [];
         $toggleableColumns = [];
+        $orderableColumns = [];
+        $pinnableColumns = [];
+        $firstExposedWrap = null;
 
         foreach ($builder->columns() as $column) {
             if (! $column->isVisible($request)) {
@@ -168,6 +188,36 @@ final class AiSchemaSanitizer
                         'label' => $column->getLabel(),
                         'hidden_by_default' => $hiddenByDefault,
                     ];
+                }
+            }
+
+            if ($columnLayoutEnabled) {
+                $firstExposedWrap ??= $column->getWrap()->value;
+                $isLocked = ($column->getMeta()['locked'] ?? false) === true;
+
+                if ($layoutCapabilities['ordering'] && ! $isLocked) {
+                    $orderableColumns[] = $colKey;
+                }
+
+                if ($layoutCapabilities['pinning'] && $column->isPinnable()) {
+                    $pinnableColumns[] = $colKey;
+                }
+
+                if ($layoutCapabilities['pinning']) {
+                    $entry['pinnable'] = $column->isPinnable();
+
+                    $defaultPin = $column->getDefaultPin();
+                    if ($defaultPin !== null) {
+                        $entry['default_pin'] = $defaultPin->value;
+                    }
+                }
+
+                if ($layoutCapabilities['wrap']) {
+                    $entry['wrap'] = $column->getWrap()->value;
+                }
+
+                if ($isLocked) {
+                    $entry['locked'] = true;
                 }
             }
 
@@ -299,6 +349,8 @@ final class AiSchemaSanitizer
         $perPageOptions = $config->getPerPageOptions();
         $systemContext = $aiConfig->getSystemContext();
         $currentDate = CarbonImmutable::now($timezone)->toDateString();
+        $defaultDensity = $columnLayoutEnabled ? $config->getDefaultDensity()->value : null;
+        $defaultWrapMode = $columnLayoutEnabled ? ($firstExposedWrap ?? WrapMode::Truncate->value) : null;
 
         $hashPayload = [
             'table_name' => $table->name(),
@@ -325,6 +377,15 @@ final class AiSchemaSanitizer
             $hashPayload['column_sets'] = $columnSets;
         }
 
+        if ($columnLayoutEnabled) {
+            $hashPayload['column_layout_enabled'] = true;
+            $hashPayload['column_layout_capabilities'] = $layoutCapabilities;
+            $hashPayload['orderable_columns'] = $orderableColumns;
+            $hashPayload['pinnable_columns'] = $pinnableColumns;
+            $hashPayload['default_density'] = $defaultDensity;
+            $hashPayload['default_wrap_mode'] = $defaultWrapMode;
+        }
+
         $schemaHash = hash('sha256', json_encode($hashPayload, JSON_THROW_ON_ERROR));
 
         $schema = new AiTableSchema(
@@ -349,6 +410,12 @@ final class AiSchemaSanitizer
             columnVisibilityEnabled: $columnVisibilityEnabled,
             toggleableColumns: $toggleableColumns,
             columnSets: $columnSets,
+            columnLayoutEnabled: $columnLayoutEnabled,
+            columnLayoutCapabilities: $layoutCapabilities,
+            orderableColumns: $orderableColumns,
+            pinnableColumns: $pinnableColumns,
+            defaultDensity: $defaultDensity,
+            defaultWrapMode: $defaultWrapMode,
         );
 
         $bucket = self::$requestSchemaCache[$request] ?? [];
