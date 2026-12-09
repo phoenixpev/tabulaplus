@@ -171,7 +171,8 @@ Every mounted `Route::table('/orders', OrdersTable::class)` registers the follow
 | `ai.summarize` | `POST {uri}/ai/summarize` | `TableAiController@summarize` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
 | `ai.import_assist` | `POST {uri}/ai/import-assist` | `TableAiController@importAssist` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
 | `ai.conditional_formatting` | `POST {uri}/ai/conditional-formatting` | `TableAiController@conditionalFormatting` (dual-gated on `FEAT-06` + `AiConfig::conditionalFormatting(true)`, throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
-| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `action`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details`, `ai.query`, `ai.summarize`, `ai.import_assist`, `ai.conditional_formatting` |
+| `ai.formula` | `POST {uri}/ai/formula` | `TableAiController@formula` (dual-gated on formula config + `AiConfig::formulaColumns(true)`, throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
+| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `action`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details`, `ai.query`, `ai.summarize`, `ai.import_assist`, `ai.conditional_formatting`, `ai.formula` |
 
 </details>
 

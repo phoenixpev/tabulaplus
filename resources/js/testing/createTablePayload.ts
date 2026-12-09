@@ -141,6 +141,8 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_summarize: false,
         ai_import_assist: false,
         ai_conditional_formatting: false,
+        formula_columns_manage: false,
+        ai_formula_columns: false,
     }
 }
 
@@ -685,6 +687,7 @@ export function createTablePayload(
             ? { reorder_config: schemaOverride.reorder_config }
             : {}),
         conditional_formatting: resolvedConditionalFormatting,
+        ...(schemaOverride?.formulas !== undefined ? { formulas: schemaOverride.formulas } : {}),
         ai: resolvedAi,
     }
 
@@ -773,6 +776,7 @@ export function createTablePayload(
         ai_summarize: '/tabula/test-table/ai/summarize',
         ai_import_assist: '/tabula/test-table/ai/import-assist',
         ai_conditional_formatting: '/tabula/test-table/ai/conditional-formatting',
+        ai_formula: '/tabula/test-table/ai/formula',
         ...(overrides.endpoints ?? {}),
     }
 

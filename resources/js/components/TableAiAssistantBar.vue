@@ -5,16 +5,18 @@ import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import { buildProposalChipKey } from '../composables/useTableAi'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
-import type { AiProposedChip } from '../types/wire'
+import type { AiFormulaProposalResponse, AiProposedChip } from '../types/wire'
 
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
     open: boolean
     ui?: DataTableUiClasses | undefined
+    initialMode?: 'query' | 'formula' | undefined
 }>()
 
 const emit = defineEmits<{
     close: []
+    'open-formula-proposal': [proposal: AiFormulaProposalResponse]
 }>()
 
 const plugin = useTabulaContext()
@@ -26,6 +28,11 @@ const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
 
 const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
 const localPrompt = shallowRef(props.table.ai.prompt.value)
+const localFormulaPrompt = shallowRef('')
+
+const canQuery = computed<boolean>(() => props.table.ai.canQuery.value)
+const canAuthorFormula = computed<boolean>(() => props.table.ai.canAuthorFormula.value)
+const activeMode = shallowRef<'query' | 'formula'>('query')
 
 watch(
     () => props.table.ai.prompt.value,
@@ -36,6 +43,33 @@ watch(
     },
     { immediate: true, flush: 'sync' },
 )
+
+watch(
+    [() => props.open, () => props.initialMode],
+    ([isOpen, nextInitial]) => {
+        if (!isOpen) {
+            return
+        }
+        if (nextInitial === 'formula' && canAuthorFormula.value) {
+            activeMode.value = 'formula'
+        } else if (nextInitial === 'query' && canQuery.value) {
+            activeMode.value = 'query'
+        } else if (!canQuery.value && canAuthorFormula.value) {
+            activeMode.value = 'formula'
+        } else {
+            activeMode.value = 'query'
+        }
+    },
+    { immediate: true },
+)
+
+watch([canQuery, canAuthorFormula], ([queryAllowed, formulaAllowed]) => {
+    if (activeMode.value === 'formula' && !formulaAllowed) {
+        activeMode.value = 'query'
+    } else if (activeMode.value === 'query' && !queryAllowed && formulaAllowed) {
+        activeMode.value = 'formula'
+    }
+})
 
 watch(
     () => props.open,
@@ -56,7 +90,23 @@ const examplePrompts = computed<readonly string[]>(
     () => props.table.schema.value.ai?.example_prompts ?? [],
 )
 
-const isLoading = computed<boolean>(() => props.table.ai.queryStatus.value === 'loading')
+const formulaExamplePrompts = computed<readonly string[]>(
+    () => props.table.schema.value.ai?.formula_example_prompts ?? [],
+)
+
+const activeExamplePrompts = computed<readonly string[]>(() =>
+    activeMode.value === 'formula' ? formulaExamplePrompts.value : examplePrompts.value,
+)
+
+const currentPrompt = computed<string>(() =>
+    activeMode.value === 'formula' ? localFormulaPrompt.value : localPrompt.value,
+)
+
+const isQueryLoading = computed<boolean>(() => props.table.ai.queryStatus.value === 'loading')
+const isFormulaLoading = computed<boolean>(() => props.table.ai.formulaStatus.value === 'loading')
+const isLoading = computed<boolean>(() =>
+    activeMode.value === 'formula' ? isFormulaLoading.value : isQueryLoading.value,
+)
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
 
@@ -69,9 +119,51 @@ const allChipsExcluded = computed<boolean>(() => {
     return current.applied_chips.every((chip) => excluded.has(buildProposalChipKey(chip)))
 })
 
-const liveAnnouncement = computed<string>(() => {
-    const status = props.table.ai.queryStatus.value
+const currentInputLabel = computed<string>(() => {
     const s = props.table.schema.value
+    return activeMode.value === 'formula'
+        ? translate(s, plugin.t, 'ai.formula_label')
+        : translate(s, plugin.t, 'ai.ask_label')
+})
+
+const currentPlaceholder = computed<string>(() => {
+    const s = props.table.schema.value
+    return activeMode.value === 'formula'
+        ? translate(s, plugin.t, 'ai.formula_placeholder')
+        : translate(s, plugin.t, 'ai.ask_placeholder')
+})
+
+const currentSubmitLabel = computed<string>(() => {
+    const s = props.table.schema.value
+    return activeMode.value === 'formula'
+        ? translate(s, plugin.t, 'ai.formula_generate')
+        : translate(s, plugin.t, 'ai.submit')
+})
+
+const currentLoadingLabel = computed<string>(() => {
+    const s = props.table.schema.value
+    return activeMode.value === 'formula'
+        ? translate(s, plugin.t, 'ai.loading_formula')
+        : translate(s, plugin.t, 'ai.loading_query')
+})
+
+const liveAnnouncement = computed<string>(() => {
+    const s = props.table.schema.value
+    if (activeMode.value === 'formula') {
+        const fStatus = props.table.ai.formulaStatus.value
+        if (fStatus === 'loading') {
+            return translate(s, plugin.t, 'ai.loading_formula')
+        }
+        if (fStatus === 'ready' && props.table.ai.formulaProposal.value !== null) {
+            return translate(s, plugin.t, 'ai.formula_ready_announcement')
+        }
+        if (fStatus === 'error' && props.table.ai.formulaError.value) {
+            return props.table.ai.formulaError.value
+        }
+        return ''
+    }
+
+    const status = props.table.ai.queryStatus.value
     if (status === 'loading') {
         return translate(s, plugin.t, 'ai.loading_query')
     }
@@ -86,6 +178,16 @@ const liveAnnouncement = computed<string>(() => {
     }
     return ''
 })
+
+function setMode(mode: 'query' | 'formula'): void {
+    if (mode === 'formula' && !canAuthorFormula.value) {
+        return
+    }
+    if (mode === 'query' && !canQuery.value) {
+        return
+    }
+    activeMode.value = mode
+}
 
 function isChipExcluded(chip: AiProposedChip): boolean {
     return props.table.ai.excludedChipKeys.value.has(buildProposalChipKey(chip))
@@ -107,12 +209,27 @@ function onPromptInput(event: Event): void {
     if (value !== target.value) {
         target.value = value
     }
-    localPrompt.value = value
-    props.table.ai.setPrompt(value)
+    if (activeMode.value === 'formula') {
+        localFormulaPrompt.value = value
+    } else {
+        localPrompt.value = value
+        props.table.ai.setPrompt(value)
+    }
+}
+
+async function submitFormulaPrompt(rawPrompt: string): Promise<void> {
+    const result = await props.table.ai.authorFormula(rawPrompt)
+    if (result !== null) {
+        emit('open-formula-proposal', result)
+    }
 }
 
 function onSubmit(): void {
-    if (localPrompt.value.trim() === '' || isLoading.value) {
+    if (currentPrompt.value.trim() === '' || isLoading.value) {
+        return
+    }
+    if (activeMode.value === 'formula') {
+        void submitFormulaPrompt(localFormulaPrompt.value)
         return
     }
     void props.table.ai.submitAiQuery(localPrompt.value)
@@ -121,6 +238,11 @@ function onSubmit(): void {
 function onSelectExample(example: string): void {
     const maxLen = maxPromptLength.value
     const clamped = maxLen > 0 && example.length > maxLen ? example.slice(0, maxLen) : example
+    if (activeMode.value === 'formula') {
+        localFormulaPrompt.value = clamped
+        void submitFormulaPrompt(clamped)
+        return
+    }
     localPrompt.value = clamped
     props.table.ai.setPrompt(clamped)
     void props.table.ai.submitAiQuery(clamped)
@@ -135,7 +257,10 @@ function onDismissProposal(): void {
 }
 
 function onClose(): void {
-    if (isLoading.value || props.table.ai.queryStatus.value === 'proposal') {
+    if (isFormulaLoading.value) {
+        props.table.ai.cancelAiRequests()
+    }
+    if (isQueryLoading.value || props.table.ai.queryStatus.value === 'proposal') {
         props.table.ai.discardAiProposal()
     }
     emit('close')
@@ -144,9 +269,10 @@ function onClose(): void {
 
 <template>
     <div
-        v-if="props.open"
+        v-if="props.open && (canQuery || canAuthorFormula)"
         role="region"
-        :aria-label="translate(props.table.schema.value, plugin.t, 'ai.ask_label')"
+        :aria-label="currentInputLabel"
+        :aria-busy="isLoading ? 'true' : undefined"
         data-tabula-ai-assistant-bar
         data-tabula-no-print
         class="border-b border-tabula-border bg-tabula-surface-subtle/60 px-4 py-3 text-start text-tabula-text sm:px-5"
@@ -156,6 +282,44 @@ function onClose(): void {
         <p class="sr-only" aria-live="polite">
             {{ liveAnnouncement }}
         </p>
+
+        <div
+            v-if="canAuthorFormula"
+            role="group"
+            aria-label="AI mode"
+            :data-tabula-ai-mode="activeMode"
+            class="mb-2 inline-flex rounded-md border border-tabula-border bg-tabula-surface p-0.5"
+        >
+            <button
+                v-if="canQuery"
+                type="button"
+                data-tabula-ai-mode-option="query"
+                :aria-pressed="activeMode === 'query'"
+                class="inline-flex min-h-7 items-center rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                :class="
+                    activeMode === 'query'
+                        ? 'bg-tabula-accent/15 text-tabula-accent'
+                        : 'text-tabula-muted hover:text-tabula-text'
+                "
+                @click="setMode('query')"
+            >
+                {{ translate(props.table.schema.value, plugin.t, 'ai.mode_query') }}
+            </button>
+            <button
+                type="button"
+                data-tabula-ai-mode-option="formula"
+                :aria-pressed="activeMode === 'formula'"
+                class="inline-flex min-h-7 items-center rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                :class="
+                    activeMode === 'formula'
+                        ? 'bg-tabula-accent/15 text-tabula-accent'
+                        : 'text-tabula-muted hover:text-tabula-text'
+                "
+                @click="setMode('formula')"
+            >
+                {{ translate(props.table.schema.value, plugin.t, 'ai.mode_formula') }}
+            </button>
+        </div>
 
         <form class="flex flex-wrap items-center gap-2" @submit.prevent="onSubmit">
             <div class="relative min-w-60 flex-1">
@@ -168,10 +332,10 @@ function onClose(): void {
                     ref="promptInputEl"
                     type="text"
                     data-tabula-ai-prompt-input
-                    :value="localPrompt"
+                    :value="currentPrompt"
                     :maxlength="maxPromptLength"
-                    :placeholder="translate(props.table.schema.value, plugin.t, 'ai.ask_placeholder')"
-                    :aria-label="translate(props.table.schema.value, plugin.t, 'ai.ask_label')"
+                    :placeholder="currentPlaceholder"
+                    :aria-label="currentInputLabel"
                     class="min-h-9 w-full rounded-md border border-tabula-border bg-tabula-surface ps-9 pe-16 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-0"
                     @input="onPromptInput"
                 />
@@ -179,7 +343,7 @@ function onClose(): void {
                     data-tabula-ai-char-count
                     class="pointer-events-none absolute inset-y-0 end-0 flex items-center pe-2.5 text-[11px] tabular-nums text-tabula-muted"
                 >
-                    {{ localPrompt.length }}/{{ maxPromptLength }}
+                    {{ currentPrompt.length }}/{{ maxPromptLength }}
                 </span>
             </div>
 
@@ -194,13 +358,14 @@ function onClose(): void {
             </button>
             <button
                 v-else
-                type="submit"
+                type="button"
                 data-tabula-ai-submit
-                :disabled="localPrompt.trim() === ''"
+                :disabled="currentPrompt.trim() === ''"
                 class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                @click="onSubmit"
             >
                 <component :is="sparklesIcon" class="h-3.5 w-3.5" />
-                <span>{{ translate(props.table.schema.value, plugin.t, 'ai.submit') }}</span>
+                <span>{{ currentSubmitLabel }}</span>
             </button>
 
             <button
@@ -216,14 +381,14 @@ function onClose(): void {
 
         <div
             v-if="
-                localPrompt.trim() === '' &&
-                examplePrompts.length > 0 &&
-                props.table.ai.queryStatus.value !== 'proposal'
+                currentPrompt.trim() === '' &&
+                activeExamplePrompts.length > 0 &&
+                (activeMode === 'formula' || props.table.ai.queryStatus.value !== 'proposal')
             "
             class="mt-2 flex flex-wrap items-center gap-1.5"
         >
             <button
-                v-for="example in examplePrompts"
+                v-for="example in activeExamplePrompts"
                 :key="example"
                 type="button"
                 data-tabula-ai-example-prompt
@@ -236,14 +401,34 @@ function onClose(): void {
 
         <p
             v-if="isLoading"
+            role="status"
+            aria-busy="true"
             data-tabula-ai-loading
             class="mt-2 text-xs text-tabula-muted"
         >
-            {{ translate(props.table.schema.value, plugin.t, 'ai.loading_query') }}
+            {{ currentLoadingLabel }}
         </p>
 
         <div
-            v-if="props.table.ai.queryError.value"
+            v-if="activeMode === 'formula' && props.table.ai.formulaError.value"
+            role="alert"
+            data-tabula-ai-formula-error
+            class="mt-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-tabula-danger dark:border-rose-800/70 dark:bg-rose-950/40"
+        >
+            <p class="font-medium">
+                {{ props.table.ai.formulaError.value }}
+            </p>
+            <p
+                v-if="props.table.ai.formulaErrorDetail.value"
+                data-tabula-ai-formula-error-detail
+                class="mt-1 break-words font-mono text-[11px] opacity-90"
+            >
+                {{ props.table.ai.formulaErrorDetail.value }}
+            </p>
+        </div>
+
+        <div
+            v-if="activeMode === 'query' && props.table.ai.queryError.value"
             role="alert"
             data-tabula-ai-error
             class="mt-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-tabula-danger dark:border-rose-800/70 dark:bg-rose-950/40"
@@ -261,7 +446,11 @@ function onClose(): void {
         </div>
 
         <div
-            v-if="props.table.ai.queryStatus.value === 'proposal' && activeProposal !== null"
+            v-if="
+                activeMode === 'query' &&
+                props.table.ai.queryStatus.value === 'proposal' &&
+                activeProposal !== null
+            "
             data-tabula-ai-proposal
             class="mt-3 rounded-tabula border border-tabula-border bg-tabula-surface p-3 shadow-2xs"
             :class="props.ui?.aiProposal"
@@ -358,7 +547,7 @@ function onClose(): void {
         </div>
 
         <div
-            v-else-if="props.table.ai.queryStatus.value === 'applied'"
+            v-else-if="activeMode === 'query' && props.table.ai.queryStatus.value === 'applied'"
             data-tabula-ai-applied-banner
             class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-tabula-border bg-tabula-surface px-3 py-2 text-xs"
         >

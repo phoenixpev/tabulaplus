@@ -1739,6 +1739,20 @@ export function useServerTable<
         saveFormattingRules,
         canEditFormattingRules,
         activeViewId: activeViewId as Readonly<typeof activeViewId>,
+        saveFormulaColumn: async (payload) => {
+            const setEndpoint = liveEndpoints.value.set
+            if (!setEndpoint) {
+                return false
+            }
+            await resolvedTransport.mutateSet(setEndpoint, payload, {
+                idempotencyKey: generateIdempotencyKey(),
+            })
+            await connection.refresh({
+                forceWriteConnection: true,
+                include: ['schema', 'rows', 'summaries'],
+            })
+            return true
+        },
         pluginTranslator: pluginContext.t,
         onError: options.onError,
     })

@@ -175,7 +175,7 @@ $config->publicEmbed(
 $url = OrdersTable::signedEmbedUrl(params: ['tab' => 'completed'], ttlMinutes: 30);
 ```
 
-`TableEmbedController` (`GET {uri}/embed`) validates Laravel URL signatures and delegates to `TablePayloadSerializer::stripPayloadForEmbed()`, stripping all row/header/bulk actions, quick-create, exports, imports, and mutation endpoints while enforcing `stripSensitiveColumns` on `MaskedTextCell` columns.
+`TableEmbedController` (`GET {uri}/embed`) validates Laravel URL signatures and delegates to `TablePayloadSerializer::stripPayloadForEmbed()`, stripping all row/header/bulk actions, quick-create, exports, imports, AI & formula surfaces (`endpoints.ai_*`, `schema.ai`, `schema.formulas`, `capabilities.ai_*`, `capabilities.formula_columns_manage`), and mutation endpoints while enforcing `stripSensitiveColumns` on `MaskedTextCell` columns.
 
 ### Full-Payload Response Cache (`TableConfig::cache()`)
 
@@ -192,7 +192,7 @@ OrdersTable::flushCache();
 
 ## Schema-Constrained AI Assistant (`TableConfig::ai()`)
 
-Opt in per table via `$config->ai()` and a configured `Tabula\Contracts\TableAiDriver` (`config('tabula.ai.driver')`, defaulting to `'null'`; built-in drivers include `'null'`, `'array'`, and opt-in `'gemini'`). Tabula never executes LLM-generated SQL: the AI driver receives only an actor-authorized, sensitivity-stripped schema or aggregate snapshot, and every proposed state change requires explicit human confirmation:
+Opt in per table via `$config->ai()` and a configured `Tabula\Contracts\TableAiDriver` (`config('tabula.ai.driver')`, defaulting to `'null'`; built-in drivers include `'null'`, `'array'`, and opt-in `'gemini'`, with `GeminiAiDriver` and `ArrayFakeAiDriver` also implementing the segregated `Tabula\Contracts\TableAiFormulaDriver` interface for formula authoring). Tabula never executes LLM-generated SQL or `eval()`: the AI driver receives only an actor-authorized, sensitivity-stripped schema or aggregate snapshot, and every proposed state change or formula requires explicit human confirmation:
 
 ### Built-In `gemini` Driver (`GeminiAiDriver`)
 
@@ -237,6 +237,10 @@ $config->ai(static function (AiConfig $ai): void {
         ->summarize(true)
         ->importAssist(true)
         ->conditionalFormatting(true) // opt-in; requires FEAT-06 conditional formatting enabled on TableConfig
+        ->formulaColumns(true) // requires formula-columns config (FEAT-08 or ProvidesFormulaBridgeConfig) + authorization
+        ->formulaExamplePrompts(['Unit price from amount divided by quantity'])
+        ->maxFormulaPreviewRows(5) // clamped 1..10; defaults to config('tabula.ai.formula_preview_rows', 5)
+        ->authorizeFormulaColumns(fn (Request $req): bool => $req->user()?->can('manageFormulas') === true)
         ->mergeMode('merge') // 'merge' (default) or 'replace'
         ->formattingMergeMode('merge') // 'merge' (default) or 'replace'
         ->examplePrompts([
@@ -264,6 +268,7 @@ $config->ai(static function (AiConfig $ai): void {
 - **Aggregate executive summary (`POST {uri}/ai/summarize`):** Runs `TableQueryEngine` for counts, summaries, grouped subtotals, charts, and tab counts into `AiAggregateSnapshot` (sending zero raw rows unless `allowRowSample(true, maxRows: 5)` and optional `redactSampleRow()` are opted in). `<TableAiSummaryDrawer>` renders the headline, bullets, privacy badge, severity-tagged anomalies (`info` | `warning` | `critical`), and clickable `suggested_follow_ups` that pre-fill `<TableAiAssistantBar>`.
 - **Smart import mapping (`POST {uri}/ai/import-assist`):** Analyzes uploaded CSV/XLSX headers against `ImportColumn` definitions (without sending cell values unless `allowImportSampleValues(true)` is opted in). Inside `<TableImportModal>`, `<TableAiImportSuggestions>` displays confidence-scored header mappings, normalization hints (`trim`, `lowercase`, `uppercase`, `date_format`, `currency_strip`, `boolean_map`, `enum_map`, `custom`), and one-click application to the column mapping state.
 - **AI conditional formatting rule authoring (`POST {uri}/ai/conditional-formatting`):** Strictly double-gated via `ConditionalFormattingBridge` on both FEAT-06 table conditional formatting (`allowsConditionalFormatting()` + `canManageConditionalFormatting()`, plus `AiFormattingFieldResolver` and `AiFormattingRuleSanitizer`) and `AiConfig::conditionalFormatting(true)` + `PolicyResolver::authorizeAi($aiConfig, 'conditional_formatting', ...)`. `AiFormattingSchemaBuilder` builds an Octane-safe, `MaskedTextCell`-stripped `AiFormattingSchema` with **zero row data** sent to the LLM (ignoring `allowRowSample()`). Custom drivers opt in by implementing the additive `Tabula\Contracts\ConditionalFormattingAiDriver` sub-interface (preserving 100% BC on `TableAiDriver`, returning HTTP `503` `unsupported_capability` otherwise); `GeminiAiDriver` implements it using Draft 2020-12 `toOutputJsonSchema()` with unrolled depth bounds. `AiFormattingProposalValidator` rejects prototype-pollution keys, normalizes rule IDs/operator aliases/scopes/text, and validates every candidate rule through `AiFormattingRuleSanitizer::validateOrFail()`, emitting non-oracle `dropped_rules` diagnostics (or HTTP `422 ai_proposal_empty` when zero rules survive).
+- **Safe formula column authoring (`POST {uri}/ai/formula`):** Active only under dual authorization (both table formula-management config/permission via FEAT-08 or a `Tabula\Contracts\ProvidesFormulaBridgeConfig` plugin AND `AiConfig::formulaColumns(true)` + `PolicyResolver::authorizeAi(..., 'formula_columns', ...)`, falling back to the `aiFormulaColumns` policy ability). `AiSchemaSanitizer` sends strictly allowlisted reference column metadata (never raw rows, `MaskedTextCell`, hidden, sensitive, existing formula columns, or `AiConfig::excludeColumns()` entries) via Draft 2020-12 `AiTableSchema::toFormulaOutputJsonSchema()`. `AiFormulaProposalValidator` parses expressions without `eval()` via `SafeFormulaEngine`, rejects disallowed functions or unknown/sensitive column references with a uniform non-oracle `422` (`ai_formula_invalid`), evaluates `preview_rows` locally via `AiFormulaPreviewEvaluator`, and hands off persistence only when the user explicitly clicks **Save** (`POST {uri}/set` `save_formula_column`).
 
 > **Security, Events & Testing:** See [AI Assistant Privacy & Proposal Validation](09-security-datasources-cli-and-testing.md#ai-assistant-privacy--proposal-validation) and [Testing AI Tables (`Tabula::fakeAi()`)](09-security-datasources-cli-and-testing.md#testing-ai-tables-tabulafakeai).
 

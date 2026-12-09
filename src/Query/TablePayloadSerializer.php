@@ -17,6 +17,7 @@ use Tabula\Actions\ActionGroup;
 use Tabula\Actions\SelectionConfig;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\ConditionalFormattingBridge;
+use Tabula\Ai\Formulas\AiFormulaBridge;
 use Tabula\Broadcasting\TableBroadcastHelper;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
@@ -28,6 +29,7 @@ use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
 use Tabula\Components\RowComponent;
+use Tabula\Contracts\ProvidesFormulaBridgeConfig;
 use Tabula\Contracts\RowKeyEncoder;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Enums\ActionType;
@@ -482,6 +484,10 @@ final class TablePayloadSerializer
             $schema['command_palette'] = false;
             $schema['ai'] = null;
 
+            if (array_key_exists('formulas', $schema)) {
+                $schema['formulas'] = null;
+            }
+
             if (is_array($schema['row_component'] ?? null)) {
                 $schema['row_component']['interactions'] = [];
             }
@@ -536,7 +542,12 @@ final class TablePayloadSerializer
                     'ai_summarize' => false,
                     'ai_import_assist' => false,
                     'ai_conditional_formatting' => false,
+                    'ai_formula_columns' => false,
                 ]);
+
+                if (array_key_exists('formula_columns_manage', $schema['capabilities'])) {
+                    $schema['capabilities']['formula_columns_manage'] = false;
+                }
             }
 
             $payload['schema'] = $schema;
@@ -704,6 +715,7 @@ final class TablePayloadSerializer
             'ai_summarize' => null,
             'ai_import_assist' => null,
             'ai_conditional_formatting' => null,
+            'ai_formula' => null,
         ];
 
         return $payload;
@@ -935,11 +947,30 @@ final class TablePayloadSerializer
         $aiSummarizeEnabled = false;
         $aiImportAssistEnabled = false;
         $aiConditionalFormattingEnabled = false;
+        $aiFormulaEnabled = false;
         $aiSchema = null;
 
         $formattingBridge = $this->formattingBridge ?? new ConditionalFormattingBridge;
         $conditionalFormattingEnabled = $formattingBridge->isFeaturePresent()
             && $formattingBridge->allowsConditionalFormatting($config);
+
+        $formulaBridgeConfig = null;
+        $hasNativeFormula = method_exists($builder, 'formulaColumnsConfig') || method_exists($config, 'getFormulaColumnsConfig');
+        $hasPluginBridge = false;
+
+        if (! $hasNativeFormula) {
+            foreach ($config->getPlugins() as $plugin) {
+                if ($plugin instanceof ProvidesFormulaBridgeConfig) {
+                    $hasPluginBridge = true;
+
+                    break;
+                }
+            }
+        }
+
+        if ($hasNativeFormula || $hasPluginBridge) {
+            $formulaBridgeConfig = Container::getInstance()->make(AiFormulaBridge::class)->resolveConfig($table, $config, $request);
+        }
 
         if ($aiConfig instanceof AiConfig) {
             $aiQueryEnabled = $aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
@@ -949,8 +980,12 @@ final class TablePayloadSerializer
                 && $formattingBridge->canManageConditionalFormatting($config, $request)
                 && $aiConfig->allowsConditionalFormatting()
                 && PolicyResolver::authorizeAi($aiConfig, 'conditional_formatting', $table, $config, $request);
+            $aiFormulaEnabled = $formulaBridgeConfig !== null
+                && $formulaBridgeConfig->authorizedToManage
+                && $aiConfig->allowsFormulaColumns()
+                && PolicyResolver::authorizeAi($aiConfig, 'formula_columns', $table, $config, $request);
 
-            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled || $aiConditionalFormattingEnabled) {
+            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled || $aiConditionalFormattingEnabled || $aiFormulaEnabled) {
                 $aiSchema = [
                     'query' => $aiQueryEnabled,
                     'summarize' => $aiSummarizeEnabled,
@@ -963,6 +998,11 @@ final class TablePayloadSerializer
                     'formatting_example_prompts' => $aiConditionalFormattingEnabled ? $aiConfig->getFormattingExamplePrompts() : [],
                     'allow_row_sample' => $aiConfig->allowsRowSample(),
                 ];
+
+                if ($aiFormulaEnabled) {
+                    $aiSchema['formula_columns'] = true;
+                    $aiSchema['formula_example_prompts'] = $aiConfig->getFormulaExamplePrompts();
+                }
             }
         }
 
@@ -1085,6 +1125,8 @@ final class TablePayloadSerializer
                 'ai_summarize' => $aiSummarizeEnabled,
                 'ai_import_assist' => $aiImportAssistEnabled,
                 'ai_conditional_formatting' => $aiConditionalFormattingEnabled,
+                'ai_formula_columns' => $aiFormulaEnabled,
+                ...($formulaBridgeConfig !== null ? ['formula_columns_manage' => $formulaBridgeConfig->authorizedToManage] : []),
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',

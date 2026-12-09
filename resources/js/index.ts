@@ -156,3 +156,9 @@ export const TableAiFormattingPrompt = defineAsyncComponent(
 export const TableAiFormattingPreviewBanner = defineAsyncComponent(
     () => import('@tabula/components/TableAiFormattingPreviewBanner.vue'),
 )
+export const TableAiFormulaPrompt = defineAsyncComponent(
+    () => import('@tabula/components/TableAiFormulaPrompt.vue'),
+)
+export const TableAiFormulaModal = defineAsyncComponent(
+    () => import('@tabula/components/TableAiFormulaModal.vue'),
+)

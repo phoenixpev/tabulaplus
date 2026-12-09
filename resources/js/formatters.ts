@@ -325,6 +325,23 @@ const DEFAULT_I18N: Record<string, string> = {
     'ai.loading_query': 'Translating request...',
     'ai.loading_summary': 'Summarizing aggregates...',
     'ai.loading_import': 'Analyzing import headers...',
+    'ai.mode_query': 'Filter & Sort',
+    'ai.mode_formula': 'Add Formula',
+    'ai.formula_label': 'AI Formula',
+    'ai.formula_placeholder': 'Describe a calculated column, e.g. average price per item in USD...',
+    'ai.formula_generate': 'Generate with AI',
+    'ai.formula_refine': 'Refine with AI',
+    'ai.formula_refine_placeholder': 'Ask AI to adjust this formula (e.g., round to 0 decimals, format as EUR)...',
+    'ai.formula_modal_title': 'Review AI Formula Column',
+    'ai.formula_explanation': 'AI Explanation',
+    'ai.formula_preview': 'Sample Row Preview',
+    'ai.formula_preview_empty': 'No rows on the current page to preview.',
+    'ai.formula_ready_announcement': 'AI proposed formula ready for review',
+    'ai.formula_manually_modified': 'Expression modified manually after AI generation',
+    'ai.formula_sql_disabled': 'SQL sorting unavailable for this formula',
+    'ai.loading_formula': 'Generating formula...',
+    'ai.no_referenceable_columns': 'No columns on this table can be referenced in formulas.',
+    'ai.formula_invalid': 'The suggested formula is invalid or references an unavailable column.',
 }
 
 export function getCachedNumberFormatter(

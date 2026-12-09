@@ -183,6 +183,7 @@ final class TableRouteRegistry
                 'ai.summarize' => 'ai_summarize',
                 'ai.import_assist' => 'ai_import_assist',
                 'ai.conditional_formatting' => 'ai_conditional_formatting',
+                'ai.formula' => 'ai_formula',
                 'scoped.get' => 'scoped',
                 default => $capability,
             };
@@ -210,6 +211,7 @@ final class TableRouteRegistry
             'ai_summarize' => $aiUrls['ai_summarize'],
             'ai_import_assist' => $aiUrls['ai_import_assist'],
             'ai_conditional_formatting' => $aiUrls['ai_conditional_formatting'],
+            'ai_formula' => $aiUrls['ai_formula'],
         ];
     }
 
@@ -254,6 +256,7 @@ final class TableRouteRegistry
                 'ai.summarize' => 'ai_summarize',
                 'ai.import_assist' => 'ai_import_assist',
                 'ai.conditional_formatting' => 'ai_conditional_formatting',
+                'ai.formula' => 'ai_formula',
                 default => $short,
             };
 
@@ -283,13 +286,14 @@ final class TableRouteRegistry
             'ai_summarize' => $aiUrls['ai_summarize'],
             'ai_import_assist' => $aiUrls['ai_import_assist'],
             'ai_conditional_formatting' => $aiUrls['ai_conditional_formatting'],
+            'ai_formula' => $aiUrls['ai_formula'],
         ];
     }
 
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, string>  $urls
-     * @return array{ai_query: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_conditional_formatting: string|null}
+     * @return array{ai_query: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_conditional_formatting: string|null, ai_formula: string|null}
      */
     private function resolveAiEndpointUrls(
         AbstractTable $table,
@@ -305,6 +309,7 @@ final class TableRouteRegistry
                 'ai_summarize' => null,
                 'ai_import_assist' => null,
                 'ai_conditional_formatting' => null,
+                'ai_formula' => null,
             ];
         }
 
@@ -328,11 +333,16 @@ final class TableRouteRegistry
             && $aiConfig->allowsConditionalFormatting()
             && PolicyResolver::authorizeAi($aiConfig, 'conditional_formatting', $table, $config, $request);
 
+        $canFormula = isset($urls['ai_formula'])
+            && $aiConfig->allowsFormulaColumns()
+            && PolicyResolver::authorizeAi($aiConfig, 'formula_columns', $table, $config, $request);
+
         return [
             'ai_query' => $canQuery ? $urls['ai_query'] : null,
             'ai_summarize' => $canSummarize ? $urls['ai_summarize'] : null,
             'ai_import_assist' => $canImportAssist ? $urls['ai_import_assist'] : null,
             'ai_conditional_formatting' => $canConditionalFormatting ? $urls['ai_conditional_formatting'] : null,
+            'ai_formula' => $canFormula ? $urls['ai_formula'] : null,
         ];
     }
 
