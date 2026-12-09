@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { translate } from '../formatters'
-import { TableHttpError } from '../transports/types'
+import { TableHttpError, generateIdempotencyKey } from '../transports/types'
 import { buildInitialFieldValues, isActionFieldRequired, isActionFieldVisible } from '../utils/actionFields'
 import {
     cleanFilterMap,
@@ -15,6 +15,7 @@ import type {
     AiAssistantMode,
     AiAsyncStatus,
     AiBatchEditStatus,
+    AiFormattingStatus,
     AiQueryStatus,
     UseTableAiOptions,
     UseTableAiReturn,
@@ -29,6 +30,11 @@ import type {
     AiActionProposeRequestPayload,
     AiBatchEditRequestPayload,
     AiBatchEditStagingResponse,
+    AiFormattingProposalResponse,
+    AiFormattingRequestPayload,
+    AiFormulaExistingDraft,
+    AiFormulaProposalResponse,
+    AiFormulaRequestPayload,
     AiImportAssistRequestPayload,
     AiImportAssistResponse,
     AiProposedChip,
@@ -37,6 +43,9 @@ import type {
     AiQueryRequestPayload,
     AiSummaryRequestPayload,
     AiSummaryResponse,
+    ConditionalFormattingRule,
+    FormulaSaveSetPayload,
+    SaveFormulaProposalInput,
 } from '../types/wire'
 
 const GENERIC_HTTP_STATUS_MESSAGES = new Set([
@@ -145,6 +154,12 @@ const AI_ACTION_ERROR_TRANSLATIONS: Record<string, string> = {
     affected_items_capped: 'ai.actions.errors.affected_items_capped',
     preview_stale: 'ai.actions.errors.preview_stale',
     row_locked: 'ai.actions.errors.row_locked',
+}
+
+function cloneFormattingRules(
+    rules: readonly ConditionalFormattingRule[],
+): ConditionalFormattingRule[] {
+    return JSON.parse(JSON.stringify(rules)) as ConditionalFormattingRule[]
 }
 
 function buildAppliedPatch(
@@ -323,19 +338,41 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const batchEditErrorDetail = shallowRef<string | null>(null)
     const batchEditPreservedManualCount = shallowRef(0)
 
+    const formattingStatus = shallowRef<AiFormattingStatus>('idle')
+    const formattingPrompt = shallowRef('')
+    const formattingProposal = shallowRef<AiFormattingProposalResponse | null>(null)
+    const excludedFormattingRuleIds = shallowRef<ReadonlySet<string>>(new Set())
+    const previousFormattingRulesSnapshot = shallowRef<readonly ConditionalFormattingRule[] | null>(
+        null,
+    )
+    const lastFormattingExplanation = shallowRef<string | null>(null)
+    const formattingError = shallowRef<string | null>(null)
+    const formattingErrorDetail = shallowRef<string | null>(null)
+
+    const formulaStatus = shallowRef<AiAsyncStatus>('idle')
+    const formulaProposal = shallowRef<AiFormulaProposalResponse | null>(null)
+    const formulaError = shallowRef<string | null>(null)
+    const formulaErrorDetail = shallowRef<string | null>(null)
+
     let lastProposalMergeMode: 'merge' | 'replace' | null = null
+    let lastFormattingMergeMode: 'merge' | 'replace' | null = null
     let queryController: AbortController | null = null
     let summaryController: AbortController | null = null
     let importController: AbortController | null = null
     let actionProposeController: AbortController | null = null
     let actionItemsController: AbortController | null = null
     let batchEditController: AbortController | null = null
+    let formattingController: AbortController | null = null
+    let formulaController: AbortController | null = null
     let querySeq = 0
     let summarySeq = 0
     let importSeq = 0
     let actionProposeSeq = 0
     let actionItemsSeq = 0
     let batchEditSeq = 0
+    let formattingSeq = 0
+    let formattingEpoch = 0
+    let formulaSeq = 0
     let lastProposedQueryState: NonPaginatedTableQueryState | null = null
     let lastProposedSelection: {
         keys: readonly string[]
@@ -420,16 +457,63 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         )
     })
 
+    const canFormatRules = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            s.capabilities.conditional_formatting &&
+                s.capabilities.ai_conditional_formatting &&
+                s.ai?.conditional_formatting &&
+                options.endpoints.value.ai_conditional_formatting &&
+                (options.canEditFormattingRules?.value ?? false),
+        )
+    })
+
+    const formattingPreviewRules = computed<readonly ConditionalFormattingRule[]>(() => {
+        const currentProposal = formattingProposal.value
+        if (!currentProposal) {
+            return []
+        }
+        const excluded = excludedFormattingRuleIds.value
+        const included = currentProposal.proposed_rules.filter((rule) => !excluded.has(rule.id))
+        const mergeMode =
+            currentProposal.merge_mode ??
+            lastFormattingMergeMode ??
+            options.schema.value.ai?.formatting_merge_mode ??
+            'merge'
+        const base =
+            mergeMode === 'merge'
+                ? cloneFormattingRules(options.getFormattingRules?.() ?? [])
+                : []
+        const combined = [...base, ...cloneFormattingRules(included)]
+        return combined.map((rule, index) => ({
+            ...rule,
+            priority: index,
+        }))
+    })
+
+    const canAuthorFormula = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            s.ai !== null &&
+                s.ai !== undefined &&
+                s.ai.formula_columns !== false &&
+                s.capabilities.ai_formula_columns &&
+                options.endpoints.value.ai_formula,
+        )
+    })
+
     function isModeEnabled(mode: AiAssistantMode): boolean {
         if (mode === 'query') return canQuery.value
         if (mode === 'action') return canProposeAction.value
-        return canBatchEdit.value
+        if (mode === 'batch_edits') return canBatchEdit.value
+        return canAuthorFormula.value
     }
 
     function resolveFallbackMode(): AiAssistantMode {
         if (canQuery.value) return 'query'
         if (canProposeAction.value) return 'action'
         if (canBatchEdit.value) return 'batch_edits'
+        if (canAuthorFormula.value) return 'formula'
         return 'query'
     }
 
@@ -443,7 +527,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     }
 
     watch(
-        [canQuery, canProposeAction, canBatchEdit],
+        [canQuery, canProposeAction, canBatchEdit, canAuthorFormula],
         () => {
             if (!isModeEnabled(assistantMode.value)) {
                 assistantMode.value = resolveFallbackMode()
@@ -577,7 +661,10 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         return true
     })
 
-    function formatAiError(err: unknown, context: AiAssistantMode = 'query'): string {
+    function formatAiError(
+        err: unknown,
+        contextOrEmptyKey: AiAssistantMode | string = 'query',
+    ): string {
         const s = options.schema.value
         const t = options.pluginTranslator
 
@@ -602,17 +689,32 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             }
 
             if (err.code === 'ai_proposal_empty') {
-                return translate(
-                    s,
-                    t,
-                    context === 'action' ? 'ai.actions.errors.ai_proposal_empty' : 'ai.proposal_empty',
-                )
+                if (contextOrEmptyKey === 'action') {
+                    return translate(s, t, 'ai.actions.errors.ai_proposal_empty')
+                }
+                if (contextOrEmptyKey === 'ai.formatting.proposal_empty') {
+                    const translated = translate(s, t, 'ai.formatting.proposal_empty')
+                    if (translated === 'ai.formatting.proposal_empty') {
+                        return 'Could not translate your prompt into valid conditional formatting rules.'
+                    }
+                    return translated
+                }
+                if (contextOrEmptyKey.includes('.')) {
+                    return translate(s, t, contextOrEmptyKey)
+                }
+                return translate(s, t, 'ai.proposal_empty')
             }
             if (err.code === 'ai_no_editable_columns') {
                 return translate(s, t, 'ai.no_editable_columns')
             }
             if (err.code === 'ai_batch_edit_target_required') {
                 return translate(s, t, 'ai.batch_edit_target_required')
+            }
+            if (err.code === 'no_referenceable_columns') {
+                return translate(s, t, 'ai.no_referenceable_columns')
+            }
+            if (err.code === 'ai_formula_invalid') {
+                return translate(s, t, 'ai.formula_invalid')
             }
             if (err.status === 429 || err.code === 'ai_rate_limited') {
                 return translate(s, t, 'ai.rate_limited')
@@ -682,6 +784,22 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         if (batchEditController !== null) {
             batchEditController.abort()
             batchEditController = null
+        }
+    }
+
+    function abortFormattingRequest(): void {
+        formattingSeq++
+        if (formattingController !== null) {
+            formattingController.abort()
+            formattingController = null
+        }
+    }
+
+    function abortFormulaRequest(): void {
+        formulaSeq++
+        if (formulaController !== null) {
+            formulaController.abort()
+            formulaController = null
         }
     }
 
@@ -1233,6 +1351,339 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         batchEditStatus.value = 'idle'
     }
 
+    function setFormattingPrompt(value: string): void {
+        formattingPrompt.value = value
+    }
+
+    function clearFormattingDraftState(keepUndoSnapshot = false): void {
+        formattingProposal.value = null
+        excludedFormattingRuleIds.value = new Set()
+        formattingError.value = null
+        formattingErrorDetail.value = null
+        if (!keepUndoSnapshot) {
+            previousFormattingRulesSnapshot.value = null
+            lastFormattingExplanation.value = null
+        }
+        options.setDraftFormattingRules?.(null)
+    }
+
+    function resetFormattingState(): void {
+        formattingEpoch++
+        abortFormattingRequest()
+        lastFormattingMergeMode = null
+        clearFormattingDraftState(false)
+        formattingStatus.value = 'idle'
+    }
+
+    async function submitAiFormatting(
+        rawPrompt: string,
+        requestOptions?: { mergeMode?: 'merge' | 'replace' | undefined },
+    ): Promise<AiFormattingProposalResponse | null> {
+        formattingPrompt.value = rawPrompt
+        const trimmed = rawPrompt.trim()
+        const endpoint = options.endpoints.value.ai_conditional_formatting
+        if (trimmed === '' || !canFormatRules.value || !endpoint) {
+            return null
+        }
+
+        abortFormattingRequest()
+        const seq = formattingSeq
+        const controller = new AbortController()
+        formattingController = controller
+
+        const mergeMode =
+            requestOptions?.mergeMode ??
+            options.schema.value.ai?.formatting_merge_mode ??
+            'merge'
+        lastFormattingMergeMode = mergeMode
+
+        formattingStatus.value = 'loading'
+        formattingError.value = null
+        formattingErrorDetail.value = null
+        excludedFormattingRuleIds.value = new Set()
+
+        const existingRules = cloneFormattingRules(options.getFormattingRules?.() ?? [])
+        const body: AiFormattingRequestPayload = {
+            prompt: trimmed,
+            merge_mode: mergeMode,
+            existing_rules: existingRules,
+        }
+
+        try {
+            const response = await options.httpClient.request<AiFormattingProposalResponse>({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            if (seq !== formattingSeq || controller.signal.aborted) {
+                return null
+            }
+
+            formattingController = null
+            if (!canFormatRules.value) {
+                clearFormattingDraftState()
+                formattingStatus.value = 'idle'
+                return null
+            }
+
+            formattingProposal.value = response.data
+            excludedFormattingRuleIds.value = new Set()
+            formattingError.value = null
+            formattingErrorDetail.value = null
+            formattingStatus.value = 'preview'
+            options.setDraftFormattingRules?.(formattingPreviewRules.value)
+            return response.data
+        } catch (err) {
+            if (isAbortError(err) || seq !== formattingSeq || controller.signal.aborted) {
+                return null
+            }
+
+            formattingController = null
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err, 'ai.formatting.proposal_empty')
+            formattingProposal.value = null
+            excludedFormattingRuleIds.value = new Set()
+            options.setDraftFormattingRules?.(null)
+            formattingError.value = primaryMessage
+            formattingErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            formattingStatus.value = 'error'
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    function toggleProposedFormattingRule(ruleId: string): void {
+        const next = new Set(excludedFormattingRuleIds.value)
+        if (next.has(ruleId)) {
+            next.delete(ruleId)
+        } else {
+            next.add(ruleId)
+        }
+        excludedFormattingRuleIds.value = next
+        if (formattingProposal.value !== null) {
+            options.setDraftFormattingRules?.(formattingPreviewRules.value)
+        }
+    }
+
+    async function saveAiFormattingProposal(): Promise<boolean> {
+        const currentProposal = formattingProposal.value
+        if (!currentProposal || !options.saveFormattingRules || !canFormatRules.value) {
+            return false
+        }
+
+        const committedSnapshot = cloneFormattingRules(options.getFormattingRules?.() ?? [])
+        const rulesToSave = cloneFormattingRules(formattingPreviewRules.value)
+        const priorUndoSnapshot = previousFormattingRulesSnapshot.value
+        const epoch = formattingEpoch
+
+        formattingStatus.value = 'saving'
+        formattingError.value = null
+        formattingErrorDetail.value = null
+
+        try {
+            await options.saveFormattingRules(rulesToSave)
+            if (epoch !== formattingEpoch) {
+                return false
+            }
+            previousFormattingRulesSnapshot.value = committedSnapshot
+            lastFormattingExplanation.value = currentProposal.explanation
+            formattingProposal.value = null
+            excludedFormattingRuleIds.value = new Set()
+            options.setDraftFormattingRules?.(null)
+            formattingError.value = null
+            formattingErrorDetail.value = null
+            formattingStatus.value = 'saved'
+            return true
+        } catch (err) {
+            if (epoch !== formattingEpoch) {
+                return false
+            }
+            previousFormattingRulesSnapshot.value = priorUndoSnapshot
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err, 'ai.formatting.proposal_empty')
+            formattingError.value = primaryMessage
+            formattingErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            formattingStatus.value = 'preview'
+            options.onError?.(errObj)
+            return false
+        }
+    }
+
+    function discardAiFormattingProposal(): void {
+        abortFormattingRequest()
+        clearFormattingDraftState(true)
+        formattingStatus.value =
+            previousFormattingRulesSnapshot.value !== null ? 'saved' : 'idle'
+    }
+
+    async function undoLastAiFormatting(): Promise<boolean> {
+        const snapshot = previousFormattingRulesSnapshot.value
+        if (!snapshot || !options.saveFormattingRules || !canFormatRules.value) {
+            return false
+        }
+
+        const restored = cloneFormattingRules(snapshot)
+        const epoch = formattingEpoch
+        formattingStatus.value = 'saving'
+        formattingError.value = null
+        formattingErrorDetail.value = null
+
+        try {
+            await options.saveFormattingRules(restored)
+            if (epoch !== formattingEpoch) {
+                return false
+            }
+            clearFormattingDraftState(false)
+            formattingStatus.value = 'idle'
+            return true
+        } catch (err) {
+            if (epoch !== formattingEpoch) {
+                return false
+            }
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err, 'ai.formatting.proposal_empty')
+            formattingError.value = primaryMessage
+            formattingErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            formattingStatus.value = 'saved'
+            options.onError?.(errObj)
+            return false
+        }
+    }
+
+    watch(canFormatRules, (allowed) => {
+        if (!allowed) {
+            resetFormattingState()
+        }
+    })
+
+    if (options.activeViewId) {
+        watch(
+            options.activeViewId,
+            (nextViewId, prevViewId) => {
+                if (nextViewId !== prevViewId) {
+                    resetFormattingState()
+                }
+            },
+            { flush: 'sync' },
+        )
+    }
+
+    async function authorFormula(
+        rawPrompt: string,
+        requestOptions?: { existingFormula?: AiFormulaExistingDraft | null | undefined },
+    ): Promise<AiFormulaProposalResponse | null> {
+        const trimmed = rawPrompt.trim()
+        const endpoint = options.endpoints.value.ai_formula
+        if (trimmed === '' || !canAuthorFormula.value || !endpoint) {
+            return null
+        }
+
+        abortFormulaRequest()
+        const seq = formulaSeq
+        const controller = new AbortController()
+        formulaController = controller
+
+        formulaStatus.value = 'loading'
+        formulaError.value = null
+        formulaErrorDetail.value = null
+
+        const currentState = options.queryState.value
+        const body: AiFormulaRequestPayload = {
+            prompt: trimmed,
+            state: {
+                ...toNonPaginatedQueryState(currentState),
+                page: currentState.page,
+                per_page: currentState.per_page,
+            },
+            ...(requestOptions?.existingFormula !== undefined
+                ? { existing_formula: requestOptions.existingFormula }
+                : {}),
+        }
+
+        try {
+            const response = await options.httpClient.request<AiFormulaProposalResponse>({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            if (seq !== formulaSeq || controller.signal.aborted) {
+                return null
+            }
+
+            formulaController = null
+            formulaProposal.value = response.data
+            formulaError.value = null
+            formulaErrorDetail.value = null
+            formulaStatus.value = 'ready'
+            return response.data
+        } catch (err) {
+            if (isAbortError(err) || seq !== formulaSeq || controller.signal.aborted) {
+                return null
+            }
+
+            formulaController = null
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err)
+            formulaError.value = primaryMessage
+            formulaErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            formulaStatus.value = 'error'
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    function clearFormulaProposal(): void {
+        abortFormulaRequest()
+        formulaProposal.value = null
+        formulaError.value = null
+        formulaErrorDetail.value = null
+        formulaStatus.value = 'idle'
+    }
+
+    async function saveFormulaProposal(input: SaveFormulaProposalInput): Promise<boolean> {
+        const normalized: FormulaSaveSetPayload =
+            'operation' in input && input.operation !== undefined
+                ? input
+                : {
+                      ...input,
+                      operation: 'save_formula_column',
+                  }
+
+        formulaError.value = null
+        formulaErrorDetail.value = null
+
+        try {
+            if (options.saveFormulaColumn) {
+                const saved = await options.saveFormulaColumn(normalized)
+                return saved !== false
+            }
+
+            const setEndpoint = options.endpoints.value.set
+            if (!setEndpoint) {
+                return false
+            }
+
+            await options.httpClient.request({
+                url: setEndpoint,
+                method: 'POST',
+                body: normalized,
+                idempotencyKey: generateIdempotencyKey(),
+            })
+            return true
+        } catch (err) {
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err)
+            formulaError.value = primaryMessage
+            formulaErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            options.onError?.(errObj)
+            return false
+        }
+    }
+
     function cancelAiRequests(): void {
         abortQueryRequest()
         abortSummaryRequest()
@@ -1240,6 +1691,8 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         abortActionProposeRequest()
         abortActionItemsRequest()
         abortBatchEditRequest()
+        abortFormattingRequest()
+        abortFormulaRequest()
 
         if (queryStatus.value === 'loading') {
             queryStatus.value =
@@ -1264,6 +1717,17 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         }
         if (batchEditStatus.value === 'loading') {
             batchEditStatus.value = batchEditResult.value !== null ? 'staged' : 'idle'
+        }
+        if (formattingStatus.value === 'loading') {
+            formattingStatus.value =
+                formattingProposal.value !== null
+                    ? 'preview'
+                    : previousFormattingRulesSnapshot.value !== null
+                      ? 'saved'
+                      : 'idle'
+        }
+        if (formulaStatus.value === 'loading') {
+            formulaStatus.value = formulaProposal.value !== null ? 'ready' : 'idle'
         }
     }
 
@@ -1757,6 +2221,8 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         canProposeAction,
         canProposeBulkAction,
         canBatchEdit,
+        canFormatRules,
+        canAuthorFormula,
         assistantMode,
         setAssistantMode,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
@@ -1796,6 +2262,23 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         batchEditError: batchEditError as Readonly<Ref<string | null>>,
         batchEditErrorDetail: batchEditErrorDetail as Readonly<Ref<string | null>>,
         batchEditPreservedManualCount: batchEditPreservedManualCount as Readonly<Ref<number>>,
+        formattingStatus: formattingStatus as Readonly<Ref<AiFormattingStatus>>,
+        formattingPrompt: formattingPrompt as Readonly<Ref<string>>,
+        formattingProposal: formattingProposal as Readonly<Ref<AiFormattingProposalResponse | null>>,
+        excludedFormattingRuleIds:
+            excludedFormattingRuleIds as Readonly<Ref<ReadonlySet<string>>>,
+        formattingPreviewRules,
+        previousFormattingRulesSnapshot:
+            previousFormattingRulesSnapshot as Readonly<
+                Ref<readonly ConditionalFormattingRule[] | null>
+            >,
+        lastFormattingExplanation: lastFormattingExplanation as Readonly<Ref<string | null>>,
+        formattingError: formattingError as Readonly<Ref<string | null>>,
+        formattingErrorDetail: formattingErrorDetail as Readonly<Ref<string | null>>,
+        formulaStatus: formulaStatus as Readonly<Ref<AiAsyncStatus>>,
+        formulaProposal: formulaProposal as Readonly<Ref<AiFormulaProposalResponse | null>>,
+        formulaError: formulaError as Readonly<Ref<string | null>>,
+        formulaErrorDetail: formulaErrorDetail as Readonly<Ref<string | null>>,
         setPrompt,
         submitAiQuery,
         toggleProposalChip,
@@ -1820,6 +2303,16 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         requestAiBatchEdits,
         applyBatchEditTargetFilter,
         clearAiBatchEdit,
+        setFormattingPrompt,
+        submitAiFormatting,
+        toggleProposedFormattingRule,
+        saveAiFormattingProposal,
+        discardAiFormattingProposal,
+        undoLastAiFormatting,
+        resetFormattingState,
+        authorFormula,
+        clearFormulaProposal,
+        saveFormulaProposal,
         cancelAiRequests,
     }
 }

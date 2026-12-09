@@ -34,6 +34,10 @@ class AiConfig
 
     protected bool $requireBatchEditTarget = false;
 
+    protected bool $conditionalFormatting = false;
+
+    protected bool $formulaColumns = false;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -60,6 +64,10 @@ class AiConfig
     protected bool $requireTypedConfirmForDanger = true;
 
     protected bool|Closure|null $authorizeBatchEdits = null;
+
+    protected bool|Closure|null $authorizeConditionalFormatting = null;
+
+    protected bool|Closure|null $authorizeFormulaColumns = null;
 
     protected ?string $throttle = null;
 
@@ -102,11 +110,21 @@ class AiConfig
 
     protected string $mergeMode = 'merge';
 
+    protected string $formattingMergeMode = 'merge';
+
     /** @var list<string> */
     protected array $examplePrompts = [];
 
     /** @var list<string> */
     protected array $batchEditExamplePrompts = [];
+
+    /** @var list<string> */
+    protected array $formattingExamplePrompts = [];
+
+    protected int $maxFormulaPreviewRows = 5;
+
+    /** @var list<string> */
+    protected array $formulaExamplePrompts = [];
 
     protected ?string $systemContext = null;
 
@@ -170,6 +188,11 @@ class AiConfig
 
             $requireTypedDanger = $repo->get('tabula.ai.actions.require_typed_confirm_for_danger', true);
             $this->requireTypedConfirmForDanger = (bool) $requireTypedDanger;
+
+            $formulaPreviewRows = $repo->get('tabula.ai.formula_preview_rows', 5);
+            if (is_numeric($formulaPreviewRows)) {
+                $this->maxFormulaPreviewRows = max(1, min(10, (int) $formulaPreviewRows));
+            }
         }
     }
 
@@ -229,6 +252,20 @@ class AiConfig
         }
 
         $this->requireBatchEditTarget = $requireTarget;
+
+        return $this;
+    }
+
+    public function conditionalFormatting(bool $enabled = true): static
+    {
+        $this->conditionalFormatting = $enabled;
+
+        return $this;
+    }
+
+    public function formulaColumns(bool $enabled = true): static
+    {
+        $this->formulaColumns = $enabled;
 
         return $this;
     }
@@ -319,6 +356,27 @@ class AiConfig
     public function authorizeBatchEdits(bool|Closure $callback): static
     {
         $this->authorizeBatchEdits = $callback;
+
+        return $this;
+    }
+
+    public function authorizeConditionalFormatting(bool|Closure $callback): static
+    {
+        $this->authorizeConditionalFormatting = $callback;
+
+        return $this;
+    }
+
+    public function authorizeFormulaColumns(bool|Closure $callback): static
+    {
+        $this->authorizeFormulaColumns = $callback;
+
+        return $this;
+    }
+
+    public function maxFormulaPreviewRows(int $rows): static
+    {
+        $this->maxFormulaPreviewRows = max(1, min(10, $rows));
 
         return $this;
     }
@@ -451,6 +509,22 @@ class AiConfig
     }
 
     /**
+     * Default merge strategy for AI-authored formatting rules: 'merge' (append) or 'replace'.
+     */
+    public function formattingMergeMode(string $mode = 'merge'): static
+    {
+        $normalized = strtolower(trim($mode));
+
+        if (! in_array($normalized, ['merge', 'replace'], true)) {
+            throw new InvalidArgumentException("Invalid AI formattingMergeMode [{$mode}]. Expected 'merge' or 'replace'.");
+        }
+
+        $this->formattingMergeMode = $normalized;
+
+        return $this;
+    }
+
+    /**
      * @param  list<string>  $prompts
      */
     public function examplePrompts(array $prompts): static
@@ -466,6 +540,28 @@ class AiConfig
     public function batchEditExamplePrompts(array $prompts): static
     {
         $this->batchEditExamplePrompts = $this->sanitizePromptList($prompts);
+
+        return $this;
+    }
+
+    /**
+     * Up to 6 sanitized example prompts shown in the AI formatting prompt strip (max 120 chars each).
+     *
+     * @param  list<string>  $prompts
+     */
+    public function formattingExamplePrompts(array $prompts): static
+    {
+        $this->formattingExamplePrompts = $this->sanitizePromptList($prompts);
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>  $prompts
+     */
+    public function formulaExamplePrompts(array $prompts): static
+    {
+        $this->formulaExamplePrompts = $this->sanitizePromptList($prompts);
 
         return $this;
     }
@@ -562,6 +658,16 @@ class AiConfig
         return $this->requireBatchEditTarget;
     }
 
+    public function allowsConditionalFormatting(): bool
+    {
+        return $this->conditionalFormatting;
+    }
+
+    public function allowsFormulaColumns(): bool
+    {
+        return $this->formulaColumns;
+    }
+
     public function isCapabilityEnabled(string $capability): bool
     {
         return match ($capability) {
@@ -571,6 +677,8 @@ class AiConfig
             'actions' => $this->allowActions,
             'bulk_actions' => $this->allowBulkActions,
             'batch_edits' => $this->batchEdits,
+            'conditional_formatting' => $this->conditionalFormatting,
+            'formula_columns' => $this->formulaColumns,
             default => false,
         };
     }
@@ -703,6 +811,11 @@ class AiConfig
         return $this->mergeMode;
     }
 
+    public function getFormattingMergeMode(): string
+    {
+        return $this->formattingMergeMode;
+    }
+
     /**
      * @return list<string>
      */
@@ -719,6 +832,27 @@ class AiConfig
         return $this->batchEditExamplePrompts;
     }
 
+    /**
+     * @return list<string>
+     */
+    public function getFormattingExamplePrompts(): array
+    {
+        return $this->formattingExamplePrompts;
+    }
+
+    public function getMaxFormulaPreviewRows(): int
+    {
+        return $this->maxFormulaPreviewRows;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getFormulaExamplePrompts(): array
+    {
+        return $this->formulaExamplePrompts;
+    }
+
     public function getSystemContext(): ?string
     {
         return $this->systemContext;
@@ -733,6 +867,8 @@ class AiConfig
             'actions' => $this->authorizeActions,
             'bulk_actions' => $this->authorizeBulkActions,
             'batch_edits' => $this->authorizeBatchEdits,
+            'conditional_formatting' => $this->authorizeConditionalFormatting,
+            'formula_columns' => $this->authorizeFormulaColumns,
             default => null,
         };
     }
@@ -750,7 +886,7 @@ class AiConfig
     }
 
     /**
-     * @param  list<string>  $prompts
+     * @param  list<mixed>  $prompts
      * @return list<string>
      */
     private function sanitizePromptList(array $prompts): array

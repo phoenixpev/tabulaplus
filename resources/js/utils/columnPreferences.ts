@@ -1,5 +1,9 @@
 import type { TableDensity, TableSchema, WrapMode } from '../types/schema'
-import type { ColumnPinningPreference, TableInitialPayload } from '../types/wire'
+import type {
+    ColumnPinningPreference,
+    ConditionalFormattingRule,
+    TableInitialPayload,
+} from '../types/wire'
 import { isPlainRecord } from './guards'
 import { parseNumericPx } from './layout'
 
@@ -28,6 +32,69 @@ export interface StoredPreferencesEnvelope {
               widths?: Record<string, number> | undefined
           }
         | undefined
+    formatting_rules?: ConditionalFormattingRule[] | undefined
+}
+
+const FORBIDDEN_PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function hasForbiddenPrototypeKey(value: unknown, depth = 0): boolean {
+    if (depth > 20 || value === null || typeof value !== 'object') {
+        return false
+    }
+    if (Array.isArray(value)) {
+        return value.some((item) => hasForbiddenPrototypeKey(item, depth + 1))
+    }
+    for (const key of Object.getOwnPropertyNames(value)) {
+        if (FORBIDDEN_PROTOTYPE_KEYS.has(key)) {
+            return true
+        }
+        const entry = (value as Record<string, unknown>)[key]
+        if (hasForbiddenPrototypeKey(entry, depth + 1)) {
+            return true
+        }
+    }
+    return false
+}
+
+function sanitizeStoredFormattingRules(raw: unknown): ConditionalFormattingRule[] | undefined {
+    if (!Array.isArray(raw)) {
+        return undefined
+    }
+    const rules: ConditionalFormattingRule[] = []
+    for (const entry of raw) {
+        if (rules.length >= 50) {
+            break
+        }
+        if (
+            !isPlainRecord(entry) ||
+            hasForbiddenPrototypeKey(entry) ||
+            typeof entry['id'] !== 'string' ||
+            entry['id'].trim() === '' ||
+            typeof entry['name'] !== 'string' ||
+            entry['name'].trim() === '' ||
+            (entry['scope'] !== 'cell' && entry['scope'] !== 'row') ||
+            !isPlainRecord(entry['condition']) ||
+            !isPlainRecord(entry['style'])
+        ) {
+            continue
+        }
+        const cloned = JSON.parse(JSON.stringify(entry)) as ConditionalFormattingRule
+        rules.push({
+            ...cloned,
+            enabled: Boolean(cloned.enabled),
+            priority:
+                typeof cloned.priority === 'number' && Number.isFinite(cloned.priority)
+                    ? cloned.priority
+                    : rules.length,
+            target_column:
+                cloned.scope === 'row'
+                    ? null
+                    : typeof cloned.target_column === 'string' && cloned.target_column !== ''
+                      ? cloned.target_column
+                      : null,
+        })
+    }
+    return rules
 }
 
 export const VALID_DENSITIES = new Set<string>(['compact', 'comfortable', 'spacious'])
@@ -71,6 +138,7 @@ export function parseStoredPreferences(raw: string): StoredPreferencesEnvelope |
         const rawDensity = parsed['density']
         const rawWrap = parsed['wrap_mode'] ?? columnsRaw['wrap_mode']
         const rawPerPage = parsed['per_page']
+        const formattingRules = sanitizeStoredFormattingRules(parsed['formatting_rules'])
 
         return {
             ...(typeof rawDensity === 'string' && VALID_DENSITIES.has(rawDensity)
@@ -82,6 +150,7 @@ export function parseStoredPreferences(raw: string): StoredPreferencesEnvelope |
             ...(typeof rawPerPage === 'number' && Number.isInteger(rawPerPage) && rawPerPage > 0
                 ? { per_page: rawPerPage }
                 : {}),
+            ...(formattingRules !== undefined ? { formatting_rules: formattingRules } : {}),
             columns: {
                 visible: toStringArray(columnsRaw['visible']),
                 order: toStringArray(columnsRaw['order']),

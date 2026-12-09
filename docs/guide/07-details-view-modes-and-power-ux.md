@@ -175,7 +175,7 @@ $config->publicEmbed(
 $url = OrdersTable::signedEmbedUrl(params: ['tab' => 'completed'], ttlMinutes: 30);
 ```
 
-`TableEmbedController` (`GET {uri}/embed`) validates Laravel URL signatures and delegates to `TablePayloadSerializer::stripPayloadForEmbed()`, stripping all row/header/bulk actions, quick-create, exports, imports, and mutation endpoints while enforcing `stripSensitiveColumns` on `MaskedTextCell` columns.
+`TableEmbedController` (`GET {uri}/embed`) validates Laravel URL signatures and delegates to `TablePayloadSerializer::stripPayloadForEmbed()`, stripping all row/header/bulk actions, quick-create, exports, imports, AI & formula surfaces (`endpoints.ai_*`, `schema.ai`, `schema.formulas`, `capabilities.ai_*`, `capabilities.formula_columns_manage`), and mutation endpoints while enforcing `stripSensitiveColumns` on `MaskedTextCell` columns.
 
 ### Full-Payload Response Cache (`TableConfig::cache()`)
 
@@ -192,7 +192,7 @@ OrdersTable::flushCache();
 
 ## Schema-Constrained AI Assistant (`TableConfig::ai()`)
 
-Opt in per table via `$config->ai()` and a configured `Tabula\Contracts\TableAiDriver` (`config('tabula.ai.driver')`, defaulting to `'null'`; built-in drivers include `'null'`, `'array'`, and opt-in `'gemini'`). Tabula never executes LLM-generated SQL: the AI driver receives only an actor-authorized, sensitivity-stripped schema or aggregate snapshot, and every proposed state change requires explicit human confirmation:
+Opt in per table via `$config->ai()` and a configured `Tabula\Contracts\TableAiDriver` (`config('tabula.ai.driver')`, defaulting to `'null'`; built-in drivers include `'null'`, `'array'`, and opt-in `'gemini'`, with `GeminiAiDriver`, `NullAiDriver`, and `ArrayFakeAiDriver` also implementing the segregated `Tabula\Contracts\TableAiActionDriver`, `Tabula\Contracts\TableAiBatchEditDriver`, `Tabula\Contracts\ConditionalFormattingAiDriver`, and `Tabula\Contracts\TableAiFormulaDriver` interfaces). Tabula never executes LLM-generated SQL or `eval()`: the AI driver receives only an actor-authorized, sensitivity-stripped schema or aggregate snapshot, and every proposed state change, action, cell draft, formatting rule, or formula requires explicit human confirmation:
 
 ### Built-In `gemini` Driver (`GeminiAiDriver`)
 
@@ -247,7 +247,10 @@ $config
             ->actionTokenTtlSeconds(300)
             ->requireTypedConfirmForDanger(true)
             ->batchEdits(enabled: true, maxChanges: 50, requireTarget: false) // requires allowBatchCellEditing(true)
+            ->conditionalFormatting(true) // opt-in; requires FEAT-06 conditional formatting enabled on TableConfig
+            ->formulaColumns(true) // requires formula-columns config (FEAT-08 or ProvidesFormulaBridgeConfig) + authorization
             ->mergeMode('merge') // 'merge' (default) or 'replace'
+            ->formattingMergeMode('merge') // 'merge' (default) or 'replace'
             ->examplePrompts([
                 'High-value pending orders from last 30 days',
                 'Top 50 overdue shipments sorted by amount',
@@ -256,6 +259,11 @@ $config
                 'Mark selected pending orders as priority',
                 'Set shipping notes to Expedited on pending orders over $500',
             ])
+            ->formattingExamplePrompts([
+                'Highlight pending orders over $5,000 in red',
+            ])
+            ->formulaExamplePrompts(['Unit price from amount divided by quantity'])
+            ->maxFormulaPreviewRows(5) // clamped 1..10; defaults to config('tabula.ai.formula_preview_rows', 5)
             ->systemContext('Amounts are stored in minor units (cents).')
             ->maxPromptLength(500)
             ->maxOutputTokens(1024)
@@ -267,7 +275,9 @@ $config
             ->excludeEditableColumns(['approved_by'])
             ->excludeFilters(['internal_audit_flag'])
             ->authorize(fn (Request $req): bool => $req->user() !== null)
-            ->authorizeBatchEdits(fn (Request $req): bool => $req->user()?->can('update', Order::class) === true);
+            ->authorizeBatchEdits(fn (Request $req): bool => $req->user()?->can('update', Order::class) === true)
+            ->authorizeConditionalFormatting(fn (Request $req): bool => $req->user() !== null)
+            ->authorizeFormulaColumns(fn (Request $req): bool => $req->user()?->can('manageFormulas') === true);
     });
 ```
 
@@ -276,6 +286,8 @@ $config
 - **Smart import mapping (`POST {uri}/ai/import-assist`):** Analyzes uploaded CSV/XLSX headers against `ImportColumn` definitions (without sending cell values unless `allowImportSampleValues(true)` is opted in). Inside `<TableImportModal>`, `<TableAiImportSuggestions>` displays confidence-scored header mappings, normalization hints (`trim`, `lowercase`, `uppercase`, `date_format`, `currency_strip`, `boolean_map`, `enum_map`, `custom`), and one-click application to the column mapping state.
 - **Confirmed row & bulk actions (`POST {uri}/ai/action/propose` + `POST {uri}/ai/action/items`):** Drivers implementing the companion interface `Tabula\Contracts\TableAiActionDriver extends TableAiDriver` (including built-in `GeminiAiDriver` and `ArrayFakeAiDriver`) propose one allowlisted action from `AiActionCatalog`, optional constrained `target_query` / `current_selection` / `context_row`, and draft `input_values`. Both propose and items endpoints are strictly read-only: Tabula resolves the full set of eligible rows using per-row authorization, eligibility, cohort, and `RowLockManager` checks, mints an AAD-bound `tb_ai_act_` HMAC-SIV confirmation token (`AiActionTokenCodec`), and opens the lazy `<TableAiActionConfirmModal>` (`0 KB` entry bundle cost) so humans can paginate/search all affected rows, deselect items (`bulk`) or choose a single candidate (`row`), edit fields with Precognition, confirm danger phrases (`ForceDeleteAction` defaults to `'DELETE'`), and commit via standard `POST {uri}/action` with `Idempotency-Key` and TOCTOU verification (`409 selection_drift` / `ai_action_expired` / `preview_stale` / `row_locked` + zero-LLM `refresh: true` recovery). Optionally bridges runtime `DryRunConfig` evaluations when present.
 - **AI-staged inline/batch cell edits (`POST {uri}/ai/batch-edits`):** Protected by double opt-in gating (`$config->allowBatchCellEditing(true)` + `$ai->batchEdits(true)`), `TableAiBatchEditDriver` (an optional extension of `TableAiDriver` implemented by `GeminiAiDriver`, `NullAiDriver`, and `ArrayFakeAiDriver`) receives only `AiTableSchema` and allowlisted `AiEditableColumnDescriptor` metadata (`EditableTextCell`, `EditableNumberCell`, `EditableMoneyCell`, `EditableDateCell`, `SelectCell`, `ToggleCell`, `CheckboxCell` — excluding `MaskedTextCell`, computed/aggregate columns, sensitive/excluded columns, unauthorized interactions, and dot-relation columns without `allowRelationSave()`). `AiBatchEditStager` resolves candidate rows strictly via `$table->query()` / `DataSource` (`selected`, `current_view`, or validated `query` scope; optionally requiring an active filter/search/tab/date constraint via `requireTarget: true`), runs `authorizeMany()`, enforces per-cell authorization, skips locked rows (`lockOnEdit`), validates against Laravel rules, filters no-op edits, and caps drafts at `min($config->getMaxChangesPerBatch(), $ai->getMaxBatchEditChanges())` **without writing to the database**. The frontend enters batch edit mode with inline `CellDirtyDiffStrip` diffs (`before → after` + per-cell revert), preserves existing manual dirty edits by default, and surfaces `<TableAiBatchEditReview>` inside `<TableBatchEditBar>` (including `requires_confirm` warnings, skipped/dropped summaries, and **Filter to affected**), requiring an explicit human click on **Save changes** (`POST {uri}/set` `batch_component_interaction`) to persist.
+- **AI conditional formatting rule authoring (`POST {uri}/ai/conditional-formatting`):** Strictly double-gated via `ConditionalFormattingBridge` on both FEAT-06 table conditional formatting (`allowsConditionalFormatting()` + `canManageConditionalFormatting()`, plus `AiFormattingFieldResolver` and `AiFormattingRuleSanitizer`) and `AiConfig::conditionalFormatting(true)` + `PolicyResolver::authorizeAi($aiConfig, 'conditional_formatting', ...)`. `AiFormattingSchemaBuilder` builds an Octane-safe, `MaskedTextCell`-stripped `AiFormattingSchema` with **zero row data** sent to the LLM (ignoring `allowRowSample()`). Custom drivers opt in by implementing the additive `Tabula\Contracts\ConditionalFormattingAiDriver` sub-interface (preserving 100% BC on `TableAiDriver`, returning HTTP `503` `unsupported_capability` otherwise); `GeminiAiDriver` implements it using Draft 2020-12 `toOutputJsonSchema()` with unrolled depth bounds. `AiFormattingProposalValidator` rejects prototype-pollution keys, normalizes rule IDs/operator aliases/scopes/text, and validates every candidate rule through `AiFormattingRuleSanitizer::validateOrFail()`, emitting non-oracle `dropped_rules` diagnostics (or HTTP `422 ai_proposal_empty` when zero rules survive).
+- **Safe formula column authoring (`POST {uri}/ai/formula`):** Active only under dual authorization (both table formula-management config/permission via FEAT-08 or a `Tabula\Contracts\ProvidesFormulaBridgeConfig` plugin AND `AiConfig::formulaColumns(true)` + `PolicyResolver::authorizeAi(..., 'formula_columns', ...)`, falling back to the `aiFormulaColumns` policy ability). `AiSchemaSanitizer` sends strictly allowlisted reference column metadata (never raw rows, `MaskedTextCell`, hidden, sensitive, existing formula columns, or `AiConfig::excludeColumns()` entries) via Draft 2020-12 `AiTableSchema::toFormulaOutputJsonSchema()`. `AiFormulaProposalValidator` parses expressions without `eval()` via `SafeFormulaEngine`, rejects disallowed functions or unknown/sensitive column references with a uniform non-oracle `422` (`ai_formula_invalid`), evaluates `preview_rows` locally via `AiFormulaPreviewEvaluator`, and hands off persistence only when the user explicitly clicks **Save** (`POST {uri}/set` `save_formula_column`).
 
 > **Security, Events & Testing:** See [AI Assistant Privacy & Proposal Validation](09-security-datasources-cli-and-testing.md#ai-assistant-privacy--proposal-validation) and [Testing AI Tables (`Tabula::fakeAi()`)](09-security-datasources-cli-and-testing.md#testing-ai-tables-tabulafakeai).
 

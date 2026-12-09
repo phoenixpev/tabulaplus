@@ -6,18 +6,20 @@ import { useTabulaContext } from '../plugin'
 import { buildProposalChipKey } from '../composables/useTableAi'
 import { computeRovingIndex } from '../utils/menuKeyboard'
 import type { AiAssistantMode, DataTableUiClasses, UseServerTableReturn } from '../types/components'
-import type { AiProposedChip } from '../types/wire'
+import type { AiFormulaProposalResponse, AiProposedChip } from '../types/wire'
 
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
     open: boolean
     mode?: AiAssistantMode | undefined
+    initialMode?: AiAssistantMode | undefined
     ui?: DataTableUiClasses | undefined
 }>()
 
 const emit = defineEmits<{
     close: []
     'update:mode': [mode: AiAssistantMode]
+    'open-formula-proposal': [proposal: AiFormulaProposalResponse]
 }>()
 
 const plugin = useTabulaContext()
@@ -33,17 +35,22 @@ const modeTablistRef = useTemplateRef<HTMLElement>('modeTablistEl')
 const queryTabId = useId()
 const actionTabId = useId()
 const batchTabId = useId()
+const formulaTabId = useId()
 const tabPanelId = useId()
 
 const localPrompt = shallowRef(props.table.ai.prompt.value)
 const localBatchPrompt = shallowRef(props.table.ai.batchEditPrompt.value)
+const localFormulaPrompt = shallowRef('')
 const useCurrentSelection = shallowRef(props.table.selectedCount.value > 0)
 const limitToSelection = shallowRef(true)
-const localMode = shallowRef<AiAssistantMode>(props.mode ?? props.table.ai.assistantMode.value)
+const localMode = shallowRef<AiAssistantMode>(
+    props.mode ?? props.initialMode ?? props.table.ai.assistantMode.value,
+)
 
 const canQuery = computed<boolean>(() => props.table.ai.canQuery.value)
 const canProposeAction = computed<boolean>(() => props.table.ai.canProposeAction.value)
 const canBatchEdit = computed<boolean>(() => props.table.ai.canBatchEdit.value)
+const canAuthorFormula = computed<boolean>(() => props.table.ai.canAuthorFormula.value)
 
 const availableModes = computed<readonly AiAssistantMode[]>(() => {
     const modes: AiAssistantMode[] = []
@@ -56,10 +63,18 @@ const availableModes = computed<readonly AiAssistantMode[]>(() => {
     if (canBatchEdit.value) {
         modes.push('batch_edits')
     }
+    if (canAuthorFormula.value) {
+        modes.push('formula')
+    }
     return modes
 })
 
-const hasModeSwitch = computed<boolean>(() => availableModes.value.length > 1)
+const useFormulaGroupSwitch = computed<boolean>(
+    () => canAuthorFormula.value && !canProposeAction.value && !canBatchEdit.value,
+)
+const hasTablistSwitch = computed<boolean>(
+    () => availableModes.value.length > 1 && !useFormulaGroupSwitch.value,
+)
 
 function isModeAvailable(mode: AiAssistantMode): boolean {
     return availableModes.value.includes(mode)
@@ -83,12 +98,18 @@ const isActionMode = computed<boolean>(
 const isBatchMode = computed<boolean>(
     () => resolvedMode.value === 'batch_edits' && canBatchEdit.value,
 )
-const isQueryMode = computed<boolean>(() => !isActionMode.value && !isBatchMode.value)
+const isFormulaMode = computed<boolean>(
+    () => resolvedMode.value === 'formula' && canAuthorFormula.value,
+)
+const isQueryMode = computed<boolean>(
+    () => !isActionMode.value && !isBatchMode.value && !isFormulaMode.value,
+)
 
 const tabIds = computed<Record<AiAssistantMode, string>>(() => ({
     query: queryTabId,
     action: actionTabId,
     batch_edits: batchTabId,
+    formula: formulaTabId,
 }))
 
 const activeTabId = computed<string>(() => tabIds.value[resolvedMode.value])
@@ -130,6 +151,19 @@ watch(
     { immediate: true, flush: 'sync' },
 )
 
+watch(
+    [() => props.open, () => props.initialMode],
+    ([isOpen, nextInitial]) => {
+        if (!isOpen) {
+            return
+        }
+        if (props.mode === undefined && nextInitial !== undefined && isModeAvailable(nextInitial)) {
+            localMode.value = nextInitial
+            props.table.ai.setAssistantMode(nextInitial)
+        }
+    },
+    { immediate: true, flush: 'sync' },
+)
 watch(
     () => props.open,
     async (isOpen) => {
@@ -200,15 +234,26 @@ const maxPromptLength = computed<number>(
     () => props.table.schema.value.ai?.max_prompt_length ?? 500,
 )
 
-const examplePrompts = computed<readonly string[]>(() =>
-    isBatchMode.value
-        ? (props.table.schema.value.ai?.batch_edit_example_prompts ?? [])
-        : (props.table.schema.value.ai?.example_prompts ?? []),
-)
+const examplePrompts = computed<readonly string[]>(() => {
+    const ai = props.table.schema.value.ai
+    if (isBatchMode.value) {
+        return ai?.batch_edit_example_prompts ?? []
+    }
+    if (isFormulaMode.value) {
+        return ai?.formula_example_prompts ?? []
+    }
+    return ai?.example_prompts ?? []
+})
 
-const activeInputValue = computed<string>(() =>
-    isBatchMode.value ? localBatchPrompt.value : localPrompt.value,
-)
+const activeInputValue = computed<string>(() => {
+    if (isBatchMode.value) {
+        return localBatchPrompt.value
+    }
+    if (isFormulaMode.value) {
+        return localFormulaPrompt.value
+    }
+    return localPrompt.value
+})
 
 const isLoading = computed<boolean>(() => {
     if (isBatchMode.value) {
@@ -216,6 +261,9 @@ const isLoading = computed<boolean>(() => {
     }
     if (isActionMode.value) {
         return props.table.ai.actionProposalStatus.value === 'proposing'
+    }
+    if (isFormulaMode.value) {
+        return props.table.ai.formulaStatus.value === 'loading'
     }
     return props.table.ai.queryStatus.value === 'loading'
 })
@@ -227,6 +275,9 @@ const activeError = computed<string | null>(() => {
     if (isActionMode.value) {
         return props.table.ai.actionProposalError.value
     }
+    if (isFormulaMode.value) {
+        return null
+    }
     return props.table.ai.queryError.value
 })
 
@@ -234,7 +285,7 @@ const activeErrorDetail = computed<string | null>(() => {
     if (isBatchMode.value) {
         return props.table.ai.batchEditErrorDetail.value
     }
-    if (isActionMode.value) {
+    if (isActionMode.value || isFormulaMode.value) {
         return null
     }
     return props.table.ai.queryErrorDetail.value
@@ -280,6 +331,9 @@ const regionAriaLabel = computed<string>(() => {
     if (isActionMode.value) {
         return translate(s, plugin.t, 'ai.actions.title')
     }
+    if (isFormulaMode.value) {
+        return translate(s, plugin.t, 'ai.formula_label')
+    }
     return translate(s, plugin.t, 'ai.ask_label')
 })
 
@@ -290,6 +344,9 @@ const inputPlaceholder = computed<string>(() => {
     }
     if (isActionMode.value) {
         return translate(s, plugin.t, 'ai.actions.prompt_placeholder')
+    }
+    if (isFormulaMode.value) {
+        return translate(s, plugin.t, 'ai.formula_placeholder')
     }
     return translate(s, plugin.t, 'ai.ask_placeholder')
 })
@@ -302,6 +359,9 @@ const inputAriaLabel = computed<string>(() => {
     if (isActionMode.value) {
         return translate(s, plugin.t, 'ai.actions.propose_mode')
     }
+    if (isFormulaMode.value) {
+        return translate(s, plugin.t, 'ai.formula_label')
+    }
     return translate(s, plugin.t, 'ai.ask_label')
 })
 
@@ -313,6 +373,9 @@ const submitLabel = computed<string>(() => {
     if (isActionMode.value) {
         return translate(s, plugin.t, 'ai.actions.propose_submit')
     }
+    if (isFormulaMode.value) {
+        return translate(s, plugin.t, 'ai.formula_generate')
+    }
     return translate(s, plugin.t, 'ai.submit')
 })
 
@@ -323,6 +386,9 @@ const loadingLabel = computed<string>(() => {
     }
     if (isActionMode.value) {
         return translate(s, plugin.t, 'ai.actions.proposing')
+    }
+    if (isFormulaMode.value) {
+        return translate(s, plugin.t, 'ai.loading_formula')
     }
     return translate(s, plugin.t, 'ai.loading_query')
 })
@@ -366,6 +432,19 @@ const liveAnnouncement = computed<string>(() => {
         }
         return ''
     }
+    if (isFormulaMode.value) {
+        const fStatus = props.table.ai.formulaStatus.value
+        if (fStatus === 'loading') {
+            return translate(s, plugin.t, 'ai.loading_formula')
+        }
+        if (fStatus === 'ready' && props.table.ai.formulaProposal.value !== null) {
+            return translate(s, plugin.t, 'ai.formula_ready_announcement')
+        }
+        if (fStatus === 'error' && props.table.ai.formulaError.value) {
+            return props.table.ai.formulaError.value
+        }
+        return ''
+    }
     const status = props.table.ai.queryStatus.value
     if (status === 'loading') {
         return translate(s, plugin.t, 'ai.loading_query')
@@ -389,6 +468,9 @@ function getModeTabLabel(mode: AiAssistantMode): string {
     }
     if (mode === 'batch_edits') {
         return translate(s, plugin.t, 'ai.mode_batch_edits')
+    }
+    if (mode === 'formula') {
+        return translate(s, plugin.t, 'ai.mode_formula')
     }
     return translate(s, plugin.t, 'ai.mode_query')
 }
@@ -450,6 +532,8 @@ function onPromptInput(event: Event): void {
     if (isBatchMode.value) {
         localBatchPrompt.value = value
         props.table.ai.setBatchEditPrompt(value)
+    } else if (isFormulaMode.value) {
+        localFormulaPrompt.value = value
     } else {
         localPrompt.value = value
         props.table.ai.setPrompt(value)
@@ -463,6 +547,13 @@ function submitBatchPrompt(text: string): void {
         return
     }
     void props.table.ai.requestAiBatchEdits(text, { useSelection })
+}
+
+async function submitFormulaPrompt(rawPrompt: string): Promise<void> {
+    const result = await props.table.ai.authorFormula(rawPrompt)
+    if (result !== null) {
+        emit('open-formula-proposal', result)
+    }
 }
 
 function onSubmit(): void {
@@ -480,6 +571,10 @@ function onSubmit(): void {
         })
         return
     }
+    if (isFormulaMode.value) {
+        void submitFormulaPrompt(localFormulaPrompt.value)
+        return
+    }
     void props.table.ai.submitAiQuery(localPrompt.value)
 }
 
@@ -492,6 +587,11 @@ function onSelectExample(example: string): void {
         if (!isBatchSelectionBlocked.value) {
             submitBatchPrompt(clamped)
         }
+        return
+    }
+    if (isFormulaMode.value) {
+        localFormulaPrompt.value = clamped
+        void submitFormulaPrompt(clamped)
         return
     }
     localPrompt.value = clamped
@@ -522,10 +622,11 @@ function onDismissProposal(): void {
 }
 
 function onClose(): void {
+    const wasQueryLoading = isQueryMode.value && props.table.ai.queryStatus.value === 'loading'
     if (isLoading.value) {
         props.table.ai.cancelAiRequests()
     }
-    if (isQueryMode.value && props.table.ai.queryStatus.value === 'proposal') {
+    if (isQueryMode.value && (wasQueryLoading || props.table.ai.queryStatus.value === 'proposal')) {
         props.table.ai.discardAiProposal()
     }
     emit('close')
@@ -534,9 +635,10 @@ function onClose(): void {
 
 <template>
     <div
-        v-if="props.open"
+        v-if="props.open && availableModes.length > 0"
         role="region"
         :aria-label="regionAriaLabel"
+        :aria-busy="isLoading ? 'true' : undefined"
         data-tabula-ai-assistant-bar
         data-tabula-no-print
         class="border-b border-tabula-border bg-tabula-surface-subtle/60 px-4 py-3 text-start text-tabula-text sm:px-5"
@@ -547,7 +649,32 @@ function onClose(): void {
             {{ liveAnnouncement }}
         </p>
 
-        <div v-if="hasModeSwitch" class="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div
+            v-if="useFormulaGroupSwitch"
+            role="group"
+            aria-label="AI mode"
+            :data-tabula-ai-mode="resolvedMode"
+            class="mb-2 inline-flex rounded-md border border-tabula-border bg-tabula-surface p-0.5"
+        >
+            <button
+                v-for="modeOption in availableModes"
+                :key="modeOption"
+                type="button"
+                :data-tabula-ai-mode-option="modeOption"
+                :aria-pressed="resolvedMode === modeOption"
+                class="inline-flex min-h-7 items-center rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                :class="
+                    resolvedMode === modeOption
+                        ? 'bg-tabula-accent/15 text-tabula-accent'
+                        : 'text-tabula-muted hover:text-tabula-text'
+                "
+                @click="selectMode(modeOption, true)"
+            >
+                {{ getModeTabLabel(modeOption) }}
+            </button>
+        </div>
+
+        <div v-else-if="hasTablistSwitch" class="mb-2 flex flex-wrap items-center justify-between gap-2">
             <div
                 ref="modeTablistEl"
                 role="tablist"
@@ -562,6 +689,7 @@ function onClose(): void {
                     type="button"
                     role="tab"
                     :data-tabula-ai-mode="modeOption"
+                    :data-tabula-ai-mode-option="modeOption"
                     :aria-selected="resolvedMode === modeOption ? 'true' : 'false'"
                     :aria-controls="tabPanelId"
                     :tabindex="resolvedMode === modeOption ? 0 : -1"
@@ -584,9 +712,9 @@ function onClose(): void {
         </div>
 
         <div
-            :id="hasModeSwitch ? tabPanelId : undefined"
-            :role="hasModeSwitch ? 'tabpanel' : undefined"
-            :aria-labelledby="hasModeSwitch ? activeTabId : undefined"
+            :id="hasTablistSwitch ? tabPanelId : undefined"
+            :role="hasTablistSwitch ? 'tabpanel' : undefined"
+            :aria-labelledby="hasTablistSwitch ? activeTabId : undefined"
         >
         <form class="flex flex-wrap items-center gap-2" @submit.prevent="onSubmit">
             <div class="relative min-w-60 flex-1">
@@ -645,10 +773,11 @@ function onClose(): void {
             </button>
             <button
                 v-else
-                type="submit"
+                type="button"
                 data-tabula-ai-submit
                 :disabled="activeInputValue.trim() === '' || isBatchSelectionBlocked"
                 class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                @click="onSubmit"
             >
                 <component :is="isBatchMode ? pencilIcon : sparklesIcon" class="h-3.5 w-3.5" />
                 <span>{{ submitLabel }}</span>
@@ -724,7 +853,7 @@ function onClose(): void {
                 !isActionMode &&
                 activeInputValue.trim() === '' &&
                 examplePrompts.length > 0 &&
-                (isBatchMode || props.table.ai.queryStatus.value !== 'proposal')
+                (isBatchMode || isFormulaMode || props.table.ai.queryStatus.value !== 'proposal')
             "
             class="mt-2 flex flex-wrap items-center gap-1.5"
         >
@@ -743,6 +872,8 @@ function onClose(): void {
 
         <p
             v-if="isLoading"
+            role="status"
+            aria-busy="true"
             data-tabula-ai-loading
             class="mt-2 text-xs text-tabula-muted"
         >
@@ -750,7 +881,25 @@ function onClose(): void {
         </p>
 
         <div
-            v-if="activeError"
+            v-if="isFormulaMode && props.table.ai.formulaError.value"
+            role="alert"
+            data-tabula-ai-formula-error
+            class="mt-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-tabula-danger dark:border-rose-800/70 dark:bg-rose-950/40"
+        >
+            <p class="font-medium">
+                {{ props.table.ai.formulaError.value }}
+            </p>
+            <p
+                v-if="props.table.ai.formulaErrorDetail.value"
+                data-tabula-ai-formula-error-detail
+                class="mt-1 break-words font-mono text-[11px] opacity-90"
+            >
+                {{ props.table.ai.formulaErrorDetail.value }}
+            </p>
+        </div>
+
+        <div
+            v-if="!isFormulaMode && activeError"
             role="alert"
             data-tabula-ai-error
             class="mt-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-tabula-danger dark:border-rose-800/70 dark:bg-rose-950/40"
