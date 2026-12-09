@@ -158,7 +158,7 @@ final class TableRouteRegistry
         $urls = [];
 
         foreach ($definition->endpoints as $capability => $routeName) {
-            if (in_array($capability, ['export.status', 'export.download', 'import.status', 'import.errors', 'lock.release', 'embed'], true)) {
+            if (in_array($capability, ['export.status', 'export.download', 'import.status', 'import.errors', 'lock.release', 'embed', 'ai.prompts.store', 'ai.prompts.destroy'], true)) {
                 continue;
             }
 
@@ -185,6 +185,8 @@ final class TableRouteRegistry
                 'ai.import_assist' => 'ai_import_assist',
                 'ai.approval_triage' => 'ai_approval_triage',
                 'ai.diagnose' => 'ai_diagnose',
+                'ai.prompts.index' => 'ai_prompts',
+                'ai.prompts.update' => 'ai_prompt_item',
                 'scoped.get' => 'scoped',
                 default => $capability,
             };
@@ -214,6 +216,8 @@ final class TableRouteRegistry
             'ai_import_assist' => $aiUrls['ai_import_assist'],
             'ai_approval_triage' => $aiUrls['ai_approval_triage'],
             'ai_diagnose' => $aiUrls['ai_diagnose'],
+            'ai_prompts' => $aiUrls['ai_prompts'],
+            'ai_prompt_item' => $aiUrls['ai_prompt_item'],
         ];
     }
 
@@ -236,7 +240,7 @@ final class TableRouteRegistry
                 continue;
             }
 
-            if (in_array($capability, ['scoped.export.status', 'scoped.export.download', 'scoped.import.status', 'scoped.import.errors', 'scoped.lock.release'], true)) {
+            if (in_array($capability, ['scoped.export.status', 'scoped.export.download', 'scoped.import.status', 'scoped.import.errors', 'scoped.lock.release', 'scoped.ai.prompts.store', 'scoped.ai.prompts.destroy'], true)) {
                 continue;
             }
 
@@ -260,6 +264,8 @@ final class TableRouteRegistry
                 'ai.import_assist' => 'ai_import_assist',
                 'ai.approval_triage' => 'ai_approval_triage',
                 'ai.diagnose' => 'ai_diagnose',
+                'ai.prompts.index' => 'ai_prompts',
+                'ai.prompts.update' => 'ai_prompt_item',
                 default => $short,
             };
 
@@ -291,13 +297,15 @@ final class TableRouteRegistry
             'ai_import_assist' => $aiUrls['ai_import_assist'],
             'ai_approval_triage' => $aiUrls['ai_approval_triage'],
             'ai_diagnose' => $aiUrls['ai_diagnose'],
+            'ai_prompts' => $aiUrls['ai_prompts'],
+            'ai_prompt_item' => $aiUrls['ai_prompt_item'],
         ];
     }
 
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, string>  $urls
-     * @return array{ai_query: string|null, ai_chart_resolve: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_approval_triage: string|null, ai_diagnose: string|null}
+     * @return array{ai_query: string|null, ai_chart_resolve: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_approval_triage: string|null, ai_diagnose: string|null, ai_prompts: string|null, ai_prompt_item: string|null}
      */
     private function resolveAiEndpointUrls(
         AbstractTable $table,
@@ -315,11 +323,12 @@ final class TableRouteRegistry
                 'ai_import_assist' => null,
                 'ai_approval_triage' => null,
                 'ai_diagnose' => null,
+                'ai_prompts' => null,
+                'ai_prompt_item' => null,
             ];
         }
 
-        $canQuery = isset($urls['ai_query'])
-            && $aiConfig->allowsQuery()
+        $canQueryCap = $aiConfig->allowsQuery()
             && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
 
         $canRowDrillDown = isset($urls['ai_query'])
@@ -330,9 +339,12 @@ final class TableRouteRegistry
         $canChartResolve = isset($urls['ai_chart_resolve'])
             && AiChartCapabilityGate::isEnabled($table, $config, $aiConfig, $request);
 
-        $canSummarize = isset($urls['ai_summarize'])
-            && $aiConfig->allowsSummarize()
+        $canSummarizeCap = $aiConfig->allowsSummarize()
             && PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request);
+
+        $canQuery = isset($urls['ai_query']) && $canQueryCap;
+
+        $canSummarize = isset($urls['ai_summarize']) && $canSummarizeCap;
 
         $canImportAssist = isset($urls['ai_import_assist'])
             && $aiConfig->allowsImportAssist()
@@ -347,6 +359,10 @@ final class TableRouteRegistry
             && $aiConfig->allowsDiagnostics()
             && PolicyResolver::authorizeAi($aiConfig, 'diagnostics', $table, $config, $request);
 
+        $canPromptLibrary = ($canQueryCap || $canSummarizeCap)
+            && $aiConfig->allowsPromptLibrary()
+            && PolicyResolver::authorizeAiPromptLibrary($aiConfig, 'list', $table, $config, $request);
+
         return [
             'ai_query' => ($canQuery || $canRowDrillDown) ? $urls['ai_query'] : null,
             'ai_chart_resolve' => $canChartResolve ? $urls['ai_chart_resolve'] : null,
@@ -354,6 +370,8 @@ final class TableRouteRegistry
             'ai_import_assist' => $canImportAssist ? $urls['ai_import_assist'] : null,
             'ai_approval_triage' => $canApprovalTriage ? $urls['ai_approval_triage'] : null,
             'ai_diagnose' => $canDiagnose ? $urls['ai_diagnose'] : null,
+            'ai_prompts' => ($canPromptLibrary && isset($urls['ai_prompts'])) ? $urls['ai_prompts'] : null,
+            'ai_prompt_item' => ($canPromptLibrary && isset($urls['ai_prompt_item'])) ? $urls['ai_prompt_item'] : null,
         ];
     }
 
@@ -374,6 +392,7 @@ final class TableRouteRegistry
             'action' => 'tabulaphaction',
             'batchId' => 'tabulaphbatchid',
             'filter' => 'tabulaphfilter',
+            'promptId' => 'tabulaphpromptid',
             'rowKey' => 'tabulaphrowkey',
             'scope' => 'tabulaphscope',
         ];
@@ -715,6 +734,13 @@ final class TableRouteRegistry
             $definition->endpoints['scoped.row.details'] ?? null,
         ], true)) {
             $stripParams[] = 'rowKey';
+        } elseif (in_array($routeName, [
+            $definition->endpoints['ai.prompts.update'] ?? null,
+            $definition->endpoints['ai.prompts.destroy'] ?? null,
+            $definition->endpoints['scoped.ai.prompts.update'] ?? null,
+            $definition->endpoints['scoped.ai.prompts.destroy'] ?? null,
+        ], true)) {
+            $stripParams[] = 'promptId';
         }
 
         if ($stripParams !== []) {

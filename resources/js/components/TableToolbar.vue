@@ -73,6 +73,7 @@ const importIcon = computed(() => resolveIcon('upload', plugin.icons))
 const printIcon = computed(() => resolveIcon('printer', plugin.icons))
 const commandIcon = computed(() => resolveIcon('command', plugin.icons))
 const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
+const listIcon = computed(() => resolveIcon('list', plugin.icons))
 const summarizeIcon = computed(() => resolveIcon('barChart', plugin.icons))
 const triageIcon = computed(() => resolveIcon('inbox', plugin.icons))
 
@@ -496,6 +497,17 @@ defineExpose({
                 >
                     <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
                     <span>{{ translate(tableState.schema.value, plugin.t, 'ai.diagnose_open') }}</span>
+                </button>
+
+                <button
+                    v-if="!(tableState.ai?.canOpenAssistant?.value ?? tableState.ai?.canQuery.value) && tableState.ai?.canPromptLibrary.value"
+                    type="button"
+                    data-tabula-ai-prompts-toolbar-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-query')"
+                >
+                    <component :is="listIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'ai.prompts_label') }}</span>
                 </button>
 
                 <button

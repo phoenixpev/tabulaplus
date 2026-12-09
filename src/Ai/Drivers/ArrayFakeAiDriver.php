@@ -655,7 +655,7 @@ final class ArrayFakeAiDriver implements DiagnosticsAiDriver, TableAiApprovalTri
             ? array_values(array_map('strval', $data['ambiguities']))
             : [];
 
-        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+        $usage = $this->normalizeUsage($data['usage'] ?? null);
 
         /** @var array<string, mixed>|null $proposedRowDrillDown */
         $proposedRowDrillDown = array_key_exists('row_drill_down', $data) && is_array($data['row_drill_down'])
@@ -694,7 +694,7 @@ final class ArrayFakeAiDriver implements DiagnosticsAiDriver, TableAiApprovalTri
             ? array_values(array_map('strval', $data['suggested_follow_ups']))
             : [];
 
-        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+        $usage = $this->normalizeUsage($data['usage'] ?? null);
 
         return new AiSummaryDriverResponse(
             headline: is_string($data['headline'] ?? null) ? $data['headline'] : 'Executive Summary',
@@ -726,7 +726,7 @@ final class ArrayFakeAiDriver implements DiagnosticsAiDriver, TableAiApprovalTri
             ? array_values(array_map('strval', $data['warnings']))
             : [];
 
-        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+        $usage = $this->normalizeUsage($data['usage'] ?? null);
 
         return new AiImportAssistDriverResponse(
             suggestions: $suggestions,
@@ -757,7 +757,7 @@ final class ArrayFakeAiDriver implements DiagnosticsAiDriver, TableAiApprovalTri
             ? array_values(array_filter($data['filter_chips'], 'is_array'))
             : [];
 
-        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+        $usage = $this->normalizeUsage($data['usage'] ?? null);
 
         return new AiApprovalTriageDriverResponse(
             headline: is_string($data['headline'] ?? null) ? $data['headline'] : 'Approval Queue Triage',
@@ -796,7 +796,7 @@ final class ArrayFakeAiDriver implements DiagnosticsAiDriver, TableAiApprovalTri
             }
         }
 
-        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+        $usage = $this->normalizeUsage($data['usage'] ?? null);
 
         return new AiDiagnosticIntentDriverResponse(
             mode: is_string($data['mode'] ?? null) ? $data['mode'] : 'missing_record',
@@ -806,6 +806,51 @@ final class ArrayFakeAiDriver implements DiagnosticsAiDriver, TableAiApprovalTri
             confidence: is_numeric($data['confidence'] ?? null) ? (float) $data['confidence'] : 1.0,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
+        );
+    }
+
+    private function normalizeUsage(mixed $raw): ?AiTokenUsage
+    {
+        if ($raw instanceof AiTokenUsage) {
+            return $raw;
+        }
+
+        if (! is_array($raw) || $raw === []) {
+            return null;
+        }
+
+        $input = is_numeric($raw['input_tokens'] ?? null)
+            ? max(0, (int) $raw['input_tokens'])
+            : (is_numeric($raw['prompt_tokens'] ?? null) ? max(0, (int) $raw['prompt_tokens']) : 0);
+
+        $output = is_numeric($raw['output_tokens'] ?? null)
+            ? max(0, (int) $raw['output_tokens'])
+            : (is_numeric($raw['completion_tokens'] ?? null) ? max(0, (int) $raw['completion_tokens']) : 0);
+
+        $thought = is_numeric($raw['thought_tokens'] ?? null)
+            ? max(0, (int) $raw['thought_tokens'])
+            : 0;
+
+        $cached = is_numeric($raw['cached_tokens'] ?? null)
+            ? max(0, (int) $raw['cached_tokens'])
+            : 0;
+
+        $total = is_numeric($raw['total_tokens'] ?? null)
+            ? max(0, (int) $raw['total_tokens'])
+            : ($input + $output + $thought);
+
+        $cost = is_numeric($raw['estimated_cost_usd'] ?? null)
+            ? (float) $raw['estimated_cost_usd']
+            : null;
+
+        return new AiTokenUsage(
+            inputTokens: $input,
+            outputTokens: $output,
+            totalTokens: $total,
+            estimatedCostUsd: $cost,
+            thoughtTokens: $thought,
+            cachedTokens: $cached,
+            estimated: (bool) ($raw['estimated'] ?? false),
         );
     }
 }

@@ -10,6 +10,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Traits\Macroable;
 use stdClass;
+use Tabula\Ai\TokenBudgets\ArrayAiTokenBudgetStore;
 use Tabula\Contracts\DataSourceCapabilities;
 use Tabula\Contracts\DataSourceResult;
 use Tabula\Enums\ActionType;
@@ -147,6 +148,17 @@ final class ServiceProviderTest extends TestCase
             'unavailable',
             'rate_limited',
             'driver_error',
+            // Token budgets (10)
+            'token_budget_exceeded',
+            'token_budget_exceeded_no_reset',
+            'token_budget_exceeded_user_daily',
+            'token_budget_exceeded_user_daily_no_reset',
+            'token_budget_exceeded_user_monthly',
+            'token_budget_exceeded_user_monthly_no_reset',
+            'token_budget_exceeded_tenant_daily',
+            'token_budget_exceeded_tenant_daily_no_reset',
+            'token_budget_exceeded_tenant_monthly',
+            'token_budget_exceeded_tenant_monthly_no_reset',
             'summary_title',
             'summary_regenerate',
             'summary_focus_placeholder',
@@ -269,12 +281,74 @@ final class ServiceProviderTest extends TestCase
             'diagnostics_unauthorized_schema_default',
             'diagnostics_another_user',
             'diagnostics_record_not_in_scope',
+            // Copyable brief (23)
+            'brief_share_heading',
+            'brief_copy_slack',
+            'brief_copy_email',
+            'brief_copy_markdown',
+            'brief_copied',
+            'brief_copied_announcement',
+            'brief_copied_with_snapshot_announcement',
+            'brief_include_snapshot',
+            'brief_snapshot_creating',
+            'brief_snapshot_ready',
+            'brief_snapshot_ready_ttl',
+            'brief_snapshot_error',
+            'brief_snapshot_retry',
+            'brief_snapshot_link_label',
+            'brief_snapshot_expires_note',
+            'brief_clipboard_blocked',
+            'brief_retry_copy',
+            'brief_section_headline',
+            'brief_section_takeaways',
+            'brief_section_callouts',
+            'brief_scope_label',
+            'brief_rows_count',
+            'brief_generated_prefix',
+            // Voice input (16)
+            'voice_start',
+            'voice_stop',
+            'voice_listening',
+            'voice_listening_status',
+            'voice_ready',
+            'voice_privacy_notice',
+            'voice_mode_append',
+            'voice_mode_replace',
+            'voice_timeout',
+            'voice_truncated',
+            'voice_error_permission',
+            'voice_error_no_speech',
+            'voice_error_no_mic',
+            'voice_error_network',
+            'voice_error_language',
+            'voice_error_generic',
+            // Prompt library (20)
+            'prompts_label',
+            'prompts_title',
+            'prompts_search_placeholder',
+            'prompts_empty',
+            'prompts_scope_all',
+            'prompts_scope_code',
+            'prompts_scope_team',
+            'prompts_scope_personal',
+            'prompts_save',
+            'prompts_new',
+            'prompts_edit',
+            'prompts_delete',
+            'prompts_delete_confirm',
+            'prompts_run',
+            'prompts_insert_text',
+            'prompts_preview',
+            'prompts_inputs_count',
+            'prompts_share_with_team',
+            'prompts_saved_notice',
+            'prompts_deleted_notice',
         ];
 
         $actualKeys = array_keys($ai);
         $this->assertSame([], array_values(array_diff($expectedKeys, $actualKeys)), 'Missing ai translation keys');
         $this->assertSame([], array_values(array_diff($actualKeys, $expectedKeys)), 'Unexpected extra ai translation keys');
-        $this->assertCount(139, $ai);
+        $this->assertCount(208, $ai);
 
         foreach ([
             'diagnostics_label',
@@ -321,6 +395,48 @@ final class ServiceProviderTest extends TestCase
             $paths = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, $group);
             $this->assertNotEmpty($paths, "Publish group [{$group}] was not registered.");
         }
+
+        $coreMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-migrations');
+        foreach ($coreMigrations as $from => $to) {
+            $this->assertStringNotContainsString('create_tabula_ai_prompt_templates_table', $from);
+            $this->assertStringNotContainsString('create_tabula_ai_prompt_templates_table', $to);
+            $this->assertStringNotContainsString('create_tabula_ai_token_usage_table', $from);
+            $this->assertStringNotContainsString('create_tabula_ai_token_usage_table', $to);
+        }
+
+        $aiPromptMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-ai-prompt-library-migrations');
+        $this->assertCount(1, $aiPromptMigrations);
+        $promptDestination = array_values($aiPromptMigrations)[0];
+        $this->assertStringEndsWith('_create_tabula_ai_prompt_templates_table.php', $promptDestination);
+
+        $aiBudgetMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-ai-token-budgets-migration');
+        $this->assertCount(1, $aiBudgetMigrations);
+        $destination = array_values($aiBudgetMigrations)[0];
+        $this->assertStringEndsWith('_create_tabula_ai_token_usage_table.php', $destination);
+        $this->assertNotSame(basename($promptDestination), basename($destination));
+        $this->assertNotSame(
+            substr(basename($promptDestination), 0, 17),
+            substr(basename($destination), 0, 17),
+        );
+    }
+
+    public function test_registers_ai_token_budget_store_extensions_and_tenant_resolvers(): void
+    {
+        $storeCallback = static fn (): string => 'custom-store';
+        $tenantResolver = static fn (Request $request): string => 'tenant-42';
+
+        Tabula::extendAiTokenBudgetStore('redis_lua', $storeCallback);
+        $this->assertSame(['redis_lua' => $storeCallback], Tabula::aiTokenBudgetStoreExtensions());
+
+        Tabula::resolveTenantUsing($tenantResolver);
+        $this->assertSame($tenantResolver, Tabula::tenantResolver());
+
+        Tabula::clearTenantResolver();
+        $this->assertNull(Tabula::tenantResolver());
+
+        $fakeStore = Tabula::fakeAiTokenBudgetStore();
+        $this->assertSame('array', config('tabula.ai.token_budgets.store'));
+        $this->assertInstanceOf(ArrayAiTokenBudgetStore::class, $fakeStore);
     }
 
     public function test_table_context_is_immutable_and_extracts_route_parameters(): void

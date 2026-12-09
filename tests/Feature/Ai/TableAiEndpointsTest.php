@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tabula\Tests\Feature\Ai;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Auth\GenericUser;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Client\ConnectionException;
@@ -19,6 +20,8 @@ use Tabula\AbstractTable;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\AiManager;
 use Tabula\Ai\AiSchemaSanitizer;
+use Tabula\Ai\AiTokenBudgetConfig;
+use Tabula\Ai\Bridges\AiApprovalBridge;
 use Tabula\Ai\DTO\AiImportAssistDriverResponse;
 use Tabula\Ai\DTO\AiImportAssistRequest;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
@@ -26,6 +29,8 @@ use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTokenUsage;
+use Tabula\Ai\Prompts\AiPromptParameter;
+use Tabula\Ai\Prompts\AiPromptTemplate;
 use Tabula\Ai\TableAiService;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\MoneyColumn;
@@ -36,15 +41,25 @@ use Tabula\Components\RowComponent;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Details\RowDetail;
 use Tabula\Enums\Aggregate;
+use Tabula\Enums\DetailPresentation;
 use Tabula\Events\TableAiQueryExecuted;
+use Tabula\Events\TableAiTokenUsageRecorded;
 use Tabula\Filters\SelectFilter;
 use Tabula\Imports\ImportColumn;
 use Tabula\Imports\ImportConfig;
+use Tabula\Query\TablePayloadSerializer;
 use Tabula\Search\SearchConfig;
 use Tabula\Summaries\Count;
 use Tabula\Summaries\Sum;
 use Tabula\TableConfig;
 use Tabula\Tabula;
+use Tabula\Tests\Fixtures\Approvals\FakeApprovalAction;
+use Tabula\Tests\Fixtures\Approvals\FakeApprovalChain;
+use Tabula\Tests\Fixtures\Approvals\FakeApprovalFilter;
+use Tabula\Tests\Fixtures\Approvals\FakeApprovalManager;
+use Tabula\Tests\Fixtures\Approvals\FakeApprovalStage;
+use Tabula\Tests\Fixtures\Approvals\FakeApprovalSupport;
+use Tabula\Tests\Fixtures\Approvals\FakePendingApprovalTab;
 use Tabula\Tests\Fixtures\Models\Order;
 use Tabula\Tests\Fixtures\Models\OrderItem;
 use Tabula\Tests\Fixtures\TestSchema;
@@ -72,6 +87,7 @@ final class TableAiEndpointsTest extends TestCase
             ->assertJsonPath('schema.capabilities.ai_summarize', false)
             ->assertJsonPath('schema.capabilities.ai_import_assist', false)
             ->assertJsonPath('schema.capabilities.ai_diagnostics', false)
+            ->assertJsonPath('schema.capabilities.ai_voice_input', false)
             ->assertJsonPath('endpoints.ai_query', null)
             ->assertJsonPath('endpoints.ai_summarize', null)
             ->assertJsonPath('endpoints.ai_import_assist', null)
@@ -146,6 +162,7 @@ final class TableAiEndpointsTest extends TestCase
             ->assertJsonPath('schema.capabilities.ai_summarize', false)
             ->assertJsonPath('schema.capabilities.ai_import_assist', false)
             ->assertJsonPath('schema.capabilities.ai_diagnostics', false)
+            ->assertJsonPath('schema.capabilities.ai_voice_input', false)
             ->assertJsonPath('endpoints.ai_query', null)
             ->assertJsonPath('endpoints.ai_summarize', null)
             ->assertJsonPath('endpoints.ai_import_assist', null)
@@ -399,6 +416,7 @@ final class TableAiEndpointsTest extends TestCase
             ->assertJsonPath('schema.capabilities.ai_query', false)
             ->assertJsonPath('schema.capabilities.ai_summarize', false)
             ->assertJsonPath('schema.capabilities.ai_import_assist', false)
+            ->assertJsonPath('schema.capabilities.ai_voice_input', false)
             ->assertJsonPath('endpoints.ai_query', null)
             ->assertJsonPath('endpoints.ai_summarize', null);
 
@@ -415,6 +433,7 @@ final class TableAiEndpointsTest extends TestCase
         $analystPayload->assertJsonPath('schema.capabilities.ai_query', true)
             ->assertJsonPath('schema.capabilities.ai_summarize', false)
             ->assertJsonPath('schema.capabilities.ai_import_assist', false)
+            ->assertJsonPath('schema.capabilities.ai_voice_input', false)
             ->assertJsonPath('endpoints.ai_query', '/orders-policy-ai/ai/query')
             ->assertJsonPath('endpoints.ai_summarize', null)
             ->assertJsonPath('endpoints.ai_import_assist', null);
@@ -1048,6 +1067,225 @@ final class TableAiEndpointsTest extends TestCase
 
         $this->assertStringNotContainsString($secretKey, (string) $gemErr->getContent());
     }
+
+    public function test_voice_input_opt_in_emits_schema_flags_and_is_stripped_in_public_embed(): void
+    {
+        Order::create(['order_number' => 'ORD-V1', 'status' => 'paid', 'amount_cents' => 3200]);
+
+        Route::table('/orders-voice-ai', VoiceAiOrdersTable::class)->name('orders.voice_ai');
+        Tabula::fakeAi();
+
+        $res = $this->getJson('/orders-voice-ai')->assertOk();
+        $res->assertJsonPath('schema.capabilities.ai_query', true)
+            ->assertJsonPath('schema.capabilities.ai_voice_input', true)
+            ->assertJsonPath('schema.ai.voice_input', true)
+            ->assertJsonPath('schema.ai.voice_auto_submit_to_preview', true)
+            ->assertJsonPath('schema.ai.voice_max_duration_seconds', 45);
+
+        $embed = $this->getJson(VoiceAiOrdersTable::signedEmbedUrl())->assertOk();
+        $embed->assertJsonPath('schema.ai', null)
+            ->assertJsonPath('schema.capabilities.ai_query', false)
+            ->assertJsonPath('schema.capabilities.ai_voice_input', false)
+            ->assertJsonPath('endpoints.ai_query', null);
+    }
+
+    public function test_merged_all_eight_ai_features_wire_envelope_budget_metering_and_zero_llm_parity(): void
+    {
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-09T12:00:00Z'));
+        FakeApprovalSupport::migrateApprovalTables();
+        AiApprovalBridge::resetForTesting();
+        TablePayloadSerializer::flushRequestCache();
+        AllMergedAiFixtures::reset();
+
+        try {
+            $order = Order::create([
+                'order_number' => 'ORD-M1',
+                'status' => 'pending',
+                'amount_cents' => 150000,
+                'currency' => 'USD',
+            ]);
+            OrderItem::create(['order_id' => $order->id, 'sku' => 'MERGED-SKU-1', 'qty' => 2]);
+
+            $chain = FakeApprovalChain::make('merged_chain')
+                ->stages([FakeApprovalStage::make('finance', 'Finance')->authorize(static fn (): bool => true)]);
+            AllMergedAiFixtures::$chain = $chain;
+
+            FakeApprovalSupport::seedPendingDbRequest($order, 'merged_chain', 'finance', [
+                'stage_due_at' => CarbonImmutable::now('UTC')->subHours(2)->toDateTimeString(),
+            ]);
+            FakeApprovalSupport::activate(
+                new FakeApprovalManager,
+                static fn ($t, $c, $ai, $req, $action): bool => $action->isAiCallable(),
+            );
+
+            $fake = Tabula::fakeAi();
+            $budgetStore = Tabula::fakeAiTokenBudgetStore();
+            Event::fake([TableAiQueryExecuted::class, TableAiTokenUsageRecorded::class]);
+
+            Route::table('/orders-all-merged', AllMergedFeaturesOrdersTable::class)->name('orders.all_merged');
+
+            $actorA = new GenericUser(['id' => 801, 'role' => 'admin']);
+            $actorB = new GenericUser(['id' => 802, 'role' => 'admin']);
+
+            // 1. Wire payload emits all 10 capabilities, all 8 endpoints, and strips all of them on public embed.
+            $payload = $this->actingAs($actorA)->getJson('/orders-all-merged')->assertOk();
+            foreach ([
+                'ai_query',
+                'ai_summarize',
+                'ai_import_assist',
+                'ai_row_drill_down',
+                'ai_approval_triage',
+                'ai_diagnostics',
+                'ai_chart_composer',
+                'ai_copyable_brief',
+                'ai_voice_input',
+                'ai_prompt_library',
+            ] as $cap) {
+                $payload->assertJsonPath("schema.capabilities.{$cap}", true);
+            }
+            foreach ([
+                'ai_query',
+                'ai_chart_resolve',
+                'ai_summarize',
+                'ai_import_assist',
+                'ai_approval_triage',
+                'ai_diagnose',
+                'ai_prompts',
+                'ai_prompt_item',
+            ] as $ep) {
+                $this->assertNotNull($payload->json("endpoints.{$ep}"), "Expected endpoint [{$ep}] to be non-null.");
+            }
+            $payload->assertJsonPath('schema.ai.brief_title', 'Ops Brief')
+                ->assertJsonPath('schema.ai.voice_max_duration_seconds', 45)
+                ->assertJsonPath('schema.ai.prompt_library.code_prompt_count', 1)
+                ->assertJsonPath('schema.ai.chart_composer', true)
+                ->assertJsonPath('schema.ai.diagnostics', true)
+                ->assertJsonPath('schema.ai.approval_triage', true)
+                ->assertJsonPath('schema.ai.row_drill_down.enabled', true);
+
+            $embed = $this->getJson(AllMergedFeaturesOrdersTable::signedEmbedUrl())->assertOk();
+            $embed->assertJsonPath('schema.ai', null);
+            foreach ([
+                'ai_query',
+                'ai_summarize',
+                'ai_import_assist',
+                'ai_row_drill_down',
+                'ai_approval_triage',
+                'ai_diagnostics',
+                'ai_chart_composer',
+                'ai_copyable_brief',
+                'ai_voice_input',
+                'ai_prompt_library',
+            ] as $cap) {
+                $embed->assertJsonPath("schema.capabilities.{$cap}", false);
+            }
+            foreach ([
+                'ai_query',
+                'ai_chart_resolve',
+                'ai_summarize',
+                'ai_import_assist',
+                'ai_approval_triage',
+                'ai_diagnose',
+                'ai_prompts',
+                'ai_prompt_item',
+            ] as $ep) {
+                $embed->assertJsonPath("endpoints.{$ep}", null);
+            }
+
+            // 2. Query combining prompt library (FEAT-31) + row drill-down (FEAT-26) + chart composer (FEAT-32) + token budget (FEAT-35).
+            $fake->respondWithQuery([
+                'proposed_state' => ['filters' => ['status' => 'pending']],
+                'row_drill_down' => [
+                    'action' => 'both',
+                    'filter_state' => ['status' => 'pending'],
+                    'detail_tab' => 'overview',
+                    'target_linked_tables' => ['invoices'],
+                ],
+                'chart_proposal' => [
+                    'chart_type' => 'bar',
+                    'x_column' => 'status',
+                    'aggregate' => 'count',
+                    'title' => 'Pending Orders',
+                ],
+                'explanation' => 'Focused pending order with chart.',
+                'usage' => ['input_tokens' => 200, 'output_tokens' => 100, 'total_tokens' => 300],
+            ]);
+
+            $queryRes = $this->actingAs($actorA)->postJson('/orders-all-merged/ai/query', [
+                'template_id' => 'code:tpl_status',
+                'template_params' => ['status' => 'pending'],
+                'linked_tables' => ['invoices'],
+            ])->assertOk();
+            $queryRes->assertJsonPath('patch.filters.status', 'pending')
+                ->assertJsonPath('row_drill_down.matched', true)
+                ->assertJsonPath('row_drill_down.target.primary_label', 'ORD-M1')
+                ->assertJsonPath('chart_proposal.title', 'Pending Orders')
+                ->assertJsonPath('chart_preview.series.points.0.key', 'pending')
+                ->assertJsonPath('chart_preview.series.points.0.value', 1);
+
+            Event::assertDispatched(TableAiQueryExecuted::class, static fn (TableAiQueryExecuted $e): bool => $e->capability === 'query'
+                && $e->promptTemplateId === 'code:tpl_status'
+                && $e->usage?->totalTokens === 300);
+
+            // 3. Approval triage (FEAT-27) meters array-shaped usage (2700 tokens -> 3000/3000) and fast-fails next uncached call with 0 SQL queries.
+            $fake->respondWithApprovalTriage([
+                'headline' => '1 pending approval',
+                'bullets' => ['ORD-M1 awaiting review'],
+                'usage' => ['input_tokens' => 2000, 'output_tokens' => 700, 'total_tokens' => 2700],
+            ]);
+
+            $this->actingAs($actorA)->postJson('/orders-all-merged/ai/approval-triage', [
+                'prompt' => 'Triage my queue',
+            ])->assertOk()->assertJsonPath('headline', '1 pending approval');
+
+            Event::assertDispatched(TableAiQueryExecuted::class, static fn (TableAiQueryExecuted $e): bool => $e->capability === 'approval_triage'
+                && $e->usage?->totalTokens === 2700);
+
+            DB::enableQueryLog();
+            DB::flushQueryLog();
+            $this->actingAs($actorA)->postJson('/orders-all-merged/ai/approval-triage', [
+                'prompt' => 'Triage again',
+            ])->assertStatus(429)
+                ->assertJsonPath('code', 'ai_token_budget_exceeded')
+                ->assertJsonPath('scope', 'user_daily');
+            $this->assertSame([], DB::getQueryLog());
+            DB::disableQueryLog();
+
+            // 4. Diagnostics (FEAT-28): 0-LLM lookup still succeeds when budget exhausted; NL prompt blocks pre-flight; fresh actor meters NL usage.
+            $this->actingAs($actorA)->postJson('/orders-all-merged/ai/diagnose', [
+                'lookup' => [['column' => 'order_number', 'operator' => 'eq', 'value' => 'ORD-M1']],
+            ])->assertOk()
+                ->assertJsonPath('status', 'already_visible')
+                ->assertJsonPath('used_ai', false);
+
+            $this->actingAs($actorA)->postJson('/orders-all-merged/ai/diagnose', [
+                'prompt' => 'Why is ORD-M1 missing?',
+            ])->assertStatus(429)
+                ->assertJsonPath('code', 'ai_token_budget_exceeded')
+                ->assertJsonPath('scope', 'user_daily');
+
+            $fake->respondWithDiagnostics([
+                'mode' => 'missing_record',
+                'lookup' => [['column' => 'order_number', 'operator' => 'eq', 'value' => 'ORD-M1']],
+                'usage' => ['input_tokens' => 80, 'output_tokens' => 20, 'total_tokens' => 100],
+            ]);
+
+            $this->actingAs($actorB)->postJson('/orders-all-merged/ai/diagnose', [
+                'prompt' => 'Why is ORD-M1 missing?',
+            ])->assertOk()->assertJsonPath('used_ai', true);
+
+            Event::assertDispatched(TableAiTokenUsageRecorded::class, static fn (TableAiTokenUsageRecorded $e): bool => $e->capability === 'diagnostics'
+                && $e->billableTokens === 100
+                && $e->actorId === 'user:802');
+            $this->assertSame(0, $budgetStore->activeReservationsCount());
+        } finally {
+            DB::disableQueryLog();
+            CarbonImmutable::setTestNow();
+            AiApprovalBridge::resetForTesting();
+            TablePayloadSerializer::flushRequestCache();
+            AllMergedAiFixtures::reset();
+        }
+    }
 }
 
 final class NoAiOrdersTable extends AbstractTable
@@ -1060,6 +1298,112 @@ final class NoAiOrdersTable extends AbstractTable
     public function columns(): array
     {
         return [TextColumn::make('order_number')];
+    }
+}
+
+final class AllMergedAiFixtures
+{
+    public static ?FakeApprovalChain $chain = null;
+
+    public static function reset(): void
+    {
+        self::$chain = null;
+    }
+}
+
+final class AllMergedFeaturesOrdersTable extends AbstractTable
+{
+    public function query(): Builder
+    {
+        return Order::query();
+    }
+
+    public function configure(TableConfig $config): void
+    {
+        $config
+            ->publicEmbed(true)
+            ->shareableSnapshots(true)
+            ->ai(static function (AiConfig $ai): void {
+                $ai->query(true)
+                    ->summarize(true)
+                    ->importAssist(true)
+                    ->rowDrillDown(true)
+                    ->rowDrillDownDetailTabs(['overview' => 'Overview'])
+                    ->rowDrillDownLinkBus(['invoices' => 'Invoices'])
+                    ->approvalTriage(true, AllMergedAiFixtures::$chain)
+                    ->approvalTriageCacheTtlSeconds(0)
+                    ->approvalTriageAmountColumn('amount_cents', divisor: 100, currencyColumn: 'currency', defaultCurrency: 'USD')
+                    ->diagnostics(true)
+                    ->diagnosticsCacheTtlSeconds(0)
+                    ->chartComposer(true)
+                    ->copyableBrief(enabled: true, defaultIncludeSnapshot: true, auditCopies: true)
+                    ->briefTitle('Ops Brief')
+                    ->voiceInput(true, autoSubmitToPreview: false, maxDurationSeconds: 45)
+                    ->promptLibrary(true)
+                    ->promptLibraryStore('array')
+                    ->prompts([
+                        AiPromptTemplate::make('tpl_status', 'Orders by status')
+                            ->template('Show {status} orders')
+                            ->parameters([AiPromptParameter::string('status', 'Status')->default('pending')]),
+                    ])
+                    ->tokenBudget(AiTokenBudgetConfig::make()->userDaily(3000)->reserveEstimatedTokens(true, 50));
+            });
+    }
+
+    public function rowComponent(): ?RowComponent
+    {
+        return ExpandableRow::make()
+            ->presentation(DetailPresentation::SlideOver)
+            ->detail(static function (RowDetail $detail): void {
+                $detail->tabs([
+                    'overview' => static fn (RowDetail $t) => $t->keyValue(['Status' => 'Pending']),
+                ]);
+            });
+    }
+
+    public function columns(): array
+    {
+        return [
+            TextColumn::make('order_number')->searchable()->sortable(),
+            TextColumn::make('status')->sortable(),
+            MoneyColumn::make('amount_cents')->currencyColumn('currency')->sortable(),
+        ];
+    }
+
+    public function filters(): array
+    {
+        $filters = [
+            SelectFilter::make('status')->options(['pending' => 'Pending', 'paid' => 'Paid']),
+        ];
+
+        if (AllMergedAiFixtures::$chain !== null) {
+            $filters[] = FakeApprovalFilter::make('approval_status')->chain(AllMergedAiFixtures::$chain);
+        }
+
+        return $filters;
+    }
+
+    public function tabs(): array
+    {
+        return [
+            FakePendingApprovalTab::make('pending_my_approval', 'Pending My Approval')->pendingMyApproval(true),
+        ];
+    }
+
+    public function bulkActions(): array
+    {
+        $action = FakeApprovalAction::make('review_approval')->aiCallable(true);
+
+        if (AllMergedAiFixtures::$chain !== null) {
+            $action->chain(AllMergedAiFixtures::$chain);
+        }
+
+        return [$action];
+    }
+
+    public function import(): ?ImportConfig
+    {
+        return ImportConfig::make()->columns([ImportColumn::make('order_number')]);
     }
 }
 
@@ -1474,5 +1818,29 @@ final class ParentWithDiagnosticsSubTable extends AbstractTable
         return ExpandableRow::make()->detail(static function (RowDetail $detail): void {
             $detail->subTable('items', SubOrderItemsDiagTable::class);
         });
+    }
+}
+
+final class VoiceAiOrdersTable extends AbstractTable
+{
+    public function query(): Builder
+    {
+        return Order::query();
+    }
+
+    public function configure(TableConfig $config): void
+    {
+        $config
+            ->publicEmbed(true)
+            ->ai(
+                AiConfig::make()
+                    ->query(true)
+                    ->voiceInput(true, autoSubmitToPreview: true, maxDurationSeconds: 45),
+            );
+    }
+
+    public function columns(): array
+    {
+        return [TextColumn::make('order_number')];
     }
 }

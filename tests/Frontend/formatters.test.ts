@@ -293,18 +293,24 @@ describe('formatters', () => {
         expect(tsBlockMatch?.[1]).toBeDefined()
 
         const tsAiEntries: Record<string, string> = {}
-        for (const line of (tsBlockMatch?.[1] ?? '').split('\n')) {
-            const entryMatch = /^\s*'ai\.([^']+)'\s*:\s*'((?:\\.|[^'\\])*)'\s*,/.exec(line)
-            if (entryMatch?.[1] !== undefined && entryMatch[2] !== undefined) {
-                tsAiEntries[entryMatch[1]] = entryMatch[2].replace(/\\(['\\])/g, '$1')
+        const tsEntryRegex = /'ai\.([^']+)'\s*:\s*(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)")\s*,/g
+        const tsBlock = tsBlockMatch?.[1] ?? ''
+        for (const entryMatch of tsBlock.matchAll(tsEntryRegex)) {
+            const key = entryMatch[1]
+            const singleQuoted = entryMatch[2]
+            const doubleQuoted = entryMatch[3]
+            if (key !== undefined && singleQuoted !== undefined) {
+                tsAiEntries[key] = singleQuoted.replace(/\\(['\\])/g, '$1')
+            } else if (key !== undefined && doubleQuoted !== undefined) {
+                tsAiEntries[key] = doubleQuoted.replace(/\\(["\\])/g, '$1')
             }
         }
 
         const phpKeys = Object.keys(phpAiEntries).sort()
         const tsKeys = Object.keys(tsAiEntries).sort()
 
-        expect(phpKeys).toHaveLength(139)
-        expect(tsKeys).toHaveLength(139)
+        expect(phpKeys).toHaveLength(208)
+        expect(tsKeys).toHaveLength(208)
         expect(tsKeys).toEqual(phpKeys)
 
         const extractPlaceholders = (template: string): string[] => {
@@ -313,7 +319,7 @@ describe('formatters', () => {
         }
 
         const exactValueKeyPattern =
-            /^(ask_placeholder_charts|chip_chart|chart_|drill_down_|triage_|diagnose_|diagnostics_|loading_diagnostics)/
+            /^(ask_placeholder_charts|chip_chart|chart_|drill_down_|triage_|diagnose_|diagnostics_|loading_diagnostics|token_budget_exceeded|brief_|voice_|prompts_)/
 
         for (const key of phpKeys) {
             const phpVal = phpAiEntries[key]

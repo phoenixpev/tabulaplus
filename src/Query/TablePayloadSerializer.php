@@ -18,6 +18,9 @@ use Tabula\Actions\SelectionConfig;
 use Tabula\Ai\AiChartCapabilityGate;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\Bridges\AiApprovalBridge;
+use Tabula\Ai\Prompts\AiPromptLibraryManager;
+use Tabula\Ai\Prompts\Stores\DatabaseAiPromptLibraryStore;
+use Tabula\Ai\Prompts\Stores\PromptStoreSupport;
 use Tabula\Broadcasting\TableBroadcastHelper;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
@@ -47,6 +50,7 @@ use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
+use Tabula\Snapshots\SnapshotManager;
 use Tabula\Support\ContainerConfig;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
@@ -72,6 +76,8 @@ final class TablePayloadSerializer
         private readonly ?PreferenceManager $preferenceManager = null,
         private readonly ?SubTableScopeToken $scopeTokens = null,
         private readonly ?RowLockManager $rowLocks = null,
+        private readonly ?SnapshotManager $snapshotManager = null,
+        private readonly ?AiPromptLibraryManager $promptLibraryManager = null,
     ) {}
 
     public static function flushRequestCache(?Request $request = null): void
@@ -540,6 +546,9 @@ final class TablePayloadSerializer
                     'ai_approval_triage' => false,
                     'ai_diagnostics' => false,
                     'ai_chart_composer' => false,
+                    'ai_copyable_brief' => false,
+                    'ai_voice_input' => false,
+                    'ai_prompt_library' => false,
                 ]);
             }
 
@@ -710,6 +719,8 @@ final class TablePayloadSerializer
             'ai_import_assist' => null,
             'ai_approval_triage' => null,
             'ai_diagnose' => null,
+            'ai_prompts' => null,
+            'ai_prompt_item' => null,
         ];
 
         return $payload;
@@ -946,6 +957,10 @@ final class TablePayloadSerializer
         $importConfig = $table->import();
         $importsEnabled = $importConfig !== null && PolicyResolver::authorizeImport($importConfig, $table, $config, $request);
 
+        $shareableSnapshotsEnabled = $config->allowsShareableSnapshots()
+            && PolicyResolver::authorizeShareableSnapshot($table, $config, $request)
+            && $this->resolveSnapshotManager()->isStoreAvailable();
+
         $aiConfig = $config->getAiConfig();
         $aiQueryEnabled = false;
         $aiSummarizeEnabled = false;
@@ -954,6 +969,9 @@ final class TablePayloadSerializer
         $aiApprovalTriageEnabled = false;
         $aiDiagnosticsEnabled = false;
         $aiChartComposerEnabled = false;
+        $aiCopyableBriefEnabled = false;
+        $aiVoiceInputEnabled = false;
+        $aiPromptLibraryEnabled = false;
         $aiSchema = null;
 
         if ($aiConfig instanceof AiConfig) {
@@ -962,6 +980,8 @@ final class TablePayloadSerializer
             $aiImportAssistEnabled = $importsEnabled && $aiConfig->allowsImportAssist() && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
             $aiDiagnosticsEnabled = $aiConfig->allowsDiagnostics() && PolicyResolver::authorizeAi($aiConfig, 'diagnostics', $table, $config, $request);
             $aiChartComposerEnabled = AiChartCapabilityGate::isEnabled($table, $config, $aiConfig, $request, $builder);
+            $aiCopyableBriefEnabled = $aiSummarizeEnabled && $aiConfig->allowsCopyableBrief();
+            $aiVoiceInputEnabled = $aiQueryEnabled && $aiConfig->allowsVoiceInput();
 
             $hasExpandableRow = $rowComponent instanceof ExpandableRow;
             $linkBusMode = $aiConfig->getRowDrillDownLinkBusMode();
@@ -1009,6 +1029,14 @@ final class TablePayloadSerializer
                             $aiConfig->getChartTypes(),
                         ))
                         : [],
+                    'copyable_brief' => $aiCopyableBriefEnabled,
+                    'copyable_brief_default_snapshot' => $aiCopyableBriefEnabled && $shareableSnapshotsEnabled && $aiConfig->copyableBriefDefaultIncludeSnapshot(),
+                    'copyable_brief_audit' => $aiCopyableBriefEnabled && $aiConfig->shouldAuditBriefCopies(),
+                    'brief_title' => $aiCopyableBriefEnabled ? $aiConfig->getBriefTitle() : null,
+                    'snapshot_ttl_days' => $shareableSnapshotsEnabled ? $config->getShareableSnapshotTtlDays() : null,
+                    'voice_input' => $aiVoiceInputEnabled,
+                    'voice_auto_submit_to_preview' => $aiVoiceInputEnabled && $aiConfig->allowsVoiceAutoSubmitToPreview(),
+                    'voice_max_duration_seconds' => $aiConfig->getVoiceMaxDurationSeconds(),
                     'max_prompt_length' => $aiConfig->getMaxPromptLength(),
                     'merge_mode' => $aiConfig->getMergeMode(),
                     'example_prompts' => $aiConfig->getExamplePrompts(),
@@ -1021,6 +1049,31 @@ final class TablePayloadSerializer
                     $aiSchema['approval_triage_chain_key'] = $approvalTriageContext->chainKey;
                     $aiSchema['approval_triage_handoff_mode'] = $approvalTriageContext->handoffMode;
                     $aiSchema['approval_triage_example_prompts'] = $aiConfig->getApprovalTriageExamplePrompts();
+                }
+
+                if (($aiQueryEnabled || $aiSummarizeEnabled)
+                    && $aiConfig->allowsPromptLibrary()
+                    && PolicyResolver::authorizeAiPromptLibrary($aiConfig, 'list', $table, $config, $request)) {
+                    $aiPromptLibraryEnabled = true;
+                    $store = $this->resolvePromptLibraryManager()->resolveForTable($aiConfig);
+                    $user = $request->user();
+                    $hasActorIdentity = PromptStoreSupport::resolveActorOrSessionOwner($request) !== null;
+                    $canSavePrompts = $aiConfig->allowsSavedPrompts()
+                        && $store->isWritable()
+                        && ! ($store instanceof DatabaseAiPromptLibraryStore && $user === null)
+                        && $hasActorIdentity
+                        && PolicyResolver::authorizeAiPromptLibrary($aiConfig, 'create', $table, $config, $request);
+                    $canSharePrompts = $canSavePrompts
+                        && $user !== null
+                        && PolicyResolver::authorizeAiPromptLibrary($aiConfig, 'share', $table, $config, $request);
+
+                    $aiSchema['prompt_library'] = [
+                        'enabled' => true,
+                        'can_save' => $canSavePrompts,
+                        'can_share' => $canSharePrompts,
+                        'max_saved_prompts' => $aiConfig->getMaxSavedPrompts(),
+                        'code_prompt_count' => count($aiConfig->getPromptTemplates()),
+                    ];
                 }
             }
         }
@@ -1139,7 +1192,7 @@ final class TablePayloadSerializer
                 'imports' => $importsEnabled,
                 'printable' => $config->isPrintable(),
                 'reorderable' => $config->isReorderable() && PolicyResolver::authorizeReorder($table, $config, $request),
-                'shareable_snapshots' => $config->allowsShareableSnapshots(),
+                'shareable_snapshots' => $shareableSnapshotsEnabled,
                 'ai_query' => $aiQueryEnabled,
                 'ai_summarize' => $aiSummarizeEnabled,
                 'ai_import_assist' => $aiImportAssistEnabled,
@@ -1147,6 +1200,9 @@ final class TablePayloadSerializer
                 'ai_approval_triage' => $aiApprovalTriageEnabled,
                 'ai_diagnostics' => $aiDiagnosticsEnabled,
                 'ai_chart_composer' => $aiChartComposerEnabled,
+                'ai_copyable_brief' => $aiCopyableBriefEnabled,
+                'ai_voice_input' => $aiVoiceInputEnabled,
+                'ai_prompt_library' => $aiPromptLibraryEnabled,
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',
@@ -2616,6 +2672,32 @@ final class TablePayloadSerializer
         return $container->bound(RowLockManager::class)
             ? $container->make(RowLockManager::class)
             : new RowLockManager;
+    }
+
+    private function resolveSnapshotManager(): SnapshotManager
+    {
+        if ($this->snapshotManager !== null) {
+            return $this->snapshotManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(SnapshotManager::class)
+            ? $container->make(SnapshotManager::class)
+            : new SnapshotManager;
+    }
+
+    private function resolvePromptLibraryManager(): AiPromptLibraryManager
+    {
+        if ($this->promptLibraryManager !== null) {
+            return $this->promptLibraryManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AiPromptLibraryManager::class)
+            ? $container->make(AiPromptLibraryManager::class)
+            : new AiPromptLibraryManager;
     }
 
     /**
