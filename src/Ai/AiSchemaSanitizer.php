@@ -7,27 +7,37 @@ namespace Tabula\Ai;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
+use ReflectionProperty;
 use Tabula\AbstractTable;
 use Tabula\Ai\DTO\AiAggregateSnapshot;
+use Tabula\Ai\DTO\AiEditableColumnDescriptor;
 use Tabula\Ai\DTO\AiImportAssistRequest;
 use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\BooleanColumn;
 use Tabula\Columns\Column;
+use Tabula\Columns\ComputedColumn;
 use Tabula\Columns\CountColumn;
 use Tabula\Columns\DateColumn;
 use Tabula\Columns\EnumColumn;
 use Tabula\Columns\MoneyColumn;
 use Tabula\Columns\NumberColumn;
 use Tabula\Columns\SumColumn;
+use Tabula\Components\CellComponent;
 use Tabula\Components\Cells\CheckboxCell;
 use Tabula\Components\Cells\DateCell;
+use Tabula\Components\Cells\EditableDateCell;
+use Tabula\Components\Cells\EditableMoneyCell;
+use Tabula\Components\Cells\EditableNumberCell;
+use Tabula\Components\Cells\EditableTextCell;
 use Tabula\Components\Cells\EnumCell;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\Cells\MoneyCell;
 use Tabula\Components\Cells\ProgressCell;
+use Tabula\Components\Cells\SelectCell;
 use Tabula\Components\Cells\TagListCell;
 use Tabula\Components\Cells\ToggleCell;
+use Tabula\Components\ComponentInteraction;
 use Tabula\Filters\CallbackFilter;
 use Tabula\Filters\DateRangeFilter;
 use Tabula\Filters\Filter;
@@ -41,6 +51,7 @@ use Tabula\Imports\ImportColumn;
 use Tabula\Imports\ImportConfig;
 use Tabula\Query\TableExecutionResult;
 use Tabula\Query\TableQueryEngine;
+use Tabula\Security\PolicyResolver;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
@@ -56,19 +67,25 @@ final class AiSchemaSanitizer
     /** @var WeakMap<Request, array<string, AiTableSchema>>|null */
     private static ?WeakMap $requestSchemaCache = null;
 
+    /** @var WeakMap<Request, array<string, list<AiEditableColumnDescriptor>>>|null */
+    private static ?WeakMap $requestEditableColumnsCache = null;
+
     public static function flushRequestCache(?Request $request = null): void
     {
-        if (self::$requestSchemaCache === null) {
-            return;
-        }
-
         if ($request === null) {
             self::$requestSchemaCache = null;
+            self::$requestEditableColumnsCache = null;
 
             return;
         }
 
-        unset(self::$requestSchemaCache[$request]);
+        if (self::$requestSchemaCache !== null) {
+            unset(self::$requestSchemaCache[$request]);
+        }
+
+        if (self::$requestEditableColumnsCache !== null) {
+            unset(self::$requestEditableColumnsCache[$request]);
+        }
     }
 
     /**
@@ -82,21 +99,7 @@ final class AiSchemaSanitizer
     ): AiTableSchema {
         self::$requestSchemaCache ??= new WeakMap;
 
-        $locale = app()->getLocale();
-        $timezone = $config->resolveTimezone($request);
-        $user = $request->user();
-        $userKey = $user !== null
-            ? (is_object($user) ? spl_object_id($user).':' : '').(string) $user->getAuthIdentifier()
-            : 'guest';
-
-        $cacheKey = implode("\0", [
-            spl_object_id($table),
-            spl_object_id($config),
-            spl_object_id($aiConfig),
-            $locale,
-            $timezone,
-            $userKey,
-        ]);
+        [$cacheKey, $locale, $timezone] = $this->resolveRequestCacheIdentity($table, $config, $aiConfig, $request);
 
         $bucket = self::$requestSchemaCache[$request] ?? [];
 
@@ -294,6 +297,109 @@ final class AiSchemaSanitizer
         self::$requestSchemaCache[$request] = $bucket;
 
         return $schema;
+    }
+
+    /**
+     * Build the allowlisted catalog of actor-authorized editable columns for AI batch edit staging.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @return list<AiEditableColumnDescriptor>
+     */
+    public function buildEditableColumns(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+    ): array {
+        self::$requestEditableColumnsCache ??= new WeakMap;
+
+        [$cacheKey] = $this->resolveRequestCacheIdentity($table, $config, $aiConfig, $request);
+        $bucket = self::$requestEditableColumnsCache[$request] ?? [];
+
+        if (isset($bucket[$cacheKey])) {
+            return $bucket[$cacheKey];
+        }
+
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $targets = TableQueryEngine::resolveSensitiveColumnTargets($builder);
+        $sensitiveKeys = $targets['keys'];
+        $sensitiveAttributes = $targets['attributes'];
+        $excludedColumns = array_flip($aiConfig->getExcludedColumns());
+        $excludedEditableColumns = array_flip($aiConfig->getExcludedEditableColumns());
+
+        $descriptors = [];
+
+        foreach ($builder->columns() as $column) {
+            if (! $column->isVisible($request)) {
+                continue;
+            }
+
+            if ($column instanceof ComputedColumn || $column->isRelationAggregate()) {
+                continue;
+            }
+
+            $component = $column->getComponent();
+
+            if ($component instanceof MaskedTextCell) {
+                continue;
+            }
+
+            $expectedInteraction = $this->resolveAllowlistedEditableInteraction($component);
+
+            if ($expectedInteraction === null) {
+                continue;
+            }
+
+            $colKey = $column->getKey();
+            $colAttr = $column->getAttribute();
+            $colJsonPath = $column->getJsonPath();
+
+            if (isset($sensitiveKeys[$colKey])
+                || isset($excludedColumns[$colKey])
+                || isset($excludedEditableColumns[$colKey])
+                || TableQueryEngine::matchesSensitiveTarget($colKey, $sensitiveAttributes)
+                || TableQueryEngine::matchesSensitiveTarget($colAttr, $sensitiveAttributes)
+                || TableQueryEngine::matchesSensitiveTarget($colJsonPath, $sensitiveAttributes)
+            ) {
+                continue;
+            }
+
+            if ($column->usesDotRelation() && ! $component->allowsRelationSave()) {
+                continue;
+            }
+
+            if ($column->getValueResolver() !== null && ! ($component->allowsRelationSave() && $component->hasExplicitSaveRelation())) {
+                continue;
+            }
+
+            $interaction = $this->findInteraction($component, $expectedInteraction);
+
+            if ($interaction === null || ! $interaction->isAuthorizedForSchema($request)) {
+                continue;
+            }
+
+            if (! $interaction->hasExplicitAuthorize() && $config->usesPolicy()) {
+                $ability = $interaction->getPolicyAbility() ?? 'update';
+
+                if (! PolicyResolver::allowsSchemaLevel($request, $config, $table, $ability)) {
+                    continue;
+                }
+            }
+
+            $descriptors[] = $this->buildEditableColumnDescriptor(
+                column: $column,
+                component: $component,
+                interaction: $interaction,
+                aiConfig: $aiConfig,
+                request: $request,
+            );
+        }
+
+        $bucket = self::$requestEditableColumnsCache[$request] ?? [];
+        $bucket[$cacheKey] = $descriptors;
+        self::$requestEditableColumnsCache[$request] = $bucket;
+
+        return $descriptors;
     }
 
     /**
@@ -877,5 +983,240 @@ final class AiSchemaSanitizer
         $value = (string) preg_replace('/(?<!\d)(?:\d[ \-]*?){13,19}(?!\d)/', '[REDACTED_CARD]', $value);
 
         return $value;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @return array{0: string, 1: string, 2: string}
+     */
+    private function resolveRequestCacheIdentity(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+    ): array {
+        $locale = app()->getLocale();
+        $timezone = $config->resolveTimezone($request);
+        $user = $request->user();
+        $userKey = $user !== null
+            ? (is_object($user) ? spl_object_id($user).':' : '').(string) $user->getAuthIdentifier()
+            : 'guest';
+
+        $cacheKey = implode("\0", [
+            spl_object_id($table),
+            spl_object_id($config),
+            spl_object_id($aiConfig),
+            $locale,
+            $timezone,
+            $userKey,
+        ]);
+
+        return [$cacheKey, $locale, $timezone];
+    }
+
+    /**
+     * @param  CellComponent<mixed>  $component
+     */
+    private function resolveAllowlistedEditableInteraction(CellComponent $component): ?string
+    {
+        return match (true) {
+            $component instanceof EditableTextCell,
+            $component instanceof EditableNumberCell,
+            $component instanceof EditableMoneyCell,
+            $component instanceof EditableDateCell,
+            $component instanceof SelectCell => 'update',
+            $component instanceof ToggleCell,
+            $component instanceof CheckboxCell => 'toggle',
+            default => null,
+        };
+    }
+
+    /**
+     * @param  CellComponent<mixed>  $component
+     * @return ComponentInteraction<mixed>|null
+     */
+    private function findInteraction(CellComponent $component, string $name): ?ComponentInteraction
+    {
+        foreach ($component->interactions() as $interaction) {
+            if ($interaction->getName() === $name) {
+                return $interaction;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  Column<mixed>  $column
+     * @param  CellComponent<mixed>  $component
+     * @param  ComponentInteraction<mixed>  $interaction
+     */
+    private function buildEditableColumnDescriptor(
+        Column $column,
+        CellComponent $component,
+        ComponentInteraction $interaction,
+        AiConfig $aiConfig,
+        Request $request,
+    ): AiEditableColumnDescriptor {
+        $props = $component->schemaProps($request);
+        $requiresConfirm = $interaction->getConfirm() !== null;
+
+        if ($component instanceof EditableTextCell) {
+            return new AiEditableColumnDescriptor(
+                key: $column->getKey(),
+                label: $column->getLabel(),
+                cellComponent: $component->component(),
+                interaction: 'update',
+                valueType: 'string',
+                nullable: (bool) ($props['nullable'] ?? false),
+                constraints: [
+                    'multiline' => (bool) ($props['multiline'] ?? false),
+                ],
+                requiresConfirm: $requiresConfirm,
+                description: $column->getDescription(),
+                unit: $column->getUnit(),
+            );
+        }
+
+        if ($component instanceof EditableNumberCell) {
+            return new AiEditableColumnDescriptor(
+                key: $column->getKey(),
+                label: $column->getLabel(),
+                cellComponent: $component->component(),
+                interaction: 'update',
+                valueType: 'number',
+                nullable: (bool) ($props['nullable'] ?? false),
+                constraints: [
+                    'min' => $props['min'] ?? null,
+                    'max' => $props['max'] ?? null,
+                    'step' => $props['step'] ?? null,
+                ],
+                requiresConfirm: $requiresConfirm,
+                description: $column->getDescription(),
+                unit: $column->getUnit(),
+            );
+        }
+
+        if ($component instanceof EditableMoneyCell) {
+            $inCents = (bool) ($props['in_cents'] ?? true);
+
+            return new AiEditableColumnDescriptor(
+                key: $column->getKey(),
+                label: $column->getLabel(),
+                cellComponent: $component->component(),
+                interaction: 'update',
+                valueType: $inCents ? 'integer' : 'number',
+                nullable: (bool) ($props['nullable'] ?? false),
+                constraints: [
+                    'in_cents' => $inCents,
+                    'currency' => (string) ($props['currency'] ?? 'USD'),
+                    'currency_exponent' => (int) ($props['currency_exponent'] ?? 2),
+                    'allow_negative' => (bool) ($props['allow_negative'] ?? false),
+                    'min' => $props['min'] ?? null,
+                    'max' => $props['max'] ?? null,
+                ],
+                requiresConfirm: $requiresConfirm,
+                description: $column->getDescription(),
+                unit: $column->getUnit(),
+            );
+        }
+
+        if ($component instanceof EditableDateCell) {
+            $withTime = (bool) ($props['with_time'] ?? false);
+
+            return new AiEditableColumnDescriptor(
+                key: $column->getKey(),
+                label: $column->getLabel(),
+                cellComponent: $component->component(),
+                interaction: 'update',
+                valueType: $withTime ? 'datetime' : 'date',
+                nullable: (bool) ($props['nullable'] ?? false),
+                constraints: [
+                    'with_time' => $withTime,
+                    'timezone' => $props['timezone'] ?? null,
+                    'min_date' => $props['min_date'] ?? null,
+                    'max_date' => $props['max_date'] ?? null,
+                ],
+                requiresConfirm: $requiresConfirm,
+                description: $column->getDescription(),
+                unit: $column->getUnit(),
+            );
+        }
+
+        if ($component instanceof SelectCell) {
+            $multiple = (bool) ($props['multiple'] ?? false);
+            $rawOptions = is_array($props['options'] ?? null)
+                ? array_slice(array_values($props['options']), 0, $aiConfig->getMaxEnumOptions())
+                : [];
+            $options = [];
+
+            foreach ($rawOptions as $opt) {
+                if (is_array($opt) && array_key_exists('value', $opt) && array_key_exists('label', $opt)) {
+                    $options[] = [
+                        'value' => (string) $opt['value'],
+                        'label' => (string) $opt['label'],
+                    ];
+                }
+            }
+
+            return new AiEditableColumnDescriptor(
+                key: $column->getKey(),
+                label: $column->getLabel(),
+                cellComponent: $component->component(),
+                interaction: 'update',
+                valueType: $multiple ? 'multi_select' : 'select',
+                nullable: (bool) ($props['nullable'] ?? false),
+                constraints: [
+                    'options' => $options,
+                    'dynamic_options' => $this->selectCellHasRowOptionsResolver($component),
+                ],
+                requiresConfirm: $requiresConfirm,
+                description: $column->getDescription(),
+                unit: $column->getUnit(),
+            );
+        }
+
+        if ($component instanceof ToggleCell) {
+            return new AiEditableColumnDescriptor(
+                key: $column->getKey(),
+                label: $column->getLabel(),
+                cellComponent: $component->component(),
+                interaction: 'toggle',
+                valueType: 'boolean',
+                nullable: false,
+                constraints: [
+                    'on_label' => (string) ($props['on_label'] ?? 'On'),
+                    'off_label' => (string) ($props['off_label'] ?? 'Off'),
+                ],
+                requiresConfirm: $requiresConfirm,
+                description: $column->getDescription(),
+                unit: $column->getUnit(),
+            );
+        }
+
+        // CheckboxCell
+        return new AiEditableColumnDescriptor(
+            key: $column->getKey(),
+            label: $column->getLabel(),
+            cellComponent: $component->component(),
+            interaction: 'toggle',
+            valueType: 'boolean',
+            nullable: false,
+            constraints: [
+                'on_label' => (string) ($props['true_label'] ?? 'Yes'),
+                'off_label' => (string) ($props['false_label'] ?? 'No'),
+            ],
+            requiresConfirm: $requiresConfirm,
+            description: $column->getDescription(),
+            unit: $column->getUnit(),
+        );
+    }
+
+    private function selectCellHasRowOptionsResolver(SelectCell $component): bool
+    {
+        static $prop = null;
+        $prop ??= new ReflectionProperty(SelectCell::class, 'rowOptionsResolver');
+
+        return $prop->getValue($component) !== null;
     }
 }

@@ -166,6 +166,11 @@ final class ComponentInteraction implements JsonSerializable
         return $this;
     }
 
+    public function getConfirm(): ?ActionConfirm
+    {
+        return $this->confirm;
+    }
+
     public function transactional(bool $enabled = true): self
     {
         $this->transactional = $enabled;
@@ -217,6 +222,34 @@ final class ComponentInteraction implements JsonSerializable
         $result = ($this->authorizeMany)($request, $rows);
 
         return is_array($result) ? $result : [];
+    }
+
+    /**
+     * Determine whether this interaction is authorized at schema level (without evaluating per-row callbacks).
+     */
+    public function isAuthorizedForSchema(Request $request): bool
+    {
+        if (is_bool($this->authorize)) {
+            return $this->authorize;
+        }
+
+        $reflection = new ReflectionFunction($this->authorize);
+        $params = $reflection->getParameters();
+
+        if ($params === []) {
+            return (bool) ($this->authorize)();
+        }
+
+        $firstType = $params[0]->getType();
+
+        if (count($params) === 1
+            && $firstType instanceof ReflectionNamedType
+            && ($firstType->getName() === Request::class || is_a($request, $firstType->getName()))
+        ) {
+            return (bool) ($this->authorize)($request);
+        }
+
+        return true;
     }
 
     /**

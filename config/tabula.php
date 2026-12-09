@@ -255,6 +255,7 @@ return [
         'expose_error_details' => (bool) env('TABULA_AI_EXPOSE_ERROR_DETAILS', false),
         'max_prompt_length' => 500,
         'max_output_tokens' => 1024,
+        'batch_edit_max_changes' => null,
         'cache_store' => null,
         'cache_ttl_seconds' => 300,
         'summary_cache_ttl_seconds' => 120,

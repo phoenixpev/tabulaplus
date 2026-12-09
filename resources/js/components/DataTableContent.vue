@@ -107,10 +107,12 @@ provideTabulaCellEnv({
     ),
     formatters: plugin.formatters,
     icons: plugin.icons,
+    schema: tableState.schema,
     validateCellInteraction: tableState.validateCellInteraction,
     isBatchEditMode: tableState.isBatchEditMode,
     dirtyCells: tableState.dirtyCells,
     stageCellChange: tableState.stageCellChange,
+    revertCellChange: tableState.revertCellChange,
 })
 
 const rootRef = useTemplateRef<HTMLElement>('rootEl')
@@ -121,6 +123,7 @@ const isExportModalOpen = shallowRef(false)
 const isImportModalOpen = shallowRef(false)
 const isAiBarOpen = shallowRef(false)
 const hasOpenedAiBar = shallowRef(false)
+const aiBarMode = shallowRef<'query' | 'batch_edits'>('query')
 const isAiSummaryOpen = shallowRef(false)
 const hasOpenedAiSummary = shallowRef(false)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
@@ -213,13 +216,29 @@ function openImportModal(): void {
     isImportModalOpen.value = true
 }
 
-function openAiAssistantBar(initialPrompt?: string): void {
-    if (!tableState.ai.canQuery.value) {
-        return
+function openAiAssistantBar(
+    initialPrompt?: string,
+    mode: 'query' | 'batch_edits' = 'query',
+): void {
+    let resolvedMode = mode
+    if (resolvedMode === 'batch_edits') {
+        if (!tableState.ai.canBatchEdit.value) {
+            return
+        }
+    } else if (!tableState.ai.canQuery.value) {
+        if (!tableState.ai.canBatchEdit.value) {
+            return
+        }
+        resolvedMode = 'batch_edits'
     }
+    aiBarMode.value = resolvedMode
     hasOpenedAiBar.value = true
     isAiBarOpen.value = true
-    if (typeof initialPrompt === 'string' && initialPrompt.trim() !== '') {
+    if (
+        resolvedMode === 'query' &&
+        typeof initialPrompt === 'string' &&
+        initialPrompt.trim() !== ''
+    ) {
         const trimmed = initialPrompt.trim()
         tableState.ai.setPrompt(trimmed)
         void tableState.ai.submitAiQuery(trimmed)
@@ -233,9 +252,17 @@ function closeAiAssistantBar(): void {
     isAiBarOpen.value = false
     if (wasFocusInside) {
         void nextTick(() => {
-            const trigger = rootRef.value?.querySelector<HTMLElement>(
-                '[data-tabula-ai-query-trigger]',
-            )
+            const primarySelector =
+                aiBarMode.value === 'batch_edits'
+                    ? '[data-tabula-ai-batch-trigger]'
+                    : '[data-tabula-ai-query-trigger]'
+            const fallbackSelector =
+                aiBarMode.value === 'batch_edits'
+                    ? '[data-tabula-ai-query-trigger]'
+                    : '[data-tabula-ai-batch-trigger]'
+            const trigger =
+                rootRef.value?.querySelector<HTMLElement>(primarySelector) ??
+                rootRef.value?.querySelector<HTMLElement>(fallbackSelector)
             trigger?.focus()
         })
     }
@@ -562,6 +589,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             @toggle-sidebar="isSidebarOpen = !isSidebarOpen"
             @open-ai-query="openAiAssistantBar()"
             @open-ai-summary="openAiSummaryDrawer()"
+            @open-ai-batch-edits="openAiAssistantBar(undefined, 'batch_edits')"
         >
             <template v-if="slots.filters" #filters="slotProps">
                 <slot name="filters" v-bind="slotProps" />
@@ -584,8 +612,10 @@ function onRootKeydown(event: KeyboardEvent): void {
             v-else-if="
                 hasOpenedAiBar &&
                 tableState.schema.value.ai !== null &&
-                tableState.schema.value.capabilities.ai_query
+                (tableState.schema.value.capabilities.ai_query ||
+                    tableState.schema.value.capabilities.ai_batch_edits)
             "
+            v-model:mode="aiBarMode"
             :table="tableState"
             :open="isAiBarOpen"
             :ui="effectiveUi"
@@ -899,6 +929,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-import="openImportModal()"
             @open-ai-query="(prompt) => openAiAssistantBar(prompt)"
             @open-ai-summary="openAiSummaryDrawer()"
+            @open-ai-batch-edits="openAiAssistantBar(undefined, 'batch_edits')"
         />
         <slot
             v-if="slots['ai-summary']"

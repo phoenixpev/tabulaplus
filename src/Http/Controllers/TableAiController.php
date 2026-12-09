@@ -199,6 +199,66 @@ final class TableAiController
         });
     }
 
+    public function batchEdits(Request $request): Response|Responsable
+    {
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->handleBatchEditsForTable($table, $request),
+            checkContract: true,
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleBatchEditsForTable(AbstractTable $table, Request $request): JsonResponse
+    {
+        return $this->executeAiAction($request, function () use ($table, $request): JsonResponse {
+            $config = $table->resolveConfig();
+            $aiConfig = $config->getAiConfig();
+
+            if (! $config->allowsBatchCellEditing() || ! $aiConfig instanceof AiConfig || ! $aiConfig->allowsBatchEdits()) {
+                return $this->aiNotFoundResponse();
+            }
+
+            if (! PolicyResolver::authorizeAi($aiConfig, 'batch_edits', $table, $config, $request)) {
+                return $this->aiUnauthorizedResponse();
+            }
+
+            $validator = Validator::make($request->all(), [
+                'prompt' => ['required', 'string'],
+                'state' => ['sometimes', 'array'],
+                'selected_row_keys' => ['sometimes', 'array', 'max:'.$config->getMaxChangesPerBatch()],
+                'selected_row_keys.*' => ['string', 'max:255'],
+            ]);
+
+            if ($validator->fails()) {
+                throw new ValidationException($validator);
+            }
+
+            /** @var array<string, mixed> $validated */
+            $validated = $validator->validated();
+            /** @var array<string, mixed> $state */
+            $state = is_array($validated['state'] ?? null) ? $validated['state'] : [];
+            /** @var list<string> $selectedRowKeys */
+            $selectedRowKeys = is_array($validated['selected_row_keys'] ?? null)
+                ? array_values(array_map('strval', $validated['selected_row_keys']))
+                : [];
+
+            $result = $this->aiService->stageBatchEdits(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                request: $request,
+                rawPrompt: (string) $validated['prompt'],
+                rawCurrentState: $state,
+                selectedRowKeys: $selectedRowKeys,
+            );
+
+            return response()->json($result->toArray());
+        });
+    }
+
     /**
      * @param  Closure(): JsonResponse  $callback
      */

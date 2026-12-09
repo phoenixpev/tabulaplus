@@ -180,6 +180,7 @@ final class TableRouteRegistry
                 'ai.query' => 'ai_query',
                 'ai.summarize' => 'ai_summarize',
                 'ai.import_assist' => 'ai_import_assist',
+                'ai.batch_edits' => 'ai_batch_edits',
                 'scoped.get' => 'scoped',
                 default => $capability,
             };
@@ -206,6 +207,7 @@ final class TableRouteRegistry
             'ai_query' => $aiUrls['ai_query'],
             'ai_summarize' => $aiUrls['ai_summarize'],
             'ai_import_assist' => $aiUrls['ai_import_assist'],
+            'ai_batch_edits' => $aiUrls['ai_batch_edits'],
         ];
     }
 
@@ -249,6 +251,7 @@ final class TableRouteRegistry
                 'ai.query' => 'ai_query',
                 'ai.summarize' => 'ai_summarize',
                 'ai.import_assist' => 'ai_import_assist',
+                'ai.batch_edits' => 'ai_batch_edits',
                 default => $short,
             };
 
@@ -277,13 +280,14 @@ final class TableRouteRegistry
             'ai_query' => $aiUrls['ai_query'],
             'ai_summarize' => $aiUrls['ai_summarize'],
             'ai_import_assist' => $aiUrls['ai_import_assist'],
+            'ai_batch_edits' => $aiUrls['ai_batch_edits'],
         ];
     }
 
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, string>  $urls
-     * @return array{ai_query: string|null, ai_summarize: string|null, ai_import_assist: string|null}
+     * @return array{ai_query: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_batch_edits: string|null}
      */
     private function resolveAiEndpointUrls(
         AbstractTable $table,
@@ -298,6 +302,7 @@ final class TableRouteRegistry
                 'ai_query' => null,
                 'ai_summarize' => null,
                 'ai_import_assist' => null,
+                'ai_batch_edits' => null,
             ];
         }
 
@@ -313,10 +318,16 @@ final class TableRouteRegistry
             && $aiConfig->allowsImportAssist()
             && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
 
+        $canBatchEdits = isset($urls['ai_batch_edits'])
+            && $config->allowsBatchCellEditing()
+            && $aiConfig->allowsBatchEdits()
+            && PolicyResolver::authorizeAi($aiConfig, 'batch_edits', $table, $config, $request);
+
         return [
             'ai_query' => $canQuery ? $urls['ai_query'] : null,
             'ai_summarize' => $canSummarize ? $urls['ai_summarize'] : null,
             'ai_import_assist' => $canImportAssist ? $urls['ai_import_assist'] : null,
+            'ai_batch_edits' => $canBatchEdits ? $urls['ai_batch_edits'] : null,
         ];
     }
 
