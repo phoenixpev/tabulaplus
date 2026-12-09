@@ -2,7 +2,7 @@ import { computed, type ComputedRef, type Ref } from 'vue'
 import { appendSerializedQueryEntry, sanitizeViewOptions } from '../utils/queryState'
 import { sanitizeSafeUrl } from '../utils/url'
 import type { PaginationMode } from '../types/schema'
-import type { TableQueryState } from '../types/state'
+import type { NonPaginatedTableQueryState, TableQueryState } from '../types/state'
 import type {
     ActionExecutionPayload,
     ActionExecutionResponse,
@@ -10,6 +10,7 @@ import type {
     AiActionItemsResponse,
     AiActionProposalResponse,
     AiActionProposeRequestPayload,
+    AiTokenBudgetScope,
     BulkActionStatusResponse,
     ExportInitResponse,
     ExportRequestPayload,
@@ -63,6 +64,23 @@ function resolveErrorField(explicit: string | null | undefined, fallback: unknow
     return readNonEmptyString(explicit !== undefined ? explicit : fallback)
 }
 
+const AI_TOKEN_BUDGET_SCOPES: ReadonlySet<string> = new Set<AiTokenBudgetScope>([
+    'user_daily',
+    'user_monthly',
+    'tenant_daily',
+    'tenant_monthly',
+])
+
+export function parseAiTokenBudgetScope(value: unknown): AiTokenBudgetScope | null {
+    return typeof value === 'string' && AI_TOKEN_BUDGET_SCOPES.has(value)
+        ? (value as AiTokenBudgetScope)
+        : null
+}
+
+export function parsePositiveFiniteNumber(value: unknown): number | null {
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+}
+
 function asErrorPayload(data: unknown): TabulaErrorPayload | null {
     if (data !== null && typeof data === 'object' && !Array.isArray(data)) {
         return data as TabulaErrorPayload
@@ -80,6 +98,9 @@ export class TableHttpError extends Error {
     readonly model: string | null
     readonly reason: string | null
     readonly detail: string | null
+    readonly retryAfter: number | null
+    readonly resetAt: string | null
+    readonly budgetScope: AiTokenBudgetScope | null
 
     constructor(options: {
         message: string
@@ -91,6 +112,9 @@ export class TableHttpError extends Error {
         model?: string | null | undefined
         reason?: string | null | undefined
         detail?: string | null | undefined
+        retryAfter?: number | null | undefined
+        resetAt?: string | null | undefined
+        budgetScope?: AiTokenBudgetScope | null | undefined
     }) {
         super(options.message)
         this.status = options.status
@@ -103,6 +127,13 @@ export class TableHttpError extends Error {
         this.model = resolveErrorField(options.model, payload?.model)
         this.reason = resolveErrorField(options.reason, payload?.reason)
         this.detail = resolveErrorField(options.detail, payload?.detail)
+        this.retryAfter = parsePositiveFiniteNumber(
+            options.retryAfter !== undefined ? options.retryAfter : payload?.retry_after,
+        )
+        this.resetAt = resolveErrorField(options.resetAt, payload?.reset_at)
+        this.budgetScope = parseAiTokenBudgetScope(
+            options.budgetScope !== undefined ? options.budgetScope : payload?.scope,
+        )
     }
 
     get isContractMismatch(): boolean {
@@ -127,6 +158,10 @@ export class TableHttpError extends Error {
 
     get isRowLocked(): boolean {
         return this.status === 409 && this.code === 'row_locked'
+    }
+
+    get isTokenBudgetExceeded(): boolean {
+        return this.status === 429 && this.code === 'ai_token_budget_exceeded'
     }
 
     get payload(): TabulaErrorPayload | null {
@@ -163,7 +198,9 @@ function canonicalizeJsonValue(value: unknown): unknown {
     return value
 }
 
-export function serializeQueryStateKey(state: TableQueryState): string {
+export function serializeQueryStateKey(
+    state: TableQueryState | NonPaginatedTableQueryState,
+): string {
     const normalized: Record<string, unknown> = { ...state }
     if (
         normalized['date_start'] === null ||

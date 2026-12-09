@@ -163,6 +163,13 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_multi_language: false,
         ai_outlier_investigation: false,
         ai_what_if_simulation: false,
+        ai_row_drill_down: false,
+        ai_approval_triage: false,
+        ai_diagnostics: false,
+        ai_chart_composer: false,
+        ai_copyable_brief: false,
+        ai_voice_input: false,
+        ai_prompt_library: false,
     }
 }
 
@@ -209,6 +216,14 @@ function createDefaultAiSchema(): TableAiSchema {
         multi_language: false,
         outlier_investigation: false,
         what_if_simulation: false,
+        diagnostics: false,
+        chart_composer: false,
+        chart_types: [],
+        copyable_brief: false,
+        voice_input: false,
+        voice_auto_submit_to_preview: false,
+        voice_max_duration_seconds: 30,
+        prompt_library: null,
         max_prompt_length: 500,
         max_quick_create_snippet_length: 2000,
         merge_mode: 'merge',
@@ -220,6 +235,7 @@ function createDefaultAiSchema(): TableAiSchema {
         allow_row_sample: false,
         multi_turn: false,
         max_turns: 0,
+        row_drill_down: null,
     }
 }
 
@@ -838,6 +854,11 @@ export function createTablePayload(
         ai_quick_create: '/tabula/test-table/ai/quick-create',
         ai_investigate: '/tabula/test-table/ai/investigate',
         ai_what_if: '/tabula/test-table/ai/what-if',
+        ai_approval_triage: '/tabula/test-table/ai/approval-triage',
+        ai_diagnose: '/tabula/test-table/ai/diagnose',
+        ai_chart_resolve: '/tabula/test-table/ai/chart-resolve',
+        ai_prompts: '/tabula/test-table/ai/prompts',
+        ai_prompt_item: '/tabula/test-table/ai/prompts/{promptId}',
         ...(overrides.endpoints ?? {}),
     }
 

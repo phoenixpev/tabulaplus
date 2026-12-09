@@ -14,6 +14,8 @@ const props = defineProps<{
 const plugin = useTabulaContext()
 const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 const checkIcon = computed(() => resolveIcon('check', plugin.icons))
+const clockIcon = computed(() => resolveIcon('clock', plugin.icons))
+const importAssistBudgetExceeded = computed(() => props.table.ai.importAssistBudgetExceeded.value)
 
 const preview = computed(() => props.table.importState.value.preview)
 const isLoading = computed(() => props.table.ai.importAssistStatus.value === 'loading')
@@ -103,18 +105,45 @@ async function onApplyHighConfidence(): Promise<void> {
             v-if="props.table.ai.importAssistError.value"
             role="alert"
             data-tabula-ai-import-error
-            class="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-tabula-danger dark:border-rose-800/70 dark:bg-rose-950/40"
+            :data-tabula-ai-budget-exceeded="
+                importAssistBudgetExceeded
+                    ? (importAssistBudgetExceeded.scope ?? 'unknown')
+                    : undefined
+            "
+            class="rounded-md border px-3 py-2 text-xs"
+            :class="
+                importAssistBudgetExceeded
+                    ? 'border-amber-300 bg-amber-50/90 text-amber-950 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200'
+                    : 'border-rose-200 bg-rose-50 text-tabula-danger dark:border-rose-800/70 dark:bg-rose-950/40'
+            "
         >
-            <p class="font-medium">
-                {{ props.table.ai.importAssistError.value }}
-            </p>
-            <p
-                v-if="props.table.ai.importAssistErrorDetail.value"
-                data-tabula-ai-import-error-detail
-                class="mt-1 break-words font-mono text-[11px] opacity-90"
-            >
-                {{ props.table.ai.importAssistErrorDetail.value }}
-            </p>
+            <div v-if="importAssistBudgetExceeded" class="flex items-start gap-2">
+                <component :is="clockIcon" class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <div class="min-w-0 flex-1">
+                    <p class="font-medium">
+                        {{ props.table.ai.importAssistError.value }}
+                    </p>
+                    <p
+                        v-if="props.table.ai.importAssistErrorDetail.value"
+                        data-tabula-ai-import-error-detail
+                        class="mt-1 break-words font-mono text-[11px] opacity-90"
+                    >
+                        {{ props.table.ai.importAssistErrorDetail.value }}
+                    </p>
+                </div>
+            </div>
+            <template v-else>
+                <p class="font-medium">
+                    {{ props.table.ai.importAssistError.value }}
+                </p>
+                <p
+                    v-if="props.table.ai.importAssistErrorDetail.value"
+                    data-tabula-ai-import-error-detail
+                    class="mt-1 break-words font-mono text-[11px] opacity-90"
+                >
+                    {{ props.table.ai.importAssistErrorDetail.value }}
+                </p>
+            </template>
         </div>
 
         <div v-if="activeAssist !== null" class="space-y-3">

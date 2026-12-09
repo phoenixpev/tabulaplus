@@ -2,7 +2,10 @@
 import {
     computed,
     defineAsyncComponent,
+    getCurrentScope,
     nextTick,
+    onBeforeUnmount,
+    onMounted,
     shallowRef,
     useId,
     useTemplateRef,
@@ -18,6 +21,7 @@ import {
     findExcludedModeChip,
     getIncludedCompareRows,
     hasActiveProposalQueryChanges,
+    hasNonEmptyQueryPatch,
     isProposalChipDisabledByExcludedMode,
     isProposalChipEffectivelyExcluded,
     isViewModeDatePaginated,
@@ -29,13 +33,16 @@ import {
     resolveAiTextDirection,
     type ResolvedAiTextDirection,
 } from '../utils/locale'
+import TableAiPromptLibraryPopover from '@tabula/components/TableAiPromptLibraryPopover.vue'
+import TableAiPromptParamForm from '@tabula/components/TableAiPromptParamForm.vue'
 import type {
     AiAssistantMode,
     AiConversationTurnEntry,
     DataTableUiClasses,
     UseServerTableReturn,
 } from '../types/components'
-import type { AiFormulaProposalResponse, AiProposedChip } from '../types/wire'
+import type { AiVoiceInsertMode, UseAiVoiceInputReturn } from '../types/speech'
+import type { AiFormulaProposalResponse, AiPromptTemplateSchema, AiProposedChip } from '../types/wire'
 
 const TableAiRowPinPreview = defineAsyncComponent(
     () => import('@tabula/components/TableAiRowPinPreview.vue'),
@@ -46,12 +53,20 @@ const TableAiComparePreview = defineAsyncComponent(
 const TableAiOutlierCards = defineAsyncComponent(
     () => import('@tabula/components/TableAiOutlierCards.vue'),
 )
+const TableAiRowDrillDownPreview = defineAsyncComponent(
+    () => import('@tabula/components/TableAiRowDrillDownPreview.vue'),
+)
+const TableAiDiagnosticsPanel = defineAsyncComponent(
+    () => import('@tabula/components/TableAiDiagnosticsPanel.vue'),
+)
+const TableAiChartPreview = defineAsyncComponent(() => import('./TableAiChartPreview.vue'))
 
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
     open: boolean
     mode?: AiAssistantMode | undefined
     initialMode?: AiAssistantMode | undefined
+    hideDiagnosticsPanel?: boolean | undefined
     ui?: DataTableUiClasses | undefined
 }>()
 
@@ -62,11 +77,14 @@ const emit = defineEmits<{
     'open-ai-saved-view': [initialPrompt?: string]
     'focus-quick-create': []
     'open-prefill': [kind: 'export' | 'schedule' | 'alert']
+    'open-ai-triage': [prompt: string | null]
+    'open-ai-summary': []
 }>()
 
 const plugin = useTabulaContext()
 const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 const pencilIcon = computed(() => resolveIcon('pencil', plugin.icons))
+const inboxIcon = computed(() => resolveIcon('inbox', plugin.icons))
 const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const undoIcon = computed(() => resolveIcon('arrowUturnLeft', plugin.icons))
 const checkIcon = computed(() => resolveIcon('check', plugin.icons))
@@ -86,6 +104,11 @@ const alertPrefillIcon = computed(() => resolveIcon('alertCircle', plugin.icons)
 const layoutGridIcon = computed(() => resolveIcon('layoutGrid', plugin.icons))
 const calendarIcon = computed(() => resolveIcon('calendar', plugin.icons))
 const chevronDownIcon = computed(() => resolveIcon('chevronDown', plugin.icons))
+const barChartIcon = computed(() => resolveIcon('barChart', plugin.icons))
+const microphoneIcon = computed(() => resolveIcon('microphone', plugin.icons))
+const stopIcon = computed(() => resolveIcon('stop', plugin.icons))
+const clockIcon = computed(() => resolveIcon('clock', plugin.icons))
+const queryBudgetExceeded = computed(() => props.table.ai.queryBudgetExceeded.value)
 
 const UI_CHIP_TYPES = new Set<AiProposedChip['type']>([
     'hide_column',
@@ -107,11 +130,13 @@ const UI_CHIP_TYPES = new Set<AiProposedChip['type']>([
 const threadListId = useId()
 const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
 const modeTablistRef = useTemplateRef<HTMLElement>('modeTablistEl')
+const promptsTriggerRef = useTemplateRef<HTMLButtonElement>('promptsTriggerEl')
 const queryTabId = useId()
 const actionTabId = useId()
 const batchTabId = useId()
 const formulaTabId = useId()
 const quickCreateTabId = useId()
+const diagnoseTabId = useId()
 const tabPanelId = useId()
 
 const localPrompt = shallowRef(props.table.ai.prompt.value)
@@ -129,10 +154,61 @@ const localMode = shallowRef<AiAssistantMode>(
     props.mode ?? props.initialMode ?? props.table.ai.assistantMode.value,
 )
 
+const voicePrivacyDescriptionId = useId()
+const componentScope = getCurrentScope()
+const browserVoiceSupported = shallowRef<boolean>(false)
+const voiceController = shallowRef<UseAiVoiceInputReturn | null>(null)
+const hadExistingPromptAtVoiceStart = shallowRef<boolean>(false)
+const lastAnnouncementSource = shallowRef<'query' | 'voice'>('query')
+let voiceModulePromise: Promise<typeof import('../composables/useAiVoiceInput')> | null = null
+let isUnmounted = false
+
+function detectBrowserVoiceSupport(): boolean {
+    if (typeof window === 'undefined') {
+        return false
+    }
+    const w = window as {
+        isSecureContext?: boolean | undefined
+        SpeechRecognition?: unknown
+        webkitSpeechRecognition?: unknown
+    }
+    if (w.isSecureContext === false) {
+        return false
+    }
+    return typeof (w.SpeechRecognition ?? w.webkitSpeechRecognition) === 'function'
+}
+
+onMounted(() => {
+    browserVoiceSupported.value = detectBrowserVoiceSupport()
+})
+
+const isPromptPopoverOpen = shallowRef(false)
+const draftPromptForEditor = shallowRef('')
+const draftEditorNonce = shallowRef(0)
+
+const canPromptLibrary = computed<boolean>(() => props.table.ai.canPromptLibrary.value)
+const canSavePrompts = computed<boolean>(() => props.table.ai.canSavePrompts.value)
+
+const pinnedPrompts = computed<readonly AiPromptTemplateSchema[]>(() =>
+    canPromptLibrary.value
+        ? props.table.ai.promptTemplates.value.filter((tpl) => tpl.is_pinned)
+        : [],
+)
+
+const activeTemplate = computed<AiPromptTemplateSchema | null>(() => {
+    const activeId = props.table.ai.activePromptTemplateId.value
+    if (!activeId || !canPromptLibrary.value) {
+        return null
+    }
+    return props.table.ai.promptTemplates.value.find((tpl) => tpl.id === activeId) ?? null
+})
+
 const canOpenQueryAssistant = computed<boolean>(() => props.table.ai.canOpenAssistant.value)
+const canAskOrDrillDown = canOpenQueryAssistant
 const canQueryOrPrefill = computed<boolean>(() =>
     Boolean(
         props.table.ai.canQuery.value ||
+            props.table.ai.canRowDrillDown.value ||
             props.table.ai.canExportPrefill.value ||
             props.table.ai.canSchedulePrefill.value ||
             props.table.ai.canAlertPrefill.value,
@@ -151,6 +227,7 @@ const canProposeAction = computed<boolean>(() => props.table.ai.canProposeAction
 const canBatchEdit = computed<boolean>(() => props.table.ai.canBatchEdit.value)
 const canAuthorFormula = computed<boolean>(() => props.table.ai.canAuthorFormula.value)
 const canQuickCreate = computed<boolean>(() => props.table.ai.canQuickCreatePrefill.value)
+const canDiagnose = computed<boolean>(() => props.table.ai.canDiagnose.value)
 
 const availableModes = computed<readonly AiAssistantMode[]>(() => {
     const modes: AiAssistantMode[] = []
@@ -169,6 +246,9 @@ const availableModes = computed<readonly AiAssistantMode[]>(() => {
     if (canQuickCreate.value) {
         modes.push('quick-create')
     }
+    if (canDiagnose.value) {
+        modes.push('diagnose')
+    }
     return modes
 })
 
@@ -177,7 +257,8 @@ const useFormulaGroupSwitch = computed<boolean>(
         canAuthorFormula.value &&
         !canProposeAction.value &&
         !canBatchEdit.value &&
-        !canQuickCreate.value,
+        !canQuickCreate.value &&
+        !canDiagnose.value,
 )
 const hasTablistSwitch = computed<boolean>(
     () => !useFormulaGroupSwitch.value && (availableModes.value.length > 1 || canQuickCreate.value),
@@ -211,8 +292,16 @@ const isFormulaMode = computed<boolean>(
 const isQuickCreateMode = computed<boolean>(
     () => resolvedMode.value === 'quick-create' && canQuickCreate.value,
 )
+const isDiagnoseMode = computed<boolean>(
+    () => resolvedMode.value === 'diagnose' && canDiagnose.value,
+)
 const isQueryMode = computed<boolean>(
-    () => !isActionMode.value && !isBatchMode.value && !isFormulaMode.value && !isQuickCreateMode.value,
+    () =>
+        !isActionMode.value &&
+        !isBatchMode.value &&
+        !isFormulaMode.value &&
+        !isQuickCreateMode.value &&
+        !isDiagnoseMode.value,
 )
 
 const tabIds = computed<Record<AiAssistantMode, string>>(() => ({
@@ -221,6 +310,7 @@ const tabIds = computed<Record<AiAssistantMode, string>>(() => ({
     batch_edits: batchTabId,
     formula: formulaTabId,
     'quick-create': quickCreateTabId,
+    diagnose: diagnoseTabId,
 }))
 
 const activeTabId = computed<string>(() => tabIds.value[resolvedMode.value])
@@ -240,6 +330,17 @@ const isBatchSelectionBlocked = computed<boolean>(
         explicitSelectedCount.value > 0 &&
         limitToSelection.value &&
         exceedsSelectionCap.value,
+)
+
+const hasPromptInputControl = computed<boolean>(
+    () =>
+        isActionMode.value ||
+        isBatchMode.value ||
+        isFormulaMode.value ||
+        isQuickCreateMode.value ||
+        canSubmitQueryEndpoint.value ||
+        canInvestigateOutliers.value ||
+        canDiagnose.value,
 )
 
 watch(
@@ -313,8 +414,20 @@ watch(
             if (props.table.selectedCount.value > 0) {
                 useCurrentSelection.value = true
             }
+            if (canPromptLibrary.value) {
+                void props.table.ai.loadPromptLibrary()
+            }
             await nextTick()
-            promptInputRef.value?.focus()
+            if (activeTemplate.value === null) {
+                if (hasPromptInputControl.value) {
+                    promptInputRef.value?.focus()
+                } else {
+                    promptsTriggerRef.value?.focus()
+                }
+            }
+        } else {
+            isPromptPopoverOpen.value = false
+            draftPromptForEditor.value = ''
         }
     },
     { immediate: true },
@@ -397,6 +510,12 @@ const activeMaxLength = computed<number>(() =>
     isQuickCreateMode.value ? maxQuickCreateLength.value : maxPromptLength.value,
 )
 
+const triageExamplePrompts = computed<readonly string[]>(() =>
+    props.table.ai.canTriageApprovals.value
+        ? (props.table.schema.value.ai?.approval_triage_example_prompts ?? [])
+        : [],
+)
+
 const hasActiveThread = computed<boolean>(
     () => props.table.ai.canMultiTurn.value && props.table.ai.turnCount.value > 0,
 )
@@ -442,8 +561,11 @@ const isQuickCreateLoading = computed<boolean>(
     () => props.table.ai.quickCreateStatus.value === 'loading',
 )
 const isOutlierLoading = computed<boolean>(() => props.table.ai.outlierStatus.value === 'loading')
+const isDiagnosticLoading = computed<boolean>(
+    () => props.table.ai.diagnosticStatus.value === 'loading',
+)
 
-const isLoading = computed<boolean>(() => {
+const isNonDiagnosticLoading = computed<boolean>(() => {
     if (isBatchMode.value) {
         return props.table.ai.batchEditStatus.value === 'loading'
     }
@@ -457,6 +579,16 @@ const isLoading = computed<boolean>(() => {
         return isQuickCreateLoading.value
     }
     return isQueryLoading.value
+})
+
+const isLoading = computed<boolean>(() => {
+    if (isDiagnoseMode.value) {
+        return isDiagnosticLoading.value || isQueryLoading.value
+    }
+    if (isQueryMode.value) {
+        return isQueryLoading.value || isDiagnosticLoading.value
+    }
+    return isNonDiagnosticLoading.value
 })
 
 const isAnyLoading = computed<boolean>(
@@ -491,6 +623,23 @@ const activeErrorDetail = computed<string | null>(() => {
     }
     return props.table.ai.queryErrorDetail.value
 })
+
+const activeBudgetExceeded = computed(() =>
+    isQueryMode.value || isDiagnoseMode.value ? queryBudgetExceeded.value : null,
+)
+
+const selectedKeysForDiagnostics = computed<string[]>(() =>
+    props.table.selectAllMatching.value
+        ? props.table.selectedRowsOnPage.value.map((row) => row._key)
+        : props.table.selectedKeys.value,
+)
+
+const canSubmitDiagnose = computed<boolean>(
+    () =>
+        canDiagnose.value &&
+        !isLoading.value &&
+        (localPrompt.value.trim() !== '' || selectedKeysForDiagnostics.value.length > 0),
+)
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
 const activeBatchResult = computed(() => props.table.ai.batchEditResult.value)
@@ -663,8 +812,14 @@ const regionAriaLabel = computed<string>(() => {
     if (isQuickCreateMode.value) {
         return translate(s, plugin.t, 'ai.quick_create_mode_label')
     }
+    if (isDiagnoseMode.value) {
+        return translate(s, plugin.t, 'ai.diagnose_open')
+    }
     if (!canSubmitQueryEndpoint.value && canInvestigateOutliers.value) {
         return translate(s, plugin.t, 'ai.investigate_outliers_label')
+    }
+    if (!canAskOrDrillDown.value && !canSubmitQueryEndpoint.value && canPromptLibrary.value) {
+        return translate(s, plugin.t, 'ai.prompts_title')
     }
     return translate(s, plugin.t, 'ai.ask_label')
 })
@@ -683,12 +838,18 @@ const inputPlaceholder = computed<string>(() => {
     if (isQuickCreateMode.value) {
         return translate(s, plugin.t, 'ai.quick_create_placeholder')
     }
+    if (isDiagnoseMode.value) {
+        return translate(s, plugin.t, 'ai.diagnose_placeholder')
+    }
     if (!canSubmitQueryEndpoint.value && canInvestigateOutliers.value) {
         return translate(s, plugin.t, 'ai.summary_focus_placeholder')
     }
     if (props.table.ai.canQuery.value) {
         if (hasActiveThread.value) {
             return translate(s, plugin.t, 'ai.refine_placeholder')
+        }
+        if (props.table.ai.canChartComposer.value) {
+            return translate(s, plugin.t, 'ai.ask_placeholder_charts')
         }
         if (props.table.ai.canColumnLayout.value) {
             return translate(s, plugin.t, 'ai.ask_placeholder_layout')
@@ -720,6 +881,9 @@ const inputAriaLabel = computed<string>(() => {
     }
     if (isQuickCreateMode.value) {
         return translate(s, plugin.t, 'ai.quick_create_mode_label')
+    }
+    if (isDiagnoseMode.value) {
+        return translate(s, plugin.t, 'ai.diagnose_open')
     }
     if (!canSubmitQueryEndpoint.value && canInvestigateOutliers.value) {
         return translate(s, plugin.t, 'ai.investigate_outliers_label')
@@ -758,6 +922,9 @@ const loadingLabel = computed<string>(() => {
     if (isQuickCreateMode.value) {
         return translate(s, plugin.t, 'ai.quick_create_loading')
     }
+    if (isDiagnoseMode.value || (isDiagnosticLoading.value && !isQueryLoading.value)) {
+        return translate(s, plugin.t, 'ai.loading_diagnostics')
+    }
     return translate(s, plugin.t, 'ai.loading_query')
 })
 
@@ -794,6 +961,8 @@ function resolveChipIcon(type: AiProposedChip['type']): Component | null {
             return layoutGridIcon.value
         case 'date_window':
             return calendarIcon.value
+        case 'chart':
+            return barChartIcon.value
         default:
             return null
     }
@@ -836,6 +1005,133 @@ const chipRenderEntries = computed(() => {
     })
 })
 
+const effectiveChartSpec = computed(
+    () =>
+        props.table.ai.chartPreviewOverride.value?.chart_proposal ??
+        activeProposal.value?.chart_proposal ??
+        null,
+)
+
+const effectiveChartPreview = computed(
+    () =>
+        props.table.ai.chartPreviewOverride.value?.chart_preview ??
+        activeProposal.value?.chart_preview ??
+        null,
+)
+
+const showVoiceButton = computed<boolean>(
+    () => props.table.ai.canVoiceInput.value && browserVoiceSupported.value,
+)
+
+const isVoiceListening = computed<boolean>(
+    () => voiceController.value?.isListening.value ?? false,
+)
+const voiceInterimTranscript = computed<string>(
+    () => voiceController.value?.interimTranscript.value ?? '',
+)
+const voiceInsertMode = computed<AiVoiceInsertMode>(
+    () => voiceController.value?.insertMode.value ?? 'append',
+)
+const voiceElapsedSeconds = computed<number>(
+    () => voiceController.value?.elapsedSeconds.value ?? 0,
+)
+const voiceMaxDurationSeconds = computed<number>(
+    () =>
+        voiceController.value?.maxDurationSeconds.value ??
+        Math.max(
+            5,
+            Math.min(60, Math.round(props.table.schema.value.ai?.voice_max_duration_seconds ?? 30)),
+        ),
+)
+const voiceError = computed<string | null>(
+    () => voiceController.value?.error.value ?? null,
+)
+const voiceNotice = computed<string | null>(
+    () => voiceController.value?.notice.value ?? null,
+)
+const voiceAnnouncement = computed<string>(
+    () => voiceController.value?.announcement.value ?? '',
+)
+
+async function ensureVoiceController(): Promise<UseAiVoiceInputReturn | null> {
+    if (isUnmounted || !showVoiceButton.value || !props.open) {
+        return null
+    }
+    if (voiceController.value !== null) {
+        return voiceController.value
+    }
+    voiceModulePromise ??= import('../composables/useAiVoiceInput')
+    const mod = await voiceModulePromise
+    if (isUnmounted || voiceController.value !== null || !showVoiceButton.value || !props.open) {
+        return voiceController.value
+    }
+
+    const createController = (): UseAiVoiceInputReturn =>
+        mod.useAiVoiceInput({
+            locale: () => props.table.schema.value.locale,
+            maxPromptLength: () => maxPromptLength.value,
+            maxDurationSeconds: () =>
+                props.table.schema.value.ai?.voice_max_duration_seconds ?? 30,
+            getCurrentPrompt: () => localPrompt.value,
+            onTranscriptChange: (nextPrompt) => {
+                localPrompt.value = nextPrompt
+                props.table.ai.setPrompt(nextPrompt)
+            },
+            onComplete: (finalPrompt, spokenText) => {
+                if (
+                    props.table.schema.value.ai?.voice_auto_submit_to_preview === true &&
+                    spokenText.trim() !== '' &&
+                    finalPrompt.trim() !== '' &&
+                    !isLoading.value
+                ) {
+                    // STRICT INVARIANT: ONLY submits to POST /ai/query preview; NEVER calls applyAiProposal().
+                    void props.table.ai.submitAiQuery(finalPrompt)
+                } else {
+                    promptInputRef.value?.focus()
+                }
+            },
+            translateKey: (key, params) =>
+                translate(props.table.schema.value, plugin.t, key, params),
+        })
+
+    const controller =
+        componentScope && componentScope.active
+            ? (componentScope.run(createController) ?? createController())
+            : createController()
+
+    voiceController.value = controller
+    return controller
+}
+
+watch(
+    [() => props.open, showVoiceButton],
+    ([isOpen, enabled]) => {
+        if (!isOpen || !enabled) {
+            voiceController.value?.abort()
+            return
+        }
+        if (voiceController.value === null) {
+            void ensureVoiceController()
+        }
+    },
+    { immediate: true },
+)
+
+watch(
+    isVoiceListening,
+    (listening) => {
+        if (!listening) {
+            hadExistingPromptAtVoiceStart.value = false
+        }
+    },
+    { flush: 'sync' },
+)
+
+onBeforeUnmount(() => {
+    isUnmounted = true
+    voiceController.value?.abort()
+})
+
 const allChipsExcluded = computed<boolean>(() => {
     const current = activeProposal.value
     if (!current) {
@@ -844,8 +1140,48 @@ const allChipsExcluded = computed<boolean>(() => {
     return current.applied_chips.every((chip) => isChipEffectivelyExcluded(chip))
 })
 
+const isChartChipExcluded = computed<boolean>(() => {
+    const current = activeProposal.value
+    const spec = effectiveChartSpec.value
+    if (!current || !spec) {
+        return false
+    }
+    const excluded = props.table.ai.excludedChipKeys.value
+    const chartChip = current.applied_chips.find((chip) => chip.type === 'chart')
+    const key = chartChip ? buildProposalChipKey(chartChip) : `chart:${spec.key}`
+    return excluded.has(key)
+})
+
+const isChartBlocked = computed<boolean>(
+    () => effectiveChartPreview.value?.currency_status === 'blocked',
+)
+
+const hasActiveChart = computed<boolean>(
+    () =>
+        effectiveChartSpec.value !== null &&
+        effectiveChartPreview.value !== null &&
+        !isChartChipExcluded.value &&
+        !isChartBlocked.value,
+)
+
+const hasMatchedDrillDown = computed<boolean>(() =>
+    Boolean(
+        activeProposal.value?.row_drill_down?.matched &&
+            activeProposal.value.row_drill_down.target !== null,
+    ),
+)
+
+const hasUnchippedQueryPatch = computed<boolean>(() => {
+    const current = activeProposal.value
+    if (!current || !current.applied_chips.every((chip) => chip.type === 'chart')) {
+        return false
+    }
+    return hasNonEmptyQueryPatch(current.patch)
+})
+
 const hasActiveQueryChanges = computed<boolean>(() => {
-    if (!props.table.ai.canQuery.value) {
+    const allowQueryPatch = props.table.ai.canQuery.value || hasMatchedDrillDown.value
+    if (!allowQueryPatch) {
         return false
     }
     const current = activeProposal.value
@@ -862,18 +1198,30 @@ const hasActiveQueryChanges = computed<boolean>(() => {
     ) {
         return true
     }
+    if (hasUnchippedQueryPatch.value) {
+        return true
+    }
+    if (
+        props.table.ai.canQuery.value &&
+        Object.keys(props.table.ai.stagedChartFilters.value).length > 0
+    ) {
+        return true
+    }
     const hasRawPatch = Object.values(current.patch).some((v) => v !== undefined)
     const hasRawUiPatch = Boolean(
         current.ui_patch && Object.keys(current.ui_patch).length > 0,
     )
     return (
+        props.table.ai.canQuery.value &&
         props.table.schema.value.ai?.merge_mode === 'replace' &&
         current.applied_chips.length === 0 &&
         !hasRawPatch &&
         !hasRawUiPatch &&
         current.row_pinning == null &&
         current.compare_rows == null &&
-        current.prefill == null
+        current.prefill == null &&
+        current.row_drill_down == null &&
+        current.chart_proposal == null
     )
 })
 
@@ -922,7 +1270,9 @@ const isApplyDisabled = computed<boolean>(
         !hasActiveQueryChanges.value &&
         !hasActiveUiChanges.value &&
         !hasApplicablePinRows.value &&
-        !hasReadyCompare.value,
+        !hasReadyCompare.value &&
+        !hasActiveChart.value &&
+        !hasMatchedDrillDown.value,
 )
 
 const applyButtonLabel = computed<string>(() => {
@@ -940,6 +1290,34 @@ const applyButtonLabel = computed<string>(() => {
         return translate(s, plugin.t, 'ai.compare_rows_apply', {
             count: selectedCompareCount.value,
         })
+    }
+    const current = activeProposal.value
+    if (hasMatchedDrillDown.value && current?.row_drill_down) {
+        const action = current.row_drill_down.rule.action
+        const withQuery =
+            hasActiveQueryChanges.value ||
+            hasActiveUiChanges.value ||
+            hasApplicablePinRows.value ||
+            hasActiveChart.value
+        if (action === 'open_detail') {
+            return translate(
+                s,
+                plugin.t,
+                withQuery ? 'ai.drill_down_cta_apply_and_open' : 'ai.drill_down_cta_open',
+            )
+        }
+        if (action === 'focus_link_bus') {
+            return translate(
+                s,
+                plugin.t,
+                withQuery ? 'ai.drill_down_cta_apply_and_focus' : 'ai.drill_down_cta_focus',
+            )
+        }
+        return translate(
+            s,
+            plugin.t,
+            withQuery ? 'ai.drill_down_cta_apply_and_both' : 'ai.drill_down_cta_both',
+        )
     }
     return translate(s, plugin.t, 'ai.apply')
 })
@@ -994,7 +1372,58 @@ const appliedNoticeText = computed<string>(() => {
     return translate(s, plugin.t, 'ai.applied_notice')
 })
 
-const liveAnnouncement = computed<string>(() => {
+const appliedDrillDownNotice = computed<string | null>(() => {
+    const summary = props.table.ai.lastAppliedDrillDownSummary.value
+    if (!summary) {
+        return null
+    }
+    const s = props.table.schema.value
+    let base: string
+    if (summary.action === 'open_detail') {
+        base = translate(s, plugin.t, 'ai.drill_down_applied_opened', {
+            label: summary.primaryLabel,
+        })
+    } else if (summary.action === 'focus_link_bus') {
+        base = translate(s, plugin.t, 'ai.drill_down_applied_focused', {
+            label: summary.primaryLabel,
+        })
+    } else {
+        base = translate(s, plugin.t, 'ai.drill_down_applied_both', {
+            label: summary.primaryLabel,
+        })
+    }
+
+    const detailSuffix = summary.subTableLabel ?? summary.detailTabLabel
+    const withDetail = detailSuffix ? `${base} — ${detailSuffix}` : base
+    if (
+        (summary.action === 'focus_link_bus' || summary.action === 'both') &&
+        summary.linkedTargets.length > 0
+    ) {
+        return `${withDetail} (${summary.linkedTargets.join(', ')})`
+    }
+    return withDetail
+})
+
+const undoButtonLabel = computed<string>(() => {
+    const s = props.table.schema.value
+    return props.table.ai.lastAppliedDrillDownSummary.value !== null
+        ? translate(s, plugin.t, 'ai.drill_down_undo_close')
+        : translate(s, plugin.t, 'ai.undo')
+})
+
+const justUndidDrillDown = shallowRef(false)
+watch(
+    () => [props.table.ai.queryStatus.value, props.table.ai.lastAppliedDrillDownSummary.value] as const,
+    ([status], [prevStatus, prevSummary]) => {
+        if (status === 'idle' && prevStatus === 'applied' && prevSummary !== null) {
+            justUndidDrillDown.value = true
+        } else if (status !== 'idle') {
+            justUndidDrillDown.value = false
+        }
+    },
+)
+
+const queryAnnouncement = computed<string>(() => {
     const s = props.table.schema.value
     if (isActionMode.value) {
         const actionStatus = props.table.ai.actionProposalStatus.value
@@ -1073,6 +1502,13 @@ const liveAnnouncement = computed<string>(() => {
         if (activePrefill.value !== null) {
             return `${activeProposal.value.explanation} ${prefillKindLabel.value}. ${translate(s, plugin.t, 'ai.prefill_review_notice')}`
         }
+        const matchedTarget =
+            activeProposal.value.row_drill_down?.matched
+                ? activeProposal.value.row_drill_down.target
+                : null
+        if (matchedTarget !== null) {
+            return `Matched ${matchedTarget.primary_label}. ${activeProposal.value.explanation}`
+        }
         if (compareProposal.value?.status === 'ready') {
             return `${activeProposal.value.explanation} Found ${selectedCompareCount.value} rows to compare. Review and open comparison.`
         }
@@ -1090,10 +1526,18 @@ const liveAnnouncement = computed<string>(() => {
                 title: props.table.ai.lastAppliedExplanation.value,
             })
         }
+        if (appliedDrillDownNotice.value !== null) {
+            return props.table.ai.lastAppliedDrillDownSummary.value?.openedViaFallbackDrawer
+                ? `${appliedDrillDownNotice.value}. ${translate(s, plugin.t, 'ai.drill_down_off_page_drawer_note')}`
+                : appliedDrillDownNotice.value
+        }
         return appliedNoticeText.value
     }
     if (status === 'idle' && undoAnnouncement.value !== '') {
         return undoAnnouncement.value
+    }
+    if (status === 'idle' && justUndidDrillDown.value) {
+        return translate(s, plugin.t, 'ai.drill_down_undone')
     }
     if (status === 'idle' && hasUndoneLastQuery.value) {
         return translate(s, plugin.t, 'ai.undone_notice')
@@ -1123,6 +1567,9 @@ function getModeTabLabel(mode: AiAssistantMode): string {
     }
     if (mode === 'quick-create') {
         return translate(s, plugin.t, 'ai.quick_create_mode_label')
+    }
+    if (mode === 'diagnose') {
+        return translate(s, plugin.t, 'ai.diagnose_open')
     }
     if (!canSubmitQueryEndpoint.value && canInvestigateOutliers.value) {
         return translate(s, plugin.t, 'ai.investigate_outliers_label')
@@ -1174,11 +1621,96 @@ function resolveTurnExplanationMeta(turn: AiConversationTurnEntry): ResolvedAiTe
     )
 }
 
+watch(
+    queryAnnouncement,
+    (next) => {
+        if (next !== '') {
+            lastAnnouncementSource.value = 'query'
+        }
+    },
+    { immediate: true, flush: 'sync' },
+)
+
+watch(
+    voiceAnnouncement,
+    (next) => {
+        if (next !== '') {
+            lastAnnouncementSource.value = 'voice'
+        }
+    },
+    { flush: 'sync' },
+)
+
+const liveAnnouncement = computed<string>(() => {
+    if (lastAnnouncementSource.value === 'voice') {
+        return voiceAnnouncement.value || queryAnnouncement.value
+    }
+    return queryAnnouncement.value || voiceAnnouncement.value
+})
+
+function formatDuration(totalSeconds: number): string {
+    const safe = Math.max(0, Math.floor(totalSeconds))
+    const mins = Math.floor(safe / 60)
+    const secs = safe % 60
+    return `${mins}:${String(secs).padStart(2, '0')}`
+}
+
 function onToggleChip(chip: AiProposedChip): void {
     if (isChipDisabledByExcludedMode(chip)) {
         return
     }
     props.table.ai.toggleProposalChip(buildProposalChipKey(chip))
+}
+
+function startVoiceWithController(ctrl: UseAiVoiceInputReturn): void {
+    ctrl.setInsertMode('append')
+    hadExistingPromptAtVoiceStart.value = localPrompt.value.trim() !== ''
+    if (!ctrl.start()) {
+        hadExistingPromptAtVoiceStart.value = false
+    }
+}
+
+function onToggleVoice(): void {
+    if (isLoading.value || !showVoiceButton.value) {
+        return
+    }
+    const existing = voiceController.value
+    if (existing !== null) {
+        if (existing.isListening.value) {
+            existing.stop()
+        } else if (existing.status.value === 'stopping') {
+            existing.abort()
+        } else {
+            startVoiceWithController(existing)
+        }
+        return
+    }
+    void ensureVoiceController().then((ctrl) => {
+        if (ctrl && props.open && !isLoading.value && showVoiceButton.value) {
+            startVoiceWithController(ctrl)
+        }
+    })
+}
+
+function onStopVoice(): void {
+    voiceController.value?.stop()
+}
+
+function onToggleVoiceInsertMode(): void {
+    const ctrl = voiceController.value
+    if (!ctrl) {
+        return
+    }
+    ctrl.setInsertMode(ctrl.insertMode.value === 'append' ? 'replace' : 'append')
+}
+
+function onDismissVoiceError(): void {
+    voiceController.value?.clearError()
+}
+
+function isVoiceSessionActive(): boolean {
+    const status = voiceController.value?.status.value
+    return status === 'starting' || status === 'listening' || status === 'stopping'
 }
 
 function onPromptInput(event: Event): void {
@@ -1201,6 +1733,9 @@ function onPromptInput(event: Event): void {
         localSnippet.value = value
         props.table.ai.setQuickCreateSnippet(value)
     } else {
+        if (isVoiceSessionActive()) {
+            voiceController.value?.abort()
+        }
         localPrompt.value = value
         props.table.ai.setPrompt(value)
     }
@@ -1220,6 +1755,36 @@ async function submitFormulaPrompt(rawPrompt: string): Promise<void> {
     if (result !== null) {
         emit('open-formula-proposal', result)
     }
+}
+
+function onQuery(): void {
+    const promptToSubmit = localPrompt.value
+    if (!canSubmitQueryEndpoint.value || isQueryLoading.value || promptToSubmit.trim() === '') {
+        return
+    }
+    if (isVoiceSessionActive()) {
+        voiceController.value?.abort()
+        localPrompt.value = promptToSubmit
+        props.table.ai.setPrompt(promptToSubmit)
+    }
+    transitionAnnouncement.value = ''
+    threadNotice.value = null
+    void props.table.ai.submitAiQuery(promptToSubmit)
+}
+
+function onDiagnose(): void {
+    if (!canSubmitDiagnose.value) {
+        return
+    }
+    const promptToSubmit = localPrompt.value
+    if (isVoiceSessionActive()) {
+        voiceController.value?.abort()
+        localPrompt.value = promptToSubmit
+        props.table.ai.setPrompt(promptToSubmit)
+    }
+    transitionAnnouncement.value = ''
+    threadNotice.value = null
+    void props.table.ai.diagnosePrompt(promptToSubmit, selectedKeysForDiagnostics.value)
 }
 
 async function onSubmit(): Promise<void> {
@@ -1257,13 +1822,12 @@ async function onSubmit(): Promise<void> {
         }
         return
     }
+    if (isDiagnoseMode.value) {
+        onDiagnose()
+        return
+    }
     if (canSubmitQueryEndpoint.value) {
-        if (localPrompt.value.trim() === '' || isQueryLoading.value) {
-            return
-        }
-        transitionAnnouncement.value = ''
-        threadNotice.value = null
-        void props.table.ai.submitAiQuery(localPrompt.value)
+        onQuery()
         return
     }
     if (canInvestigateOutliers.value && !isOutlierLoading.value) {
@@ -1309,6 +1873,9 @@ async function onSelectExample(example: string): Promise<void> {
         }
         return
     }
+    if (isVoiceSessionActive()) {
+        voiceController.value?.abort()
+    }
     transitionAnnouncement.value = ''
     localPrompt.value = clamped
     threadNotice.value = null
@@ -1350,6 +1917,16 @@ function onToggleIncludeSelection(event: Event): void {
     if (target instanceof HTMLInputElement) {
         useCurrentSelection.value = target.checked
     }
+}
+
+function onSelectTriageExample(example: string): void {
+    const maxLen = maxPromptLength.value
+    const clamped = maxLen > 0 && example.length > maxLen ? example.slice(0, maxLen) : example
+    emit('open-ai-triage', clamped.trim() || null)
+}
+
+function onOpenTriage(): void {
+    emit('open-ai-triage', localPrompt.value.trim() || null)
 }
 
 function onRefine(): void {
@@ -1405,23 +1982,134 @@ function onOpenSavedView(): void {
     emit('open-ai-saved-view', trimmed !== '' ? trimmed : undefined)
 }
 
+function togglePromptPopover(): void {
+    draftPromptForEditor.value = ''
+    isPromptPopoverOpen.value = !isPromptPopoverOpen.value
+}
+
+function onOpenSavePrompt(): void {
+    const trimmed = localPrompt.value.trim()
+    if (!canSavePrompts.value || trimmed === '') {
+        return
+    }
+    draftPromptForEditor.value = trimmed
+    draftEditorNonce.value += 1
+    isPromptPopoverOpen.value = true
+}
+
+async function executePromptTemplate(
+    template: AiPromptTemplateSchema,
+    params: Record<string, string | number | null>,
+): Promise<void> {
+    if (isVoiceSessionActive()) {
+        voiceController.value?.abort()
+    }
+    const runPromise = props.table.ai.runPromptTemplate(template, params)
+    if (template.target === 'summarize' && props.table.ai.canSummarize.value) {
+        emit('open-ai-summary')
+    }
+    await runPromise
+}
+
+async function onSelectPromptTemplate(template: AiPromptTemplateSchema): Promise<void> {
+    const wasPopoverOpen = isPromptPopoverOpen.value
+    isPromptPopoverOpen.value = false
+    if (template.parameters.length > 0) {
+        if (isVoiceSessionActive()) {
+            voiceController.value?.abort()
+        }
+        props.table.ai.selectPromptTemplate(template.id)
+        return
+    }
+    props.table.ai.selectPromptTemplate(null)
+    if (wasPopoverOpen && template.target === 'summarize' && props.table.ai.canSummarize.value) {
+        promptsTriggerRef.value?.focus()
+    }
+    await executePromptTemplate(template, {})
+}
+
+async function onRunActiveTemplate(
+    params: Record<string, string | number | null>,
+): Promise<void> {
+    const tpl = activeTemplate.value
+    if (!tpl) {
+        return
+    }
+    await executePromptTemplate(tpl, params)
+}
+
+async function onInsertTemplateText(renderedPrompt: string): Promise<void> {
+    if (isVoiceSessionActive()) {
+        voiceController.value?.abort()
+    }
+    const maxLen = maxPromptLength.value
+    const clamped =
+        maxLen > 0 && renderedPrompt.length > maxLen
+            ? renderedPrompt.slice(0, maxLen)
+            : renderedPrompt
+    localPrompt.value = clamped
+    props.table.ai.setPrompt(clamped)
+    props.table.ai.selectPromptTemplate(null)
+    await nextTick()
+    promptInputRef.value?.focus()
+}
+
+async function onCancelParamForm(): Promise<void> {
+    props.table.ai.selectPromptTemplate(null)
+    await nextTick()
+    if (hasPromptInputControl.value) {
+        promptInputRef.value?.focus()
+    } else {
+        promptsTriggerRef.value?.focus()
+    }
+}
+
 function onClose(): void {
     transitionAnnouncement.value = ''
     threadNotice.value = null
-    const wasQueryLoading = isQueryMode.value && props.table.ai.queryStatus.value === 'loading'
+    justUndidDrillDown.value = false
+    voiceController.value?.abort()
+    isPromptPopoverOpen.value = false
+    draftPromptForEditor.value = ''
+    props.table.ai.selectPromptTemplate(null)
+    const wasQueryLoading =
+        (isQueryMode.value || isDiagnoseMode.value) &&
+        props.table.ai.queryStatus.value === 'loading'
     if (isAnyLoading.value) {
         props.table.ai.cancelAiRequests()
     }
-    if (isQueryMode.value && (wasQueryLoading || props.table.ai.queryStatus.value === 'proposal')) {
+    if (
+        (isQueryMode.value || isDiagnoseMode.value) &&
+        (wasQueryLoading || props.table.ai.queryStatus.value === 'proposal')
+    ) {
         props.table.ai.discardAiProposal()
     }
     emit('close')
+}
+
+async function onEscape(): Promise<void> {
+    if (isVoiceSessionActive()) {
+        voiceController.value?.abort()
+        promptInputRef.value?.focus()
+        return
+    }
+    if (isPromptPopoverOpen.value) {
+        isPromptPopoverOpen.value = false
+        await nextTick()
+        promptsTriggerRef.value?.focus()
+        return
+    }
+    if (activeTemplate.value !== null) {
+        await onCancelParamForm()
+        return
+    }
+    onClose()
 }
 </script>
 
 <template>
     <div
-        v-if="props.open && availableModes.length > 0"
+        v-if="props.open && (availableModes.length > 0 || canPromptLibrary)"
         role="region"
         :aria-label="regionAriaLabel"
         :aria-busy="isLoading ? 'true' : undefined"
@@ -1429,7 +2117,7 @@ function onClose(): void {
         data-tabula-no-print
         class="border-b border-tabula-border bg-tabula-surface-subtle/60 px-4 py-3 text-start text-tabula-text sm:px-5"
         :class="props.ui?.aiBar"
-        @keydown.escape.prevent.stop="onClose"
+        @keydown.escape.prevent.stop="onEscape"
     >
         <p
             class="sr-only"
@@ -1510,7 +2198,21 @@ function onClose(): void {
             :aria-labelledby="hasTablistSwitch ? activeTabId : undefined"
         >
         <form class="flex flex-wrap items-center gap-2" @submit.prevent="onSubmit">
-            <div class="relative min-w-60 flex-1">
+            <button
+                v-if="canPromptLibrary"
+                ref="promptsTriggerEl"
+                type="button"
+                data-tabula-ai-prompts-trigger
+                aria-haspopup="dialog"
+                :aria-expanded="isPromptPopoverOpen"
+                class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                @click.stop="togglePromptPopover"
+            >
+                <component :is="listIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                <span>{{ translate(props.table.schema.value, plugin.t, 'ai.prompts_label') }}</span>
+            </button>
+
+            <div v-if="hasPromptInputControl" class="relative min-w-60 flex-1">
                 <span
                     class="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-3 text-tabula-accent"
                 >
@@ -1556,25 +2258,117 @@ function onClose(): void {
                 </span>
             </label>
 
+            <template v-if="showVoiceButton && (isQueryMode || isDiagnoseMode)">
+                <button
+                    type="button"
+                    data-tabula-ai-voice-toggle
+                    :aria-pressed="isVoiceListening"
+                    :aria-label="
+                        isVoiceListening
+                            ? translate(props.table.schema.value, plugin.t, 'ai.voice_stop')
+                            : translate(props.table.schema.value, plugin.t, 'ai.voice_start')
+                    "
+                    :aria-describedby="voicePrivacyDescriptionId"
+                    :title="translate(props.table.schema.value, plugin.t, 'ai.voice_privacy_notice')"
+                    :disabled="isLoading"
+                    class="inline-flex min-h-9 min-w-9 items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    :class="[
+                        isVoiceListening
+                            ? 'border-rose-500/70 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-500/60 dark:bg-rose-950/50 dark:text-rose-300 dark:hover:bg-rose-950/70'
+                            : 'border-tabula-border bg-tabula-surface text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text',
+                        props.ui?.aiVoiceToggle,
+                    ]"
+                    @click="onToggleVoice"
+                >
+                    <span
+                        v-if="isVoiceListening"
+                        class="h-2 w-2 rounded-full bg-rose-600 motion-safe:animate-pulse dark:bg-rose-400"
+                        aria-hidden="true"
+                    />
+                    <component :is="isVoiceListening ? stopIcon : microphoneIcon" class="h-4 w-4" />
+                </button>
+                <span :id="voicePrivacyDescriptionId" class="sr-only">
+                    {{ translate(props.table.schema.value, plugin.t, 'ai.voice_privacy_notice') }}
+                </span>
+            </template>
+
+            <template v-if="hasPromptInputControl">
+                <button
+                    v-if="isAnyLoading"
+                    type="button"
+                    data-tabula-ai-cancel
+                    class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="props.table.ai.cancelAiRequests()"
+                >
+                    {{ translate(props.table.schema.value, plugin.t, 'ai.cancel') }}
+                </button>
+                <template v-else>
+                    <button
+                        v-if="
+                            isActionMode ||
+                            isBatchMode ||
+                            isFormulaMode ||
+                            isQuickCreateMode ||
+                            canSubmitQueryEndpoint
+                        "
+                        :type="
+                            isActionMode ||
+                            isBatchMode ||
+                            isFormulaMode ||
+                            isQuickCreateMode ||
+                            isQueryMode
+                                ? 'submit'
+                                : 'button'
+                        "
+                        data-tabula-ai-submit
+                        :disabled="activeInputValue.trim() === '' || isBatchSelectionBlocked"
+                        class="inline-flex min-h-9 items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-50"
+                        :class="
+                            isDiagnoseMode
+                                ? 'border border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle'
+                                : 'bg-tabula-accent text-white hover:opacity-90'
+                        "
+                        @click="isDiagnoseMode ? onQuery() : undefined"
+                    >
+                        <component
+                            :is="isBatchMode ? pencilIcon : sparklesIcon"
+                            v-if="!isDiagnoseMode"
+                            class="h-3.5 w-3.5"
+                        />
+                        <span>{{ submitLabel }}</span>
+                    </button>
+                    <button
+                        v-if="(isQueryMode || isDiagnoseMode) && canDiagnose"
+                        :type="isDiagnoseMode ? 'submit' : 'button'"
+                        data-tabula-ai-diagnose-trigger
+                        :disabled="!canSubmitDiagnose"
+                        class="inline-flex min-h-9 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-50"
+                        :class="
+                            isDiagnoseMode
+                                ? 'bg-tabula-accent text-white hover:opacity-90'
+                                : 'border border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle'
+                        "
+                        @click="!isDiagnoseMode ? onDiagnose() : undefined"
+                    >
+                        <component :is="sparklesIcon" v-if="isDiagnoseMode" class="h-3.5 w-3.5" />
+                        <span>{{ translate(props.table.schema.value, plugin.t, 'ai.diagnose_trigger') }}</span>
+                    </button>
+                </template>
+            </template>
+
             <button
-                v-if="isAnyLoading"
+                v-if="
+                    (isQueryMode || isDiagnoseMode) &&
+                    canSavePrompts &&
+                    canAskOrDrillDown &&
+                    localPrompt.trim() !== ''
+                "
                 type="button"
-                data-tabula-ai-cancel
+                data-tabula-ai-save-prompt-trigger
                 class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                @click="props.table.ai.cancelAiRequests()"
+                @click.stop="onOpenSavePrompt"
             >
-                {{ translate(props.table.schema.value, plugin.t, 'ai.cancel') }}
-            </button>
-            <button
-                v-else-if="isActionMode || isBatchMode || isFormulaMode || isQuickCreateMode || canSubmitQueryEndpoint"
-                type="button"
-                data-tabula-ai-submit
-                :disabled="activeInputValue.trim() === '' || isBatchSelectionBlocked"
-                class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                @click="onSubmit"
-            >
-                <component :is="isBatchMode ? pencilIcon : sparklesIcon" class="h-3.5 w-3.5" />
-                <span>{{ submitLabel }}</span>
+                {{ translate(props.table.schema.value, plugin.t, 'ai.prompts_save') }}
             </button>
 
             <button
@@ -1617,15 +2411,141 @@ function onClose(): void {
             </button>
 
             <button
+                v-if="(isQueryMode || isDiagnoseMode) && props.table.ai.canTriageApprovals.value"
+                type="button"
+                data-tabula-ai-triage-trigger
+                class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                @click="onOpenTriage"
+            >
+                <component :is="inboxIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                <span>{{ translate(props.table.schema.value, plugin.t, 'ai.triage_label') }}</span>
+            </button>
+
+            <button
                 type="button"
                 data-tabula-ai-close
                 :aria-label="translate(props.table.schema.value, plugin.t, 'actions.close')"
                 class="inline-flex min-h-9 min-w-9 items-center justify-center rounded-md text-tabula-muted hover:bg-tabula-surface hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                :class="!hasPromptInputControl ? 'ms-auto' : ''"
                 @click="onClose"
             >
                 <component :is="closeIcon" class="h-4 w-4" />
             </button>
         </form>
+
+        <TableAiPromptLibraryPopover
+            v-if="canPromptLibrary"
+            :table="props.table"
+            :open="isPromptPopoverOpen"
+            :initial-draft-prompt="draftPromptForEditor"
+            :draft-nonce="draftEditorNonce"
+            :ui="props.ui"
+            @close="isPromptPopoverOpen = false"
+            @select-template="onSelectPromptTemplate"
+            @clear-draft="draftPromptForEditor = ''"
+        />
+
+        <TableAiPromptParamForm
+            v-if="activeTemplate !== null && activeTemplate.parameters.length > 0"
+            :template="activeTemplate"
+            :schema="props.table.schema.value"
+            :max-prompt-length="maxPromptLength"
+            :is-loading="
+                activeTemplate.target === 'summarize'
+                    ? props.table.ai.summaryStatus.value === 'loading'
+                    : isLoading
+            "
+            :can-insert-text="canAskOrDrillDown"
+            :ui="props.ui"
+            @run="onRunActiveTemplate"
+            @insert-text="onInsertTemplateText"
+            @cancel="onCancelParamForm"
+        />
+
+        <div
+            v-if="showVoiceButton && isVoiceListening"
+            data-tabula-ai-voice-status
+            class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-200/80 bg-rose-50/70 px-3 py-2 text-xs text-tabula-text dark:border-rose-900/60 dark:bg-rose-950/30"
+            :class="props.ui?.aiVoiceStatus"
+        >
+            <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                <span
+                    class="h-2 w-2 shrink-0 rounded-full bg-rose-600 motion-safe:animate-pulse dark:bg-rose-400"
+                    aria-hidden="true"
+                />
+                <span class="font-medium text-rose-700 dark:text-rose-300">
+                    {{ translate(props.table.schema.value, plugin.t, 'ai.voice_listening') }}
+                </span>
+                <span class="tabular-nums text-tabula-muted">
+                    {{ formatDuration(voiceElapsedSeconds) }} / {{ formatDuration(voiceMaxDurationSeconds) }}
+                </span>
+                <span
+                    v-if="voiceInterimTranscript"
+                    data-tabula-ai-voice-interim
+                    aria-hidden="true"
+                    class="min-w-0 truncate italic text-tabula-muted"
+                >
+                    {{ voiceInterimTranscript }}
+                </span>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+                <button
+                    v-if="hadExistingPromptAtVoiceStart"
+                    type="button"
+                    data-tabula-ai-voice-mode
+                    :aria-pressed="voiceInsertMode === 'replace'"
+                    class="inline-flex min-h-7 items-center rounded-md border border-tabula-border bg-tabula-surface px-2 py-0.5 text-[11px] font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="onToggleVoiceInsertMode"
+                >
+                    {{
+                        voiceInsertMode === 'replace'
+                            ? translate(props.table.schema.value, plugin.t, 'ai.voice_mode_replace')
+                            : translate(props.table.schema.value, plugin.t, 'ai.voice_mode_append')
+                    }}
+                </button>
+                <button
+                    type="button"
+                    data-tabula-ai-voice-stop
+                    class="inline-flex min-h-7 items-center gap-1 rounded-md border border-rose-300 bg-tabula-surface px-2.5 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-50 focus-visible:outline-2 focus-visible:outline-tabula-accent dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/50"
+                    @click="onStopVoice"
+                >
+                    <component :is="stopIcon" class="h-3 w-3" />
+                    <span>{{ translate(props.table.schema.value, plugin.t, 'ai.voice_stop') }}</span>
+                </button>
+            </div>
+
+            <p data-tabula-ai-voice-privacy class="w-full text-[11px] text-tabula-muted">
+                {{ translate(props.table.schema.value, plugin.t, 'ai.voice_privacy_notice') }}
+            </p>
+        </div>
+
+        <div
+            v-if="showVoiceButton && voiceError"
+            role="alert"
+            data-tabula-ai-voice-error
+            class="mt-2 flex items-start justify-between gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-tabula-danger dark:border-rose-800/70 dark:bg-rose-950/40"
+        >
+            <p class="min-w-0 flex-1 font-medium">
+                {{ voiceError }}
+            </p>
+            <button
+                type="button"
+                data-tabula-ai-voice-error-dismiss
+                :aria-label="translate(props.table.schema.value, plugin.t, 'ai.dismiss')"
+                class="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded text-tabula-danger/80 hover:text-tabula-danger focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                @click="onDismissVoiceError"
+            >
+                <component :is="closeIcon" class="h-3.5 w-3.5" />
+            </button>
+        </div>
+        <p
+            v-else-if="showVoiceButton && voiceNotice"
+            data-tabula-ai-voice-notice
+            class="mt-2 text-xs text-tabula-muted"
+        >
+            {{ voiceNotice }}
+        </p>
 
         <div
             v-if="isBatchMode"
@@ -1781,17 +2701,44 @@ function onClose(): void {
         <div
             v-if="
                 !isActionMode &&
+                activeTemplate === null &&
                 activeInputValue.trim() === '' &&
-                examplePrompts.length > 0 &&
-                (isBatchMode ||
-                    isFormulaMode ||
-                    isQuickCreateMode ||
-                    (!hasActiveThread && props.table.ai.queryStatus.value !== 'proposal'))
+                ((isBatchMode || isFormulaMode || isQuickCreateMode)
+                    ? examplePrompts.length > 0
+                    : props.table.ai.queryStatus.value !== 'proposal' &&
+                      !hasActiveThread &&
+                      (pinnedPrompts.length > 0 ||
+                          (!isDiagnoseMode &&
+                              canAskOrDrillDown &&
+                              (examplePrompts.length > 0 || triageExamplePrompts.length > 0))))
             "
             class="mt-2 flex flex-wrap items-center gap-1.5"
         >
+            <template v-if="!isBatchMode && !isFormulaMode && !isQuickCreateMode">
+                <button
+                    v-for="pinned in pinnedPrompts"
+                    :key="pinned.id"
+                    type="button"
+                    :data-tabula-ai-pinned-prompt="pinned.id"
+                    class="inline-flex min-h-7 items-center rounded-full border border-tabula-accent/40 bg-tabula-accent/10 px-2.5 py-0.5 text-xs font-medium text-tabula-accent transition-colors hover:border-tabula-accent hover:bg-tabula-accent/15 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="onSelectPromptTemplate(pinned)"
+                >
+                    {{ pinned.title }}
+                </button>
+                <button
+                    v-for="example in !isDiagnoseMode && canAskOrDrillDown ? triageExamplePrompts : []"
+                    :key="`triage:${example}`"
+                    type="button"
+                    data-tabula-ai-triage-example-prompt
+                    class="inline-flex min-h-7 items-center gap-1 rounded-full border border-tabula-accent/40 bg-tabula-accent/5 px-2.5 py-0.5 text-xs text-tabula-accent transition-colors hover:border-tabula-accent hover:bg-tabula-accent/10 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="onSelectTriageExample(example)"
+                >
+                    <component :is="inboxIcon" class="h-3 w-3 shrink-0" />
+                    <span>{{ example }}</span>
+                </button>
+            </template>
             <button
-                v-for="example in examplePrompts"
+                v-for="example in isBatchMode || isFormulaMode || isQuickCreateMode || (!isDiagnoseMode && canAskOrDrillDown) ? examplePrompts : []"
                 :key="example"
                 type="button"
                 data-tabula-ai-example-prompt
@@ -1804,7 +2751,7 @@ function onClose(): void {
         </div>
 
         <p
-            v-if="isLoading"
+            v-if="isNonDiagnosticLoading || (isDiagnosticLoading && props.hideDiagnosticsPanel)"
             role="status"
             aria-busy="true"
             data-tabula-ai-loading
@@ -1835,18 +2782,43 @@ function onClose(): void {
             v-if="!isFormulaMode && activeError"
             role="alert"
             data-tabula-ai-error
-            class="mt-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-tabula-danger dark:border-rose-800/70 dark:bg-rose-950/40"
+            :data-tabula-ai-budget-exceeded="
+                activeBudgetExceeded ? (activeBudgetExceeded.scope ?? 'unknown') : undefined
+            "
+            class="mt-2 rounded-md border px-3 py-2 text-xs"
+            :class="
+                activeBudgetExceeded
+                    ? 'border-amber-300 bg-amber-50/90 text-amber-950 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200'
+                    : 'border-rose-200 bg-rose-50 text-tabula-danger dark:border-rose-800/70 dark:bg-rose-950/40'
+            "
         >
-            <p class="font-medium">
-                {{ activeError }}
-            </p>
-            <p
-                v-if="activeErrorDetail"
-                data-tabula-ai-error-detail
-                class="mt-1 break-words font-mono text-[11px] opacity-90"
-            >
-                {{ activeErrorDetail }}
-            </p>
+            <div v-if="activeBudgetExceeded" class="flex items-start gap-2">
+                <component :is="clockIcon" class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <div class="min-w-0 flex-1">
+                    <p class="font-medium">
+                        {{ activeError }}
+                    </p>
+                    <p
+                        v-if="activeErrorDetail"
+                        data-tabula-ai-error-detail
+                        class="mt-1 break-words font-mono text-[11px] opacity-90"
+                    >
+                        {{ activeErrorDetail }}
+                    </p>
+                </div>
+            </div>
+            <template v-else>
+                <p class="font-medium">
+                    {{ activeError }}
+                </p>
+                <p
+                    v-if="activeErrorDetail"
+                    data-tabula-ai-error-detail
+                    class="mt-1 break-words font-mono text-[11px] opacity-90"
+                >
+                    {{ activeErrorDetail }}
+                </p>
+            </template>
         </div>
 
         <template v-if="isBatchMode">
@@ -1935,9 +2907,9 @@ function onClose(): void {
             </button>
         </div>
 
-        <template v-else-if="isQueryMode">
+        <template v-else-if="isQueryMode || isDiagnoseMode">
             <div
-                v-if="props.table.ai.queryStatus.value === 'proposal' && activeProposal !== null"
+                v-if="isQueryMode && props.table.ai.queryStatus.value === 'proposal' && activeProposal !== null"
                 data-tabula-ai-proposal
                 class="mt-3 rounded-tabula border border-tabula-border bg-tabula-surface p-3 shadow-2xs"
                 :class="props.ui?.aiProposal"
@@ -1986,7 +2958,7 @@ function onClose(): void {
                         :key="entry.chipKey"
                         type="button"
                         :data-tabula-ai-proposal-chip="entry.chipKey"
-                        :data-tabula-ai-chip-kind="entry.isUi ? 'ui' : 'query'"
+                        :data-tabula-ai-chip-kind="entry.isUi ? 'ui' : entry.chip.type === 'chart' ? 'chart' : 'query'"
                         :data-tabula-ai-chip-type="entry.chip.type"
                         :data-tabula-ai-chip-coupled-disabled="
                             entry.isCoupledDisabled ? 'true' : undefined
@@ -2002,7 +2974,10 @@ function onClose(): void {
                             v-if="entry.icon !== null"
                             aria-hidden="true"
                             class="h-3.5 w-3.5 shrink-0"
-                            :class="{ 'text-tabula-accent': !entry.isExcluded && entry.isUi }"
+                            :class="{
+                                'text-tabula-accent':
+                                    !entry.isExcluded && (entry.isUi || entry.chip.type === 'chart'),
+                            }"
                         />
                         <span class="font-medium text-tabula-muted">{{ entry.chip.label }}:</span>
                         <span><bdi dir="auto">{{ entry.chip.value_label }}</bdi></span>
@@ -2024,6 +2999,26 @@ function onClose(): void {
                     :table="props.table"
                     :compare="activeProposal.compare_rows"
                     :ui="props.ui"
+                />
+
+                <TableAiRowDrillDownPreview
+                    v-if="activeProposal.row_drill_down != null"
+                    :schema="props.table.schema.value"
+                    :proposal="activeProposal.row_drill_down"
+                    :linked-target-tables="props.table.ai.linkedTargetTables.value"
+                    :ui="props.ui"
+                    class="mt-2.5"
+                />
+
+                <TableAiChartPreview
+                    v-if="
+                        effectiveChartSpec !== null &&
+                        effectiveChartPreview !== null &&
+                        !isChartChipExcluded
+                    "
+                    :table="props.table"
+                    :spec="effectiveChartSpec"
+                    :preview="effectiveChartPreview"
                 />
 
                 <div
@@ -2140,7 +3135,9 @@ function onClose(): void {
                                 hasReadyCompare &&
                                 !hasActiveQueryChanges &&
                                 !hasActiveUiChanges &&
-                                !hasApplicablePinRows
+                                !hasApplicablePinRows &&
+                                !hasActiveChart &&
+                                !hasMatchedDrillDown
                                     ? scaleIcon
                                     : checkIcon
                             "
@@ -2189,6 +3186,18 @@ function onClose(): void {
                             )
                         }}
                     </span>
+                    <template v-else-if="appliedDrillDownNotice !== null">
+                        <span class="font-medium text-tabula-text">
+                            {{ appliedDrillDownNotice }}
+                        </span>
+                        <span
+                            v-if="props.table.ai.lastAppliedDrillDownSummary.value?.openedViaFallbackDrawer"
+                            data-tabula-ai-off-page-note
+                            class="ms-2 inline-flex items-center rounded-full bg-tabula-surface-subtle px-2 py-0.5 text-[11px] text-tabula-muted"
+                        >
+                            {{ translate(props.table.schema.value, plugin.t, 'ai.drill_down_off_page_drawer_note') }}
+                        </span>
+                    </template>
                     <template v-else>
                         <span class="font-medium text-tabula-text">
                             {{ appliedNoticeText }}
@@ -2220,6 +3229,8 @@ function onClose(): void {
                             props.table.ai.previousStateSnapshot.value !== null ||
                             props.table.ai.previousUiSnapshot.value !== null ||
                             props.table.ai.previousRowPinningSnapshot.value !== null ||
+                            props.table.ai.previousRowDrillDownSnapshot.value !== null ||
+                            props.table.ai.previousChartSnapshot.value !== null ||
                             (props.table.ai.canMultiTurn.value &&
                                 props.table.ai.conversationHistory.value.length > 0)
                         "
@@ -2229,7 +3240,7 @@ function onClose(): void {
                         @click="onUndo"
                     >
                         <component :is="undoIcon" class="h-3.5 w-3.5 text-tabula-muted" />
-                        <span>{{ translate(props.table.schema.value, plugin.t, 'ai.undo') }}</span>
+                        <span>{{ undoButtonLabel }}</span>
                     </button>
                 </div>
             </div>
@@ -2241,6 +3252,12 @@ function onClose(): void {
             :table="props.table"
             :ui="props.ui"
             @inspect="props.table.ai.applyOutlierCard($event)"
+        />
+
+        <TableAiDiagnosticsPanel
+            v-if="!props.hideDiagnosticsPanel && canDiagnose && props.table.ai.diagnosticStatus.value !== 'idle'"
+            :table="props.table"
+            :ui="props.ui"
         />
     </div>
 </template>

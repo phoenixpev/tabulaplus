@@ -192,7 +192,7 @@ OrdersTable::flushCache();
 
 ## Schema-Constrained AI Assistant (`TableConfig::ai()`)
 
-Opt in per table via `$config->ai()` and a configured `Tabula\Contracts\TableAiDriver` (`config('tabula.ai.driver')`, defaulting to `'null'`; built-in drivers include `'null'`, `'array'`, and opt-in `'gemini'`, with `GeminiAiDriver` and `ArrayFakeAiDriver` also implementing the segregated `Tabula\Contracts\TableAiActionDriver`, `Tabula\Contracts\TableAiBatchEditDriver`, `Tabula\Contracts\ConditionalFormattingAiDriver`, `Tabula\Contracts\TableAiFormulaDriver`, `Tabula\Contracts\SupportsAiSavedViews`, `Tabula\Contracts\SupportsAiQuickCreate`, `Tabula\Contracts\OutlierInvestigationAiDriver`, and `Tabula\Contracts\TableAiSimulationDriver` interfaces). Tabula never executes LLM-generated SQL or `eval()`: the AI driver receives only an actor-authorized, sensitivity-stripped schema or aggregate snapshot, and every proposed state change, layout tweak, action, cell draft, formatting rule, formula, saved view, quick-create draft, or workflow pre-fill requires explicit human confirmation:
+Opt in per table via `$config->ai()` and a configured `Tabula\Contracts\TableAiDriver` (`config('tabula.ai.driver')`, defaulting to `'null'`; built-in drivers include `'null'`, `'array'`, and opt-in `'gemini'`, with `GeminiAiDriver` and `ArrayFakeAiDriver` also implementing the segregated `Tabula\Contracts\TableAiActionDriver`, `Tabula\Contracts\TableAiBatchEditDriver`, `Tabula\Contracts\ConditionalFormattingAiDriver`, `Tabula\Contracts\TableAiFormulaDriver`, `Tabula\Contracts\SupportsAiSavedViews`, `Tabula\Contracts\SupportsAiQuickCreate`, `Tabula\Contracts\OutlierInvestigationAiDriver`, `Tabula\Contracts\TableAiSimulationDriver`, `Tabula\Contracts\TableAiApprovalTriageDriver`, and `Tabula\Contracts\DiagnosticsAiDriver` interfaces). Tabula never executes LLM-generated SQL or `eval()`: the AI driver receives only an actor-authorized, sensitivity-stripped schema or aggregate snapshot, and every proposed state change, layout tweak, action, cell draft, formatting rule, formula, saved view, quick-create draft, drill-down target, triage action, diagnostic remediation, or workflow pre-fill requires explicit human confirmation:
 
 ### Built-In `gemini` Driver (`GeminiAiDriver`)
 
@@ -223,6 +223,7 @@ GEMINI_MODEL=gemini-3.5-flash-lite
 use App\Services\OpenAiTableDriver;
 use Illuminate\Http\Request;
 use Tabula\Ai\AiConfig;
+use Tabula\Enums\ChartType;
 use Tabula\Tabula;
 
 // Register your application's TableAiDriver once (e.g., AppServiceProvider::boot):
@@ -243,6 +244,8 @@ $config
             ->viewNavigation(true) // opt-in AI view-mode switching, view_options & natural date windows (default: false)
             ->multiTurn(true, maxTurns: 5) // opt-in stateless client-held follow-up refinement (default: false; clamped 1..10)
             ->summarize(true)
+            ->copyableBrief(enabled: true, defaultIncludeSnapshot: false, auditCopies: false)
+            ->briefTitle('Orders Operations') // optional heading override (BiDi/control chars stripped, max 120 chars)
             ->importAssist(true)
             ->savedViews(true) // requires TableConfig::allowSavedViews(true) & SupportsAiSavedViews driver
             ->quickCreate(true) // opt-in quick-create draft pre-fill (default: false; requires SupportsAiQuickCreate driver)
@@ -274,12 +277,43 @@ $config
             ->outlierMaxExecutionMs(3000)
             ->outlierCacheTtlSeconds(120)
             ->whatIfSimulation(true) // strictly opt-in (default: false)
+            ->rowDrillDown(true) // opt-in; auto-gated on ExpandableRow and/or tableLinkBus
+            ->rowDrillDownDetailTabs(['overview' => 'Overview', 'items' => 'Line Items'])
+            ->rowDrillDownSubTables(['line_items' => 'Order Line Items'])
+            ->rowDrillDownLinkBus(['invoices' => 'Invoices']) // true | false | target map
+            ->rowDrillDownSummaryColumns(['order_number', 'customer_name', 'status', 'amount_cents'])
+            ->rowDrillDownCandidateLimit(10) // clamped to 1..20 (HARD_MAX_DRILL_DOWN_CANDIDATES)
+            ->approvalTriage(true) // opt-in; auto-gated on active approval chain + authenticated actor
+            ->authorizeApprovalTriage(fn (Request $req): bool => $req->user() !== null)
+            ->approvalTriageAmountColumn('amount_cents', divisor: 100, currencyColumn: 'currency', defaultCurrency: 'USD')
+            ->approvalTriageHighValueThresholds(['USD' => 10_000, 'EUR' => 10_000])
+            ->approvalTriageDueSoonHours(24)
+            ->approvalTriageMaxScanRows(2_000)
+            ->approvalTriageCacheTtlSeconds(60)
+            ->approvalTriageHandoffTtlSeconds(300)
+            ->approvalTriageExamplePrompts(['Summarize my overdue approvals over $10k'])
+            ->diagnostics(true)
+            ->diagnosticsMaxMatches(5)
+            ->diagnosticsMaxRowKeys(50)
+            ->diagnosticsMaxExecutionMs(3000)
+            ->diagnosticsCacheTtlSeconds(60)
+            ->diagnosticsRevealLockHolders(true)
+            ->diagnosticsRevealPolicyMessages(false)
+            ->chartComposer(true) // opt-in AI chart & grouping composer (default: false)
+            ->chartTypes([ChartType::Bar, ChartType::Line, ChartType::Area, ChartType::Donut])
+            ->maxChartBuckets(25) // clamped to 2..tabula.charts.max_buckets (hard cap 60)
+            ->allowSeriesBreakdown(true)
+            ->multiCurrencyChartPolicy('split') // 'split' (default) | 'require_filter'
+            ->requireDeclaredChartsOrGroups(false)
+            ->excludeChartColumns(['internal_notes'])
+            ->voiceInput(true, autoSubmitToPreview: false, maxDurationSeconds: 30) // optional browser Web Speech API dictation (5–60s)
             ->mergeMode('merge') // 'merge' (default) or 'replace'
             ->formattingMergeMode('merge') // 'merge' (default) or 'replace'
             ->examplePrompts([
                 'High-value pending orders from last 30 days',
                 'Top 50 overdue shipments sorted by amount',
                 'Hide Notes and switch to Finance columns',
+                'Chart revenue by status as a bar chart',
             ])
             ->batchEditExamplePrompts([
                 'Mark selected pending orders as priority',
@@ -325,17 +359,21 @@ $config
             ->authorizeBatchEdits(fn (Request $req): bool => $req->user()?->can('update', Order::class) === true)
             ->authorizeConditionalFormatting(fn (Request $req): bool => $req->user() !== null)
             ->authorizeFormulaColumns(fn (Request $req): bool => $req->user()?->can('manageFormulas') === true)
-            ->authorizeWhatIfSimulation(fn (Request $req): bool => $req->user() !== null);
+            ->authorizeWhatIfSimulation(fn (Request $req): bool => $req->user() !== null)
+            ->authorizeChartComposer(fn (Request $req): bool => $req->user() !== null);
     });
 ```
 
-- **Natural-language query translation & multi-turn refinement (`POST {uri}/ai/query`):** `AiSchemaSanitizer` builds `AiTableSchema` (with `toOutputJsonSchema()` generating a Draft 2020-12 JSON Schema constrained to authorized columns, filters, sorts, tabs, presets, groups, view modes, date windows, and optional `ui_patch` / `row_pinning` / `compare_rows` / `prefill` / `response_locale` rules, placing `explanation` before `proposed_state` with schema field descriptions to improve structured-output adherence). `AiQueryProposalValidator` validates the driver's `AiQueryDriverResponse` through `TableRequestValidator` and returns an `AiQueryProposal` (`applied_chips`, `patch`, `validated_state`, `ui_patch`, `row_pinning`, `compare_rows`, `dropped_fields`, `ambiguities`, `confidence`, optional `prefill`, and optional `response_locale` / `response_dir`). Tables that opt into `->multiTurn(true, maxTurns: 5)` (default turn cap configurable via `tabula.ai.multi_turn_max_turns`, still disabled until `multiTurn(true)` is called) accept stateless client-held `history` turns validated by `AiHistorySanitizer`, map them into alternating `user`/`model` entries in `GeminiAiDriver`, and isolate cache keys via canonical `history_hash`. On the frontend, `<TableToolbar>` and `<TableCommandPalette>` (`Ask AI: "..."` fallback) open the lazy `<TableAiAssistantBar>` where users can toggle individual chips, click **Apply**, refine across turns via a collapsible turn-history thread pill with per-turn step-back Undo (`stepBackToTurn()`) or **Reset conversation** (`resetConversation()`), dismiss, or **Undo** (`undoLastAiQuery()`).
+- **Natural-language query translation & multi-turn refinement (`POST {uri}/ai/query`):** `AiSchemaSanitizer` builds `AiTableSchema` (with `toOutputJsonSchema()` generating a Draft 2020-12 JSON Schema constrained to authorized columns, filters, sorts, tabs, presets, groups, view modes, date windows, and optional `ui_patch` / `row_pinning` / `compare_rows` / `prefill` / `row_drill_down` / `chart_proposal` / `response_locale` rules, placing `explanation` before `proposed_state` with schema field descriptions to improve structured-output adherence). `AiQueryProposalValidator` validates the driver's `AiQueryDriverResponse` through `TableRequestValidator` and returns an `AiQueryProposal` (`applied_chips`, `patch`, `validated_state`, `ui_patch`, `row_pinning`, `compare_rows`, `row_drill_down`, `chart_proposal`, `chart_preview`, `dropped_fields`, `ambiguities`, `confidence`, optional `prefill`, and optional `response_locale` / `response_dir`). Tables that opt into `->multiTurn(true, maxTurns: 5)` (default turn cap configurable via `tabula.ai.multi_turn_max_turns`, still disabled until `multiTurn(true)` is called) accept stateless client-held `history` turns validated by `AiHistorySanitizer`, map them into alternating `user`/`model` entries in `GeminiAiDriver`, and isolate cache keys via canonical `history_hash`. On the frontend, `<TableToolbar>` and `<TableCommandPalette>` (`Ask AI: "..."` fallback) open the lazy `<TableAiAssistantBar>` where users can toggle individual chips, click **Apply**, refine across turns via a collapsible turn-history thread pill with per-turn step-back Undo (`stepBackToTurn()`) or **Reset conversation** (`resetConversation()`), dismiss, or **Undo** (`undoLastAiQuery()`).
 - **Opt-in AI column visibility & `ColumnSet` switching (`AiConfig::columnVisibility()`):** Disabled by default (`false`) and gated on both `AiConfig::allowsQuery()` and `TableConfig::allowsColumnVisibility()`. When enabled, `AiSchemaSanitizer` exposes authorized `toggleableColumns` and `columnSets` in `AiTableSchema` (and `ui_patch` in `toOutputJsonSchema()`), `useTableAi` forwards `ui_state.column_visibility`, and validated `ui_patch` directives (`show_columns`, `hide_columns`, `visible_columns`, `column_set`) render preview chips (`hide_column`, `show_column`, `visible_columns`, `column_set`).
 - **Opt-in AI column layout presets (`AiConfig::columnLayout()`):** Disabled by default (`false`) and automatically gated per capability on `allowsColumnOrdering()`, `allowsColumnPinning()`, `allowsDensityToggle()`, and `allowsWrapToggle()`. When enabled, `AiSchemaSanitizer` exposes `orderableColumns`, `pinnableColumns`, `defaultDensity`, and `defaultWrapMode`, `useTableAi` forwards layout fields in `ui_state`, and `AiQueryProposalValidator` validates `ui_patch` directives (`column_order`, `move_columns_first`, `move_columns_last`, `pin_left`, `pin_right`, `unpin_columns`, `density`, `wrap`, `column_wrap`, `reset_layout`). Both column visibility and layout directives compose on the shared `ui_state` / `ui_patch` channel: pure UI-only proposals (`patch: {}`) apply instantaneously with zero server data refetch, persist server-backed preferences through `PreferenceStore` (while keeping wrap-only overrides local), and roll back cleanly via `undoLastAiQuery()` (`previousUiSnapshot`).
 - **Opt-in view-mode & date-window navigation (`$ai->viewNavigation(true)`):** Requires `query(true)`. When enabled (`schema.ai.view_navigation` / `capabilities.ai_view_navigation`), `AiSchemaSanitizer` enriches `AiTableSchema::$viewModes` with each authorized `TableViewMode`'s `viewType()`, `date_paginated`, `supportedDatePeriods()`, `default_date_period`, and sanitized `aiViewMetadata()` / `aiViewOptionSchema()`, while `DateWindowResolver::resolveNaturalExpression()` deterministically resolves relative expressions (`"next month"`, `"Q4 2026"`, `"this week"`, `"next 2 weeks"`, `"last 30 days"`, named months/years) in the table's timezone via `CarbonImmutable` (clamped to `supportedDatePeriods()`, bounded to `DateWindowResolver::MAX_NATURAL_WINDOW_DAYS = 366` and years `1970..2100`, and formatted via `formatChipLabel()`). Modes opt into runtime `view_options` via `KanbanView::allowDynamicGroupBy()` / `allowDynamicSwimlaneBy()`, `TimelineView::allowOrientationSwitch()`, or custom `TableViewMode::viewOptionValidationRules()` / `aiViewOptionSchema()`, and `DataTableContent` merges validated `view_options` into `ViewModeComponentProps` (`viewProps` and `viewOptions`). In `<TableAiAssistantBar>`, `mode`, `date_window`, and `view_option` chips render with dedicated icons and coupled toggles (excluding an incompatible `mode` chip disables its dependent `view_option` / `date_window` chips), applying or reverting `mode`, `date_*`, and `view_options` atomically on **Apply** / **Undo**.
 - **Rule-based AI row pinning & unpinning (inside `POST {uri}/ai/query`):** Strictly opt-in via BOTH `TableConfig::allowRowPinning()` AND `AiConfig::pinRows(true, maxRows: 10)` *(default `config('tabula.ai.max_pin_rows') = 10`, hard-capped at `AiConfig::HARD_MAX_PIN_ROWS = 25`; optionally pair with `->query(false)` for pin-only tables)*. External `TableAiDriver`s receive only the sanitized schema and non-PII `pinnedTopCount` / `pinnedBottomCount` integers, returning a structured `row_pinning` rule (`position`, `limit`, `unpin`, `unpin_all`, `filter_state`, `search`, `sort`, `tab`, `filter_presets`, `date_*`). `TableAiService` caches only the validated `AiRowPinRule` while `AiRowPinResolver` always resolves live rows against `$table->query()` (`PaginationMode::Simple`, bounded `limit + 1`, zero `COUNT(*)`) and verifies any client `pinned_rows` tokens for unpinning and `current_pin` badges, stripping `MaskedTextCell`, hidden columns, and `excludeColumns()` from preview labels.
 - **Opt-in AI workflow pre-fills (`exportPrefill()`, `schedulePrefill()`, `alertPrefill()`):** All three default to `false` and reuse `POST {uri}/ai/query` with optional `intent` (`auto` \| `query` \| `export` \| `schedule` \| `alert`). `AiPrefillSchemaBuilder` and `AiPrefillProposalValidator` automatically gate against underlying `export()` / server-backed schedule & alert configuration + actor authorization (including runtime bridges for DLP export governance, multi-sheet XLSX layouts, and FEAT-04 schedule/alert modals). **Zero autonomous execution:** AI only stages validated table query filters/sorts and pre-fills the `<TableExportModal>` or schedule/alert modal (unconditionally stripping any LLM-supplied DLP `reason`/`reason_code`/`reason_note` and raw cron strings) for explicit human review and submission.
+- **Opt-in AI chart & grouping composer (`AiConfig::chartComposer(true)` + `POST {uri}/ai/chart-resolve`):** Requires `allowsQuery()`, `DataSourceCapabilities::$charts === true` (auto-disabled for `ScoutDataSource`), optional `requireDeclaredChartsOrGroups(true)`, and actor authorization (`aiChartComposer`). `AiSchemaSanitizer` exposes SQL/queryable-backed `chart_dimensions` and `chart_metrics` (omitting `MaskedTextCell`, excluded columns, relation aggregates, unjoined dot relations, and `MoneyColumn`s whose `currencyColumn` is sensitive). When the driver emits `chart_proposal`, `AiChartProposalValidator` validates it strictly against `AiTableSchema`, `AiChartComposerService` compiles transient `ChartSeries` and executes bounded server-side aggregation (`ChartDataResolver::resolveWithRollup()` / `resolveMultiSeries()` or `CollectionDataSource` parity) under `TableGuardrails::runWithTimeout()` with automatic multi-currency safety (`single`, `per_bucket`, `split`, or `blocked`). LLM prompt cache stores only the validated `chart_proposal` specification and **never** caches live `chart_preview` numbers (always recomputed authoritatively on every cache hit). `POST {uri}/ai/chart-resolve` provides zero-LLM, zero-quota re-resolution for chart-type switches, date-bucket changes, currency quick-filters, and live post-Apply filter reactivity via `<TableAiChartPreview>` and `<TableChartRenderer>`.
+- **Optional browser voice-to-table input (`AiConfig::voiceInput()`):** Opt-in (`false` by default) and gated on `query(true)`. Exposes `capabilities.ai_voice_input` plus `schema.ai` flags (`voice_input`, `voice_auto_submit_to_preview`, and `voice_max_duration_seconds`, clamped `5–60` with `config('tabula.ai.voice_max_duration_seconds', 30)` as default; also configurable via `voiceAutoSubmitToPreview()` and `voiceMaxDurationSeconds()`). When enabled and the browser supports the Web Speech API (`SpeechRecognition` / `webkitSpeechRecognition`) in a secure context, `<TableAiAssistantBar>` lazy-loads `useAiVoiceInput` (`@tabula/headless`) to stream interim and final dictation into the prompt bar with **Append** / **Replace** modes, zero backend audio endpoints, and a strict preview-only guardrail (`autoSubmitToPreview` only submits `POST {uri}/ai/query` for proposal preview and never calls `applyAiProposal()`).
 - **Aggregate executive summary (`POST {uri}/ai/summarize`):** Runs `TableQueryEngine` for counts, summaries, grouped subtotals, charts, and tab counts into `AiAggregateSnapshot` (sending zero raw rows unless `allowRowSample(true, maxRows: 5)` and optional `redactSampleRow()` are opted in). `<TableAiSummaryDrawer>` renders the headline, bullets, privacy badge, severity-tagged anomalies (`info` | `warning` | `critical`), and clickable `suggested_follow_ups` that pre-fill `<TableAiAssistantBar>`.
+- **Copyable Executive Brief & Shareable Snapshot Link (`AiConfig::copyableBrief()`):** When `summarize(true)` and `copyableBrief(true)` are enabled, `<TableAiSummaryDrawer>` renders **Copy for Slack** (Slack `mrkdwn`), **Copy for Email** (dual-MIME `text/html` + `text/plain` via `ClipboardItem`), and **Copy as Markdown** (GFM) actions formatted client-side from the frozen summary and `summaryQueryState` (`resources/js/utils/aiBriefFormatter.ts`) with zero extra backend endpoints or migrations. When `shareableSnapshots()` is also enabled and authorized (and the snapshot store is available), users can toggle **Include shareable snapshot link** (defaulting from `defaultIncludeSnapshot`) to mint and attach a frozen `?snapshot=<ulid>` URL (`source: 'ai_brief'`), with a manual fallback preview if the browser blocks clipboard writes. Setting `auditCopies: true` emits a fire-and-forget `audit_ai_brief_copy` (`POST {uri}/set`) beacon that dispatches `Tabula\Events\TableAiBriefCopied`.
 - **Smart import mapping (`POST {uri}/ai/import-assist`):** Analyzes uploaded CSV/XLSX headers against `ImportColumn` definitions (without sending cell values unless `allowImportSampleValues(true)` is opted in). Inside `<TableImportModal>`, `<TableAiImportSuggestions>` displays confidence-scored header mappings, normalization hints (`trim`, `lowercase`, `uppercase`, `date_format`, `currency_strip`, `boolean_map`, `enum_map`, `custom`), and one-click application to the column mapping state.
 - **AI Compare Rows (`$ai->compareRows(true)`):** Auto-gates on either an authorized `CompareRowsAction` in `bulkActions()` (including inside an `ActionGroup`) or `$config->allowRowComparison(true, minRows: 2, maxRows: 4, columns: [...], highlightDifferencesOnly: false)` (ceiling defaults to `tabula.ai.max_compare_rows = 4`, hard cap `6`). Works alongside `query(true)` or standalone (`query(false)->compareRows(true)`). The LLM returns only validated comparison rules (`AiCompareRowsRule`: filters, sort, tab, presets, date window, `limit`, `search_terms`, `highlight_differences_only`, `focus_columns`), while PHP resolves live rows strictly through `$table->query()` (`PaginationMode::Simple`, zero `COUNT(*)`), masks `MaskedTextCell` fields, mints actor/table/route-bound `tb1_` keys, caches rules without caching live rows, throws `422` (`ai_compare_insufficient_rows`) when compare-only matches fall below `min_rows`, and previews matches in lazy `<TableAiComparePreview>` before opening `<TableCompareRowsModal>`.
 - **Confirmed row & bulk actions (`POST {uri}/ai/action/propose` + `POST {uri}/ai/action/items`):** Drivers implementing the companion interface `Tabula\Contracts\TableAiActionDriver extends TableAiDriver` (including built-in `GeminiAiDriver` and `ArrayFakeAiDriver`) propose one allowlisted action from `AiActionCatalog`, optional constrained `target_query` / `current_selection` / `context_row`, and draft `input_values`. Both propose and items endpoints are strictly read-only: Tabula resolves the full set of eligible rows using per-row authorization, eligibility, cohort, and `RowLockManager` checks, mints an AAD-bound `tb_ai_act_` HMAC-SIV confirmation token (`AiActionTokenCodec`), and opens the lazy `<TableAiActionConfirmModal>` (`0 KB` entry bundle cost) so humans can paginate/search all affected rows, deselect items (`bulk`) or choose a single candidate (`row`), edit fields with Precognition, confirm danger phrases (`ForceDeleteAction` defaults to `'DELETE'`), and commit via standard `POST {uri}/action` with `Idempotency-Key` and TOCTOU verification (`409 selection_drift` / `ai_action_expired` / `preview_stale` / `row_locked` + zero-LLM `refresh: true` recovery). Optionally bridges runtime `DryRunConfig` evaluations when present.
@@ -347,8 +385,85 @@ $config
 - **Opt-in multi-language prompting & locale-aware / RTL replies:** Disabled by default (`config/tabula.php` keys `ai.multi_language: false`, `ai.response_locale_mode: 'table_locale'`, `ai.allowed_response_locales: []`). Opt in globally or per table via `AiConfig::multiLanguage()`, `responseLocaleMode()` (`'table_locale'` replies in the table's locale; `'match_prompt'` replies in the prompt's language or an explicit client `response_locale` hint constrained by `allowedResponseLocales()`), and `enumSynonyms()` (attached as `synonyms` hints on select/enum options in query schemas only, never summary schemas, while requiring canonical schema keys/directions/enum values in `proposed_state`). When enabled, `schema.ai` exposes `multi_language` and `response_locale_mode`, `schema.capabilities.ai_multi_language` is `true`, and `ai/query`, `ai/summarize`, and `ai/import-assist` payloads include `response_locale` (normalized BCP-47 tag) and `response_dir` (`'ltr'` | `'rtl'`).
 - **Aggregate outlier & data-quality investigation (`POST {uri}/ai/investigate`):** Profiles bounded column statistics (`p05`/`p25`/`p50`/`p75`/`p95`, Tukey IQR fences, future dates, missing fields, allowlisted enum skew, and cross-column null anomalies) strictly in SQL/PHP inside `TableGuardrails::runWithTimeout()` without sending any raw rows or free-text cell contents—even when `allowRowSample(true)` is set. Drivers implementing `OutlierInvestigationAiDriver` return validated remediation cards (`<TableAiOutlierCards>`) with 1-click preview filters and `undoLastAiQuery()`.
 - **Read-only "What-If" impact simulation (`POST {uri}/ai/what-if`):** Opt in via `$ai->whatIfSimulation(true)` (requires a driver implementing `Tabula\Contracts\TableAiSimulationDriver`, such as built-in `'array'` or `'gemini'`; custom legacy drivers implementing only `TableAiDriver` return HTTP `503` `ai_driver_unavailable` with `reason: 'unsupported_capability'`). `AiSchemaSanitizer::buildWhatIfCatalog()` exposes only actor-authorized, non-sensitive numeric/currency columns (`MoneyColumn`/`NumberColumn`) and dimensions (`RowGroup`, `EnumColumn`, `BooleanColumn`) into a Draft 2020-12 structured output schema without sending any row data. `AiWhatIfSimulationValidator` validates `TableAiSimulationDriver::proposeWhatIfSimulation()` or zero-LLM `spec_override` tweaks across 7 closed-world operations (`discount_percent`, `markup_percent`, `multiply_percent`, `add_constant`, `set_constant`, `cap_max`, `floor_min`), optional bounds (`clamp_min`, `clamp_max`), non-negative guards, and `scope_patch`. `AiWhatIfSimulationEngine` then computes live Before/After/Delta impacts strictly inside `$table->query()` + actor scope using parameterized aggregate SQL (`AiWhatIfSqlCompiler`) or bounded `chunked_php` fallback (`whatIfSimulationMaxRows`), grouping strictly by ISO-4217 currency (`multi_currency: true`, `summary: null`, `combined_total_omitted_reason: 'heterogeneous_currencies'` when `> 1` currency) and capping dimension breakdowns with a reconciled `__tabula_other__` bucket. On the frontend, `<TableAiWhatIfDrawer>` renders read-only Before/After cards, inline `spec_override` recalculation (`0` LLM tokens), and safe filter/handoff actions.
+- **Row detail & cross-table focus (`rowDrillDown(true)` via `POST {uri}/ai/query`):** Strictly opt-in (`false` by default) and auto-gated on `$table->rowComponent() instanceof ExpandableRow` and/or linked child tables (`rowDrillDownLinkBus(bool|array)` sets `link_bus_mode` to `'enabled'` or `'disabled'`, while the default `'auto'` mode combines server-configured targets with client-discovered `tableLinkBus` targets). The AI driver translates natural-language lookup intent into a schema-constrained `AiRowDrillDownRule` (`action`: `open_detail` | `focus_link_bus` | `both`) with zero raw rows or `tb1_` keys sent upstream; `AiRowDrillDownProposalValidator` and `AiRowDrillDownResolver` then run a bounded live PHP query (`PaginationMode::Simple`, `LIMIT candidateLimit + 1`), enforce row `view` (when `usePolicy()` is enabled), `ExpandableRow`, and sub-table `PolicyResolver::authorizeTable()` checks, and return a redacted preview card inside lazy `<TableAiRowDrillDownPreview>` for explicit user confirmation (**Open** / **Focus** / **Open & Focus**, or **Apply & Open** / **Apply & Focus** / **Apply, Open & Focus** when combined with query chips, plus **Undo / Close** via `undoLastAiQuery()`). Confirmed targets switch tabs/scroll to sub-tables via `detailFocusTarget` and fall back to the slide-over drawer when the matched row is off-page. Use `authorizeRowDrillDown()` for capability-specific authorization.
+- **Actor-scoped approval queue triage (`POST {uri}/ai/approval-triage`):** Zero-hard-coupling bridge `AiApprovalBridge` activates approval triage only when `AiConfig::approvalTriage(true)` is configured, an approval chain (`ApprovalPlugin`, `ApprovalAction`, `ApprovalFilter`, `ApprovalStatusCell`, or explicit chain) and non-null store are present, the caller is authenticated (non-embed), and `PolicyResolver::authorizeAi(..., 'approval_triage', ...)` passes. `AiApprovalTriageAggregator` runs read-only chunked queries respecting `authorizeMany()`, stage/delegation rules, already-voted quorum checks, and `MakerCheckerGuard`, sending strictly aggregate `AiApprovalTriageSnapshot` data (plus optional PHP-parsed `prompt_threshold_bucket`) to `TableAiApprovalTriageDriver::triageApprovals()` (falling back cleanly to `TableAiDriver::summarizeAggregates()` with `sampleRows: []` for third-party drivers). Validated filter chips are synthesized by `AiApprovalTriageValidator`, while lazy `<TableAiApprovalTriagePanel>` renders KPI metrics, priority callouts, chips, stage breakdowns, and conditional bulk review handoff (`feat14_confirm_modal` with signed `tb_ai_trg_...` tokens or `feat03_filter_and_select`).
+- **Self-service diagnostics (`POST {uri}/ai/diagnose`):** Strictly opt-in via `$ai->diagnostics(true)` (default `false`; drivers opt in to natural-language extraction via the additive `Tabula\Contracts\DiagnosticsAiDriver` interface). Supports **Mode 1 (`missing_record`)** to probe strictly inside `$table->query()` + `$table->beforeQuery()`, enforce anti-oracle opaque `not_found_in_scope` parity (gated soft-deletes via authorized visible `TrashedFilter`), isolate individual blocking tabs/search/filters/rules/presets/date windows deterministically in PHP, and return verified 1-click query remediations with **1-Click Undo**; and **Mode 2 (`action_eligibility`)** to inspect `SelectionConfig`, `Action` / `TransitionAction` / `CompareRowsAction` eligibility & cohorts, batch `PolicyResolver`, `RowLockManager`, and optional `FEAT-03` maker-checker / approval stages with **0 LLM calls** when `action_key` or `action_scope: 'selection'` is supplied, returning verified `deselect_rows` / `keep_rows` selection patches. Zero DB rows or `MaskedTextCell` values ever reach the AI driver.
 
-> **Security, Events & Testing:** See [AI Assistant Privacy & Proposal Validation](09-security-datasources-cli-and-testing.md#ai-assistant-privacy--proposal-validation) and [Testing AI Tables (`Tabula::fakeAi()`)](09-security-datasources-cli-and-testing.md#testing-ai-tables-tabulafakeai).
+### Opt-In AI Prompt Library & Parameterized Shortcuts (`AiConfig::promptLibrary()` / `prompts()`)
+
+Disabled by default (unless `promptLibrary(true)`, `prompts([...])`, or `promptLibraryStore(...)` is configured, and force-disabled via `promptLibrary(false)`), the AI Prompt Library lets teams expose curated code-defined shortcuts (`AiPromptTemplate`) or user/team persisted prompts (`AiPromptLibraryStore`) with typed `{param_key}` placeholders (`string`, `number`, `date`, `enum` / `select`, and actor-safe `optionsFromFilter()`):
+
+```php
+use Tabula\Ai\AiConfig;
+use Tabula\Ai\Prompts\AiPromptParameter;
+use Tabula\Ai\Prompts\AiPromptTemplate;
+
+$config->ai(
+    AiConfig::make()
+        ->query(true)
+        ->summarize(true)
+        ->promptLibrary(true)        // Opt-in saved library; omit for code-only zero-migration templates
+        ->promptLibraryStore('cache') // Or set TABULA_AI_PROMPT_LIBRARY_DRIVER=database|cache (defaults to 'null')
+        ->allowSharedPrompts(true)   // Opt-in team sharing (default: false)
+        ->manageSharedPrompts(fn ($user): bool => (bool) ($user?->isAdmin() ?? false))
+        ->maxSavedPrompts(25)
+        ->prompts([
+            AiPromptTemplate::make('orders_by_status_customer', 'Orders by Status & Customer')
+                ->category('Sales')
+                ->pinned(true)
+                ->template('Show {status} orders for {customer} over {amount}')
+                ->parameters([
+                    AiPromptParameter::fromFilter('status', 'Status')->default('paid'),
+                    AiPromptParameter::string('customer', 'Customer')->maxLength(80),
+                    AiPromptParameter::number('amount', 'Minimum Amount')->min(0)->default(5000),
+                ])
+                ->visible(fn ($user): bool => $user !== null),
+        ]),
+);
+```
+
+- **Code-only zero-migration mode:** Declaring `$ai->prompts([...])` alone enables read-only code templates (`can_save: false`, `can_share: false`) with zero storage I/O and zero migrations.
+- **Pluggable persistence (`AiPromptLibraryStore`):** Built-in drivers are `'null'` (default), `'array'`, `'cache'`, and optional `'database'` (publishable under `--tag=tabula-ai-prompt-library-migrations`), or register custom drivers via `Tabula::extendAiPromptLibraryStore()`.
+- **Lazy UX & Command Palette (`⌘K`):** Prompts are fetched on demand via `GET {uri}/ai/prompts` when opening `<TableAiAssistantBar>` or `<TableCommandPalette>`, and rendered prompts always pass through `AiPromptInterpolator` (single-pass non-recursive substitution + `maxPromptLength` enforcement) and standard human-confirmed `/ai/query` or `/ai/summarize` pipelines.
+
+### Opt-In Token Budgets & Usage Metering (`AiTokenBudgetConfig`)
+
+AI token budgets are **strictly opt-in** (`tabula.ai.token_budgets.enabled` defaults to `false`). When disabled, Tabula performs zero budget store reads/writes and adds zero UI chrome on `200 OK` responses. Enable budgets globally via `.env` (`TABULA_AI_TOKEN_BUDGETS_ENABLED=true`) or per table via `$ai->tokenBudget(...)` across four calendar-aligned windows (`user_daily`, `user_monthly`, `tenant_daily`, `tenant_monthly`):
+
+```php
+use Illuminate\Http\Request;
+use Tabula\Ai\AiConfig;
+use Tabula\Ai\AiTokenBudgetConfig;
+use Tabula\Tabula;
+
+// Optional global tenant resolver (e.g., in AppServiceProvider::boot):
+Tabula::resolveTenantUsing(fn (Request $request): ?string => $request->user()?->current_team_id);
+
+// Inside AbstractTable::configure(TableConfig $config):
+$config->ai(static function (AiConfig $ai): void {
+    $ai->tokenBudget(
+        AiTokenBudgetConfig::make()
+            ->userDaily(50_000)
+            ->userMonthly(500_000)
+            ->tenantDaily(250_000)
+            ->tenantMonthly(2_500_000)
+            ->warningThreshold(80)
+            ->weighted(input: 1.0, output: 1.0, thought: 1.0, cached: 0.25)
+            ->store('cache') // 'cache' (default, zero migrations), 'database', 'array', 'null', or custom
+            ->timezone('UTC')
+            ->reserveEstimatedTokens(enabled: true, minReserveTokens: 256, reservationTtlSeconds: 120)
+            ->charsPerToken(4)
+            ->missingTenantBehavior('reject')
+    );
+});
+```
+
+- Pass `->tokenBudget(false)` (or a `Closure(Request): (AiTokenBudgetConfig|bool|null)`) to exempt a table or assign plan-specific caps per user/request.
+- **Tenant resolution precedence:** `AiConfig::tenantResolver()` → `Tabula::resolveTenantUsing()` → `config('tabula.ai.token_budgets.tenant_resolver')` → `PreferenceManager::resolveTenantScope()` (`tabula.preferences.drivers.database.scope_resolver`).
+- **Atomic reserve & reconcile lifecycle:** Before calling the `TableAiDriver`, `AiTokenBudgetEnforcer` estimates input tokens (`AiTokenEstimator`), runs an all-or-nothing pre-flight `reserve()` across applicable windows (`AiTokenBudgetStore` using atomic cache locks in `'cache'` or `SELECT ... FOR UPDATE` row locks in `'database'`), and reconciles actual driver `AiTokenUsage` (or byte-length fallback estimates with `estimated: true` when a driver omits usage) in `reconcile()`. Failed upstream calls release the reservation without billing, and response-cache hits bypass driver calls and token charges.
+- **Custom stores & `429` UX:** Register custom backends via `Tabula::extendAiTokenBudgetStore('redis', fn ($app, array $cfg) => ...)` implementing `Tabula\Contracts\AiTokenBudgetStore`. Breached limits throw `AiTokenBudgetExceededException` (HTTP `429`, `code: 'ai_token_budget_exceeded'`, `Retry-After` header, `scope`, `reset_at`, `retry_after`), rendered by `<TableAiAssistantBar>`, `<TableAiSummaryDrawer>`, and `<TableAiImportSuggestions>` as localized budget-reset alerts with `data-tabula-ai-budget-exceeded="<scope>"`.
+
+> **Security, Events & Testing:** See [AI Assistant Privacy & Proposal Validation](09-security-datasources-cli-and-testing.md#ai-assistant-privacy--proposal-validation), [Observability & Laravel Pulse](09-security-datasources-cli-and-testing.md#observability--laravel-pulse), and [Testing AI Tables (`Tabula::fakeAi()`)](09-security-datasources-cli-and-testing.md#testing-ai-tables-tabulafakeai).
 
 ---
 

@@ -140,6 +140,14 @@ final class TableSubTableController
         );
     }
 
+    public function aiChartResolve(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleResolveChartForTable($table, $request),
+        );
+    }
+
     public function aiSummarize(Request $request): Response
     {
         return $this->dispatch(
@@ -225,6 +233,54 @@ final class TableSubTableController
         return $this->dispatch(
             $request,
             fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleWhatIfForTable($table, $request),
+        );
+    }
+
+    public function aiApprovalTriage(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleApprovalTriageForTable($table, $request),
+        );
+    }
+
+    public function aiDiagnose(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleDiagnoseForTable($table, $request),
+        );
+    }
+
+    public function aiPromptsIndex(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleListPromptsForTable($table, $request),
+        );
+    }
+
+    public function aiPromptsStore(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleStorePromptForTable($table, $request),
+        );
+    }
+
+    public function aiPromptsUpdate(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleUpdatePromptForTable($table, $request),
+        );
+    }
+
+    public function aiPromptsDestroy(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleDestroyPromptForTable($table, $request),
         );
     }
 

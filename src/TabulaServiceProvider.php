@@ -11,14 +11,18 @@ use Illuminate\Routing\Router;
 use Illuminate\Support\ServiceProvider;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\UndoTokenStore;
+use Tabula\Ai\ActionEligibilityDiagnosticEngine;
 use Tabula\Ai\AiActionCatalogBuilder;
 use Tabula\Ai\AiActionProposalValidator;
 use Tabula\Ai\AiActionResolver;
 use Tabula\Ai\AiActionTokenCodec;
 use Tabula\Ai\AiBatchEditStager;
+use Tabula\Ai\AiChartComposerService;
+use Tabula\Ai\AiChartProposalValidator;
 use Tabula\Ai\AiCompareRowsProposalValidator;
 use Tabula\Ai\AiCompareRowsResolver;
 use Tabula\Ai\AiCompareRowsSettingsResolver;
+use Tabula\Ai\AiDiagnosticValueRedactor;
 use Tabula\Ai\AiFormattingProposalValidator;
 use Tabula\Ai\AiFormattingSchemaBuilder;
 use Tabula\Ai\AiHistorySanitizer;
@@ -27,8 +31,11 @@ use Tabula\Ai\AiOutlierInvestigationValidator;
 use Tabula\Ai\AiOutlierProfiler;
 use Tabula\Ai\AiPrefillProposalValidator;
 use Tabula\Ai\AiPrefillSchemaBuilder;
+use Tabula\Ai\AiProposalFieldSanitizer;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\AiQuickCreateProposalValidator;
+use Tabula\Ai\AiRowDrillDownProposalValidator;
+use Tabula\Ai\AiRowDrillDownResolver;
 use Tabula\Ai\AiRowPinProposalValidator;
 use Tabula\Ai\AiRowPinResolver;
 use Tabula\Ai\AiSavedViewProposalValidator;
@@ -37,12 +44,26 @@ use Tabula\Ai\AiWhatIfHandoffResolver;
 use Tabula\Ai\AiWhatIfSimulationEngine;
 use Tabula\Ai\AiWhatIfSimulationValidator;
 use Tabula\Ai\AiWhatIfSqlCompiler;
+use Tabula\Ai\ApprovalDiagnosticBridge;
+use Tabula\Ai\Bridges\AiApprovalBridge;
 use Tabula\Ai\ConditionalFormattingBridge;
 use Tabula\Ai\Formulas\AiFormulaBridge;
 use Tabula\Ai\Formulas\AiFormulaPreviewEvaluator;
 use Tabula\Ai\Formulas\AiFormulaProposalValidator;
 use Tabula\Ai\Formulas\SafeFormulaEngine;
+use Tabula\Ai\MissingRecordDiagnosticEngine;
+use Tabula\Ai\Prompts\AiPromptInterpolator;
+use Tabula\Ai\Prompts\AiPromptLibraryManager;
+use Tabula\Ai\Prompts\AiPromptLibraryService;
 use Tabula\Ai\TableAiService;
+use Tabula\Ai\TokenBudgets\AiTokenBudgetEnforcer;
+use Tabula\Ai\TokenBudgets\AiTokenBudgetManager;
+use Tabula\Ai\TokenBudgets\AiTokenEstimator;
+use Tabula\Ai\Triage\AiApprovalPromptThresholdParser;
+use Tabula\Ai\Triage\AiApprovalTriageAggregator;
+use Tabula\Ai\Triage\AiApprovalTriageValidator;
+use Tabula\Ai\Triage\AiTriageHandoffTokenCodec;
+use Tabula\Charts\ChartDataResolver;
 use Tabula\Console\DiffComponentsCommand;
 use Tabula\Console\DoctorCommand;
 use Tabula\Console\ExportSchemaCommand;
@@ -209,6 +230,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 compareSettingsResolver: $app->make(AiCompareRowsSettingsResolver::class),
                 actionCatalogBuilder: $app->make(AiActionCatalogBuilder::class),
                 formattingBridge: $app->make(ConditionalFormattingBridge::class),
+                snapshotManager: $app->make(SnapshotManager::class),
             ),
         );
 
@@ -284,6 +306,9 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(AiRowPinProposalValidator::class),
                 $app->make(AiCompareRowsProposalValidator::class),
                 $app->make(AiPrefillProposalValidator::class),
+                $app->make(AiRowDrillDownProposalValidator::class),
+                $app->make(AiProposalFieldSanitizer::class),
+                $app->make(AiChartProposalValidator::class),
             ),
         );
 
@@ -342,6 +367,42 @@ final class TabulaServiceProvider extends ServiceProvider
 
         $this->app->singleton(SafeFormulaEngine::class);
         $this->app->singleton(AiFormulaBridge::class);
+        $this->app->singleton(AiProposalFieldSanitizer::class);
+
+        $this->app->singleton(
+            AiRowDrillDownProposalValidator::class,
+            static fn (Container $app): AiRowDrillDownProposalValidator => new AiRowDrillDownProposalValidator(
+                $app->make(TableRequestValidator::class),
+                $app->make(AiProposalFieldSanitizer::class),
+            ),
+        );
+
+        $this->app->singleton(AiChartProposalValidator::class);
+
+        $this->app->singleton(
+            AiChartComposerService::class,
+            static fn (Container $app): AiChartComposerService => new AiChartComposerService(
+                new ChartDataResolver,
+                $app->make(TableQueryEngine::class),
+            ),
+        );
+
+        $this->app->singleton(AiPromptInterpolator::class);
+        $this->app->singleton(
+            AiPromptLibraryManager::class,
+            static fn (Container $app): AiPromptLibraryManager => new AiPromptLibraryManager(
+                $app->make(TabulaManager::class),
+                $app->make(PreferenceManager::class),
+            ),
+        );
+        $this->app->singleton(
+            AiPromptLibraryService::class,
+            static fn (Container $app): AiPromptLibraryService => new AiPromptLibraryService(
+                $app->make(AiPromptLibraryManager::class),
+                $app->make(AiPromptInterpolator::class),
+                $app->make(ActorResolver::class),
+            ),
+        );
 
         $this->app->singleton(
             AiFormulaProposalValidator::class,
@@ -370,6 +431,29 @@ final class TabulaServiceProvider extends ServiceProvider
             ),
         );
 
+        $this->app->singleton(AiDiagnosticValueRedactor::class);
+        $this->app->singleton(ApprovalDiagnosticBridge::class);
+
+        $this->app->singleton(
+            MissingRecordDiagnosticEngine::class,
+            static fn (Container $app): MissingRecordDiagnosticEngine => new MissingRecordDiagnosticEngine(
+                $app->make(TableQueryEngine::class),
+                $app->make(TableRequestValidator::class),
+                $app->make(AiDiagnosticValueRedactor::class),
+            ),
+        );
+
+        $this->app->singleton(
+            ActionEligibilityDiagnosticEngine::class,
+            static fn (Container $app): ActionEligibilityDiagnosticEngine => new ActionEligibilityDiagnosticEngine(
+                $app->make(RowKeyEncoderManager::class),
+                $app->make(ActionExecutor::class),
+                $app->make(AiDiagnosticValueRedactor::class),
+                $app->make(ApprovalDiagnosticBridge::class),
+                $app->make(RowLockManager::class),
+            ),
+        );
+
         $this->app->singleton(
             AiFormattingProposalValidator::class,
             static fn (Container $app): AiFormattingProposalValidator => new AiFormattingProposalValidator(
@@ -388,9 +472,38 @@ final class TabulaServiceProvider extends ServiceProvider
         );
 
         $this->app->singleton(
+            AiRowDrillDownResolver::class,
+            static fn (Container $app): AiRowDrillDownResolver => new AiRowDrillDownResolver(
+                $app->make(TableQueryEngine::class),
+                $app->make(TablePayloadSerializer::class),
+                $app->make(RowKeyEncoderManager::class),
+            ),
+        );
+
+        $this->app->singleton(AiApprovalBridge::class);
+        $this->app->singleton(AiApprovalPromptThresholdParser::class);
+        $this->app->singleton(AiTriageHandoffTokenCodec::class);
+
+        $this->app->singleton(
+            AiApprovalTriageAggregator::class,
+            static fn (Container $app): AiApprovalTriageAggregator => new AiApprovalTriageAggregator(
+                $app->make(TableQueryEngine::class),
+                $app->make(PreferenceManager::class),
+            ),
+        );
+
+        $this->app->singleton(
             AiHistorySanitizer::class,
             static fn (Container $app): AiHistorySanitizer => new AiHistorySanitizer(
                 $app->make(AiQueryProposalValidator::class),
+            ),
+        );
+
+        $this->app->singleton(
+            AiApprovalTriageValidator::class,
+            static fn (Container $app): AiApprovalTriageValidator => new AiApprovalTriageValidator(
+                $app->make(AiQueryProposalValidator::class),
+                $app->make(AiTriageHandoffTokenCodec::class),
             ),
         );
 
@@ -431,6 +544,23 @@ final class TabulaServiceProvider extends ServiceProvider
         );
 
         $this->app->singleton(
+            AiTokenBudgetManager::class,
+            static fn (Container $app): AiTokenBudgetManager => new AiTokenBudgetManager($app->make(TabulaManager::class)),
+        );
+
+        $this->app->singleton(AiTokenEstimator::class);
+
+        $this->app->singleton(
+            AiTokenBudgetEnforcer::class,
+            static fn (Container $app): AiTokenBudgetEnforcer => new AiTokenBudgetEnforcer(
+                $app->make(AiTokenBudgetManager::class),
+                $app->make(AiTokenEstimator::class),
+                $app->make(TabulaManager::class),
+                $app->make(PreferenceManager::class),
+            ),
+        );
+
+        $this->app->singleton(
             TableAiService::class,
             static fn (Container $app): TableAiService => new TableAiService(
                 aiManager: $app->make(AiManager::class),
@@ -463,6 +593,17 @@ final class TabulaServiceProvider extends ServiceProvider
                 outlierValidator: $app->make(AiOutlierInvestigationValidator::class),
                 whatIfValidator: $app->make(AiWhatIfSimulationValidator::class),
                 whatIfEngine: $app->make(AiWhatIfSimulationEngine::class),
+                rowDrillDownResolver: $app->make(AiRowDrillDownResolver::class),
+                approvalBridge: $app->make(AiApprovalBridge::class),
+                promptThresholdParser: $app->make(AiApprovalPromptThresholdParser::class),
+                triageAggregator: $app->make(AiApprovalTriageAggregator::class),
+                triageValidator: $app->make(AiApprovalTriageValidator::class),
+                triageTokenCodec: $app->make(AiTriageHandoffTokenCodec::class),
+                missingRecordEngine: $app->make(MissingRecordDiagnosticEngine::class),
+                actionEligibilityEngine: $app->make(ActionEligibilityDiagnosticEngine::class),
+                chartProposalValidator: $app->make(AiChartProposalValidator::class),
+                chartComposer: $app->make(AiChartComposerService::class),
+                budgetEnforcer: $app->make(AiTokenBudgetEnforcer::class),
             ),
         );
     }
@@ -563,6 +704,28 @@ final class TabulaServiceProvider extends ServiceProvider
         self::$publishGroups['tabula-migrations'] = $migrationPublishes;
 
         foreach ($migrationPublishes as $from => $to) {
+            self::$publishes[self::class][$from] = $to;
+        }
+
+        $aiPromptStub = 'create_tabula_ai_prompt_templates_table.php.stub';
+        $aiPromptFrom = __DIR__."/../database/migrations/{$aiPromptStub}";
+        $aiPromptTo = $this->app->databasePath(
+            'migrations/'.date('Y_m_d_His', $baseTimestamp + count($migrationStubs)).'_create_tabula_ai_prompt_templates_table.php',
+        );
+        self::$publishGroups['tabula-ai-prompt-library-migrations'] = [
+            $aiPromptFrom => $aiPromptTo,
+        ];
+        self::$publishes[self::class][$aiPromptFrom] = $aiPromptTo;
+
+        $aiBudgetStub = 'create_tabula_ai_token_usage_table.php.stub';
+        $aiBudgetTimestamp = date('Y_m_d_His', $baseTimestamp + count($migrationStubs) + 1);
+        $aiBudgetTarget = str_replace('.php.stub', '.php', $aiBudgetStub);
+        $aiBudgetPublishes = [
+            __DIR__."/../database/migrations/{$aiBudgetStub}" => $this->app->databasePath("migrations/{$aiBudgetTimestamp}_{$aiBudgetTarget}"),
+        ];
+        self::$publishGroups['tabula-ai-token-budgets-migration'] = $aiBudgetPublishes;
+
+        foreach ($aiBudgetPublishes as $from => $to) {
             self::$publishes[self::class][$from] = $to;
         }
 

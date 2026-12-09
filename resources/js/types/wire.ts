@@ -280,6 +280,11 @@ export interface TableEndpoints {
     ai_quick_create?: string | null | undefined
     ai_investigate?: string | null | undefined
     ai_what_if?: string | null | undefined
+    ai_approval_triage?: string | null | undefined
+    ai_diagnose?: string | null | undefined
+    ai_chart_resolve?: string | null | undefined
+    ai_prompts?: string | null | undefined
+    ai_prompt_item?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -351,6 +356,7 @@ export interface TableChartPoint {
     value: number
     tone?: SemanticTone | undefined
     formatted?: string | undefined
+    currency?: string | undefined
 }
 
 export interface TableChartSeries {
@@ -521,7 +527,14 @@ export type SetOperationPayload =
       }
     | {
           operation: 'create_snapshot'
-          state: TableQueryState
+          state: Partial<TableQueryState>
+          source?: SnapshotCreateSource | undefined
+      }
+    | {
+          operation: 'audit_ai_brief_copy'
+          format: AiBriefFormat
+          included_snapshot: boolean
+          snapshot_id?: string | null | undefined
       }
     | {
           operation: 'create_row'
@@ -683,10 +696,20 @@ export interface DeleteViewResponse {
     deleted_id: string
 }
 
+export type AiBriefFormat = 'slack' | 'email' | 'markdown'
+
+export type SnapshotCreateSource = 'views_bar' | 'ai_brief'
+
 export interface CreateSnapshotResponse {
     ok: true
     snapshot_id: string
     url: string
+    expires_at?: string | undefined
+    ttl_days?: number | undefined
+}
+
+export interface AuditAiBriefCopyResponse {
+    ok: true
 }
 
 export interface SelectionSummaryResponse {
@@ -785,7 +808,7 @@ export interface RowDetailSection {
     key: string
     title?: string | undefined
     tab?: string | undefined
-    type: 'fields' | 'key_value' | 'stats' | 'sub_table' | 'component' | (string & {})
+    type: 'fields' | 'key_value' | 'stats' | 'sub_table' | 'component' | 'tabs' | (string & {})
     data: Record<string, unknown>
 }
 
@@ -879,7 +902,9 @@ export interface AiConversationTurnWire {
 }
 
 export interface AiQueryRequestPayload {
-    prompt: string
+    prompt?: string | undefined
+    template_id?: string | undefined
+    template_params?: Record<string, string | number | null> | undefined
     state: Partial<TableQueryState>
     merge_mode?: 'merge' | 'replace' | undefined
     ui_state?: AiQueryUiStatePayload | undefined
@@ -892,6 +917,7 @@ export interface AiQueryRequestPayload {
     intent?: AiQueryIntent | undefined
     history?: AiConversationTurnWire[] | undefined
     response_locale?: string | null | undefined
+    linked_tables?: string[] | undefined
 }
 
 export interface AiUiPatch {
@@ -915,6 +941,227 @@ export interface AiPrefillChip {
     key: string
     label: string
     value_label: string
+}
+
+export type AiProposedChipType =
+    | 'search'
+    | 'filter'
+    | 'sort'
+    | 'tab'
+    | 'preset'
+    | 'group_by'
+    | 'mode'
+    | 'date_window'
+    | 'per_page'
+    | 'view_option'
+    | 'columns_visible'
+    | 'columns_order'
+    | 'columns_pinned'
+    | 'columns_widths'
+    | 'hide_column'
+    | 'show_column'
+    | 'visible_columns'
+    | 'column_set'
+    | 'reset_layout'
+    | 'column_order'
+    | 'move_columns_first'
+    | 'move_columns_last'
+    | 'pin_left'
+    | 'pin_right'
+    | 'unpin_column'
+    | 'density'
+    | 'wrap'
+    | 'column_wrap'
+    | 'chart'
+
+export interface AiProposedChipMeta {
+    view_type?: string | undefined
+    date_paginated?: boolean | undefined
+    mode?: string | undefined
+    start?: string | undefined
+    end?: string | undefined
+    period?: DatePeriod | null | undefined
+    timezone?: string | undefined
+}
+
+export interface AiProposedChip {
+    type: AiProposedChipType
+    key: string
+    label: string
+    value_label: string
+    meta?: AiProposedChipMeta | undefined
+}
+
+export type AiRowDrillDownAction = 'open_detail' | 'focus_link_bus' | 'both'
+
+export type AiPromptParameterType = 'string' | 'number' | 'date' | 'enum'
+
+export interface AiPromptParameterOption {
+    value: string
+    label: string
+}
+
+export interface AiPromptParameterSchema {
+    key: string
+    label: string
+    type: AiPromptParameterType
+    required: boolean
+    description?: string | null | undefined
+    placeholder?: string | null | undefined
+    default?: string | number | null | undefined
+    min_length?: number | null | undefined
+    max_length?: number | null | undefined
+    min?: number | string | null | undefined
+    max?: number | string | null | undefined
+    step?: number | null | undefined
+    options?: AiPromptParameterOption[] | undefined
+    options_source?: { type: 'filter'; filter_key: string } | null | undefined
+}
+
+export interface AiPromptTemplateSchema {
+    id: string
+    title: string
+    description: string | null
+    category: string | null
+    target: 'query' | 'summarize'
+    template: string
+    merge_mode: 'merge' | 'replace' | null
+    parameters: AiPromptParameterSchema[]
+    source: 'code' | 'stored'
+    scope: 'code' | 'personal' | 'team'
+    is_pinned: boolean
+    can_edit: boolean
+    can_delete: boolean
+    owner_name: string | null
+    visible_to_roles?: string[] | null | undefined
+    shared_with_teams?: string[] | null | undefined
+    shared_with_users?: string[] | null | undefined
+    created_at?: string | null | undefined
+    updated_at?: string | null | undefined
+}
+
+export interface AiPromptLibraryListResponse {
+    prompts: AiPromptTemplateSchema[]
+    can_save: boolean
+    can_share: boolean
+    max_saved_prompts: number
+    owned_count: number
+}
+
+export interface AiPromptSavePayload {
+    title: string
+    description?: string | null | undefined
+    category?: string | null | undefined
+    target: 'query' | 'summarize'
+    template: string
+    merge_mode?: 'merge' | 'replace' | null | undefined
+    parameters: Array<{
+        key: string
+        label?: string | undefined
+        type: AiPromptParameterType
+        required?: boolean | undefined
+        description?: string | null | undefined
+        placeholder?: string | null | undefined
+        default?: string | number | null | undefined
+        min_length?: number | null | undefined
+        max_length?: number | null | undefined
+        min?: number | string | null | undefined
+        max?: number | string | null | undefined
+        step?: number | null | undefined
+        options?: AiPromptParameterOption[] | undefined
+        options_source?: { type: 'filter'; filter_key: string } | null | undefined
+    }>
+    scope?: 'personal' | 'team' | undefined
+    is_pinned?: boolean | undefined
+    visible_to_roles?: string[] | null | undefined
+    shared_with_teams?: string[] | null | undefined
+    shared_with_users?: string[] | null | undefined
+}
+
+export interface AiPromptMutationResponse {
+    ok: boolean
+    prompt: AiPromptTemplateSchema
+}
+
+export interface AiPromptDeleteResponse {
+    ok: boolean
+    deleted_id: string
+}
+
+export interface AiRowDrillDownRulePayload {
+    action: AiRowDrillDownAction
+    detail_tab: string | null
+    sub_table_key: string | null
+    target_linked_tables: string[]
+    rule_chips: AiProposedChip[]
+}
+
+export interface AiRowDrillDownSummaryCell {
+    key: string
+    label: string
+    value: string
+}
+
+export interface AiRowDrillDownTargetPayload<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    key: string
+    primary_label: string
+    summary_cells: AiRowDrillDownSummaryCell[]
+    presentation: 'inline' | 'slide_over' | null
+    detail_tab: string | null
+    detail_tab_label: string | null
+    sub_table_key: string | null
+    sub_table_label: string | null
+    linked_tables: Array<{ key: string; label: string }>
+    row: TableRow<TCells>
+}
+
+export interface AiRowDrillDownProposalPayload<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    matched: boolean
+    has_more_matches: boolean
+    rule: AiRowDrillDownRulePayload
+    target: AiRowDrillDownTargetPayload<TCells> | null
+}
+
+export type AiChartType = 'bar' | 'line' | 'area' | 'donut'
+export type AiChartDateBucket = 'day' | 'week' | 'month' | 'quarter' | 'year'
+export type AiChartAggregate = 'count' | 'sum' | 'avg' | 'min' | 'max'
+
+export interface AiChartProposalSpec {
+    key: string
+    chart_type: AiChartType
+    pie_style?: boolean | undefined
+    title: string
+    x_column: string
+    date_bucket: AiChartDateBucket | null
+    aggregate: AiChartAggregate
+    metric_column: string | null
+    series_column: string | null
+    limit: number
+    include_other: boolean
+    sort_direction: 'asc' | 'desc'
+    matched_row_group_key?: string | null | undefined
+}
+
+export interface AiCurrencyWarning {
+    code: 'mixed_currencies_split' | 'mixed_currencies_blocked' | 'mixed_currencies_per_bucket'
+    message: string
+    detected_currencies: string[]
+    currency_column: string
+    currency_filter_key: string | null
+}
+
+export interface AiChartPreviewPayload {
+    series: TableChartSeries | null
+    multi_series: TableChartSeries[]
+    currency_status: 'not_applicable' | 'single' | 'split' | 'blocked' | 'per_bucket'
+    currency_warning: AiCurrencyWarning | null
+    truncated: boolean
+    bucket_count: number
+    based_on_row_count: number | null
 }
 
 export interface AiExportPrefill {
@@ -978,54 +1225,6 @@ export interface AiWorkflowPrefill {
     export?: AiExportPrefill | undefined
     schedule?: AiSchedulePrefill | undefined
     alert?: AiAlertPrefill | undefined
-}
-
-export type AiProposedChipType =
-    | 'search'
-    | 'filter'
-    | 'sort'
-    | 'tab'
-    | 'preset'
-    | 'group_by'
-    | 'mode'
-    | 'date_window'
-    | 'per_page'
-    | 'view_option'
-    | 'columns_visible'
-    | 'columns_order'
-    | 'columns_pinned'
-    | 'columns_widths'
-    | 'hide_column'
-    | 'show_column'
-    | 'visible_columns'
-    | 'column_set'
-    | 'reset_layout'
-    | 'column_order'
-    | 'move_columns_first'
-    | 'move_columns_last'
-    | 'pin_left'
-    | 'pin_right'
-    | 'unpin_column'
-    | 'density'
-    | 'wrap'
-    | 'column_wrap'
-
-export interface AiProposedChipMeta {
-    view_type?: string | undefined
-    date_paginated?: boolean | undefined
-    mode?: string | undefined
-    start?: string | undefined
-    end?: string | undefined
-    period?: DatePeriod | null | undefined
-    timezone?: string | undefined
-}
-
-export interface AiProposedChip {
-    type: AiProposedChipType
-    key: string
-    label: string
-    value_label: string
-    meta?: AiProposedChipMeta | undefined
 }
 
 export interface AiQueryPatch {
@@ -1147,7 +1346,6 @@ export interface AiCompareRowsProposalPayload<
     resolution_notes: string[]
     error?: string | null | undefined
 }
-
 export interface AiQueryProposalResponse<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > {
@@ -1155,10 +1353,13 @@ export interface AiQueryProposalResponse<
     schema_hash: string
     patch: AiQueryPatch
     ui_patch?: AiUiPatch | null | undefined
+    chart_proposal?: AiChartProposalSpec | null | undefined
+    chart_preview?: AiChartPreviewPayload | null | undefined
     validated_state: TableQueryState
     applied_chips: AiProposedChip[]
     row_pinning?: AiRowPinProposalPayload<TCells> | null | undefined
     compare_rows?: AiCompareRowsProposalPayload<TCells> | null | undefined
+    row_drill_down?: AiRowDrillDownProposalPayload<TCells> | null | undefined
     explanation: string
     confidence: number
     ambiguities: string[]
@@ -1170,10 +1371,27 @@ export interface AiQueryProposalResponse<
     response_dir?: 'ltr' | 'rtl' | null | undefined
 }
 
+export interface AiChartResolveRequestPayload {
+    spec: Omit<
+        AiChartProposalSpec,
+        'key' | 'matched_row_group_key' | 'pie_style' | 'chart_type'
+    > & {
+        chart_type: AiChartType | 'pie'
+    }
+    state: Partial<TableQueryState>
+}
+
+export interface AiChartResolveResponse {
+    chart_proposal: AiChartProposalSpec
+    chart_preview: AiChartPreviewPayload
+}
+
 export interface AiSummaryRequestPayload {
     state: NonPaginatedTableQueryState
     prompt?: string | null | undefined
     response_locale?: string | null | undefined
+    template_id?: string | undefined
+    template_params?: Record<string, string | number | null> | undefined
 }
 
 export interface AiSummaryAnomaly {
@@ -1275,6 +1493,122 @@ export interface AiOutlierInvestigationResponse {
     profiled_column_count: number
     profile_truncated: boolean
     dropped_cards: string[]
+    cached: boolean
+    generated_at: string
+}
+
+export interface AiApprovalTriageRequestPayload {
+    prompt?: string | null | undefined
+    state: NonPaginatedTableQueryState
+    force_refresh?: boolean | undefined
+}
+
+export type AiApprovalPriorityCategory =
+    | 'sla_breach'
+    | 'high_value'
+    | 'quorum_waiting'
+    | 'maker_checker_blocked'
+    | 'delegated'
+    | 'stage_bottleneck'
+
+export interface AiApprovalCurrencyTotal {
+    currency: string
+    count: number
+    sum: number
+    overdue_count: number
+    overdue_sum: number
+    max?: number | undefined
+    avg?: number | undefined
+    high_value_count: number
+    high_value_threshold: number | null
+}
+
+export interface AiApprovalTriageStageMetric {
+    stage_key: string
+    stage_label: string
+    actionable_count: number
+    overdue_count: number
+    due_soon_count: number
+    quorum_in_progress_count: number
+    maker_blocked_count: number
+    already_voted_count: number
+    amount_by_currency: AiApprovalCurrencyTotal[]
+}
+
+export interface AiApprovalPromptThresholdBucket {
+    operator: 'gte' | 'gt' | 'lte' | 'lt'
+    min_or_max_amount: number
+    currency: string | null
+    actionable_count: number
+    overdue_count: number
+    sum: number
+}
+
+export interface AiApprovalTriageMetrics {
+    pending_my_approval: number
+    overdue_sla_count: number
+    due_soon_sla_count: number
+    due_soon_window_hours: number
+    max_overdue_hours: number | null
+    oldest_pending_hours: number | null
+    blocked_by_maker_checker_count: number
+    break_glass_eligible_count: number
+    already_voted_by_actor_count: number
+    delegated_actionable_count: number
+    quorum_in_progress_count: number
+    other_stage_pending_count?: number | undefined
+    total_pending_visible: number
+    evaluated_pending_rows: number
+    is_truncated: boolean
+    amount_totals_by_currency: AiApprovalCurrencyTotal[]
+    stage_breakdown: AiApprovalTriageStageMetric[]
+    prompt_threshold_bucket?: AiApprovalPromptThresholdBucket | null | undefined
+}
+
+export interface AiApprovalPriorityCallout {
+    id: string
+    category: AiApprovalPriorityCategory
+    severity: 'critical' | 'warning' | 'info'
+    title: string
+    detail: string
+    metric?: string | null | undefined
+    filter_chip_id?: string | null | undefined
+}
+
+export interface AiApprovalFilterChip {
+    id: string
+    label: string
+    description: string
+    tone: 'danger' | 'warning' | 'info' | 'neutral'
+    estimated_count: number | null
+    merge_mode: 'merge' | 'replace'
+    patch: AiQueryPatch
+    applied_chips: AiProposedChip[]
+}
+
+export interface AiApprovalReviewHandoff {
+    mode: 'feat14_confirm_modal' | 'feat03_filter_and_select'
+    action_key: string
+    action_label: string
+    scope: 'bulk'
+    cta_label: string
+    eligible_count_estimate: number
+    allows_partial_failures: boolean
+    maker_checker_enforced: boolean
+    target_query: AiQueryPatch
+    triage_handoff_token: string | null
+}
+
+export interface AiApprovalTriageResponse {
+    chain_key: string
+    headline: string
+    bullets: string[]
+    priority_callouts: AiApprovalPriorityCallout[]
+    filter_chips: AiApprovalFilterChip[]
+    handoff: AiApprovalReviewHandoff | null
+    metrics: AiApprovalTriageMetrics
+    dropped_fields: string[]
+    pii_free_aggregates_only: true
     cached: boolean
     generated_at: string
 }
@@ -1798,6 +2132,121 @@ export type SaveFormulaProposalInput =
     | (Omit<Extract<SetOperationPayload, { operation: 'save_formula_column' }>, 'operation'> & {
           operation?: undefined
       })
+
+export type AiDiagnosticMode = 'missing_record' | 'action_eligibility'
+
+export type AiDiagnosticActionScope = 'bulk' | 'row' | 'detail' | 'selection'
+
+export interface AiDiagnosticLookupClause {
+    column: string
+    operator: 'eq' | 'contains' | 'starts_with'
+    value: string
+}
+
+export interface AiDiagnosticRequestPayload {
+    mode?: AiDiagnosticMode | null | undefined
+    prompt?: string | null | undefined
+    state?: Partial<TableQueryState> | undefined
+    lookup?: AiDiagnosticLookupClause[] | undefined
+    row_keys?: string[] | undefined
+    action_key?: string | null | undefined
+    action_scope?: AiDiagnosticActionScope | null | undefined
+    select_all_matching?: boolean | undefined
+}
+
+export type AiDiagnosticStatus =
+    | 'blocked'
+    | 'already_visible'
+    | 'not_found_in_scope'
+    | 'ambiguous_lookup'
+    | 'lookup_unresolved'
+    | 'eligible'
+    | 'action_unresolved'
+
+export type AiDiagnosticBlockerCategory =
+    | 'tab'
+    | 'search'
+    | 'filter'
+    | 'query_builder_rule'
+    | 'filter_preset'
+    | 'trashed'
+    | 'date_window'
+    | 'combined_filters'
+    | 'action_unauthorized_schema'
+    | 'row_unselectable'
+    | 'selection_cohort_mismatch'
+    | 'action_ineligible'
+    | 'action_cohort_mismatch'
+    | 'action_unauthorized_row'
+    | 'row_locked'
+    | 'maker_checker_blocked'
+    | 'approval_stage_blocked'
+    | 'approval_quorum_voted'
+    | 'approval_status_invalid'
+    | 'batch_limit_exceeded'
+    | 'record_not_in_scope'
+
+export interface AiDiagnosticBlocker {
+    id: string
+    category: AiDiagnosticBlockerCategory
+    severity: 'blocking' | 'warning' | 'info'
+    title: string
+    reason: string
+    remediation_hint: string | null
+    target_key: string | null
+    expected_value: string | null
+    actual_value: string | null
+    redacted: boolean
+    affected_row_keys: string[]
+    meta: Record<string, unknown>
+}
+
+export interface AiDiagnosticSelectionPatch {
+    operation: 'deselect_rows' | 'keep_rows'
+    row_keys: string[]
+}
+
+export interface AiDiagnosticRemediation {
+    id: string
+    kind: 'query_patch' | 'selection_patch'
+    label: string
+    primary: boolean
+    verified: boolean
+    query_patch: AiQueryPatch | null
+    validated_state: TableQueryState | null
+    selection_patch: AiDiagnosticSelectionPatch | null
+}
+
+export interface AiDiagnosticRowReport {
+    row_key: string
+    row_label: string
+    eligible: boolean
+    blocker_ids: string[]
+    reasons: string[]
+}
+
+export interface AiDiagnosticResponse {
+    diagnostic_id: string
+    mode: AiDiagnosticMode
+    status: AiDiagnosticStatus
+    headline: string
+    summary: string
+    resolved_lookup: AiDiagnosticLookupClause[]
+    resolved_action: { key: string; label: string; scope: string } | null
+    matched_count: number
+    blockers: AiDiagnosticBlocker[]
+    remediations: AiDiagnosticRemediation[]
+    row_diagnostics: AiDiagnosticRowReport[]
+    used_ai: boolean
+    cached: boolean
+    generated_at: string
+}
+
+export type AiTokenBudgetScope =
+    | 'user_daily'
+    | 'user_monthly'
+    | 'tenant_daily'
+    | 'tenant_monthly'
 export interface TabulaErrorPayload {
     message?: string | undefined
     error?: string | undefined
@@ -1807,6 +2256,8 @@ export interface TabulaErrorPayload {
     reason?: string | null | undefined
     detail?: string | null | undefined
     retry_after?: number | undefined
+    scope?: AiTokenBudgetScope | null | undefined
+    reset_at?: string | null | undefined
     errors?: Record<string, string[]> | undefined
     row?: TableRow | undefined
     conflicts?: BatchVersionConflictItem[] | undefined

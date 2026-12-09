@@ -153,8 +153,29 @@ export const TableAiActionConfirmModal = defineAsyncComponent(
 export const TableAiBatchEditReview = defineAsyncComponent(
     () => import('@tabula/components/TableAiBatchEditReview.vue'),
 )
+export const TableAiRowDrillDownPreview = defineAsyncComponent(
+    () => import('@tabula/components/TableAiRowDrillDownPreview.vue'),
+)
+export const TableAiDiagnosticsPanel = defineAsyncComponent(
+    () => import('@tabula/components/TableAiDiagnosticsPanel.vue'),
+)
+export const TableAiChartPreview = defineAsyncComponent(
+    () => import('@tabula/components/TableAiChartPreview.vue'),
+)
+export const TableChartRenderer = defineAsyncComponent(
+    () => import('@tabula/components/TableChartRenderer.vue'),
+)
+export const TableAiPromptLibraryPopover = defineAsyncComponent(
+    () => import('@tabula/components/TableAiPromptLibraryPopover.vue'),
+)
+export const TableAiPromptParamForm = defineAsyncComponent(
+    () => import('@tabula/components/TableAiPromptParamForm.vue'),
+)
 export const TableAiSummaryDrawer = defineAsyncComponent(
     () => import('@tabula/components/TableAiSummaryDrawer.vue'),
+)
+export const TableAiApprovalTriagePanel = defineAsyncComponent(
+    () => import('@tabula/components/TableAiApprovalTriagePanel.vue'),
 )
 export const TableAiImportSuggestions = defineAsyncComponent(
     () => import('@tabula/components/TableAiImportSuggestions.vue'),

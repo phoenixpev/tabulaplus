@@ -1,7 +1,7 @@
 @source "../js/components/**/*.vue";
 @source "../js/cells/**/*.vue";
 @source "../js/views/**/*.vue";
-@source "../js/utils/styles.ts";
+@source "../js/utils/**/*.ts";
 
 @theme {
     --color-tabula-surface: #ffffff;

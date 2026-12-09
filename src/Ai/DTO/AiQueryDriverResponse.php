@@ -30,6 +30,8 @@ final readonly class AiQueryDriverResponse
      * @param  array<string, mixed>|null  $proposedRowPinning
      * @param  array<string, mixed>|null  $proposedCompareRows
      * @param  array<string, mixed>|null  $proposedPrefill
+     * @param  array<string, mixed>|null  $proposedRowDrillDown
+     * @param  array<string, mixed>|null  $chartProposal
      */
     public function __construct(
         public array $proposedState,
@@ -43,6 +45,8 @@ final readonly class AiQueryDriverResponse
         ?array $proposedCompareRows = null,
         ?string $responseLocale = null,
         ?array $proposedPrefill = null,
+        public ?array $proposedRowDrillDown = null,
+        public ?array $chartProposal = null,
     ) {
         if (is_string($uiPatch)) {
             $this->uiPatch = [];
@@ -70,6 +74,7 @@ final readonly class AiQueryDriverResponse
             'ambiguities' => $this->ambiguities,
             'usage' => $this->usage?->toArray(),
             'model' => $this->model,
+            'row_drill_down' => $this->proposedRowDrillDown,
         ];
 
         if ($this->uiPatch !== []) {
@@ -86,6 +91,10 @@ final readonly class AiQueryDriverResponse
 
         if ($this->responseLocale !== null) {
             $payload['response_locale'] = $this->responseLocale;
+        }
+
+        if ($this->chartProposal !== null) {
+            $payload['chart_proposal'] = $this->chartProposal;
         }
 
         return $payload;

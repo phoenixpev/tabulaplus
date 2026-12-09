@@ -95,6 +95,13 @@ export interface TableCapabilities {
     ai_multi_language?: boolean | undefined
     ai_outlier_investigation?: boolean | undefined
     ai_what_if_simulation?: boolean | undefined
+    ai_row_drill_down?: boolean | undefined
+    ai_approval_triage?: boolean | undefined
+    ai_diagnostics?: boolean | undefined
+    ai_chart_composer?: boolean | undefined
+    ai_copyable_brief?: boolean | undefined
+    ai_voice_input?: boolean | undefined
+    ai_prompt_library?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -644,6 +651,28 @@ export interface TableFormulasSchema {
 
 export type AiResponseLocaleMode = 'table_locale' | 'match_prompt'
 
+export interface TableAiDrillDownOptionSchema {
+    key: string
+    label: string
+}
+
+export interface TableAiRowDrillDownSchema {
+    enabled: boolean
+    can_open_detail: boolean
+    link_bus_mode: 'auto' | 'enabled' | 'disabled'
+    presentation: 'inline' | 'slide_over' | null
+    detail_tabs: TableAiDrillDownOptionSchema[]
+    sub_tables: TableAiDrillDownOptionSchema[]
+    linked_tables: TableAiDrillDownOptionSchema[]
+}
+
+export interface TableAiPromptLibrarySchema {
+    enabled: boolean
+    can_save: boolean
+    can_share: boolean
+    max_saved_prompts: number
+    code_prompt_count: number
+}
 export interface TableAiSchema {
     query: boolean
     summarize: boolean
@@ -673,6 +702,18 @@ export interface TableAiSchema {
     response_locale_mode?: AiResponseLocaleMode | undefined
     outlier_investigation?: boolean | undefined
     what_if_simulation?: boolean | undefined
+    diagnostics?: boolean | undefined
+    chart_composer?: boolean | undefined
+    chart_types?: readonly ('bar' | 'line' | 'area' | 'donut')[] | undefined
+    copyable_brief?: boolean | undefined
+    copyable_brief_default_snapshot?: boolean | undefined
+    copyable_brief_audit?: boolean | undefined
+    brief_title?: string | null | undefined
+    snapshot_ttl_days?: number | null | undefined
+    voice_input?: boolean | undefined
+    voice_auto_submit_to_preview?: boolean | undefined
+    voice_max_duration_seconds?: number | undefined
+    prompt_library?: TableAiPromptLibrarySchema | null | undefined
     max_prompt_length: number
     max_quick_create_snippet_length?: number | undefined
     merge_mode: 'merge' | 'replace'
@@ -685,6 +726,11 @@ export interface TableAiSchema {
     allow_row_sample: boolean
     multi_turn?: boolean | undefined
     max_turns?: number | undefined
+    row_drill_down?: TableAiRowDrillDownSchema | null | undefined
+    approval_triage?: boolean | undefined
+    approval_triage_chain_key?: string | null | undefined
+    approval_triage_handoff_mode?: 'feat14_confirm_modal' | 'feat03_filter_and_select' | null | undefined
+    approval_triage_example_prompts?: string[] | undefined
 }
 
 export interface TableSchema {

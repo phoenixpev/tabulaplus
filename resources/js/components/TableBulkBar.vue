@@ -4,6 +4,7 @@ import { useOutsideDismiss } from '../composables/useOutsideDismiss'
 import { formatNumber, formatSummaryItem, isMinimalTheme, translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
+import { flattenActions } from '../utils/actionFields'
 import {
     handleMenuKeydown,
     handleMenuTriggerKeydown,
@@ -12,7 +13,7 @@ import {
 import { computeProgressPercent } from '../utils/progress'
 import { SOLID_ACTION_VARIANT_CLASSES } from '../utils/styles'
 import type { ClipboardFormat, DataTableUiClasses, UseServerTableReturn } from '../types/components'
-import type { ActionSchema } from '../types/schema'
+import type { ActionSchema, GroupActionSchema } from '../types/schema'
 import type { TableSummaryItem } from '../types/wire'
 import TableClipboardMenu from '@tabula/components/TableClipboardMenu.vue'
 
@@ -102,6 +103,43 @@ async function onActionClick(action: ActionSchema): Promise<void> {
 async function onCopySelected(format: ClipboardFormat): Promise<void> {
     isCopyMenuOpen.value = false
     await tableState.copyRowsToClipboard(format, 'selected')
+}
+
+function resolveDiagnosableAction(action: ActionSchema): ActionSchema | null {
+    if (action.type === 'group') {
+        return flattenActions(action.actions)[0] ?? null
+    }
+    return action
+}
+
+function getGroupDiagnosticActionKey(action: GroupActionSchema): string {
+    return resolveDiagnosableAction(action)?.key ?? action.key
+}
+
+function getGroupDiagnosticActionLabel(action: GroupActionSchema): string {
+    return resolveDiagnosableAction(action)?.label ?? action.label
+}
+
+function canDiagnoseDisabledBulkAction(action: ActionSchema): boolean {
+    return (
+        Boolean(tableState.ai?.canDiagnose.value) &&
+        !tableState.canRunBulkAction(action) &&
+        tableState.selectedCount.value > 0 &&
+        resolveDiagnosableAction(action) !== null
+    )
+}
+
+function onDiagnoseBulkAction(actionKey: string): void {
+    openGroupKey.value = null
+    const rowKeys = tableState.selectAllMatching.value
+        ? tableState.selectedRowsOnPage.value.map((row) => row._key)
+        : tableState.selectedKeys.value
+    void tableState.ai.diagnoseActionEligibility({
+        rowKeys,
+        actionKey,
+        actionScope: 'bulk',
+        selectAllMatching: tableState.selectAllMatching.value,
+    })
 }
 
 useOutsideDismiss(
@@ -210,100 +248,196 @@ useOutsideDismiss(
                 <template v-for="action in tableState.schema.value.bulk_actions" :key="action.key">
                     <div
                         v-if="action.type === 'group'"
-                        data-tabula-bulk-group
-                        class="relative inline-block"
+                        class="inline-flex items-center gap-1"
                     >
-                        <button
-                            v-if="isEllipsisGroup(action)"
-                            type="button"
-                            data-tabula-action-menu
-                            :disabled="!tableState.canRunBulkAction(action)"
-                            :title="tableState.getBulkActionDisabledReason(action) ?? undefined"
-                            aria-haspopup="menu"
-                            :aria-expanded="openGroupKey === action.key"
-                            :aria-label="action.label"
-                            :data-tabula-action="action.key"
-                            class="inline-flex min-h-8 min-w-8 items-center justify-center rounded-md border px-2 py-1 text-xs font-medium shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                            :class="SOLID_ACTION_VARIANT_CLASSES[action.variant]"
-                            @click.stop="toggleGroupMenu(action.key)"
-                            @keydown="
-                                handleMenuTriggerKeydown($event, {
-                                    isOpen: openGroupKey === action.key,
-                                    open: () => (openGroupKey = action.key),
-                                    close: () => (openGroupKey = null),
-                                    waitForRender: nextTick,
-                                })
-                            "
+                        <div
+                            data-tabula-bulk-group
+                            class="relative inline-block"
                         >
-                            <component :is="moreHorizontalIcon" class="h-4 w-4 shrink-0" />
-                            <span class="sr-only">{{ action.label }}</span>
-                        </button>
+                            <button
+                                v-if="isEllipsisGroup(action)"
+                                type="button"
+                                data-tabula-action-menu
+                                :disabled="!tableState.canRunBulkAction(action)"
+                                :title="tableState.getBulkActionDisabledReason(action) ?? undefined"
+                                aria-haspopup="menu"
+                                :aria-expanded="openGroupKey === action.key"
+                                :aria-label="action.label"
+                                :data-tabula-action="action.key"
+                                class="inline-flex min-h-8 min-w-8 items-center justify-center rounded-md border px-2 py-1 text-xs font-medium shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                                :class="SOLID_ACTION_VARIANT_CLASSES[action.variant]"
+                                @click.stop="toggleGroupMenu(action.key)"
+                                @keydown="
+                                    handleMenuTriggerKeydown($event, {
+                                        isOpen: openGroupKey === action.key,
+                                        open: () => (openGroupKey = action.key),
+                                        close: () => (openGroupKey = null),
+                                        waitForRender: nextTick,
+                                    })
+                                "
+                            >
+                                <component :is="moreHorizontalIcon" class="h-4 w-4 shrink-0" />
+                                <span class="sr-only">{{ action.label }}</span>
+                            </button>
+
+                            <button
+                                v-else
+                                type="button"
+                                data-tabula-action-menu
+                                :disabled="!tableState.canRunBulkAction(action)"
+                                :title="tableState.getBulkActionDisabledReason(action) ?? undefined"
+                                aria-haspopup="menu"
+                                :aria-expanded="openGroupKey === action.key"
+                                :data-tabula-action="action.key"
+                                class="inline-flex min-h-8 items-center gap-1.5 rounded-md border px-3 py-1 text-xs font-medium shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                                :class="SOLID_ACTION_VARIANT_CLASSES[action.variant]"
+                                @click.stop="toggleGroupMenu(action.key)"
+                                @keydown="
+                                    handleMenuTriggerKeydown($event, {
+                                        isOpen: openGroupKey === action.key,
+                                        open: () => (openGroupKey = action.key),
+                                        close: () => (openGroupKey = null),
+                                        waitForRender: nextTick,
+                                    })
+                                "
+                            >
+                                <span>{{ action.label }}</span>
+                                <component :is="chevronDownIcon" class="h-3.5 w-3.5" />
+                            </button>
+
+                            <div
+                                v-if="openGroupKey === action.key"
+                                role="menu"
+                                class="absolute end-0 z-30 mt-1 min-w-44 rounded-md border border-tabula-border bg-tabula-surface py-1 shadow-lg"
+                                @keydown="handleMenuKeydown($event, () => (openGroupKey = null))"
+                            >
+                                <div
+                                    v-for="child in flattenActions(action.actions)"
+                                    :key="child.key"
+                                    :role="canDiagnoseDisabledBulkAction(child) ? 'group' : 'none'"
+                                    :aria-label="
+                                        canDiagnoseDisabledBulkAction(child)
+                                            ? child.label
+                                            : undefined
+                                    "
+                                    class="flex items-center gap-1 px-1"
+                                >
+                                    <button
+                                        type="button"
+                                        role="menuitem"
+                                        :disabled="!tableState.canRunBulkAction(child)"
+                                        :title="tableState.getBulkActionDisabledReason(child) ?? undefined"
+                                        :data-tabula-action="child.key"
+                                        class="flex flex-1 items-center justify-between rounded px-2 py-1.5 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-50"
+                                        @click="onActionClick(child)"
+                                    >
+                                        <span>{{ child.label }}</span>
+                                    </button>
+                                    <button
+                                        v-if="canDiagnoseDisabledBulkAction(child)"
+                                        type="button"
+                                        role="menuitem"
+                                        data-tabula-ai-diagnose-action
+                                        :data-tabula-ai-action="child.key"
+                                        :aria-label="
+                                            translate(
+                                                tableState.schema.value,
+                                                plugin.t,
+                                                'ai.diagnose_action_label',
+                                                { action: child.label },
+                                            )
+                                        "
+                                        :title="
+                                            translate(
+                                                tableState.schema.value,
+                                                plugin.t,
+                                                'ai.diagnose_action_label',
+                                                { action: child.label },
+                                            )
+                                        "
+                                        class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border border-tabula-border bg-tabula-surface text-[11px] font-semibold text-tabula-muted hover:border-tabula-accent hover:text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                        @click.stop="onDiagnoseBulkAction(child.key)"
+                                    >
+                                        <span aria-hidden="true">?</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
 
                         <button
-                            v-else
+                            v-if="canDiagnoseDisabledBulkAction(action)"
                             type="button"
-                            data-tabula-action-menu
+                            data-tabula-ai-diagnose-action
+                            :data-tabula-ai-action="getGroupDiagnosticActionKey(action)"
+                            :aria-label="
+                                translate(
+                                    tableState.schema.value,
+                                    plugin.t,
+                                    'ai.diagnose_action_label',
+                                    { action: getGroupDiagnosticActionLabel(action) },
+                                )
+                            "
+                            :title="
+                                translate(
+                                    tableState.schema.value,
+                                    plugin.t,
+                                    'ai.diagnose_action_label',
+                                    { action: getGroupDiagnosticActionLabel(action) },
+                                )
+                            "
+                            class="inline-flex min-h-8 min-w-8 items-center justify-center rounded-md border border-tabula-border bg-tabula-surface px-2 py-1 text-xs font-semibold text-tabula-muted shadow-2xs transition-colors hover:border-tabula-accent hover:text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
+                            @click.stop="onDiagnoseBulkAction(getGroupDiagnosticActionKey(action))"
+                        >
+                            <span aria-hidden="true">?</span>
+                        </button>
+                    </div>
+
+                    <div v-else class="inline-flex items-center gap-1">
+                        <button
+                            type="button"
                             :disabled="!tableState.canRunBulkAction(action)"
-                            :title="tableState.getBulkActionDisabledReason(action) ?? undefined"
-                            aria-haspopup="menu"
-                            :aria-expanded="openGroupKey === action.key"
+                            :title="(tableState.getBulkActionDisabledReason(action) ?? (action.icon_only ? action.label : undefined))"
+                            :aria-label="action.icon_only ? action.label : undefined"
                             :data-tabula-action="action.key"
                             class="inline-flex min-h-8 items-center gap-1.5 rounded-md border px-3 py-1 text-xs font-medium shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                             :class="SOLID_ACTION_VARIANT_CLASSES[action.variant]"
-                            @click.stop="toggleGroupMenu(action.key)"
-                            @keydown="
-                                handleMenuTriggerKeydown($event, {
-                                    isOpen: openGroupKey === action.key,
-                                    open: () => (openGroupKey = action.key),
-                                    close: () => (openGroupKey = null),
-                                    waitForRender: nextTick,
-                                })
-                            "
+                            @click="onActionClick(action)"
                         >
-                            <span>{{ action.label }}</span>
-                            <component :is="chevronDownIcon" class="h-3.5 w-3.5" />
+                            <component
+                                :is="resolveIcon(action.icon ?? 'moreHorizontal', plugin.icons)"
+                                v-if="action.icon || action.icon_only"
+                                class="h-3.5 w-3.5 shrink-0"
+                            />
+                            <span :class="action.icon_only ? 'sr-only' : ''">{{ action.label }}</span>
                         </button>
 
-                        <div
-                            v-if="openGroupKey === action.key"
-                            role="menu"
-                            class="absolute end-0 z-30 mt-1 min-w-44 rounded-md border border-tabula-border bg-tabula-surface py-1 shadow-lg"
-                            @keydown="handleMenuKeydown($event, () => (openGroupKey = null))"
+                        <button
+                            v-if="canDiagnoseDisabledBulkAction(action)"
+                            type="button"
+                            data-tabula-ai-diagnose-action
+                            :data-tabula-ai-action="action.key"
+                            :aria-label="
+                                translate(
+                                    tableState.schema.value,
+                                    plugin.t,
+                                    'ai.diagnose_action_label',
+                                    { action: action.label },
+                                )
+                            "
+                            :title="
+                                translate(
+                                    tableState.schema.value,
+                                    plugin.t,
+                                    'ai.diagnose_action_label',
+                                    { action: action.label },
+                                )
+                            "
+                            class="inline-flex min-h-8 min-w-8 items-center justify-center rounded-md border border-tabula-border bg-tabula-surface px-2 py-1 text-xs font-semibold text-tabula-muted shadow-2xs transition-colors hover:border-tabula-accent hover:text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
+                            @click.stop="onDiagnoseBulkAction(action.key)"
                         >
-                            <button
-                                v-for="child in action.actions"
-                                :key="child.key"
-                                type="button"
-                                role="menuitem"
-                                :disabled="!tableState.canRunBulkAction(child)"
-                                :title="tableState.getBulkActionDisabledReason(child) ?? undefined"
-                                :data-tabula-action="child.key"
-                                class="flex w-full items-center justify-between px-3 py-1.5 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-50"
-                                @click="onActionClick(child)"
-                            >
-                                <span>{{ child.label }}</span>
-                            </button>
-                        </div>
+                            <span aria-hidden="true">?</span>
+                        </button>
                     </div>
-
-                    <button
-                        v-else
-                        type="button"
-                        :disabled="!tableState.canRunBulkAction(action)"
-                        :title="(tableState.getBulkActionDisabledReason(action) ?? (action.icon_only ? action.label : undefined))"
-                        :aria-label="action.icon_only ? action.label : undefined"
-                        :data-tabula-action="action.key"
-                        class="inline-flex min-h-8 items-center gap-1.5 rounded-md border px-3 py-1 text-xs font-medium shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                        :class="SOLID_ACTION_VARIANT_CLASSES[action.variant]"
-                        @click="onActionClick(action)"
-                    >
-                        <component
-                            :is="resolveIcon(action.icon ?? 'moreHorizontal', plugin.icons)"
-                            v-if="action.icon || action.icon_only"
-                            class="h-3.5 w-3.5 shrink-0"
-                        />
-                        <span :class="action.icon_only ? 'sr-only' : ''">{{ action.label }}</span>
-                    </button>
                 </template>
 
                 <button

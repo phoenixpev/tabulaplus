@@ -48,6 +48,8 @@ const emit = defineEmits<{
     'open-ai-formula': []
     'open-ai-investigate': []
     'open-ai-what-if': []
+    'open-ai-triage': []
+    'open-ai-diagnose': []
 }>()
 
 const slots = defineSlots<{
@@ -75,9 +77,11 @@ const importIcon = computed(() => resolveIcon('upload', plugin.icons))
 const printIcon = computed(() => resolveIcon('printer', plugin.icons))
 const commandIcon = computed(() => resolveIcon('command', plugin.icons))
 const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
+const listIcon = computed(() => resolveIcon('list', plugin.icons))
 const summarizeIcon = computed(() => resolveIcon('barChart', plugin.icons))
 const pencilIcon = computed(() => resolveIcon('pencil', plugin.icons))
 const whatIfIcon = computed(() => resolveIcon('sliders', plugin.icons))
+const triageIcon = computed(() => resolveIcon('inbox', plugin.icons))
 
 const isMinimal = computed(() => isMinimalTheme(tableState.schema.value))
 
@@ -88,6 +92,7 @@ const canOpenQueryMode = computed<boolean>(() => {
     }
     return Boolean(
         ai.canQuery.value ||
+            ai.canRowDrillDown.value ||
             ai.canPinRows.value ||
             ai.canCompareRows.value ||
             ai.canExportPrefill.value ||
@@ -546,6 +551,28 @@ defineExpose({
                 </button>
 
                 <button
+                    v-if="!(tableState.ai?.canOpenAssistant?.value ?? tableState.ai?.canQuery.value) && tableState.ai?.canDiagnose.value"
+                    type="button"
+                    data-tabula-ai-diagnose-open
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-diagnose')"
+                >
+                    <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'ai.diagnose_open') }}</span>
+                </button>
+
+                <button
+                    v-if="!(tableState.ai?.canOpenAssistant?.value ?? tableState.ai?.canQuery.value) && tableState.ai?.canPromptLibrary.value"
+                    type="button"
+                    data-tabula-ai-prompts-toolbar-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-query')"
+                >
+                    <component :is="listIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'ai.prompts_label') }}</span>
+                </button>
+
+                <button
                     v-if="tableState.ai?.canSummarize.value"
                     type="button"
                     data-tabula-ai-summarize-trigger
@@ -576,6 +603,17 @@ defineExpose({
                 >
                     <component :is="whatIfIcon" class="h-3.5 w-3.5 text-tabula-accent" />
                     <span>{{ translate(tableState.schema.value, plugin.t, 'ai.what_if_label') }}</span>
+                </button>
+
+                <button
+                    v-if="tableState.ai?.canTriageApprovals.value"
+                    type="button"
+                    data-tabula-ai-triage-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-triage')"
+                >
+                    <component :is="triageIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'ai.triage_label') }}</span>
                 </button>
 
                 <button
