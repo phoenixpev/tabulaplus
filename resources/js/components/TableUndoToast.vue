@@ -109,8 +109,8 @@ function resolveToneIcon(tone: ActionToastTone): Component {
             data-tabula-action-toast
             :data-tabula-action-toast-id="toast.id"
             :data-tabula-toast-tone="toast.tone"
-            role="status"
-            aria-live="polite"
+            :role="toast.tone === 'error' ? 'alert' : 'status'"
+            :aria-live="toast.tone === 'error' ? 'assertive' : 'polite'"
             class="flex items-center justify-between gap-3 rounded-tabula border bg-tabula-surface px-4 py-3 text-sm text-tabula-text shadow-lg"
             :class="TONE_CARD_CLASSES[toast.tone]"
         >

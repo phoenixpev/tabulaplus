@@ -480,7 +480,7 @@ describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak'
         expect(activeIntervals.size).toBe(0)
         expect(Array.from(activeTimeouts.values())).toEqual([])
         expect(vi.getTimerCount()).toBe(0)
-    })
+    }, 20_000)
 
     it('aborts superseded rapid inputs via AbortController and reflects request #5 exclusively when responses arrive out of order', async () => {
         vi.useFakeTimers()

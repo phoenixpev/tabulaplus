@@ -89,6 +89,7 @@ import {
     getVisibleRowActions as filterVisibleRowActions,
     handleRowSurfaceClick,
     openRowDetail,
+    resolveRowActionDisabledReason,
     resolveRowActionLabel,
 } from './rowHelpers'
 
@@ -3811,7 +3812,20 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                                     role="menuitem"
                                                     data-tabula-stop-row-click
                                                     :data-tabula-action="child.key"
-                                                    class="flex w-full items-center gap-2 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                                    :disabled="
+                                                        lockedByOtherKeys.has(block.row.original._key) ||
+                                                        resolveRowActionDisabledReason(
+                                                            child,
+                                                            block.row.original,
+                                                        ) !== null
+                                                    "
+                                                    :title="
+                                                        resolveRowActionDisabledReason(
+                                                            child,
+                                                            block.row.original,
+                                                        ) ?? undefined
+                                                    "
+                                                    class="flex w-full items-center gap-2 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-45"
                                                     :class="[
                                                         child.variant === 'danger'
                                                             ? 'text-tabula-danger'
@@ -3925,7 +3939,22 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                                         role="menuitem"
                                                         data-tabula-stop-row-click
                                                         :data-tabula-action="child.key"
-                                                        class="flex w-full items-center gap-2 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                                        :disabled="
+                                                            lockedByOtherKeys.has(
+                                                                block.row.original._key,
+                                                            ) ||
+                                                            resolveRowActionDisabledReason(
+                                                                child,
+                                                                block.row.original,
+                                                            ) !== null
+                                                        "
+                                                        :title="
+                                                            resolveRowActionDisabledReason(
+                                                                child,
+                                                                block.row.original,
+                                                            ) ?? undefined
+                                                        "
+                                                        class="flex w-full items-center gap-2 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-45"
                                                         :class="[
                                                             child.variant === 'danger'
                                                                 ? 'text-tabula-danger'
@@ -3946,16 +3975,28 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                                 type="button"
                                                 data-tabula-stop-row-click
                                                 :data-tabula-action="action.key"
-                                                :disabled="lockedByOtherKeys.has(block.row.original._key)"
+                                                :disabled="
+                                                    lockedByOtherKeys.has(
+                                                        block.row.original._key,
+                                                    ) ||
+                                                    resolveRowActionDisabledReason(
+                                                        action,
+                                                        block.row.original,
+                                                    ) !== null
+                                                "
                                                 :aria-label="
                                                     action.icon_only
                                                         ? resolveRowActionLabel(action, block.row.original)
                                                         : undefined
                                                 "
                                                 :title="
-                                                    action.icon_only
+                                                    resolveRowActionDisabledReason(
+                                                        action,
+                                                        block.row.original,
+                                                    ) ??
+                                                    (action.icon_only
                                                         ? resolveRowActionLabel(action, block.row.original)
-                                                        : undefined
+                                                        : undefined)
                                                 "
                                                 class="inline-flex items-center justify-center gap-1 rounded border font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45"
                                                 :class="[

@@ -142,6 +142,7 @@ interface ActionSchemaBase {
     max_records?: number | undefined
     bulk_edit?: boolean | undefined
     icon_only?: boolean | undefined
+    allow_partial_failures?: boolean | undefined
 }
 
 export interface FunctionActionSchema extends ActionSchemaBase {
@@ -206,6 +207,13 @@ export interface ColumnComponentSchema {
     name: string
     props: Record<string, unknown>
     interactions: ColumnComponentInteractionSchema[]
+}
+
+export interface ApprovalStatusCellSchemaProps {
+    show_sla_badge: boolean
+    show_quorum_count: boolean
+    compact: boolean
+    stage_count: number
 }
 
 export type IncludeSection = 'schema' | 'counts' | 'summaries' | 'groups' | 'charts' | 'rows'

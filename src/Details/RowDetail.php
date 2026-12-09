@@ -6,6 +6,7 @@ namespace Tabula\Details;
 
 use Closure;
 use DateTimeInterface;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use ReflectionFunction;
@@ -13,6 +14,8 @@ use ReflectionNamedType;
 use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
+use Tabula\Approvals\ApprovalChain;
+use Tabula\Approvals\ApprovalEngine;
 use Tabula\Support\ScalarNormalizer;
 
 /**
@@ -227,6 +230,43 @@ final class RowDetail
             title: null,
             type: 'tabs',
             data: ['tabs' => $serializedTabs],
+        ));
+
+        return $this;
+    }
+
+    public function approvalTrail(
+        ApprovalChain $chain,
+        ?string $heading = 'Approval History',
+        ?string $key = null,
+        bool $showPendingStages = true,
+        bool $showSla = true,
+    ): self {
+        $sectionKey = $key ?? 'approval_trail_'.$chain->getKey();
+        $data = $this->row instanceof Model
+            ? ApprovalEngine::resolveInstance()->buildTrailSectionData(
+                chain: $chain,
+                row: $this->row,
+                request: $this->request ?? Request::create('/'),
+                showPendingStages: $showPendingStages,
+                showSla: $showSla,
+            )
+            : [
+                'chain_key' => $chain->getKey(),
+                'status' => 'pending',
+                'submission_attempt' => 0,
+                'current_stage_key' => null,
+                'show_pending_stages' => $showPendingStages,
+                'show_sla' => $showSla,
+                'stages' => [],
+                'steps' => [],
+            ];
+
+        $this->addSection(new DetailSection(
+            key: $this->uniqueSectionKey($sectionKey),
+            title: $heading,
+            type: 'approval_trail',
+            data: $data,
         ));
 
         return $this;

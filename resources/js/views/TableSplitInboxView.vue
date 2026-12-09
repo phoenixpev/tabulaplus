@@ -7,6 +7,7 @@ import {
     buildRowCellProps,
     getVisibleRowActions as filterVisibleRowActions,
     isInteractiveRowClickTarget,
+    resolveRowActionDisabledReason,
     resolveRowActionLabel,
 } from '../components/rowHelpers'
 import { translate } from '../formatters'
@@ -363,7 +364,14 @@ function onSplitKeydown(event: KeyboardEvent): void {
                                     :key="action.key"
                                     type="button"
                                     :data-tabula-action="action.key"
-                                    class="inline-flex min-h-8 items-center rounded border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                    :disabled="resolveRowActionDisabledReason(action, selectedRow) !== null"
+                                    :title="
+                                        resolveRowActionDisabledReason(action, selectedRow) ??
+                                        (action.icon_only
+                                            ? resolveRowActionLabel(action, selectedRow)
+                                            : undefined)
+                                    "
+                                    class="inline-flex min-h-8 items-center rounded border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-45"
                                     :class="ACTION_VARIANT_CLASSES[action.variant]"
                                     @click="triggerRowAction(action, selectedRow)"
                                 >
