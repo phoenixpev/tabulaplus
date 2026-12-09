@@ -4,19 +4,31 @@ declare(strict_types=1);
 
 namespace Tabula\Jobs;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Bus\Queueable;
 use Illuminate\Container\Container;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Mail\Mailable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
+use Illuminate\Http\Request;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Routing\Exceptions\UrlGenerationException;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 use Tabula\AbstractTable;
+use Tabula\Automations\Channels\MailDeliveryChannel;
+use Tabula\Automations\Channels\NotificationDeliveryChannel;
+use Tabula\Automations\DeliveryChannelManager;
+use Tabula\Automations\OwnerAuthorizationGuard;
+use Tabula\Automations\ScheduledExportDeliveryPayload;
 use Tabula\Columns\Column;
+use Tabula\Enums\AutomationStatus;
+use Tabula\Events\ScheduledExportAutoPaused;
+use Tabula\Events\ScheduledExportDelivered;
 use Tabula\Events\TableExportCompleted;
 use Tabula\Events\TableExportFailed;
 use Tabula\Exports\ExportConfig;
@@ -29,13 +41,19 @@ use Tabula\Exports\Governance\ExportGovernanceEvaluator;
 use Tabula\Exports\Governance\ExportQuotaManager;
 use Tabula\Exports\Governance\ExportRedactionPlan;
 use Tabula\Exports\ScheduledExport;
+use Tabula\Exports\ScheduledExportManager;
+use Tabula\Exports\ScheduledExportRecord;
+use Tabula\Exports\ScheduledReportConfig;
+use Tabula\Filters\Filter;
 use Tabula\Query\TableExecutionContext;
 use Tabula\Query\TableQueryEngine;
+use Tabula\Query\TableRequestValidator;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\PolicyResolver;
 use Tabula\Support\ContainerConfig;
 use Tabula\TableBuilder;
 use Tabula\TabulaManager;
+use Tabula\Views\SavedViewData;
 use Throwable;
 
 /**
@@ -80,6 +98,8 @@ final class GenerateTableExportJob implements ShouldQueue
         public readonly ?ExportConfig $fallbackExportConfig = null,
         public readonly ?ExportRedactionPlan $redactionPlan = null,
         public readonly ?ExportAuditContext $auditContext = null,
+        public readonly ?string $scheduleRecordId = null,
+        public readonly ?string $deliveryChannel = null,
     ) {}
 
     public function handle(
@@ -93,24 +113,92 @@ final class GenerateTableExportJob implements ShouldQueue
         $exportConfig = null;
         $processed = 0;
         $quotaCommitted = false;
+        $scheduleRecord = null;
+        $scheduleConfig = null;
+        $scheduleOwner = null;
+        $container = Container::getInstance();
 
         try {
             ['table' => $table, 'request' => $request, 'state' => $state, 'config' => $config] = $this->executionContext->rehydrate();
 
-            $shouldAuthorize = ! $this->isScheduled || $this->enforceScheduleAuthorization;
+            if ($this->scheduleRecordId !== null) {
+                $scheduleManager = $container->bound(ScheduledExportManager::class)
+                    ? $container->make(ScheduledExportManager::class)
+                    : new ScheduledExportManager;
+                $scheduleStore = $scheduleManager->driver();
+                $scheduleRecord = $scheduleStore->findById($this->scheduleRecordId);
 
-            if ($shouldAuthorize && ! PolicyResolver::authorizeTable($table, $config, $request)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
-            }
+                if (! $scheduleRecord instanceof ScheduledExportRecord) {
+                    $statusManager->update($this->exportId, [
+                        'status' => 'failed',
+                        'error' => 'schedule_missing',
+                    ]);
 
-            $exportConfig = $table->export() ?? ($this->isScheduled ? ($this->fallbackExportConfig ?? ExportConfig::make()->formats([$this->format])) : null);
+                    return;
+                }
 
-            if (! $exportConfig instanceof ExportConfig) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
-            }
+                $auth = OwnerAuthorizationGuard::authorizeScheduledExport(
+                    $scheduleRecord,
+                    $table,
+                    $config,
+                    $request,
+                    $this->executionContext,
+                );
 
-            if ($shouldAuthorize && ! PolicyResolver::authorizeExport($exportConfig, $table, $config, $request)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                if (! $auth['authorized'] || $auth['owner'] === null || $auth['export_config'] === null || $auth['schedule_config'] === null) {
+                    $reason = $auth['reason'] ?? 'export_unauthorized';
+                    $scheduleStore->markPaused(
+                        $scheduleRecord->id,
+                        AutomationStatus::PausedUnauthorized->value,
+                        $reason,
+                        CarbonImmutable::now('UTC'),
+                    );
+                    $statusManager->update($this->exportId, [
+                        'status' => 'failed',
+                        'error' => $reason,
+                    ]);
+
+                    if ($container->bound('events')) {
+                        $container->make('events')->dispatch(new ScheduledExportAutoPaused(
+                            tableClass: $table::class,
+                            tableName: $table->name(),
+                            scheduleId: $scheduleRecord->id,
+                            reason: $reason,
+                            ownerId: $scheduleRecord->ownerId,
+                            tenantScope: $scheduleRecord->tenantScope,
+                        ));
+                    }
+
+                    return;
+                }
+
+                $scheduleOwner = $auth['owner'];
+                $exportConfig = $auth['export_config'];
+                $scheduleConfig = $auth['schedule_config'];
+
+                if (! in_array(strtolower($this->format), $exportConfig->getFormatKeys(), true)) {
+                    throw new RuntimeException("Export format [{$this->format}] is no longer allowed on table [{$table->name()}].");
+                }
+            } else {
+                $shouldAuthorize = ! $this->isScheduled || $this->enforceScheduleAuthorization;
+
+                if ($shouldAuthorize && $request->attributes->get('tabula.missing_serialized_models') === true) {
+                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                }
+
+                if ($shouldAuthorize && ! PolicyResolver::authorizeTable($table, $config, $request)) {
+                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                }
+
+                $exportConfig = $table->export() ?? ($this->isScheduled ? ($this->fallbackExportConfig ?? ExportConfig::make()->formats([$this->format])) : null);
+
+                if (! $exportConfig instanceof ExportConfig) {
+                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                }
+
+                if ($shouldAuthorize && ! PolicyResolver::authorizeExport($exportConfig, $table, $config, $request)) {
+                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                }
             }
 
             $statusManager->update($this->exportId, [
@@ -118,15 +206,46 @@ final class GenerateTableExportJob implements ShouldQueue
             ]);
 
             $builder = TableBuilder::resolve($table, $config, $request);
+
+            if ($scheduleRecord !== null) {
+                $visibleColumns = array_values(array_filter(
+                    $builder->columns(),
+                    static fn (Column $c): bool => $c->isVisible($request),
+                ));
+                $visibleFilters = array_values(array_filter(
+                    $builder->filters(),
+                    static fn (Filter $f): bool => $f->isVisible($request),
+                ));
+                $sanitizedState = SavedViewData::sanitizeState(
+                    $scheduleRecord->state,
+                    $config,
+                    $visibleColumns,
+                    $visibleFilters,
+                    $table,
+                    $request,
+                    $builder,
+                );
+                $sanitizedState['timezone'] = $scheduleRecord->timezone;
+                $validator = $container->bound(TableRequestValidator::class)
+                    ? $container->make(TableRequestValidator::class)
+                    : new TableRequestValidator;
+                $state = $validator->validateQueryStateArray($table, $config, $sanitizedState, $request);
+            }
+
             $exportColumns = ExportRunner::resolveColumns(
                 $builder,
                 $config,
                 $request,
-                $this->columnKeys,
+                $this->columnKeys !== [] ? $this->columnKeys : null,
                 $exportConfig,
                 strict: false,
                 redactionPlan: $this->redactionPlan,
             );
+
+            if ($this->scheduleRecordId !== null && $exportColumns === []) {
+                throw new RuntimeException('No exportable columns remain for scheduled export.');
+            }
+
             $queryContext = ExportRunner::buildQueryContext($table, $config, $state, $request, $builder);
 
             $redactionProfile = null;
@@ -245,7 +364,16 @@ final class GenerateTableExportJob implements ShouldQueue
             }
 
             $ttlMinutes = $statusManager->ttlMinutes();
-            $downloadUrl = $routeRegistry->exportDownloadSignedUrl($table, $config, $this->exportId, $ttlMinutes);
+
+            try {
+                $downloadUrl = $routeRegistry->exportDownloadSignedUrl($table, $config, $this->exportId, $ttlMinutes);
+            } catch (UrlGenerationException $e) {
+                if (! $this->isScheduled) {
+                    throw $e;
+                }
+
+                $downloadUrl = null;
+            }
 
             $statusManager->update($this->exportId, [
                 'status' => 'completed',
@@ -284,7 +412,19 @@ final class GenerateTableExportJob implements ShouldQueue
             }
 
             if ($this->isScheduled) {
-                $this->deliverScheduledResult($statusManager->get($this->exportId));
+                if ($scheduleRecord !== null && $scheduleOwner !== null && $scheduleConfig !== null) {
+                    $this->deliverSelfServiceSchedule(
+                        $scheduleRecord,
+                        $scheduleConfig,
+                        $table,
+                        $scheduleOwner,
+                        $request,
+                        $statusManager->get($this->exportId) ?? [],
+                        $processed,
+                    );
+                } else {
+                    $this->deliverScheduledResult($statusManager->get($this->exportId));
+                }
             }
         } catch (Throwable $e) {
             if (! $quotaCommitted && $processed === 0) {
@@ -300,8 +440,6 @@ final class GenerateTableExportJob implements ShouldQueue
                 'status' => 'failed',
             ]);
 
-            $container = Container::getInstance();
-
             if ($container->bound('events') && $table instanceof AbstractTable) {
                 $container->make('events')->dispatch(new TableExportFailed(
                     tableClass: $table::class,
@@ -314,7 +452,125 @@ final class GenerateTableExportJob implements ShouldQueue
                 ));
             }
 
+            if (! ($scheduleRecord instanceof ScheduledExportRecord) && $this->scheduleRecordId !== null) {
+                try {
+                    $fallbackManager = $container->bound(ScheduledExportManager::class)
+                        ? $container->make(ScheduledExportManager::class)
+                        : new ScheduledExportManager;
+                    $scheduleRecord = $fallbackManager->driver()->findById($this->scheduleRecordId);
+                } catch (Throwable) {
+                    $scheduleRecord = null;
+                }
+            }
+
+            if ($scheduleRecord instanceof ScheduledExportRecord) {
+                $ranAt = CarbonImmutable::now('UTC');
+                $nextRunAt = $scheduleRecord->cadence->computeNextRunAt($ranAt, $scheduleRecord->timezone);
+                $failures = $scheduleRecord->consecutiveFailures + 1;
+                $scheduleManager = $container->bound(ScheduledExportManager::class)
+                    ? $container->make(ScheduledExportManager::class)
+                    : new ScheduledExportManager;
+                $scheduleStore = $scheduleManager->driver();
+                $scheduleStore->recordRunResult($scheduleRecord->id, 'failed', $e->getMessage(), $ranAt, $nextRunAt, $failures);
+
+                $maxFailures = ContainerConfig::int('tabula.automations.max_consecutive_failures', 5, 1);
+
+                if ($failures >= $maxFailures) {
+                    $scheduleStore->markPaused($scheduleRecord->id, AutomationStatus::PausedFailed->value, 'max_consecutive_failures', $ranAt);
+
+                    if ($container->bound('events')) {
+                        $container->make('events')->dispatch(new ScheduledExportAutoPaused(
+                            tableClass: $table instanceof AbstractTable ? $table::class : $scheduleRecord->tableClass,
+                            tableName: $table instanceof AbstractTable ? $table->name() : $scheduleRecord->tableName,
+                            scheduleId: $scheduleRecord->id,
+                            reason: 'max_consecutive_failures',
+                            ownerId: $scheduleRecord->ownerId,
+                            tenantScope: $scheduleRecord->tenantScope,
+                        ));
+                    }
+                }
+            }
+
             throw $e;
+        } finally {
+            $this->executionContext->finalizeTenancy();
+        }
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $exportRecord
+     */
+    private function deliverSelfServiceSchedule(
+        ScheduledExportRecord $scheduleRecord,
+        ScheduledReportConfig $scheduleConfig,
+        AbstractTable $table,
+        Authenticatable $owner,
+        Request $request,
+        array $exportRecord,
+        int $rowCount,
+    ): void {
+        $container = Container::getInstance();
+        $channelManager = $container->bound(DeliveryChannelManager::class)
+            ? $container->make(DeliveryChannelManager::class)
+            : new DeliveryChannelManager;
+        $channelKey = $this->deliveryChannel ?? $scheduleRecord->channel;
+
+        if (! in_array($channelKey, $scheduleConfig->getChannels(), true)) {
+            throw new RuntimeException("Delivery channel [{$channelKey}] is no longer enabled for scheduled exports on this table.");
+        }
+
+        $driver = $channelManager->driver($channelKey);
+
+        if (! $driver->supportsSchedules()) {
+            throw new RuntimeException("Delivery channel [{$channelKey}] does not support scheduled exports.");
+        }
+
+        $policy = $scheduleConfig->toRecipientPolicy($scheduleRecord->tenantScope);
+        $payload = new ScheduledExportDeliveryPayload(
+            schedule: $scheduleRecord,
+            table: $table,
+            owner: $owner,
+            request: $request,
+            policy: $policy,
+            tenantScope: $scheduleRecord->tenantScope,
+            exportRecord: $exportRecord,
+            format: $this->format,
+            rowCount: $rowCount,
+        );
+
+        $driver->deliverScheduledExport($payload);
+
+        $recipientCount = ($driver instanceof MailDeliveryChannel || $driver instanceof NotificationDeliveryChannel)
+            ? count($policy->resolveDeliveryTargets($scheduleRecord->recipients, $owner, $request))
+            : max(1, count($scheduleRecord->recipients));
+
+        $ranAt = CarbonImmutable::now('UTC');
+        $nextRunAt = $scheduleRecord->cadence->computeNextRunAt($ranAt, $scheduleRecord->timezone);
+
+        $scheduleManager = $container->bound(ScheduledExportManager::class)
+            ? $container->make(ScheduledExportManager::class)
+            : new ScheduledExportManager;
+        $scheduleManager->driver()->recordRunResult(
+            $scheduleRecord->id,
+            'completed',
+            null,
+            $ranAt,
+            $nextRunAt,
+            0,
+        );
+
+        if ($container->bound('events')) {
+            $container->make('events')->dispatch(new ScheduledExportDelivered(
+                tableClass: $table::class,
+                tableName: $table->name(),
+                scheduleId: $scheduleRecord->id,
+                exportId: $this->exportId,
+                channel: $channelKey,
+                recipientCount: $recipientCount,
+                rowCount: $rowCount,
+                ownerId: $scheduleRecord->ownerId,
+            ));
         }
     }
 

@@ -7,6 +7,10 @@ import {
     serializeQueryStateKey,
 } from '../transports/types'
 import { cloneQueryState } from '../utils/queryState'
+import type {
+    ScheduledReportRecordSchema,
+    TableAlertRecordSchema,
+} from '../types/automations'
 import type { TransportMode } from '../types/schema'
 import type { TableQueryState } from '../types/state'
 import type {
@@ -273,6 +277,8 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
     const importCommitCalls: MockImportCommitCall[] = []
     const importStatusCalls: MockImportStatusCall[] = []
     const prefetchRowDetailsCalls: string[] = []
+    const mockSchedules: ScheduledReportRecordSchema[] = []
+    const mockAlerts: TableAlertRecordSchema[] = []
 
     const getQueue: Array<TableRefreshPayload | Error> = []
     const setQueue: Array<unknown> = []
@@ -834,6 +840,279 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
                     ok: true,
                     snapshot_id: `snap_${setCalls.length}`,
                     url: `/tabula/test-table?tb_s=snap_${setCalls.length}`,
+                } as TResponse
+            }
+
+            if (payload.operation === 'list_schedules') {
+                return {
+                    ok: true,
+                    schedules: [...mockSchedules],
+                    quota: { used: mockSchedules.length, max: 5 },
+                } as TResponse
+            }
+
+            if (payload.operation === 'create_schedule') {
+                const nowIso = new Date().toISOString()
+                const created: ScheduledReportRecordSchema = {
+                    id: `sched_${setCalls.length}`,
+                    name: payload.name,
+                    saved_view_id: payload.saved_view_id ?? null,
+                    saved_view_name: null,
+                    state: payload.state,
+                    format: payload.format,
+                    columns: payload.columns ? [...payload.columns] : [],
+                    cadence: payload.cadence,
+                    timezone: payload.timezone,
+                    channel: payload.channel,
+                    recipients:
+                        payload.recipients && payload.recipients.length > 0
+                            ? [...payload.recipients]
+                            : ['self'],
+                    is_enabled: true,
+                    status: 'active',
+                    paused_reason: null,
+                    last_run_at: null,
+                    last_status: null,
+                    last_error: null,
+                    next_run_at: nowIso,
+                    created_at: nowIso,
+                    updated_at: nowIso,
+                }
+                mockSchedules.push(created)
+                return { ok: true, schedule: created } as TResponse
+            }
+
+            if (payload.operation === 'update_schedule') {
+                const nowIso = new Date().toISOString()
+                const idx = mockSchedules.findIndex((item) => item.id === payload.schedule_id)
+                const existing = idx >= 0 ? mockSchedules[idx] : undefined
+                const nextSavedViewId =
+                    payload.detached_from_view === true
+                        ? null
+                        : payload.saved_view_id !== undefined
+                          ? payload.saved_view_id
+                          : (existing?.saved_view_id ?? null)
+                const updated: ScheduledReportRecordSchema = {
+                    id: payload.schedule_id,
+                    name: payload.name ?? existing?.name ?? `Schedule ${payload.schedule_id}`,
+                    saved_view_id: nextSavedViewId,
+                    saved_view_name: nextSavedViewId === null ? null : (existing?.saved_view_name ?? null),
+                    state: payload.state ?? existing?.state ?? {},
+                    format: payload.format ?? existing?.format ?? 'csv',
+                    columns: payload.columns ? [...payload.columns] : (existing?.columns ?? []),
+                    cadence: payload.cadence ?? existing?.cadence ?? { preset: 'daily', hour: 9, minute: 0 },
+                    timezone: payload.timezone ?? existing?.timezone ?? 'UTC',
+                    channel: payload.channel ?? existing?.channel ?? 'mail',
+                    recipients: payload.recipients
+                        ? [...payload.recipients]
+                        : (existing?.recipients ?? ['self']),
+                    is_enabled: existing?.is_enabled ?? true,
+                    status: existing?.status ?? 'active',
+                    paused_reason: existing?.paused_reason ?? null,
+                    last_run_at: existing?.last_run_at ?? null,
+                    last_status: existing?.last_status ?? null,
+                    last_error: existing?.last_error ?? null,
+                    next_run_at: existing?.next_run_at ?? nowIso,
+                    created_at: existing?.created_at ?? nowIso,
+                    updated_at: nowIso,
+                }
+                if (idx >= 0) {
+                    mockSchedules[idx] = updated
+                }
+                return { ok: true, schedule: updated } as TResponse
+            }
+
+            if (payload.operation === 'delete_schedule') {
+                const idx = mockSchedules.findIndex((item) => item.id === payload.schedule_id)
+                if (idx >= 0) {
+                    mockSchedules.splice(idx, 1)
+                }
+                return { ok: true, deleted_id: payload.schedule_id } as TResponse
+            }
+
+            if (payload.operation === 'toggle_schedule') {
+                const nowIso = new Date().toISOString()
+                const idx = mockSchedules.findIndex((item) => item.id === payload.schedule_id)
+                const existing = idx >= 0 ? mockSchedules[idx] : undefined
+                const toggled: ScheduledReportRecordSchema = {
+                    id: payload.schedule_id,
+                    name: existing?.name ?? `Schedule ${payload.schedule_id}`,
+                    saved_view_id: existing?.saved_view_id ?? null,
+                    saved_view_name: existing?.saved_view_name ?? null,
+                    state: existing?.state ?? {},
+                    format: existing?.format ?? 'csv',
+                    columns: existing?.columns ?? [],
+                    cadence: existing?.cadence ?? { preset: 'daily', hour: 9, minute: 0 },
+                    timezone: existing?.timezone ?? 'UTC',
+                    channel: existing?.channel ?? 'mail',
+                    recipients: existing?.recipients ?? ['self'],
+                    is_enabled: payload.is_enabled,
+                    status: payload.is_enabled ? 'active' : 'paused_user',
+                    paused_reason: null,
+                    last_run_at: existing?.last_run_at ?? null,
+                    last_status: existing?.last_status ?? null,
+                    last_error: existing?.last_error ?? null,
+                    next_run_at: payload.is_enabled ? (existing?.next_run_at ?? nowIso) : null,
+                    created_at: existing?.created_at ?? nowIso,
+                    updated_at: nowIso,
+                }
+                if (idx >= 0) {
+                    mockSchedules[idx] = toggled
+                }
+                return { ok: true, schedule: toggled } as TResponse
+            }
+
+            if (payload.operation === 'run_schedule_now') {
+                return {
+                    ok: true,
+                    export_id: `exp_${setCalls.length}`,
+                    queued: true,
+                } as TResponse
+            }
+
+            if (payload.operation === 'list_alerts') {
+                return {
+                    ok: true,
+                    alerts: [...mockAlerts],
+                    quota: { used: mockAlerts.length, max: 10 },
+                } as TResponse
+            }
+
+            if (payload.operation === 'create_alert') {
+                const nowIso = new Date().toISOString()
+                const created: TableAlertRecordSchema = {
+                    id: `alert_${setCalls.length}`,
+                    name: payload.name,
+                    saved_view_id: payload.saved_view_id ?? null,
+                    saved_view_name: null,
+                    state: payload.state,
+                    condition: payload.condition,
+                    cadence: payload.cadence,
+                    timezone: payload.timezone,
+                    channel: payload.channel,
+                    recipients:
+                        payload.recipients && payload.recipients.length > 0
+                            ? [...payload.recipients]
+                            : ['self'],
+                    is_enabled: true,
+                    status: 'active',
+                    paused_reason: null,
+                    is_in_alert_state: false,
+                    last_value: null,
+                    last_evaluated_at: null,
+                    last_triggered_at: null,
+                    next_run_at: nowIso,
+                    recent_runs: [],
+                    created_at: nowIso,
+                    updated_at: nowIso,
+                }
+                mockAlerts.push(created)
+                return { ok: true, alert: created } as TResponse
+            }
+
+            if (payload.operation === 'update_alert') {
+                const nowIso = new Date().toISOString()
+                const idx = mockAlerts.findIndex((item) => item.id === payload.alert_id)
+                const existing = idx >= 0 ? mockAlerts[idx] : undefined
+                const nextSavedViewId =
+                    payload.detached_from_view === true
+                        ? null
+                        : payload.saved_view_id !== undefined
+                          ? payload.saved_view_id
+                          : (existing?.saved_view_id ?? null)
+                const updated: TableAlertRecordSchema = {
+                    id: payload.alert_id,
+                    name: payload.name ?? existing?.name ?? `Alert ${payload.alert_id}`,
+                    saved_view_id: nextSavedViewId,
+                    saved_view_name: nextSavedViewId === null ? null : (existing?.saved_view_name ?? null),
+                    state: payload.state ?? existing?.state ?? {},
+                    condition: payload.condition ??
+                        existing?.condition ?? {
+                            metric: 'row_count',
+                            operator: 'gt',
+                            threshold: 10,
+                            only_on_state_change: true,
+                            cooldown_minutes: 60,
+                        },
+                    cadence: payload.cadence ?? existing?.cadence ?? { preset: 'hourly', hour: null, minute: 0 },
+                    timezone: payload.timezone ?? existing?.timezone ?? 'UTC',
+                    channel: payload.channel ?? existing?.channel ?? 'mail',
+                    recipients: payload.recipients
+                        ? [...payload.recipients]
+                        : (existing?.recipients ?? ['self']),
+                    is_enabled: existing?.is_enabled ?? true,
+                    status: existing?.status ?? 'active',
+                    paused_reason: existing?.paused_reason ?? null,
+                    is_in_alert_state: existing?.is_in_alert_state ?? false,
+                    last_value: existing?.last_value ?? null,
+                    last_evaluated_at: existing?.last_evaluated_at ?? null,
+                    last_triggered_at: existing?.last_triggered_at ?? null,
+                    next_run_at: existing?.next_run_at ?? nowIso,
+                    recent_runs: existing?.recent_runs ?? [],
+                    created_at: existing?.created_at ?? nowIso,
+                    updated_at: nowIso,
+                }
+                if (idx >= 0) {
+                    mockAlerts[idx] = updated
+                }
+                return { ok: true, alert: updated } as TResponse
+            }
+
+            if (payload.operation === 'delete_alert') {
+                const idx = mockAlerts.findIndex((item) => item.id === payload.alert_id)
+                if (idx >= 0) {
+                    mockAlerts.splice(idx, 1)
+                }
+                return { ok: true, deleted_id: payload.alert_id } as TResponse
+            }
+
+            if (payload.operation === 'toggle_alert') {
+                const nowIso = new Date().toISOString()
+                const idx = mockAlerts.findIndex((item) => item.id === payload.alert_id)
+                const existing = idx >= 0 ? mockAlerts[idx] : undefined
+                const toggled: TableAlertRecordSchema = {
+                    id: payload.alert_id,
+                    name: existing?.name ?? `Alert ${payload.alert_id}`,
+                    saved_view_id: existing?.saved_view_id ?? null,
+                    saved_view_name: existing?.saved_view_name ?? null,
+                    state: existing?.state ?? {},
+                    condition: existing?.condition ?? {
+                        metric: 'row_count',
+                        operator: 'gt',
+                        threshold: 10,
+                        only_on_state_change: true,
+                        cooldown_minutes: 60,
+                    },
+                    cadence: existing?.cadence ?? { preset: 'hourly', hour: null, minute: 0 },
+                    timezone: existing?.timezone ?? 'UTC',
+                    channel: existing?.channel ?? 'mail',
+                    recipients: existing?.recipients ?? ['self'],
+                    is_enabled: payload.is_enabled,
+                    status: payload.is_enabled ? 'active' : 'paused_user',
+                    paused_reason: null,
+                    is_in_alert_state: existing?.is_in_alert_state ?? false,
+                    last_value: existing?.last_value ?? null,
+                    last_evaluated_at: existing?.last_evaluated_at ?? null,
+                    last_triggered_at: existing?.last_triggered_at ?? null,
+                    next_run_at: payload.is_enabled ? (existing?.next_run_at ?? nowIso) : null,
+                    recent_runs: existing?.recent_runs ?? [],
+                    created_at: existing?.created_at ?? nowIso,
+                    updated_at: nowIso,
+                }
+                if (idx >= 0) {
+                    mockAlerts[idx] = toggled
+                }
+                return { ok: true, alert: toggled } as TResponse
+            }
+
+            if (payload.operation === 'test_alert') {
+                return {
+                    ok: true,
+                    metric: payload.condition.metric,
+                    current_value: 0,
+                    formatted_value: '0',
+                    would_trigger: false,
+                    requires_baseline: false,
                 } as TResponse
             }
 

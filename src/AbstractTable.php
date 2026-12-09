@@ -22,6 +22,7 @@ use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
 use Tabula\Actions\EmptyState;
 use Tabula\Actions\QuickCreateConfig;
+use Tabula\Alerts\AlertConfig;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
 use Tabula\Columns\ColumnGroup;
@@ -282,6 +283,11 @@ abstract class AbstractTable
     }
 
     public function import(): ?ImportConfig
+    {
+        return null;
+    }
+
+    public function alerts(): ?AlertConfig
     {
         return null;
     }

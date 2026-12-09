@@ -14,6 +14,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -23,21 +24,49 @@ use Tabula\AbstractTable;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\ActionField;
 use Tabula\Actions\UndoTokenStore;
+use Tabula\Alerts\AlertCondition;
+use Tabula\Alerts\AlertConfig;
+use Tabula\Alerts\AlertEvaluator;
+use Tabula\Alerts\AlertManager;
+use Tabula\Alerts\DatabaseAlertStore;
+use Tabula\Alerts\TableAlertRecord;
+use Tabula\Automations\DeliveryChannelManager;
+use Tabula\Automations\OwnerAuthorizationGuard;
+use Tabula\Automations\RecipientPolicy;
+use Tabula\Automations\ScheduleCadence;
 use Tabula\Columns\Column;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ComponentInteractionResult;
+use Tabula\Contracts\AlertStore;
+use Tabula\Contracts\ScheduledExportStore;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Drivers\State\StateManager;
+use Tabula\Enums\AutomationStatus;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\TableDensity;
+use Tabula\Events\ScheduledExportCreated;
+use Tabula\Events\ScheduledExportDeleted;
+use Tabula\Events\ScheduledExportUpdated;
+use Tabula\Events\TableAlertCreated;
+use Tabula\Events\TableAlertDeleted;
+use Tabula\Events\TableAlertUpdated;
 use Tabula\Events\TableComponentInteracted;
 use Tabula\Events\TableSensitiveValueRevealed;
 use Tabula\Exceptions\InvalidRowKeyException;
+use Tabula\Exports\DatabaseScheduledExportStore;
+use Tabula\Exports\ExportConfig;
+use Tabula\Exports\ExportRunner;
+use Tabula\Exports\ExportStatusManager;
 use Tabula\Exports\ExportValueExtractor;
+use Tabula\Exports\ScheduledExportManager;
+use Tabula\Exports\ScheduledExportRecord;
+use Tabula\Exports\ScheduledReportConfig;
 use Tabula\Filters\Filter;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
+use Tabula\Jobs\GenerateTableExportJob;
 use Tabula\Query\SqlSummaryCompiler;
+use Tabula\Query\TableExecutionContext;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
@@ -80,6 +109,10 @@ final class TableSetController
         private readonly ?StateManager $stateManager = null,
         private readonly ?SnapshotManager $snapshotManager = null,
         private readonly ?RowLockManager $rowLocks = null,
+        private readonly ?ScheduledExportManager $scheduledExportManager = null,
+        private readonly ?AlertManager $alertManager = null,
+        private readonly ?DeliveryChannelManager $deliveryChannelManager = null,
+        private readonly ?AlertEvaluator $alertEvaluator = null,
     ) {}
 
     public function __invoke(Request $request): Response|Responsable
@@ -112,6 +145,18 @@ final class TableSetController
             return $this->handleSelectionSummary($table, $config, $request);
         }
 
+        if ($operation === 'list_schedules') {
+            return $this->handleListSchedules($table, $config, $builder, $request);
+        }
+
+        if ($operation === 'list_alerts') {
+            return $this->handleListAlerts($table, $config, $builder, $request);
+        }
+
+        if ($operation === 'test_alert') {
+            return $this->handleTestAlert($table, $config, $builder, $request);
+        }
+
         $supported = [
             'component_interaction',
             'batch_component_interaction',
@@ -130,6 +175,15 @@ final class TableSetController
             'persist_state',
             'reset_state',
             'create_snapshot',
+            'create_schedule',
+            'update_schedule',
+            'delete_schedule',
+            'toggle_schedule',
+            'run_schedule_now',
+            'create_alert',
+            'update_alert',
+            'delete_alert',
+            'toggle_alert',
         ];
 
         if (! in_array($operation, $supported, true)) {
@@ -158,6 +212,15 @@ final class TableSetController
                 'persist_state' => $this->handlePersistState($table, $config, $request),
                 'reset_state' => $this->handleResetState($table, $config, $request),
                 'create_snapshot' => $this->handleCreateSnapshot($table, $config, $builder, $request),
+                'create_schedule' => $this->handleCreateSchedule($table, $config, $builder, $request),
+                'update_schedule' => $this->handleUpdateSchedule($table, $config, $builder, $request),
+                'delete_schedule' => $this->handleDeleteSchedule($table, $config, $request),
+                'toggle_schedule' => $this->handleToggleSchedule($table, $config, $builder, $request),
+                'run_schedule_now' => $this->handleRunScheduleNow($table, $config, $builder, $request),
+                'create_alert' => $this->handleCreateAlert($table, $config, $builder, $request),
+                'update_alert' => $this->handleUpdateAlert($table, $config, $builder, $request),
+                'delete_alert' => $this->handleDeleteAlert($table, $config, $request),
+                'toggle_alert' => $this->handleToggleAlert($table, $config, $builder, $request),
             };
         });
     }
@@ -2595,5 +2658,1638 @@ final class TableSetController
         $messages = FriendlyValidationMessages::forRules($rules, $customMessages, $attributes);
 
         return Validator::make($data, $rules, $messages, $attributes)->validate();
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleListSchedules(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        $ctx = $this->requireScheduleContext($table, $config, $request);
+
+        if ($ctx === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $store = $ctx['store'];
+        $scheduleConfig = $ctx['schedule_config'];
+        $records = $store->listForUser($request, $table->name());
+        $viewNames = OwnerAuthorizationGuard::visibleSavedViewNames($table, $config, $request, $builder);
+
+        return response()->json([
+            'ok' => true,
+            'schedules' => array_map(
+                static fn (ScheduledExportRecord $record): array => $record->toWireArray(
+                    $record->savedViewId !== null ? ($viewNames[$record->savedViewId] ?? null) : null,
+                ),
+                $records,
+            ),
+            'quota' => [
+                'used' => count($records),
+                'max' => $scheduleConfig->getMaxPerUser(),
+            ],
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleCreateSchedule(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        $ctx = $this->requireScheduleContext($table, $config, $request);
+
+        if ($ctx === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $this->assertSafeAutomationPayload($request);
+
+        $exportConfig = $ctx['export_config'];
+        $scheduleConfig = $ctx['schedule_config'];
+        $manager = $ctx['manager'];
+        $store = $ctx['store'];
+
+        $validated = $this->validateRequestData($request->all(), [
+            'name' => ['required', 'string', 'max:120'],
+            'saved_view_id' => ['nullable', 'string', 'max:64'],
+            'state' => ['present', 'array'],
+            'format' => ['required', 'string', Rule::in($exportConfig->getFormatKeys())],
+            'columns' => ['nullable', 'array'],
+            'columns.*' => ['string', 'max:128'],
+            'cadence' => ['required', 'array'],
+            'timezone' => ['required', 'string', 'max:64'],
+            'channel' => ['required', 'string', Rule::in($scheduleConfig->getChannels())],
+            'recipients' => ['nullable', 'array'],
+            'recipients.*' => ['string', 'max:255'],
+        ], attributes: [
+            'name' => 'schedule name',
+            'saved_view_id' => 'saved view',
+            'state' => 'table state',
+        ]);
+
+        $this->validateViewStateNestedFields($request->all());
+
+        $viewMeta = $this->resolveValidatedSavedView($validated['saved_view_id'] ?? null, $table, $config, $builder, $request);
+        $sanitizedState = $this->sanitizeAutomationState($validated['state'], $table, $config, $builder, $request);
+        $columns = $this->validateAutomationColumns($builder, $config, $request, $validated['columns'] ?? null, $exportConfig, $scheduleConfig);
+
+        ['cadence' => $cadence, 'timezone' => $timezone] = ScheduleCadence::validateInput(
+            cadenceInput: $validated['cadence'],
+            timezoneInput: $validated['timezone'],
+            allowedPresets: $scheduleConfig->getPresets(),
+            minIntervalMinutes: $scheduleConfig->getEffectiveMinIntervalMinutes(),
+            allowCustomTime: $scheduleConfig->allowsCustomTime(),
+        );
+
+        $tenantScope = $manager->resolveTenantScope($request);
+        $policy = $scheduleConfig->toRecipientPolicy($tenantScope);
+        ['channel' => $channel, 'recipients' => $recipients] = $this->validateChannelAndRecipients(
+            channel: (string) $validated['channel'],
+            allowedChannels: $scheduleConfig->getChannels(),
+            capabilityMethod: 'supportsSchedules',
+            rawRecipients: $validated['recipients'] ?? [],
+            request: $request,
+            policy: $policy,
+        );
+
+        $now = CarbonImmutable::now('UTC');
+        $nextRunAt = $cadence->computeNextRunAt($now, $timezone);
+        $queryState = $this->buildQueryStateForMeta($table, $config, $sanitizedState, $timezone, $request);
+        $executionMeta = $this->buildExecutionMeta($table, $config, $queryState, $request, $this->actorResolver->resolve($request));
+        [$ownerType, $ownerId] = $this->resolveAuthenticatedOwner($request);
+
+        $record = new ScheduledExportRecord(
+            id: '',
+            tableName: $table->name(),
+            tableClass: $table::class,
+            ownerType: $ownerType,
+            ownerId: $ownerId,
+            tenantScope: $tenantScope,
+            savedViewId: $viewMeta['id'],
+            schemaVersion: $table->schemaVersion(),
+            name: trim((string) $validated['name']),
+            format: (string) $validated['format'],
+            columns: $columns,
+            state: $sanitizedState,
+            executionMeta: $executionMeta,
+            cadence: $cadence,
+            cronExpression: $cadence->toCronExpression(),
+            timezone: $timezone,
+            channel: $channel,
+            recipients: $recipients,
+            isEnabled: true,
+            status: AutomationStatus::Active,
+            nextRunAt: $nextRunAt,
+            savedViewName: $viewMeta['name'],
+        );
+
+        $maxPerUser = $scheduleConfig->getMaxPerUser();
+        $rawTenantCap = ContainerConfig::get('tabula.scheduled_reports.max_per_tenant');
+        $maxPerTenant = is_numeric($rawTenantCap) ? max(1, (int) $rawTenantCap) : null;
+
+        if ($store instanceof DatabaseScheduledExportStore) {
+            $created = $store->createWithQuotas($request, $record, $maxPerUser, $maxPerTenant);
+        } else {
+            if ($store->countOwned($request, $table->name()) >= $maxPerUser) {
+                throw ValidationException::withMessages([
+                    'name' => ["Maximum scheduled exports limit ({$maxPerUser}) reached for this table."],
+                ]);
+            }
+
+            if ($maxPerTenant !== null && $store->countForTenant($tenantScope) >= $maxPerTenant) {
+                throw ValidationException::withMessages([
+                    'name' => ["Tenant scheduled exports quota ({$maxPerTenant}) reached."],
+                ]);
+            }
+
+            $created = $store->create($request, $record);
+        }
+
+        $this->dispatchEvent(new ScheduledExportCreated(
+            tableClass: $table::class,
+            tableName: $table->name(),
+            scheduleId: $created->id,
+            ownerId: $created->ownerId,
+            tenantScope: $created->tenantScope,
+        ));
+
+        return response()->json([
+            'ok' => true,
+            'schedule' => $created->toWireArray($viewMeta['name']),
+        ], 201);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleUpdateSchedule(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        $ctx = $this->requireScheduleContext($table, $config, $request);
+
+        if ($ctx === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $this->assertSafeAutomationPayload($request);
+
+        $exportConfig = $ctx['export_config'];
+        $scheduleConfig = $ctx['schedule_config'];
+        $manager = $ctx['manager'];
+        $store = $ctx['store'];
+
+        $validated = $this->validateRequestData($request->all(), [
+            'schedule_id' => ['required', 'string', 'max:64'],
+            'name' => ['sometimes', 'required', 'string', 'max:120'],
+            'saved_view_id' => ['nullable', 'string', 'max:64'],
+            'detached_from_view' => ['sometimes', 'boolean'],
+            'state' => ['sometimes', 'array'],
+            'format' => ['sometimes', 'required', 'string', Rule::in($exportConfig->getFormatKeys())],
+            'columns' => ['nullable', 'array'],
+            'columns.*' => ['string', 'max:128'],
+            'cadence' => ['sometimes', 'required', 'array'],
+            'timezone' => ['sometimes', 'required', 'string', 'max:64'],
+            'channel' => ['sometimes', 'required', 'string', Rule::in($scheduleConfig->getChannels())],
+            'recipients' => ['nullable', 'array'],
+            'recipients.*' => ['string', 'max:255'],
+        ], attributes: [
+            'schedule_id' => 'schedule',
+            'name' => 'schedule name',
+            'saved_view_id' => 'saved view',
+            'state' => 'table state',
+        ]);
+
+        $this->validateViewStateNestedFields($request->all());
+
+        $existing = $store->findForUser($request, $table->name(), (string) $validated['schedule_id']);
+
+        if ($existing === null) {
+            return $this->notFoundResponse();
+        }
+
+        if ((bool) ($validated['detached_from_view'] ?? false)) {
+            $viewMeta = ['id' => null, 'name' => null];
+        } elseif (array_key_exists('saved_view_id', $validated)) {
+            $viewMeta = $this->resolveValidatedSavedView($validated['saved_view_id'], $table, $config, $builder, $request);
+        } else {
+            $viewMeta = $this->resolveValidatedSavedView($existing->savedViewId, $table, $config, $builder, $request);
+        }
+
+        $state = array_key_exists('state', $validated)
+            ? $this->sanitizeAutomationState($validated['state'], $table, $config, $builder, $request)
+            : $existing->state;
+
+        $format = array_key_exists('format', $validated)
+            ? (string) $validated['format']
+            : $existing->format;
+
+        $columns = array_key_exists('columns', $validated)
+            ? $this->validateAutomationColumns($builder, $config, $request, $validated['columns'], $exportConfig, $scheduleConfig)
+            : $existing->columns;
+
+        ['cadence' => $cadence, 'timezone' => $timezone] = ScheduleCadence::validateInput(
+            cadenceInput: array_key_exists('cadence', $validated) ? $validated['cadence'] : $existing->cadence->toArray(),
+            timezoneInput: array_key_exists('timezone', $validated) ? $validated['timezone'] : $existing->timezone,
+            allowedPresets: $scheduleConfig->getPresets(),
+            minIntervalMinutes: $scheduleConfig->getEffectiveMinIntervalMinutes(),
+            allowCustomTime: $scheduleConfig->allowsCustomTime(),
+        );
+
+        $tenantScope = $manager->resolveTenantScope($request);
+        $policy = $scheduleConfig->toRecipientPolicy($tenantScope);
+        ['channel' => $channel, 'recipients' => $recipients] = $this->validateChannelAndRecipients(
+            channel: array_key_exists('channel', $validated) ? (string) $validated['channel'] : $existing->channel,
+            allowedChannels: $scheduleConfig->getChannels(),
+            capabilityMethod: 'supportsSchedules',
+            rawRecipients: array_key_exists('recipients', $validated) ? ($validated['recipients'] ?? []) : $existing->recipients,
+            request: $request,
+            policy: $policy,
+        );
+
+        $nextRunAt = $cadence->computeNextRunAt(CarbonImmutable::now('UTC'), $timezone);
+        $queryState = $this->buildQueryStateForMeta($table, $config, $state, $timezone, $request);
+        $executionMeta = $this->buildExecutionMeta($table, $config, $queryState, $request, $this->actorResolver->resolve($request));
+
+        $updatedRecord = new ScheduledExportRecord(
+            id: $existing->id,
+            tableName: $existing->tableName,
+            tableClass: $table::class,
+            ownerType: $existing->ownerType,
+            ownerId: $existing->ownerId,
+            tenantScope: $existing->tenantScope,
+            savedViewId: $viewMeta['id'],
+            schemaVersion: $table->schemaVersion(),
+            name: array_key_exists('name', $validated) ? trim((string) $validated['name']) : $existing->name,
+            format: $format,
+            columns: $columns,
+            state: $state,
+            executionMeta: $executionMeta,
+            cadence: $cadence,
+            cronExpression: $cadence->toCronExpression(),
+            timezone: $timezone,
+            channel: $channel,
+            recipients: $recipients,
+            isEnabled: $existing->isEnabled,
+            status: $existing->status,
+            pausedReason: $existing->pausedReason,
+            pausedAt: $existing->pausedAt,
+            consecutiveFailures: $existing->consecutiveFailures,
+            lastRunAt: $existing->lastRunAt,
+            lastStatus: $existing->lastStatus,
+            lastError: $existing->lastError,
+            nextRunAt: $nextRunAt,
+            createdAt: $existing->createdAt,
+            updatedAt: $existing->updatedAt,
+            savedViewName: $viewMeta['name'],
+        );
+
+        $saved = $store->update($request, $table->name(), $existing->id, $updatedRecord);
+
+        $this->dispatchEvent(new ScheduledExportUpdated(
+            tableClass: $table::class,
+            tableName: $table->name(),
+            scheduleId: $saved->id,
+            ownerId: $saved->ownerId,
+            tenantScope: $saved->tenantScope,
+        ));
+
+        return response()->json([
+            'ok' => true,
+            'schedule' => $saved->toWireArray($viewMeta['name']),
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleDeleteSchedule(AbstractTable $table, TableConfig $config, Request $request): Response
+    {
+        $ctx = $this->requireScheduleContext($table, $config, $request);
+
+        if ($ctx === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $validated = $this->validateRequestData($request->all(), [
+            'schedule_id' => ['required', 'string', 'max:64'],
+        ], attributes: [
+            'schedule_id' => 'schedule',
+        ]);
+
+        $scheduleId = (string) $validated['schedule_id'];
+        $existing = $ctx['store']->findForUser($request, $table->name(), $scheduleId);
+
+        if ($existing === null) {
+            return $this->notFoundResponse();
+        }
+
+        $ctx['store']->delete($request, $table->name(), $scheduleId);
+
+        $this->dispatchEvent(new ScheduledExportDeleted(
+            tableClass: $table::class,
+            tableName: $table->name(),
+            scheduleId: $scheduleId,
+            ownerId: $existing->ownerId,
+            tenantScope: $existing->tenantScope,
+        ));
+
+        return response()->json([
+            'ok' => true,
+            'deleted_id' => $scheduleId,
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleToggleSchedule(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        $ctx = $this->requireScheduleContext($table, $config, $request);
+
+        if ($ctx === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $validated = $this->validateRequestData($request->all(), [
+            'schedule_id' => ['required', 'string', 'max:64'],
+            'is_enabled' => ['required', 'boolean'],
+        ], attributes: [
+            'schedule_id' => 'schedule',
+        ]);
+
+        $store = $ctx['store'];
+        $existing = $store->findForUser($request, $table->name(), (string) $validated['schedule_id']);
+
+        if ($existing === null) {
+            return $this->notFoundResponse();
+        }
+
+        $enable = (bool) $validated['is_enabled'];
+        $exportConfig = $ctx['export_config'];
+        $scheduleConfig = $ctx['schedule_config'];
+        $now = CarbonImmutable::now('UTC');
+        $viewNames = OwnerAuthorizationGuard::visibleSavedViewNames($table, $config, $request, $builder);
+        $viewName = $existing->savedViewId !== null ? ($viewNames[$existing->savedViewId] ?? null) : null;
+
+        if ($enable) {
+            $viewMeta = $this->resolveValidatedSavedView($existing->savedViewId, $table, $config, $builder, $request);
+            $viewName = $viewMeta['name'];
+
+            if (! in_array($existing->format, $exportConfig->getFormatKeys(), true)) {
+                throw ValidationException::withMessages([
+                    'format' => ["Export format [{$existing->format}] is no longer allowed on this table."],
+                ]);
+            }
+
+            $columns = $this->validateAutomationColumns(
+                $builder,
+                $config,
+                $request,
+                $existing->columns !== [] ? $existing->columns : null,
+                $exportConfig,
+                $scheduleConfig,
+            );
+
+            ['cadence' => $cadence, 'timezone' => $timezone] = ScheduleCadence::validateInput(
+                cadenceInput: $existing->cadence->toArray(),
+                timezoneInput: $existing->timezone,
+                allowedPresets: $scheduleConfig->getPresets(),
+                minIntervalMinutes: $scheduleConfig->getEffectiveMinIntervalMinutes(),
+                allowCustomTime: $scheduleConfig->allowsCustomTime(),
+            );
+
+            $tenantScope = $ctx['manager']->resolveTenantScope($request);
+            $policy = $scheduleConfig->toRecipientPolicy($tenantScope);
+            ['channel' => $channel, 'recipients' => $recipients] = $this->validateChannelAndRecipients(
+                channel: $existing->channel,
+                allowedChannels: $scheduleConfig->getChannels(),
+                capabilityMethod: 'supportsSchedules',
+                rawRecipients: $existing->recipients,
+                request: $request,
+                policy: $policy,
+            );
+
+            $state = $this->sanitizeAutomationState($existing->state, $table, $config, $builder, $request);
+            $nextRunAt = $cadence->computeNextRunAt($now, $timezone);
+
+            $updatedRecord = new ScheduledExportRecord(
+                id: $existing->id,
+                tableName: $existing->tableName,
+                tableClass: $table::class,
+                ownerType: $existing->ownerType,
+                ownerId: $existing->ownerId,
+                tenantScope: $existing->tenantScope,
+                savedViewId: $existing->savedViewId,
+                schemaVersion: $table->schemaVersion(),
+                name: $existing->name,
+                format: $existing->format,
+                columns: $columns,
+                state: $state,
+                executionMeta: $existing->executionMeta,
+                cadence: $cadence,
+                cronExpression: $cadence->toCronExpression(),
+                timezone: $timezone,
+                channel: $channel,
+                recipients: $recipients,
+                isEnabled: true,
+                status: AutomationStatus::Active,
+                pausedReason: null,
+                pausedAt: null,
+                consecutiveFailures: 0,
+                lastRunAt: $existing->lastRunAt,
+                lastStatus: $existing->lastStatus,
+                lastError: $existing->lastError,
+                nextRunAt: $nextRunAt,
+                createdAt: $existing->createdAt,
+                updatedAt: $existing->updatedAt,
+                savedViewName: $viewName,
+            );
+        } else {
+            $updatedRecord = new ScheduledExportRecord(
+                id: $existing->id,
+                tableName: $existing->tableName,
+                tableClass: $existing->tableClass,
+                ownerType: $existing->ownerType,
+                ownerId: $existing->ownerId,
+                tenantScope: $existing->tenantScope,
+                savedViewId: $existing->savedViewId,
+                schemaVersion: $existing->schemaVersion,
+                name: $existing->name,
+                format: $existing->format,
+                columns: $existing->columns,
+                state: $existing->state,
+                executionMeta: $existing->executionMeta,
+                cadence: $existing->cadence,
+                cronExpression: $existing->cronExpression,
+                timezone: $existing->timezone,
+                channel: $existing->channel,
+                recipients: $existing->recipients,
+                isEnabled: false,
+                status: AutomationStatus::PausedUser,
+                pausedReason: null,
+                pausedAt: $now,
+                consecutiveFailures: $existing->consecutiveFailures,
+                lastRunAt: $existing->lastRunAt,
+                lastStatus: $existing->lastStatus,
+                lastError: $existing->lastError,
+                nextRunAt: $existing->nextRunAt,
+                createdAt: $existing->createdAt,
+                updatedAt: $existing->updatedAt,
+                savedViewName: $viewName,
+            );
+        }
+
+        $saved = $store->update($request, $table->name(), $existing->id, $updatedRecord);
+
+        $this->dispatchEvent(new ScheduledExportUpdated(
+            tableClass: $table::class,
+            tableName: $table->name(),
+            scheduleId: $saved->id,
+            ownerId: $saved->ownerId,
+            tenantScope: $saved->tenantScope,
+        ));
+
+        return response()->json([
+            'ok' => true,
+            'schedule' => $saved->toWireArray($viewName),
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleRunScheduleNow(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        $ctx = $this->requireScheduleContext($table, $config, $request);
+
+        if ($ctx === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $scheduleConfig = $ctx['schedule_config'];
+        $exportConfig = $ctx['export_config'];
+
+        if (! $scheduleConfig->allowsRunNow() || ! ContainerConfig::bool('tabula.scheduled_reports.allow_run_now', true)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $validated = $this->validateRequestData($request->all(), [
+            'schedule_id' => ['required', 'string', 'max:64'],
+        ], attributes: [
+            'schedule_id' => 'schedule',
+        ]);
+
+        $record = $ctx['store']->findForUser($request, $table->name(), (string) $validated['schedule_id']);
+
+        if ($record === null) {
+            return $this->notFoundResponse();
+        }
+
+        $rateLimitResponse = $this->enforceAutomationRateLimit('run_schedule_now', $table, $request);
+
+        if ($rateLimitResponse !== null) {
+            return $rateLimitResponse;
+        }
+
+        if ($record->status === AutomationStatus::PausedUnauthorized) {
+            throw ValidationException::withMessages([
+                'schedule_id' => ['This schedule is paused due to changed permissions. Re-verify and enable it first.'],
+            ]);
+        }
+
+        $sanitizedState = $this->sanitizeAutomationState($record->state, $table, $config, $builder, $request);
+        $state = $this->buildQueryStateForMeta($table, $config, $sanitizedState, $record->timezone, $request);
+        $resolvedColumns = ExportRunner::resolveColumns(
+            $builder,
+            $config,
+            $request,
+            $record->columns !== [] ? $record->columns : null,
+            $exportConfig,
+            strict: false,
+        );
+        $columnKeys = array_map(static fn (Column $c): string => $c->getKey(), $resolvedColumns);
+
+        $executionContext = TableExecutionContext::capture(
+            table: $table,
+            config: $config,
+            state: $state,
+            request: $request,
+            actorId: $this->actorResolver->resolve($request),
+        );
+
+        if ($executionContext->tenantScope === null && $record->tenantScope !== null) {
+            $executionContext = new TableExecutionContext(
+                tableClass: $executionContext->tableClass,
+                userId: $executionContext->userId,
+                userClass: $executionContext->userClass,
+                guard: $executionContext->guard,
+                routeParams: $executionContext->routeParams,
+                parents: $executionContext->parents,
+                locale: $executionContext->locale,
+                timezone: $executionContext->timezone,
+                queryState: $executionContext->queryState,
+                urlParamPrefix: $executionContext->urlParamPrefix,
+                routeNamePrefix: $executionContext->routeNamePrefix,
+                scopeChain: $executionContext->scopeChain,
+                actorId: $executionContext->actorId,
+                ip: $executionContext->ip,
+                scopeToken: $executionContext->scopeToken,
+                rootTableClass: $executionContext->rootTableClass,
+                rootRoutePrefix: $executionContext->rootRoutePrefix,
+                tenantScope: $record->tenantScope,
+            );
+        }
+
+        $exportId = (string) Str::ulid();
+        $statusManager = Container::getInstance()->make(ExportStatusManager::class);
+        $ttlMinutes = $statusManager->ttlMinutes();
+
+        $statusManager->put($exportId, [
+            'export_id' => $exportId,
+            'table_name' => $table->name(),
+            'owner_id' => $record->ownerId,
+            'status' => 'pending',
+            'format' => $record->format,
+            'processed_rows' => 0,
+            'total_rows' => null,
+            'download_url' => null,
+            'error' => null,
+            'expires_at' => CarbonImmutable::now()->addMinutes($ttlMinutes)->toIso8601String(),
+        ], $ttlMinutes);
+
+        $filename = $exportConfig->resolveFilename($request, $table->name().'-'.Str::slug($record->name));
+
+        $job = new GenerateTableExportJob(
+            exportId: $exportId,
+            executionContext: $executionContext,
+            format: $record->format,
+            scope: 'filtered',
+            columnKeys: $columnKeys,
+            rawIds: [],
+            excludedIds: [],
+            filename: $filename,
+            metadataHeader: [],
+            watermark: $exportConfig->resolveWatermark($request),
+            password: $exportConfig->resolvePassword($request),
+            sanitizeFormulas: $exportConfig->shouldSanitizeFormulas(),
+            chunkSize: $exportConfig->getChunkSize(),
+            disk: $scheduleConfig->getDisk(),
+            path: $scheduleConfig->getPath(),
+            isScheduled: true,
+            enforceScheduleAuthorization: true,
+            scheduleKey: $record->id,
+            deliveryTarget: $record->channel,
+            deliveryRecipients: $record->recipients,
+            mailableClass: null,
+            notificationClass: null,
+            fallbackExportConfig: null,
+            scheduleRecordId: $record->id,
+            deliveryChannel: $record->channel,
+        );
+
+        if ($exportConfig->getQueueConnection() !== null) {
+            $job->onConnection($exportConfig->getQueueConnection());
+        }
+
+        if ($exportConfig->getQueue() !== null) {
+            $job->onQueue($exportConfig->getQueue());
+        }
+
+        dispatch($job);
+
+        return response()->json([
+            'ok' => true,
+            'export_id' => $exportId,
+            'queued' => true,
+        ], 202);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleListAlerts(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        $ctx = $this->requireAlertContext($table, $config, $request);
+
+        if ($ctx === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $store = $ctx['store'];
+        $alertConfig = $ctx['alert_config'];
+        $records = $store->listForUser($request, $table->name());
+        $viewNames = OwnerAuthorizationGuard::visibleSavedViewNames($table, $config, $request, $builder);
+
+        return response()->json([
+            'ok' => true,
+            'alerts' => array_map(
+                static fn (TableAlertRecord $record): array => $record->toWireArray(
+                    savedViewName: $record->savedViewId !== null ? ($viewNames[$record->savedViewId] ?? null) : null,
+                    recentRuns: $store->recentRuns($record->id, 5),
+                ),
+                $records,
+            ),
+            'quota' => [
+                'used' => count($records),
+                'max' => $alertConfig->getMaxPerUser(),
+            ],
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleCreateAlert(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        $ctx = $this->requireAlertContext($table, $config, $request);
+
+        if ($ctx === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $this->assertSafeAutomationPayload($request);
+
+        $alertConfig = $ctx['alert_config'];
+        $manager = $ctx['manager'];
+        $store = $ctx['store'];
+
+        $validated = $this->validateRequestData($request->all(), [
+            'name' => ['required', 'string', 'max:120'],
+            'saved_view_id' => ['nullable', 'string', 'max:64'],
+            'state' => ['present', 'array'],
+            'condition' => ['required', 'array'],
+            'cadence' => ['required', 'array'],
+            'timezone' => ['required', 'string', 'max:64'],
+            'channel' => ['required', 'string', Rule::in($alertConfig->getChannels())],
+            'recipients' => ['nullable', 'array'],
+            'recipients.*' => ['string', 'max:255'],
+        ], attributes: [
+            'name' => 'alert name',
+            'saved_view_id' => 'saved view',
+            'state' => 'table state',
+        ]);
+
+        $this->validateViewStateNestedFields($request->all());
+
+        $viewMeta = $this->resolveValidatedSavedView($validated['saved_view_id'] ?? null, $table, $config, $builder, $request);
+        $sanitizedState = $this->sanitizeAutomationState($validated['state'], $table, $config, $builder, $request);
+
+        $metrics = $alertConfig->resolveMetrics($table, $config, $request);
+        $metricKeys = array_map(static fn ($m): string => $m->key, $metrics);
+
+        $condition = AlertCondition::validateInput(
+            input: $validated['condition'],
+            allowedMetrics: $metricKeys,
+            allowedOperators: $alertConfig->allowedOperators(),
+            allowRecoveryNotification: $alertConfig->allowsRecoveryNotification(),
+            minCooldownMinutes: $alertConfig->getEffectiveMinCooldownMinutes(),
+            defaultCooldownMinutes: $alertConfig->getEffectiveDefaultCooldownMinutes(),
+        );
+
+        ['cadence' => $cadence, 'timezone' => $timezone] = ScheduleCadence::validateInput(
+            cadenceInput: $validated['cadence'],
+            timezoneInput: $validated['timezone'],
+            allowedPresets: $alertConfig->getPresets(),
+            minIntervalMinutes: $alertConfig->getEffectiveMinIntervalMinutes(),
+            allowCustomTime: $alertConfig->allowsCustomTime(),
+        );
+
+        $tenantScope = $manager->resolveTenantScope($request);
+        $policy = $alertConfig->toRecipientPolicy($tenantScope);
+        ['channel' => $channel, 'recipients' => $recipients] = $this->validateChannelAndRecipients(
+            channel: (string) $validated['channel'],
+            allowedChannels: $alertConfig->getChannels(),
+            capabilityMethod: 'supportsAlerts',
+            rawRecipients: $validated['recipients'] ?? [],
+            request: $request,
+            policy: $policy,
+        );
+
+        $now = CarbonImmutable::now('UTC');
+        $nextRunAt = $cadence->computeNextRunAt($now, $timezone);
+        $queryState = $this->buildQueryStateForMeta($table, $config, $sanitizedState, $timezone, $request);
+        $executionMeta = $this->buildExecutionMeta($table, $config, $queryState, $request, $this->actorResolver->resolve($request));
+        [$ownerType, $ownerId] = $this->resolveAuthenticatedOwner($request);
+
+        $record = new TableAlertRecord(
+            id: '',
+            tableName: $table->name(),
+            tableClass: $table::class,
+            ownerType: $ownerType,
+            ownerId: $ownerId,
+            tenantScope: $tenantScope,
+            savedViewId: $viewMeta['id'],
+            schemaVersion: $table->schemaVersion(),
+            name: trim((string) $validated['name']),
+            state: $sanitizedState,
+            executionMeta: $executionMeta,
+            condition: $condition,
+            cadence: $cadence,
+            cronExpression: $cadence->toCronExpression(),
+            timezone: $timezone,
+            channel: $channel,
+            recipients: $recipients,
+            isEnabled: true,
+            status: AutomationStatus::Active,
+            nextRunAt: $nextRunAt,
+            savedViewName: $viewMeta['name'],
+        );
+
+        $maxPerUser = $alertConfig->getMaxPerUser();
+        $rawTenantCap = ContainerConfig::get('tabula.alerts.max_per_tenant');
+        $maxPerTenant = is_numeric($rawTenantCap) ? max(1, (int) $rawTenantCap) : null;
+
+        if ($store instanceof DatabaseAlertStore) {
+            $created = $store->createWithQuotas($request, $record, $maxPerUser, $maxPerTenant);
+        } else {
+            if ($store->countOwned($request, $table->name()) >= $maxPerUser) {
+                throw ValidationException::withMessages([
+                    'name' => ["Maximum alerts limit ({$maxPerUser}) reached for this table."],
+                ]);
+            }
+
+            if ($maxPerTenant !== null && $store->countForTenant($tenantScope) >= $maxPerTenant) {
+                throw ValidationException::withMessages([
+                    'name' => ["Tenant alerts quota ({$maxPerTenant}) reached."],
+                ]);
+            }
+
+            $created = $store->create($request, $record);
+        }
+
+        $this->dispatchEvent(new TableAlertCreated(
+            tableClass: $table::class,
+            tableName: $table->name(),
+            alertId: $created->id,
+            ownerId: $created->ownerId,
+            tenantScope: $created->tenantScope,
+        ));
+
+        return response()->json([
+            'ok' => true,
+            'alert' => $created->toWireArray($viewMeta['name'], []),
+        ], 201);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleUpdateAlert(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        $ctx = $this->requireAlertContext($table, $config, $request);
+
+        if ($ctx === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $this->assertSafeAutomationPayload($request);
+
+        $alertConfig = $ctx['alert_config'];
+        $manager = $ctx['manager'];
+        $store = $ctx['store'];
+
+        $validated = $this->validateRequestData($request->all(), [
+            'alert_id' => ['required', 'string', 'max:64'],
+            'name' => ['sometimes', 'required', 'string', 'max:120'],
+            'saved_view_id' => ['nullable', 'string', 'max:64'],
+            'detached_from_view' => ['sometimes', 'boolean'],
+            'state' => ['sometimes', 'array'],
+            'condition' => ['sometimes', 'required', 'array'],
+            'cadence' => ['sometimes', 'required', 'array'],
+            'timezone' => ['sometimes', 'required', 'string', 'max:64'],
+            'channel' => ['sometimes', 'required', 'string', Rule::in($alertConfig->getChannels())],
+            'recipients' => ['nullable', 'array'],
+            'recipients.*' => ['string', 'max:255'],
+        ], attributes: [
+            'alert_id' => 'alert',
+            'name' => 'alert name',
+            'saved_view_id' => 'saved view',
+            'state' => 'table state',
+        ]);
+
+        $this->validateViewStateNestedFields($request->all());
+
+        $existing = $store->findForUser($request, $table->name(), (string) $validated['alert_id']);
+
+        if ($existing === null) {
+            return $this->notFoundResponse();
+        }
+
+        if ((bool) ($validated['detached_from_view'] ?? false)) {
+            $viewMeta = ['id' => null, 'name' => null];
+        } elseif (array_key_exists('saved_view_id', $validated)) {
+            $viewMeta = $this->resolveValidatedSavedView($validated['saved_view_id'], $table, $config, $builder, $request);
+        } else {
+            $viewMeta = $this->resolveValidatedSavedView($existing->savedViewId, $table, $config, $builder, $request);
+        }
+
+        $state = array_key_exists('state', $validated)
+            ? $this->sanitizeAutomationState($validated['state'], $table, $config, $builder, $request)
+            : $existing->state;
+
+        $metrics = $alertConfig->resolveMetrics($table, $config, $request);
+        $metricKeys = array_map(static fn ($m): string => $m->key, $metrics);
+
+        $conditionInput = array_key_exists('condition', $validated)
+            ? array_merge($existing->condition->toArray(), $validated['condition'])
+            : $existing->condition->toArray();
+
+        $condition = AlertCondition::validateInput(
+            input: $conditionInput,
+            allowedMetrics: $metricKeys,
+            allowedOperators: $alertConfig->allowedOperators(),
+            allowRecoveryNotification: $alertConfig->allowsRecoveryNotification(),
+            minCooldownMinutes: $alertConfig->getEffectiveMinCooldownMinutes(),
+            defaultCooldownMinutes: $alertConfig->getEffectiveDefaultCooldownMinutes(),
+        );
+
+        ['cadence' => $cadence, 'timezone' => $timezone] = ScheduleCadence::validateInput(
+            cadenceInput: array_key_exists('cadence', $validated) ? $validated['cadence'] : $existing->cadence->toArray(),
+            timezoneInput: array_key_exists('timezone', $validated) ? $validated['timezone'] : $existing->timezone,
+            allowedPresets: $alertConfig->getPresets(),
+            minIntervalMinutes: $alertConfig->getEffectiveMinIntervalMinutes(),
+            allowCustomTime: $alertConfig->allowsCustomTime(),
+        );
+
+        $tenantScope = $manager->resolveTenantScope($request);
+        $policy = $alertConfig->toRecipientPolicy($tenantScope);
+        ['channel' => $channel, 'recipients' => $recipients] = $this->validateChannelAndRecipients(
+            channel: array_key_exists('channel', $validated) ? (string) $validated['channel'] : $existing->channel,
+            allowedChannels: $alertConfig->getChannels(),
+            capabilityMethod: 'supportsAlerts',
+            rawRecipients: array_key_exists('recipients', $validated) ? ($validated['recipients'] ?? []) : $existing->recipients,
+            request: $request,
+            policy: $policy,
+        );
+
+        $nextRunAt = $cadence->computeNextRunAt(CarbonImmutable::now('UTC'), $timezone);
+        $queryState = $this->buildQueryStateForMeta($table, $config, $state, $timezone, $request);
+        $executionMeta = $this->buildExecutionMeta($table, $config, $queryState, $request, $this->actorResolver->resolve($request));
+
+        $updatedRecord = new TableAlertRecord(
+            id: $existing->id,
+            tableName: $existing->tableName,
+            tableClass: $table::class,
+            ownerType: $existing->ownerType,
+            ownerId: $existing->ownerId,
+            tenantScope: $existing->tenantScope,
+            savedViewId: $viewMeta['id'],
+            schemaVersion: $table->schemaVersion(),
+            name: array_key_exists('name', $validated) ? trim((string) $validated['name']) : $existing->name,
+            state: $state,
+            executionMeta: $executionMeta,
+            condition: $condition,
+            cadence: $cadence,
+            cronExpression: $cadence->toCronExpression(),
+            timezone: $timezone,
+            channel: $channel,
+            recipients: $recipients,
+            isEnabled: $existing->isEnabled,
+            status: $existing->status,
+            pausedReason: $existing->pausedReason,
+            pausedAt: $existing->pausedAt,
+            isInAlertState: $existing->isInAlertState,
+            lastValue: $existing->lastValue,
+            consecutiveFailures: $existing->consecutiveFailures,
+            lastEvaluatedAt: $existing->lastEvaluatedAt,
+            lastTriggeredAt: $existing->lastTriggeredAt,
+            nextRunAt: $nextRunAt,
+            createdAt: $existing->createdAt,
+            updatedAt: $existing->updatedAt,
+            savedViewName: $viewMeta['name'],
+        );
+
+        $saved = $store->update($request, $table->name(), $existing->id, $updatedRecord);
+
+        $this->dispatchEvent(new TableAlertUpdated(
+            tableClass: $table::class,
+            tableName: $table->name(),
+            alertId: $saved->id,
+            ownerId: $saved->ownerId,
+            tenantScope: $saved->tenantScope,
+        ));
+
+        return response()->json([
+            'ok' => true,
+            'alert' => $saved->toWireArray($viewMeta['name'], $store->recentRuns($saved->id, 5)),
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleDeleteAlert(AbstractTable $table, TableConfig $config, Request $request): Response
+    {
+        $ctx = $this->requireAlertContext($table, $config, $request);
+
+        if ($ctx === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $validated = $this->validateRequestData($request->all(), [
+            'alert_id' => ['required', 'string', 'max:64'],
+        ], attributes: [
+            'alert_id' => 'alert',
+        ]);
+
+        $alertId = (string) $validated['alert_id'];
+        $existing = $ctx['store']->findForUser($request, $table->name(), $alertId);
+
+        if ($existing === null) {
+            return $this->notFoundResponse();
+        }
+
+        $ctx['store']->delete($request, $table->name(), $alertId);
+
+        $this->dispatchEvent(new TableAlertDeleted(
+            tableClass: $table::class,
+            tableName: $table->name(),
+            alertId: $alertId,
+            ownerId: $existing->ownerId,
+            tenantScope: $existing->tenantScope,
+        ));
+
+        return response()->json([
+            'ok' => true,
+            'deleted_id' => $alertId,
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleToggleAlert(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        $ctx = $this->requireAlertContext($table, $config, $request);
+
+        if ($ctx === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $validated = $this->validateRequestData($request->all(), [
+            'alert_id' => ['required', 'string', 'max:64'],
+            'is_enabled' => ['required', 'boolean'],
+        ], attributes: [
+            'alert_id' => 'alert',
+        ]);
+
+        $store = $ctx['store'];
+        $existing = $store->findForUser($request, $table->name(), (string) $validated['alert_id']);
+
+        if ($existing === null) {
+            return $this->notFoundResponse();
+        }
+
+        $enable = (bool) $validated['is_enabled'];
+        $alertConfig = $ctx['alert_config'];
+        $now = CarbonImmutable::now('UTC');
+        $viewNames = OwnerAuthorizationGuard::visibleSavedViewNames($table, $config, $request, $builder);
+        $viewName = $existing->savedViewId !== null ? ($viewNames[$existing->savedViewId] ?? null) : null;
+
+        if ($enable) {
+            $viewMeta = $this->resolveValidatedSavedView($existing->savedViewId, $table, $config, $builder, $request);
+            $viewName = $viewMeta['name'];
+
+            $metrics = $alertConfig->resolveMetrics($table, $config, $request);
+            $metricKeys = array_map(static fn ($m): string => $m->key, $metrics);
+
+            $condition = AlertCondition::validateInput(
+                input: $existing->condition->toArray(),
+                allowedMetrics: $metricKeys,
+                allowedOperators: $alertConfig->allowedOperators(),
+                allowRecoveryNotification: $alertConfig->allowsRecoveryNotification(),
+                minCooldownMinutes: $alertConfig->getEffectiveMinCooldownMinutes(),
+                defaultCooldownMinutes: $alertConfig->getEffectiveDefaultCooldownMinutes(),
+            );
+
+            ['cadence' => $cadence, 'timezone' => $timezone] = ScheduleCadence::validateInput(
+                cadenceInput: $existing->cadence->toArray(),
+                timezoneInput: $existing->timezone,
+                allowedPresets: $alertConfig->getPresets(),
+                minIntervalMinutes: $alertConfig->getEffectiveMinIntervalMinutes(),
+                allowCustomTime: $alertConfig->allowsCustomTime(),
+            );
+
+            $tenantScope = $ctx['manager']->resolveTenantScope($request);
+            $policy = $alertConfig->toRecipientPolicy($tenantScope);
+            ['channel' => $channel, 'recipients' => $recipients] = $this->validateChannelAndRecipients(
+                channel: $existing->channel,
+                allowedChannels: $alertConfig->getChannels(),
+                capabilityMethod: 'supportsAlerts',
+                rawRecipients: $existing->recipients,
+                request: $request,
+                policy: $policy,
+            );
+
+            $state = $this->sanitizeAutomationState($existing->state, $table, $config, $builder, $request);
+            $nextRunAt = $cadence->computeNextRunAt($now, $timezone);
+
+            $updatedRecord = new TableAlertRecord(
+                id: $existing->id,
+                tableName: $existing->tableName,
+                tableClass: $table::class,
+                ownerType: $existing->ownerType,
+                ownerId: $existing->ownerId,
+                tenantScope: $existing->tenantScope,
+                savedViewId: $existing->savedViewId,
+                schemaVersion: $table->schemaVersion(),
+                name: $existing->name,
+                state: $state,
+                executionMeta: $existing->executionMeta,
+                condition: $condition,
+                cadence: $cadence,
+                cronExpression: $cadence->toCronExpression(),
+                timezone: $timezone,
+                channel: $channel,
+                recipients: $recipients,
+                isEnabled: true,
+                status: AutomationStatus::Active,
+                pausedReason: null,
+                pausedAt: null,
+                isInAlertState: $existing->isInAlertState,
+                lastValue: $existing->lastValue,
+                consecutiveFailures: 0,
+                lastEvaluatedAt: $existing->lastEvaluatedAt,
+                lastTriggeredAt: $existing->lastTriggeredAt,
+                nextRunAt: $nextRunAt,
+                createdAt: $existing->createdAt,
+                updatedAt: $existing->updatedAt,
+                savedViewName: $viewName,
+            );
+        } else {
+            $updatedRecord = new TableAlertRecord(
+                id: $existing->id,
+                tableName: $existing->tableName,
+                tableClass: $existing->tableClass,
+                ownerType: $existing->ownerType,
+                ownerId: $existing->ownerId,
+                tenantScope: $existing->tenantScope,
+                savedViewId: $existing->savedViewId,
+                schemaVersion: $existing->schemaVersion,
+                name: $existing->name,
+                state: $existing->state,
+                executionMeta: $existing->executionMeta,
+                condition: $existing->condition,
+                cadence: $existing->cadence,
+                cronExpression: $existing->cronExpression,
+                timezone: $existing->timezone,
+                channel: $existing->channel,
+                recipients: $existing->recipients,
+                isEnabled: false,
+                status: AutomationStatus::PausedUser,
+                pausedReason: null,
+                pausedAt: $now,
+                isInAlertState: $existing->isInAlertState,
+                lastValue: $existing->lastValue,
+                consecutiveFailures: $existing->consecutiveFailures,
+                lastEvaluatedAt: $existing->lastEvaluatedAt,
+                lastTriggeredAt: $existing->lastTriggeredAt,
+                nextRunAt: $existing->nextRunAt,
+                createdAt: $existing->createdAt,
+                updatedAt: $existing->updatedAt,
+                savedViewName: $viewName,
+            );
+        }
+
+        $saved = $store->update($request, $table->name(), $existing->id, $updatedRecord);
+
+        $this->dispatchEvent(new TableAlertUpdated(
+            tableClass: $table::class,
+            tableName: $table->name(),
+            alertId: $saved->id,
+            ownerId: $saved->ownerId,
+            tenantScope: $saved->tenantScope,
+        ));
+
+        return response()->json([
+            'ok' => true,
+            'alert' => $saved->toWireArray($viewName, $store->recentRuns($saved->id, 5)),
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleTestAlert(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        $ctx = $this->requireAlertContext($table, $config, $request);
+
+        if ($ctx === null) {
+            return $this->unauthorizedResponse();
+        }
+
+        $rateLimitResponse = $this->enforceAutomationRateLimit('test_alert', $table, $request);
+
+        if ($rateLimitResponse !== null) {
+            return $rateLimitResponse;
+        }
+
+        $this->assertSafeAutomationPayload($request);
+
+        $alertConfig = $ctx['alert_config'];
+
+        $validated = $this->validateRequestData($request->all(), [
+            'saved_view_id' => ['nullable', 'string', 'max:64'],
+            'state' => ['present', 'array'],
+            'condition' => ['required', 'array'],
+        ], attributes: [
+            'saved_view_id' => 'saved view',
+            'state' => 'table state',
+        ]);
+
+        $this->validateViewStateNestedFields($request->all());
+
+        $this->resolveValidatedSavedView($validated['saved_view_id'] ?? null, $table, $config, $builder, $request);
+        $sanitizedState = $this->sanitizeAutomationState($validated['state'], $table, $config, $builder, $request);
+
+        $metrics = $alertConfig->resolveMetrics($table, $config, $request);
+        $metricKeys = array_map(static fn ($m): string => $m->key, $metrics);
+
+        $condition = AlertCondition::validateInput(
+            input: $validated['condition'],
+            allowedMetrics: $metricKeys,
+            allowedOperators: $alertConfig->allowedOperators(),
+            allowRecoveryNotification: $alertConfig->allowsRecoveryNotification(),
+            minCooldownMinutes: $alertConfig->getEffectiveMinCooldownMinutes(),
+            defaultCooldownMinutes: $alertConfig->getEffectiveDefaultCooldownMinutes(),
+        );
+
+        $metric = $alertConfig->findMetric($condition->metric, $table, $config, $request);
+
+        if ($metric === null) {
+            throw ValidationException::withMessages([
+                'condition.metric' => ['Please select a valid alert metric.'],
+            ]);
+        }
+
+        $queryState = $this->buildQueryStateForMeta($table, $config, $sanitizedState, $config->resolveTimezone($request), $request);
+
+        $result = $this->resolveAlertEvaluator()->testCondition(
+            table: $table,
+            config: $config,
+            state: $queryState,
+            request: $request,
+            alertConfig: $alertConfig,
+            metric: $metric,
+            condition: $condition,
+        );
+
+        return response()->json($result);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @return array{
+     *     export_config: ExportConfig,
+     *     schedule_config: ScheduledReportConfig,
+     *     manager: ScheduledExportManager,
+     *     store: ScheduledExportStore,
+     * }|null
+     */
+    private function requireScheduleContext(AbstractTable $table, TableConfig $config, Request $request): ?array
+    {
+        if ($request->user() === null || $this->isScopedSubTable($table)) {
+            return null;
+        }
+
+        $exportConfig = $table->export();
+        $scheduleConfig = $exportConfig?->getScheduledReportConfig();
+
+        if ($exportConfig === null || $scheduleConfig === null) {
+            return null;
+        }
+
+        $manager = $this->resolveScheduledExportManager();
+        $store = $manager->driver();
+
+        if (! $store->isServerBacked()) {
+            return null;
+        }
+
+        if (! PolicyResolver::authorizeExport($exportConfig, $table, $config, $request)
+            || ! PolicyResolver::authorizeScheduledReports($scheduleConfig, $table, $config, $request)) {
+            return null;
+        }
+
+        return [
+            'export_config' => $exportConfig,
+            'schedule_config' => $scheduleConfig,
+            'manager' => $manager,
+            'store' => $store,
+        ];
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @return array{
+     *     alert_config: AlertConfig,
+     *     manager: AlertManager,
+     *     store: AlertStore,
+     * }|null
+     */
+    private function requireAlertContext(AbstractTable $table, TableConfig $config, Request $request): ?array
+    {
+        if ($request->user() === null || $this->isScopedSubTable($table)) {
+            return null;
+        }
+
+        $alertConfig = $table->alerts();
+
+        if ($alertConfig === null) {
+            return null;
+        }
+
+        $manager = $this->resolveAlertManager();
+        $store = $manager->driver();
+
+        if (! $store->isServerBacked()) {
+            return null;
+        }
+
+        if (! PolicyResolver::authorizeAlerts($alertConfig, $table, $config, $request)) {
+            return null;
+        }
+
+        return [
+            'alert_config' => $alertConfig,
+            'manager' => $manager,
+            'store' => $store,
+        ];
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function isScopedSubTable(AbstractTable $table): bool
+    {
+        $context = $table->context();
+
+        return ($context->scopeToken() !== null && $context->scopeToken() !== '')
+            || $context->scopeChain() !== [];
+    }
+
+    private function assertSafeAutomationPayload(Request $request): void
+    {
+        $all = $request->all();
+
+        if (self::hasPrototypePollutionKeys($all)) {
+            throw ValidationException::withMessages([
+                'state' => ['Invalid prototype key in payload.'],
+            ]);
+        }
+
+        if (array_key_exists('cron', $all)
+            || array_key_exists('cron_expression', $all)
+            || (is_array($all['cadence'] ?? null) && (array_key_exists('cron', $all['cadence']) || array_key_exists('cron_expression', $all['cadence'])))) {
+            throw ValidationException::withMessages([
+                'cadence' => ['Raw cron expressions are not permitted.'],
+            ]);
+        }
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function enforceAutomationRateLimit(string $operation, AbstractTable $table, Request $request): ?Response
+    {
+        $limit = ContainerConfig::int('tabula.automations.test_throttle_per_minute', 5, 0);
+
+        if ($limit <= 0) {
+            return null;
+        }
+
+        $actorId = $this->actorResolver->resolve($request);
+        $key = "tabula:automations:throttle:{$operation}:{$table->name()}:{$actorId}";
+
+        if (RateLimiter::tooManyAttempts($key, $limit)) {
+            return response()->json([
+                'message' => 'Too many requests. Please wait before trying again.',
+            ], 429);
+        }
+
+        RateLimiter::hit($key, 60);
+
+        return null;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @return array{id: string|null, name: string|null}
+     */
+    private function resolveValidatedSavedView(
+        mixed $savedViewId,
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): array {
+        if ($savedViewId === null || ! is_string($savedViewId) || trim($savedViewId) === '') {
+            return ['id' => null, 'name' => null];
+        }
+
+        $cleanId = trim($savedViewId);
+        $view = OwnerAuthorizationGuard::resolveVisibleSavedView($cleanId, $table, $config, $request, $builder);
+
+        if ($view === null) {
+            throw ValidationException::withMessages([
+                'saved_view_id' => ['Selected view was not found or is not accessible.'],
+            ]);
+        }
+
+        return ['id' => $view->id, 'name' => $view->name];
+    }
+
+    /**
+     * @param  array<string, mixed>  $rawState
+     * @param  AbstractTable<mixed>  $table
+     * @return array<string, mixed>
+     */
+    private function sanitizeAutomationState(
+        array $rawState,
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): array {
+        return SavedViewData::sanitizeState(
+            $rawState,
+            $config,
+            $this->visibleColumns($builder, $request),
+            $this->visibleFilters($builder, $request),
+            $table,
+            $request,
+            $builder,
+        );
+    }
+
+    /**
+     * @param  list<string>|null  $rawColumns
+     * @return list<string>
+     */
+    private function validateAutomationColumns(
+        TableBuilder $builder,
+        TableConfig $config,
+        Request $request,
+        ?array $rawColumns,
+        ExportConfig $exportConfig,
+        ScheduledReportConfig $scheduleConfig,
+    ): array {
+        $requested = $rawColumns ?? [];
+
+        if ($requested !== [] && ! $scheduleConfig->allowsColumnSelection()) {
+            $defaults = ExportRunner::resolveColumns($builder, $config, $request, null, $exportConfig, strict: false);
+            $defaultKeys = array_map(static fn (Column $c): string => $c->getKey(), $defaults);
+
+            if ($requested !== $defaultKeys) {
+                throw ValidationException::withMessages([
+                    'columns' => ['Column selection is disabled for scheduled exports.'],
+                ]);
+            }
+        }
+
+        $resolved = ExportRunner::resolveColumns(
+            $builder,
+            $config,
+            $request,
+            $rawColumns,
+            $exportConfig,
+            strict: true,
+        );
+
+        return array_map(static fn (Column $c): string => $c->getKey(), $resolved);
+    }
+
+    /**
+     * @param  list<string>  $allowedChannels
+     * @param  list<string>  $rawRecipients
+     * @return array{channel: string, recipients: list<string>}
+     */
+    private function validateChannelAndRecipients(
+        string $channel,
+        array $allowedChannels,
+        string $capabilityMethod,
+        array $rawRecipients,
+        Request $request,
+        RecipientPolicy $policy,
+    ): array {
+        $channels = $this->resolveDeliveryChannelManager();
+
+        if (! in_array($channel, $allowedChannels, true) || ! $channels->has($channel)) {
+            throw ValidationException::withMessages([
+                'channel' => ["Delivery channel [{$channel}] is not supported."],
+            ]);
+        }
+
+        $driver = $channels->driver($channel);
+
+        if (! $driver->{$capabilityMethod}()) {
+            throw ValidationException::withMessages([
+                'channel' => ["Delivery channel [{$channel}] is not enabled for this automation."],
+            ]);
+        }
+
+        $validatedRecipients = $driver->validateRecipients(
+            array_values(array_map('strval', $rawRecipients)),
+            $request,
+            $policy,
+        );
+
+        return [
+            'channel' => $channel,
+            'recipients' => $validatedRecipients,
+        ];
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $sanitizedState
+     */
+    private function buildQueryStateForMeta(
+        AbstractTable $table,
+        TableConfig $config,
+        array $sanitizedState,
+        string $timezone,
+        Request $request,
+    ): TableQueryState {
+        $input = $sanitizedState;
+        $input['timezone'] = $timezone;
+
+        return $this->validator->validateQueryStateArray($table, $config, $input, $request);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @return array<string, mixed>
+     */
+    private function buildExecutionMeta(
+        AbstractTable $table,
+        TableConfig $config,
+        TableQueryState $state,
+        Request $request,
+        string $actorId,
+    ): array {
+        $context = TableExecutionContext::capture($table, $config, $state, $request, $actorId);
+
+        return [
+            'route_params' => $context->routeParams,
+            'parents' => $context->parents,
+            'scope_chain' => $context->scopeChain,
+            'url_param_prefix' => $context->urlParamPrefix,
+            'route_name_prefix' => $context->routeNamePrefix,
+            'locale' => $context->locale,
+            'scope_token' => $context->scopeToken,
+            'root_table_class' => $context->rootTableClass,
+            'root_route_prefix' => $context->rootRoutePrefix,
+            'actor_id' => $context->actorId,
+            'ip' => $context->ip,
+        ];
+    }
+
+    /**
+     * @return array{0: string, 1: string}
+     */
+    private function resolveAuthenticatedOwner(Request $request): array
+    {
+        $user = $request->user();
+        $ownerType = $user instanceof Model ? $user->getMorphClass() : $user::class;
+        $ownerId = (string) $user->getAuthIdentifier();
+
+        return [$ownerType, $ownerId];
+    }
+
+    private function resolveScheduledExportManager(): ScheduledExportManager
+    {
+        if ($this->scheduledExportManager !== null) {
+            return $this->scheduledExportManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(ScheduledExportManager::class)
+            ? $container->make(ScheduledExportManager::class)
+            : new ScheduledExportManager;
+    }
+
+    private function resolveAlertManager(): AlertManager
+    {
+        if ($this->alertManager !== null) {
+            return $this->alertManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AlertManager::class)
+            ? $container->make(AlertManager::class)
+            : new AlertManager;
+    }
+
+    private function resolveDeliveryChannelManager(): DeliveryChannelManager
+    {
+        if ($this->deliveryChannelManager !== null) {
+            return $this->deliveryChannelManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(DeliveryChannelManager::class)
+            ? $container->make(DeliveryChannelManager::class)
+            : new DeliveryChannelManager;
+    }
+
+    private function resolveAlertEvaluator(): AlertEvaluator
+    {
+        if ($this->alertEvaluator !== null) {
+            return $this->alertEvaluator;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AlertEvaluator::class)
+            ? $container->make(AlertEvaluator::class)
+            : new AlertEvaluator(
+                $this->resolveAlertManager(),
+                $this->resolveDeliveryChannelManager(),
+                $this->engine,
+                $this->validator,
+            );
     }
 }

@@ -56,6 +56,8 @@ const TableCommandPalette = defineAsyncComponent(() => import('@tabula/component
 const TableRealtimeBanner = defineAsyncComponent(() => import('@tabula/components/TableRealtimeBanner.vue'))
 const TableRowContextMenu = defineAsyncComponent(() => import('@tabula/components/TableRowContextMenu.vue'))
 const TableCompareRowsModal = defineAsyncComponent(() => import('@tabula/components/TableCompareRowsModal.vue'))
+const TableScheduleModal = defineAsyncComponent(() => import('@tabula/components/TableScheduleModal.vue'))
+const TableAlertsModal = defineAsyncComponent(() => import('@tabula/components/TableAlertsModal.vue'))
 
 const props = withDefaults(
     defineProps<{
@@ -115,6 +117,8 @@ const tableGridRef = useTemplateRef<{ scrollContainerEl: HTMLDivElement | null }
 const infiniteSentinelRef = useTemplateRef<HTMLDivElement>('infiniteSentinelEl')
 const isExportModalOpen = shallowRef(false)
 const isImportModalOpen = shallowRef(false)
+const isScheduleModalOpen = shallowRef(false)
+const isAlertsModalOpen = shallowRef(false)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
 const hasOpenedActionModal = shallowRef(
     tableState.pendingInteractionConfirm.value !== null ||
@@ -123,6 +127,16 @@ const hasOpenedActionModal = shallowRef(
 const hasOpenedManagedModal = shallowRef(tableState.managedModal.value !== null)
 const hasOpenedExport = shallowRef(false)
 const hasOpenedImport = shallowRef(false)
+const hasOpenedScheduleModal = shallowRef(false)
+const hasOpenedAlertsModal = shallowRef(false)
+const scheduleModalPrefill = shallowRef<{
+    savedViewId?: string | null | undefined
+    format?: string | undefined
+    columns?: string[] | undefined
+} | null>(null)
+const alertsModalPrefill = shallowRef<{
+    savedViewId?: string | null | undefined
+} | null>(null)
 const hasOpenedCommandPalette = shallowRef(false)
 const hasOpenedCompareModal = shallowRef(false)
 const hasOpenedContextMenu = shallowRef(false)
@@ -203,6 +217,35 @@ function openExportModal(): void {
 function openImportModal(): void {
     hasOpenedImport.value = true
     isImportModalOpen.value = true
+}
+
+function openScheduleModal(prefill?: {
+    savedViewId?: string | null | undefined
+    format?: string | undefined
+    columns?: string[] | undefined
+}): void {
+    if (!tableState.schema.value.capabilities.scheduled_reports) {
+        return
+    }
+    scheduleModalPrefill.value = prefill ?? null
+    hasOpenedScheduleModal.value = true
+    isScheduleModalOpen.value = true
+}
+
+function openAlertsModal(prefill?: {
+    savedViewId?: string | null | undefined
+}): void {
+    if (!tableState.schema.value.capabilities.table_alerts) {
+        return
+    }
+    alertsModalPrefill.value = prefill ?? null
+    hasOpenedAlertsModal.value = true
+    isAlertsModalOpen.value = true
+}
+
+function onScheduleFromExport(payload: { format: string; columns: string[] }): void {
+    isExportModalOpen.value = false
+    openScheduleModal(payload)
 }
 
 watch(
@@ -473,7 +516,13 @@ function onRootKeydown(event: KeyboardEvent): void {
             {{ liveStatusText }}
         </p>
 
-        <TableViewsBar v-if="showViewsBar" :table="tableState" :ui="effectiveUi" />
+        <TableViewsBar
+            v-if="showViewsBar"
+            :table="tableState"
+            :ui="effectiveUi"
+            @open-schedule="openScheduleModal({ savedViewId: $event })"
+            @open-alerts="openAlertsModal({ savedViewId: $event })"
+        />
 
         <TableRealtimeBanner
             v-if="tableState.pendingUpdatesCount.value > 0"
@@ -500,6 +549,8 @@ function onRootKeydown(event: KeyboardEvent): void {
             :sidebar-open="isSidebarOpen"
             @open-export="openExportModal"
             @open-import="openImportModal"
+            @open-schedule="openScheduleModal()"
+            @open-alerts="openAlertsModal()"
             @toggle-sidebar="isSidebarOpen = !isSidebarOpen"
         >
             <template v-if="slots.filters" #filters="slotProps">
@@ -801,6 +852,23 @@ function onRootKeydown(event: KeyboardEvent): void {
             :open="isExportModalOpen"
             :ui="effectiveUi"
             @close="isExportModalOpen = false"
+            @schedule-export="onScheduleFromExport"
+        />
+        <TableScheduleModal
+            v-if="hasOpenedScheduleModal && tableState.schema.value.capabilities.scheduled_reports"
+            :table="tableState"
+            :open="isScheduleModalOpen"
+            :prefill="scheduleModalPrefill"
+            :ui="effectiveUi"
+            @close="isScheduleModalOpen = false"
+        />
+        <TableAlertsModal
+            v-if="hasOpenedAlertsModal && tableState.schema.value.capabilities.table_alerts"
+            :table="tableState"
+            :open="isAlertsModalOpen"
+            :prefill="alertsModalPrefill"
+            :ui="effectiveUi"
+            @close="isAlertsModalOpen = false"
         />
         <TableImportModal
             v-if="hasOpenedImport"

@@ -117,7 +117,7 @@ import type {
     SortClause,
     TableQueryState,
 } from '../types/state'
-import type { TransportConnection } from '../types/transport'
+import type { TransportConnection, WriteRequestOptions } from '../types/transport'
 import type {
     CreateSnapshotResponse,
     DeleteViewResponse,
@@ -126,6 +126,7 @@ import type {
     SavedViewSchema,
     SavedViewStateSchema,
     SaveViewResponse,
+    SetOperationPayload,
     TableInitialPayload,
     TableRefreshPayload,
     TableRow,
@@ -4163,9 +4164,22 @@ export function useServerTable<
         await connection.refresh()
     }
 
+    async function mutateSet<TResponse = unknown>(
+        payload: SetOperationPayload,
+        writeOptions?: WriteRequestOptions,
+    ): Promise<TResponse> {
+        const setEndpoint = liveEndpoints.value.set
+        if (!setEndpoint) {
+            throw new Error('Table set endpoint is not configured.')
+        }
+        return await resolvedTransport.mutateSet<TResponse>(setEndpoint, payload, writeOptions)
+    }
+
     const result: UseServerTableReturn<TCells> = {
         table,
         schema,
+        endpoints,
+        mutateSet,
         dynamic,
         rows,
         isPrefilledRows,

@@ -34,6 +34,10 @@ Publish the config file via `php artisan vendor:publish --tag=tabula-config`:
 | `tabula.idempotency.*` | `enabled: true`, `ttl_seconds: 600`, `lock_seconds: 30` | `Idempotency-Key` deduplication & atomic cache locks |
 | `tabula.observability.*` | `events: true`, `slow_threshold_ms: 500`, `log_channel: null`, `pulse: false` | Slow table logging and Laravel Pulse integration |
 | `tabula.queue.tenancy_initializer` | `null` | Callback rehydrating tenant context inside queued jobs |
+| `tabula.queue.tenancy_finalizer` | `null` | Optional teardown callback run in `finally` after queued exports and alert evaluations |
+| `tabula.automations.*` | `max_consecutive_failures: 5`, `test_throttle_per_minute: 5`, `channels: ['mail', 'notification']` | Owner active-account resolver, auto-pause failure threshold, and delivery channel drivers |
+| `tabula.scheduled_reports.*` | `driver: 'null'` (`TABULA_SCHEDULED_REPORTS_DRIVER`), `max_per_user_per_table: 5`, `min_interval_minutes: 60`, `max_recipients: 5` | Opt-in UI-managed scheduled reports store (`'null'` \| `'database'` \| custom) and quotas |
+| `tabula.alerts.*` | `driver: 'null'` (`TABULA_ALERTS_DRIVER`), `max_per_user_per_table: 10`, `min_interval_minutes: 60`, `default_cooldown_minutes: 60`, `min_cooldown_minutes: 15`, `max_execution_ms: 5000`, `run_history_retention_days: 30` | Opt-in threshold & delta alert store (`'null'` \| `'database'` \| custom), quotas, queue, and retention |
 | `tabula.typegen.*` | `paths: [app_path('Tables')]`, `output: resource_path('js/types/tabula.d.ts')` | `php artisan tabula:types` defaults |
 | `tabula.debug` | `false` (`TABULA_DEBUG`) | Emits `TableDebugFooter` query/timing telemetry |
 | `tabula.security.*` | `row_key_encoder: 'encrypted'`, `bind_row_keys_to_table: true`, `bind_row_keys_to_route_scope: true`, `bind_row_keys_to_user: false`, `encrypt_inertia_history: 'auto'` | HMAC-SIV row key scoping and Inertia history encryption |
@@ -127,6 +131,19 @@ Run `php artisan vendor:publish --tag=tabula-migrations` to publish these 4 migr
 
 </details>
 
+<details>
+<summary>Optional automation migrations (<code>--tag=tabula-automations-migrations</code>)</summary>
+
+Self-service scheduled reports and threshold alerts are opt-in (`'null'` drivers by default) and never require database tables when unused. To persist UI-managed schedules and alerts in SQL, run `php artisan vendor:publish --tag=tabula-automations-migrations` to publish 3 migrations:
+
+| Migration Table | Key Columns |
+| --- | --- |
+| `tabula_scheduled_exports` | `ulid('id')`, `table_name`, `table_class`, `owner_type`, `owner_id`, `tenant_scope`, `saved_view_id`, `name`, `format`, `json('columns')`, `json('state')`, `cadence_preset`, `json('cadence_config')`, `cron_expression`, `timezone`, `channel`, `json('recipients')`, `is_enabled`, `status`, `paused_reason`, `consecutive_failures`, `last_run_at`, `next_run_at` |
+| `tabula_table_alerts` | `ulid('id')`, `table_name`, `table_class`, `owner_type`, `owner_id`, `tenant_scope`, `saved_view_id`, `name`, `json('state')`, `metric_key`, `operator`, `threshold`, `only_on_state_change`, `notify_on_recovery`, `cooldown_minutes`, `cadence_preset`, `json('cadence_config')`, `cron_expression`, `timezone`, `channel`, `json('recipients')`, `is_enabled`, `status`, `is_in_alert_state`, `last_value`, `last_evaluated_at`, `last_triggered_at`, `next_run_at` |
+| `tabula_alert_runs` | `ulid('id')`, `alert_id`, `table_name`, `tenant_scope`, `outcome`, `value`, `previous_value`, `error`, `evaluated_at` |
+
+</details>
+
 ---
 
 ## Multi-Table Namespacing & Linked Tables
@@ -166,7 +183,74 @@ public function export(): ?ExportConfig
 
 - **Sync vs Queued:** `ExecutionMode::Auto` streams immediately below `queueThreshold()`, or dispatches a background job that writes to `tabula.exports.queue.disk` and serves a time-limited signed URL (`GET {uri}/export/{exportId}/download`), firing `TableExportRequested`, `TableExportCompleted` / `TableExportFailed`, and `TableExportDownloaded`.
 - **Custom format drivers:** Register via `Tabula::extendExportDriver('json', fn () => new JsonExportDriver)`.
-- **Scheduled recurring exports:** Declare `ScheduledExport::make('daily_orders', OrdersTable::class)->dailyAt('06:00')->timezone('UTC')->format('xlsx')->store('s3', 'reports')->mail(['ops@example.com'])` in `config('tabula.exports.schedules')` and schedule `php artisan tabula:run-scheduled-exports` every minute in Laravel's scheduler.
+- **Scheduled recurring exports:** Declare `ScheduledExport::make('daily_orders', OrdersTable::class)->dailyAt('06:00')->timezone('UTC')->format('xlsx')->store('s3', 'reports')->mail(['ops@example.com'])` in `config('tabula.exports.schedules')` (or via `Tabula::scheduleExport(...)`) and schedule `php artisan tabula:run-scheduled-exports` every minute in Laravel's scheduler.
+
+### Self-Service Scheduled Reports (`ScheduledReportConfig`)
+
+Enable UI-managed recurring exports per table via `ExportConfig::selfServiceSchedules()` alongside `TABULA_SCHEDULED_REPORTS_DRIVER=database` (and the `tabula-automations-migrations` tables):
+
+```php
+use App\Services\SlackDeliveryChannel;
+use Tabula\Exports\ExportConfig;
+use Tabula\Exports\ScheduledReportConfig;
+use Tabula\Tabula;
+
+// Register optional custom delivery channels in AppServiceProvider::boot()
+Tabula::extendDeliveryChannel('slack', fn () => new SlackDeliveryChannel());
+
+public function export(): ?ExportConfig
+{
+    return ExportConfig::make()
+        ->formats(['csv' => 'CSV', 'xlsx' => 'Excel (.xlsx)'])
+        ->selfServiceSchedules(
+            ScheduledReportConfig::make()
+                ->presets(['daily', 'weekdays', 'weekly', 'monthly'])
+                ->minIntervalMinutes(60)
+                ->maxPerUser(5)
+                ->channels(['mail', 'slack'])
+                ->allowTeamRecipients(true)
+                ->allowedRecipientDomains(['acme.com'])
+                ->maxRecipients(5)
+                ->allowRunNow(true)
+                ->authorize(fn (Request $req) => $req->user()?->can('schedule-reports') ?? false),
+        );
+}
+```
+
+- **Safe cadences & quotas:** Users select allowlisted `ScheduleCadencePreset` values (`hourly`, `daily`, `weekdays`, `weekly`, `monthly`, with `day_of_month` capped at `1..28`) compiled by `ScheduleCadence` rather than raw cron strings, enforcing `minIntervalMinutes`, `max_per_user_per_table`, and optional `max_per_tenant`.
+- **Anti-spam & SSRF protection:** Defaults to `'self'`-only delivery using the freshly loaded owner's email at run time. Team delivery requires `allowTeamRecipients(true)`, domain allowlisting (`allowedRecipientDomains()`), or a tenant-scoped `RecipientResolver` (`user:<id>`). External channels implement `Tabula\Contracts\DeliveryChannelDriver` and expose server-approved `targetSchema()` options instead of arbitrary client webhook URLs.
+- **Merged execution & tenant teardown:** `php artisan tabula:run-scheduled-exports` evaluates both code-defined `ScheduledExport` items and due database schedules (`--source=all|code|database`), acquires distributed `Cache::lock` overlap guards, re-authorizes the owner and Saved View visibility before running, strips newly hidden/restricted columns, and calls `tabula.queue.tenancy_finalizer` in `finally`.
+- **Pluggable store:** Swap `'database'` (`DatabaseScheduledExportStore`) with `Tabula::extendScheduledExportDriver('custom', fn ($app, $cfg) => ...)`.
+
+### Threshold & Delta Alerts (`AlertConfig` & `TableAlert`)
+
+Enable UI-managed metric alerts by overriding `AbstractTable::alerts(): ?AlertConfig` alongside `TABULA_ALERTS_DRIVER=database`:
+
+```php
+use Tabula\Alerts\AlertConfig;
+use Tabula\Alerts\AlertMetric;
+
+public function alerts(): ?AlertConfig
+{
+    return AlertConfig::make()
+        ->metrics([
+            AlertMetric::rowCount('Matching orders'),
+            AlertMetric::sum('amount_cents', 'Total overdue')->format('money', currency: 'USD', divisor: 100),
+            ...AlertMetric::fromColumns(['amount_cents']),
+        ])
+        ->presets(['hourly', 'daily', 'weekdays', 'weekly'])
+        ->defaultCooldownMinutes(120)
+        ->minCooldownMinutes(15)
+        ->allowDeltaConditions(true)
+        ->allowRecoveryNotification(true)
+        ->channels(['mail', 'notification'])
+        ->authorize(fn (Request $req) => $req->user()?->can('manage-table-alerts') ?? false);
+}
+```
+
+- **Metrics & operators:** `AlertMetric` supports `rowCount()`, `sum()`, `avg()`, `min()`, `max()`, `fromColumns()` (auto-expanding `Sum`/`Average`/`Min`/`Max`/`Count` summarizers; `CustomSummary` requires `AlertMetric::custom()`), and `AlertOperator` covers scalar (`gt`, `gte`, `lt`, `lte`, `eq`, `neq`) plus delta vs. previous check (`delta_gt`, `delta_lt`, `delta_pct_gt`, `delta_pct_lt`; first run records a `baseline` without notifying).
+- **Deduplication, cooldown & testing:** `AlertEvaluator` enforces `only_on_state_change`, `notify_on_recovery`, and `cooldown_minutes`, records audit rows in `tabula_alert_runs`, and supports non-mutating live previews via `test_alert` (`POST {uri}/set`).
+- **Scheduler & code-defined alerts:** Register code-defined alerts with `Tabula::registerAlert(TableAlert::make(...))` or `config('tabula.alerts.definitions')`, swap storage via `Tabula::extendAlertDriver(...)`, and schedule `php artisan tabula:run-alerts` every minute.
 
 ### Multi-Sheet XLSX Lookup Sheets & Dropdown Validation (`XlsxLookupSheet`)
 
@@ -304,7 +388,7 @@ public function import(): ?ImportConfig
 
 ## Pruning Temporary Artifacts (`tabula:prune`)
 
-Schedule daily cleanup of expired snapshots, temporary import previews/error CSVs, queued export files, completed bulk batch status records, and export governance artifacts (expired approvals, quota event windows, and audit records older than `tabula.exports.governance.audit_retention_days`):
+Schedule daily cleanup of expired snapshots, temporary import previews/error CSVs, queued export files, completed bulk batch status records, export governance artifacts (expired approvals, quota event windows, and audit records older than `tabula.exports.governance.audit_retention_days`), and aged `tabula_alert_runs` entries (older than `tabula.alerts.run_history_retention_days`, default `30` days; missing optional tables are skipped safely):
 
 ```bash
 php artisan tabula:prune

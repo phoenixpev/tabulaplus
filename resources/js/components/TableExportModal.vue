@@ -38,11 +38,13 @@ const props = defineProps<{
 
 const emit = defineEmits<{
     close: []
+    'schedule-export': [payload: { format: string; columns: string[] }]
 }>()
 
 const plugin = useTabulaContext()
 const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const downloadIcon = computed(() => resolveIcon('arrowDownTray', plugin.icons))
+const clockIcon = computed(() => resolveIcon('clock', plugin.icons))
 
 const dialogRef = useTemplateRef<HTMLElement>('exportDialogEl')
 const selectedFormat = shallowRef<string>('csv')
@@ -198,6 +200,15 @@ async function onStartExport(): Promise<void> {
 
 function onClose(): void {
     props.table.cancelExportPolling()
+    emit('close')
+}
+
+function onScheduleExport(): void {
+    props.table.cancelExportPolling()
+    emit('schedule-export', {
+        format: selectedFormat.value,
+        columns: allowColumnSelection.value ? [...selectedColumns.value] : [],
+    })
     emit('close')
 }
 </script>
@@ -415,36 +426,49 @@ function onClose(): void {
                     {{ props.table.exportState.value.error }}
                 </p>
 
-                <div class="flex items-center justify-end gap-2 border-t border-tabula-border pt-3">
+                <div class="flex flex-wrap items-center justify-between gap-2 border-t border-tabula-border pt-3">
                     <button
+                        v-if="props.table.schema.value.capabilities.scheduled_reports === true"
                         type="button"
-                        class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3.5 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                        @click="onClose"
+                        data-tabula-export-to-schedule
+                        class="inline-flex min-h-9 items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-tabula-accent hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click="onScheduleExport"
                     >
-                        {{ translate(props.table.schema.value, plugin.t, 'actions.close') }}
+                        <component :is="clockIcon" class="h-3.5 w-3.5" />
+                        <span>{{ translate(props.table.schema.value, plugin.t, 'scheduled_reports.schedule_from_export') }}</span>
                     </button>
-                    <button
-                        type="button"
-                        data-tabula-export-submit
-                        :disabled="
-                            props.table.exportState.value.status === 'downloading' ||
-                            props.table.exportState.value.status === 'queued' ||
-                            props.table.exportState.value.status === 'pending_approval' ||
-                            (allowColumnSelection && selectedColumns.length === 0) ||
-                            !isReasonValid
-                        "
-                        class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
-                        @click="onStartExport"
-                    >
-                        <component :is="downloadIcon" class="h-3.5 w-3.5" />
-                        <span>
-                            {{
-                                props.table.exportState.value.status === 'downloading'
-                                    ? translate(props.table.schema.value, plugin.t, 'actions.processing')
-                                    : translate(props.table.schema.value, plugin.t, 'exports.label')
-                            }}
-                        </span>
-                    </button>
+
+                    <div class="ms-auto flex items-center gap-2">
+                        <button
+                            type="button"
+                            class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3.5 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                            @click="onClose"
+                        >
+                            {{ translate(props.table.schema.value, plugin.t, 'actions.close') }}
+                        </button>
+                        <button
+                            type="button"
+                            data-tabula-export-submit
+                            :disabled="
+                                props.table.exportState.value.status === 'downloading' ||
+                                props.table.exportState.value.status === 'queued' ||
+                                props.table.exportState.value.status === 'pending_approval' ||
+                                (allowColumnSelection && selectedColumns.length === 0) ||
+                                !isReasonValid
+                            "
+                            class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
+                            @click="onStartExport"
+                        >
+                            <component :is="downloadIcon" class="h-3.5 w-3.5" />
+                            <span>
+                                {{
+                                    props.table.exportState.value.status === 'downloading'
+                                        ? translate(props.table.schema.value, plugin.t, 'actions.processing')
+                                        : translate(props.table.schema.value, plugin.t, 'exports.label')
+                                }}
+                            </span>
+                        </button>
+                    </div>
                 </div>
             </div>
         </div>
