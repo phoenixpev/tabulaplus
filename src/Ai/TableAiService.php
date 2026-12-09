@@ -15,6 +15,8 @@ use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Ai\Drivers\NullAiDriver;
+use Tabula\Ai\DTO\AiCompareRowsRule;
+use Tabula\Ai\DTO\AiCompareRowsSettings;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryRequest;
@@ -27,6 +29,7 @@ use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\AiRateLimitException;
 use Tabula\Imports\ImportConfig;
 use Tabula\Imports\ImportPreviewService;
+use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
 use Tabula\Query\TableRequestValidator;
@@ -64,6 +67,8 @@ final class TableAiService
         private readonly ImportPreviewService $importPreviewService,
         private readonly ActorResolver $actorResolver,
         private readonly ?PreferenceManager $preferenceManager = null,
+        private readonly ?AiCompareRowsSettingsResolver $compareSettingsResolver = null,
+        private readonly ?AiCompareRowsResolver $compareRowsResolver = null,
     ) {}
 
     /**
@@ -89,7 +94,26 @@ final class TableAiService
             $effectiveMergeMode = $aiConfig->getMergeMode();
         }
 
-        $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request);
+        $canQuery = $aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
+        $canCompareRows = $aiConfig->allowsCompareRows() && PolicyResolver::authorizeAi($aiConfig, 'compare_rows', $table, $config, $request);
+        $compareSettings = $canCompareRows
+            ? $this->resolveCompareSettingsResolver()->resolve($table, $config, $request)
+            : null;
+
+        if ($compareSettings === null) {
+            $canCompareRows = false;
+        }
+
+        $auditCapability = (! $canQuery && $canCompareRows) ? 'compare_rows' : 'query';
+
+        $schema = $this->sanitizer->buildSchema(
+            table: $table,
+            config: $config,
+            aiConfig: $aiConfig,
+            request: $request,
+            queryEnabled: $canQuery,
+            compareSettings: $compareSettings,
+        );
         $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
         $driverName = $this->aiManager->resolveDriverName($config);
         $cacheTtl = $aiConfig->getCacheTtlSeconds();
@@ -114,9 +138,27 @@ final class TableAiService
             if (is_array($cachedPayload)) {
                 $proposal = $this->hydrateCachedProposal($cachedPayload, $schema->schemaHash);
 
+                if ($proposal->compareRowsRule !== null && $canCompareRows && $compareSettings !== null) {
+                    $proposal = $this->resolveCompareRowsLive(
+                        table: $table,
+                        config: $config,
+                        aiConfig: $aiConfig,
+                        compareSettings: $compareSettings,
+                        proposal: $proposal,
+                        request: $request,
+                        auditCapability: $auditCapability,
+                        driverName: $driverName,
+                        modelName: $this->resolveDriverModel($driverName),
+                        actorId: $actorId,
+                        promptHash: $promptHash,
+                        cacheHit: true,
+                        startHrTime: $start,
+                    );
+                }
+
                 $this->dispatchEvent(
                     table: $table,
-                    capability: 'query',
+                    capability: $auditCapability,
                     driver: $driverName,
                     actorId: $actorId,
                     promptHash: $promptHash,
@@ -132,8 +174,8 @@ final class TableAiService
             }
         }
 
-        $driver = $this->resolveNonNullDriver($driverName, $table, 'query', $actorId, $promptHash, $start, $request);
-        $this->enforceDailyLimit($table, $aiConfig, 'query', $driverName, $actorId, $promptHash, $start, $request);
+        $driver = $this->resolveNonNullDriver($driverName, $table, $auditCapability, $actorId, $promptHash, $start, $request);
+        $this->enforceDailyLimit($table, $aiConfig, $auditCapability, $driverName, $actorId, $promptHash, $start, $request);
 
         $aiRequest = new AiQueryRequest(
             tableName: $table->name(),
@@ -147,7 +189,7 @@ final class TableAiService
         try {
             $driverResponse = $driver->translateQuery($aiRequest);
         } catch (AiDriverUnavailableException|AiRateLimitException $e) {
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+            $this->dispatchEvent($table, $auditCapability, $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
@@ -155,14 +197,14 @@ final class TableAiService
             );
         } catch (AiProposalException $e) {
             $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, $status, $request);
+            $this->dispatchEvent($table, $auditCapability, $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, $status, $request);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
                 model: $e->model ?? $this->resolveDriverModel($driverName),
             );
         } catch (Throwable $e) {
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+            $this->dispatchEvent($table, $auditCapability, $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
 
             throw $this->wrapDriverFailure($e, $driverName);
         }
@@ -178,10 +220,11 @@ final class TableAiService
                 mergeMode: $effectiveMergeMode,
                 request: $request,
                 cached: false,
+                compareSettings: $compareSettings,
             );
         } catch (AiProposalException $e) {
             $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, $status, $request);
+            $this->dispatchEvent($table, $auditCapability, $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, $status, $request);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
@@ -190,12 +233,32 @@ final class TableAiService
         }
 
         if ($cacheRepo !== null && $cacheKey !== null && $cacheTtl > 0) {
-            $cacheRepo->put($cacheKey, $proposal->toArray(), now()->addSeconds($cacheTtl));
+            $cacheRepo->put($cacheKey, $proposal->toCacheArray(), now()->addSeconds($cacheTtl));
+        }
+
+        $resolvedModel = $driverResponse->model ?? $this->resolveDriverModel($driverName);
+
+        if ($proposal->compareRowsRule !== null && $canCompareRows && $compareSettings !== null) {
+            $proposal = $this->resolveCompareRowsLive(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                compareSettings: $compareSettings,
+                proposal: $proposal,
+                request: $request,
+                auditCapability: $auditCapability,
+                driverName: $driverName,
+                modelName: $resolvedModel,
+                actorId: $actorId,
+                promptHash: $promptHash,
+                cacheHit: false,
+                startHrTime: $start,
+            );
         }
 
         $this->dispatchEvent(
             table: $table,
-            capability: 'query',
+            capability: $auditCapability,
             driver: $driverName,
             actorId: $actorId,
             promptHash: $promptHash,
@@ -940,6 +1003,9 @@ final class TableAiService
         $ambiguities = is_array($cachedPayload['ambiguities'] ?? null) ? array_values(array_map('strval', $cachedPayload['ambiguities'])) : [];
         /** @var list<string> $droppedFields */
         $droppedFields = is_array($cachedPayload['dropped_fields'] ?? null) ? array_values(array_map('strval', $cachedPayload['dropped_fields'])) : [];
+        $compareRowsRule = is_array($cachedPayload['compare_rows_rule'] ?? null)
+            ? AiCompareRowsRule::fromArray($cachedPayload['compare_rows_rule'])
+            : null;
 
         return new AiQueryProposal(
             proposalId: (string) Str::ulid(),
@@ -953,12 +1019,112 @@ final class TableAiService
             cached: true,
             schemaHash: is_string($cachedPayload['schema_hash'] ?? null) ? $cachedPayload['schema_hash'] : $schemaHash,
             usage: null,
+            compareRowsRule: $compareRowsRule,
+            compareRows: null,
+        );
+    }
+
+    /**
+     * Execute live row comparison against $table->query() on both cache hits and cache misses.
+     *
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function resolveCompareRowsLive(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        AiCompareRowsSettings $compareSettings,
+        AiQueryProposal $proposal,
+        Request $request,
+        string $auditCapability,
+        string $driverName,
+        ?string $modelName,
+        string $actorId,
+        string $promptHash,
+        bool $cacheHit,
+        int $startHrTime,
+    ): AiQueryProposal {
+        $rule = $proposal->compareRowsRule;
+
+        if ($rule === null) {
+            return $proposal;
+        }
+
+        $compareProposal = $this->resolveCompareRowsResolver()->resolve(
+            table: $table,
+            config: $config,
+            aiConfig: $aiConfig,
+            settings: $compareSettings,
+            rule: $rule,
+            request: $request,
+        );
+
+        if ($compareProposal->status === 'insufficient_rows' && $proposal->patch === []) {
+            $this->dispatchEvent(
+                table: $table,
+                capability: $auditCapability,
+                driver: $driverName,
+                actorId: $actorId,
+                promptHash: $promptHash,
+                cacheHit: $cacheHit,
+                startHrTime: $startHrTime,
+                droppedFields: $proposal->droppedFields,
+                usage: $cacheHit ? null : $proposal->usage,
+                status: 'empty',
+                request: $request,
+            );
+
+            throw AiProposalException::insufficientComparisonRows(
+                matchedCount: $compareProposal->matchedCount,
+                minRows: $rule->minRows,
+                message: $compareProposal->error ?? trans('tabula::tabula.ai.compare_rows_insufficient_generic'),
+                ambiguities: array_values(array_unique([
+                    ...$proposal->ambiguities,
+                    ...$compareProposal->resolutionNotes,
+                ])),
+                provider: $driverName,
+                model: $modelName,
+            );
+        }
+
+        return $proposal->withCompareRows($compareProposal);
+    }
+
+    private function resolveCompareSettingsResolver(): AiCompareRowsSettingsResolver
+    {
+        if ($this->compareSettingsResolver !== null) {
+            return $this->compareSettingsResolver;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AiCompareRowsSettingsResolver::class)
+            ? $container->make(AiCompareRowsSettingsResolver::class)
+            : new AiCompareRowsSettingsResolver;
+    }
+
+    private function resolveCompareRowsResolver(): AiCompareRowsResolver
+    {
+        if ($this->compareRowsResolver !== null) {
+            return $this->compareRowsResolver;
+        }
+
+        $container = Container::getInstance();
+
+        if ($container->bound(AiCompareRowsResolver::class)) {
+            return $container->make(AiCompareRowsResolver::class);
+        }
+
+        return new AiCompareRowsResolver(
+            $this->engine,
+            $container->make(TablePayloadSerializer::class),
+            $this->requestValidator,
         );
     }
 
     /**
      * @param  AbstractTable<mixed>  $table
-     * @param  'query'|'summarize'|'import_assist'  $capability
+     * @param  'query'|'summarize'|'import_assist'|'compare_rows'  $capability
      * @param  list<string>  $droppedFields
      * @param  'ok'|'empty'|'error'|'rate_limited'  $status
      */

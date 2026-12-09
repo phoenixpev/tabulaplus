@@ -16,6 +16,8 @@ use Tabula\Support\ContainerConfig;
  */
 class AiConfig
 {
+    public const int HARD_MAX_COMPARE_ROWS = 6;
+
     protected ?string $driver = null;
 
     protected bool $query = true;
@@ -23,6 +25,8 @@ class AiConfig
     protected bool $summarize = false;
 
     protected bool $importAssist = false;
+
+    protected bool $compareRows = false;
 
     protected bool|Closure $authorize = true;
 
@@ -33,6 +37,11 @@ class AiConfig
     protected bool|Closure|null $authorizeSummarize = null;
 
     protected bool|Closure|null $authorizeImportAssist = null;
+
+    protected bool|Closure|null $authorizeCompareRows = null;
+
+    /** @var list<string>|null */
+    protected ?array $compareRowSummaryColumns = null;
 
     protected ?string $throttle = null;
 
@@ -150,6 +159,13 @@ class AiConfig
         return $this;
     }
 
+    public function compareRows(bool $enabled = true): static
+    {
+        $this->compareRows = $enabled;
+
+        return $this;
+    }
+
     public function authorize(bool|Closure $callback): static
     {
         $this->authorize = $callback;
@@ -175,6 +191,49 @@ class AiConfig
     public function authorizeImportAssist(bool|Closure $callback): static
     {
         $this->authorizeImportAssist = $callback;
+
+        return $this;
+    }
+
+    public function authorizeCompareRows(bool|Closure $callback): static
+    {
+        $this->authorizeCompareRows = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>|null  $keys
+     */
+    public function compareRowSummaryColumns(?array $keys): static
+    {
+        if ($keys === null) {
+            $this->compareRowSummaryColumns = null;
+
+            return $this;
+        }
+
+        $sanitized = [];
+
+        foreach ($keys as $key) {
+            if (! is_scalar($key)) {
+                continue;
+            }
+
+            $clean = trim((string) $key);
+
+            if ($clean === '' || in_array($clean, $sanitized, true)) {
+                continue;
+            }
+
+            $sanitized[] = $clean;
+
+            if (count($sanitized) >= 3) {
+                break;
+            }
+        }
+
+        $this->compareRowSummaryColumns = $sanitized;
 
         return $this;
     }
@@ -366,12 +425,26 @@ class AiConfig
         return $this->importAssist;
     }
 
+    public function allowsCompareRows(): bool
+    {
+        return $this->compareRows;
+    }
+
+    /**
+     * @return list<string>|null
+     */
+    public function getCompareRowSummaryColumns(): ?array
+    {
+        return $this->compareRowSummaryColumns;
+    }
+
     public function isCapabilityEnabled(string $capability): bool
     {
         return match ($capability) {
             'query' => $this->query,
             'summarize' => $this->summarize,
             'import_assist' => $this->importAssist,
+            'compare_rows' => $this->compareRows,
             default => false,
         };
     }
@@ -515,6 +588,7 @@ class AiConfig
             'query' => $this->authorizeQuery,
             'summarize' => $this->authorizeSummarize,
             'import_assist' => $this->authorizeImportAssist,
+            'compare_rows' => $this->authorizeCompareRows,
             default => null,
         };
     }

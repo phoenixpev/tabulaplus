@@ -998,6 +998,7 @@ final class GeminiAiDriverTest extends TestCase
         $this->assertStringContainsString('proposed_state.tab', $firstSystem);
         $this->assertStringContainsString('proposed_state.group_by', $firstSystem);
         $this->assertStringContainsString('proposed_state.search', $firstSystem);
+        $this->assertStringNotContainsString('5. Row comparison', $firstSystem);
         $this->assertStringContainsString('do NOT copy unchanged mode or per_page from current_state', $firstSystem);
         $this->assertStringContainsString('"USD"', $firstSystem);
         $this->assertStringContainsString('{"min": 500, "max": null}', $firstSystem);
@@ -1008,6 +1009,127 @@ final class GeminiAiDriverTest extends TestCase
         $secondUser = (string) ($recorded[1][0]->data()['contents'][0]['parts'][0]['text'] ?? '');
         $this->assertStringContainsString('"current_state":{}', $secondUser);
         $this->assertStringNotContainsString('"current_state":[]', $secondUser);
+    }
+
+    public function test_translate_query_emits_compare_rows_rule_guidance_only_when_enabled(): void
+    {
+        Http::fakeSequence()
+            ->push([
+                'candidates' => [[
+                    'finishReason' => 'STOP',
+                    'content' => ['parts' => [[
+                        'text' => json_encode([
+                            'explanation' => 'Compare the top 3 orders.',
+                            'proposed_state' => [],
+                            'compare_rows' => [
+                                'filter_state' => ['status' => 'paid'],
+                                'sort' => [['column' => 'amount_cents', 'direction' => 'desc']],
+                                'limit' => 3,
+                                'highlight_differences_only' => true,
+                                'focus_columns' => ['order_number', 'amount_cents'],
+                            ],
+                            'confidence' => 0.92,
+                            'ambiguities' => [],
+                        ], JSON_THROW_ON_ERROR),
+                    ]]],
+                ]],
+            ], 200)
+            ->push([
+                'candidates' => [[
+                    'finishReason' => 'STOP',
+                    'content' => ['parts' => [[
+                        'text' => json_encode([
+                            'explanation' => 'Filtered paid orders normally.',
+                            'proposed_state' => ['filters' => ['status' => 'paid']],
+                            'compare_rows' => null,
+                            'confidence' => 0.9,
+                            'ambiguities' => [],
+                        ], JSON_THROW_ON_ERROR),
+                    ]]],
+                ]],
+            ], 200);
+
+        $driver = new GeminiAiDriver(apiKey: 'secret-compare-key');
+        $compareSchema = new AiTableSchema(
+            tableName: 'orders',
+            schemaHash: 'hash_compare',
+            locale: 'en',
+            timezone: 'UTC',
+            currentDate: '2026-12-08',
+            searchEnabled: true,
+            structuredSearch: false,
+            searchMaxLength: 100,
+            columns: [
+                ['key' => 'order_number', 'label' => 'Order #', 'type' => 'text'],
+                ['key' => 'amount_cents', 'label' => 'Amount', 'type' => 'money'],
+                ['key' => 'notes', 'label' => 'Notes', 'type' => 'text'],
+            ],
+            sortableColumns: ['amount_cents'],
+            maxSortColumns: 2,
+            filters: [
+                [
+                    'key' => 'status',
+                    'label' => 'Status',
+                    'type' => 'select',
+                    'options' => [
+                        ['value' => 'pending', 'label' => 'Pending'],
+                        ['value' => 'paid', 'label' => 'Paid'],
+                    ],
+                ],
+            ],
+            tabs: [],
+            filterPresets: [],
+            groupByOptions: [],
+            viewModes: [],
+            perPageOptions: [10, 25, 50],
+            systemContext: null,
+            queryEnabled: true,
+            compareRowsEnabled: true,
+            compareRowsMin: 2,
+            compareRowsMax: 5,
+            compareColumns: ['order_number', 'amount_cents'],
+            compareDefaultHighlightDifferencesOnly: false,
+        );
+
+        $response = $driver->translateQuery(new AiQueryRequest(
+            tableName: 'orders',
+            prompt: 'Compare the 3 largest paid orders and highlight differences',
+            schema: $compareSchema,
+            currentState: ['per_page' => 25],
+            mergeMode: 'merge',
+            maxOutputTokens: 1024,
+        ));
+
+        $nullCompareResponse = $driver->translateQuery(new AiQueryRequest(
+            tableName: 'orders',
+            prompt: 'Show paid orders',
+            schema: $compareSchema,
+            currentState: ['per_page' => 25],
+            mergeMode: 'merge',
+            maxOutputTokens: 1024,
+        ));
+
+        $this->assertSame([], $response->proposedState);
+        $this->assertIsArray($response->proposedCompareRows);
+        $this->assertSame(3, $response->proposedCompareRows['limit']);
+        $this->assertTrue($response->proposedCompareRows['highlight_differences_only']);
+        $this->assertSame(['order_number', 'amount_cents'], $response->proposedCompareRows['focus_columns']);
+        $this->assertNull($nullCompareResponse->proposedCompareRows);
+        $this->assertSame(['status' => 'paid'], $nullCompareResponse->proposedState['filters'] ?? null);
+
+        $recorded = Http::recorded();
+        $this->assertCount(2, $recorded);
+        $payload = $recorded[0][0]->data();
+        $systemText = (string) ($payload['systemInstruction']['parts'][0]['text'] ?? '');
+        $responseSchema = $payload['generationConfig']['responseJsonSchema'] ?? [];
+
+        $this->assertStringContainsString('5. Row comparison (`compare_rows`): Populate `compare_rows` ONLY when', $systemText);
+        $this->assertSame(['explanation', 'proposed_state', 'confidence', 'ambiguities', 'compare_rows'], $responseSchema['required'] ?? null);
+        $compareProps = $responseSchema['properties']['compare_rows']['properties'] ?? [];
+        $this->assertSame(2, $compareProps['limit']['minimum'] ?? null);
+        $this->assertSame(5, $compareProps['limit']['maximum'] ?? null);
+        $this->assertSame(['order_number', 'amount_cents'], $compareProps['focus_columns']['items']['enum'] ?? null);
+        $this->assertArrayHasKey('search_terms', $compareProps);
     }
 
     private function makeSchema(): AiTableSchema

@@ -19,6 +19,7 @@ use ReflectionUnionType;
 use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\QuickCreateConfig;
+use Tabula\Ai\AiCompareRowsSettingsResolver;
 use Tabula\Ai\AiConfig;
 use Tabula\Columns\Column;
 use Tabula\Components\ComponentInteraction;
@@ -432,6 +433,16 @@ final class PolicyResolver
             }
         }
 
+        if ($capability === 'compare_rows') {
+            $resolver = Container::getInstance()->bound(AiCompareRowsSettingsResolver::class)
+                ? Container::getInstance()->make(AiCompareRowsSettingsResolver::class)
+                : new AiCompareRowsSettingsResolver;
+
+            if ($resolver->resolve($table, $config, $request) === null) {
+                return false;
+            }
+        }
+
         $capabilityAuth = $aiConfig->isCapabilityAuthorized($capability, $request);
 
         if ($capabilityAuth !== null) {
@@ -447,6 +458,7 @@ final class PolicyResolver
                 'query' => 'aiQuery',
                 'summarize' => 'aiSummarize',
                 'import_assist' => 'aiImportAssist',
+                'compare_rows' => 'aiCompareRows',
                 default => null,
             };
 
@@ -741,7 +753,7 @@ final class PolicyResolver
         }
 
         if (! self::resolvePolicyMethodMeta($policy::class, $ability)['exists']) {
-            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist'], true)) {
+            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiCompareRows'], true)) {
                 return Gate::has($ability)
                     ? Gate::forUser($user)->allows($ability, $target)
                     : true;

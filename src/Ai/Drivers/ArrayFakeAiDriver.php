@@ -250,6 +250,22 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this;
     }
 
+    public function assertNoRowDataOrKeysSent(): self
+    {
+        Assert::assertNotEmpty($this->recordedQueries, 'Expected at least one AI query request to be recorded.');
+
+        foreach ($this->recordedQueries as $queryRequest) {
+            $schemaArray = $queryRequest->schema->toArray();
+            $jsonSchema = $queryRequest->schema->toOutputJsonSchema();
+
+            $this->assertArrayHasNoRowPayloadsOrTokens($schemaArray, 'schema');
+            $this->assertArrayHasNoRowPayloadsOrTokens($jsonSchema, 'output_json_schema');
+            $this->assertArrayHasNoRowPayloadsOrTokens($queryRequest->currentState, 'current_state');
+        }
+
+        return $this;
+    }
+
     public function assertNoImportSampleValuesSent(): self
     {
         Assert::assertNotEmpty($this->recordedImportAssists, 'Expected at least one AI import assist request to be recorded.');
@@ -321,13 +337,62 @@ final class ArrayFakeAiDriver implements TableAiDriver
     }
 
     /**
+     * @param  array<mixed>  $data
+     */
+    private function assertArrayHasNoRowPayloadsOrTokens(array $data, string $context): void
+    {
+        $forbiddenKeys = ['rows', 'sample_rows', 'row_keys', 'selected_keys', 'primary_keys', 'cells'];
+
+        foreach ($data as $key => $value) {
+            $strKey = (string) $key;
+
+            Assert::assertNotContains(
+                $strKey,
+                $forbiddenKeys,
+                "Expected {$context} to never contain raw row payload key [{$strKey}].",
+            );
+            Assert::assertFalse(
+                str_contains($strKey, 'tb1_'),
+                "Expected {$context} key [{$strKey}] to never contain encrypted row keys.",
+            );
+
+            if (is_string($value)) {
+                Assert::assertFalse(
+                    str_contains($value, 'tb1_'),
+                    "Expected {$context}.{$strKey} to never contain encrypted tb1_ row keys.",
+                );
+            } elseif (is_array($value)) {
+                $this->assertArrayHasNoRowPayloadsOrTokens($value, "{$context}.{$strKey}");
+            }
+        }
+    }
+
+    /**
      * @param  array<string, mixed>  $data
      */
     private function normalizeQueryResponse(array $data): AiQueryDriverResponse
     {
-        $proposedState = array_key_exists('proposed_state', $data) && is_array($data['proposed_state'])
-            ? $data['proposed_state']
-            : $data;
+        if (array_key_exists('proposed_state', $data) && is_array($data['proposed_state'])) {
+            $proposedState = $data['proposed_state'];
+        } elseif (array_key_exists('compare_rows', $data)) {
+            $proposedState = $data;
+            unset(
+                $proposedState['compare_rows'],
+                $proposedState['explanation'],
+                $proposedState['confidence'],
+                $proposedState['ambiguities'],
+                $proposedState['usage'],
+                $proposedState['model'],
+            );
+        } else {
+            $proposedState = $data;
+        }
+
+        /** @var array<string, mixed>|null $proposedCompareRows */
+        $proposedCompareRows = is_array($data['compare_rows'] ?? null)
+            && ($data['compare_rows'] === [] || ! array_is_list($data['compare_rows']))
+                ? $data['compare_rows']
+                : null;
 
         $explanation = is_string($data['explanation'] ?? null)
             ? $data['explanation']
@@ -349,6 +414,7 @@ final class ArrayFakeAiDriver implements TableAiDriver
             ambiguities: $ambiguities,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
+            proposedCompareRows: $proposedCompareRows,
         );
     }
 
