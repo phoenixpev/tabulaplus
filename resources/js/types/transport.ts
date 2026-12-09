@@ -5,6 +5,8 @@ import type { TableQueryState } from './state'
 import type {
     ActionExecutionPayload,
     ActionExecutionResponse,
+    BulkActionDryRunPayload,
+    BulkActionDryRunResponse,
     BulkActionStatusResponse,
     ExportInitResponse,
     ExportRequestPayload,
@@ -149,6 +151,12 @@ export interface TableTransport<TRow extends TableRow = TableRow> {
         payload: ActionExecutionPayload,
         options?: WriteRequestOptions,
     ): Promise<ActionExecutionResponse>
+
+    previewAction?(
+        endpoint: string,
+        payload: BulkActionDryRunPayload,
+        options?: Pick<WriteRequestOptions, 'precognition' | 'signal'>,
+    ): Promise<BulkActionDryRunResponse>
 
     fetchActionModalProps<TProps = Record<string, unknown>>(endpoint: string): Promise<TProps>
 

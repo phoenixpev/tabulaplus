@@ -59,15 +59,12 @@ final class JsonPathSql
     }
 
     /**
-     * Generate a driver-aware SQL expression extracting the JSON path as scalar text, numeric, boolean, or timestamp value.
+     * Qualify and wrap a base column name using the query builder's SQL grammar without requiring an Eloquent model.
      *
      * @param  EloquentBuilder<Model>|QueryBuilder  $query
      */
-    public static function extract(EloquentBuilder|QueryBuilder $query, string $path, ?string $cast = null): string
+    public static function wrapColumn(EloquentBuilder|QueryBuilder $query, string $column): string
     {
-        [$column] = self::parse($path);
-        $driver = $query->getConnection()->getDriverName();
-
         if ($query instanceof EloquentBuilder) {
             $grammar = $query->getQuery()->getGrammar();
             $qualified = $query->getModel()->qualifyColumn($column);
@@ -76,9 +73,106 @@ final class JsonPathSql
             $qualified = self::qualifyColumnForQueryBuilder($query, $column);
         }
 
-        $wrapped = $grammar->wrap($qualified);
+        return $grammar->wrap($qualified);
+    }
+
+    /**
+     * Generate a driver-aware SQL expression extracting the JSON path as scalar text, numeric, boolean, or timestamp value.
+     *
+     * @param  EloquentBuilder<Model>|QueryBuilder  $query
+     */
+    public static function extract(EloquentBuilder|QueryBuilder $query, string $path, ?string $cast = null): string
+    {
+        [$column] = self::parse($path);
+        $driver = $query->getConnection()->getDriverName();
+        $wrapped = self::wrapColumn($query, $column);
 
         return self::compileForDriver($driver, $wrapped, $path, $cast);
+    }
+
+    /**
+     * Apply a driver-portable case-insensitive JSON text substring filter without requiring an Eloquent model.
+     *
+     * @param  EloquentBuilder<Model>|QueryBuilder  $query
+     */
+    public static function applyTextLike(EloquentBuilder|QueryBuilder $query, string $jsonPath, string $needle): void
+    {
+        if ($needle === '') {
+            return;
+        }
+
+        $escaped = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $needle);
+        $expr = self::extract($query, $jsonPath);
+        $driver = $query->getConnection()->getDriverName();
+
+        if ($driver === 'pgsql') {
+            $query->whereRaw("{$expr} ILIKE ? ESCAPE '\\'", ["%{$escaped}%"]);
+
+            return;
+        }
+
+        $query->whereRaw(
+            "LOWER({$expr}) LIKE ? ESCAPE '\\'",
+            ['%'.mb_strtolower($escaped, 'UTF-8').'%'],
+        );
+    }
+
+    /**
+     * Apply a driver-aware JSON array containment filter without requiring an Eloquent model.
+     *
+     * @param  EloquentBuilder<Model>|QueryBuilder  $query
+     * @param  array<int|string, mixed>  $values
+     */
+    public static function applyArrayContainment(EloquentBuilder|QueryBuilder $query, string $jsonPath, array $values): void
+    {
+        $normalized = array_values(array_filter(
+            array_map(static fn (mixed $item): ?string => ScalarNormalizer::toNullableString($item), $values),
+            static fn (?string $item): bool => $item !== null && $item !== '',
+        ));
+
+        if ($normalized === []) {
+            return;
+        }
+
+        [$baseCol, $segments] = self::parse($jsonPath);
+        $driver = $query->getConnection()->getDriverName();
+        $wrappedCol = self::wrapColumn($query, $baseCol);
+
+        if ($driver === 'pgsql') {
+            $pathSql = count($segments) === 1
+                ? "({$wrappedCol}::jsonb -> '{$segments[0]}')"
+                : "({$wrappedCol}::jsonb #> '{".implode(',', $segments)."}')";
+            $placeholders = implode(', ', array_fill(0, count($normalized), '?'));
+
+            $query->whereRaw(
+                "CASE WHEN jsonb_typeof({$pathSql}) = 'array' THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text({$pathSql}) AS _tabula_elem(val) WHERE _tabula_elem.val IN ({$placeholders})) ELSE FALSE END",
+                $normalized,
+            );
+
+            return;
+        }
+
+        $pointer = '$.'.implode('.', $segments);
+
+        if (in_array($driver, ['mysql', 'mariadb'], true)) {
+            $query->where(static function (EloquentBuilder|QueryBuilder $nested) use ($wrappedCol, $pointer, $normalized): void {
+                foreach ($normalized as $idx => $val) {
+                    $method = $idx === 0 ? 'whereRaw' : 'orWhereRaw';
+                    $nested->{$method}(
+                        "CASE WHEN JSON_VALID({$wrappedCol}) = 1 AND JSON_TYPE(JSON_EXTRACT({$wrappedCol}, '{$pointer}')) = 'ARRAY' THEN JSON_CONTAINS(JSON_EXTRACT({$wrappedCol}, '{$pointer}'), JSON_QUOTE(?)) ELSE 0 END = 1",
+                        [$val],
+                    );
+                }
+            });
+
+            return;
+        }
+
+        $placeholders = implode(', ', array_fill(0, count($normalized), '?'));
+        $query->whereRaw(
+            "CASE WHEN json_valid({$wrappedCol}) = 1 AND json_type({$wrappedCol}, '{$pointer}') = 'array' THEN EXISTS (SELECT 1 FROM json_each({$wrappedCol}, '{$pointer}') WHERE value IN ({$placeholders})) ELSE 0 END = 1",
+            $normalized,
+        );
     }
 
     /**

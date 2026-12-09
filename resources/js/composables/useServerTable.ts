@@ -52,13 +52,17 @@ import { resolveComponentFromRegistries } from '../registry/unwrapComponent'
 import { createDefaultHttpClient } from '../transports/httpClient'
 import { resolveTransport } from '../transports/resolveTransport'
 import {
+    TableHttpError,
     buildFilterOptionsUrl,
     buildRowDetailsUrl,
     buildTableGetUrl,
     generateIdempotencyKey,
+    registerServerTableRuntimeBridge,
+    type ExternalRowSource,
 } from '../transports/types'
 import {
     mergeColumnOrder,
+    reconcileFormattingRules,
     resolveInitialOrder,
     resolveInitialPinning,
     resolveInitialVisibility,
@@ -78,6 +82,7 @@ import {
     resetFingerprint,
 } from '../utils/queryState'
 import { sanitizeSafeUrl } from '../utils/url'
+import { registerFormulaBridge } from '../utils/formulaBridge'
 import {
     computeScrollTopForRow,
     computeVirtualMetrics,
@@ -100,6 +105,10 @@ import type {
     VirtualWindowState,
 } from '../types/components'
 import type {
+    EvaluatedRowFormatting,
+    FormattingEvalContext,
+} from '../utils/conditionalFormatting'
+import type {
     ActionSchema,
     ColumnSchema,
     DatePeriod,
@@ -119,6 +128,7 @@ import type {
 } from '../types/state'
 import type { TransportConnection, WriteRequestOptions } from '../types/transport'
 import type {
+    ConditionalFormattingRule,
     CreateSnapshotResponse,
     DeleteViewResponse,
     FilterOptionsResponse,
@@ -279,6 +289,55 @@ export function useServerTable<
     const localServerViews = shallowRef<readonly SavedViewSchema[] | null>(null)
     const isSavingView = shallowRef(false)
     const viewError = shallowRef<string | null>(null)
+    let lastViewHttpErrorMessage: string | null = null
+
+    const personalFormattingRules = shallowRef<readonly ConditionalFormattingRule[]>(
+        reconcileFormattingRules(
+            initialSnapshot.dynamic.preferences.formatting_rules,
+            initialSnapshot.schema,
+        ),
+    )
+    const draftFormattingRules = shallowRef<readonly ConditionalFormattingRule[] | null>(null)
+    const isSavingFormatting = shallowRef(false)
+    const formattingError = shallowRef<string | null>(null)
+    const formattingModule = shallowRef<typeof import('../utils/conditionalFormatting') | null>(null)
+    let formattingLoadPromise: Promise<void> | null = null
+
+    function cloneFormattingRule(rule: ConditionalFormattingRule): ConditionalFormattingRule {
+        return JSON.parse(JSON.stringify(rule)) as ConditionalFormattingRule
+    }
+
+    function extractHttpValidationMessage(err: unknown): string {
+        if (err instanceof TableHttpError) {
+            const firstFieldError = Object.values(err.errors)
+                .flat()
+                .find((msg) => typeof msg === 'string' && msg.trim() !== '')
+            if (firstFieldError) {
+                return firstFieldError
+            }
+            return err.message
+        }
+        return err instanceof Error ? err.message : String(err)
+    }
+
+    async function preloadFormattingEvaluator(): Promise<void> {
+        if (formattingModule.value !== null) {
+            return
+        }
+        if (formattingLoadPromise !== null) {
+            await formattingLoadPromise
+            return
+        }
+        formattingLoadPromise = import('../utils/conditionalFormatting')
+            .then((mod) => {
+                formattingModule.value = mod
+            })
+            .catch((err) => {
+                formattingLoadPromise = null
+                throw err
+            })
+        await formattingLoadPromise
+    }
 
     const rowDetailsCache = shallowRef<Record<string, RowDetailPayload>>({})
     const loadingDetailKeys = shallowRef<ReadonlySet<string>>(new Set())
@@ -620,6 +679,17 @@ export function useServerTable<
             nextSizing[key] = Math.min(Math.max(width, minPx), Math.max(minPx, maxPx))
         }
         columnSizing.value = nextSizing
+
+        if (nextSchema.capabilities.conditional_formatting !== true) {
+            personalFormattingRules.value = []
+            draftFormattingRules.value = null
+            formattingError.value = null
+        } else if (personalFormattingRules.value.length > 0) {
+            personalFormattingRules.value = reconcileFormattingRules(
+                personalFormattingRules.value,
+                nextSchema,
+            )
+        }
     }
 
     watch(
@@ -651,6 +721,16 @@ export function useServerTable<
             liveEndpoints.value = payload.endpoints
             schemaHash.value = payload.schema_hash
             localServerViews.value = null
+            if (
+                liveSchema.value.capabilities.conditional_formatting === true &&
+                liveSchema.value.preference_driver !== 'client' &&
+                Array.isArray(payload.dynamic.preferences.formatting_rules)
+            ) {
+                personalFormattingRules.value = reconcileFormattingRules(
+                    payload.dynamic.preferences.formatting_rules,
+                    liveSchema.value,
+                )
+            }
             awaitingChunk0Response = false
             if (
                 liveSchema.value.virtualization?.enabled === true &&
@@ -904,6 +984,28 @@ export function useServerTable<
         }
     }
 
+    const externalRowSources = new Set<ExternalRowSource<TCells>>()
+    let keydownDelegate: ((event: KeyboardEvent) => boolean | void) | null = null
+
+    function findExternalRow(rowKey: string): TableRow<TCells> | undefined {
+        for (const source of externalRowSources) {
+            const match = source.findRow?.(rowKey)
+            if (match !== undefined) {
+                return match
+            }
+        }
+        return undefined
+    }
+
+    function notifyExternalRowSources(nextRows: readonly TableRow<TCells>[]): void {
+        if (nextRows.length === 0 || externalRowSources.size === 0) {
+            return
+        }
+        for (const source of externalRowSources) {
+            source.patchRows?.(nextRows)
+        }
+    }
+
     function patchRows(nextRows: readonly TableRow<TCells>[]): void {
         if (nextRows.length === 0) {
             return
@@ -920,6 +1022,7 @@ export function useServerTable<
             updatesByKey.set(nextRow._key, nextRow)
         }
         applyPatchedRowsLocally(updatesByKey)
+        notifyExternalRowSources(nextRows)
     }
 
     const connection: TransportConnection<TableRow<TCells>> = {
@@ -931,6 +1034,7 @@ export function useServerTable<
             }
             rawConnection.patchRow(rowKey, nextRow)
             applyPatchedRowsLocally(new Map([[rowKey, nextRow]]))
+            notifyExternalRowSources([nextRow])
         },
         patchRows,
         insertRow(row, position = 'top') {
@@ -1083,6 +1187,18 @@ export function useServerTable<
             searchInput.value = nextInitial.state.search
             activeViewId.value = nextInitial.state.view ?? null
             localServerViews.value = null
+            draftFormattingRules.value = null
+            formattingError.value = null
+            if (nextInitial.schema.capabilities.conditional_formatting !== true) {
+                personalFormattingRules.value = []
+            } else if (nextInitial.schema.preference_driver !== 'client') {
+                personalFormattingRules.value = reconcileFormattingRules(
+                    nextInitial.dynamic.preferences.formatting_rules,
+                    nextInitial.schema,
+                )
+            } else if (!isSameTable) {
+                personalFormattingRules.value = []
+            }
             prevResetKey = resetFingerprint(nextInitial.state)
             lastAppendedCursor = nextInitial.state.cursor ?? null
             isAppendingLoadMore.value = false
@@ -1374,6 +1490,7 @@ export function useServerTable<
         wrapMode,
         perPage: computed(() => queryState.value.per_page),
         onPerPageChange: (size) => setPerPage(size),
+        formattingRules: personalFormattingRules,
     })
 
     function isRowDetailVersionMismatch(
@@ -1389,6 +1506,10 @@ export function useServerTable<
         )
     }
 
+    function findRowAcrossSources(rowKey: string): TableRow<TCells> | undefined {
+        return rows.value.find((row) => row._key === rowKey) ?? findExternalRow(rowKey)
+    }
+
     async function fetchRowDetailsInternal(
         rowKey: string,
         force = false,
@@ -1399,7 +1520,7 @@ export function useServerTable<
             return
         }
 
-        const existingRow = rows.value.find((row) => row._key === rowKey)
+        const existingRow = findRowAcrossSources(rowKey)
         const cached = rowDetailsCache.value[rowKey]
         const isVersionStale = isRowDetailVersionMismatch(cached, existingRow?._version ?? null)
         if (!force && cached !== undefined && !isVersionStale) {
@@ -1439,7 +1560,7 @@ export function useServerTable<
                 return
             }
             if (!bypassCache && connection.fetchRowDetails) {
-                const latestRow = rows.value.find((row) => row._key === rowKey)
+                const latestRow = findRowAcrossSources(rowKey)
                 if (isRowDetailVersionMismatch(detail, latestRow?._version ?? null)) {
                     detail = await connection.fetchRowDetails(url, controller.signal, { force: true })
                     if (detailControllers.get(rowKey) !== controller) {
@@ -1526,6 +1647,8 @@ export function useServerTable<
         transport: resolvedTransport,
         connection,
         precognitionEnabled,
+        findExternalRow,
+        onExternalPatchRows: notifyExternalRowSources,
         onUndoToken: tableActions.registerUndoToast,
         onInteractionResult: options.onInteractionResult,
         onInteractionError: options.onInteractionError,
@@ -1534,6 +1657,7 @@ export function useServerTable<
     const batchEditing = useBatchCellEditing<TCells>({
         schema,
         rows,
+        findExternalRow,
         pluginTranslator: pluginContext.t,
         clearCellError: interactions.clearCellError,
         invokeBatchCellInteractions: interactions.invokeBatchCellInteractions,
@@ -1544,6 +1668,7 @@ export function useServerTable<
         schema,
         endpoints,
         rows,
+        findExternalRow,
         transport: resolvedTransport,
     })
 
@@ -2476,6 +2601,84 @@ export function useServerTable<
         return [...presets, ...clientPrefs.clientViews.value]
     })
 
+    const activeView = computed<SavedViewSchema | null>(() => {
+        if (activeViewId.value === null) {
+            return null
+        }
+        return views.value.find((entry) => entry.id === activeViewId.value) ?? null
+    })
+
+    const formattingRules = computed<readonly ConditionalFormattingRule[]>(() => {
+        if (liveSchema.value.capabilities.conditional_formatting !== true) {
+            return []
+        }
+        const currentView = activeView.value
+        if (currentView !== null) {
+            return currentView.state.formatting_rules ?? []
+        }
+        return personalFormattingRules.value
+    })
+
+    const effectiveFormattingRules = computed<readonly ConditionalFormattingRule[]>(() => {
+        if (liveSchema.value.capabilities.conditional_formatting !== true) {
+            return []
+        }
+        return draftFormattingRules.value ?? formattingRules.value
+    })
+
+    const canEditFormattingRules = computed<boolean>(() => {
+        if (liveSchema.value.capabilities.conditional_formatting !== true) {
+            return false
+        }
+        if (liveSchema.value.conditional_formatting?.can_manage !== true) {
+            return false
+        }
+        const currentView = activeView.value
+        return currentView === null || currentView.can_edit
+    })
+
+    watch(
+        () =>
+            liveSchema.value.capabilities.conditional_formatting === true &&
+            effectiveFormattingRules.value.length > 0,
+        (shouldLoad) => {
+            if (shouldLoad && formattingModule.value === null) {
+                void preloadFormattingEvaluator()
+            }
+        },
+        { immediate: true },
+    )
+
+    const EMPTY_EVALUATED_FORMATTING: ReadonlyMap<string, EvaluatedRowFormatting> = new Map()
+
+    const evaluatedFormatting = computed<ReadonlyMap<string, EvaluatedRowFormatting>>(() => {
+        if (liveSchema.value.capabilities.conditional_formatting !== true) {
+            return EMPTY_EVALUATED_FORMATTING
+        }
+        const mod = formattingModule.value
+        const cfConfig = liveSchema.value.conditional_formatting
+        const rules = effectiveFormattingRules.value
+        if (!mod || !cfConfig || rules.length === 0) {
+            return EMPTY_EVALUATED_FORMATTING
+        }
+        const fieldsByKey = new Map(cfConfig.fields.map((field) => [field.key, field]))
+        const ctx: FormattingEvalContext = {
+            nowIso: queryState.value.now,
+            timezone: liveSchema.value.timezone || queryState.value.timezone || 'UTC',
+            fieldsByKey,
+            precedence: cfConfig.precedence,
+            mergeStrategy: cfConfig.merge_strategy,
+        }
+        return mod.evaluateFormattingForRows(rows.value, rules, ctx)
+    })
+
+    function setDraftFormattingRules(rules: readonly ConditionalFormattingRule[] | null): void {
+        draftFormattingRules.value = rules === null ? null : rules.map(cloneFormattingRule)
+        if (rules !== null && liveSchema.value.capabilities.conditional_formatting === true) {
+            void preloadFormattingEvaluator()
+        }
+    }
+
     function buildCurrentViewState(): SavedViewStateSchema {
         const visible = liveSchema.value.columns
             .filter((col) => columnVisibility.value[col.key] !== false)
@@ -2487,6 +2690,8 @@ export function useServerTable<
                 widths[k] = v
             }
         }
+
+        const activeFormattingRules = effectiveFormattingRules.value
 
         return {
             filters: cleanFilterMap(queryState.value.filters),
@@ -2506,6 +2711,10 @@ export function useServerTable<
                 },
                 ...(Object.keys(widths).length > 0 ? { widths } : {}),
             },
+            ...(liveSchema.value.capabilities.conditional_formatting === true &&
+            activeFormattingRules.length > 0
+                ? { formatting_rules: activeFormattingRules.map(cloneFormattingRule) }
+                : {}),
         }
     }
 
@@ -2661,6 +2870,7 @@ export function useServerTable<
             }
             return null
         } catch (err) {
+            lastViewHttpErrorMessage = extractHttpValidationMessage(err)
             viewError.value = err instanceof Error ? err.message : String(err)
             options.onError?.(err instanceof Error ? err : new Error(viewError.value))
             return null
@@ -2679,6 +2889,7 @@ export function useServerTable<
         }
 
         viewError.value = null
+        lastViewHttpErrorMessage = null
         const driver = liveSchema.value.preference_driver
 
         if (driver === 'client') {
@@ -2741,6 +2952,7 @@ export function useServerTable<
             }
             return null
         } catch (err) {
+            lastViewHttpErrorMessage = extractHttpValidationMessage(err)
             viewError.value = err instanceof Error ? err.message : String(err)
             options.onError?.(err instanceof Error ? err : new Error(viewError.value))
             return null
@@ -2756,6 +2968,7 @@ export function useServerTable<
         }
 
         viewError.value = null
+        lastViewHttpErrorMessage = null
         const driver = liveSchema.value.preference_driver
 
         if (driver === 'client') {
@@ -2806,10 +3019,15 @@ export function useServerTable<
         }
 
         viewError.value = null
+        lastViewHttpErrorMessage = null
         const driver = liveSchema.value.preference_driver
 
         if (driver === 'client') {
             const copyName = name?.trim() || `${source.name} (Copy)`
+            const canCopyFormatting =
+                liveSchema.value.capabilities.conditional_formatting === true &&
+                liveSchema.value.conditional_formatting?.can_manage === true
+            const { formatting_rules: sourceFormattingRules, ...restSourceState } = source.state
             const cloned: SavedViewSchema = {
                 id: `client_${generateIdempotencyKey()}`,
                 name: copyName,
@@ -2820,7 +3038,12 @@ export function useServerTable<
                 is_pinned: false,
                 is_default: false,
                 can_edit: true,
-                state: { ...source.state },
+                state: {
+                    ...restSourceState,
+                    ...(canCopyFormatting && Array.isArray(sourceFormattingRules)
+                        ? { formatting_rules: sourceFormattingRules.map(cloneFormattingRule) }
+                        : {}),
+                },
             }
             clientPrefs.saveClientViews([...clientPrefs.clientViews.value, cloned])
             activeViewId.value = cloned.id
@@ -2852,11 +3075,67 @@ export function useServerTable<
             }
             return null
         } catch (err) {
+            lastViewHttpErrorMessage = extractHttpValidationMessage(err)
             viewError.value = err instanceof Error ? err.message : String(err)
             options.onError?.(err instanceof Error ? err : new Error(viewError.value))
             return null
         } finally {
             isSavingView.value = false
+        }
+    }
+
+    async function saveFormattingRules(
+        rules: readonly ConditionalFormattingRule[],
+    ): Promise<boolean> {
+        if (
+            liveSchema.value.capabilities.conditional_formatting !== true ||
+            !canEditFormattingRules.value
+        ) {
+            return false
+        }
+
+        formattingError.value = null
+        isSavingFormatting.value = true
+        const nextRules = rules.map(cloneFormattingRule)
+
+        try {
+            const currentView = activeView.value
+            if (currentView !== null) {
+                const updated = await updateView(currentView.id, {
+                    state: {
+                        ...currentView.state,
+                        formatting_rules: nextRules,
+                    },
+                })
+                if (updated === null) {
+                    formattingError.value =
+                        lastViewHttpErrorMessage ??
+                        viewError.value ??
+                        'Failed to save conditional formatting rules.'
+                    return false
+                }
+                draftFormattingRules.value = null
+                return true
+            }
+
+            const previousPersonal = personalFormattingRules.value
+            personalFormattingRules.value = nextRules
+            if (liveSchema.value.preference_driver === 'null') {
+                draftFormattingRules.value = null
+                return true
+            }
+
+            try {
+                await clientPrefs.savePreferences()
+                draftFormattingRules.value = null
+                return true
+            } catch (err) {
+                personalFormattingRules.value = previousPersonal
+                formattingError.value = extractHttpValidationMessage(err)
+                return false
+            }
+        } finally {
+            isSavingFormatting.value = false
         }
     }
 
@@ -2868,11 +3147,19 @@ export function useServerTable<
 
         viewError.value = null
         try {
+            const activeFormattingRules = effectiveFormattingRules.value
+            const snapshotState = {
+                ...cloneQueryState(queryState.value),
+                ...(liveSchema.value.capabilities.conditional_formatting === true &&
+                activeFormattingRules.length > 0
+                    ? { formatting_rules: activeFormattingRules.map(cloneFormattingRule) }
+                    : {}),
+            }
             const response = await resolvedTransport.mutateSet<CreateSnapshotResponse>(
                 setEndpoint,
                 {
                     operation: 'create_snapshot',
-                    state: cloneQueryState(queryState.value),
+                    state: snapshotState,
                 },
                 { idempotencyKey: generateIdempotencyKey() },
             )
@@ -2957,7 +3244,7 @@ export function useServerTable<
                 return
             }
             if (focusedKey !== null) {
-                const focused = rows.value.find((row) => row._key === focusedKey) ?? null
+                const focused = findRowAcrossSources(focusedKey) ?? null
                 if (focused) {
                     tableLinkBus.publish(tableName, focused)
                     hasPublishedLinkSelection = true
@@ -3308,6 +3595,10 @@ export function useServerTable<
         event: KeyboardEvent,
         navOptions?: { focusSearch?: () => void },
     ): void {
+        if (event.defaultPrevented) {
+            return
+        }
+
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
             if (
                 liveSchema.value.command_palette === true ||
@@ -3356,6 +3647,10 @@ export function useServerTable<
                 )
                 input?.focus()
             }
+            return
+        }
+
+        if (keydownDelegate?.(event) === true) {
             return
         }
 
@@ -3678,10 +3973,13 @@ export function useServerTable<
         }
         return Boolean(
             active?.date_paginated === true ||
+                active?.props?.['date_paginated'] === true ||
                 viewMode.value === 'calendar' ||
                 viewMode.value === 'timeline' ||
+                viewMode.value === 'gantt' ||
                 active?.component === 'tabula:view-calendar' ||
-                active?.component === 'tabula:view-timeline',
+                active?.component === 'tabula:view-timeline' ||
+                active?.component === 'tabula:view-gantt',
         )
     })
 
@@ -3694,7 +3992,9 @@ export function useServerTable<
         if (metaPeriod) {
             return metaPeriod
         }
-        const viewDefault = activeViewMode.value?.props?.['default_mode']
+        const viewDefault =
+            activeViewMode.value?.props?.['default_period'] ??
+            activeViewMode.value?.props?.['default_mode']
         if (
             viewDefault === 'day' ||
             viewDefault === 'week' ||
@@ -4232,7 +4532,19 @@ export function useServerTable<
             await clientPrefs.resetPreferences()
             const defaults = buildSchemaDefaultColumnState(liveSchema.value)
             wrapMode.value = defaults.wrapMode
+            draftFormattingRules.value = null
+            formattingError.value = null
         },
+        formattingRules,
+        draftFormattingRules: draftFormattingRules as Readonly<typeof draftFormattingRules>,
+        effectiveFormattingRules,
+        evaluatedFormatting,
+        canEditFormattingRules,
+        isSavingFormatting: isSavingFormatting as Readonly<typeof isSavingFormatting>,
+        formattingError: formattingError as Readonly<typeof formattingError>,
+        setDraftFormattingRules,
+        saveFormattingRules,
+        preloadFormattingEvaluator,
         views,
         activeViewId: activeViewId as Readonly<typeof activeViewId>,
         isSavingView: computed(() => isSavingView.value),
@@ -4294,6 +4606,7 @@ export function useServerTable<
         handleTableKeydown,
         resolveCellComponent,
         invokeCellInteraction: interactions.invokeCellInteraction,
+        invokeViewModeAction: interactions.invokeViewModeAction,
         validateCellInteraction: interactions.validateCellInteraction,
         invokeBatchCellInteractions: interactions.invokeBatchCellInteractions,
         busyCells: interactions.busyCells,
@@ -4330,6 +4643,9 @@ export function useServerTable<
         isSubmittingAction: tableActions.isSubmittingAction,
         isLoadingActionProps: tableActions.isLoadingActionProps,
         selectionDrift: tableActions.selectionDrift,
+        actionDryRun: tableActions.actionDryRun,
+        requestActionDryRun: tableActions.requestActionDryRun,
+        editActionDryRunInputs: tableActions.editActionDryRunInputs,
         submitActionDialog: tableActions.submitActionDialog,
         validateActionField: tableActions.validateActionField,
         closeActionDialog: tableActions.closeActionDialog,
@@ -4337,6 +4653,8 @@ export function useServerTable<
         closeManagedModal: tableActions.closeManagedModal,
         bulkActionBatch: tableActions.bulkActionBatch,
         dismissBulkActionBatch: tableActions.dismissBulkActionBatch,
+        lastBulkPartialFailures: tableActions.lastBulkPartialFailures,
+        dismissBulkPartialFailures: tableActions.dismissBulkPartialFailures,
         undoToasts: tableActions.undoToasts,
         executeUndo: tableActions.executeUndo,
         dismissUndo: tableActions.dismissUndo,
@@ -4423,6 +4741,51 @@ export function useServerTable<
                     registeredScroller = null
                 }
             }
+        },
+    })
+
+    registerServerTableRuntimeBridge<TCells>(result, {
+        endpoints,
+        httpClient,
+        transport: resolvedTransport,
+        patchRows,
+        refresh: (refreshOptions) => connection.refresh(refreshOptions),
+        registerUndoToast: tableActions.registerUndoToast,
+        pushActionToast: tableActions.pushActionToast,
+        setRowsSelection: tableActions.setRowsSelection,
+        registerExternalRowSource(source) {
+            externalRowSources.add(source)
+            return () => {
+                externalRowSources.delete(source)
+            }
+        },
+        registerKeydownDelegate(delegate) {
+            keydownDelegate = delegate
+            return () => {
+                if (keydownDelegate === delegate) {
+                    keydownDelegate = null
+                }
+            }
+        },
+    })
+
+    registerFormulaBridge<TCells>(result, {
+        endpoints,
+        transport: resolvedTransport,
+        precognitionEnabled,
+        refresh: (refreshOptions) => connection.refresh(refreshOptions),
+        stripSortColumn(columnKey) {
+            const currentSort = queryState.value.sort
+            const nextSort = currentSort.filter((clause) => clause.column !== columnKey)
+            if (nextSort.length === currentSort.length) {
+                return false
+            }
+            commitQueryState({
+                sort: nextSort,
+                page: 1,
+                cursor: null,
+            })
+            return true
         },
     })
 

@@ -16,6 +16,8 @@ export type {
     CreateMockTransportOptions,
     MockActionCall,
     MockActionHandler,
+    MockActionPreviewCall,
+    MockActionPreviewHandler,
     MockGetCall,
     MockGetHandler,
     MockPrefetchCall,

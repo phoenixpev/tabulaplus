@@ -12,6 +12,7 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Unique;
 use Tabula\Exports\XlsxMatrixConfig;
 use Tabula\Exports\XlsxSlotConfig;
+use Tabula\Support\JsonPathSql;
 
 /**
  * Declarative column specification for schema-driven CSV/XLSX imports.
@@ -54,6 +55,10 @@ class ImportColumn
     protected ?string $lookupSheetName = null;
 
     protected ?bool $clearOnEmpty = null;
+
+    protected ?string $targetAttribute = null;
+
+    protected bool $afterSaveOnly = false;
 
     final protected function __construct(
         protected readonly string $key,
@@ -203,6 +208,37 @@ class ImportColumn
         $this->clearOnEmpty = $enabled;
 
         return $this;
+    }
+
+    public function targetAttribute(?string $attribute): static
+    {
+        $this->targetAttribute = $attribute !== null && $attribute !== '' ? $attribute : null;
+
+        return $this;
+    }
+
+    public function getTargetAttribute(): ?string
+    {
+        return $this->targetAttribute;
+    }
+
+    public function jsonPath(string $path): static
+    {
+        $this->targetAttribute = JsonPathSql::toEloquentAttribute($path);
+
+        return $this;
+    }
+
+    public function afterSaveOnly(bool $afterSaveOnly = true): static
+    {
+        $this->afterSaveOnly = $afterSaveOnly;
+
+        return $this;
+    }
+
+    public function isAfterSaveOnly(): bool
+    {
+        return $this->afterSaveOnly;
     }
 
     /**

@@ -65,6 +65,21 @@ final readonly class TableQueryContext
         );
     }
 
+    public function withState(TableQueryState $state): self
+    {
+        return new self(
+            table: $this->table,
+            config: $this->config,
+            state: $state,
+            request: $this->request,
+            visibleColumns: $this->visibleColumns,
+            visibleFilters: $this->visibleFilters,
+            pageData: $this->pageData,
+            endpoint: $this->endpoint,
+            query: $this->query,
+        );
+    }
+
     public function query(): ?object
     {
         return $this->query;

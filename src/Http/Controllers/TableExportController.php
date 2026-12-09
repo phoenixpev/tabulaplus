@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use SplQueue;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
@@ -305,6 +306,18 @@ final class TableExportController
             $password = $exportConfig->resolvePassword($request);
             $sanitizeFormulas = $exportConfig->shouldSanitizeFormulas();
             $columnKeys = array_map(static fn (Column $c): string => $c->getKey(), $exportColumns);
+            $formattingContext = $format === 'xlsx'
+                ? ExportRunner::buildFormattingContext(
+                    $table,
+                    $config,
+                    $builder,
+                    $state,
+                    $request,
+                    redactionPlan: $redactionPlan,
+                    exportColumns: $exportColumns,
+                )
+                : null;
+            $formattingRowBuffer = (! $isQueued && $formattingContext !== null) ? new SplQueue : null;
 
             $auditContext = null;
             $quotaReserved = false;
@@ -439,6 +452,7 @@ final class TableExportController
                                 'queue_connection' => $exportConfig->getQueueConnection(),
                                 'queue' => $exportConfig->getQueue(),
                                 'xlsx_layout' => $requestedLayout?->value,
+                                'formatting_rules' => $formattingContext?->rules ?? [],
                             ],
                         );
 
@@ -491,6 +505,9 @@ final class TableExportController
                         sanitizeFormulas: $sanitizeFormulas,
                         redactionPlan: $redactionPlan,
                         redactionProfile: $redactionProfile,
+                        formattingContext: $formattingContext,
+                        formattingRowBuffer: $formattingRowBuffer,
+                        builder: $builder,
                     );
 
                     $spools = $prepared['spools'];
@@ -617,6 +634,7 @@ final class TableExportController
                     redactionPlan: $redactionPlan,
                     auditContext: $auditContext,
                     xlsxLayout: $requestedLayout?->value,
+                    formattingRules: $formattingContext?->rules ?? [],
                 );
 
                 if ($exportConfig->getQueueConnection() !== null) {

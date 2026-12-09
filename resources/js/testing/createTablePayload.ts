@@ -132,6 +132,7 @@ function createDefaultCapabilities(): TableCapabilities {
         clipboard_copy: false,
         scheduled_reports: false,
         table_alerts: false,
+        conditional_formatting: false,
     }
 }
 
@@ -256,6 +257,14 @@ function buildPaginationMeta(
     currentPage: number,
     virtualization?: VirtualizationSchema | null | undefined,
 ): PaginationMeta {
+    const optionalMetaFields = {
+        ...(override?.date_window !== undefined ? { date_window: override.date_window } : {}),
+        ...(override?.grid_pagination !== undefined
+            ? { grid_pagination: override.grid_pagination }
+            : {}),
+        ...(override?.tree !== undefined ? { tree: override.tree } : {}),
+    }
+
     if (mode === 'simple') {
         const simpleOverride = override?.mode === 'simple' ? override : undefined
         const resolvedPage = simpleOverride?.current_page ?? override?.current_page ?? currentPage
@@ -274,12 +283,7 @@ function buildPaginationMeta(
             has_more: simpleOverride?.has_more ?? override?.has_more ?? false,
             has_previous:
                 simpleOverride?.has_previous ?? override?.has_previous ?? resolvedPage > 1,
-            ...(override?.date_window !== undefined
-                ? { date_window: override.date_window }
-                : {}),
-            ...(override?.grid_pagination !== undefined
-                ? { grid_pagination: override.grid_pagination }
-                : {}),
+            ...optionalMetaFields,
         }
         return meta
     }
@@ -318,12 +322,7 @@ function buildPaginationMeta(
                 cursorOverride?.has_more ?? override?.has_more ?? nextCursor !== null,
             has_previous:
                 cursorOverride?.has_previous ?? override?.has_previous ?? prevCursor !== null,
-            ...(override?.date_window !== undefined
-                ? { date_window: override.date_window }
-                : {}),
-            ...(override?.grid_pagination !== undefined
-                ? { grid_pagination: override.grid_pagination }
-                : {}),
+            ...optionalMetaFields,
         }
         return meta
     }
@@ -388,12 +387,7 @@ function buildPaginationMeta(
                     limit: vLimit,
                     total: vTotal,
                 },
-                ...(override?.date_window !== undefined
-                    ? { date_window: override.date_window }
-                    : {}),
-                ...(override?.grid_pagination !== undefined
-                    ? { grid_pagination: override.grid_pagination }
-                    : {}),
+                ...optionalMetaFields,
             }
             return meta
         }
@@ -425,12 +419,7 @@ function buildPaginationMeta(
             prev_cursor: null,
             has_more: false,
             has_previous: false,
-            ...(override?.date_window !== undefined
-                ? { date_window: override.date_window }
-                : {}),
-            ...(override?.grid_pagination !== undefined
-                ? { grid_pagination: override.grid_pagination }
-                : {}),
+            ...optionalMetaFields,
         }
         return meta
     }
@@ -463,12 +452,7 @@ function buildPaginationMeta(
         prev_cursor: null,
         has_more: offsetOverride?.has_more ?? resolvedPage < resolvedLastPage,
         has_previous: offsetOverride?.has_previous ?? resolvedPage > 1,
-        ...(override?.date_window !== undefined
-            ? { date_window: override.date_window }
-            : {}),
-        ...(override?.grid_pagination !== undefined
-            ? { grid_pagination: override.grid_pagination }
-            : {}),
+        ...optionalMetaFields,
     }
     return meta
 }
@@ -627,6 +611,9 @@ export function createTablePayload(
             : {}),
         scheduled_reports: schemaOverride?.scheduled_reports ?? null,
         alerts: schemaOverride?.alerts ?? null,
+        ...(schemaOverride?.conditional_formatting !== undefined
+            ? { conditional_formatting: schemaOverride.conditional_formatting }
+            : {}),
     }
 
     const data = overrides.data ?? overrides.rows ?? createDefaultRows()
@@ -686,6 +673,9 @@ export function createTablePayload(
                     ? { widths: colPrefOverride.widths }
                     : {}),
             },
+            ...(dynamicOverride?.preferences?.formatting_rules !== undefined
+                ? { formatting_rules: dynamicOverride.preferences.formatting_rules }
+                : {}),
         },
         client_storage_scope: dynamicOverride?.client_storage_scope ?? schema.name,
         ...(dynamicOverride?.prefill !== undefined
@@ -698,6 +688,7 @@ export function createTablePayload(
         get: '/tabula/test-table/data',
         set: '/tabula/test-table/set',
         action: '/tabula/test-table/action',
+        action_preview: '/tabula/test-table/action/preview',
         action_modal: null,
         action_status: null,
         export: '/tabula/test-table/export',

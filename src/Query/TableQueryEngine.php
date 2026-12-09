@@ -14,6 +14,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\Cursor;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Tabula\AbstractTable;
@@ -21,6 +22,7 @@ use Tabula\Charts\ChartDataResolver;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
 use Tabula\Columns\ComputedColumn;
+use Tabula\Columns\FormulaColumn;
 use Tabula\Columns\NumberColumn;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\Cells\MoneyCell;
@@ -30,6 +32,8 @@ use Tabula\DataSources\EloquentDataSource;
 use Tabula\Enums\CountStrategy;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\SummaryScope;
+use Tabula\Enums\TreeLoadStrategy;
+use Tabula\Enums\TreeStorage;
 use Tabula\Events\TableQueryExecuted;
 use Tabula\Exceptions\UnsupportedCursorSortException;
 use Tabula\Exports\ExportValueExtractor;
@@ -51,10 +55,17 @@ use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\Tabs\TabCountResolver;
+use Tabula\Tree\TreeAssembler;
+use Tabula\Tree\TreeCollectionResolver;
+use Tabula\Tree\TreeExecutionState;
+use Tabula\Tree\TreeQueryCompiler;
+use Tabula\Tree\TreeRollupResolver;
 use Tabula\Views\Modes\CalendarView;
+use Tabula\Views\Modes\GanttView;
 use Tabula\Views\Modes\GridView;
 use Tabula\Views\Modes\TableViewMode;
 use Tabula\Views\Modes\TimelineView;
+use Tabula\Views\Modes\TreeGridView;
 
 /**
  * Executes scoped table queries across Eloquent or custom DataSource adapters with telemetry and pagination strategies.
@@ -200,7 +211,7 @@ final class TableQueryEngine
             && ($config->getPaginationMode() === PaginationMode::Offset || $config->isVirtualized())
             && $config->getCountStrategy() === CountStrategy::Cached
         ) {
-            $cacheBuffer->preload(QueryCacheBuffer::buildScopedKey($context, 'tabula:count:', 'rows', includeTab: true));
+            $cacheBuffer->preload(QueryCacheBuffer::buildScopedKey($context, 'tabula:count:', self::resolveCountCacheSegment($context), includeTab: true));
         }
 
         if (! $bypassCacheReads && ! $usingPrefilledRows && $includeCounts && $tabs !== []) {
@@ -364,6 +375,7 @@ final class TableQueryEngine
             charts: $charts,
             debug: $debug,
             tabCounts: $tabCounts,
+            treeState: $result->treeState,
         );
     }
 
@@ -384,6 +396,10 @@ final class TableQueryEngine
 
     public static function resolveActiveGroup(TableQueryContext $context): ?RowGroup
     {
+        if (self::resolveActiveViewMode($context) instanceof TreeGridView) {
+            return null;
+        }
+
         $key = $context->state->groupBy;
 
         if ($key === null || $key === '') {
@@ -537,9 +553,14 @@ final class TableQueryEngine
     ): DataSourceResult {
         $activeMode = self::resolveActiveViewMode($context);
         $isDatePaginated = $activeMode !== null && $activeMode->isDatePaginated();
+        $isEagerTree = $activeMode instanceof TreeGridView && $activeMode->getStrategy() === TreeLoadStrategy::Eager;
 
-        if (! $isDatePaginated) {
+        if (! $isDatePaginated && ! $isEagerTree) {
             $this->assertCursorSortSafety($context, $listingQuery);
+        }
+
+        if ($activeMode instanceof TreeGridView) {
+            return $this->executeEloquentTree($context, $activeMode, $collector, $hiddenColumnKeys, $cacheBuffer, $listingQuery);
         }
 
         if ($listingQuery !== null) {
@@ -557,6 +578,19 @@ final class TableQueryEngine
             return $this->paginateDateWindow($query, $context, $activeMode);
         }
 
+        return $this->paginateStandardEloquent($query, $context, $collector, $cacheBuffer);
+    }
+
+    /**
+     * @param  Builder<Model>  $query
+     * @return DataSourceResult<Model>
+     */
+    private function paginateStandardEloquent(
+        Builder $query,
+        TableQueryContext $context,
+        ?DebugTelemetryCollector $collector,
+        ?QueryCacheBuffer $cacheBuffer,
+    ): DataSourceResult {
         $mode = $context->config->getPaginationMode();
 
         return match ($mode) {
@@ -570,6 +604,466 @@ final class TableQueryEngine
     }
 
     /**
+     * Execute Lazy or Eager TreeGridView Eloquent pipelines without altering flat-table execution.
+     *
+     * @param  list<string>  $hiddenColumnKeys
+     * @param  Builder<Model>|null  $listingQuery
+     * @return DataSourceResult<Model>
+     */
+    private function executeEloquentTree(
+        TableQueryContext $context,
+        TreeGridView $view,
+        ?DebugTelemetryCollector $collector,
+        array $hiddenColumnKeys,
+        ?QueryCacheBuffer $cacheBuffer,
+        ?Builder $listingQuery,
+    ): DataSourceResult {
+        if ($hiddenColumnKeys === []) {
+            $builder = TableBuilder::resolve($context->table, $context->config, $context->request);
+            $hiddenColumnKeys = self::resolveHiddenSearchColumnKeys($builder, $context->config, $context->request, $context->endpoint);
+        }
+
+        $rowKey = $context->config->getRowKey();
+        $effectiveMaxDepth = $view->getEffectiveMaxDepth();
+        $compiler = new TreeQueryCompiler;
+        $assembler = new TreeAssembler($compiler);
+        $rollupResolver = new TreeRollupResolver($compiler);
+        $isFiltered = TreeCollectionResolver::hasActiveSearchOrFilters($context);
+        $strategy = $view->getStrategy();
+
+        $baseUnfiltered = null;
+        $getBaseUnfiltered = function () use (&$baseUnfiltered, $context, $hiddenColumnKeys): Builder {
+            return $baseUnfiltered ??= $this->buildScopedQuery(
+                $context,
+                forListing: false,
+                hiddenColumnKeys: $hiddenColumnKeys,
+                applyTab: true,
+                applySearchAndFilters: false,
+            );
+        };
+
+        if ($strategy === TreeLoadStrategy::Eager) {
+            $maxEagerNodes = $view->getEffectiveMaxEagerNodes();
+
+            if ($isFiltered) {
+                $filteredQuery = $listingQuery !== null
+                    ? clone $listingQuery
+                    : $this->buildScopedQuery($context, forListing: true, hiddenColumnKeys: $hiddenColumnKeys, applyTab: true, applySearchAndFilters: true);
+
+                $fetched = (clone $filteredQuery)->limit($maxEagerNodes + 1)->get();
+                $truncated = $fetched->count() > $maxEagerNodes;
+                /** @var Collection<int, Model> $matchedModels */
+                $matchedModels = ($truncated ? $fetched->take($maxEagerNodes) : $fetched)->values();
+
+                if (! $view->shouldIncludeAncestorsOnMatch()) {
+                    $rollupsById = $view->getRollupUsing() !== null
+                        ? $rollupResolver->evaluateCustomRollups($view->getRollupUsing(), $matchedModels, $context, $view->getRollups(), $view)
+                        : [];
+
+                    $treeState = $assembler->buildUniformLevelState(
+                        rows: $matchedModels,
+                        view: $view,
+                        rowKey: $rowKey,
+                        strategy: TreeLoadStrategy::Eager,
+                        fixedDepth: 0,
+                        fixedParentId: null,
+                        childCountsById: [],
+                        rollupsById: $rollupsById,
+                        matched: true,
+                        forceFlat: true,
+                        totalNodes: $matchedModels->count(),
+                        matchedCount: $matchedModels->count(),
+                        isFilteredView: true,
+                    );
+
+                    $treeState = new TreeExecutionState(
+                        view: $treeState->view,
+                        strategy: $treeState->strategy,
+                        maxDepth: $treeState->maxDepth,
+                        nodesById: $treeState->nodesById,
+                        truncated: $truncated,
+                        totalNodes: $matchedModels->count(),
+                        matchedCount: $matchedModels->count(),
+                        isFilteredView: true,
+                    );
+
+                    return $this->buildUnpaginatedTreeResult($matchedModels, $treeState);
+                }
+
+                $matchedIds = [];
+                $matchedSet = [];
+
+                foreach ($matchedModels as $model) {
+                    $id = $model->getAttribute($rowKey);
+
+                    if (is_int($id) || is_string($id)) {
+                        $matchedIds[] = $id;
+                        $matchedSet[(string) $id] = true;
+                    }
+                }
+
+                $ancestorIds = $matchedIds !== []
+                    ? $compiler->resolveAncestorsForMatchedIds($getBaseUnfiltered(), $view, $matchedModels, $matchedIds, $rowKey, $effectiveMaxDepth)
+                    : [];
+
+                if ($ancestorIds === []) {
+                    $allModels = $matchedModels;
+                } else {
+                    $unionIds = array_values(array_unique(array_merge($matchedIds, $ancestorIds), SORT_REGULAR));
+
+                    if (count($unionIds) > $maxEagerNodes) {
+                        $truncated = true;
+                        $unionIds = array_slice($unionIds, 0, $maxEagerNodes);
+                    }
+
+                    $allModels = $this->hydrateTreeModelsByIds($context, $hiddenColumnKeys, $unionIds);
+                }
+
+                $assembled = $assembler->assembleForest(
+                    models: $allModels,
+                    view: $view,
+                    context: $context,
+                    rowKey: $rowKey,
+                    strategy: TreeLoadStrategy::Eager,
+                    matchedIds: $matchedSet,
+                    truncated: $truncated,
+                    totalNodes: $allModels->count(),
+                    matchedCount: count($matchedIds),
+                    isFilteredView: true,
+                );
+
+                /** @var Collection<int, Model> $rows */
+                $rows = $assembled['rows'];
+
+                return $this->buildUnpaginatedTreeResult($rows, $assembled['state']);
+            }
+
+            $storage = $view->getStorage();
+
+            if ($storage === TreeStorage::MaterializedPath || $storage === TreeStorage::NestedSet) {
+                $eagerQuery = $this->buildScopedQuery($context, forListing: true, hiddenColumnKeys: $hiddenColumnKeys, applyTab: true, applySearchAndFilters: false);
+                $fetched = $eagerQuery->limit($maxEagerNodes + 1)->get();
+                $truncated = $fetched->count() > $maxEagerNodes;
+                /** @var Collection<int, Model> $rawModels */
+                $rawModels = ($truncated ? $fetched->take($maxEagerNodes) : $fetched)->values();
+
+                $assembled = $assembler->assembleForest(
+                    models: $rawModels,
+                    view: $view,
+                    context: $context,
+                    rowKey: $rowKey,
+                    strategy: TreeLoadStrategy::Eager,
+                    matchedIds: null,
+                    truncated: $truncated,
+                    totalNodes: $rawModels->count(),
+                    matchedCount: null,
+                    isFilteredView: false,
+                );
+
+                /** @var Collection<int, Model> $rows */
+                $rows = $assembled['rows'];
+
+                return $this->buildUnpaginatedTreeResult($rows, $assembled['state']);
+            }
+
+            $cte = $compiler->resolveEagerAdjacencySubtree($getBaseUnfiltered(), $view, $context, $rowKey, $effectiveMaxDepth, $maxEagerNodes);
+            $models = $cte['ids'] !== []
+                ? $this->hydrateTreeModelsByIds($context, $hiddenColumnKeys, $cte['ids'])
+                : $context->table->query()->getModel()->newCollection();
+
+            $assembled = $assembler->assembleForest(
+                models: $models,
+                view: $view,
+                context: $context,
+                rowKey: $rowKey,
+                strategy: TreeLoadStrategy::Eager,
+                matchedIds: null,
+                truncated: $cte['truncated'],
+                totalNodes: $models->count(),
+                matchedCount: null,
+                isFilteredView: false,
+            );
+
+            /** @var Collection<int, Model> $rows */
+            $rows = $assembled['rows'];
+
+            return $this->buildUnpaginatedTreeResult($rows, $assembled['state']);
+        }
+
+        // Lazy strategy
+        if ($isFiltered) {
+            $filteredQuery = $listingQuery !== null
+                ? clone $listingQuery
+                : $this->buildScopedQuery($context, forListing: true, hiddenColumnKeys: $hiddenColumnKeys, applyTab: true, applySearchAndFilters: true);
+
+            $paginated = $this->paginateStandardEloquent($filteredQuery, $context, $collector, $cacheBuffer);
+            $matchedModels = $paginated->rows;
+
+            if (! $view->shouldIncludeAncestorsOnMatch()) {
+                $rollupsById = ($view->getRollupUsing() !== null && $matchedModels->isNotEmpty())
+                    ? $rollupResolver->evaluateCustomRollups($view->getRollupUsing(), $matchedModels, $context, $view->getRollups(), $view)
+                    : [];
+
+                $treeState = $assembler->buildUniformLevelState(
+                    rows: $matchedModels,
+                    view: $view,
+                    rowKey: $rowKey,
+                    strategy: TreeLoadStrategy::Lazy,
+                    fixedDepth: 0,
+                    fixedParentId: null,
+                    childCountsById: [],
+                    rollupsById: $rollupsById,
+                    matched: true,
+                    forceFlat: true,
+                    totalNodes: $paginated->total,
+                    matchedCount: $matchedModels->count(),
+                    isFilteredView: true,
+                );
+
+                return $this->attachTreeStateToDataSourceResult($paginated, $matchedModels, $treeState);
+            }
+
+            $matchedIds = [];
+            $matchedSet = [];
+
+            foreach ($matchedModels as $model) {
+                $id = $model->getAttribute($rowKey);
+
+                if (is_int($id) || is_string($id)) {
+                    $matchedIds[] = $id;
+                    $matchedSet[(string) $id] = true;
+                }
+            }
+
+            $ancestorIds = $matchedIds !== []
+                ? $compiler->resolveAncestorsForMatchedIds($getBaseUnfiltered(), $view, $matchedModels, $matchedIds, $rowKey, $effectiveMaxDepth)
+                : [];
+
+            $allModels = $ancestorIds !== []
+                ? $this->hydrateTreeModelsByIds($context, $hiddenColumnKeys, array_values(array_unique(array_merge($matchedIds, $ancestorIds), SORT_REGULAR)))
+                : $matchedModels;
+
+            $assembled = $assembler->assembleForest(
+                models: $allModels,
+                view: $view,
+                context: $context,
+                rowKey: $rowKey,
+                strategy: TreeLoadStrategy::Lazy,
+                matchedIds: $matchedSet,
+                truncated: false,
+                totalNodes: $paginated->total ?? $allModels->count(),
+                matchedCount: count($matchedIds),
+                isFilteredView: true,
+            );
+
+            /** @var Collection<int, Model> $rows */
+            $rows = $assembled['rows'];
+
+            return $this->attachTreeStateToDataSourceResult($paginated, $rows, $assembled['state']);
+        }
+
+        // Lazy unfiltered roots
+        $rootsQuery = $listingQuery !== null
+            ? clone $listingQuery
+            : $this->buildScopedQuery($context, forListing: true, hiddenColumnKeys: $hiddenColumnKeys, applyTab: true, applySearchAndFilters: false);
+
+        $rootCallback = $view->getRootQuery();
+
+        if ($rootCallback !== null) {
+            $rootCallback($rootsQuery, $context);
+        } elseif ($view->getStorage() === TreeStorage::NestedSet) {
+            $compiler->applyNestedSetRootFilter($rootsQuery, $getBaseUnfiltered(), $view, $rowKey);
+        } elseif ($view->getStorage() === TreeStorage::MaterializedPath) {
+            $compiler->applyMaterializedPathRootFilter($rootsQuery, $getBaseUnfiltered(), $view, $rowKey);
+        } else {
+            $qualifiedParent = $rootsQuery->getModel()->qualifyColumn($view->getParentColumn());
+            $rootValue = $view->getRootValue();
+
+            if ($rootValue === null) {
+                $rootsQuery->whereNull($qualifiedParent);
+            } else {
+                $rootsQuery->where($qualifiedParent, $rootValue);
+            }
+        }
+
+        $childrenRelation = $view->getChildrenRelation();
+
+        if ($childrenRelation !== null) {
+            $compiler->applyChildrenRelationConstraint($rootsQuery, $getBaseUnfiltered(), $view, $childrenRelation, $rowKey);
+        }
+
+        $paginated = $this->paginateStandardEloquent($rootsQuery, $context, $collector, $cacheBuffer);
+        $childCountsById = [];
+        $hasChildrenMap = [];
+
+        if ($paginated->rows->isNotEmpty()) {
+            if ($childrenRelation !== null) {
+                $countAttr = Str::snake($childrenRelation).'_count';
+                $existsAttr = Str::snake($childrenRelation).'_exists';
+
+                foreach ($paginated->rows as $model) {
+                    $rawId = $model->getAttribute($rowKey);
+
+                    if (! is_int($rawId) && ! is_string($rawId)) {
+                        continue;
+                    }
+
+                    $idKey = (string) $rawId;
+
+                    if ($view->showsChildCounts()) {
+                        $cnt = (int) ($model->getAttribute($countAttr) ?? 0);
+                        $childCountsById[$idKey] = $cnt;
+                        $hasChildrenMap[$idKey] = $effectiveMaxDepth > 0 && $cnt > 0;
+                    } else {
+                        $exists = (bool) $model->getAttribute($existsAttr);
+                        $childCountsById[$idKey] = $exists ? 1 : 0;
+                        $hasChildrenMap[$idKey] = $effectiveMaxDepth > 0 && $exists;
+                    }
+                }
+            } else {
+                $rootIds = [];
+
+                foreach ($paginated->rows as $model) {
+                    $rawId = $model->getAttribute($rowKey);
+
+                    if (is_int($rawId) || is_string($rawId)) {
+                        $rootIds[] = $rawId;
+                    }
+                }
+
+                $childCountsById = $compiler->fetchChildCounts($getBaseUnfiltered(), $view, $rootIds, $rowKey);
+
+                foreach ($rootIds as $id) {
+                    $idKey = (string) $id;
+                    $hasChildrenMap[$idKey] = $effectiveMaxDepth > 0 && (($childCountsById[$idKey] ?? 0) > 0);
+                }
+            }
+        }
+
+        $rollupsById = ($view->hasRollups() && $paginated->rows->isNotEmpty())
+            ? $rollupResolver->resolveForSqlModels($getBaseUnfiltered(), $view, $context, $paginated->rows, $hasChildrenMap, $rowKey, $effectiveMaxDepth)
+            : [];
+
+        $treeState = $assembler->buildUniformLevelState(
+            rows: $paginated->rows,
+            view: $view,
+            rowKey: $rowKey,
+            strategy: TreeLoadStrategy::Lazy,
+            fixedDepth: 0,
+            fixedParentId: null,
+            childCountsById: $childCountsById,
+            rollupsById: $rollupsById,
+            sharedAncestorIds: [],
+            matched: false,
+            forceFlat: false,
+            totalNodes: $paginated->total,
+            isFilteredView: false,
+        );
+
+        return $this->attachTreeStateToDataSourceResult($paginated, $paginated->rows, $treeState);
+    }
+
+    /**
+     * Hydrate full Eloquent models for an ID list using standard selects, eager loads, aggregates, and sorting.
+     *
+     * @param  list<string>  $hiddenColumnKeys
+     * @param  list<string|int>  $ids
+     * @return Collection<int, Model>
+     */
+    private function hydrateTreeModelsByIds(
+        TableQueryContext $context,
+        array $hiddenColumnKeys,
+        array $ids,
+    ): Collection {
+        $base = $this->buildScopedQuery(
+            $context,
+            forListing: true,
+            hiddenColumnKeys: $hiddenColumnKeys,
+            applyTab: true,
+            applySearchAndFilters: false,
+        );
+
+        if ($ids === []) {
+            return $base->getModel()->newCollection();
+        }
+
+        $qualifiedKey = $base->getModel()->qualifyColumn($context->config->getRowKey());
+
+        if (count($ids) <= 450) {
+            return (clone $base)->whereIn($qualifiedKey, $ids)->get()->values();
+        }
+
+        $collected = [];
+
+        foreach (array_chunk($ids, 450) as $chunk) {
+            foreach ((clone $base)->whereIn($qualifiedKey, $chunk)->get() as $model) {
+                $collected[] = $model;
+            }
+        }
+
+        return $base->getModel()->newCollection($collected);
+    }
+
+    /**
+     * @param  Collection<int, Model>  $rows
+     * @return DataSourceResult<Model>
+     */
+    private function buildUnpaginatedTreeResult(Collection $rows, TreeExecutionState $treeState): DataSourceResult
+    {
+        $count = $rows->count();
+
+        return new DataSourceResult(
+            rows: $rows,
+            mode: PaginationMode::None,
+            currentPage: 1,
+            perPage: $count,
+            total: $count,
+            totalIsEstimate: false,
+            totalCapped: false,
+            lastPage: 1,
+            from: $count > 0 ? 1 : null,
+            to: $count > 0 ? $count : null,
+            nextCursor: null,
+            prevCursor: null,
+            hasMore: false,
+            hasPrevious: false,
+            treeState: $treeState,
+        );
+    }
+
+    /**
+     * @param  DataSourceResult<Model>  $paginated
+     * @param  Collection<int, Model>  $rows
+     * @return DataSourceResult<Model>
+     */
+    private function attachTreeStateToDataSourceResult(
+        DataSourceResult $paginated,
+        Collection $rows,
+        TreeExecutionState $treeState,
+    ): DataSourceResult {
+        return new DataSourceResult(
+            rows: $rows,
+            mode: $paginated->mode,
+            currentPage: $paginated->currentPage,
+            perPage: $paginated->perPage,
+            total: $paginated->total,
+            totalIsEstimate: $paginated->totalIsEstimate,
+            totalCapped: $paginated->totalCapped,
+            lastPage: $paginated->lastPage,
+            from: $paginated->from,
+            to: $paginated->to,
+            nextCursor: $paginated->nextCursor,
+            prevCursor: $paginated->prevCursor,
+            hasMore: $paginated->hasMore,
+            hasPrevious: $paginated->hasPrevious,
+            dateWindow: $paginated->dateWindow,
+            gridPagination: $paginated->gridPagination,
+            virtual: $paginated->virtual,
+            treeState: $treeState,
+        );
+    }
+
+    /**
      * Build a scoped Eloquent query applying read connection, selects, eager loads, aggregates, beforeQuery, active tab, search, filters, and sorting.
      *
      * @param  list<string>  $hiddenColumnKeys
@@ -580,6 +1074,8 @@ final class TableQueryEngine
         bool $forListing = true,
         array $hiddenColumnKeys = [],
         bool $applyTab = true,
+        bool $applySearchAndFilters = true,
+        bool $forceWriteConnection = false,
     ): Builder {
         $table = $context->table;
         $config = $context->config;
@@ -587,10 +1083,13 @@ final class TableQueryEngine
 
         $query = $table->query();
 
-        self::applyReadConnectionToBuilder($query, $config, $context->request, $table);
+        if (! $forceWriteConnection) {
+            self::applyReadConnectionToBuilder($query, $config, $context->request, $table);
+        }
 
         if ($forListing) {
-            $this->applyColumnSelects($query, $context->visibleColumns);
+            $this->applyColumnSelects($query, $context->visibleColumns, $context->request);
+            $this->ensureTreeSelectColumns($query, $context);
             $this->applyColumnEagerLoads($query, $context->visibleColumns);
             $this->applyColumnAggregates($query, $context->visibleColumns);
         }
@@ -609,57 +1108,62 @@ final class TableQueryEngine
             }
         }
 
-        $searchConfig = $table->search();
+        if ($applySearchAndFilters) {
+            $searchConfig = $table->search();
 
-        if ($searchConfig !== null && trim($state->search) !== '') {
-            if ($hiddenColumnKeys === []) {
-                $hiddenColumnKeys = self::resolveHiddenSearchColumnKeys(
-                    TableBuilder::resolve($table, $config, $context->request),
-                    $config,
-                    $context->request,
-                    $context->endpoint,
+            if ($searchConfig !== null && trim($state->search) !== '') {
+                $searchBuilder = TableBuilder::resolve($table, $config, $context->request);
+
+                if ($hiddenColumnKeys === []) {
+                    $hiddenColumnKeys = self::resolveHiddenSearchColumnKeys(
+                        $searchBuilder,
+                        $config,
+                        $context->request,
+                        $context->endpoint,
+                    );
+                }
+
+                $this->searchApplier->apply(
+                    $query,
+                    $searchConfig,
+                    $state->search,
+                    $context->visibleColumns,
+                    $context,
+                    $hiddenColumnKeys,
+                    $searchBuilder->extraSearchColumns(),
                 );
             }
 
-            $this->searchApplier->apply(
-                $query,
-                $searchConfig,
-                $state->search,
-                $context->visibleColumns,
-                $context,
-                $hiddenColumnKeys,
-            );
-        }
+            foreach ($context->visibleFilters as $filter) {
+                $key = $filter->getKey();
 
-        foreach ($context->visibleFilters as $filter) {
-            $key = $filter->getKey();
-
-            if (! array_key_exists($key, $state->filters)) {
-                continue;
-            }
-
-            $value = $state->filters[$key];
-
-            if ($value === null || $value === '' || $value === []) {
-                continue;
-            }
-
-            $filter->apply($query, $value, $context);
-        }
-
-        if ($state->filterPresets !== []) {
-            $presetBuilder = TableBuilder::resolve($table, $config, $context->request);
-            $presetsByKey = [];
-
-            foreach ($presetBuilder->filterPresets() as $preset) {
-                if ($preset->isAuthorized($context->request)) {
-                    $presetsByKey[$preset->getKey()] = $preset;
+                if (! array_key_exists($key, $state->filters)) {
+                    continue;
                 }
+
+                $value = $state->filters[$key];
+
+                if ($value === null || $value === '' || $value === []) {
+                    continue;
+                }
+
+                $filter->apply($query, $value, $context);
             }
 
-            foreach ($state->filterPresets as $presetKey) {
-                if (isset($presetsByKey[$presetKey])) {
-                    $presetsByKey[$presetKey]->apply($query, $context);
+            if ($state->filterPresets !== []) {
+                $presetBuilder = TableBuilder::resolve($table, $config, $context->request);
+                $presetsByKey = [];
+
+                foreach ($presetBuilder->filterPresets() as $preset) {
+                    if ($preset->isAuthorized($context->request)) {
+                        $presetsByKey[$preset->getKey()] = $preset;
+                    }
+                }
+
+                foreach ($state->filterPresets as $presetKey) {
+                    if (isset($presetsByKey[$presetKey])) {
+                        $presetsByKey[$presetKey]->apply($query, $context);
+                    }
                 }
             }
         }
@@ -671,7 +1175,8 @@ final class TableQueryEngine
             if ($activeMode !== null
                 && $activeMode->isDatePaginated()
                 && ! $activeMode instanceof CalendarView
-                && ! $activeMode instanceof TimelineView) {
+                && ! $activeMode instanceof TimelineView
+                && ! $activeMode instanceof GanttView) {
                 DateWindowResolver::applyRangeToQuery($query, $context, $activeMode);
             }
 
@@ -821,7 +1326,7 @@ final class TableQueryEngine
      * @param  Builder<Model>  $query
      * @param  list<Column<mixed>>  $visibleColumns
      */
-    private function applyColumnSelects(Builder $query, array $visibleColumns): void
+    private function applyColumnSelects(Builder $query, array $visibleColumns, ?Request $request = null): void
     {
         $selectColumns = [];
 
@@ -836,10 +1341,55 @@ final class TableQueryEngine
         }
 
         foreach ($visibleColumns as $column) {
-            if ($column instanceof ComputedColumn) {
+            if ($column instanceof FormulaColumn) {
+                $column->applyFormulaSelect($query, $request);
+            } elseif ($column instanceof ComputedColumn) {
                 $column->applySelectRaw($query);
             }
         }
+    }
+
+    /**
+     * Preserve structural TreeGridView columns when the host query defines an explicit select projection.
+     *
+     * @param  Builder<Model>  $query
+     */
+    private function ensureTreeSelectColumns(Builder $query, TableQueryContext $context): void
+    {
+        if ($query->getQuery()->columns === null) {
+            return;
+        }
+
+        $activeMode = self::resolveActiveViewMode($context);
+
+        if (! $activeMode instanceof TreeGridView) {
+            return;
+        }
+
+        $model = $query->getModel();
+        $required = [
+            $context->config->getRowKey(),
+        ];
+
+        if ($activeMode->getOrderColumn() !== null) {
+            $required[] = $activeMode->getOrderColumn();
+        }
+
+        if ($activeMode->getStorage() === TreeStorage::MaterializedPath) {
+            $required[] = $activeMode->getPathColumn();
+        } elseif ($activeMode->getStorage() === TreeStorage::NestedSet) {
+            $required[] = $activeMode->getLeftColumn();
+            $required[] = $activeMode->getRightColumn();
+        } else {
+            $required[] = $activeMode->getParentColumn();
+        }
+
+        $selects = array_map(
+            static fn (string $col): string => $model->qualifyColumn($col),
+            array_values(array_unique($required)),
+        );
+
+        $query->addSelect($selects);
     }
 
     /**
@@ -929,6 +1479,14 @@ final class TableQueryEngine
                         $dateSortDir,
                     );
                 }
+            } elseif ($activeMode instanceof TreeGridView) {
+                $tieCol = $activeMode->getOrderColumn()
+                    ?? ($activeMode->getStorage() === TreeStorage::NestedSet ? $activeMode->getLeftColumn() : null)
+                    ?? ($activeMode->getStorage() === TreeStorage::MaterializedPath ? $activeMode->getPathColumn() : null);
+
+                if ($tieCol !== null) {
+                    $query->orderBy($query->getModel()->qualifyColumn($tieCol), 'asc');
+                }
             }
         }
 
@@ -952,6 +1510,17 @@ final class TableQueryEngine
             }
 
             $nulls = $column->getNullsPosition();
+
+            if ($column instanceof FormulaColumn) {
+                $column->activateRequest($context->request);
+                $compiled = $column->compileForQuery($query, $context->request);
+
+                if ($compiled !== null && ! $isCursorMode) {
+                    SqlQueryHelpers::applyPortableRawNullsSort($query, "({$compiled->sql})", $direction, $nulls, $compiled->bindings);
+                }
+
+                continue;
+            }
 
             if ($column->hasJsonPath()) {
                 $cast = $column instanceof NumberColumn ? 'numeric' : null;
@@ -1007,6 +1576,7 @@ final class TableQueryEngine
 
         $rowKey = $context->config->getRowKey();
         $isFinalColumnRowKey = $lastColumn !== null
+            && ! ($lastColumn instanceof FormulaColumn)
             && ! $lastColumn->isSubqueryAlias()
             && ! $lastColumn->hasJsonPath()
             && $lastColumn->getSortCallback() === null
@@ -1428,6 +1998,21 @@ final class TableQueryEngine
         ];
     }
 
+    private static function resolveCountCacheSegment(TableQueryContext $context): string
+    {
+        $activeMode = self::resolveActiveViewMode($context);
+
+        if (
+            $activeMode instanceof TreeGridView
+            && $activeMode->getStrategy() === TreeLoadStrategy::Lazy
+            && ! TreeCollectionResolver::hasActiveSearchOrFilters($context)
+        ) {
+            return 'tree_roots';
+        }
+
+        return 'rows';
+    }
+
     /**
      * @param  Builder<Model>  $query
      */
@@ -1439,7 +2024,7 @@ final class TableQueryEngine
             return $this->countExact($query);
         }
 
-        $cacheKey = QueryCacheBuffer::buildScopedKey($context, 'tabula:count:', 'rows', includeTab: true);
+        $cacheKey = QueryCacheBuffer::buildScopedKey($context, 'tabula:count:', self::resolveCountCacheSegment($context), includeTab: true);
         $ttl = max(1, $context->config->getCountCacheTtl());
 
         if ($cacheBuffer === null) {
@@ -1769,6 +2354,10 @@ final class TableQueryEngine
         $output = [];
 
         foreach ($summaryColumns as $column) {
+            if ($column instanceof FormulaColumn) {
+                $column->activateRequest($context->request);
+            }
+
             $colKey = $column->getKey();
             $entries = [];
 

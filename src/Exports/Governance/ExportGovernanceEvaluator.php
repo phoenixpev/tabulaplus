@@ -15,6 +15,7 @@ use ReflectionNamedType;
 use Stringable;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
+use Tabula\Columns\FormulaColumn;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Enums\RedactionStrategy;
@@ -358,6 +359,9 @@ final class ExportGovernanceEvaluator
         $omittedColumns = [];
         $permittedMaskedColumns = [];
         $unmaskedSensitiveColumns = [];
+        $sensitiveColumns = [];
+        /** @var array<string, Column<mixed>> $visibleByKey */
+        $visibleByKey = [];
         /** @var array<string, array{column: Column<mixed>, is_masked_cell: bool, masked_allows_unmasked: bool, is_sensitive: bool}> $visibleMeta */
         $visibleMeta = [];
 
@@ -365,10 +369,15 @@ final class ExportGovernanceEvaluator
 
         foreach ($visibleColumns as $column) {
             $key = $column->getKey();
+            $visibleByKey[$key] = $column;
             $component = $column->getComponent();
             $isMaskedCell = $component instanceof MaskedTextCell;
             $maskedAllowsUnmasked = $isMaskedCell && $component->allowsExportUnmasked($request);
             $isSensitive = $column->isSensitive();
+
+            if ($isSensitive || $isMaskedCell) {
+                $sensitiveColumns[] = $key;
+            }
 
             $childSheetKey = $column->getExportChildSheet()?->getKey();
             $profileRule = $profile?->getColumnRule($key)
@@ -524,6 +533,18 @@ final class ExportGovernanceEvaluator
             }
         }
 
+        $this->applyFormulaColumnGovernance(
+            allColumnsByKey: $allColumnsByKey,
+            visibleByKey: $visibleByKey,
+            profile: $profile,
+            request: $request,
+            columnStrategies: $columnStrategies,
+            omittedColumns: $omittedColumns,
+            permittedMaskedColumns: $permittedMaskedColumns,
+            sensitiveColumns: $sensitiveColumns,
+            visibleMeta: $visibleMeta,
+        );
+
         foreach ($visibleColumns as $column) {
             $key = $column->getKey();
             $strategy = $columnStrategies[$key];
@@ -552,7 +573,175 @@ final class ExportGovernanceEvaluator
             hashLength: $profile?->getHashLength() ?? 16,
             placeholder: $profile?->getPlaceholder() ?? '[REDACTED]',
             resolvedRuleKeys: $resolvedRuleKeys,
+            sensitiveColumns: array_values(array_unique($sensitiveColumns)),
         );
+    }
+
+    /**
+     * Enforce fail-closed redaction and sensitivity propagation on every FormulaColumn across visible and all columns.
+     *
+     * @param  array<string, Column<mixed>>  $allColumnsByKey
+     * @param  array<string, Column<mixed>>  $visibleByKey
+     * @param  array<string, string>  $columnStrategies
+     * @param  list<string>  $omittedColumns
+     * @param  list<string>  $permittedMaskedColumns
+     * @param  list<string>  $sensitiveColumns
+     * @param  array<string, array{column: Column<mixed>, is_masked_cell: bool, masked_allows_unmasked: bool, is_sensitive: bool}>  $visibleMeta
+     */
+    private function applyFormulaColumnGovernance(
+        array $allColumnsByKey,
+        array $visibleByKey,
+        ?ExportRedactionProfile $profile,
+        Request $request,
+        array &$columnStrategies,
+        array &$omittedColumns,
+        array &$permittedMaskedColumns,
+        array &$sensitiveColumns,
+        array &$visibleMeta,
+    ): void {
+        $forceOmit = static function (string $key) use (&$columnStrategies, &$omittedColumns, &$permittedMaskedColumns): void {
+            $columnStrategies[$key] = RedactionStrategy::Omit->value;
+
+            if (! in_array($key, $omittedColumns, true)) {
+                $omittedColumns[] = $key;
+            }
+
+            $permittedMaskedColumns = array_values(array_filter(
+                $permittedMaskedColumns,
+                static fn (string $k): bool => $k !== $key,
+            ));
+        };
+
+        foreach ($allColumnsByKey as $key => $col) {
+            if (! $col instanceof FormulaColumn) {
+                continue;
+            }
+
+            try {
+                $ast = $col->parsedAst();
+            } catch (Throwable) {
+                $forceOmit($key);
+
+                continue;
+            }
+
+            $hasHardBlockedDep = false;
+            $hasSensitiveDep = false;
+            $hasNonAllowDep = false;
+
+            foreach ($ast->referencedColumns as $refKey) {
+                $refCol = $allColumnsByKey[$refKey] ?? null;
+                $refStrategy = $this->resolveFormulaDependencyStrategy($refKey, $refCol, $profile, $columnStrategies);
+
+                $refIsVisible = isset($visibleByKey[$refKey]) && $refCol !== null && $refCol->isVisible($request);
+                $refIsExportable = $refCol !== null && $refCol->isExportable();
+                $refIsFormula = $refCol instanceof FormulaColumn;
+                $refIsMaskedCell = $refCol !== null && $refCol->getComponent() instanceof MaskedTextCell;
+                $refMaskedPermitted = $refIsMaskedCell && (
+                    $refCol->getComponent()->allowsExportUnmasked($request)
+                    || in_array($refKey, $permittedMaskedColumns, true)
+                );
+
+                if (
+                    $refCol === null
+                    || ! $refIsVisible
+                    || ! $refIsExportable
+                    || $refIsFormula
+                    || $refStrategy === RedactionStrategy::Omit->value
+                    || ($refIsMaskedCell && ! $refMaskedPermitted)
+                ) {
+                    $hasHardBlockedDep = true;
+                }
+
+                if (
+                    ($refCol !== null && $refCol->isSensitive())
+                    || $refIsMaskedCell
+                    || in_array($refKey, $sensitiveColumns, true)
+                ) {
+                    $hasSensitiveDep = true;
+                }
+
+                if ($refStrategy !== RedactionStrategy::Allow->value) {
+                    $hasNonAllowDep = true;
+                }
+            }
+
+            $profileRule = $profile?->getColumnRule($key);
+
+            if ($hasHardBlockedDep) {
+                if (! ($profileRule instanceof Closure)) {
+                    $forceOmit($key);
+
+                    continue;
+                }
+
+                if ($hasSensitiveDep && ! in_array($key, $sensitiveColumns, true)) {
+                    $sensitiveColumns[] = $key;
+                }
+
+                continue;
+            }
+
+            if ($hasSensitiveDep || $hasNonAllowDep) {
+                $currentStrategy = $columnStrategies[$key] ?? RedactionStrategy::Allow->value;
+
+                if ($currentStrategy === RedactionStrategy::Allow->value && $profileRule !== RedactionStrategy::Allow) {
+                    $forceOmit($key);
+
+                    continue;
+                }
+
+                if (
+                    $currentStrategy !== RedactionStrategy::Omit->value
+                    && ($hasSensitiveDep || ($currentStrategy === RedactionStrategy::Allow->value && $hasNonAllowDep))
+                ) {
+                    if (! in_array($key, $sensitiveColumns, true)) {
+                        $sensitiveColumns[] = $key;
+                    }
+
+                    if (isset($visibleMeta[$key])) {
+                        $visibleMeta[$key]['is_sensitive'] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * @param  Column<mixed>|null  $refCol
+     * @param  array<string, string>  $columnStrategies
+     */
+    private function resolveFormulaDependencyStrategy(
+        string $refKey,
+        ?Column $refCol,
+        ?ExportRedactionProfile $profile,
+        array $columnStrategies,
+    ): string {
+        if (isset($columnStrategies[$refKey])) {
+            return $columnStrategies[$refKey];
+        }
+
+        if ($refCol === null) {
+            return RedactionStrategy::Omit->value;
+        }
+
+        $childSheetKey = $refCol->getExportChildSheet()?->getKey();
+        $profileRule = $profile?->getColumnRule($refKey)
+            ?? ($childSheetKey !== null ? $profile?->getColumnRule($childSheetKey) : null);
+        $profileDefault = $refCol->isSensitive() ? $profile?->getDefaultForSensitive() : null;
+        $candidate = $profileRule ?? $profileDefault ?? $refCol->getExportRedaction();
+
+        if ($candidate instanceof Closure) {
+            return 'custom';
+        }
+
+        if ($candidate instanceof RedactionStrategy) {
+            return $candidate->value;
+        }
+
+        return $refCol->isSensitive()
+            ? RedactionStrategy::Mask->value
+            : RedactionStrategy::Allow->value;
     }
 
     /**
@@ -622,7 +811,7 @@ final class ExportGovernanceEvaluator
 
         if ($approval->triggersOnSensitiveColumns()) {
             foreach ($exportColumns as $column) {
-                if ($column->isSensitive()) {
+                if ($column->isSensitive() || in_array($column->getKey(), $plan->sensitiveColumns, true)) {
                     return true;
                 }
             }

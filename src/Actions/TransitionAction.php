@@ -9,12 +9,16 @@ use Closure;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+use Tabula\Approvals\MakerCheckerGuard;
 use Tabula\Enums\ActionVariant;
+use Tabula\Events\ApprovalBreakGlassUsed;
+use Tabula\Exceptions\ApprovalConflictException;
 use Tabula\Support\ScalarNormalizer;
 use UnitEnum;
 
 /**
- * State-machine transition action deriving per-row authorization and bulk cohort/eligibility guards from valid `from` states.
+ * State-machine transition action deriving per-row authorization, cohort/eligibility guards, and optional maker-checker checks.
  *
  * @template TRow of Model = Model
  *
@@ -41,6 +45,10 @@ class TransitionAction extends Action
 
     protected string $noteAttribute = '';
 
+    protected ?MakerCheckerGuard $makerChecker = null;
+
+    protected bool $autoMatchCohort = false;
+
     protected function setUp(): void
     {
         $this->variant = ActionVariant::Primary;
@@ -53,20 +61,55 @@ class TransitionAction extends Action
                     continue;
                 }
 
-                $model->forceFill([$this->transitionColumn => $this->toState]);
+                $runForModel = function () use ($model, $input, $request, $context): void {
+                    $locked = $this->makerChecker !== null
+                        ? ($model->newQuery()->where($model->getQualifiedKeyName(), $model->getKey())->lockForUpdate()->first() ?? $model)
+                        : $model;
 
-                if ($this->noteAttribute !== '' && array_key_exists($this->noteFieldName, $input)) {
-                    $model->forceFill([$this->noteAttribute => $input[$this->noteFieldName]]);
-                }
+                    if ($this->fromStates !== [] && ! $this->rowInFromStates($locked)) {
+                        throw ApprovalConflictException::stateConflict($locked);
+                    }
 
-                if ($this->beforeSaveCallback !== null) {
-                    ($this->beforeSaveCallback)($model, $input, $request, $context);
-                }
+                    if ($this->makerChecker !== null) {
+                        $mcResult = $this->makerChecker->evaluate($request, $locked);
+                        $breakGlass = $this->makerChecker->enforceOrConsumeBreakGlass($input, $mcResult);
 
-                $model->save();
+                        if ($breakGlass['used_break_glass']) {
+                            event(new ApprovalBreakGlassUsed(
+                                model: $locked,
+                                actor: $request->user(),
+                                reason: $breakGlass['reason'],
+                                violatedColumns: $mcResult->violatedColumns,
+                                actionKey: $this->key,
+                                ipAddress: $request->ip(),
+                            ));
+                        }
+                    }
 
-                if ($this->afterTransitionCallback !== null) {
-                    ($this->afterTransitionCallback)($model, $input, $request, $context);
+                    $locked->forceFill([$this->transitionColumn => $this->toState]);
+
+                    if ($this->noteAttribute !== '' && array_key_exists($this->noteFieldName, $input)) {
+                        $locked->forceFill([$this->noteAttribute => $input[$this->noteFieldName]]);
+                    }
+
+                    if ($this->beforeSaveCallback !== null) {
+                        ($this->beforeSaveCallback)($locked, $input, $request, $context);
+                    }
+
+                    $locked->save();
+                    $model->setRawAttributes($locked->getAttributes(), true);
+
+                    if ($this->afterTransitionCallback !== null) {
+                        ($this->afterTransitionCallback)($locked, $input, $request, $context);
+                    }
+                };
+
+                $conn = $model->getConnectionName();
+
+                if ($this->makerChecker !== null && DB::connection($conn)->transactionLevel() === 0) {
+                    DB::connection($conn)->transaction($runForModel);
+                } else {
+                    $runForModel();
                 }
             }
 
@@ -76,8 +119,15 @@ class TransitionAction extends Action
                     ->refreshTable();
             }
 
+            $first = $models->first();
+
+            if ($request->input('scope') === 'detail') {
+                return ActionResult::success("Updated to {$this->toState}.")
+                    ->refreshDetail();
+            }
+
             return ActionResult::success("Updated to {$this->toState}.")
-                ->refreshRow($models->first());
+                ->refreshRow($first);
         });
     }
 
@@ -106,6 +156,45 @@ class TransitionAction extends Action
         $this->toState = $this->normalizeStateValue($state);
 
         return $this;
+    }
+
+    public function makerChecker(?MakerCheckerGuard $guard): static
+    {
+        $this->makerChecker = $guard;
+
+        return $this;
+    }
+
+    public function preventSelfApproval(?string $creatorColumn = 'created_by', ?string $modifierColumn = null): static
+    {
+        $this->makerChecker = MakerCheckerGuard::make()
+            ->creatorColumn($creatorColumn)
+            ->modifierColumn($modifierColumn);
+
+        return $this;
+    }
+
+    public function getMakerChecker(): ?MakerCheckerGuard
+    {
+        return $this->makerChecker;
+    }
+
+    public function matchSelectedBy(array|Closure $columns, ?string $reason = null): static
+    {
+        $this->autoMatchCohort = false;
+
+        return parent::matchSelectedBy($columns, $reason);
+    }
+
+    public function allowPartialFailures(bool $enabled = true): static
+    {
+        if ($enabled && $this->autoMatchCohort) {
+            $this->matchColumns = [];
+            $this->matchReason = null;
+            $this->autoMatchCohort = false;
+        }
+
+        return parent::allowPartialFailures($enabled);
     }
 
     public function note(
@@ -146,17 +235,68 @@ class TransitionAction extends Action
         return $this;
     }
 
+    /**
+     * @return list<ActionField>
+     */
+    public function getFields(): array
+    {
+        return $this->appendBreakGlassFields($this->fields, $this->makerChecker);
+    }
+
     public function isAuthorized(Request $request, mixed $row = null): bool
     {
         if (! parent::isAuthorized($request, $row)) {
             return false;
         }
 
-        if ($row !== null && $this->fromStates !== []) {
-            return $this->rowInFromStates($row);
+        if ($row !== null && $this->fromStates !== [] && ! $this->rowInFromStates($row)) {
+            return false;
+        }
+
+        if ($row !== null && $this->makerChecker !== null) {
+            $mcResult = $this->makerChecker->evaluate($request, $row);
+
+            if (! $mcResult->allowed && ! $mcResult->canBreakGlass) {
+                return false;
+            }
         }
 
         return true;
+    }
+
+    public function resolveDisabledReason(mixed $row, Request $request): ?string
+    {
+        $custom = parent::resolveDisabledReason($row, $request);
+
+        if ($this->disabledReasonResolver !== null && $custom !== null) {
+            return $custom;
+        }
+
+        if ($row !== null && $this->makerChecker !== null) {
+            $mcResult = $this->makerChecker->evaluate($request, $row);
+
+            if (! $mcResult->allowed && ! $mcResult->canBreakGlass) {
+                return $mcResult->reason ?? trans('tabula::tabula.approvals.maker_checker_denied');
+            }
+        }
+
+        return $custom;
+    }
+
+    public function resolveRowFailureReason(mixed $row, Request $request): array
+    {
+        if ($row !== null && $this->makerChecker !== null) {
+            $mcResult = $this->makerChecker->evaluate($request, $row);
+
+            if (! $mcResult->allowed && ! $mcResult->canBreakGlass) {
+                return [
+                    'code' => 'maker_checker_violation',
+                    'message' => $mcResult->reason ?? trans('tabula::tabula.approvals.maker_checker_denied'),
+                ];
+            }
+        }
+
+        return parent::resolveRowFailureReason($row, $request);
     }
 
     protected function syncStateConstraints(): void
@@ -170,8 +310,10 @@ class TransitionAction extends Action
                 sprintf('Only records with %s in [%s] are eligible.', $col, implode(', ', $from)),
             );
 
-            if (count($this->fromStates) === 1) {
-                $this->matchSelectedBy([$this->transitionColumn], "All selected records must share the same {$this->transitionColumn}.");
+            if (count($this->fromStates) === 1 && ! $this->allowsPartialFailures() && (! $this->hasCohortConstraint() || $this->autoMatchCohort)) {
+                $this->matchColumns = [$this->transitionColumn];
+                $this->matchReason = "All selected records must share the same {$this->transitionColumn}.";
+                $this->autoMatchCohort = true;
             }
         }
     }
@@ -179,6 +321,46 @@ class TransitionAction extends Action
     protected function rowInFromStates(mixed $row): bool
     {
         return $this->rowMatchesFromStates($row, $this->transitionColumn, $this->fromStates);
+    }
+
+    /**
+     * @param  list<ActionField>  $baseFields
+     * @return list<ActionField>
+     */
+    protected function appendBreakGlassFields(
+        array $baseFields,
+        ?MakerCheckerGuard $guard,
+        ?bool $requireReasonOverride = null,
+        ?int $minReasonLengthOverride = null,
+    ): array {
+        if ($guard === null || ! $guard->hasBreakGlass()) {
+            return $baseFields;
+        }
+
+        foreach ($baseFields as $existing) {
+            if ($existing->getName() === 'break_glass') {
+                return $baseFields;
+            }
+        }
+
+        $checkbox = ActionField::checkbox('break_glass', 'Break-glass Override')
+            ->default(false);
+
+        $reason = ActionField::textarea('break_glass_reason', 'Break-glass Justification')
+            ->visibleWhen('break_glass', 'truthy');
+
+        $requireReason = $requireReasonOverride ?? $guard->requiresBreakGlassReason();
+        $minLen = max(1, $minReasonLengthOverride ?? $guard->getMinBreakGlassReasonLength());
+
+        if ($requireReason) {
+            $reason->requiredWhen('break_glass', 'truthy')
+                ->min($minLen)
+                ->rules(['string', "min:{$minLen}", 'max:500']);
+        } else {
+            $reason->rules(['nullable', 'string', 'max:500']);
+        }
+
+        return [...$baseFields, $checkbox, $reason];
     }
 
     /**

@@ -44,6 +44,7 @@ final class DoctorCommand extends Command
         'tabula:badge',
         'tabula:enum',
         'tabula:status-dot',
+        'tabula:approval-status',
         'tabula:tag-list',
         'tabula:editable-text',
         'tabula:editable-number',
@@ -65,6 +66,8 @@ final class DoctorCommand extends Command
         'tabula:view-calendar',
         'tabula:view-timeline',
         'tabula:view-map',
+        'tabula:view-gantt',
+        'tabula:view-tree',
     ];
 
     protected $signature = 'tabula:doctor

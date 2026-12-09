@@ -28,6 +28,7 @@ final class TableSubTableController
         private readonly TableFilterOptionsController $filterOptionsController,
         private readonly TableRowDetailController $rowDetailController,
         private readonly ?TableLockController $lockController = null,
+        private readonly ?TableTreeChildrenController $treeChildrenController = null,
     ) {}
 
     public function get(Request $request): Response
@@ -43,6 +44,11 @@ final class TableSubTableController
     public function action(Request $request): Response
     {
         return $this->dispatch($request, fn (AbstractTable $table): Response => $this->actionController->handleStoreForTable($table, $request));
+    }
+
+    public function actionPreview(Request $request): Response
+    {
+        return $this->dispatch($request, fn (AbstractTable $table): Response => $this->actionController->handlePreviewForTable($table, $request));
     }
 
     public function actionModal(Request $request): Response
@@ -125,6 +131,18 @@ final class TableSubTableController
     public function rowDetails(Request $request): Response
     {
         return $this->dispatch($request, fn (AbstractTable $table): JsonResponse => $this->rowDetailController->handleForTable($table, $request));
+    }
+
+    public function treeChildren(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            function (AbstractTable $table) use ($request): JsonResponse {
+                $controller = $this->treeChildrenController ?? app(TableTreeChildrenController::class);
+
+                return $controller->handleForTable($table, $request);
+            },
+        );
     }
 
     public function lockRelease(Request $request): Response

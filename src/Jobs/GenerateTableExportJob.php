@@ -19,6 +19,7 @@ use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
+use SplQueue;
 use Tabula\AbstractTable;
 use Tabula\Automations\Channels\MailDeliveryChannel;
 use Tabula\Automations\Channels\NotificationDeliveryChannel;
@@ -38,9 +39,9 @@ use Tabula\Exports\ExportRunner;
 use Tabula\Exports\ExportStatusManager;
 use Tabula\Exports\Governance\ExportAuditContext;
 use Tabula\Exports\Governance\ExportAuditLogger;
-use Tabula\Exports\Governance\ExportGovernanceEvaluator;
 use Tabula\Exports\Governance\ExportQuotaManager;
 use Tabula\Exports\Governance\ExportRedactionPlan;
+use Tabula\Exports\Governance\ScheduledExportGovernance;
 use Tabula\Exports\ScheduledExport;
 use Tabula\Exports\ScheduledExportManager;
 use Tabula\Exports\ScheduledExportRecord;
@@ -66,12 +67,17 @@ final class GenerateTableExportJob implements ShouldQueue
     use InteractsWithQueue;
     use Queueable;
 
+    private ?ExportAuditContext $resolvedAuditContext = null;
+
+    private bool $quotaReservedInJob = false;
+
     /**
      * @param  list<string>  $columnKeys
      * @param  list<string|int>  $rawIds
      * @param  list<string|int>  $excludedIds
      * @param  list<list<scalar|null>>  $metadataHeader
      * @param  list<string>  $deliveryRecipients
+     * @param  list<array<string, mixed>>  $formattingRules
      */
     public function __construct(
         public readonly string $exportId,
@@ -102,6 +108,7 @@ final class GenerateTableExportJob implements ShouldQueue
         public readonly ?string $scheduleRecordId = null,
         public readonly ?string $deliveryChannel = null,
         public readonly ?string $xlsxLayout = null,
+        public readonly array $formattingRules = [],
     ) {}
 
     public function handle(
@@ -118,6 +125,8 @@ final class GenerateTableExportJob implements ShouldQueue
         $scheduleRecord = null;
         $scheduleConfig = null;
         $scheduleOwner = null;
+        $this->resolvedAuditContext = $this->auditContext;
+        $this->quotaReservedInJob = false;
         $container = Container::getInstance();
 
         try {
@@ -135,6 +144,8 @@ final class GenerateTableExportJob implements ShouldQueue
                         'status' => 'failed',
                         'error' => 'schedule_missing',
                     ]);
+                    $this->releaseQuota();
+                    $this->updateAuditStatus(['status' => 'failed']);
 
                     return;
                 }
@@ -159,6 +170,8 @@ final class GenerateTableExportJob implements ShouldQueue
                         'status' => 'failed',
                         'error' => $reason,
                     ]);
+                    $this->releaseQuota();
+                    $this->updateAuditStatus(['status' => 'failed']);
 
                     if ($container->bound('events')) {
                         $container->make('events')->dispatch(new ScheduledExportAutoPaused(
@@ -234,34 +247,63 @@ final class GenerateTableExportJob implements ShouldQueue
                 $state = $validator->validateQueryStateArray($table, $config, $sanitizedState, $request);
             }
 
-            $exportColumns = ExportRunner::resolveColumns(
-                $builder,
-                $config,
-                $request,
-                $this->columnKeys !== [] ? $this->columnKeys : null,
-                $exportConfig,
-                strict: false,
-                redactionPlan: $this->redactionPlan,
-            );
-
-            if ($this->scheduleRecordId !== null && $exportColumns === []) {
-                throw new RuntimeException('No exportable columns remain for scheduled export.');
-            }
-
-            $queryContext = ExportRunner::buildQueryContext($table, $config, $state, $request, $builder);
+            $isScheduledExport = $this->scheduleRecordId !== null || $this->isScheduled;
             $requestedLayout = $this->xlsxLayout !== null && $this->xlsxLayout !== ''
                 ? XlsxMultiSelectMode::tryFrom($this->xlsxLayout)
                 : null;
 
-            $redactionProfile = null;
+            $gov = ScheduledExportGovernance::evaluateAndReserve(
+                table: $table,
+                config: $config,
+                exportConfig: $exportConfig,
+                builder: $builder,
+                state: $state,
+                request: $request,
+                exportId: $this->exportId,
+                format: $this->format,
+                scope: $this->scope,
+                requestedColumns: $this->columnKeys,
+                reasonNote: $scheduleRecord !== null
+                    ? "Scheduled export [{$scheduleRecord->name}] ({$scheduleRecord->id})"
+                    : ($this->isScheduled && $this->scheduleKey !== null ? "Scheduled export [{$this->scheduleKey}]" : null),
+                emptyColumnsMode: ScheduledExportGovernance::EMPTY_COLUMNS_RUNTIME,
+                executionContext: $this->executionContext,
+                preferredTenantScope: $this->executionContext->tenantScope,
+                isScheduled: $isScheduledExport,
+                skipEvaluationWhenPlanPreResolved: true,
+                preResolvedRedactionPlan: $this->redactionPlan,
+                existingAuditContext: $this->auditContext,
+                rawIds: $this->rawIds,
+                excludedIds: $this->excludedIds,
+                xlsxLayout: $requestedLayout,
+                mode: $this->isScheduled ? 'scheduled' : 'queued',
+                reasonCode: $this->isScheduled ? 'scheduled_export' : null,
+                engine: $engine,
+                container: $container,
+            );
 
-            if ($this->redactionPlan !== null && $this->redactionPlan->profileName !== null) {
-                $evaluator = $container->bound(ExportGovernanceEvaluator::class)
-                    ? $container->make(ExportGovernanceEvaluator::class)
-                    : new ExportGovernanceEvaluator;
-                $governance = $evaluator->resolveConfig($exportConfig, $table);
-                $redactionProfile = $governance?->getRedactionProfile($this->redactionPlan->profileName);
+            $this->quotaReservedInJob = $gov->quotaReserved;
+            $this->resolvedAuditContext = $gov->auditContext ?? $this->resolvedAuditContext;
+            $governance = $gov->governance;
+            $effectiveRedactionPlan = $gov->redactionPlan;
+            $effectiveAuditContext = $gov->auditContext;
+            $exportColumns = $gov->resolvedColumns;
+
+            if ($this->redactionPlan === null && $this->auditContext === null && $effectiveAuditContext !== null) {
+                ScheduledExportGovernance::recordAuditAndRequestedEvent(
+                    table: $table,
+                    exportId: $this->exportId,
+                    format: $this->format,
+                    scope: $this->scope,
+                    request: $request,
+                    auditContext: $effectiveAuditContext,
+                    governance: $governance,
+                    mode: $this->isScheduled ? 'scheduled' : 'queued',
+                    container: $container,
+                );
             }
+
+            $queryContext = $gov->queryContext ?? ExportRunner::buildQueryContext($table, $config, $state, $request, $builder);
 
             $processed = 0;
             $onChunkProcessed = function (int $chunkCount) use ($statusManager, &$processed): void {
@@ -273,33 +315,57 @@ final class GenerateTableExportJob implements ShouldQueue
             };
 
             $customDataSource = $table->dataSource();
-            $activeChildSheets = strtolower($this->format) === 'xlsx'
-                ? ExportRunner::collectActiveChildSheets(
-                    $exportConfig,
-                    $exportColumns,
-                    $request,
-                    $requestedLayout,
-                    $this->redactionPlan,
-                    $table,
-                    $config,
-                    $builder->columns(),
-                )
-                : [];
+            $isXlsx = strtolower($this->format) === 'xlsx';
+            $query = null;
 
-            $query = $customDataSource === null
-                ? ExportRunner::buildEloquentExportQuery(
+            if ($customDataSource === null) {
+                if ($gov->query !== null) {
+                    $query = $gov->query;
+                } else {
+                    $activeChildSheets = $isXlsx
+                        ? ExportRunner::collectActiveChildSheets(
+                            $exportConfig,
+                            $exportColumns,
+                            $request,
+                            $requestedLayout,
+                            $effectiveRedactionPlan,
+                            $table,
+                            $config,
+                            $builder->columns(),
+                        )
+                        : [];
+
+                    $query = ExportRunner::buildEloquentExportQuery(
+                        $table,
+                        $config,
+                        $queryContext,
+                        $engine,
+                        $exportColumns,
+                        $this->scope,
+                        $this->rawIds,
+                        $this->excludedIds,
+                        $activeChildSheets,
+                        $request,
+                    );
+                }
+            }
+
+            $redactionProfile = ($governance !== null && $effectiveRedactionPlan !== null && $effectiveRedactionPlan->profileName !== null)
+                ? $governance->getRedactionProfile($effectiveRedactionPlan->profileName)
+                : null;
+            $formattingContext = ($isXlsx && $this->formattingRules !== [])
+                ? ExportRunner::buildFormattingContext(
                     $table,
                     $config,
-                    $queryContext,
-                    $engine,
-                    $exportColumns,
-                    $this->scope,
-                    $this->rawIds,
-                    $this->excludedIds,
-                    $activeChildSheets,
+                    $builder,
+                    $state,
                     $request,
+                    $this->formattingRules,
+                    $effectiveRedactionPlan,
+                    $exportColumns,
                 )
                 : null;
+            $formattingRowBuffer = $formattingContext !== null ? new SplQueue : null;
 
             $prepared = ExportRunner::prepareWorkbookExport(
                 table: $table,
@@ -321,8 +387,11 @@ final class GenerateTableExportJob implements ShouldQueue
                 password: $this->password,
                 sanitizeFormulas: $this->sanitizeFormulas,
                 onChunkProcessed: $onChunkProcessed,
-                redactionPlan: $this->redactionPlan,
+                redactionPlan: $effectiveRedactionPlan,
                 redactionProfile: $redactionProfile,
+                formattingContext: $formattingContext,
+                formattingRowBuffer: $formattingRowBuffer,
+                builder: $builder,
             );
 
             $headers = $prepared['headers'];
@@ -413,7 +482,7 @@ final class GenerateTableExportJob implements ShouldQueue
                     rowCount: $processed,
                     downloadUrl: $downloadUrl,
                     user: $request->user(),
-                    audit: $this->auditContext,
+                    audit: $effectiveAuditContext,
                 ));
             }
 
@@ -454,7 +523,7 @@ final class GenerateTableExportJob implements ShouldQueue
                     format: $this->format,
                     error: $e->getMessage(),
                     user: $request?->user(),
-                    audit: $this->auditContext,
+                    audit: $this->resolvedAuditContext ?? $this->auditContext,
                 ));
             }
 
@@ -582,28 +651,32 @@ final class GenerateTableExportJob implements ShouldQueue
 
     private function commitQuota(int $processed): void
     {
-        if ($this->auditContext === null) {
+        $effectiveAudit = $this->resolvedAuditContext ?? $this->auditContext;
+
+        if (! $this->quotaReservedInJob && $effectiveAudit === null) {
             return;
         }
 
         $container = Container::getInstance();
-
-        if ($container->bound(ExportQuotaManager::class)) {
-            $container->make(ExportQuotaManager::class)->commit($this->exportId, $processed);
-        }
+        $manager = $container->bound(ExportQuotaManager::class)
+            ? $container->make(ExportQuotaManager::class)
+            : new ExportQuotaManager;
+        $manager->commit($this->exportId, $processed);
     }
 
     private function releaseQuota(): void
     {
-        if ($this->auditContext === null) {
+        $effectiveAudit = $this->resolvedAuditContext ?? $this->auditContext;
+
+        if (! $this->quotaReservedInJob && $effectiveAudit === null) {
             return;
         }
 
         $container = Container::getInstance();
-
-        if ($container->bound(ExportQuotaManager::class)) {
-            $container->make(ExportQuotaManager::class)->release($this->exportId);
-        }
+        $manager = $container->bound(ExportQuotaManager::class)
+            ? $container->make(ExportQuotaManager::class)
+            : new ExportQuotaManager;
+        $manager->release($this->exportId);
     }
 
     /**
@@ -611,15 +684,17 @@ final class GenerateTableExportJob implements ShouldQueue
      */
     private function updateAuditStatus(array $attributes): void
     {
-        if ($this->auditContext === null) {
+        $effectiveAudit = $this->resolvedAuditContext ?? $this->auditContext;
+
+        if ($effectiveAudit === null) {
             return;
         }
 
         $container = Container::getInstance();
-
-        if ($container->bound(ExportAuditLogger::class)) {
-            $container->make(ExportAuditLogger::class)->updateStatus($this->exportId, $attributes, $this->auditContext->auditStore);
-        }
+        $logger = $container->bound(ExportAuditLogger::class)
+            ? $container->make(ExportAuditLogger::class)
+            : new ExportAuditLogger;
+        $logger->updateStatus($this->exportId, $attributes, $effectiveAudit->auditStore);
     }
 
     private function resolveExportDisk(): string

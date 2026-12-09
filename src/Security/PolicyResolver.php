@@ -28,7 +28,9 @@ use Tabula\Exports\ScheduledReportConfig;
 use Tabula\Imports\ImportConfig;
 use Tabula\TableConfig;
 use Tabula\Views\Modes\CalendarView;
+use Tabula\Views\Modes\GanttView;
 use Tabula\Views\Modes\KanbanView;
+use Tabula\Views\Modes\TreeGridView;
 use Throwable;
 use WeakMap;
 
@@ -139,6 +141,51 @@ final class PolicyResolver
         }
 
         return self::allows($request, $config, $table, $ability, $row);
+    }
+
+    public static function hasRowScopedActionPolicy(
+        Action $action,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if ($action->hasExplicitAuthorize() || ! $config->usesPolicy()) {
+            return false;
+        }
+
+        $ability = $action->getPolicyAbility();
+
+        if ($ability === null) {
+            return false;
+        }
+
+        [$modelClass, $failed] = self::resolveModelClass($table);
+
+        if ($failed) {
+            return false;
+        }
+
+        $policy = self::resolvePolicyInstance($request, $config, $modelClass);
+
+        if ($policy !== null) {
+            if (self::resolvePolicyBeforeMeta($policy::class)['exists']) {
+                $before = self::invokePolicyBefore($policy, $request->user(), $ability);
+
+                if (is_bool($before)) {
+                    return false;
+                }
+            }
+
+            $meta = self::resolvePolicyMethodMeta($policy::class, $ability);
+
+            if ($meta['exists']) {
+                return $meta['paramCount'] >= 2;
+            }
+
+            return Gate::has($ability);
+        }
+
+        return Gate::has($ability);
     }
 
     /**
@@ -536,6 +583,189 @@ final class PolicyResolver
         }
 
         if ($view->hasExplicitAuthorizeReschedule() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        return self::allows($request, $config, $table, 'update', $row);
+    }
+
+    public static function authorizeTreeReparentForSchema(
+        TreeGridView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if (! $view->isReparentable() || ! $view->isAuthorized($request)) {
+            return false;
+        }
+
+        if (! $view->isReparentAuthorized($request)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeReparent() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        return self::allowsSchemaLevel($request, $config, $table, 'update');
+    }
+
+    public static function authorizeTreeReparentForRow(
+        TreeGridView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $source,
+    ): bool {
+        if (! $view->isReparentable()) {
+            return false;
+        }
+
+        if (! $view->isReparentAuthorizedForRow($request, $source)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeReparent() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        return self::allows($request, $config, $table, 'update', $source);
+    }
+
+    public static function authorizeTreeReparent(
+        TreeGridView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $source,
+        mixed $targetParent = null,
+    ): bool {
+        if (! $view->isReparentable()) {
+            return false;
+        }
+
+        if (! $view->isReparentAuthorized($request, $source, $targetParent)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeReparent() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        if (! self::allows($request, $config, $table, 'update', $source)) {
+            return false;
+        }
+
+        if ($targetParent !== null) {
+            $targetAbility = $view->requiresTargetUpdatePolicy() ? 'update' : 'view';
+
+            if (! self::allows($request, $config, $table, $targetAbility, $targetParent)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static function authorizeGanttRescheduleForSchema(
+        GanttView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if (! $view->isRescheduleAuthorized($request)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeReschedule() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        return self::allowsSchemaLevel($request, $config, $table, 'update');
+    }
+
+    public static function authorizeGanttReschedule(
+        GanttView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $row,
+    ): bool {
+        if (! $view->isRescheduleAuthorized($request, $row)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeReschedule() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        return self::allows($request, $config, $table, 'update', $row);
+    }
+
+    public static function authorizeGanttResizeForSchema(
+        GanttView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if (! $view->isResizeAuthorized($request)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeResize() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        return self::allowsSchemaLevel($request, $config, $table, 'update');
+    }
+
+    public static function authorizeGanttResize(
+        GanttView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $row,
+    ): bool {
+        if (! $view->isResizeAuthorized($request, $row)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeResize() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        return self::allows($request, $config, $table, 'update', $row);
+    }
+
+    public static function authorizeGanttReassignForSchema(
+        GanttView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if (! $view->isReassignAuthorized($request)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeReassign() || ! $config->usesPolicy()) {
+            return true;
+        }
+
+        return self::allowsSchemaLevel($request, $config, $table, 'update');
+    }
+
+    public static function authorizeGanttReassign(
+        GanttView $view,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $row,
+    ): bool {
+        if (! $view->isReassignAuthorized($request, $row)) {
+            return false;
+        }
+
+        if ($view->hasExplicitAuthorizeReassign() || ! $config->usesPolicy()) {
             return true;
         }
 

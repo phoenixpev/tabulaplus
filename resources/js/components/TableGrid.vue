@@ -43,7 +43,16 @@ import {
     type PinnedSection,
 } from '../utils/gridPinning'
 import { getFilterSlotNames } from '../utils/slots'
-import { CELL_TONE_CLASSES, getSkeletonBarWidthClass } from '../utils/styles'
+import {
+    CELL_TONE_CLASSES,
+    getSkeletonBarWidthClass,
+    resolveCellFormattingPresentation,
+    resolveFormattingBadgeClasses,
+    resolveFormattingDotClasses,
+    resolveFormattingRowBorderStartClass,
+    resolveFormattingSurfaceClasses,
+} from '../utils/styles'
+import type { ResolvedFormattingStyle } from '../utils/conditionalFormatting'
 import { useOutsideDismiss } from '../composables/useOutsideDismiss'
 import { useVirtualMeasurement } from '../composables/useVirtualMeasurement'
 import {
@@ -89,6 +98,7 @@ import {
     getVisibleRowActions as filterVisibleRowActions,
     handleRowSurfaceClick,
     openRowDetail,
+    resolveRowActionDisabledReason,
     resolveRowActionLabel,
 } from './rowHelpers'
 
@@ -111,6 +121,7 @@ const {
 const emit = defineEmits<{
     'row-click': [row: TableRow<TCells>, event: MouseEvent]
     'row-contextmenu': [row: TableRow<TCells>, event: MouseEvent]
+    'open-formatting': [targetColumn: string]
 }>()
 
 const slots = defineSlots<{
@@ -157,11 +168,13 @@ const gripIcon = computed(() => resolveIcon('grip', plugin.icons))
 const arrowUpIcon = computed(() => resolveIcon('arrowUp', plugin.icons))
 const arrowDownIcon = computed(() => resolveIcon('arrowDown', plugin.icons))
 const lockIcon = computed(() => resolveIcon('lock', plugin.icons))
+const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 
 const isMinimal = computed(() => isMinimalTheme(tableController.schema.value))
 
 const openRowGroupKey = shallowRef<string | null>(null)
 const openRowActionsMenuKey = shallowRef<string | null>(null)
+const openColMenuKey = shallowRef<string | null>(null)
 const collapsedGroupKeys = shallowRef<ReadonlySet<string>>(new Set())
 const draggedRowKey = shallowRef<string | null>(null)
 const draggedColumnKey = shallowRef<string | null>(null)
@@ -2466,6 +2479,7 @@ interface ColumnRenderMeta {
     component: Component | null
     leafStyle: Record<string, string> | undefined
     pinEdge: 'start' | 'end' | undefined
+    isPinned: boolean
     alignClass: string
     theadPinClass: string
     theadFilterPinClass: string
@@ -2483,6 +2497,7 @@ const columnRenderMeta = computed<Map<string, ColumnRenderMeta>>(() => {
             component: tableController.resolveCellComponent(schema),
             leafStyle: getLeafCellStyle(col),
             pinEdge: getPinEdgeAttr(col),
+            isPinned: col.getIsPinned() !== false,
             alignClass: alignmentClass(col.columnDef.meta?.align),
             theadPinClass: col.getIsPinned() ? getPinnedClass(col, 'thead') : 'relative',
             theadFilterPinClass: getPinnedClass(col, 'thead-filter'),
@@ -2497,10 +2512,23 @@ const columnRenderMeta = computed<Map<string, ColumnRenderMeta>>(() => {
 interface UtilityRenderMeta {
     leadingStyles: Record<LeadingUtilKey, Record<string, string> | undefined>
     leadingPinClasses: Record<PinnedSection, Record<LeadingUtilKey, string>>
+    isLeadingPinned: Record<LeadingUtilKey, boolean>
     rowActionsStyle: Record<string, string> | undefined
     rowActionsPinClasses: Record<PinnedSection, string>
+    isRowActionsPinned: boolean
     rowActionsTbodyMenuOpenPinClass: string
 }
+
+type RowFirstCellKind = 'reorder' | 'rowPinning' | 'selection' | 'expanding' | 'data' | 'rowActions'
+
+const firstVisibleRowCellKind = computed<RowFirstCellKind>(() => {
+    if (reorderEnabled.value) return 'reorder'
+    if (rowPinningEnabled.value) return 'rowPinning'
+    if (selectionEnabled.value) return 'selection'
+    if (expandingEnabled.value) return 'expanding'
+    if (visibleLeafColumns.value.length > 0) return 'data'
+    return 'rowActions'
+})
 
 const utilityRenderMeta = computed<UtilityRenderMeta>(() => {
     const buildLeadingPinClasses = (section: PinnedSection): Record<LeadingUtilKey, string> => ({
@@ -2509,6 +2537,8 @@ const utilityRenderMeta = computed<UtilityRenderMeta>(() => {
         selection: getLeadingUtilityPinnedClass('selection', section),
         expanding: getLeadingUtilityPinnedClass('expanding', section),
     })
+    const tbodyLeadingPinClasses = buildLeadingPinClasses('tbody')
+    const tbodyRowActionsPinClass = getRowActionsPinnedClass('tbody')
     return {
         leadingStyles: {
             reorder: getLeadingUtilityStyle('reorder'),
@@ -2520,17 +2550,24 @@ const utilityRenderMeta = computed<UtilityRenderMeta>(() => {
             thead: buildLeadingPinClasses('thead'),
             'thead-filter': buildLeadingPinClasses('thead-filter'),
             'tbody-group': buildLeadingPinClasses('tbody-group'),
-            tbody: buildLeadingPinClasses('tbody'),
+            tbody: tbodyLeadingPinClasses,
             tfoot: buildLeadingPinClasses('tfoot'),
+        },
+        isLeadingPinned: {
+            reorder: tbodyLeadingPinClasses.reorder !== '',
+            rowPinning: tbodyLeadingPinClasses.rowPinning !== '',
+            selection: tbodyLeadingPinClasses.selection !== '',
+            expanding: tbodyLeadingPinClasses.expanding !== '',
         },
         rowActionsStyle: getRowActionsStyle(),
         rowActionsPinClasses: {
             thead: getRowActionsPinnedClass('thead'),
             'thead-filter': getRowActionsPinnedClass('thead-filter'),
             'tbody-group': getRowActionsPinnedClass('tbody-group'),
-            tbody: getRowActionsPinnedClass('tbody'),
+            tbody: tbodyRowActionsPinClass,
             tfoot: getRowActionsPinnedClass('tfoot'),
         },
+        isRowActionsPinned: tbodyRowActionsPinClass !== '',
         rowActionsTbodyMenuOpenPinClass: getRowActionsPinnedClass('tbody', true),
     }
 })
@@ -2552,6 +2589,248 @@ function getRowFlashType(rowKey: string): 'added' | 'updated' | undefined {
 function getCellToneClass(row: TableRow<TCells>, columnKey: string): string {
     const tone = row._cell_meta?.[columnKey]?.tone
     return tone ? CELL_TONE_CLASSES[tone] ?? '' : ''
+}
+
+function getRowFormatting(rowKey: string): ResolvedFormattingStyle | null {
+    return tableController.evaluatedFormatting.value.get(rowKey)?.row ?? null
+}
+
+const hasAnyEvaluatedFormatting = computed<boolean>(
+    () => tableController.evaluatedFormatting.value.size > 0,
+)
+
+function getRowFormatRulesAttr(rowKey: string): string | undefined {
+    if (!hasAnyEvaluatedFormatting.value) {
+        return undefined
+    }
+    const matched = getRowFormatting(rowKey)?.matchedRuleIds
+    return matched && matched.length > 0 ? matched.join(',') : undefined
+}
+
+function getRowSurfaceClass(
+    row: TableRow<TCells>,
+    sectionType: RenderedRowSection['sectionType'],
+): string {
+    const isTopOrBottom = sectionType === 'top' || sectionType === 'bottom'
+    const rowFmt = hasAnyEvaluatedFormatting.value ? getRowFormatting(row._key) : null
+    if (rowFmt !== null) {
+        // Under border-separate, <tr> ignores borders; border_start renders on the row's first visible cell.
+        // Top/bottom sticky rows keep opaque bg-tabula-surface on <tr> and apply row tint on <td>s.
+        return resolveFormattingSurfaceClasses(rowFmt, 'row', {
+            includeBorderStart: false,
+            includeBackground: !isTopOrBottom,
+        })
+    }
+    if (isTopOrBottom) {
+        return row._tone === 'muted' ? ROW_TONE_CLASSES.muted : ''
+    }
+    return getRowToneClass(row)
+}
+
+function getRowBackgroundLayerClass(row: TableRow<TCells>): string {
+    const rowFmt = hasAnyEvaluatedFormatting.value ? getRowFormatting(row._key) : null
+    if (rowFmt !== null) {
+        return resolveFormattingSurfaceClasses(rowFmt, 'row', {
+            includeBorderStart: false,
+            includeTypography: false,
+        })
+    }
+    if (row._tone && row._tone !== 'muted') {
+        return ROW_TONE_CLASSES[row._tone] ?? ''
+    }
+    return ''
+}
+
+function getRowBorderStartClass(row: TableRow<TCells>): string {
+    if (!hasAnyEvaluatedFormatting.value) {
+        return ''
+    }
+    const rowFmt = getRowFormatting(row._key)
+    return rowFmt !== null ? resolveFormattingRowBorderStartClass(rowFmt) : ''
+}
+
+function getPinnedRowFormatLayerClass(
+    row: TableRow<TCells>,
+    isPinned: boolean,
+    isFirstVisible: boolean,
+): string {
+    if (!isPinned || (!hasAnyEvaluatedFormatting.value && !row._tone)) {
+        return ''
+    }
+    const bgClass = getRowBackgroundLayerClass(row)
+    const borderClass = isFirstVisible ? getRowBorderStartClass(row) : ''
+    if (bgClass && borderClass) {
+        return `${bgClass} ${borderClass}`
+    }
+    return bgClass || borderClass
+}
+
+function getUnpinnedUtilityRowFormatClass(
+    row: TableRow<TCells>,
+    sectionType: RenderedRowSection['sectionType'],
+    isPinned: boolean,
+    isFirstVisible: boolean,
+): string {
+    if (isPinned || (!hasAnyEvaluatedFormatting.value && !row._tone)) {
+        return ''
+    }
+    const bgClass =
+        sectionType === 'top' || sectionType === 'bottom'
+            ? getRowBackgroundLayerClass(row)
+            : ''
+    const borderClass = isFirstVisible ? getRowBorderStartClass(row) : ''
+    if (bgClass && borderClass) {
+        return `${bgClass} ${borderClass}`
+    }
+    return bgClass || borderClass
+}
+
+function getCellFormatting(rowKey: string, columnKey: string): ResolvedFormattingStyle | null {
+    return tableController.evaluatedFormatting.value.get(rowKey)?.cells.get(columnKey) ?? null
+}
+
+function getCellFormatRulesAttr(rowKey: string, columnKey: string): string | undefined {
+    if (!hasAnyEvaluatedFormatting.value) {
+        return undefined
+    }
+    const matched = getCellFormatting(rowKey, columnKey)?.matchedRuleIds
+    return matched && matched.length > 0 ? matched.join(',') : undefined
+}
+
+function getCellSurfaceClass(row: TableRow<TCells>, columnKey: string): string {
+    const cellFmt = hasAnyEvaluatedFormatting.value ? getCellFormatting(row._key, columnKey) : null
+    if (cellFmt !== null) {
+        return resolveFormattingSurfaceClasses(cellFmt, 'cell')
+    }
+    return getCellToneClass(row, columnKey)
+}
+
+function getUnpinnedDataCellFormattingClass(
+    row: TableRow<TCells>,
+    columnKey: string,
+    sectionType: RenderedRowSection['sectionType'],
+    isPinned: boolean,
+    isFirstVisible: boolean,
+): string {
+    if (isPinned) {
+        return ''
+    }
+    const hasFormatting = hasAnyEvaluatedFormatting.value
+    const phpCellTone = row._cell_meta?.[columnKey]?.tone
+    if (!hasFormatting && !phpCellTone && !row._tone) {
+        return ''
+    }
+    const cellFmt = hasFormatting ? getCellFormatting(row._key, columnKey) : null
+    const cellSurface = getCellSurfaceClass(row, columnKey)
+    const hasCellColor =
+        (cellFmt !== null && (cellFmt.tone !== null || cellFmt.palette !== null)) ||
+        Boolean(phpCellTone && phpCellTone !== 'neutral')
+    const hasCellBorderStart =
+        cellFmt !== null && cellFmt.emphasis === 'border_start' && hasCellColor
+
+    const parts: string[] = []
+    if (cellSurface) {
+        parts.push(cellSurface)
+    }
+    if ((sectionType === 'top' || sectionType === 'bottom') && !hasCellColor) {
+        const rowBg = getRowBackgroundLayerClass(row)
+        if (rowBg) {
+            parts.push(rowBg)
+        }
+    }
+    if (isFirstVisible && !hasCellBorderStart) {
+        const rowBorder = getRowBorderStartClass(row)
+        if (rowBorder) {
+            parts.push(rowBorder)
+        }
+    }
+    return parts.join(' ')
+}
+
+const EMPTY_CELL_CONTENT_BINDINGS: Record<string, string | undefined> = {}
+
+function getCellContentBindings(
+    row: TableRow<TCells>,
+    columnKey: string,
+): Record<string, string | undefined> {
+    const hasFormatting = hasAnyEvaluatedFormatting.value
+    const phpCellTone = row._cell_meta?.[columnKey]?.tone
+    if (!hasFormatting && (!phpCellTone || phpCellTone === 'neutral')) {
+        return EMPTY_CELL_CONTENT_BINDINGS
+    }
+    const rowEval = hasFormatting ? tableController.evaluatedFormatting.value.get(row._key) : undefined
+    const presentation = resolveCellFormattingPresentation(
+        rowEval?.row ?? null,
+        rowEval?.cells.get(columnKey) ?? null,
+        phpCellTone,
+    )
+    if (!presentation.hasColor && presentation.fontWeight === null && presentation.textDecoration === null) {
+        return EMPTY_CELL_CONTENT_BINDINGS
+    }
+    return {
+        'data-tabula-format-color': presentation.hasColor ? 'true' : undefined,
+        'data-tabula-format-weight': presentation.fontWeight ?? undefined,
+        'data-tabula-format-decoration': presentation.textDecoration ?? undefined,
+        class: presentation.contentClasses || undefined,
+    }
+}
+
+function getCellTooltip(row: TableRow<TCells>, columnKey: string): string | undefined {
+    const cellFmt = getCellFormatting(row._key, columnKey)
+    if (cellFmt !== null) {
+        return cellFmt.tooltip ?? undefined
+    }
+    return row._cell_meta?.[columnKey]?.tooltip ?? undefined
+}
+
+function getCellIndicators(
+    rowKey: string,
+    columnKey: string,
+    isFirstCell: boolean,
+): Array<{
+    key: string
+    style: ResolvedFormattingStyle
+    indicator: NonNullable<ResolvedFormattingStyle['indicator']>
+}> {
+    const list: Array<{
+        key: string
+        style: ResolvedFormattingStyle
+        indicator: NonNullable<ResolvedFormattingStyle['indicator']>
+    }> = []
+    if (isFirstCell) {
+        const rowFmt = getRowFormatting(rowKey)
+        if (rowFmt?.indicator) {
+            list.push({ key: 'row', style: rowFmt, indicator: rowFmt.indicator })
+        }
+    }
+    const cellFmt = getCellFormatting(rowKey, columnKey)
+    if (cellFmt?.indicator) {
+        list.push({ key: `cell-${columnKey}`, style: cellFmt, indicator: cellFmt.indicator })
+    }
+    return list
+}
+
+const formattableColumnKeySet = computed<ReadonlySet<string>>(() => {
+    const currentSchema = tableController.schema.value
+    const cfConfig = currentSchema.conditional_formatting
+    if (
+        currentSchema.capabilities.conditional_formatting !== true ||
+        !tableController.canEditFormattingRules.value ||
+        !cfConfig ||
+        cfConfig.allow_cell_scope === false
+    ) {
+        return EMPTY_KEY_SET
+    }
+    return new Set(cfConfig.fields.map((field) => field.key))
+})
+
+function toggleColMenu(colKey: string): void {
+    openColMenuKey.value = openColMenuKey.value === colKey ? null : colKey
+}
+
+function onAddColumnFormattingRule(colKey: string): void {
+    openColMenuKey.value = null
+    emit('open-formatting', colKey)
 }
 
 function getVisibleRowActions(row: TableRow<TCells>): ActionSchema[] {
@@ -2649,12 +2928,42 @@ function renderSummaryValue(
 }
 
 useOutsideDismiss(
-    () => openRowGroupKey.value !== null || openRowActionsMenuKey.value !== null,
+    () =>
+        openRowGroupKey.value !== null ||
+        openRowActionsMenuKey.value !== null ||
+        openColMenuKey.value !== null,
     {
-        isInside: (target) =>
-            target instanceof Element && target.closest('[data-tabula-row-action-group]') !== null,
-        onDismiss: () => {
-            closeAllRowActionMenus()
+        isInside: (target) => {
+            if (!(target instanceof Element)) {
+                return false
+            }
+            if (
+                (openRowGroupKey.value !== null || openRowActionsMenuKey.value !== null) &&
+                target.closest('[data-tabula-row-action-group]') === null
+            ) {
+                return false
+            }
+            if (
+                openColMenuKey.value !== null &&
+                target.closest('[data-tabula-col-menu-root]') === null
+            ) {
+                return false
+            }
+            return true
+        },
+        onDismiss: (reason, event) => {
+            if (reason === 'escape') {
+                closeAllRowActionMenus()
+                openColMenuKey.value = null
+                return
+            }
+            const target = event.target
+            if (!(target instanceof Element && target.closest('[data-tabula-row-action-group]'))) {
+                closeAllRowActionMenus()
+            }
+            if (!(target instanceof Element && target.closest('[data-tabula-col-menu-root]'))) {
+                openColMenuKey.value = null
+            }
         },
     },
 )
@@ -2881,6 +3190,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                             header.subHeaders.length === 0 || (header.isPlaceholder && header.colSpan === 1)
                                 ? (columnRenderMeta.get(header.column.id)?.theadPinClass ?? 'relative')
                                 : 'relative',
+                            openColMenuKey === header.column.id ? 'z-30' : '',
                             header.column.columnDef.meta?.group ||
                             groupIndex === headerGroups.length - 1
                                 ? headerBottomBorderClass
@@ -3000,6 +3310,75 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                         ({{ resolveColumnSchema(header.column).unit }})
                                     </span>
                                 </span>
+
+                                <div
+                                    v-if="formattableColumnKeySet.has(header.column.id)"
+                                    data-tabula-col-menu-root
+                                    class="relative inline-flex shrink-0"
+                                >
+                                    <button
+                                        type="button"
+                                        :data-tabula-col-menu="header.column.id"
+                                        aria-haspopup="menu"
+                                        :aria-expanded="openColMenuKey === header.column.id"
+                                        :aria-label="
+                                            translate(
+                                                tableController.schema.value,
+                                                plugin.t,
+                                                'formatting.column_menu_label',
+                                                {
+                                                    column: resolveColumnSchema(header.column).label,
+                                                },
+                                            )
+                                        "
+                                        class="inline-flex min-h-6 min-w-6 items-center justify-center rounded text-tabula-muted/70 transition-colors hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                        @click.stop="toggleColMenu(header.column.id)"
+                                        @keydown="
+                                            handleMenuTriggerKeydown($event, {
+                                                isOpen: openColMenuKey === header.column.id,
+                                                open: () => {
+                                                    openColMenuKey = header.column.id
+                                                },
+                                                close: () => {
+                                                    openColMenuKey = null
+                                                },
+                                                waitForRender: nextTick,
+                                            })
+                                        "
+                                    >
+                                        <component :is="moreVerticalIcon" class="h-3.5 w-3.5" />
+                                    </button>
+
+                                    <div
+                                        v-if="openColMenuKey === header.column.id"
+                                        role="menu"
+                                        class="absolute end-0 top-full z-30 mt-1 min-w-44 rounded-md border border-tabula-border bg-tabula-surface py-1 text-start normal-case tracking-normal shadow-lg"
+                                        @keydown="
+                                            handleMenuKeydown($event, () => {
+                                                openColMenuKey = null
+                                            })
+                                        "
+                                    >
+                                        <button
+                                            type="button"
+                                            role="menuitem"
+                                            :data-tabula-col-add-formatting="header.column.id"
+                                            class="flex w-full items-center gap-2 px-3 py-1.5 text-start text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                            @click.stop="onAddColumnFormattingRule(header.column.id)"
+                                        >
+                                            <component :is="sparklesIcon" class="h-3.5 w-3.5 shrink-0 text-tabula-accent" />
+                                            <span>
+                                                {{
+                                                    translate(
+                                                        tableController.schema.value,
+                                                        plugin.t,
+                                                        'formatting.add_for_column',
+                                                    )
+                                                }}
+                                            </span>
+                                        </button>
+                                    </div>
+                                </div>
                             </div>
 
                             <div
@@ -3427,10 +3806,12 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                         : undefined
                                 "
                                 :data-tabula-row-flash="getRowFlashType(block.row.original._key)"
+                                :data-tabula-row-format-rules="getRowFormatRulesAttr(block.row.original._key)"
+                                :title="getRowFormatting(block.row.original._key)?.tooltip ?? undefined"
                                 :draggable="reorderEnabled && tableController.canReorder.value"
                                 class="transition-colors hover:bg-tabula-surface-subtle/60"
                                 :class="[
-                                    getRowToneClass(block.row.original),
+                                    getRowSurfaceClass(block.row.original, block.sectionType),
                                     block.row.original._url ? 'cursor-pointer' : '',
                                     isSelectedAutoPinned(block.row.original, block.sectionType)
                                         ? 'sticky top-0 z-10 bg-tabula-accent/5 shadow-[0_1px_0_0_var(--color-tabula-border)]'
@@ -3469,10 +3850,35 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                         isMinimal ? 'w-14' : 'w-16',
                                         densityUtilityCellPadding,
                                         utilityRenderMeta.leadingPinClasses.tbody.reorder,
+                                        getUnpinnedUtilityRowFormatClass(
+                                            block.row.original,
+                                            block.sectionType,
+                                            utilityRenderMeta.isLeadingPinned.reorder,
+                                            firstVisibleRowCellKind === 'reorder',
+                                        ),
                                     ]"
                                     @click.stop
                                 >
-                                    <div class="inline-flex items-center gap-0.5">
+                                    <span
+                                        v-if="
+                                            getPinnedRowFormatLayerClass(
+                                                block.row.original,
+                                                utilityRenderMeta.isLeadingPinned.reorder,
+                                                firstVisibleRowCellKind === 'reorder',
+                                            )
+                                        "
+                                        aria-hidden="true"
+                                        data-tabula-row-format-layer
+                                        class="pointer-events-none absolute inset-0 z-0"
+                                        :class="
+                                            getPinnedRowFormatLayerClass(
+                                                block.row.original,
+                                                utilityRenderMeta.isLeadingPinned.reorder,
+                                                firstVisibleRowCellKind === 'reorder',
+                                            )
+                                        "
+                                    />
+                                    <div class="relative z-[1] inline-flex items-center gap-0.5">
                                         <span
                                             :data-tabula-drag-handle="block.row.original._key"
                                             :title="tableController.reorderDisabledReason.value ?? undefined"
@@ -3522,9 +3928,34 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                         isMinimal ? 'w-7' : 'w-9',
                                         densityUtilityCellPadding,
                                         utilityRenderMeta.leadingPinClasses.tbody.rowPinning,
+                                        getUnpinnedUtilityRowFormatClass(
+                                            block.row.original,
+                                            block.sectionType,
+                                            utilityRenderMeta.isLeadingPinned.rowPinning,
+                                            firstVisibleRowCellKind === 'rowPinning',
+                                        ),
                                     ]"
                                     @click.stop
                                 >
+                                    <span
+                                        v-if="
+                                            getPinnedRowFormatLayerClass(
+                                                block.row.original,
+                                                utilityRenderMeta.isLeadingPinned.rowPinning,
+                                                firstVisibleRowCellKind === 'rowPinning',
+                                            )
+                                        "
+                                        aria-hidden="true"
+                                        data-tabula-row-format-layer
+                                        class="pointer-events-none absolute inset-0 z-0"
+                                        :class="
+                                            getPinnedRowFormatLayerClass(
+                                                block.row.original,
+                                                utilityRenderMeta.isLeadingPinned.rowPinning,
+                                                firstVisibleRowCellKind === 'rowPinning',
+                                            )
+                                        "
+                                    />
                                     <button
                                         type="button"
                                         data-tabula-stop-row-click
@@ -3537,7 +3968,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                                 isRowPinned(block.row.original._key) ? 'pin.unpin' : 'pin.top',
                                             )
                                         "
-                                        class="inline-flex items-center justify-center rounded transition-colors"
+                                        class="relative z-[1] inline-flex items-center justify-center rounded transition-colors"
                                         :class="[
                                             densityUtilityButtonSize,
                                             isRowPinned(block.row.original._key)
@@ -3559,8 +3990,33 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                         isMinimal ? 'w-8' : 'w-10',
                                         densitySelectionCellPadding,
                                         utilityRenderMeta.leadingPinClasses.tbody.selection,
+                                        getUnpinnedUtilityRowFormatClass(
+                                            block.row.original,
+                                            block.sectionType,
+                                            utilityRenderMeta.isLeadingPinned.selection,
+                                            firstVisibleRowCellKind === 'selection',
+                                        ),
                                     ]"
                                 >
+                                    <span
+                                        v-if="
+                                            getPinnedRowFormatLayerClass(
+                                                block.row.original,
+                                                utilityRenderMeta.isLeadingPinned.selection,
+                                                firstVisibleRowCellKind === 'selection',
+                                            )
+                                        "
+                                        aria-hidden="true"
+                                        data-tabula-row-format-layer
+                                        class="pointer-events-none absolute inset-0 z-0"
+                                        :class="
+                                            getPinnedRowFormatLayerClass(
+                                                block.row.original,
+                                                utilityRenderMeta.isLeadingPinned.selection,
+                                                firstVisibleRowCellKind === 'selection',
+                                            )
+                                        "
+                                    />
                                     <input
                                         type="checkbox"
                                         :checked="tableController.isRowSelected(block.row.original)"
@@ -3575,7 +4031,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                             )
                                         "
                                         data-tabula-stop-row-click
-                                        class="h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45"
+                                        class="relative z-[1] h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45"
                                         @click.stop
                                         @change="tableController.toggleRowSelection(block.row.original)"
                                     />
@@ -3590,8 +4046,33 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                         isMinimal ? 'w-8' : 'w-10',
                                         densityUtilityCellPadding,
                                         utilityRenderMeta.leadingPinClasses.tbody.expanding,
+                                        getUnpinnedUtilityRowFormatClass(
+                                            block.row.original,
+                                            block.sectionType,
+                                            utilityRenderMeta.isLeadingPinned.expanding,
+                                            firstVisibleRowCellKind === 'expanding',
+                                        ),
                                     ]"
                                 >
+                                    <span
+                                        v-if="
+                                            getPinnedRowFormatLayerClass(
+                                                block.row.original,
+                                                utilityRenderMeta.isLeadingPinned.expanding,
+                                                firstVisibleRowCellKind === 'expanding',
+                                            )
+                                        "
+                                        aria-hidden="true"
+                                        data-tabula-row-format-layer
+                                        class="pointer-events-none absolute inset-0 z-0"
+                                        :class="
+                                            getPinnedRowFormatLayerClass(
+                                                block.row.original,
+                                                utilityRenderMeta.isLeadingPinned.expanding,
+                                                firstVisibleRowCellKind === 'expanding',
+                                            )
+                                        "
+                                    />
                                     <button
                                         v-if="block.row.original._expandable !== false"
                                         type="button"
@@ -3611,7 +4092,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                                       'accessibility.expand_row',
                                                   )
                                         "
-                                        class="inline-flex items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                        class="relative z-[1] inline-flex items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
                                         :class="densityUtilityButtonSize"
                                         @click.stop="onToggleRowDetail(block.row.original)"
                                         @mouseenter="onHoverRowDetail(block.row.original)"
@@ -3628,7 +4109,8 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                     :key="cell.id"
                                     :data-tabula-cell="cell.column.id"
                                     :data-tabula-pin-edge="columnRenderMeta.get(cell.column.id)?.pinEdge"
-                                    :title="block.row.original._cell_meta?.[cell.column.id]?.tooltip ?? undefined"
+                                    :data-tabula-cell-format-rules="getCellFormatRulesAttr(block.row.original._key, cell.column.id)"
+                                    :title="getCellTooltip(block.row.original, cell.column.id)"
                                     :style="columnRenderMeta.get(cell.column.id)?.leafStyle"
                                     class="align-middle"
                                     :class="[
@@ -3636,11 +4118,43 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                         cellWrapClass,
                                         columnRenderMeta.get(cell.column.id)?.alignClass ?? '',
                                         columnRenderMeta.get(cell.column.id)?.tbodyPinClass ?? '',
-                                        getCellToneClass(block.row.original, cell.column.id),
+                                        getUnpinnedDataCellFormattingClass(
+                                            block.row.original,
+                                            cell.column.id,
+                                            block.sectionType,
+                                            columnRenderMeta.get(cell.column.id)?.isPinned ?? false,
+                                            firstVisibleRowCellKind === 'data' && cellIndex === 0,
+                                        ),
                                         ui?.td,
                                     ]"
                                 >
-                                    <div class="relative flex items-center">
+                                    <span
+                                        v-if="
+                                            getPinnedRowFormatLayerClass(
+                                                block.row.original,
+                                                columnRenderMeta.get(cell.column.id)?.isPinned ?? false,
+                                                firstVisibleRowCellKind === 'data' && cellIndex === 0,
+                                            )
+                                        "
+                                        aria-hidden="true"
+                                        data-tabula-row-format-layer
+                                        class="pointer-events-none absolute inset-0 z-0"
+                                        :class="
+                                            getPinnedRowFormatLayerClass(
+                                                block.row.original,
+                                                columnRenderMeta.get(cell.column.id)?.isPinned ?? false,
+                                                firstVisibleRowCellKind === 'data' && cellIndex === 0,
+                                            )
+                                        "
+                                    />
+                                    <div
+                                        class="relative z-[1] flex items-center"
+                                        :class="
+                                            columnRenderMeta.get(cell.column.id)?.isPinned
+                                                ? [getCellSurfaceClass(block.row.original, cell.column.id), 'rounded px-1.5 py-0.5']
+                                                : ''
+                                        "
+                                    >
                                         <div
                                             class="flex min-w-0 flex-1 flex-wrap items-center"
                                             :inert="isRefetchingRows"
@@ -3652,7 +4166,41 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                                     : '',
                                             ]"
                                         >
+                                            <template
+                                                v-for="ind in getCellIndicators(block.row.original._key, cell.column.id, cellIndex === 0)"
+                                                :key="ind.key"
+                                            >
+                                                <span
+                                                    v-if="ind.indicator.type === 'dot'"
+                                                    data-tabula-format-indicator="dot"
+                                                    class="h-2 w-2 shrink-0 rounded-full"
+                                                    :class="resolveFormattingDotClasses(ind.style)"
+                                                    aria-hidden="true"
+                                                />
+                                                <span
+                                                    v-else-if="ind.indicator.type === 'icon'"
+                                                    data-tabula-format-indicator="icon"
+                                                    class="inline-flex shrink-0 items-center"
+                                                    aria-hidden="true"
+                                                >
+                                                    <component
+                                                        :is="resolveIcon(ind.indicator.icon ?? 'alertCircle', plugin.icons)"
+                                                        class="h-3.5 w-3.5 shrink-0"
+                                                    />
+                                                </span>
+                                                <span
+                                                    v-else-if="ind.indicator.type === 'badge'"
+                                                    data-tabula-format-indicator="badge"
+                                                    class="inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset"
+                                                    :class="resolveFormattingBadgeClasses(ind.style)"
+                                                >
+                                                    {{ ind.indicator.label }}
+                                                </span>
+                                            </template>
+
                                             <div
+                                                data-tabula-cell-content
+                                                v-bind="getCellContentBindings(block.row.original, cell.column.id)"
                                                 class="min-w-0 flex-1"
                                                 :class="
                                                     lockedByOtherKeys.has(block.row.original._key)
@@ -3721,19 +4269,45 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                         isRowActionsMenuOpen(block.row.original._key)
                                             ? utilityRenderMeta.rowActionsTbodyMenuOpenPinClass
                                             : utilityRenderMeta.rowActionsPinClasses.tbody,
+                                        getUnpinnedUtilityRowFormatClass(
+                                            block.row.original,
+                                            block.sectionType,
+                                            utilityRenderMeta.isRowActionsPinned,
+                                            firstVisibleRowCellKind === 'rowActions',
+                                        ),
                                         ui?.td,
                                     ]"
                                 >
-                                    <slot
-                                        v-if="slots['row-actions']"
-                                        name="row-actions"
-                                        :row="block.row.original"
-                                        :actions="getVisibleRowActions(block.row.original)"
-                                        :trigger="triggerRowAction"
+                                    <span
+                                        v-if="
+                                            getPinnedRowFormatLayerClass(
+                                                block.row.original,
+                                                utilityRenderMeta.isRowActionsPinned,
+                                                firstVisibleRowCellKind === 'rowActions',
+                                            )
+                                        "
+                                        aria-hidden="true"
+                                        data-tabula-row-format-layer
+                                        class="pointer-events-none absolute inset-0 z-0"
+                                        :class="
+                                            getPinnedRowFormatLayerClass(
+                                                block.row.original,
+                                                utilityRenderMeta.isRowActionsPinned,
+                                                firstVisibleRowCellKind === 'rowActions',
+                                            )
+                                        "
                                     />
+                                    <div v-if="slots['row-actions']" class="relative z-[1]">
+                                        <slot
+                                            name="row-actions"
+                                            :row="block.row.original"
+                                            :actions="getVisibleRowActions(block.row.original)"
+                                            :trigger="triggerRowAction"
+                                        />
+                                    </div>
                                     <div
                                         v-else-if="rowActionsMenuEnabled"
-                                        class="inline-flex items-center justify-end"
+                                        class="relative z-[1] inline-flex items-center justify-end"
                                     >
                                         <div
                                             v-if="getFlattenedRowActions(block.row.original).length > 0"
@@ -3811,7 +4385,20 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                                     role="menuitem"
                                                     data-tabula-stop-row-click
                                                     :data-tabula-action="child.key"
-                                                    class="flex w-full items-center gap-2 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                                    :disabled="
+                                                        lockedByOtherKeys.has(block.row.original._key) ||
+                                                        resolveRowActionDisabledReason(
+                                                            child,
+                                                            block.row.original,
+                                                        ) !== null
+                                                    "
+                                                    :title="
+                                                        resolveRowActionDisabledReason(
+                                                            child,
+                                                            block.row.original,
+                                                        ) ?? undefined
+                                                    "
+                                                    class="flex w-full items-center gap-2 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-45"
                                                     :class="[
                                                         child.variant === 'danger'
                                                             ? 'text-tabula-danger'
@@ -3829,7 +4416,7 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                     </div>
                                     <div
                                         v-else
-                                        class="inline-flex items-center justify-end"
+                                        class="relative z-[1] inline-flex items-center justify-end"
                                         :class="densityRowActionGroupGap"
                                     >
                                         <template
@@ -3925,7 +4512,22 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                                         role="menuitem"
                                                         data-tabula-stop-row-click
                                                         :data-tabula-action="child.key"
-                                                        class="flex w-full items-center gap-2 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                                        :disabled="
+                                                            lockedByOtherKeys.has(
+                                                                block.row.original._key,
+                                                            ) ||
+                                                            resolveRowActionDisabledReason(
+                                                                child,
+                                                                block.row.original,
+                                                            ) !== null
+                                                        "
+                                                        :title="
+                                                            resolveRowActionDisabledReason(
+                                                                child,
+                                                                block.row.original,
+                                                            ) ?? undefined
+                                                        "
+                                                        class="flex w-full items-center gap-2 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-45"
                                                         :class="[
                                                             child.variant === 'danger'
                                                                 ? 'text-tabula-danger'
@@ -3946,16 +4548,28 @@ function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
                                                 type="button"
                                                 data-tabula-stop-row-click
                                                 :data-tabula-action="action.key"
-                                                :disabled="lockedByOtherKeys.has(block.row.original._key)"
+                                                :disabled="
+                                                    lockedByOtherKeys.has(
+                                                        block.row.original._key,
+                                                    ) ||
+                                                    resolveRowActionDisabledReason(
+                                                        action,
+                                                        block.row.original,
+                                                    ) !== null
+                                                "
                                                 :aria-label="
                                                     action.icon_only
                                                         ? resolveRowActionLabel(action, block.row.original)
                                                         : undefined
                                                 "
                                                 :title="
-                                                    action.icon_only
+                                                    resolveRowActionDisabledReason(
+                                                        action,
+                                                        block.row.original,
+                                                    ) ??
+                                                    (action.icon_only
                                                         ? resolveRowActionLabel(action, block.row.original)
-                                                        : undefined
+                                                        : undefined)
                                                 "
                                                 class="inline-flex items-center justify-center gap-1 rounded border font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45"
                                                 :class="[

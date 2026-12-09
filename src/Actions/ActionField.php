@@ -132,6 +132,41 @@ class ActionField
         return $this;
     }
 
+    public function hasDefault(): bool
+    {
+        return $this->hasDefault;
+    }
+
+    public function getDefault(): mixed
+    {
+        return $this->default;
+    }
+
+    public function isRequired(): bool
+    {
+        return $this->required;
+    }
+
+    public function hasRequiredCondition(): bool
+    {
+        return $this->requiredWhen !== null;
+    }
+
+    public function hasRequiredRule(): bool
+    {
+        foreach ($this->rules as $rule) {
+            if ($rule === 'required') {
+                return true;
+            }
+
+            if (is_string($rule) && in_array('required', explode('|', $rule), true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /**
      * @param  array<int|string, mixed>|Closure|class-string<BackedEnum>  $options
      */

@@ -88,12 +88,15 @@ const {
     nextPage,
     previousPage,
     loadMore,
-    // Interactions, selection, actions, quick-create & batch edits
+    // Interactions, selection, actions, dry-run preview, quick-create & batch edits
     invokeCellInteraction,
     validateCellInteraction,
     selectedKeys,
     toggleRowSelection,
     triggerAction,
+    actionDryRun,
+    requestActionDryRun,
+    editActionDryRunInputs,
     submitQuickCreate,
     // Batch edits & chunked virtualization
     stageCellChange,
@@ -109,7 +112,7 @@ const {
 })
 ```
 
-All supporting composables (`useTableActions`, `useComponentInteractions`, `useBatchCellEditing`, `useRowLocking`, `useEchoBroadcast`, `useTableExport`, `useTableImport`, `useTableAutomations`, `useTableLinkBus`, `useFederatedTableSearch`, `useClientPreferences`, `useUrlStateCoordinator`, `UrlStateCoordinator`, `useDialogFocusTrap`) and Intl/currency formatters (`formatDate`, `formatMoney`, `formatNumber`, `getCurrencyExponent`, `majorToMinorUnits`, `minorToMajorInputString`) are re-exported directly from `@tabula/headless`. Lazy `<TableScheduleModal>` and `<TableAlertsModal>` chunks (`defineAsyncComponent` in `@tabula` and `<DataTableContent>`) mount only when `capabilities.scheduled_reports` or `capabilities.table_alerts` are enabled and opened by the user.
+All supporting composables (`useTableActions`, `useComponentInteractions`, `useBatchCellEditing`, `useRowLocking`, `useEchoBroadcast`, `useFormulaColumns`, `useTableExport`, `useTableImport`, `useTableAutomations`, `useTableLinkBus`, `useFederatedTableSearch`, `useClientPreferences`, `useUrlStateCoordinator`, `UrlStateCoordinator`, `useDialogFocusTrap`), approval helpers (`extractApprovalTrailData`, `extractPartialFailures`, `formatApprovalProgress`, `formatSlaRemaining`), and Intl/currency formatters (`formatDate`, `formatMoney`, `formatNumber`, `getCurrencyExponent`, `majorToMinorUnits`, `minorToMajorInputString`) are re-exported directly from `@tabula/headless`. Lazy async modal and secondary components (`<TableScheduleModal>`, `<TableAlertsModal>` — mounted only when `capabilities.scheduled_reports` or `capabilities.table_alerts` are enabled and opened by the user — plus `<TableFormattingRulesModal>`, `<TableFormulaBuilderModal>`, `<TableApprovalTrail>`, `<TableBulkPartialFailureNotice>`, and `<TableActionDryRunPreview>`) are exported from `@tabula` (`resources/js/index.ts`) via `defineAsyncComponent()` so unused tables pay zero base bundle cost.
 
 - **Virtualized table helpers:** `virtualWindow` tracks the visible `{ start, end, total }` window, `scrollToRow(index)` scrolls even in proportional/scaled mode, `remeasure()` forces immediate re-measurement after un-observed height changes (such as late-loading images or external CSS), and `virtualChunkStats` exposes `{ loadedChunks, inflight, cachedRows }`.
 - **Schema-drift column reconciliation (`reconcileColumnState`):** Whenever `onPayload` receives an updated `payload.schema`, `useServerTable` reconciles client `columnVisibility`, `columnOrder`, `columnPinning`, and `columnSizing` against incoming columns—keeping non-toggleable visible columns visible (`!col.toggleable && !col.hidden_by_default`), initializing newly added columns from `!col.hidden_by_default`, dropping deleted columns from `columnOrder`, filtering `columnPinning` to `pinnable === true`, and clamping persisted widths to `[col.min_width ?? 40, col.max_width ?? 2000]`.
@@ -146,11 +149,11 @@ All supporting composables (`useTableActions`, `useComponentInteractions`, `useB
 ### Typed Scoped Slots
 
 - **Dynamic per-key slots:** `#cell-{columnKey}`, `#header-{columnKey}`, `#filter-{filterKey}`, `#summary-{columnKey}`, `#chart-{seriesKey}`.
-- **Structural slots:** `#loading`, `#tabs`, `#toolbar`, `#toolbar-actions`, `#filters`, `#filter-chips`, `#bulk-bar`, `#quick-create`, `#mobile-card`, `#row-detail`, `#row-actions`, `#empty`, `#error`, `#pagination` *(note: `#scroll-footer` is defined on internal `<TableGrid>` to host the infinite-scroll sentinel inside `DataTableContent`, not forwarded on `<DataTable>`)*.
+- **Structural slots:** `#loading`, `#tabs`, `#toolbar`, `#toolbar-actions`, `#filters`, `#filter-chips`, `#bulk-bar`, `#quick-create`, `#mobile-card`, `#row-detail`, `#row-actions`, `#action-dry-run-preview`, `#empty`, `#error`, `#pagination` *(note: `#scroll-footer` is defined on internal `<TableGrid>` to host the infinite-scroll sentinel inside `DataTableContent`, not forwarded on `<DataTable>`)*.
 
 ### Drag Column Resize, Drag Reorder & Stable `data-tabula-*` Hooks
 
-`<TableGrid>` wires native pointer drag-resize handles (`data-tabula-resize-handle`), drag column reordering (`data-tabula-draggable-column`), and deterministic DOM attributes across every widget (`data-tabula-table`, `data-tabula-scroll-container`, `data-tabula-theme`, `data-tabula-pin-edge="start|end"`, `data-tabula-row`, `data-tabula-cell`, `data-tabula-row-flash`, `data-tabula-loading-rows="true"` with `inert`/`opacity-0` live cell wrappers and `[data-tabula-cell-skeleton]` overlays during row refetches, `[data-tabula-skeleton-row]`, `[data-tabula-load-more-skeleton]`, `data-tabula-virtual-index`, `data-tabula-virtual-skeleton`, `data-tabula-infinite-sentinel`, `data-tabula-multiselect-overflow-trigger`, `data-tabula-multiselect-modal`, `data-tabula-toolbar`, `data-tabula-schedule-btn`, `data-tabula-schedule-modal`, `data-tabula-alerts-btn`, `data-tabula-alerts-modal`, `data-tabula-filter`, `data-tabula-bulk-bar`, `data-tabula-batch-bar`, `data-tabula-pagination`, `data-tabula-stop-row-click`, and more) for styling and Playwright E2E selectors.
+`<TableGrid>` wires native pointer drag-resize handles (`data-tabula-resize-handle`), drag column reordering (`data-tabula-draggable-column`), and deterministic DOM attributes across every widget (`data-tabula-table`, `data-tabula-scroll-container`, `data-tabula-theme`, `data-tabula-pin-edge="start|end"`, `data-tabula-row`, `data-tabula-cell`, `data-tabula-row-flash`, `data-tabula-loading-rows="true"` with `inert`/`opacity-0` live cell wrappers and `[data-tabula-cell-skeleton]` overlays during row refetches, `[data-tabula-skeleton-row]`, `[data-tabula-load-more-skeleton]`, `data-tabula-virtual-index`, `data-tabula-virtual-skeleton`, `data-tabula-infinite-sentinel`, `data-tabula-multiselect-overflow-trigger`, `data-tabula-multiselect-modal`, `data-tabula-toolbar`, `data-tabula-schedule-btn`, `data-tabula-schedule-modal`, `data-tabula-alerts-btn`, `data-tabula-alerts-modal`, `data-tabula-formatting-trigger`, `data-tabula-formatting-modal`, `data-tabula-filter`, `data-tabula-bulk-bar`, `data-tabula-batch-bar`, `data-tabula-dry-run`, `data-tabula-dry-run-counts`, `data-tabula-dry-run-impacts`, `data-tabula-dry-run-skipped-reasons`, `data-tabula-dry-run-samples`, `data-tabula-selection-drift`, `data-tabula-pagination`, `data-tabula-stop-row-click`, and more) for styling and Playwright E2E selectors (`ui.dryRunPreview`, `ui.bulkPartialFailureNotice`, `ui.scheduleModal`, and `ui.alertsModal` also theme their respective widgets).
 
 ### Infinite Scroll, Scaled Virtualization, Multi-Pinning & IME Guard
 

@@ -11,6 +11,7 @@ export interface UseRowLockingOptions<
     schema: ComputedRef<TableSchema>
     endpoints: ComputedRef<TableEndpoints>
     rows: ComputedRef<readonly TableRow<TCells>[]>
+    findExternalRow?: ((rowKey: string) => TableRow<TCells> | undefined) | undefined
     transport: TableTransport<TableRow<TCells>>
 }
 
@@ -113,7 +114,11 @@ export function useRowLocking<
         if (Object.hasOwn(localLockOverrides.value, rowKey)) {
             return localLockOverrides.value[rowKey] ?? null
         }
-        return rowLockMap.value.get(rowKey) ?? null
+        return (
+            rowLockMap.value.get(rowKey) ??
+            options.findExternalRow?.(rowKey)?._locked_by ??
+            null
+        )
     }
 
     function isRowLockedByOther(row: TableRow<TCells>): boolean {

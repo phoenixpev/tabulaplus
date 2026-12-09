@@ -131,7 +131,10 @@ describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak'
         }
     })
 
-    it('completes a 50-cycle SPA mount/unmount soak with zero leaked listeners, timers, or observers', async () => {
+    it(
+        'completes a 50-cycle SPA mount/unmount soak with zero leaked listeners, timers, or observers',
+        { timeout: 20_000 },
+        async () => {
         vi.useFakeTimers()
 
         const docListeners = createListenerRegistry()
@@ -480,7 +483,7 @@ describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak'
         expect(activeIntervals.size).toBe(0)
         expect(Array.from(activeTimeouts.values())).toEqual([])
         expect(vi.getTimerCount()).toBe(0)
-    }, 20_000)
+    })
 
     it('aborts superseded rapid inputs via AbortController and reflects request #5 exclusively when responses arrive out of order', async () => {
         vi.useFakeTimers()

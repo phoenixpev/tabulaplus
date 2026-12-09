@@ -1,11 +1,18 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
 import { computed, shallowRef } from 'vue'
+import { useFormulaColumns } from '../composables/useFormulaColumns'
 import { useOutsideDismiss } from '../composables/useOutsideDismiss'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
-import type { ColumnSchema, PinPosition, TableDensity, WrapMode } from '../types/schema'
+import type {
+    ColumnSchema,
+    FormulaColumnMetaSchema,
+    PinPosition,
+    TableDensity,
+    WrapMode,
+} from '../types/schema'
 import { resolveOrderedSchemaColumns } from '../utils/viewColumns'
 
 const {
@@ -16,12 +23,28 @@ const {
     ui?: DataTableUiClasses | undefined
 }>()
 
+const emit = defineEmits<{
+    'open-formula-builder': [formula: FormulaColumnMetaSchema | null]
+}>()
+
 const plugin = useTabulaContext()
 
 const columnsIcon = computed(() => resolveIcon('columns', plugin.icons))
 const arrowUpIcon = computed(() => resolveIcon('arrowUp', plugin.icons))
 const arrowDownIcon = computed(() => resolveIcon('arrowDown', plugin.icons))
 const refreshIcon = computed(() => resolveIcon('refresh', plugin.icons))
+const pencilIcon = computed(() => resolveIcon('pencil', plugin.icons))
+const trashIcon = computed(() => resolveIcon('trash', plugin.icons))
+const plusIcon = computed(() => resolveIcon('plus', plugin.icons))
+
+const {
+    formulas,
+    canManage: canManageFormulas,
+    canCreateMore: canCreateMoreFormulas,
+    isSaving: isSavingFormula,
+    validationError: formulaActionError,
+    deleteFormula,
+} = useFormulaColumns(tableState)
 
 const isOpen = shallowRef(false)
 
@@ -37,6 +60,7 @@ const showCustomizer = computed(() => {
         caps.column_visibility ||
         caps.column_ordering ||
         caps.column_pinning ||
+        caps.formula_columns_manage === true ||
         tableState.schema.value.column_sets.length > 0
     )
 })
@@ -49,6 +73,37 @@ const isServerBacked = computed(() => {
 const orderedColumns = computed<readonly ColumnSchema[]>(() =>
     resolveOrderedSchemaColumns(tableState.schema.value.columns, tableState.columnOrder.value),
 )
+
+const formulaDefByKey = computed<ReadonlyMap<string, FormulaColumnMetaSchema>>(() => {
+    const defs = formulas.value?.definitions ?? []
+    return new Map(defs.map((def) => [def.key, def]))
+})
+
+interface CustomizerColumnRow {
+    col: ColumnSchema
+    origin: 'custom_field' | 'formula' | null
+    formulaDef: FormulaColumnMetaSchema | undefined
+}
+
+const orderedColumnEntries = computed<readonly CustomizerColumnRow[]>(() =>
+    orderedColumns.value.map((col) => {
+        const rawOrigin = col.meta?.['origin']
+        const origin =
+            rawOrigin === 'custom_field' || rawOrigin === 'formula' ? rawOrigin : null
+        const formulaDef = canManageFormulas.value
+            ? formulaDefByKey.value.get(col.key)
+            : undefined
+        return { col, origin, formulaDef }
+    }),
+)
+
+const addFormulaTooltip = computed(() => {
+    if (canCreateMoreFormulas.value) {
+        return 'Add formula column'
+    }
+    const maxCols = formulas.value?.max_columns ?? 0
+    return `Maximum of ${maxCols} formula columns reached`
+})
 
 function persistIfNeeded(): void {
     if (isServerBacked.value) {
@@ -154,6 +209,29 @@ async function onReset(): Promise<void> {
     await tableState.resetPreferences()
 }
 
+function onAddFormula(): void {
+    if (!canCreateMoreFormulas.value) {
+        return
+    }
+    isOpen.value = false
+    emit('open-formula-builder', null)
+}
+
+function onEditFormula(def: FormulaColumnMetaSchema): void {
+    if (!def.can_edit) {
+        return
+    }
+    isOpen.value = false
+    emit('open-formula-builder', def)
+}
+
+async function onDeleteFormula(def: FormulaColumnMetaSchema): Promise<void> {
+    if (!def.can_delete || isSavingFormula.value) {
+        return
+    }
+    await deleteFormula(def.id)
+}
+
 useOutsideDismiss(isOpen, {
     isInside: (target) =>
         target instanceof Element && target.closest('[data-tabula-column-customizer-root]') !== null,
@@ -209,7 +287,7 @@ useOutsideDismiss(isOpen, {
 
             <div class="max-h-60 space-y-1 overflow-y-auto pe-1">
                 <div
-                    v-for="(col, index) in orderedColumns"
+                    v-for="({ col, origin, formulaDef }, index) in orderedColumnEntries"
                     :key="col.key"
                     :data-tabula-customizer-col="col.key"
                     class="flex items-center justify-between gap-2 rounded px-1.5 py-1 hover:bg-tabula-surface-subtle"
@@ -224,9 +302,49 @@ useOutsideDismiss(isOpen, {
                             @change="toggleColumnVisibility(col)"
                         />
                         <span class="truncate">{{ col.label }}</span>
+                        <span
+                            v-if="origin === 'custom_field'"
+                            data-tabula-col-origin="custom_field"
+                            class="shrink-0 rounded bg-tabula-surface-subtle px-1.5 py-0.5 text-[10px] font-medium text-tabula-muted ring-1 ring-inset ring-tabula-border"
+                        >
+                            Custom
+                        </span>
+                        <span
+                            v-else-if="origin === 'formula'"
+                            data-tabula-col-origin="formula"
+                            class="shrink-0 rounded bg-tabula-accent/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-tabula-accent"
+                        >
+                            fx
+                        </span>
                     </label>
 
                     <div class="flex shrink-0 items-center gap-1">
+                        <template v-if="formulaDef">
+                            <button
+                                v-if="formulaDef.can_edit"
+                                type="button"
+                                :data-tabula-formula-edit="col.key"
+                                :aria-label="`Edit formula ${col.label}`"
+                                :title="`Edit ${col.label}`"
+                                class="inline-flex min-h-7 min-w-7 items-center justify-center rounded border border-tabula-border bg-tabula-surface text-tabula-muted hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                @click="onEditFormula(formulaDef)"
+                            >
+                                <component :is="pencilIcon" class="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                                v-if="formulaDef.can_delete"
+                                type="button"
+                                :disabled="isSavingFormula"
+                                :data-tabula-formula-delete="col.key"
+                                :aria-label="`Delete formula ${col.label}`"
+                                :title="`Delete ${col.label}`"
+                                class="inline-flex min-h-7 min-w-7 items-center justify-center rounded border border-tabula-border bg-tabula-surface text-tabula-muted hover:text-tabula-danger disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                @click="onDeleteFormula(formulaDef)"
+                            >
+                                <component :is="trashIcon" class="h-3.5 w-3.5" />
+                            </button>
+                        </template>
+
                         <template v-if="tableState.schema.value.capabilities.column_ordering">
                             <button
                                 type="button"
@@ -338,11 +456,32 @@ useOutsideDismiss(isOpen, {
                     </div>
                 </div>
 
-                <div class="flex justify-end pt-1">
+                <p
+                    v-if="formulaActionError !== null"
+                    role="alert"
+                    class="text-xs text-tabula-danger"
+                >
+                    {{ formulaActionError }}
+                </p>
+
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <button
+                        v-if="canManageFormulas"
+                        type="button"
+                        data-tabula-add-formula-btn
+                        :disabled="!canCreateMoreFormulas"
+                        :title="addFormulaTooltip"
+                        class="inline-flex min-h-8 items-center gap-1 rounded border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:border-tabula-accent hover:text-tabula-accent disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click="onAddFormula"
+                    >
+                        <component :is="plusIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                        <span>Add formula column</span>
+                    </button>
+
                     <button
                         type="button"
                         data-tabula-columns-reset
-                        class="inline-flex min-h-8 items-center gap-1 rounded border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        class="ms-auto inline-flex min-h-8 items-center gap-1 rounded border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
                         @click="onReset"
                     >
                         <component :is="refreshIcon" class="h-3.5 w-3.5 text-tabula-muted" />

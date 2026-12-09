@@ -3,6 +3,7 @@ import { generateIdempotencyKey, TableHttpError } from '../transports/types'
 import { mapBatchErrorsToCellIds } from '../utils/batchErrors'
 import type {
     InvokeInteractionOptions,
+    InvokeViewModeActionOptions,
     PendingInteractionConfirm,
 } from '../types/components'
 import type {
@@ -29,6 +30,8 @@ export interface UseComponentInteractionsOptions<
     transport: TableTransport<TableRow<TCells>>
     connection: TransportConnection<TableRow<TCells>>
     precognitionEnabled: ComputedRef<boolean>
+    findExternalRow?: ((rowKey: string) => TableRow<TCells> | undefined) | undefined
+    onExternalPatchRows?: ((rows: readonly TableRow<TCells>[]) => void) | undefined
     onUndoToken?: ((undo: UndoTokenPayload) => void) | undefined
     onInteractionResult?: ((result: ComponentInteractionResponse<TCells>) => void) | undefined
     onInteractionError?: ((error: ComponentInteractionError) => void) | undefined
@@ -49,6 +52,13 @@ export interface UseComponentInteractionsReturn<
         interaction: string,
         payload?: Record<string, unknown>,
         options?: InvokeInteractionOptions,
+    ) => Promise<ComponentInteractionResponse<TCells>>
+    invokeViewModeAction: (
+        mode: string,
+        rowKey: string,
+        action: string,
+        payload?: Record<string, unknown>,
+        options?: InvokeViewModeActionOptions<TCells>,
     ) => Promise<ComponentInteractionResponse<TCells>>
     validateCellInteraction: (
         rowKey: string,
@@ -154,6 +164,90 @@ export function useComponentInteractions<
         }
     }
 
+    function patchTargetRows(nextRows: readonly TableRow<TCells>[]): void {
+        if (nextRows.length === 0) {
+            return
+        }
+        patchConnectionRows(nextRows)
+        options.onExternalPatchRows?.(nextRows)
+    }
+
+    function resolveExistingRow(rowKey: string): TableRow<TCells> | undefined {
+        return (
+            options.rows.value.find((row) => row._key === rowKey) ??
+            options.findExternalRow?.(rowKey)
+        )
+    }
+
+    async function applyMutationResponse(
+        response: ComponentInteractionResponse<TCells>,
+    ): Promise<ComponentInteractionResponse<TCells>> {
+        if (response.refresh === 'table') {
+            await options.connection.refresh({ forceWriteConnection: true })
+        } else {
+            const toPatch: TableRow<TCells>[] = []
+            if (response.refresh === 'row' && response.row) {
+                toPatch.push(response.row)
+            }
+            if (Array.isArray(response.affected_rows) && response.affected_rows.length > 0) {
+                toPatch.push(...response.affected_rows)
+            }
+            if (toPatch.length > 0) {
+                patchTargetRows(toPatch)
+            }
+        }
+
+        if (response.undo) {
+            options.onUndoToken?.(response.undo)
+        }
+
+        options.onInteractionResult?.(response)
+        return response
+    }
+
+    function handleMutationError(
+        err: unknown,
+        rowKey: string,
+        colKey: string | null,
+        interaction: string,
+        rollbackRow?: TableRow<TCells>,
+    ): never {
+        if (rollbackRow) {
+            patchTargetRows([rollbackRow])
+        }
+
+        let interactionError: ComponentInteractionError
+        if (err instanceof TableHttpError) {
+            const freshRow = err.payload?.row as TableRow<TCells> | undefined
+            if (err.isVersionConflict && freshRow) {
+                patchTargetRows([freshRow])
+            }
+            interactionError = {
+                rowKey,
+                column: colKey,
+                interaction,
+                status: err.status,
+                code: err.code,
+                message: err.message,
+                errors: err.errors,
+            }
+        } else {
+            interactionError = {
+                rowKey,
+                column: colKey,
+                interaction,
+                status: 0,
+                code: null,
+                message: err instanceof Error ? err.message : String(err),
+                errors: {},
+            }
+        }
+
+        setCellError(cellIdentity(rowKey, colKey), interactionError.message)
+        options.onInteractionError?.(interactionError)
+        throw err
+    }
+
     async function invokeCellInteraction(
         rowKey: string,
         colKey: string | null,
@@ -196,15 +290,17 @@ export function useComponentInteractions<
         }
 
         const id = cellIdentity(rowKey, colKey)
-        const existingRow = options.rows.value.find((row) => row._key === rowKey)
+        const existingRow = resolveExistingRow(rowKey)
         markBusy([id], true)
         clearCellError(rowKey, colKey)
 
+        let rollbackRow: TableRow<TCells> | undefined
         if (
             existingRow &&
             colKey !== null &&
             interactionOptions.optimisticValue !== undefined
         ) {
+            rollbackRow = existingRow
             const optimisticRow: TableRow<TCells> = {
                 ...existingRow,
                 cells: {
@@ -212,7 +308,7 @@ export function useComponentInteractions<
                     [colKey]: interactionOptions.optimisticValue,
                 },
             }
-            options.connection.patchRow(rowKey, optimisticRow)
+            patchTargetRows([optimisticRow])
         }
 
         try {
@@ -229,57 +325,55 @@ export function useComponentInteractions<
                 { idempotencyKey: generateIdempotencyKey() },
             )
 
-            if (response.refresh === 'row' && response.row) {
-                options.connection.patchRow(rowKey, response.row)
-            } else if (response.refresh === 'table') {
-                await options.connection.refresh({ forceWriteConnection: true })
-            }
-
-            if (response.undo) {
-                options.onUndoToken?.(response.undo)
-            }
-
-            options.onInteractionResult?.(response)
-            return response
+            return await applyMutationResponse(response)
         } catch (err) {
-            if (
-                existingRow &&
-                colKey !== null &&
-                interactionOptions.optimisticValue !== undefined
-            ) {
-                options.connection.patchRow(rowKey, existingRow)
-            }
+            return handleMutationError(err, rowKey, colKey, interaction, rollbackRow)
+        } finally {
+            markBusy([id], false)
+        }
+    }
 
-            let interactionError: ComponentInteractionError
-            if (err instanceof TableHttpError) {
-                const freshRow = err.payload?.row as TableRow<TCells> | undefined
-                if (err.isVersionConflict && freshRow) {
-                    options.connection.patchRow(rowKey, freshRow)
-                }
-                interactionError = {
-                    rowKey,
-                    column: colKey,
-                    interaction,
-                    status: err.status,
-                    code: err.code,
-                    message: err.message,
-                    errors: err.errors,
-                }
-            } else {
-                interactionError = {
-                    rowKey,
-                    column: colKey,
-                    interaction,
-                    status: 0,
-                    code: null,
-                    message: err instanceof Error ? err.message : String(err),
-                    errors: {},
-                }
-            }
+    async function invokeViewModeAction(
+        mode: string,
+        rowKey: string,
+        action: string,
+        payload: Record<string, unknown> = {},
+        actionOptions: InvokeViewModeActionOptions<TCells> = {},
+    ): Promise<ComponentInteractionResponse<TCells>> {
+        const setEndpoint = options.endpoints.value.set
+        if (!setEndpoint) {
+            throw new Error('Table set endpoint is not configured.')
+        }
 
-            setCellError(id, interactionError.message)
-            options.onInteractionError?.(interactionError)
-            throw err
+        const viewColKey = `view:${mode}`
+        const id = cellIdentity(rowKey, viewColKey)
+        const existingRow = resolveExistingRow(rowKey)
+        markBusy([id], true)
+        clearCellError(rowKey, viewColKey)
+
+        let rollbackRow: TableRow<TCells> | undefined
+        if (existingRow && actionOptions.optimisticPatch) {
+            rollbackRow = existingRow
+            patchTargetRows([actionOptions.optimisticPatch(existingRow)])
+        }
+
+        try {
+            const response = await options.transport.mutateSet<ComponentInteractionResponse<TCells>>(
+                setEndpoint,
+                {
+                    operation: 'view_mode_action',
+                    mode,
+                    action,
+                    row_key: rowKey,
+                    payload,
+                    version: existingRow?._version ?? null,
+                },
+                { idempotencyKey: generateIdempotencyKey() },
+            )
+
+            return await applyMutationResponse(response)
+        } catch (err) {
+            return handleMutationError(err, rowKey, viewColKey, `${mode}:${action}`, rollbackRow)
         } finally {
             markBusy([id], false)
         }
@@ -301,7 +395,7 @@ export function useComponentInteractions<
         }
 
         const id = cellIdentity(rowKey, colKey)
-        const existingRow = options.rows.value.find((row) => row._key === rowKey)
+        const existingRow = resolveExistingRow(rowKey)
 
         try {
             await options.transport.mutateSet(
@@ -360,13 +454,17 @@ export function useComponentInteractions<
                 { idempotencyKey: generateIdempotencyKey() },
             )
 
-            patchConnectionRows(response.updated_rows)
+            const toPatch: TableRow<TCells>[] = [...response.updated_rows]
+            if (Array.isArray(response.affected_rows) && response.affected_rows.length > 0) {
+                toPatch.push(...response.affected_rows)
+            }
+            patchTargetRows(toPatch)
 
             const nextErrors = { ...cellErrors.value }
             let hasNewErrors = false
 
             if (Array.isArray(response.conflicts) && response.conflicts.length > 0) {
-                patchConnectionRows(
+                patchTargetRows(
                     response.conflicts.map((conflict) => conflict.row as TableRow<TCells>),
                 )
                 for (const conflict of response.conflicts) {
@@ -404,7 +502,7 @@ export function useComponentInteractions<
                 if (err.isVersionConflict) {
                     const conflicts = err.payload?.conflicts
                     if (Array.isArray(conflicts) && conflicts.length > 0) {
-                        patchConnectionRows(
+                        patchTargetRows(
                             conflicts.map((conflict) => conflict.row as TableRow<TCells>),
                         )
                         const nextErrors = { ...cellErrors.value }
@@ -415,7 +513,7 @@ export function useComponentInteractions<
                         cellErrors.value = nextErrors
                     } else if (err.payload?.row) {
                         const freshRow = err.payload.row as TableRow<TCells>
-                        options.connection.patchRow(freshRow._key, freshRow)
+                        patchTargetRows([freshRow])
                     }
                 } else if (err.status === 422) {
                     cellErrors.value = {
@@ -440,6 +538,7 @@ export function useComponentInteractions<
         confirmPendingInteraction,
         cancelPendingInteraction,
         invokeCellInteraction,
+        invokeViewModeAction,
         validateCellInteraction,
         invokeBatchCellInteractions,
     }
