@@ -291,6 +291,67 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this;
     }
 
+    public function assertPrefillCapabilityExcluded(string $kind): self
+    {
+        Assert::assertNotEmpty($this->recordedQueries, 'Expected at least one AI query request to be recorded.');
+
+        foreach ($this->recordedQueries as $req) {
+            match ($kind) {
+                'export' => Assert::assertNull($req->schema->exportPrefillSchema, 'Expected export prefill schema to be excluded.'),
+                'schedule' => Assert::assertNull($req->schema->schedulePrefillSchema, 'Expected schedule prefill schema to be excluded.'),
+                'alert' => Assert::assertNull($req->schema->alertPrefillSchema, 'Expected alert prefill schema to be excluded.'),
+                default => Assert::fail("Unknown prefill capability [{$kind}]."),
+            };
+
+            $outputSchema = $req->schema->toOutputJsonSchema();
+            $branches = $outputSchema['properties']['prefill']['oneOf'] ?? [];
+
+            foreach ($branches as $branch) {
+                if (is_array($branch)) {
+                    $branchKind = $branch['properties']['kind']['const'] ?? null;
+                    Assert::assertNotSame($kind, $branchKind, "Expected [{$kind}] prefill branch to be omitted from output JSON schema.");
+                }
+            }
+        }
+
+        return $this;
+    }
+
+    public function assertNoDlpReasonInPrefillSchema(): self
+    {
+        Assert::assertNotEmpty($this->recordedQueries, 'Expected at least one AI query request to be recorded.');
+
+        foreach ($this->recordedQueries as $req) {
+            if ($req->schema->exportPrefillSchema !== null) {
+                foreach (['reason', 'reason_code', 'reason_note', 'reasons'] as $forbiddenKey) {
+                    Assert::assertArrayNotHasKey(
+                        $forbiddenKey,
+                        $req->schema->exportPrefillSchema,
+                        "Expected export prefill schema to never expose DLP field [{$forbiddenKey}].",
+                    );
+                }
+            }
+
+            $outputSchema = $req->schema->toOutputJsonSchema();
+            $branches = $outputSchema['properties']['prefill']['oneOf'] ?? [];
+
+            foreach ($branches as $branch) {
+                if (is_array($branch) && ($branch['properties']['kind']['const'] ?? null) === 'export') {
+                    $exportProps = is_array($branch['properties'] ?? null) ? $branch['properties'] : [];
+                    foreach (['reason', 'reason_code', 'reason_note'] as $forbiddenProp) {
+                        Assert::assertArrayNotHasKey(
+                            $forbiddenProp,
+                            $exportProps,
+                            "Expected export JSON schema branch to never expose DLP field [{$forbiddenProp}].",
+                        );
+                    }
+                }
+            }
+        }
+
+        return $this;
+    }
+
     private function throwIfFailing(string $capability): void
     {
         if (isset($this->capabilityFailures[$capability])) {
@@ -325,9 +386,20 @@ final class ArrayFakeAiDriver implements TableAiDriver
      */
     private function normalizeQueryResponse(array $data): AiQueryDriverResponse
     {
-        $proposedState = array_key_exists('proposed_state', $data) && is_array($data['proposed_state'])
-            ? $data['proposed_state']
-            : $data;
+        if (array_key_exists('proposed_state', $data) && is_array($data['proposed_state'])) {
+            $proposedState = $data['proposed_state'];
+        } else {
+            $proposedState = $data;
+            unset(
+                $proposedState['prefill'],
+                $proposedState['proposed_prefill'],
+                $proposedState['explanation'],
+                $proposedState['confidence'],
+                $proposedState['ambiguities'],
+                $proposedState['usage'],
+                $proposedState['model'],
+            );
+        }
 
         $explanation = is_string($data['explanation'] ?? null)
             ? $data['explanation']
@@ -342,6 +414,9 @@ final class ArrayFakeAiDriver implements TableAiDriver
 
         $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
 
+        $rawPrefill = $data['prefill'] ?? $data['proposed_prefill'] ?? null;
+        $proposedPrefill = is_array($rawPrefill) ? $rawPrefill : null;
+
         return new AiQueryDriverResponse(
             proposedState: $proposedState,
             explanation: $explanation,
@@ -349,6 +424,7 @@ final class ArrayFakeAiDriver implements TableAiDriver
             ambiguities: $ambiguities,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
+            proposedPrefill: $proposedPrefill,
         );
     }
 

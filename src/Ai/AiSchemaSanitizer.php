@@ -41,6 +41,7 @@ use Tabula\Imports\ImportColumn;
 use Tabula\Imports\ImportConfig;
 use Tabula\Query\TableExecutionResult;
 use Tabula\Query\TableQueryEngine;
+use Tabula\Security\PolicyResolver;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
@@ -55,6 +56,10 @@ final class AiSchemaSanitizer
 {
     /** @var WeakMap<Request, array<string, AiTableSchema>>|null */
     private static ?WeakMap $requestSchemaCache = null;
+
+    public function __construct(
+        private readonly ?AiPrefillSchemaBuilder $prefillSchemaBuilder = null,
+    ) {}
 
     public static function flushRequestCache(?Request $request = null): void
     {
@@ -79,8 +84,13 @@ final class AiSchemaSanitizer
         TableConfig $config,
         AiConfig $aiConfig,
         Request $request,
+        string $intent = 'auto',
     ): AiTableSchema {
         self::$requestSchemaCache ??= new WeakMap;
+
+        $normalizedIntent = in_array($intent, ['auto', 'query', 'export', 'schedule', 'alert'], true)
+            ? $intent
+            : 'auto';
 
         $locale = app()->getLocale();
         $timezone = $config->resolveTimezone($request);
@@ -96,6 +106,7 @@ final class AiSchemaSanitizer
             $locale,
             $timezone,
             $userKey,
+            $normalizedIntent,
         ]);
 
         $bucket = self::$requestSchemaCache[$request] ?? [];
@@ -248,8 +259,29 @@ final class AiSchemaSanitizer
         $perPageOptions = $config->getPerPageOptions();
         $systemContext = $aiConfig->getSystemContext();
         $currentDate = CarbonImmutable::now($timezone)->toDateString();
+        $queryAuthorized = PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
 
-        $schemaHash = hash('sha256', json_encode([
+        $exportPrefillSchema = null;
+        $schedulePrefillSchema = null;
+        $alertPrefillSchema = null;
+
+        if ($aiConfig->allowsAnyPrefill() && $normalizedIntent !== 'query') {
+            $prefillBuilder = $this->prefillSchemaBuilder ?? new AiPrefillSchemaBuilder;
+
+            if ($aiConfig->allowsExportPrefill() && ($normalizedIntent === 'auto' || $normalizedIntent === 'export')) {
+                $exportPrefillSchema = $prefillBuilder->buildExportSchema($table, $config, $aiConfig, $builder, $request);
+            }
+
+            if ($aiConfig->allowsSchedulePrefill() && ($normalizedIntent === 'auto' || $normalizedIntent === 'schedule')) {
+                $schedulePrefillSchema = $prefillBuilder->buildScheduleSchema($table, $config, $aiConfig, $builder, $request);
+            }
+
+            if ($aiConfig->allowsAlertPrefill() && ($normalizedIntent === 'auto' || $normalizedIntent === 'alert')) {
+                $alertPrefillSchema = $prefillBuilder->buildAlertSchema($table, $config, $aiConfig, $request);
+            }
+        }
+
+        $hashPayload = [
             'table_name' => $table->name(),
             'locale' => $locale,
             'timezone' => $timezone,
@@ -266,7 +298,25 @@ final class AiSchemaSanitizer
             'view_modes' => $viewModes,
             'per_page_options' => $perPageOptions,
             'system_context' => $systemContext,
-        ], JSON_THROW_ON_ERROR));
+        ];
+
+        if (! $queryAuthorized) {
+            $hashPayload['query_authorized'] = false;
+        }
+
+        if ($exportPrefillSchema !== null) {
+            $hashPayload['export_prefill'] = $exportPrefillSchema;
+        }
+
+        if ($schedulePrefillSchema !== null) {
+            $hashPayload['schedule_prefill'] = $schedulePrefillSchema;
+        }
+
+        if ($alertPrefillSchema !== null) {
+            $hashPayload['alert_prefill'] = $alertPrefillSchema;
+        }
+
+        $schemaHash = hash('sha256', json_encode($hashPayload, JSON_THROW_ON_ERROR));
 
         $schema = new AiTableSchema(
             tableName: $table->name(),
@@ -287,6 +337,9 @@ final class AiSchemaSanitizer
             viewModes: $viewModes,
             perPageOptions: $perPageOptions,
             systemContext: $systemContext,
+            exportPrefillSchema: $exportPrefillSchema,
+            schedulePrefillSchema: $schedulePrefillSchema,
+            alertPrefillSchema: $alertPrefillSchema,
         );
 
         $bucket = self::$requestSchemaCache[$request] ?? [];

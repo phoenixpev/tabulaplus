@@ -25,6 +25,7 @@ use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
 use Tabula\Exports\ExportConfig;
 use Tabula\Imports\ImportConfig;
+use Tabula\Support\ContainerConfig;
 use Tabula\TableConfig;
 use Tabula\Views\Modes\CalendarView;
 use Tabula\Views\Modes\KanbanView;
@@ -432,6 +433,60 @@ final class PolicyResolver
             }
         }
 
+        if ($capability === 'export_prefill') {
+            $exportConfig = $table->export();
+
+            if (! $exportConfig instanceof ExportConfig || ! self::authorizeExport($exportConfig, $table, $config, $request)) {
+                return false;
+            }
+        }
+
+        if ($capability === 'schedule_prefill') {
+            if ($request->user() === null) {
+                return false;
+            }
+
+            $exportConfig = $table->export();
+
+            if (! $exportConfig instanceof ExportConfig || ! method_exists($exportConfig, 'getScheduledReportConfig')) {
+                return false;
+            }
+
+            $scheduleConfig = $exportConfig->getScheduledReportConfig();
+
+            if (! is_object($scheduleConfig) || ! self::isScheduledReportsStoreServerBacked()) {
+                return false;
+            }
+
+            if (method_exists(self::class, 'authorizeScheduledReports')) {
+                if (! self::authorizeScheduledReports($scheduleConfig, $table, $config, $request)) {
+                    return false;
+                }
+            } elseif (! self::authorizeScheduledReportsFallback($exportConfig, $scheduleConfig, $table, $config, $request)) {
+                return false;
+            }
+        }
+
+        if ($capability === 'alert_prefill') {
+            if ($request->user() === null || ! method_exists($table, 'alerts')) {
+                return false;
+            }
+
+            $alertConfig = $table->alerts();
+
+            if (! is_object($alertConfig) || ! self::isAlertsStoreServerBacked()) {
+                return false;
+            }
+
+            if (method_exists(self::class, 'authorizeAlerts')) {
+                if (! self::authorizeAlerts($alertConfig, $table, $config, $request)) {
+                    return false;
+                }
+            } elseif (! self::authorizeAlertsFallback($alertConfig, $table, $config, $request)) {
+                return false;
+            }
+        }
+
         $capabilityAuth = $aiConfig->isCapabilityAuthorized($capability, $request);
 
         if ($capabilityAuth !== null) {
@@ -447,6 +502,9 @@ final class PolicyResolver
                 'query' => 'aiQuery',
                 'summarize' => 'aiSummarize',
                 'import_assist' => 'aiImportAssist',
+                'export_prefill' => 'aiExportPrefill',
+                'schedule_prefill' => 'aiSchedulePrefill',
+                'alert_prefill' => 'aiAlertPrefill',
                 default => null,
             };
 
@@ -458,6 +516,86 @@ final class PolicyResolver
         }
 
         return $aiConfig->isAuthorized($request);
+    }
+
+    public static function isScheduledReportsStoreServerBacked(): bool
+    {
+        return self::isManagerStoreServerBacked('Tabula\\Exports\\ScheduledExportManager', 'tabula.scheduled_reports.driver');
+    }
+
+    public static function isAlertsStoreServerBacked(): bool
+    {
+        return self::isManagerStoreServerBacked('Tabula\\Alerts\\AlertManager', 'tabula.alerts.driver');
+    }
+
+    private static function isManagerStoreServerBacked(string $managerClass, string $driverConfigKey): bool
+    {
+        if (class_exists($managerClass)) {
+            try {
+                $container = Container::getInstance();
+
+                if ($container->bound($managerClass)) {
+                    $manager = $container->make($managerClass);
+
+                    if (is_object($manager)) {
+                        if (method_exists($manager, 'isServerBacked')) {
+                            return (bool) $manager->isServerBacked();
+                        }
+
+                        if (method_exists($manager, 'driver')) {
+                            $store = $manager->driver();
+
+                            if (is_object($store) && method_exists($store, 'isServerBacked')) {
+                                return (bool) $store->isServerBacked();
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable) {
+                return false;
+            }
+        }
+
+        return ContainerConfig::string($driverConfigKey, 'null') !== 'null';
+    }
+
+    private static function authorizeScheduledReportsFallback(
+        ExportConfig $exportConfig,
+        object $scheduleConfig,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if (! self::authorizeExport($exportConfig, $table, $config, $request)) {
+            return false;
+        }
+
+        if (method_exists($scheduleConfig, 'hasExplicitAuthorize') && $scheduleConfig->hasExplicitAuthorize()) {
+            return method_exists($scheduleConfig, 'isAuthorized') && (bool) $scheduleConfig->isAuthorized($request);
+        }
+
+        if ($config->usesPolicy()) {
+            return self::allows($request, $config, $table, 'scheduleExport');
+        }
+
+        return ! method_exists($scheduleConfig, 'isAuthorized') || (bool) $scheduleConfig->isAuthorized($request);
+    }
+
+    private static function authorizeAlertsFallback(
+        object $alertConfig,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if (method_exists($alertConfig, 'hasExplicitAuthorize') && $alertConfig->hasExplicitAuthorize()) {
+            return method_exists($alertConfig, 'isAuthorized') && (bool) $alertConfig->isAuthorized($request);
+        }
+
+        if ($config->usesPolicy()) {
+            return self::allows($request, $config, $table, 'manageAlerts');
+        }
+
+        return ! method_exists($alertConfig, 'isAuthorized') || (bool) $alertConfig->isAuthorized($request);
     }
 
     public static function authorizeReorder(
@@ -741,7 +879,7 @@ final class PolicyResolver
         }
 
         if (! self::resolvePolicyMethodMeta($policy::class, $ability)['exists']) {
-            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist'], true)) {
+            if (in_array($ability, ['export', 'import', 'scheduleExport', 'manageAlerts', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiExportPrefill', 'aiSchedulePrefill', 'aiAlertPrefill'], true)) {
                 return Gate::has($ability)
                     ? Gate::forUser($user)->allows($ability, $target)
                     : true;

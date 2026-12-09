@@ -15,6 +15,7 @@ use Tabula\Exceptions\AiProposalException;
 use Tabula\Query\DateWindowResolver;
 use Tabula\Query\TableQueryState;
 use Tabula\Query\TableRequestValidator;
+use Tabula\Security\PolicyResolver;
 use Tabula\TableConfig;
 
 /**
@@ -40,6 +41,7 @@ final class AiQueryProposalValidator
 
     public function __construct(
         private readonly TableRequestValidator $requestValidator,
+        private readonly ?AiPrefillProposalValidator $prefillValidator = null,
     ) {}
 
     /**
@@ -56,6 +58,7 @@ final class AiQueryProposalValidator
         string $mergeMode,
         Request $request,
         bool $cached = false,
+        string $intent = 'auto',
     ): AiQueryProposal {
         $ambiguities = $this->sanitizeAmbiguities($response->ambiguities);
         $droppedFields = [];
@@ -94,298 +97,340 @@ final class AiQueryProposalValidator
 
         $patch = [];
 
-        foreach ($response->proposedState as $rawKey => $value) {
-            $key = (string) $rawKey;
+        if (! PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request)) {
+            foreach ($response->proposedState as $rawKey => $value) {
+                $key = (string) $rawKey;
 
-            if (self::isPrototypePollutionKey($key) || ! in_array($key, self::ALLOWED_KEYS, true)) {
-                $droppedFields[] = $key;
-
-                continue;
-            }
-
-            if ($key === 'search') {
-                if (! $schema->searchEnabled) {
-                    if ($value !== null && $value !== '') {
-                        $droppedFields[] = 'search';
+                if ($key === 'filters' && is_array($value)) {
+                    foreach (array_keys($value) as $filterKey) {
+                        $droppedFields[] = 'filters.'.(string) $filterKey;
                     }
 
                     continue;
                 }
 
-                if ($value === null || $value === '') {
-                    if ($mergeMode === 'merge' && is_string($currentState['search'] ?? null) && $currentState['search'] !== '') {
+                if ($value !== null && $value !== '' && $value !== []) {
+                    $droppedFields[] = $key;
+                }
+            }
+        } else {
+            foreach ($response->proposedState as $rawKey => $value) {
+                $key = (string) $rawKey;
+
+                if (self::isPrototypePollutionKey($key) || ! in_array($key, self::ALLOWED_KEYS, true)) {
+                    $droppedFields[] = $key;
+
+                    continue;
+                }
+
+                if ($key === 'search') {
+                    if (! $schema->searchEnabled) {
+                        if ($value !== null && $value !== '') {
+                            $droppedFields[] = 'search';
+                        }
+
+                        continue;
+                    }
+
+                    if ($value === null || $value === '') {
+                        if ($mergeMode === 'merge' && is_string($currentState['search'] ?? null) && $currentState['search'] !== '') {
+                            $patch['search'] = null;
+                        }
+
+                        continue;
+                    }
+
+                    if (! is_string($value)) {
+                        $droppedFields[] = 'search';
+
+                        continue;
+                    }
+
+                    $cleaned = trim($this->stripControlBytes($value));
+
+                    if ($cleaned !== '') {
+                        $patch['search'] = $cleaned;
+                    } elseif ($mergeMode === 'merge' && is_string($currentState['search'] ?? null) && $currentState['search'] !== '') {
                         $patch['search'] = null;
                     }
 
                     continue;
                 }
 
-                if (! is_string($value)) {
-                    $droppedFields[] = 'search';
-
-                    continue;
-                }
-
-                $cleaned = trim($this->stripControlBytes($value));
-
-                if ($cleaned !== '') {
-                    $patch['search'] = $cleaned;
-                } elseif ($mergeMode === 'merge' && is_string($currentState['search'] ?? null) && $currentState['search'] !== '') {
-                    $patch['search'] = null;
-                }
-
-                continue;
-            }
-
-            if ($key === 'filters') {
-                if (! is_array($value)) {
-                    $droppedFields[] = 'filters';
-
-                    continue;
-                }
-
-                $currentFilters = is_array($currentState['filters'] ?? null) ? $currentState['filters'] : [];
-                $sanitizedFilters = [];
-
-                foreach ($value as $rawFilterKey => $filterValue) {
-                    $filterKey = (string) $rawFilterKey;
-
-                    if (self::isPrototypePollutionKey($filterKey) || (is_array($filterValue) && self::hasPrototypePollutionKeys($filterValue))) {
-                        $droppedFields[] = "filters.{$filterKey}";
+                if ($key === 'filters') {
+                    if (! is_array($value)) {
+                        $droppedFields[] = 'filters';
 
                         continue;
                     }
 
-                    if (! isset($filtersByKey[$filterKey])) {
-                        $droppedFields[] = "filters.{$filterKey}";
+                    $currentFilters = is_array($currentState['filters'] ?? null) ? $currentState['filters'] : [];
+                    $sanitizedFilters = [];
 
-                        continue;
-                    }
+                    foreach ($value as $rawFilterKey => $filterValue) {
+                        $filterKey = (string) $rawFilterKey;
 
-                    if (($filtersByKey[$filterKey]['type'] ?? null) === 'query_builder' && is_array($filterValue)) {
-                        if ($this->queryBuilderNodeHasDisallowedField($filterValue, $qbAllowedFields[$filterKey] ?? [])) {
+                        if (self::isPrototypePollutionKey($filterKey) || (is_array($filterValue) && self::hasPrototypePollutionKeys($filterValue))) {
                             $droppedFields[] = "filters.{$filterKey}";
 
                             continue;
                         }
-                    }
 
-                    if ($filterValue === null || $filterValue === '' || $filterValue === []) {
-                        $existingVal = $currentFilters[$filterKey] ?? null;
+                        if (! isset($filtersByKey[$filterKey])) {
+                            $droppedFields[] = "filters.{$filterKey}";
 
-                        if ($mergeMode === 'merge' && $existingVal !== null && $existingVal !== '' && $existingVal !== []) {
-                            $sanitizedFilters[$filterKey] = null;
+                            continue;
                         }
 
-                        continue;
+                        if (($filtersByKey[$filterKey]['type'] ?? null) === 'query_builder' && is_array($filterValue)) {
+                            if ($this->queryBuilderNodeHasDisallowedField($filterValue, $qbAllowedFields[$filterKey] ?? [])) {
+                                $droppedFields[] = "filters.{$filterKey}";
+
+                                continue;
+                            }
+                        }
+
+                        if ($filterValue === null || $filterValue === '' || $filterValue === []) {
+                            $existingVal = $currentFilters[$filterKey] ?? null;
+
+                            if ($mergeMode === 'merge' && $existingVal !== null && $existingVal !== '' && $existingVal !== []) {
+                                $sanitizedFilters[$filterKey] = null;
+                            }
+
+                            continue;
+                        }
+
+                        $sanitizedFilters[$filterKey] = $filterValue;
                     }
 
-                    $sanitizedFilters[$filterKey] = $filterValue;
-                }
-
-                if ($sanitizedFilters !== []) {
-                    $patch['filters'] = $sanitizedFilters;
-                }
-
-                continue;
-            }
-
-            if ($key === 'sort') {
-                if (! is_array($value)) {
-                    $droppedFields[] = 'sort';
+                    if ($sanitizedFilters !== []) {
+                        $patch['filters'] = $sanitizedFilters;
+                    }
 
                     continue;
                 }
 
-                if (self::hasPrototypePollutionKeys($value)) {
-                    $droppedFields[] = 'sort';
-
-                    continue;
-                }
-
-                $validSorts = [];
-                $seenCols = [];
-
-                foreach ($value as $entry) {
-                    if (! is_array($entry)) {
+                if ($key === 'sort') {
+                    if (! is_array($value)) {
                         $droppedFields[] = 'sort';
 
                         continue;
                     }
 
-                    $col = $entry['column'] ?? null;
-                    $dir = $entry['direction'] ?? 'asc';
-
-                    if (! is_string($col) || $col === '' || ! isset($sortableSet[$col])) {
-                        $suffix = is_scalar($col) && (string) $col !== '' ? '.'.(string) $col : '';
-                        $droppedFields[] = "sort{$suffix}";
+                    if (self::hasPrototypePollutionKeys($value)) {
+                        $droppedFields[] = 'sort';
 
                         continue;
                     }
 
-                    if (! is_string($dir) || ! in_array(strtolower($dir), ['asc', 'desc'], true)) {
-                        $droppedFields[] = "sort.{$col}";
+                    $validSorts = [];
+                    $seenCols = [];
+
+                    foreach ($value as $entry) {
+                        if (! is_array($entry)) {
+                            $droppedFields[] = 'sort';
+
+                            continue;
+                        }
+
+                        $col = $entry['column'] ?? null;
+                        $dir = $entry['direction'] ?? 'asc';
+
+                        if (! is_string($col) || $col === '' || ! isset($sortableSet[$col])) {
+                            $suffix = is_scalar($col) && (string) $col !== '' ? '.'.(string) $col : '';
+                            $droppedFields[] = "sort{$suffix}";
+
+                            continue;
+                        }
+
+                        if (! is_string($dir) || ! in_array(strtolower($dir), ['asc', 'desc'], true)) {
+                            $droppedFields[] = "sort.{$col}";
+
+                            continue;
+                        }
+
+                        if (isset($seenCols[$col])) {
+                            continue;
+                        }
+
+                        if (count($validSorts) >= $schema->maxSortColumns) {
+                            $droppedFields[] = "sort.{$col}";
+
+                            continue;
+                        }
+
+                        $seenCols[$col] = true;
+                        $validSorts[] = [
+                            'column' => $col,
+                            'direction' => strtolower($dir),
+                        ];
+                    }
+
+                    if ($validSorts !== []) {
+                        $patch['sort'] = $validSorts;
+                    }
+
+                    continue;
+                }
+
+                if ($key === 'tab') {
+                    if ($value === null || $value === '') {
+                        if ($mergeMode === 'merge' && is_string($currentState['tab'] ?? null) && $currentState['tab'] !== '') {
+                            $patch['tab'] = null;
+                        }
 
                         continue;
                     }
 
-                    if (isset($seenCols[$col])) {
-                        continue;
-                    }
-
-                    if (count($validSorts) >= $schema->maxSortColumns) {
-                        $droppedFields[] = "sort.{$col}";
+                    if (! is_string($value) || $tabLabels === [] || ! isset($tabLabels[$value])) {
+                        $droppedFields[] = 'tab';
 
                         continue;
                     }
 
-                    $seenCols[$col] = true;
-                    $validSorts[] = [
-                        'column' => $col,
-                        'direction' => strtolower($dir),
-                    ];
-                }
-
-                if ($validSorts !== []) {
-                    $patch['sort'] = $validSorts;
-                }
-
-                continue;
-            }
-
-            if ($key === 'tab') {
-                if ($value === null || $value === '') {
-                    if ($mergeMode === 'merge' && is_string($currentState['tab'] ?? null) && $currentState['tab'] !== '') {
-                        $patch['tab'] = null;
-                    }
+                    $patch['tab'] = $value;
 
                     continue;
                 }
 
-                if (! is_string($value) || $tabLabels === [] || ! isset($tabLabels[$value])) {
-                    $droppedFields[] = 'tab';
-
-                    continue;
-                }
-
-                $patch['tab'] = $value;
-
-                continue;
-            }
-
-            if ($key === 'filter_presets') {
-                if (! is_array($value) || self::hasPrototypePollutionKeys($value)) {
-                    $droppedFields[] = 'filter_presets';
-
-                    continue;
-                }
-
-                $validPresets = [];
-
-                foreach ($value as $presetKey) {
-                    if (! is_string($presetKey) || ! isset($presetLabels[$presetKey])) {
-                        $suffix = is_scalar($presetKey) && (string) $presetKey !== '' ? '.'.(string) $presetKey : '';
-                        $droppedFields[] = "filter_presets{$suffix}";
+                if ($key === 'filter_presets') {
+                    if (! is_array($value) || self::hasPrototypePollutionKeys($value)) {
+                        $droppedFields[] = 'filter_presets';
 
                         continue;
                     }
 
-                    $validPresets[] = $presetKey;
-                }
+                    $validPresets = [];
 
-                $validPresets = array_values(array_unique($validPresets));
+                    foreach ($value as $presetKey) {
+                        if (! is_string($presetKey) || ! isset($presetLabels[$presetKey])) {
+                            $suffix = is_scalar($presetKey) && (string) $presetKey !== '' ? '.'.(string) $presetKey : '';
+                            $droppedFields[] = "filter_presets{$suffix}";
 
-                if ($validPresets !== []) {
-                    $patch['filter_presets'] = $validPresets;
-                }
+                            continue;
+                        }
 
-                continue;
-            }
+                        $validPresets[] = $presetKey;
+                    }
 
-            if ($key === 'group_by') {
-                if ($value === null || $value === '') {
-                    if ($mergeMode === 'merge' && is_string($currentState['group_by'] ?? null) && $currentState['group_by'] !== '') {
-                        $patch['group_by'] = null;
+                    $validPresets = array_values(array_unique($validPresets));
+
+                    if ($validPresets !== []) {
+                        $patch['filter_presets'] = $validPresets;
                     }
 
                     continue;
                 }
 
-                if (! is_string($value) || ! isset($groupLabels[$value])) {
-                    $droppedFields[] = 'group_by';
+                if ($key === 'group_by') {
+                    if ($value === null || $value === '') {
+                        if ($mergeMode === 'merge' && is_string($currentState['group_by'] ?? null) && $currentState['group_by'] !== '') {
+                            $patch['group_by'] = null;
+                        }
 
-                    continue;
-                }
-
-                $patch['group_by'] = $value;
-
-                continue;
-            }
-
-            if ($key === 'mode') {
-                if ($value === null || $value === '') {
-                    continue;
-                }
-
-                if (! is_string($value) || ! isset($modeLabels[$value])) {
-                    $droppedFields[] = 'mode';
-
-                    continue;
-                }
-
-                $patch['mode'] = $value;
-
-                continue;
-            }
-
-            if ($key === 'per_page') {
-                if ($value === null || $value === '') {
-                    continue;
-                }
-
-                $intVal = is_int($value) ? $value : (is_string($value) && ctype_digit($value) ? (int) $value : null);
-
-                if ($intVal === null || ($schema->perPageOptions !== [] && ! in_array($intVal, $schema->perPageOptions, true))) {
-                    $droppedFields[] = 'per_page';
-
-                    continue;
-                }
-
-                $patch['per_page'] = $intVal;
-
-                continue;
-            }
-
-            if (in_array($key, ['date_start', 'date_end', 'date_period'], true)) {
-                if ($value === null || $value === '') {
-                    if ($mergeMode === 'merge' && is_string($currentState[$key] ?? null) && $currentState[$key] !== '') {
-                        $patch[$key] = null;
+                        continue;
                     }
 
-                    continue;
-                }
+                    if (! is_string($value) || ! isset($groupLabels[$value])) {
+                        $droppedFields[] = 'group_by';
 
-                if (! is_string($value)) {
-                    $droppedFields[] = $key;
+                        continue;
+                    }
 
-                    continue;
-                }
-
-                $trimmedDate = trim($this->stripControlBytes($value));
-
-                if ($key === 'date_period' && ! in_array(strtolower($trimmedDate), DateWindowResolver::PERIODS, true)) {
-                    $droppedFields[] = 'date_period';
+                    $patch['group_by'] = $value;
 
                     continue;
                 }
 
-                $patch[$key] = $key === 'date_period' ? strtolower($trimmedDate) : $trimmedDate;
+                if ($key === 'mode') {
+                    if ($value === null || $value === '') {
+                        continue;
+                    }
+
+                    if (! is_string($value) || ! isset($modeLabels[$value])) {
+                        $droppedFields[] = 'mode';
+
+                        continue;
+                    }
+
+                    $patch['mode'] = $value;
+
+                    continue;
+                }
+
+                if ($key === 'per_page') {
+                    if ($value === null || $value === '') {
+                        continue;
+                    }
+
+                    $intVal = is_int($value) ? $value : (is_string($value) && ctype_digit($value) ? (int) $value : null);
+
+                    if ($intVal === null || ($schema->perPageOptions !== [] && ! in_array($intVal, $schema->perPageOptions, true))) {
+                        $droppedFields[] = 'per_page';
+
+                        continue;
+                    }
+
+                    $patch['per_page'] = $intVal;
+
+                    continue;
+                }
+
+                if (in_array($key, ['date_start', 'date_end', 'date_period'], true)) {
+                    if ($value === null || $value === '') {
+                        if ($mergeMode === 'merge' && is_string($currentState[$key] ?? null) && $currentState[$key] !== '') {
+                            $patch[$key] = null;
+                        }
+
+                        continue;
+                    }
+
+                    if (! is_string($value)) {
+                        $droppedFields[] = $key;
+
+                        continue;
+                    }
+
+                    $trimmedDate = trim($this->stripControlBytes($value));
+
+                    if ($key === 'date_period' && ! in_array(strtolower($trimmedDate), DateWindowResolver::PERIODS, true)) {
+                        $droppedFields[] = 'date_period';
+
+                        continue;
+                    }
+
+                    $patch[$key] = $key === 'date_period' ? strtolower($trimmedDate) : $trimmedDate;
+                }
+            }
+        }
+
+        $prefill = null;
+
+        if ($response->proposedPrefill !== null) {
+            $prefillValidator = $this->prefillValidator ?? new AiPrefillProposalValidator;
+            [$prefill, $prefillDropped, $prefillAmbiguities] = $prefillValidator->validate(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                schema: $schema,
+                proposedPrefill: $response->proposedPrefill,
+                request: $request,
+                intent: $intent,
+            );
+
+            foreach ($prefillDropped as $field) {
+                $droppedFields[] = $field;
+            }
+
+            foreach ($prefillAmbiguities as $amb) {
+                $ambiguities[] = $amb;
             }
         }
 
         $droppedFields = array_values(array_unique($droppedFields));
+        $ambiguities = array_values(array_slice(array_unique($ambiguities), 0, 10));
 
-        if ($patch === []) {
+        if ($patch === [] && $prefill === null) {
             throw AiProposalException::emptyProposal($ambiguities, $droppedFields);
         }
 
@@ -394,26 +439,34 @@ final class AiQueryProposalValidator
             : [];
 
         $strictConfig = (clone $config)->strictApiValidation(true);
-        $validatedState = $this->validateIteratively(
-            table: $table,
-            strictConfig: $strictConfig,
-            baseState: $baseState,
-            patch: $patch,
-            mergeMode: $mergeMode,
-            request: $request,
-            droppedFields: $droppedFields,
-            ambiguities: $ambiguities,
-        );
 
-        $appliedChips = $this->buildAppliedChips(
-            patch: $patch,
-            filtersByKey: $filtersByKey,
-            colLabels: $colLabels,
-            tabLabels: $tabLabels,
-            presetLabels: $presetLabels,
-            groupLabels: $groupLabels,
-            modeLabels: $modeLabels,
-        );
+        if ($patch === []) {
+            $validatedState = $this->validateBaseStateOnly($table, $strictConfig, $baseState, $request);
+        } else {
+            $validatedState = $this->validateIteratively(
+                table: $table,
+                strictConfig: $strictConfig,
+                baseState: $baseState,
+                patch: $patch,
+                mergeMode: $mergeMode,
+                request: $request,
+                droppedFields: $droppedFields,
+                ambiguities: $ambiguities,
+                allowEmptyPatch: $prefill !== null,
+            );
+        }
+
+        $appliedChips = $patch === []
+            ? []
+            : $this->buildAppliedChips(
+                patch: $patch,
+                filtersByKey: $filtersByKey,
+                colLabels: $colLabels,
+                tabLabels: $tabLabels,
+                presetLabels: $presetLabels,
+                groupLabels: $groupLabels,
+                modeLabels: $modeLabels,
+            );
 
         return new AiQueryProposal(
             proposalId: (string) Str::ulid(),
@@ -427,7 +480,25 @@ final class AiQueryProposalValidator
             cached: $cached,
             schemaHash: $schema->schemaHash,
             usage: $response->usage,
+            prefill: $prefill,
         );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $baseState
+     */
+    private function validateBaseStateOnly(
+        AbstractTable $table,
+        TableConfig $strictConfig,
+        array $baseState,
+        Request $request,
+    ): TableQueryState {
+        try {
+            return $this->requestValidator->validateQueryStateArray($table, $strictConfig, $baseState, $request);
+        } catch (ValidationException) {
+            return $this->requestValidator->validateQueryStateArray($table, $strictConfig, [], $request);
+        }
     }
 
     /**
@@ -446,11 +517,16 @@ final class AiQueryProposalValidator
         Request $request,
         array &$droppedFields,
         array $ambiguities,
+        bool $allowEmptyPatch = false,
     ): TableQueryState {
         $maxAttempts = 40;
 
         for ($attempt = 0; $attempt < $maxAttempts; $attempt++) {
             if ($patch === []) {
+                if ($allowEmptyPatch) {
+                    return $this->validateBaseStateOnly($table, $strictConfig, $baseState, $request);
+                }
+
                 throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
             }
 
@@ -468,9 +544,19 @@ final class AiQueryProposalValidator
                     }
                     $patch = [];
 
+                    if ($allowEmptyPatch) {
+                        return $this->validateBaseStateOnly($table, $strictConfig, $baseState, $request);
+                    }
+
                     throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
                 }
             }
+        }
+
+        if ($allowEmptyPatch) {
+            $patch = [];
+
+            return $this->validateBaseStateOnly($table, $strictConfig, $baseState, $request);
         }
 
         throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));

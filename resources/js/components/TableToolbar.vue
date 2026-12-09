@@ -75,6 +75,19 @@ const summarizeIcon = computed(() => resolveIcon('barChart', plugin.icons))
 
 const isMinimal = computed(() => isMinimalTheme(tableState.schema.value))
 
+const canOpenAiBar = computed<boolean>(() => {
+    const ai = tableState.ai
+    if (!ai) {
+        return false
+    }
+    return Boolean(
+        ai.canQuery.value ||
+            ai.canExportPrefill.value ||
+            ai.canSchedulePrefill.value ||
+            ai.canAlertPrefill.value,
+    )
+})
+
 const showCustomizer = computed(() => {
     const caps = tableState.schema.value.capabilities
     return (
@@ -474,7 +487,7 @@ defineExpose({
                 />
 
                 <button
-                    v-if="tableState.ai?.canQuery.value"
+                    v-if="canOpenAiBar"
                     type="button"
                     data-tabula-ai-query-trigger
                     class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"

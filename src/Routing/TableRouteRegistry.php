@@ -302,8 +302,12 @@ final class TableRouteRegistry
         }
 
         $canQuery = isset($urls['ai_query'])
-            && $aiConfig->allowsQuery()
-            && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
+            && (
+                ($aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request))
+                || ($aiConfig->allowsExportPrefill() && PolicyResolver::authorizeAi($aiConfig, 'export_prefill', $table, $config, $request))
+                || ($aiConfig->allowsSchedulePrefill() && PolicyResolver::authorizeAi($aiConfig, 'schedule_prefill', $table, $config, $request))
+                || ($aiConfig->allowsAlertPrefill() && PolicyResolver::authorizeAi($aiConfig, 'alert_prefill', $table, $config, $request))
+            );
 
         $canSummarize = isset($urls['ai_summarize'])
             && $aiConfig->allowsSummarize()

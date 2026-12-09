@@ -15,14 +15,19 @@ import type {
 } from '../types/components'
 import type { FilterValue, TableQueryState } from '../types/state'
 import type {
+    AiAlertPrefill,
+    AiExportPrefill,
     AiImportAssistRequestPayload,
     AiImportAssistResponse,
     AiProposedChip,
+    AiQueryIntent,
     AiQueryPatch,
     AiQueryProposalResponse,
     AiQueryRequestPayload,
+    AiSchedulePrefill,
     AiSummaryRequestPayload,
     AiSummaryResponse,
+    AiWorkflowPrefill,
 } from '../types/wire'
 
 const GENERIC_HTTP_STATUS_MESSAGES = new Set([
@@ -234,6 +239,9 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const lastAppliedExplanation = shallowRef<string | null>(null)
     const queryError = shallowRef<string | null>(null)
     const queryErrorDetail = shallowRef<string | null>(null)
+    const pendingExportPrefill = shallowRef<AiExportPrefill | null>(null)
+    const pendingSchedulePrefill = shallowRef<AiSchedulePrefill | null>(null)
+    const pendingAlertPrefill = shallowRef<AiAlertPrefill | null>(null)
 
     const summaryStatus = shallowRef<AiAsyncStatus>('idle')
     const summary = shallowRef<AiSummaryResponse | null>(null)
@@ -283,6 +291,42 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
                 s.ai.import_assist &&
                 s.capabilities.ai_import_assist &&
                 options.endpoints.value.ai_import_assist,
+        )
+    })
+
+    const canExportPrefill = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            s.ai !== null &&
+                s.ai !== undefined &&
+                s.ai.export_prefill &&
+                s.capabilities.ai_export_prefill &&
+                s.capabilities.exports &&
+                options.endpoints.value.ai_query,
+        )
+    })
+
+    const canSchedulePrefill = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            s.ai !== null &&
+                s.ai !== undefined &&
+                s.ai.schedule_prefill &&
+                s.capabilities.ai_schedule_prefill &&
+                s.capabilities.scheduled_reports &&
+                options.endpoints.value.ai_query,
+        )
+    })
+
+    const canAlertPrefill = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            s.ai !== null &&
+                s.ai !== undefined &&
+                s.ai.alert_prefill &&
+                s.capabilities.ai_alert_prefill &&
+                s.capabilities.table_alerts &&
+                options.endpoints.value.ai_query,
         )
     })
 
@@ -353,14 +397,38 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         }
     }
 
+    function canSubmitWithIntent(intent?: AiQueryIntent): boolean {
+        if (intent === undefined || intent === 'auto') {
+            return (
+                canQuery.value ||
+                canExportPrefill.value ||
+                canSchedulePrefill.value ||
+                canAlertPrefill.value
+            )
+        }
+        if (intent === 'query') {
+            return canQuery.value
+        }
+        if (intent === 'export') {
+            return canExportPrefill.value
+        }
+        if (intent === 'schedule') {
+            return canSchedulePrefill.value
+        }
+        return canAlertPrefill.value
+    }
+
     async function submitAiQuery(
         rawPrompt: string,
-        requestOptions?: { mergeMode?: 'merge' | 'replace' | undefined },
+        requestOptions?: {
+            mergeMode?: 'merge' | 'replace' | undefined
+            intent?: AiQueryIntent | undefined
+        },
     ): Promise<AiQueryProposalResponse | null> {
         prompt.value = rawPrompt
         const trimmed = rawPrompt.trim()
         const endpoint = options.endpoints.value.ai_query
-        if (trimmed === '' || !canQuery.value || !endpoint) {
+        if (trimmed === '' || !canSubmitWithIntent(requestOptions?.intent) || !endpoint) {
             return null
         }
 
@@ -382,6 +450,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             prompt: trimmed,
             state: toNonPaginatedQueryState(options.queryState.value),
             merge_mode: mergeMode,
+            ...(requestOptions?.intent !== undefined ? { intent: requestOptions.intent } : {}),
         }
 
         try {
@@ -430,9 +499,37 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         excludedChipKeys.value = next
     }
 
+    function hasApplicableQueryPatch(currentProposal: AiQueryProposalResponse): boolean {
+        const hasPatchEntries = Object.values(currentProposal.patch).some(
+            (value) => value !== undefined,
+        )
+        if (!hasPatchEntries) {
+            return false
+        }
+        if (currentProposal.applied_chips.length === 0) {
+            return true
+        }
+        return !currentProposal.applied_chips.every((chip) =>
+            excludedChipKeys.value.has(buildProposalChipKey(chip)),
+        )
+    }
+
+    function clearProposalUiState(nextStatus: AiQueryStatus): void {
+        proposal.value = null
+        excludedChipKeys.value = new Set()
+        queryError.value = null
+        queryErrorDetail.value = null
+        queryStatus.value = nextStatus
+    }
+
     function applyAiProposal(): void {
         const currentProposal = proposal.value
         if (!currentProposal) {
+            return
+        }
+
+        if (!hasApplicableQueryPatch(currentProposal)) {
+            clearProposalUiState(previousStateSnapshot.value !== null ? 'applied' : 'idle')
             return
         }
 
@@ -453,13 +550,66 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
 
         previousStateSnapshot.value = snapshot
         lastAppliedExplanation.value = currentProposal.explanation
-        proposal.value = null
-        excludedChipKeys.value = new Set()
-        queryError.value = null
-        queryErrorDetail.value = null
-        queryStatus.value = 'applied'
+        clearProposalUiState('applied')
 
         options.applyQueryState(appliedPatch)
+    }
+
+    function stageWorkflowPrefill(
+        prefill: AiWorkflowPrefill | null | undefined,
+    ): AiWorkflowPrefill | null {
+        if (!prefill) {
+            return null
+        }
+        if (prefill.kind === 'export' && prefill.export) {
+            pendingExportPrefill.value = {
+                ...prefill.export,
+                ...(prefill.export.columns ? { columns: [...prefill.export.columns] } : {}),
+            }
+            return prefill
+        }
+        if (prefill.kind === 'schedule' && prefill.schedule) {
+            pendingSchedulePrefill.value = {
+                ...prefill.schedule,
+                ...(prefill.schedule.columns ? { columns: [...prefill.schedule.columns] } : {}),
+                cadence: { ...prefill.schedule.cadence },
+                recipients: [...prefill.schedule.recipients],
+            }
+            return prefill
+        }
+        if (prefill.kind === 'alert' && prefill.alert) {
+            pendingAlertPrefill.value = {
+                ...prefill.alert,
+                condition: { ...prefill.alert.condition },
+                cadence: { ...prefill.alert.cadence },
+                recipients: [...prefill.alert.recipients],
+            }
+            return prefill
+        }
+        return null
+    }
+
+    function applyAiProposalAndStagePrefill(): AiWorkflowPrefill | null {
+        const currentProposal = proposal.value
+        if (!currentProposal) {
+            return null
+        }
+
+        const staged = stageWorkflowPrefill(currentProposal.prefill)
+        applyAiProposal()
+        return staged
+    }
+
+    function clearPendingPrefill(kind?: 'export' | 'schedule' | 'alert'): void {
+        if (kind === undefined || kind === 'export') {
+            pendingExportPrefill.value = null
+        }
+        if (kind === undefined || kind === 'schedule') {
+            pendingSchedulePrefill.value = null
+        }
+        if (kind === undefined || kind === 'alert') {
+            pendingAlertPrefill.value = null
+        }
     }
 
     function discardAiProposal(): void {
@@ -673,6 +823,9 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         canQuery,
         canSummarize,
         canImportAssist,
+        canExportPrefill,
+        canSchedulePrefill,
+        canAlertPrefill,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
         prompt: prompt as Readonly<Ref<string>>,
         proposal: proposal as Readonly<Ref<AiQueryProposalResponse | null>>,
@@ -681,6 +834,9 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         lastAppliedExplanation: lastAppliedExplanation as Readonly<Ref<string | null>>,
         queryError: queryError as Readonly<Ref<string | null>>,
         queryErrorDetail: queryErrorDetail as Readonly<Ref<string | null>>,
+        pendingExportPrefill: pendingExportPrefill as Readonly<Ref<AiExportPrefill | null>>,
+        pendingSchedulePrefill: pendingSchedulePrefill as Readonly<Ref<AiSchedulePrefill | null>>,
+        pendingAlertPrefill: pendingAlertPrefill as Readonly<Ref<AiAlertPrefill | null>>,
         summaryStatus: summaryStatus as Readonly<Ref<AiAsyncStatus>>,
         summary: summary as Readonly<Ref<AiSummaryResponse | null>>,
         summaryError: summaryError as Readonly<Ref<string | null>>,
@@ -693,6 +849,8 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         submitAiQuery,
         toggleProposalChip,
         applyAiProposal,
+        applyAiProposalAndStagePrefill,
+        clearPendingPrefill,
         discardAiProposal,
         undoLastAiQuery,
         requestAiSummary,
