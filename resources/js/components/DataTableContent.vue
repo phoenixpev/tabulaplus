@@ -27,7 +27,7 @@ import type {
     DataTableUiClasses,
     UseServerTableOptions,
 } from '../types/components'
-import type { TransportMode } from '../types/schema'
+import type { FormulaColumnMetaSchema, TransportMode } from '../types/schema'
 import type { FilterValue } from '../types/state'
 import type { TableTransport } from '../types/transport'
 import type { TableInitialPayload, TableRow } from '../types/wire'
@@ -56,6 +56,7 @@ const TableCommandPalette = defineAsyncComponent(() => import('@tabula/component
 const TableRealtimeBanner = defineAsyncComponent(() => import('@tabula/components/TableRealtimeBanner.vue'))
 const TableRowContextMenu = defineAsyncComponent(() => import('@tabula/components/TableRowContextMenu.vue'))
 const TableCompareRowsModal = defineAsyncComponent(() => import('@tabula/components/TableCompareRowsModal.vue'))
+const TableFormulaBuilderModal = defineAsyncComponent(() => import('@tabula/components/TableFormulaBuilderModal.vue'))
 
 const props = withDefaults(
     defineProps<{
@@ -115,6 +116,9 @@ const tableGridRef = useTemplateRef<{ scrollContainerEl: HTMLDivElement | null }
 const infiniteSentinelRef = useTemplateRef<HTMLDivElement>('infiniteSentinelEl')
 const isExportModalOpen = shallowRef(false)
 const isImportModalOpen = shallowRef(false)
+const isFormulaModalOpen = shallowRef(false)
+const hasOpenedFormulaModal = shallowRef(false)
+const editingFormula = shallowRef<FormulaColumnMetaSchema | null>(null)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
 const hasOpenedActionModal = shallowRef(
     tableState.pendingInteractionConfirm.value !== null ||
@@ -203,6 +207,17 @@ function openExportModal(): void {
 function openImportModal(): void {
     hasOpenedImport.value = true
     isImportModalOpen.value = true
+}
+
+function openFormulaModal(formula: FormulaColumnMetaSchema | null = null): void {
+    editingFormula.value = formula
+    hasOpenedFormulaModal.value = true
+    isFormulaModalOpen.value = true
+}
+
+function closeFormulaModal(): void {
+    isFormulaModalOpen.value = false
+    editingFormula.value = null
 }
 
 watch(
@@ -500,6 +515,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             :sidebar-open="isSidebarOpen"
             @open-export="openExportModal"
             @open-import="openImportModal"
+            @open-formula-builder="openFormulaModal"
             @toggle-sidebar="isSidebarOpen = !isSidebarOpen"
         >
             <template v-if="slots.filters" #filters="slotProps">
@@ -832,6 +848,14 @@ function onRootKeydown(event: KeyboardEvent): void {
             v-if="hasOpenedCompareModal"
             :table="tableState"
             :ui="effectiveUi"
+        />
+        <TableFormulaBuilderModal
+            v-if="hasOpenedFormulaModal"
+            :table="tableState"
+            :open="isFormulaModalOpen"
+            :formula="editingFormula"
+            :ui="effectiveUi"
+            @close="closeFormulaModal"
         />
     </section>
 </template>

@@ -68,6 +68,7 @@ export interface TableCapabilities {
     reorderable: boolean
     shareable_snapshots: boolean
     clipboard_copy?: boolean | undefined
+    formula_columns_manage?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -458,6 +459,45 @@ export interface GroupByOptionSchema {
     label: string
 }
 
+export type FormulaOutputFormat = 'number' | 'money' | 'text' | 'boolean' | 'date'
+
+export interface FormulaReferenceColumnSchema {
+    key: string
+    label: string
+    value_type: 'number' | 'money' | 'text' | 'boolean' | 'date' | 'unknown'
+    sql_compilable: boolean
+}
+
+export interface FormulaFunctionDocSchema {
+    name: string
+    signature: string
+    description: string
+    sql_compilable: boolean
+}
+
+export interface FormulaColumnMetaSchema {
+    id: string
+    key: string
+    label: string
+    expression: string
+    format: FormulaOutputFormat
+    decimals?: number | undefined
+    currency?: string | null | undefined
+    suffix?: string | null | undefined
+    sql_sortable: boolean
+    can_edit: boolean
+    can_delete: boolean
+}
+
+export interface TableFormulasSchema {
+    max_columns: number
+    max_expression_length: number
+    allow_sql_sort: boolean
+    referenceable_columns: FormulaReferenceColumnSchema[]
+    functions: FormulaFunctionDocSchema[]
+    definitions: FormulaColumnMetaSchema[]
+}
+
 export interface TableSchema {
     name: string
     schema_version: number
@@ -514,4 +554,5 @@ export interface TableSchema {
     command_palette?: boolean | undefined
     lock_config?: RowLockConfigSchema | null | undefined
     reorder_config?: ReorderConfigSchema | null | undefined
+    formulas?: TableFormulasSchema | null | undefined
 }

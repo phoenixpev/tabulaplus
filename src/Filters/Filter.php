@@ -216,6 +216,11 @@ abstract class Filter
         return $this->dependsOnScope;
     }
 
+    public function getQueryCallback(): ?Closure
+    {
+        return $this->queryCallback;
+    }
+
     public function shouldClearOnParentChange(): bool
     {
         return $this->clearOnParentChange;

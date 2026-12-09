@@ -4,7 +4,7 @@ Separating formatting, SQL projection, eager loading, inline validation, and aut
 
 ---
 
-## The 11 Column Classes & Structural Helpers
+## The 12 Column Classes & Structural Helpers
 
 Every subclass inherits from `Tabula\Columns\Column`:
 
@@ -21,6 +21,7 @@ Every subclass inherits from `Tabula\Columns\Column`:
 | `CountColumn` | `relation('items', ?Closure $constraint)` — compiles `withCount()` subquery alias (`items_count`), sortable |
 | `SumColumn` | `relation('items', 'amount_cents', ?Closure $constraint)`, `money(currency, inCents, currencyColumn)` — compiles `withSum()`, sortable |
 | `ExistsColumn` | `relation('notes', ?Closure $constraint)` — compiles `withExists()`, sortable |
+| `FormulaColumn` | `expression(string)`, `formatNumber()`, `formatMoney()`, `formatText()`, `formatBoolean()`, `formatDate()`, `compileToSql()` — safe zero-`eval` formula column evaluated over visible non-masked columns with opt-in parameterized SQL compilation |
 
 ### Computed Columns, JSON Paths & Grouping
 
@@ -30,6 +31,78 @@ Every subclass inherits from `Tabula\Columns\Column`:
 - **`ColumnSet`:** Quick column switcher chips on the customizer popover via `$config->columnSets([ColumnSet::make('finance', 'Finance View', ['order_number', 'amount_cents', 'status'])])`.
 - **`AutoColumns`:** Rapidly bootstrap columns from database introspection: `AutoColumns::from(Order::class)->except(['notes'])->sortable()->searchable()->override('status', EnumColumn::make('status')->enum(OrderStatus::class))->toArray()`.
 - **Wildcard relation attributes:** Attributes containing `.*` (such as `items.*.sku` or `morphLabels.*.pivot.priority`) automatically extract and register their relation eager-load prefix (`ExportValueExtractor::extractWildcardEagerLoad()`) during exports and queries.
+
+---
+
+## Tenant Custom Fields & Safe Formula Columns
+
+Both custom fields and formula columns are **strictly opt-in**: tables that do not register `CustomFieldsPlugin`, `TableConfig::customFields()`, `FormulaColumn`, or `TableConfig::formulaColumns()` incur zero runtime queries and emit identical schema JSON (`capabilities.formula_columns_manage` and `schema.formulas` are omitted), while `<TableFormulaBuilderModal>` is code-split via `defineAsyncComponent()` (`0 KB` base bundle impact when unused).
+
+### Tenant Custom Fields (`CustomFieldsPlugin` & `TableConfig::customFields()`)
+
+Implement `Tabula\Contracts\CustomFieldProvider` or publish the optional migration tag `tabula-custom-fields-migrations` to use `DatabaseCustomFieldProvider`:
+
+```php
+use Tabula\CustomFields\CustomFieldsConfig;
+use Tabula\CustomFields\DatabaseCustomFieldProvider;
+use Tabula\TableConfig;
+
+public function configure(TableConfig $config): void
+{
+    $config->customFields(
+        provider: DatabaseCustomFieldProvider::class,
+        configure: static fn (CustomFieldsConfig $cf) => $cf
+            ->keyPrefix('cf_')
+            ->allowedJsonColumns(['metadata'])
+            ->allowedEavRelations(['customFieldValues'])
+            ->columnGroup('Custom Attributes')
+            ->authorizeEdit(fn (Request $req, Model $row): bool => $req->user()?->can('update', $row) ?? false),
+    );
+}
+```
+
+- **7 field types (`CustomFieldType`):** `text`, `number`, `money` (`currency`, `minorUnits`), `boolean`, `date`, `select`, and `multiselect` automatically map to Tabula columns, cells (`Editable*Cell` / `ToggleCell` / `SelectCell` / `TagListCell`), filters (`CallbackFilter`, `NumberRangeFilter`, `BooleanFilter`, `DateRangeFilter`, `SelectFilter`, `MultiSelectFilter` with driver-aware JSON/EAV array containment), search targets, CSV/XLSX exports, and optional `ImportColumn` mappings.
+- **2 storage backends (`CustomFieldStorage`):**
+  - `CustomFieldStorage::json('metadata', 'po_number')` routes through `JsonPathSql` for sorting, filtering, searching, inline saves, and imports.
+  - `CustomFieldStorage::eav('customFieldValues')` eager-loads the `HasMany`/`MorphMany` relation once per page (O(1) per-row `WeakMap` lookup map — zero N+1), sorts via parameterized correlated subqueries, saves via transactional `updateOrCreate()`, and persists imports after parent row saves.
+- **Security & cache isolation:** Static table columns never get overwritten, JSON columns and EAV relations must be allowlisted, DB-supplied `validation_rules` are filtered through `CustomFieldRuleSanitizer` (stripping `exists:*`/`unique:*`/`regex:*`/callable rules unless `trustedRules: true`), fields cap deterministically at `tabula.custom_fields.max_fields_per_table` (`50`), and provider fingerprints feed into `TablePayloadSerializer` (`schema_hash`) and `TableResponseCache`.
+
+### Safe Formula Columns (`FormulaColumn` & `TableConfig::formulaColumns()`)
+
+Declare formulas directly in `columns()` (zero database tables required), or enable tenant/user-created formulas via `TableConfig::formulaColumns()`:
+
+```php
+use Tabula\Columns\FormulaColumn;
+use Tabula\Formulas\DatabaseFormulaColumnProvider;
+use Tabula\Formulas\FormulaColumnsConfig;
+use Tabula\Summaries\Sum;
+
+public function columns(): array
+{
+    return [
+        FormulaColumn::make('net_profit', 'Net Profit')
+            ->expression('COALESCE(revenue, 0) - COALESCE(cost, 0)')
+            ->formatMoney(currency: 'USD')
+            ->compileToSql()
+            ->sortable()
+            ->summarize(Sum::make('total_profit', 'Total Profit')),
+    ];
+}
+
+public function configure(TableConfig $config): void
+{
+    $config->formulaColumns(static fn (FormulaColumnsConfig $fc) => $fc
+        ->provider(DatabaseFormulaColumnProvider::class)
+        ->authorizeManage(fn (Request $req): bool => $req->user()?->hasRole('admin') ?? false)
+        ->allowSqlCompilation(true)
+        ->excludeColumns(['internal_cost'])
+        ->maxColumns(10));
+}
+```
+
+- **Zero-`eval` AST engine:** `FormulaLexer` + recursive-descent `FormulaParser` + `FormulaEvaluator` evaluate expressions strictly in memory across all `DataSource`s and exports using closed operators (`+`, `-`, `*`, `/`, `%`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `AND`, `OR`, `NOT`, `??`) and 10 allowlisted functions (`IF`, `COALESCE`, `ROUND`, `ABS`, `MIN`, `MAX`, `DAYS_BETWEEN`, `CONCAT`, `LOWER`, `UPPER`). Division/modulo by zero evaluates safely to `null`.
+- **Anti-DoS & anti-exfiltration guardrails:** Enforces configurable length (`1024`), AST depth (`12`), node count (`64`), and string length (`4096`) caps (`config/tabula.php`). Visible non-`MaskedTextCell`, non-hidden, non-excluded columns are resolved fail-closed per request (`FormulaReferenceResolver`). Optional `compileToSql()` uses `FormulaSqlCompiler` with bound SQL parameters (`?`) and driver-portable `NULLIF` division.
+- **Precognition UI management:** Authorized tables expose `capabilities.formula_columns_manage` and `schema.formulas` (automatically stripped by embed snapshots) and support `validate_formula`, `save_formula_column`, `update_formula_column`, and `delete_formula_column` on `POST {uri}/set`.
 
 ---
 
