@@ -31,6 +31,8 @@ const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 const refreshIcon = computed(() => resolveIcon('refresh', plugin.icons))
 const lockIcon = computed(() => resolveIcon('lock', plugin.icons))
+const clockIcon = computed(() => resolveIcon('clock', plugin.icons))
+const summaryBudgetExceeded = computed(() => props.table.ai.summaryBudgetExceeded.value)
 
 const drawerRef = useTemplateRef<HTMLElement>('drawerEl')
 const focusPrompt = shallowRef('')
@@ -172,18 +174,43 @@ function onRegenerate(): void {
                     v-if="props.table.ai.summaryError.value"
                     role="alert"
                     data-tabula-ai-summary-error
-                    class="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-tabula-danger dark:border-rose-800/70 dark:bg-rose-950/40"
+                    :data-tabula-ai-budget-exceeded="
+                        summaryBudgetExceeded ? (summaryBudgetExceeded.scope ?? 'unknown') : undefined
+                    "
+                    class="rounded-md border px-3 py-2 text-xs"
+                    :class="
+                        summaryBudgetExceeded
+                            ? 'border-amber-300 bg-amber-50/90 text-amber-950 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200'
+                            : 'border-rose-200 bg-rose-50 text-tabula-danger dark:border-rose-800/70 dark:bg-rose-950/40'
+                    "
                 >
-                    <p class="font-medium">
-                        {{ props.table.ai.summaryError.value }}
-                    </p>
-                    <p
-                        v-if="props.table.ai.summaryErrorDetail.value"
-                        data-tabula-ai-summary-error-detail
-                        class="mt-1 break-words font-mono text-[11px] opacity-90"
-                    >
-                        {{ props.table.ai.summaryErrorDetail.value }}
-                    </p>
+                    <div v-if="summaryBudgetExceeded" class="flex items-start gap-2">
+                        <component :is="clockIcon" class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        <div class="min-w-0 flex-1">
+                            <p class="font-medium">
+                                {{ props.table.ai.summaryError.value }}
+                            </p>
+                            <p
+                                v-if="props.table.ai.summaryErrorDetail.value"
+                                data-tabula-ai-summary-error-detail
+                                class="mt-1 break-words font-mono text-[11px] opacity-90"
+                            >
+                                {{ props.table.ai.summaryErrorDetail.value }}
+                            </p>
+                        </div>
+                    </div>
+                    <template v-else>
+                        <p class="font-medium">
+                            {{ props.table.ai.summaryError.value }}
+                        </p>
+                        <p
+                            v-if="props.table.ai.summaryErrorDetail.value"
+                            data-tabula-ai-summary-error-detail
+                            class="mt-1 break-words font-mono text-[11px] opacity-90"
+                        >
+                            {{ props.table.ai.summaryErrorDetail.value }}
+                        </p>
+                    </template>
                 </div>
 
                 <div v-if="summary !== null" class="space-y-4">

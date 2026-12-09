@@ -692,6 +692,73 @@ final class TableAiPromptLibraryEndpointTest extends TestCase
             ->assertStatus(403)
             ->assertJsonPath('code', 'invalid_scope_token');
     }
+
+    public function test_prompt_template_execution_respects_token_budget_and_dispatches_budget_exceeded_with_template_id(): void
+    {
+        Event::fake([TableAiQueryExecuted::class]);
+        Order::create(['order_number' => 'ORD-B1', 'status' => 'paid', 'amount_cents' => 2500]);
+
+        Route::table('/orders-budget-prompts', BudgetPromptLibraryTable::class)->name('orders.budget_prompts');
+
+        $fake = Tabula::fakeAi();
+        $fake->respondWithQuery([
+            'proposed_state' => ['filters' => ['status' => 'paid']],
+            'explanation' => 'Paid orders.',
+            'usage' => ['input_tokens' => 400, 'output_tokens' => 100, 'total_tokens' => 500],
+        ])->respondWithSummary([
+            'headline' => 'Summary',
+            'bullets' => ['Paid orders total $25.00.'],
+            'usage' => ['input_tokens' => 200, 'output_tokens' => 50, 'total_tokens' => 250],
+        ]);
+        Tabula::fakeAiTokenBudgetStore();
+
+        config()->set('tabula.ai.token_budgets.enabled', true);
+        config()->set('tabula.ai.token_budgets.limits.user_daily', 500);
+        config()->set('tabula.ai.token_budgets.min_reserve_tokens', 50);
+
+        $user = new GenericUser(['id' => 77, 'name' => 'BudgetUser', 'role' => 'admin']);
+
+        // First prompt template query succeeds and consumes the 500-token daily budget.
+        $this->actingAs($user)->postJson('/orders-budget-prompts/ai/query', [
+            'template_id' => 'code:orders_by_status_customer',
+            'template_params' => ['status' => 'paid', 'customer' => 'Acme', 'amount' => 10],
+            'state' => [],
+        ])->assertOk();
+
+        // Second prompt template query is rejected with 429 and dispatches budget_exceeded with promptTemplateId.
+        $this->actingAs($user)->postJson('/orders-budget-prompts/ai/query', [
+            'template_id' => 'code:orders_by_status_customer',
+            'template_params' => ['status' => 'unpaid', 'customer' => 'Beta', 'amount' => 20],
+            'state' => [],
+        ])->assertStatus(429)
+            ->assertJsonPath('code', 'ai_token_budget_exceeded')
+            ->assertJsonPath('scope', 'user_daily');
+
+        // Summarize prompt template hits ensureNotExhausted() when response cache is disabled, returns 429, and preserves promptTemplateId.
+        $this->actingAs($user)->postJson('/orders-budget-prompts/ai/summarize', [
+            'template_id' => 'code:summarize_region',
+            'template_params' => ['region' => 'na', 'since' => '2026-01-15'],
+            'state' => [],
+        ])->assertStatus(429)
+            ->assertJsonPath('code', 'ai_token_budget_exceeded')
+            ->assertJsonPath('scope', 'user_daily');
+
+        $this->assertCount(1, $fake->recordedQueries());
+        $this->assertCount(0, $fake->recordedSummaries());
+
+        Event::assertDispatched(
+            TableAiQueryExecuted::class,
+            static fn (TableAiQueryExecuted $e): bool => $e->capability === 'query'
+                && $e->status === 'budget_exceeded'
+                && $e->promptTemplateId === 'code:orders_by_status_customer',
+        );
+        Event::assertDispatched(
+            TableAiQueryExecuted::class,
+            static fn (TableAiQueryExecuted $e): bool => $e->capability === 'summarize'
+                && $e->status === 'budget_exceeded'
+                && $e->promptTemplateId === 'code:summarize_region',
+        );
+    }
 }
 
 final class DefaultPromptDisabledTable extends AbstractTable
@@ -1038,5 +1105,56 @@ final class SummarizeOnlyPromptTable extends AbstractTable
     public function columns(): array
     {
         return [TextColumn::make('order_number')];
+    }
+}
+
+final class BudgetPromptLibraryTable extends AbstractTable
+{
+    public function query(): Builder
+    {
+        return Order::query();
+    }
+
+    public function configure(TableConfig $config): void
+    {
+        $config->ai(
+            AiConfig::make()
+                ->query(true)
+                ->summarize(true)
+                ->promptLibrary(true)
+                ->cacheTtlSeconds(0)
+                ->summaryCacheTtlSeconds(0)
+                ->prompts([
+                    AiPromptTemplate::make('orders_by_status_customer', 'Orders by Status & Customer')
+                        ->template('Show {status} orders for {customer} over {amount}')
+                        ->parameters([
+                            AiPromptParameter::fromFilter('status', 'Status')->default('paid'),
+                            AiPromptParameter::string('customer', 'Customer')->maxLength(80),
+                            AiPromptParameter::number('amount', 'Amount')->min(0),
+                        ]),
+                    AiPromptTemplate::make('summarize_region', 'Summarize Region')
+                        ->target('summarize')
+                        ->template('Summarize {region} since {since}')
+                        ->parameters([
+                            AiPromptParameter::enum('region', 'Region', ['na' => 'North America']),
+                            AiPromptParameter::date('since', 'Since'),
+                        ]),
+                ]),
+        );
+    }
+
+    public function columns(): array
+    {
+        return [
+            TextColumn::make('order_number'),
+            TextColumn::make('status'),
+        ];
+    }
+
+    public function filters(): array
+    {
+        return [
+            SelectFilter::make('status')->options(['paid' => 'Paid', 'unpaid' => 'Unpaid']),
+        ];
     }
 }

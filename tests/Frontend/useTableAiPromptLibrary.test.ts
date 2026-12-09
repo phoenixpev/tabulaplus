@@ -572,4 +572,164 @@ describe('useTableAi Prompt Library', () => {
         expect(pendingSignal?.aborted).toBe(true)
         await pendingLoad
     })
+
+    it('clears prior budget exceeded state when starting runPromptTemplate (including on client validation failure) and handles HTTP 429 ai_token_budget_exceeded', async () => {
+        const transport = createMockTransport()
+        let mode: 'budget' | 'ok' = 'budget'
+
+        const queryProposal: AiQueryProposalResponse = {
+            proposal_id: 'prop_tpl_budget_ok',
+            schema_hash: 'mock-schema-hash',
+            patch: { filters: { status: 'paid' } },
+            validated_state: createPromptLibraryPayload().state,
+            applied_chips: [
+                { type: 'filter', key: 'status', label: 'Status', value_label: 'Paid' },
+            ],
+            explanation: 'Showing paid orders over 100.',
+            confidence: 0.95,
+            ambiguities: [],
+            dropped_fields: [],
+            cached: false,
+        }
+        const summaryRes: AiSummaryResponse = {
+            headline: 'EMEA Summary',
+            bullets: ['On target'],
+            anomalies: [],
+            suggested_follow_ups: [],
+            based_on_row_count: 10,
+            included_row_sample: false,
+            cached: false,
+            generated_at: '2026-12-09T00:00:00Z',
+        }
+
+        const { client, calls } = createStubHttpClient((req) => {
+            if (req.url.endsWith('/ai/summarize')) {
+                if (mode === 'budget') {
+                    return Promise.reject(
+                        new TableHttpError({
+                            message: 'Server UTC 2026-12-10T00:00:00Z',
+                            status: 429,
+                            code: 'ai_token_budget_exceeded',
+                            budgetScope: 'tenant_daily',
+                            resetAt: '2026-12-10T00:00:00Z',
+                            retryAfter: 7200,
+                        }),
+                    )
+                }
+                return { status: 200, headers: {}, data: summaryRes }
+            }
+
+            if (mode === 'budget') {
+                return Promise.reject(
+                    new TableHttpError({
+                        message: 'Server UTC 2026-12-10T00:00:00Z',
+                        status: 429,
+                        code: 'ai_token_budget_exceeded',
+                        budgetScope: 'user_daily',
+                        resetAt: '2026-12-10T00:00:00Z',
+                        retryAfter: 3600,
+                    }),
+                )
+            }
+            return { status: 200, headers: {}, data: queryProposal }
+        })
+
+        const payload = createPromptLibraryPayload({
+            schema: {
+                locale: 'en-US',
+                timezone: 'America/New_York',
+            },
+        })
+        const { table } = createScopedTable(payload, {
+            transport,
+            httpClient: client,
+            syncUrl: false,
+        })
+
+        const queryTpl = makePromptTemplate()
+        const summaryTpl = makePromptTemplate({
+            id: 'code:exec_summary',
+            title: 'Executive Summary',
+            target: 'summarize',
+            template: 'Summarize {region}',
+            parameters: [
+                {
+                    key: 'region',
+                    label: 'Region',
+                    type: 'string',
+                    required: true,
+                },
+            ],
+        })
+
+        // 1) Query template receives HTTP 429 ai_token_budget_exceeded -> populates queryBudgetExceeded & localized reset message
+        const budgetQueryRes = await table.ai.runPromptTemplate(queryTpl, {
+            status: 'paid',
+            amount: 100,
+        })
+        expect(budgetQueryRes).toBeNull()
+        expect(table.ai.queryStatus.value).toBe('error')
+        expect(table.ai.queryError.value).toContain(
+            'Your daily AI token budget has been reached. Resets at ',
+        )
+        expect(table.ai.queryError.value).not.toContain('2026-12-10T00:00:00Z')
+        expect(table.ai.queryError.value).toMatch(/Dec 9, 2026.*0?7:00 PM/)
+        expect(table.ai.queryBudgetExceeded.value).toEqual({
+            scope: 'user_daily',
+            resetAt: '2026-12-10T00:00:00Z',
+            retryAfter: 3600,
+            formattedResetAt: expect.stringMatching(/Dec 9, 2026.*0?7:00 PM/),
+        })
+        expect(calls).toHaveLength(1)
+
+        // 2) Starting a query template run with invalid params clears queryBudgetExceeded immediately and leaves it null after client validation fails
+        const invalidQueryPromise = table.ai.runPromptTemplate(queryTpl, {
+            status: 'invalid_enum',
+            amount: 100,
+        })
+        expect(table.ai.queryBudgetExceeded.value).toBeNull()
+        expect(await invalidQueryPromise).toBeNull()
+        expect(table.ai.queryStatus.value).toBe('error')
+        expect(table.ai.queryBudgetExceeded.value).toBeNull()
+        expect(calls).toHaveLength(1)
+
+        // 3) Summarize template receives HTTP 429 ai_token_budget_exceeded -> populates summaryBudgetExceeded & localized reset message
+        const budgetSummaryRes = await table.ai.runPromptTemplate(summaryTpl, { region: 'EMEA' })
+        expect(budgetSummaryRes).toBeNull()
+        expect(table.ai.summaryStatus.value).toBe('error')
+        expect(table.ai.summaryError.value).toContain(
+            "Your workspace's daily AI token budget has been reached. Resets at ",
+        )
+        expect(table.ai.summaryError.value).not.toContain('2026-12-10T00:00:00Z')
+        expect(table.ai.summaryError.value).toMatch(/Dec 9, 2026.*0?7:00 PM/)
+        expect(table.ai.summaryBudgetExceeded.value).toEqual({
+            scope: 'tenant_daily',
+            resetAt: '2026-12-10T00:00:00Z',
+            retryAfter: 7200,
+            formattedResetAt: expect.stringMatching(/Dec 9, 2026.*0?7:00 PM/),
+        })
+        expect(calls).toHaveLength(2)
+
+        // 4) Starting a summarize template run with invalid params clears summaryBudgetExceeded immediately and leaves it null after client validation fails
+        const invalidSummaryPromise = table.ai.runPromptTemplate(summaryTpl, { region: '' })
+        expect(table.ai.summaryBudgetExceeded.value).toBeNull()
+        expect(await invalidSummaryPromise).toBeNull()
+        expect(table.ai.summaryStatus.value).toBe('error')
+        expect(table.ai.summaryBudgetExceeded.value).toBeNull()
+        expect(calls).toHaveLength(2)
+
+        // 5) Re-trigger budget errors then verify valid template runs succeed and clear budget exceeded states
+        await table.ai.runPromptTemplate(queryTpl, { status: 'paid', amount: 100 })
+        await table.ai.runPromptTemplate(summaryTpl, { region: 'EMEA' })
+        expect(table.ai.queryBudgetExceeded.value?.scope).toBe('user_daily')
+        expect(table.ai.summaryBudgetExceeded.value?.scope).toBe('tenant_daily')
+
+        mode = 'ok'
+        const okQuery = await table.ai.runPromptTemplate(queryTpl, { status: 'paid', amount: 100 })
+        const okSummary = await table.ai.runPromptTemplate(summaryTpl, { region: 'EMEA' })
+        expect(okQuery).toEqual(queryProposal)
+        expect(okSummary).toEqual(summaryRes)
+        expect(table.ai.queryBudgetExceeded.value).toBeNull()
+        expect(table.ai.summaryBudgetExceeded.value).toBeNull()
+    })
 })

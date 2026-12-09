@@ -52,6 +52,7 @@ import type {
     AiPromptTemplateSchema,
     AiQueryProposalResponse,
     AiSummaryResponse,
+    AiTokenBudgetScope,
     BatchComponentInteractionItem,
     BatchComponentInteractionResponse,
     BulkActionBatchStatus,
@@ -510,6 +511,13 @@ export type AiQueryStatus = 'idle' | 'loading' | 'proposal' | 'applied' | 'error
 
 export type AiAsyncStatus = 'idle' | 'loading' | 'ready' | 'error'
 
+export interface AiBudgetExceededInfo {
+    scope: AiTokenBudgetScope | null
+    resetAt: string | null
+    retryAfter: number | null
+    formattedResetAt: string | null
+}
+
 export interface UseTableAiOptions {
     schema: ComputedRef<TableSchema> | Readonly<Ref<TableSchema>>
     endpoints: ComputedRef<TableEndpoints> | Readonly<Ref<TableEndpoints>>
@@ -538,14 +546,17 @@ export interface UseTableAiReturn {
     lastAppliedExplanation: Readonly<Ref<string | null>>
     queryError: Readonly<Ref<string | null>>
     queryErrorDetail: Readonly<Ref<string | null>>
+    queryBudgetExceeded: Readonly<Ref<AiBudgetExceededInfo | null>>
     summaryStatus: Readonly<Ref<AiAsyncStatus>>
     summary: Readonly<Ref<AiSummaryResponse | null>>
     summaryError: Readonly<Ref<string | null>>
     summaryErrorDetail: Readonly<Ref<string | null>>
+    summaryBudgetExceeded: Readonly<Ref<AiBudgetExceededInfo | null>>
     importAssistStatus: Readonly<Ref<AiAsyncStatus>>
     importAssist: Readonly<Ref<AiImportAssistResponse | null>>
     importAssistError: Readonly<Ref<string | null>>
     importAssistErrorDetail: Readonly<Ref<string | null>>
+    importAssistBudgetExceeded: Readonly<Ref<AiBudgetExceededInfo | null>>
     promptLibraryStatus: Readonly<Ref<AiAsyncStatus>>
     promptTemplates: Readonly<Ref<readonly AiPromptTemplateSchema[]>>
     promptLibraryError: Readonly<Ref<string | null>>
