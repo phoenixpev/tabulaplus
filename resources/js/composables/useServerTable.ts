@@ -1483,6 +1483,8 @@ export function useServerTable<
         options.initialQuickCreateValues ?? initialPrefill?.quick_create
     const initialDraftEdits = options.initialDraftEdits ?? initialPrefill?.draft_edits
 
+    let dismissAiQuickCreate: (() => void) | undefined
+
     const tableActions = useTableActions<TCells>({
         schema,
         endpoints,
@@ -1513,6 +1515,7 @@ export function useServerTable<
                 cursor: null,
             })
         },
+        onQuickCreateReset: () => dismissAiQuickCreate?.(),
         onError: options.onError,
         initialSelectedKeys,
         initialSelectionCohort,
@@ -1594,9 +1597,13 @@ export function useServerTable<
         applyQueryState: applyAiStatePatch,
         getImportMapping: () => tableImport.importState.value.mapping,
         setImportMapping: tableImport.setImportMapping,
+        getQuickCreateValues: () => tableActions.quickCreateValues.value,
+        getQuickCreateErrors: () => tableActions.quickCreateErrors.value,
+        applyQuickCreatePrefill: tableActions.applyQuickCreatePrefill,
         pluginTranslator: pluginContext.t,
         onError: options.onError,
     })
+    dismissAiQuickCreate = ai.dismissQuickCreatePrefill
 
     watch(error, (nextErr) => {
         if (nextErr) {

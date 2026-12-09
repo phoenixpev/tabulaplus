@@ -141,6 +141,7 @@ export interface UseTableActionsOptions<
     onActionResult?: ((result: ActionResult) => void) | undefined
     onRefreshDetail?: ((rowKey: string) => Promise<void>) | undefined
     onApplyFilters?: ((filters: Record<string, FilterValue>) => void) | undefined
+    onQuickCreateReset?: (() => void) | undefined
     onError?: ((error: Error) => void) | undefined
     initialSelectedKeys?: readonly string[] | undefined
     initialSelectionCohort?: Record<string, unknown> | null | undefined
@@ -200,6 +201,10 @@ export interface UseTableActionsReturn<
     isCreatingRow: ComputedRef<boolean>
     validateQuickCreateField: (fieldName: string) => Promise<boolean>
     submitQuickCreate: () => Promise<boolean>
+    applyQuickCreatePrefill: (
+        values: Record<string, unknown>,
+        errors: Record<string, string[]>,
+    ) => void
     resetQuickCreate: (options?: { restorePrefill?: boolean | undefined }) => void
     compareModalRows: Readonly<Ref<readonly TableRow<TCells>[] | null>>
     openCompareModal: (rows?: readonly TableRow<TCells>[]) => void
@@ -1816,8 +1821,46 @@ export function useTableActions<
         (nextQc) => {
             quickCreateValues.value = buildInitialFieldValues(nextQc?.fields ?? [])
             quickCreateErrors.value = {}
+            options.onQuickCreateReset?.()
         },
     )
+
+    function applyQuickCreatePrefill(
+        values: Record<string, unknown>,
+        errors: Record<string, string[]>,
+    ): void {
+        const fields = options.schema.value.quick_create?.fields ?? []
+        const nextValues: Record<string, unknown> = { ...quickCreateValues.value }
+        const fieldNames = new Set<string>()
+        for (const field of fields) {
+            fieldNames.add(field.name)
+            if (
+                field.name !== '__proto__' &&
+                field.name !== 'constructor' &&
+                field.name !== 'prototype' &&
+                Object.hasOwn(values, field.name) &&
+                values[field.name] !== undefined
+            ) {
+                nextValues[field.name] = values[field.name]
+            }
+        }
+        quickCreateValues.value = nextValues
+
+        const nextErrors: Record<string, string[]> = {}
+        for (const [key, msgs] of Object.entries(errors)) {
+            if (
+                key !== '__proto__' &&
+                key !== 'constructor' &&
+                key !== 'prototype' &&
+                (key === '_form' || fieldNames.has(key)) &&
+                Array.isArray(msgs) &&
+                msgs.length > 0
+            ) {
+                nextErrors[key] = [...msgs]
+            }
+        }
+        quickCreateErrors.value = nextErrors
+    }
 
     function resetQuickCreate(resetOptions?: { restorePrefill?: boolean | undefined }): void {
         const fields = options.schema.value.quick_create?.fields ?? []
@@ -1825,6 +1868,7 @@ export function useTableActions<
             ? buildQuickCreateFieldValues(fields, options.initialQuickCreateValues)
             : buildInitialFieldValues(fields)
         quickCreateErrors.value = {}
+        options.onQuickCreateReset?.()
     }
 
     function buildVisibleQuickCreateValues(): Record<string, unknown> {
@@ -1994,6 +2038,7 @@ export function useTableActions<
         isCreatingRow: computed(() => isCreatingRow.value),
         validateQuickCreateField,
         submitQuickCreate,
+        applyQuickCreatePrefill,
         resetQuickCreate,
         compareModalRows: compareModalRows as Readonly<Ref<readonly TableRow<TCells>[] | null>>,
         openCompareModal,

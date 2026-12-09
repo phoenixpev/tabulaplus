@@ -209,6 +209,7 @@ export interface TableEndpoints {
     ai_query?: string | null | undefined
     ai_summarize?: string | null | undefined
     ai_import_assist?: string | null | undefined
+    ai_quick_create?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -844,6 +845,55 @@ export interface AiImportAssistResponse {
     normalizations: AiImportNormalizationSuggestion[]
     unmapped_headers: string[]
     warnings: string[]
+    cached: boolean
+}
+
+export type AiQuickCreateMergeMode = 'fill_empty' | 'overwrite'
+
+export type AiQuickCreateFieldStatus =
+    | 'filled'
+    | 'needs_review'
+    | 'missing_required'
+    | 'rejected'
+    | 'unchanged'
+
+export interface AiQuickCreateRequestPayload {
+    snippet: string
+    existing_values?: Record<string, unknown> | undefined
+    merge_mode?: AiQuickCreateMergeMode | undefined
+}
+
+export interface AiQuickCreateFieldMeta {
+    field: string
+    label: string
+    status: AiQuickCreateFieldStatus
+    value: unknown
+    confidence: number
+    source_excerpt: string | null
+    normalized_note: string | null
+    warnings: readonly string[]
+    validation_errors: readonly string[]
+}
+
+export interface AiQuickCreateMissingField {
+    field: string
+    label: string
+    reason: string
+}
+
+export interface AiQuickCreateProposalResponse {
+    proposal_id: string
+    schema_hash: string
+    merge_mode: AiQuickCreateMergeMode
+    values: Record<string, unknown>
+    fields: Record<string, AiQuickCreateFieldMeta>
+    validation_errors: Record<string, string[]>
+    missing_required_fields: readonly AiQuickCreateMissingField[]
+    dropped_fields: readonly string[]
+    warnings: readonly string[]
+    explanation: string
+    confidence: number
+    ready_to_create: boolean
     cached: boolean
 }
 

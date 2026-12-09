@@ -3,7 +3,10 @@ import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
-import { buildProposalChipKey } from '../composables/useTableAi'
+import {
+    buildProposalChipKey,
+    countExtractedQuickCreateFields,
+} from '../composables/useTableAi'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { AiProposedChip } from '../types/wire'
 
@@ -11,10 +14,12 @@ const props = defineProps<{
     table: UseServerTableReturn<TCells>
     open: boolean
     ui?: DataTableUiClasses | undefined
+    initialMode?: 'query' | 'quick-create' | undefined
 }>()
 
 const emit = defineEmits<{
     close: []
+    'focus-quick-create': []
 }>()
 
 const plugin = useTabulaContext()
@@ -26,6 +31,28 @@ const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
 
 const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
 const localPrompt = shallowRef(props.table.ai.prompt.value)
+const localSnippet = shallowRef(props.table.ai.quickCreateSnippet.value)
+
+const canQuery = computed<boolean>(() => props.table.ai.canQuery.value)
+const canQuickCreate = computed<boolean>(() => props.table.ai.canQuickCreatePrefill.value)
+
+function resolvePreferredMode(requested?: 'query' | 'quick-create'): 'query' | 'quick-create' {
+    if (requested === 'quick-create' && canQuickCreate.value) {
+        return 'quick-create'
+    }
+    if (requested === 'query' && canQuery.value) {
+        return 'query'
+    }
+    if (canQuery.value) {
+        return 'query'
+    }
+    if (canQuickCreate.value) {
+        return 'quick-create'
+    }
+    return 'query'
+}
+
+const activeMode = shallowRef<'query' | 'quick-create'>(resolvePreferredMode(props.initialMode))
 
 watch(
     () => props.table.ai.prompt.value,
@@ -38,8 +65,19 @@ watch(
 )
 
 watch(
-    () => props.open,
-    async (isOpen) => {
+    () => props.table.ai.quickCreateSnippet.value,
+    (nextSnippet) => {
+        if (nextSnippet !== localSnippet.value) {
+            localSnippet.value = nextSnippet
+        }
+    },
+    { immediate: true, flush: 'sync' },
+)
+
+watch(
+    () => [props.open, props.initialMode, canQuery.value, canQuickCreate.value] as const,
+    async ([isOpen, requestedMode]) => {
+        activeMode.value = resolvePreferredMode(requestedMode)
         if (isOpen) {
             await nextTick()
             promptInputRef.value?.focus()
@@ -48,17 +86,73 @@ watch(
     { immediate: true },
 )
 
+const isQuickCreateMode = computed<boolean>(
+    () => activeMode.value === 'quick-create' && canQuickCreate.value,
+)
+
 const maxPromptLength = computed<number>(
     () => props.table.schema.value.ai?.max_prompt_length ?? 500,
 )
 
-const examplePrompts = computed<readonly string[]>(
-    () => props.table.schema.value.ai?.example_prompts ?? [],
+const maxQuickCreateLength = computed<number>(
+    () => props.table.schema.value.ai?.max_quick_create_snippet_length ?? 2000,
 )
 
-const isLoading = computed<boolean>(() => props.table.ai.queryStatus.value === 'loading')
+const activeMaxLength = computed<number>(() =>
+    isQuickCreateMode.value ? maxQuickCreateLength.value : maxPromptLength.value,
+)
+
+const activeInputValue = computed<string>(() =>
+    isQuickCreateMode.value ? localSnippet.value : localPrompt.value,
+)
+
+const activePlaceholder = computed<string>(() =>
+    translate(
+        props.table.schema.value,
+        plugin.t,
+        isQuickCreateMode.value ? 'ai.quick_create_placeholder' : 'ai.ask_placeholder',
+    ),
+)
+
+const activeAriaLabel = computed<string>(() =>
+    translate(
+        props.table.schema.value,
+        plugin.t,
+        isQuickCreateMode.value ? 'ai.quick_create_mode_label' : 'ai.ask_label',
+    ),
+)
+
+const activeExamples = computed<readonly string[]>(() =>
+    isQuickCreateMode.value
+        ? (props.table.schema.value.ai?.quick_create_example_snippets ?? [])
+        : (props.table.schema.value.ai?.example_prompts ?? []),
+)
+
+const isLoading = computed<boolean>(() =>
+    isQuickCreateMode.value
+        ? props.table.ai.quickCreateStatus.value === 'loading'
+        : props.table.ai.queryStatus.value === 'loading',
+)
+
+const activeError = computed<string | null>(() =>
+    isQuickCreateMode.value
+        ? props.table.ai.quickCreateError.value
+        : props.table.ai.queryError.value,
+)
+
+const activeErrorDetail = computed<string | null>(() =>
+    isQuickCreateMode.value
+        ? props.table.ai.quickCreateErrorDetail.value
+        : props.table.ai.queryErrorDetail.value,
+)
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
+const activeQuickCreateProposal = computed(() => props.table.ai.quickCreateProposal.value)
+const quickCreateMissingFields = computed(() => props.table.ai.quickCreateMissingFields.value)
+
+const quickCreateExtractedCount = computed<number>(() =>
+    countExtractedQuickCreateFields(activeQuickCreateProposal.value),
+)
 
 const allChipsExcluded = computed<boolean>(() => {
     const current = activeProposal.value
@@ -70,8 +164,29 @@ const allChipsExcluded = computed<boolean>(() => {
 })
 
 const liveAnnouncement = computed<string>(() => {
-    const status = props.table.ai.queryStatus.value
     const s = props.table.schema.value
+    if (isQuickCreateMode.value) {
+        const status = props.table.ai.quickCreateStatus.value
+        if (status === 'loading') {
+            return translate(s, plugin.t, 'ai.quick_create_loading')
+        }
+        if (activeQuickCreateProposal.value !== null) {
+            if (quickCreateMissingFields.value.length > 0) {
+                return translate(s, plugin.t, 'ai.quick_create_missing_summary', {
+                    count: quickCreateMissingFields.value.length,
+                })
+            }
+            return translate(s, plugin.t, 'ai.quick_create_ready_summary', {
+                count: quickCreateExtractedCount.value,
+            })
+        }
+        if (status === 'error' && props.table.ai.quickCreateError.value) {
+            return props.table.ai.quickCreateError.value
+        }
+        return ''
+    }
+
+    const status = props.table.ai.queryStatus.value
     if (status === 'loading') {
         return translate(s, plugin.t, 'ai.loading_query')
     }
@@ -87,6 +202,19 @@ const liveAnnouncement = computed<string>(() => {
     return ''
 })
 
+function setMode(mode: 'query' | 'quick-create'): void {
+    if (mode === 'query' && !canQuery.value) {
+        return
+    }
+    if (mode === 'quick-create' && !canQuickCreate.value) {
+        return
+    }
+    activeMode.value = mode
+    void nextTick(() => {
+        promptInputRef.value?.focus()
+    })
+}
+
 function isChipExcluded(chip: AiProposedChip): boolean {
     return props.table.ai.excludedChipKeys.value.has(buildProposalChipKey(chip))
 }
@@ -100,27 +228,48 @@ function onPromptInput(event: Event): void {
     if (!(target instanceof HTMLInputElement)) {
         return
     }
-    const maxLen = maxPromptLength.value
+    const maxLen = activeMaxLength.value
     const value = maxLen > 0 && target.value.length > maxLen
         ? target.value.slice(0, maxLen)
         : target.value
     if (value !== target.value) {
         target.value = value
     }
-    localPrompt.value = value
-    props.table.ai.setPrompt(value)
+    if (isQuickCreateMode.value) {
+        localSnippet.value = value
+        props.table.ai.setQuickCreateSnippet(value)
+    } else {
+        localPrompt.value = value
+        props.table.ai.setPrompt(value)
+    }
 }
 
-function onSubmit(): void {
-    if (localPrompt.value.trim() === '' || isLoading.value) {
+async function onSubmit(): Promise<void> {
+    if (activeInputValue.value.trim() === '' || isLoading.value) {
+        return
+    }
+    if (isQuickCreateMode.value) {
+        const result = await props.table.ai.submitAiQuickCreate(localSnippet.value)
+        if (result !== null) {
+            emit('focus-quick-create')
+        }
         return
     }
     void props.table.ai.submitAiQuery(localPrompt.value)
 }
 
-function onSelectExample(example: string): void {
-    const maxLen = maxPromptLength.value
+async function onSelectExample(example: string): Promise<void> {
+    const maxLen = activeMaxLength.value
     const clamped = maxLen > 0 && example.length > maxLen ? example.slice(0, maxLen) : example
+    if (isQuickCreateMode.value) {
+        localSnippet.value = clamped
+        props.table.ai.setQuickCreateSnippet(clamped)
+        const result = await props.table.ai.submitAiQuickCreate(clamped)
+        if (result !== null) {
+            emit('focus-quick-create')
+        }
+        return
+    }
     localPrompt.value = clamped
     props.table.ai.setPrompt(clamped)
     void props.table.ai.submitAiQuery(clamped)
@@ -135,7 +284,10 @@ function onDismissProposal(): void {
 }
 
 function onClose(): void {
-    if (isLoading.value || props.table.ai.queryStatus.value === 'proposal') {
+    if (isLoading.value) {
+        props.table.ai.cancelAiRequests()
+    }
+    if (props.table.ai.queryStatus.value === 'proposal') {
         props.table.ai.discardAiProposal()
     }
     emit('close')
@@ -146,7 +298,7 @@ function onClose(): void {
     <div
         v-if="props.open"
         role="region"
-        :aria-label="translate(props.table.schema.value, plugin.t, 'ai.ask_label')"
+        :aria-label="activeAriaLabel"
         data-tabula-ai-assistant-bar
         data-tabula-no-print
         class="border-b border-tabula-border bg-tabula-surface-subtle/60 px-4 py-3 text-start text-tabula-text sm:px-5"
@@ -156,6 +308,46 @@ function onClose(): void {
         <p class="sr-only" aria-live="polite">
             {{ liveAnnouncement }}
         </p>
+
+        <div
+            v-if="canQuickCreate"
+            role="tablist"
+            :aria-label="translate(props.table.schema.value, plugin.t, 'ai.ask_label')"
+            class="mb-2 inline-flex rounded-md border border-tabula-border bg-tabula-surface p-0.5"
+        >
+            <button
+                v-if="canQuery"
+                type="button"
+                role="tab"
+                :aria-selected="!isQuickCreateMode"
+                data-tabula-ai-mode-query
+                class="inline-flex min-h-8 items-center rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                :class="
+                    !isQuickCreateMode
+                        ? 'bg-tabula-accent text-white shadow-2xs'
+                        : 'text-tabula-muted hover:text-tabula-text'
+                "
+                @click="setMode('query')"
+            >
+                {{ translate(props.table.schema.value, plugin.t, 'ai.query_mode_label') }}
+            </button>
+            <button
+                type="button"
+                role="tab"
+                :aria-selected="isQuickCreateMode"
+                data-tabula-ai-mode-quick-create
+                class="inline-flex min-h-8 items-center gap-1 rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                :class="
+                    isQuickCreateMode
+                        ? 'bg-tabula-accent text-white shadow-2xs'
+                        : 'text-tabula-muted hover:text-tabula-text'
+                "
+                @click="setMode('quick-create')"
+            >
+                <component :is="sparklesIcon" class="h-3 w-3" />
+                <span>{{ translate(props.table.schema.value, plugin.t, 'ai.quick_create_mode_label') }}</span>
+            </button>
+        </div>
 
         <form class="flex flex-wrap items-center gap-2" @submit.prevent="onSubmit">
             <div class="relative min-w-60 flex-1">
@@ -168,10 +360,10 @@ function onClose(): void {
                     ref="promptInputEl"
                     type="text"
                     data-tabula-ai-prompt-input
-                    :value="localPrompt"
-                    :maxlength="maxPromptLength"
-                    :placeholder="translate(props.table.schema.value, plugin.t, 'ai.ask_placeholder')"
-                    :aria-label="translate(props.table.schema.value, plugin.t, 'ai.ask_label')"
+                    :value="activeInputValue"
+                    :maxlength="activeMaxLength"
+                    :placeholder="activePlaceholder"
+                    :aria-label="activeAriaLabel"
                     class="min-h-9 w-full rounded-md border border-tabula-border bg-tabula-surface ps-9 pe-16 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-0"
                     @input="onPromptInput"
                 />
@@ -179,7 +371,7 @@ function onClose(): void {
                     data-tabula-ai-char-count
                     class="pointer-events-none absolute inset-y-0 end-0 flex items-center pe-2.5 text-[11px] tabular-nums text-tabula-muted"
                 >
-                    {{ localPrompt.length }}/{{ maxPromptLength }}
+                    {{ activeInputValue.length }}/{{ activeMaxLength }}
                 </span>
             </div>
 
@@ -196,11 +388,19 @@ function onClose(): void {
                 v-else
                 type="submit"
                 data-tabula-ai-submit
-                :disabled="localPrompt.trim() === ''"
+                :disabled="activeInputValue.trim() === ''"
                 class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
             >
                 <component :is="sparklesIcon" class="h-3.5 w-3.5" />
-                <span>{{ translate(props.table.schema.value, plugin.t, 'ai.submit') }}</span>
+                <span>
+                    {{
+                        translate(
+                            props.table.schema.value,
+                            plugin.t,
+                            isQuickCreateMode ? 'ai.quick_create_submit' : 'ai.submit',
+                        )
+                    }}
+                </span>
             </button>
 
             <button
@@ -216,14 +416,14 @@ function onClose(): void {
 
         <div
             v-if="
-                localPrompt.trim() === '' &&
-                examplePrompts.length > 0 &&
-                props.table.ai.queryStatus.value !== 'proposal'
+                activeInputValue.trim() === '' &&
+                activeExamples.length > 0 &&
+                (isQuickCreateMode || props.table.ai.queryStatus.value !== 'proposal')
             "
             class="mt-2 flex flex-wrap items-center gap-1.5"
         >
             <button
-                v-for="example in examplePrompts"
+                v-for="example in activeExamples"
                 :key="example"
                 type="button"
                 data-tabula-ai-example-prompt
@@ -239,29 +439,66 @@ function onClose(): void {
             data-tabula-ai-loading
             class="mt-2 text-xs text-tabula-muted"
         >
-            {{ translate(props.table.schema.value, plugin.t, 'ai.loading_query') }}
+            {{
+                translate(
+                    props.table.schema.value,
+                    plugin.t,
+                    isQuickCreateMode ? 'ai.quick_create_loading' : 'ai.loading_query',
+                )
+            }}
         </p>
 
         <div
-            v-if="props.table.ai.queryError.value"
+            v-if="activeError"
             role="alert"
             data-tabula-ai-error
             class="mt-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-tabula-danger dark:border-rose-800/70 dark:bg-rose-950/40"
         >
             <p class="font-medium">
-                {{ props.table.ai.queryError.value }}
+                {{ activeError }}
             </p>
             <p
-                v-if="props.table.ai.queryErrorDetail.value"
+                v-if="activeErrorDetail"
                 data-tabula-ai-error-detail
                 class="mt-1 break-words font-mono text-[11px] opacity-90"
             >
-                {{ props.table.ai.queryErrorDetail.value }}
+                {{ activeErrorDetail }}
             </p>
         </div>
 
         <div
-            v-if="props.table.ai.queryStatus.value === 'proposal' && activeProposal !== null"
+            v-if="isQuickCreateMode && activeQuickCreateProposal !== null"
+            data-tabula-ai-quick-create-summary
+            class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-tabula-border bg-tabula-surface px-3 py-2 text-xs"
+        >
+            <div class="min-w-0 flex-1 space-y-0.5">
+                <p class="font-medium text-tabula-text">
+                    {{
+                        quickCreateMissingFields.length > 0
+                            ? translate(props.table.schema.value, plugin.t, 'ai.quick_create_missing_summary', {
+                                  count: quickCreateMissingFields.length,
+                              })
+                            : translate(props.table.schema.value, plugin.t, 'ai.quick_create_ready_summary', {
+                                  count: quickCreateExtractedCount,
+                              })
+                    }}
+                </p>
+                <p class="text-[11px] text-tabula-muted">
+                    {{ translate(props.table.schema.value, plugin.t, 'ai.quick_create_review_notice') }}
+                </p>
+            </div>
+            <button
+                type="button"
+                data-tabula-ai-quick-create-review-cta
+                class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                @click="emit('focus-quick-create')"
+            >
+                <span>{{ translate(props.table.schema.value, plugin.t, 'ai.quick_create_review_cta') }}</span>
+            </button>
+        </div>
+
+        <div
+            v-if="!isQuickCreateMode && props.table.ai.queryStatus.value === 'proposal' && activeProposal !== null"
             data-tabula-ai-proposal
             class="mt-3 rounded-tabula border border-tabula-border bg-tabula-surface p-3 shadow-2xs"
             :class="props.ui?.aiProposal"

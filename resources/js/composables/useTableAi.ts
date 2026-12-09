@@ -1,6 +1,7 @@
 import { computed, onScopeDispose, shallowRef, type Ref } from 'vue'
 import { translate } from '../formatters'
 import { TableHttpError } from '../transports/types'
+import { buildInitialFieldValues } from '../utils/actionFields'
 import {
     cleanFilterMap,
     cloneQueryState,
@@ -13,6 +14,7 @@ import type {
     UseTableAiOptions,
     UseTableAiReturn,
 } from '../types/components'
+import type { ActionFieldSchema } from '../types/schema'
 import type { FilterValue, TableQueryState } from '../types/state'
 import type {
     AiImportAssistRequestPayload,
@@ -21,6 +23,11 @@ import type {
     AiQueryPatch,
     AiQueryProposalResponse,
     AiQueryRequestPayload,
+    AiQuickCreateFieldMeta,
+    AiQuickCreateMergeMode,
+    AiQuickCreateMissingField,
+    AiQuickCreateProposalResponse,
+    AiQuickCreateRequestPayload,
     AiSummaryRequestPayload,
     AiSummaryResponse,
 } from '../types/wire'
@@ -84,6 +91,134 @@ function isAbortError(err: unknown): boolean {
         return true
     }
     return err instanceof Error && err.name === 'AbortError'
+}
+
+function isUnsafeObjectKey(key: string): boolean {
+    return key === '__proto__' || key === 'constructor' || key === 'prototype'
+}
+
+function cloneRecordValues(source: Record<string, unknown>): Record<string, unknown> {
+    const cloned: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(source)) {
+        if (isUnsafeObjectKey(key)) {
+            continue
+        }
+        if (Array.isArray(value)) {
+            cloned[key] = [...value]
+        } else if (value !== null && typeof value === 'object') {
+            cloned[key] = { ...(value as Record<string, unknown>) }
+        } else {
+            cloned[key] = value
+        }
+    }
+    return cloned
+}
+
+function cloneErrorsMap(source: Record<string, string[]>): Record<string, string[]> {
+    const cloned: Record<string, string[]> = {}
+    for (const [key, msgs] of Object.entries(source)) {
+        if (isUnsafeObjectKey(key) || !Array.isArray(msgs)) {
+            continue
+        }
+        cloned[key] = [...msgs]
+    }
+    return cloned
+}
+
+function buildQuickCreateHighlightMap(
+    proposal: AiQuickCreateProposalResponse,
+): Record<string, AiQuickCreateFieldMeta> {
+    const highlights: Record<string, AiQuickCreateFieldMeta> = {}
+    for (const [fieldName, meta] of Object.entries(proposal.fields ?? {})) {
+        if (isUnsafeObjectKey(fieldName)) {
+            continue
+        }
+        if (
+            meta.status === 'filled' ||
+            meta.status === 'needs_review' ||
+            meta.status === 'missing_required'
+        ) {
+            highlights[fieldName] = meta
+        }
+    }
+    for (const missing of proposal.missing_required_fields ?? []) {
+        if (isUnsafeObjectKey(missing.field)) {
+            continue
+        }
+        if (!(missing.field in highlights)) {
+            highlights[missing.field] = {
+                field: missing.field,
+                label: missing.label,
+                status: 'missing_required',
+                value: null,
+                confidence: 0,
+                source_excerpt: null,
+                normalized_note: null,
+                warnings: [],
+                validation_errors: [],
+            }
+        }
+    }
+    return highlights
+}
+
+function buildMergedQuickCreateErrors(
+    priorErrors: Record<string, string[]>,
+    proposal: AiQuickCreateProposalResponse,
+): Record<string, string[]> {
+    const merged: Record<string, string[]> = {}
+    for (const [key, msgs] of Object.entries(priorErrors)) {
+        if (
+            !isUnsafeObjectKey(key) &&
+            key !== '_form' &&
+            !Object.hasOwn(proposal.values ?? {}, key) &&
+            !Object.hasOwn(proposal.fields ?? {}, key) &&
+            msgs.length > 0
+        ) {
+            merged[key] = [...msgs]
+        }
+    }
+    for (const [key, msgs] of Object.entries(proposal.validation_errors ?? {})) {
+        if (!isUnsafeObjectKey(key) && Array.isArray(msgs) && msgs.length > 0) {
+            merged[key] = [...msgs]
+        }
+    }
+    return merged
+}
+
+function extractNonDefaultQuickCreateValues(
+    fields: readonly ActionFieldSchema[],
+    rawExisting: Record<string, unknown>,
+): Record<string, unknown> {
+    const defaultValues = buildInitialFieldValues(fields)
+    const allowedFieldNames = new Set(fields.map((field) => field.name))
+    const existingValues: Record<string, unknown> = {}
+
+    for (const [key, val] of Object.entries(rawExisting)) {
+        if (isUnsafeObjectKey(key) || !allowedFieldNames.has(key)) {
+            continue
+        }
+        if (val === undefined || val === null || val === '') {
+            continue
+        }
+        if (Object.hasOwn(defaultValues, key) && val === defaultValues[key]) {
+            continue
+        }
+        existingValues[key] = val
+    }
+
+    return existingValues
+}
+
+function countExtractedQuickCreateFields(
+    proposal: AiQuickCreateProposalResponse | null,
+): number {
+    if (!proposal) {
+        return 0
+    }
+    return Object.values(proposal.fields).filter(
+        (entry) => entry.status === 'filled' || entry.status === 'needs_review',
+    ).length
 }
 
 function buildProposalChipKey(chip: Pick<AiProposedChip, 'type' | 'key'>): string {
@@ -245,13 +380,26 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const importAssistError = shallowRef<string | null>(null)
     const importAssistErrorDetail = shallowRef<string | null>(null)
 
+    const quickCreateStatus = shallowRef<AiAsyncStatus>('idle')
+    const quickCreateSnippet = shallowRef('')
+    const quickCreateProposal = shallowRef<AiQuickCreateProposalResponse | null>(null)
+    const quickCreateFilledFields = shallowRef<Readonly<Record<string, AiQuickCreateFieldMeta>>>({})
+    const quickCreateError = shallowRef<string | null>(null)
+    const quickCreateErrorDetail = shallowRef<string | null>(null)
+    const quickCreatePreviousSnapshot = shallowRef<{
+        values: Record<string, unknown>
+        errors: Record<string, string[]>
+    } | null>(null)
+
     let lastProposalMergeMode: 'merge' | 'replace' | null = null
     let queryController: AbortController | null = null
     let summaryController: AbortController | null = null
     let importController: AbortController | null = null
+    let quickCreateController: AbortController | null = null
     let querySeq = 0
     let summarySeq = 0
     let importSeq = 0
+    let quickCreateSeq = 0
 
     const canQuery = computed<boolean>(() => {
         const s = options.schema.value
@@ -285,6 +433,35 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
                 options.endpoints.value.ai_import_assist,
         )
     })
+
+    const canQuickCreatePrefill = computed<boolean>(() => {
+        const s = options.schema.value
+        if (
+            !s.capabilities.ai_quick_create ||
+            s.quick_create === null ||
+            s.quick_create === undefined ||
+            s.quick_create.fields.length === 0 ||
+            !options.endpoints.value.ai_quick_create
+        ) {
+            return false
+        }
+        return s.ai === null || s.ai === undefined || s.ai.quick_create !== false
+    })
+
+    const quickCreateMissingFields = computed<readonly AiQuickCreateMissingField[]>(() => {
+        const currentProposal = quickCreateProposal.value
+        if (!currentProposal) {
+            return []
+        }
+        const activeHighlights = quickCreateFilledFields.value
+        return currentProposal.missing_required_fields.filter(
+            (missing) => activeHighlights[missing.field]?.status === 'missing_required',
+        )
+    })
+
+    const canUndoQuickCreatePrefill = computed<boolean>(
+        () => quickCreatePreviousSnapshot.value !== null,
+    )
 
     function formatAiError(err: unknown): string {
         const s = options.schema.value
@@ -350,6 +527,14 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         if (importController !== null) {
             importController.abort()
             importController = null
+        }
+    }
+
+    function abortQuickCreateRequest(): void {
+        quickCreateSeq++
+        if (quickCreateController !== null) {
+            quickCreateController.abort()
+            quickCreateController = null
         }
     }
 
@@ -644,10 +829,136 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         return mergedMapping
     }
 
+    function setQuickCreateSnippet(value: string): void {
+        quickCreateSnippet.value = value
+    }
+
+    function buildSanitizedExistingQuickCreateValues(): Record<string, unknown> {
+        const fields = options.schema.value.quick_create?.fields ?? []
+        const rawExisting = options.getQuickCreateValues?.() ?? {}
+        return extractNonDefaultQuickCreateValues(fields, rawExisting)
+    }
+
+    async function submitAiQuickCreate(
+        rawSnippet: string,
+        requestOptions?: { mergeMode?: AiQuickCreateMergeMode | undefined },
+    ): Promise<AiQuickCreateProposalResponse | null> {
+        quickCreateSnippet.value = rawSnippet
+        const trimmed = rawSnippet.trim()
+        const endpoint = options.endpoints.value.ai_quick_create
+        if (trimmed === '' || !canQuickCreatePrefill.value || !endpoint) {
+            return null
+        }
+
+        abortQuickCreateRequest()
+        const seq = quickCreateSeq
+        const controller = new AbortController()
+        quickCreateController = controller
+
+        const mergeMode: AiQuickCreateMergeMode = requestOptions?.mergeMode ?? 'fill_empty'
+
+        quickCreateStatus.value = 'loading'
+        quickCreateError.value = null
+        quickCreateErrorDetail.value = null
+
+        const body: AiQuickCreateRequestPayload = {
+            snippet: trimmed,
+            existing_values: buildSanitizedExistingQuickCreateValues(),
+            merge_mode: mergeMode,
+        }
+
+        try {
+            const response = await options.httpClient.request<AiQuickCreateProposalResponse>({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            if (seq !== quickCreateSeq || controller.signal.aborted) {
+                return null
+            }
+
+            quickCreateController = null
+
+            const priorValues = cloneRecordValues(options.getQuickCreateValues?.() ?? {})
+            const priorErrors = cloneErrorsMap(options.getQuickCreateErrors?.() ?? {})
+            quickCreatePreviousSnapshot.value = {
+                values: priorValues,
+                errors: priorErrors,
+            }
+
+            const sanitizedValues = cloneRecordValues(response.data.values ?? {})
+            const mergedErrors = buildMergedQuickCreateErrors(priorErrors, response.data)
+
+            quickCreateProposal.value = response.data
+            quickCreateFilledFields.value = buildQuickCreateHighlightMap(response.data)
+            quickCreateError.value = null
+            quickCreateErrorDetail.value = null
+            quickCreateStatus.value = 'ready'
+
+            options.applyQuickCreatePrefill?.(sanitizedValues, mergedErrors)
+
+            return response.data
+        } catch (err) {
+            if (isAbortError(err) || seq !== quickCreateSeq || controller.signal.aborted) {
+                return null
+            }
+
+            quickCreateController = null
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err)
+            quickCreateError.value = primaryMessage
+            quickCreateErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            quickCreateStatus.value = 'error'
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    function clearQuickCreateFieldHighlight(fieldName: string): void {
+        if (!(fieldName in quickCreateFilledFields.value)) {
+            return
+        }
+        const next = { ...quickCreateFilledFields.value }
+        delete next[fieldName]
+        quickCreateFilledFields.value = next
+    }
+
+    function undoQuickCreatePrefill(): void {
+        const snapshot = quickCreatePreviousSnapshot.value
+        if (!snapshot) {
+            return
+        }
+
+        quickCreatePreviousSnapshot.value = null
+        quickCreateProposal.value = null
+        quickCreateFilledFields.value = {}
+        quickCreateError.value = null
+        quickCreateErrorDetail.value = null
+        quickCreateStatus.value = 'idle'
+
+        options.applyQuickCreatePrefill?.(
+            cloneRecordValues(snapshot.values),
+            cloneErrorsMap(snapshot.errors),
+        )
+    }
+
+    function dismissQuickCreatePrefill(): void {
+        abortQuickCreateRequest()
+        quickCreatePreviousSnapshot.value = null
+        quickCreateProposal.value = null
+        quickCreateFilledFields.value = {}
+        quickCreateError.value = null
+        quickCreateErrorDetail.value = null
+        quickCreateStatus.value = 'idle'
+    }
+
     function cancelAiRequests(): void {
         abortQueryRequest()
         abortSummaryRequest()
         abortImportRequest()
+        abortQuickCreateRequest()
 
         if (queryStatus.value === 'loading') {
             queryStatus.value =
@@ -663,6 +974,9 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         if (importAssistStatus.value === 'loading') {
             importAssistStatus.value = importAssist.value !== null ? 'ready' : 'idle'
         }
+        if (quickCreateStatus.value === 'loading') {
+            quickCreateStatus.value = quickCreateProposal.value !== null ? 'ready' : 'idle'
+        }
     }
 
     onScopeDispose(() => {
@@ -673,6 +987,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         canQuery,
         canSummarize,
         canImportAssist,
+        canQuickCreatePrefill,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
         prompt: prompt as Readonly<Ref<string>>,
         proposal: proposal as Readonly<Ref<AiQueryProposalResponse | null>>,
@@ -689,6 +1004,16 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         importAssist: importAssist as Readonly<Ref<AiImportAssistResponse | null>>,
         importAssistError: importAssistError as Readonly<Ref<string | null>>,
         importAssistErrorDetail: importAssistErrorDetail as Readonly<Ref<string | null>>,
+        quickCreateStatus: quickCreateStatus as Readonly<Ref<AiAsyncStatus>>,
+        quickCreateSnippet: quickCreateSnippet as Readonly<Ref<string>>,
+        quickCreateProposal: quickCreateProposal as Readonly<Ref<AiQuickCreateProposalResponse | null>>,
+        quickCreateFilledFields: quickCreateFilledFields as Readonly<
+            Ref<Readonly<Record<string, AiQuickCreateFieldMeta>>>
+        >,
+        quickCreateMissingFields,
+        quickCreateError: quickCreateError as Readonly<Ref<string | null>>,
+        quickCreateErrorDetail: quickCreateErrorDetail as Readonly<Ref<string | null>>,
+        canUndoQuickCreatePrefill,
         setPrompt,
         submitAiQuery,
         toggleProposalChip,
@@ -699,8 +1024,17 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         clearAiSummary,
         requestAiImportAssist,
         applyAiImportSuggestions,
+        setQuickCreateSnippet,
+        submitAiQuickCreate,
+        clearQuickCreateFieldHighlight,
+        undoQuickCreatePrefill,
+        dismissQuickCreatePrefill,
         cancelAiRequests,
     }
 }
 
-export { buildProposalChipKey }
+export {
+    buildProposalChipKey,
+    countExtractedQuickCreateFields,
+    extractNonDefaultQuickCreateValues,
+}

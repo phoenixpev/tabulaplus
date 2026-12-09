@@ -71,6 +71,7 @@ export interface TableCapabilities {
     ai_query?: boolean | undefined
     ai_summarize?: boolean | undefined
     ai_import_assist?: boolean | undefined
+    ai_quick_create?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -96,6 +97,12 @@ export interface ActionFieldOptionsMap {
     options: Record<string, ActionFieldOption[]>
 }
 
+export interface ActionFieldMoneyMeta {
+    currency: string | null
+    currency_field: string | null
+    in_minor_units: boolean | null
+}
+
 export interface ActionFieldSchema {
     name: string
     label: string
@@ -109,6 +116,7 @@ export interface ActionFieldSchema {
     visible_when?: ActionFieldCondition | null | undefined
     required_when?: ActionFieldCondition | null | undefined
     bulk_edit?: boolean | undefined
+    money?: ActionFieldMoneyMeta | undefined
 }
 
 export interface ActionRouteSchema {
@@ -465,9 +473,12 @@ export interface TableAiSchema {
     query: boolean
     summarize: boolean
     import_assist: boolean
+    quick_create?: boolean | undefined
     max_prompt_length: number
+    max_quick_create_snippet_length?: number | undefined
     merge_mode: 'merge' | 'replace'
     example_prompts: string[]
+    quick_create_example_snippets?: readonly string[] | undefined
     allow_row_sample: boolean
 }
 
