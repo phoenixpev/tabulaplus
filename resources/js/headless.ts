@@ -126,4 +126,16 @@ export {
 } from './utils/clipboard'
 export { isSameOriginSafeUrl, sanitizeSafeUrl } from './utils/url'
 export type { SanitizeSafeUrlOptions } from './utils/url'
+export {
+    copyAiExecutiveBrief,
+    extractBriefScopeChips,
+    formatAiExecutiveBrief,
+    formatBriefTimestamp,
+    resolveBriefTitle,
+    sanitizeBriefSnapshotUrl,
+} from './utils/aiBriefFormatter'
+export type {
+    AiExecutiveBriefInput,
+    CopyAiBriefResult,
+} from './utils/aiBriefFormatter'
 export type * from './types/index'

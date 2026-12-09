@@ -97,7 +97,7 @@ Inside any `AbstractTable` method, read immutable request scope via `$this->cont
 | **Selection & Batch Editing** | `allowRowSelection(false, allowSelectAllMatching: true)`, `selection(Closure $configure)`, `selectionSummaries(array $summaries)`, `allowBatchCellEditing(false, transactional: true, maxChangesPerBatch: 200)` |
 | **Navigation & History** | `urlParamPrefix(?string $prefix)`, `urlHistoryMode('replace')` (`'replace'` \| `'push'`), `paginateAsPages(false)`, `keyboardNavigation(false)`, `autoLoadOnScroll(false)`, `encryptInertiaHistory('auto')` (`true` \| `false` \| `'auto'`) |
 | **Transport & Hydration** | `transport(TransportMode::TanStackQuery)`, `routeNamePrefix(?string $prefix)`, `inertiaPropName(?string $prop)`, `timezone(string\|Closure $tz)` |
-| **Persistence & Views** | `preferenceDriver('client')`, `stateDriver('url')`, `allowSavedViews(true, allowShared: false)`, `manageLockedViews(Closure $authorize)`, `shareableSnapshots(false, ttlDays: 30)` |
+| **Persistence & Views** | `preferenceDriver('client')`, `stateDriver('url')`, `allowSavedViews(true, allowShared: false)`, `manageLockedViews(Closure $authorize)`, `shareableSnapshots(false, ttlDays: 30, ?Closure $authorize = null)` |
 | **Read/Write & Validation** | `connection(?string $readConnection, bool $forceWriteAfterMutation = true)`, `strictApiValidation(true)` *(non-page API GETs with `urlParamPrefix` fall back to flat query params when nested `?prefix[...]` params are absent)*, `debug(false)`, `guardrails(Closure $configure)`; transactional actions in `ActionExecutor` wrap execution on the table/query DB connection (`$query->getConnection()->getName()` / `resolveTransactionConnectionName()`) |
 | **Security** | `usePolicy(?string $policyClass = null)`, `allowGuestMutations(bool $allow = true)` *(default `false` — controls only the `php artisan tabula:doctor` static audit warning and is NOT a runtime block inside `PolicyResolver`; protect writes via `authorize()`, `$config->usePolicy()`, per-action/per-cell `authorize()`, or route `auth` middleware)* |
 | **Plugins & Macros** | `use(TablePlugin ...$plugins)`, `TableConfig::macro(...)` (`Macroable`) |
@@ -152,7 +152,7 @@ Every mounted `Route::table('/orders', OrdersTable::class)` registers the follow
 | `page` *(Mode B only)* | `GET {uri}` | `TablePageController` (Inertia page response) |
 | `get` | `GET {uri}` (Mode A) or `GET {uri}/data` (Mode B) | `TableGetController` (throttled via `guardrails()->throttle()`) |
 | `embed` | `GET {uri}/embed` | `TableEmbedController` (signed public read-only embeds) |
-| `set` | `POST {uri}/set` | `TableSetController` (mutations, views, locks, reorder, summaries) |
+| `set` | `POST {uri}/set` | `TableSetController` (mutations, views, snapshots, brief copy audit, locks, reorder, summaries) |
 | `lock.release` | `POST {uri}/lock/release` | `TableLockController@release` (CSRF-stripped for `navigator.sendBeacon` + signed URL) |
 | `action` | `POST {uri}/action` | `TableActionController@store` (row/bulk/table/detail/undo actions) |
 | `action.modal` | `GET {uri}/action/{action}/modal` | `TableActionController@modalProps` |

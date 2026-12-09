@@ -1,20 +1,23 @@
 import { computed, onScopeDispose, shallowRef, type Ref } from 'vue'
 import { translate } from '../formatters'
-import { TableHttpError } from '../transports/types'
+import { serializeQueryStateKey, TableHttpError } from '../transports/types'
 import {
     cleanFilterMap,
     cloneQueryState,
     isEmptyFilterValue,
     toNonPaginatedQueryState,
 } from '../utils/queryState'
+import { isSameOriginSafeUrl } from '../utils/url'
 import type {
     AiAsyncStatus,
+    AiBriefSnapshot,
     AiQueryStatus,
     UseTableAiOptions,
     UseTableAiReturn,
 } from '../types/components'
-import type { FilterValue, TableQueryState } from '../types/state'
+import type { FilterValue, NonPaginatedTableQueryState, TableQueryState } from '../types/state'
 import type {
+    AiBriefFormat,
     AiImportAssistRequestPayload,
     AiImportAssistResponse,
     AiProposedChip,
@@ -84,6 +87,45 @@ function isAbortError(err: unknown): boolean {
         return true
     }
     return err instanceof Error && err.name === 'AbortError'
+}
+
+const SAFE_SNAPSHOT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/
+const UNSAFE_SNAPSHOT_URL_CHARS =
+    /[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069\s\\<>"'`|]/
+
+function validateSnapshotResponseUrl(
+    rawUrl: unknown,
+    urlParamPrefix: string | null | undefined,
+): string | null {
+    if (typeof rawUrl !== 'string' || rawUrl === '' || UNSAFE_SNAPSHOT_URL_CHARS.test(rawUrl)) {
+        return null
+    }
+    if (rawUrl.startsWith('//') || rawUrl.startsWith('/\\') || !isSameOriginSafeUrl(rawUrl)) {
+        return null
+    }
+    try {
+        const base =
+            typeof window !== 'undefined' &&
+            window.location &&
+            window.location.origin &&
+            window.location.origin !== 'null'
+                ? window.location.href
+                : 'https://placeholder.local/'
+        const resolved = new URL(rawUrl, base)
+        if (resolved.username !== '' || resolved.password !== '') {
+            return null
+        }
+        const prefix = urlParamPrefix?.trim()
+        const paramVal =
+            (prefix ? resolved.searchParams.get(`${prefix}[snapshot]`) : null) ??
+            resolved.searchParams.get('snapshot')
+        if (!paramVal || !SAFE_SNAPSHOT_ID_RE.test(paramVal)) {
+            return null
+        }
+        return rawUrl
+    } catch {
+        return null
+    }
 }
 
 function buildProposalChipKey(chip: Pick<AiProposedChip, 'type' | 'key'>): string {
@@ -237,8 +279,13 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
 
     const summaryStatus = shallowRef<AiAsyncStatus>('idle')
     const summary = shallowRef<AiSummaryResponse | null>(null)
+    const summaryQueryState = shallowRef<NonPaginatedTableQueryState | null>(null)
     const summaryError = shallowRef<string | null>(null)
     const summaryErrorDetail = shallowRef<string | null>(null)
+
+    const briefSnapshot = shallowRef<AiBriefSnapshot | null>(null)
+    const briefSnapshotStatus = shallowRef<'idle' | 'creating' | 'ready' | 'error'>('idle')
+    const briefSnapshotError = shallowRef<string | null>(null)
 
     const importAssistStatus = shallowRef<AiAsyncStatus>('idle')
     const importAssist = shallowRef<AiImportAssistResponse | null>(null)
@@ -252,6 +299,10 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     let querySeq = 0
     let summarySeq = 0
     let importSeq = 0
+    let briefSnapshotSeq = 0
+    let inflightSnapshotStateKey: string | null = null
+    let inflightSnapshotPromise: Promise<AiBriefSnapshot | null> | null = null
+    let isDisposed = false
 
     const canQuery = computed<boolean>(() => {
         const s = options.schema.value
@@ -283,6 +334,25 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
                 s.ai.import_assist &&
                 s.capabilities.ai_import_assist &&
                 options.endpoints.value.ai_import_assist,
+        )
+    })
+
+    const canCopyBrief = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            canSummarize.value &&
+                s.ai?.copyable_brief &&
+                s.capabilities.ai_copyable_brief,
+        )
+    })
+
+    const canAttachBriefSnapshot = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            canCopyBrief.value &&
+                s.capabilities.shareable_snapshots &&
+                options.endpoints.value.set &&
+                options.createBriefSnapshot,
         )
     })
 
@@ -517,9 +587,10 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         summaryError.value = null
         summaryErrorDetail.value = null
 
+        const frozenState = toNonPaginatedQueryState(options.queryState.value)
         const trimmedFocus = focusPrompt?.trim()
         const body: AiSummaryRequestPayload = {
-            state: toNonPaginatedQueryState(options.queryState.value),
+            state: frozenState,
             ...(trimmedFocus ? { prompt: trimmedFocus } : {}),
         }
 
@@ -536,6 +607,11 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             }
 
             summaryController = null
+            const nextStateKey = serializeQueryStateKey(frozenState)
+            if (briefSnapshot.value?.stateKey !== nextStateKey) {
+                clearBriefSnapshot()
+            }
+            summaryQueryState.value = frozenState
             summary.value = response.data
             summaryError.value = null
             summaryErrorDetail.value = null
@@ -557,12 +633,134 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         }
     }
 
+    function clearBriefSnapshot(): void {
+        briefSnapshotSeq++
+        inflightSnapshotStateKey = null
+        inflightSnapshotPromise = null
+        briefSnapshot.value = null
+        briefSnapshotStatus.value = 'idle'
+        briefSnapshotError.value = null
+    }
+
     function clearAiSummary(): void {
         abortSummaryRequest()
         summary.value = null
+        summaryQueryState.value = null
         summaryError.value = null
         summaryErrorDetail.value = null
         summaryStatus.value = 'idle'
+        clearBriefSnapshot()
+    }
+
+    async function ensureBriefSnapshot(): Promise<AiBriefSnapshot | null> {
+        const frozenState = summaryQueryState.value
+        if (
+            isDisposed ||
+            !canAttachBriefSnapshot.value ||
+            !frozenState ||
+            !options.createBriefSnapshot
+        ) {
+            return null
+        }
+
+        const stateKey = serializeQueryStateKey(frozenState)
+        if (briefSnapshot.value?.stateKey === stateKey) {
+            return briefSnapshot.value
+        }
+
+        if (inflightSnapshotPromise !== null && inflightSnapshotStateKey === stateKey) {
+            return inflightSnapshotPromise
+        }
+
+        const seq = ++briefSnapshotSeq
+        inflightSnapshotStateKey = stateKey
+        briefSnapshotStatus.value = 'creating'
+        briefSnapshotError.value = null
+
+        const createPromise = (async (): Promise<AiBriefSnapshot | null> => {
+            try {
+                const response = await options.createBriefSnapshot!(frozenState)
+                if (isDisposed || seq !== briefSnapshotSeq) {
+                    return null
+                }
+
+                if (!response) {
+                    briefSnapshotStatus.value = 'error'
+                    briefSnapshotError.value = translate(
+                        options.schema.value,
+                        options.pluginTranslator,
+                        'ai.brief_snapshot_error',
+                    )
+                    return null
+                }
+
+                const validUrl = validateSnapshotResponseUrl(
+                    response.url,
+                    options.schema.value.url_param_prefix,
+                )
+                if (!validUrl || !SAFE_SNAPSHOT_ID_RE.test(response.snapshot_id)) {
+                    briefSnapshotStatus.value = 'error'
+                    briefSnapshotError.value = translate(
+                        options.schema.value,
+                        options.pluginTranslator,
+                        'ai.brief_snapshot_error',
+                    )
+                    return null
+                }
+
+                const created: AiBriefSnapshot = {
+                    snapshotId: response.snapshot_id,
+                    url: validUrl,
+                    expiresAt: response.expires_at ?? null,
+                    ttlDays:
+                        response.ttl_days ??
+                        options.schema.value.ai?.snapshot_ttl_days ??
+                        null,
+                    stateKey,
+                }
+                briefSnapshot.value = created
+                briefSnapshotStatus.value = 'ready'
+                briefSnapshotError.value = null
+                return created
+            } catch (err) {
+                if (isDisposed || seq !== briefSnapshotSeq) {
+                    return null
+                }
+                briefSnapshotStatus.value = 'error'
+                briefSnapshotError.value =
+                    err instanceof Error && err.message.trim() !== ''
+                        ? err.message
+                        : translate(
+                              options.schema.value,
+                              options.pluginTranslator,
+                              'ai.brief_snapshot_error',
+                          )
+                return null
+            } finally {
+                if (seq === briefSnapshotSeq && inflightSnapshotStateKey === stateKey) {
+                    inflightSnapshotPromise = null
+                    inflightSnapshotStateKey = null
+                }
+            }
+        })()
+
+        inflightSnapshotPromise = createPromise
+        return createPromise
+    }
+
+    function recordBriefCopy(format: AiBriefFormat, snapshot: AiBriefSnapshot | null): void {
+        if (
+            !canCopyBrief.value ||
+            options.schema.value.ai?.copyable_brief_audit !== true ||
+            !options.auditBriefCopy
+        ) {
+            return
+        }
+        options.auditBriefCopy({
+            format,
+            includedSnapshot: snapshot !== null,
+            snapshotId: snapshot?.snapshotId ?? null,
+        })
     }
 
     async function requestAiImportAssist(
@@ -666,6 +864,10 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     }
 
     onScopeDispose(() => {
+        isDisposed = true
+        briefSnapshotSeq++
+        inflightSnapshotPromise = null
+        inflightSnapshotStateKey = null
         cancelAiRequests()
     })
 
@@ -673,6 +875,8 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         canQuery,
         canSummarize,
         canImportAssist,
+        canCopyBrief,
+        canAttachBriefSnapshot,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
         prompt: prompt as Readonly<Ref<string>>,
         proposal: proposal as Readonly<Ref<AiQueryProposalResponse | null>>,
@@ -683,8 +887,14 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         queryErrorDetail: queryErrorDetail as Readonly<Ref<string | null>>,
         summaryStatus: summaryStatus as Readonly<Ref<AiAsyncStatus>>,
         summary: summary as Readonly<Ref<AiSummaryResponse | null>>,
+        summaryQueryState: summaryQueryState as Readonly<Ref<NonPaginatedTableQueryState | null>>,
         summaryError: summaryError as Readonly<Ref<string | null>>,
         summaryErrorDetail: summaryErrorDetail as Readonly<Ref<string | null>>,
+        briefSnapshot: briefSnapshot as Readonly<Ref<AiBriefSnapshot | null>>,
+        briefSnapshotStatus: briefSnapshotStatus as Readonly<
+            Ref<'idle' | 'creating' | 'ready' | 'error'>
+        >,
+        briefSnapshotError: briefSnapshotError as Readonly<Ref<string | null>>,
         importAssistStatus: importAssistStatus as Readonly<Ref<AiAsyncStatus>>,
         importAssist: importAssist as Readonly<Ref<AiImportAssistResponse | null>>,
         importAssistError: importAssistError as Readonly<Ref<string | null>>,
@@ -697,6 +907,9 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         undoLastAiQuery,
         requestAiSummary,
         clearAiSummary,
+        ensureBriefSnapshot,
+        clearBriefSnapshot,
+        recordBriefCopy,
         requestAiImportAssist,
         applyAiImportSuggestions,
         cancelAiRequests,

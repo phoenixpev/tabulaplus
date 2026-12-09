@@ -77,6 +77,14 @@ class AiConfig
 
     protected ?string $systemContext = null;
 
+    protected bool $copyableBrief = false;
+
+    protected bool $copyableBriefDefaultIncludeSnapshot = false;
+
+    protected bool $auditBriefCopies = false;
+
+    protected ?string $briefTitle = null;
+
     final protected function __construct()
     {
         $repo = ContainerConfig::config();
@@ -146,6 +154,39 @@ class AiConfig
     public function importAssist(bool $enabled = true): static
     {
         $this->importAssist = $enabled;
+
+        return $this;
+    }
+
+    public function copyableBrief(
+        bool $enabled = true,
+        bool $defaultIncludeSnapshot = false,
+        bool $auditCopies = false,
+    ): static {
+        $this->copyableBrief = $enabled;
+        $this->copyableBriefDefaultIncludeSnapshot = $enabled && $defaultIncludeSnapshot;
+        $this->auditBriefCopies = $enabled && $auditCopies;
+
+        return $this;
+    }
+
+    public function briefTitle(?string $title): static
+    {
+        if ($title === null) {
+            $this->briefTitle = null;
+
+            return $this;
+        }
+
+        $withoutBidi = preg_replace('/[\x{202A}-\x{202E}\x{2066}-\x{2069}]+/u', '', $title) ?? $title;
+        $cleaned = preg_replace('/[\x00-\x1F\x7F]+/u', ' ', $withoutBidi);
+
+        if ($cleaned === null) {
+            $cleaned = (string) preg_replace('/[\x00-\x1F\x7F]+/', ' ', $withoutBidi);
+        }
+
+        $clean = trim($cleaned);
+        $this->briefTitle = $clean !== '' ? mb_substr($clean, 0, 120) : null;
 
         return $this;
     }
@@ -364,6 +405,26 @@ class AiConfig
     public function allowsImportAssist(): bool
     {
         return $this->importAssist;
+    }
+
+    public function allowsCopyableBrief(): bool
+    {
+        return $this->copyableBrief;
+    }
+
+    public function copyableBriefDefaultIncludeSnapshot(): bool
+    {
+        return $this->copyableBrief && $this->copyableBriefDefaultIncludeSnapshot;
+    }
+
+    public function shouldAuditBriefCopies(): bool
+    {
+        return $this->copyableBrief && $this->auditBriefCopies;
+    }
+
+    public function getBriefTitle(): ?string
+    {
+        return $this->briefTitle;
     }
 
     public function isCapabilityEnabled(string $capability): bool

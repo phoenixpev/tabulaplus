@@ -325,6 +325,31 @@ const DEFAULT_I18N: Record<string, string> = {
     'ai.loading_query': 'Translating request...',
     'ai.loading_summary': 'Summarizing aggregates...',
     'ai.loading_import': 'Analyzing import headers...',
+    'ai.brief_share_heading': 'Share executive brief',
+    'ai.brief_copy_slack': 'Copy for Slack',
+    'ai.brief_copy_email': 'Copy for Email',
+    'ai.brief_copy_markdown': 'Copy as Markdown',
+    'ai.brief_copied': 'Copied!',
+    'ai.brief_copied_announcement': 'Copied :format brief to clipboard.',
+    'ai.brief_copied_with_snapshot_announcement':
+        'Copied :format brief with shareable snapshot link to clipboard.',
+    'ai.brief_include_snapshot': 'Include shareable snapshot link',
+    'ai.brief_snapshot_creating': 'Creating snapshot link...',
+    'ai.brief_snapshot_ready': 'Snapshot link ready',
+    'ai.brief_snapshot_ready_ttl': 'Snapshot link ready · Expires in :days days',
+    'ai.brief_snapshot_error': 'Could not create snapshot link.',
+    'ai.brief_snapshot_retry': 'Retry',
+    'ai.brief_snapshot_link_label': 'Open live table snapshot',
+    'ai.brief_snapshot_expires_note': 'expires in :days days',
+    'ai.brief_clipboard_blocked':
+        'Clipboard access was blocked by your browser. Click Retry copy or copy the text below.',
+    'ai.brief_retry_copy': 'Retry copy',
+    'ai.brief_section_headline': 'Headline',
+    'ai.brief_section_takeaways': 'Key Takeaways',
+    'ai.brief_section_callouts': 'Callouts',
+    'ai.brief_scope_label': 'Scope',
+    'ai.brief_rows_count': ':count matching rows',
+    'ai.brief_generated_prefix': 'Generated',
 }
 
 export function getCachedNumberFormatter(

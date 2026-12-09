@@ -23,6 +23,7 @@ use Tabula\AbstractTable;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\ActionField;
 use Tabula\Actions\UndoTokenStore;
+use Tabula\Ai\AiConfig;
 use Tabula\Columns\Column;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ComponentInteraction;
@@ -31,8 +32,10 @@ use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Drivers\State\StateManager;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\TableDensity;
+use Tabula\Events\TableAiBriefCopied;
 use Tabula\Events\TableComponentInteracted;
 use Tabula\Events\TableSensitiveValueRevealed;
+use Tabula\Events\TableSnapshotCreated;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exports\ExportValueExtractor;
 use Tabula\Filters\Filter;
@@ -110,6 +113,10 @@ final class TableSetController
 
         if ($operation === 'selection_summary') {
             return $this->handleSelectionSummary($table, $config, $request);
+        }
+
+        if ($operation === 'audit_ai_brief_copy') {
+            return $this->handleAuditAiBriefCopy($table, $config, $request);
         }
 
         $supported = [
@@ -1930,12 +1937,13 @@ final class TableSetController
         TableBuilder $builder,
         Request $request,
     ): Response {
-        if (! $config->allowsShareableSnapshots()) {
+        if (! PolicyResolver::authorizeShareableSnapshot($table, $config, $request)) {
             return $this->unauthorizedResponse();
         }
 
         $validated = $this->validateRequestData($request->all(), [
             'state' => ['required', 'array'],
+            'source' => ['sometimes', 'nullable', 'string', 'in:views_bar,ai_brief'],
         ], attributes: [
             'state' => 'table state',
         ]);
@@ -1967,14 +1975,83 @@ final class TableSetController
 
         $sanitized['schema_version'] = $table->schemaVersion();
 
-        $snapshotId = $this->resolveSnapshotManager()->create($table, $config, $request, $sanitized);
-        $url = $this->buildSnapshotUrl($table, $config, $request, $snapshotId);
+        $source = isset($validated['source']) && is_string($validated['source']) && $validated['source'] !== ''
+            ? $validated['source']
+            : 'views_bar';
+
+        $created = $this->resolveSnapshotManager()->createWithMetadata($table, $config, $request, $sanitized);
+        $url = $this->buildSnapshotUrl($table, $config, $request, $created['id']);
+
+        if (ContainerConfig::bool('tabula.observability.events', true)) {
+            $this->dispatchEvent(new TableSnapshotCreated(
+                tableClass: $table::class,
+                tableName: $table->name(),
+                snapshotId: $created['id'],
+                actorId: $this->actorResolver->resolve($request),
+                tenantScope: $created['tenant_scope'],
+                source: $source,
+                expiresAt: $created['expires_at'],
+                user: $request->user(),
+            ));
+        }
 
         return response()->json([
             'ok' => true,
-            'snapshot_id' => $snapshotId,
+            'snapshot_id' => $created['id'],
             'url' => $url,
+            'expires_at' => $created['expires_at']->toIso8601ZuluString(),
+            'ttl_days' => max(1, $config->getShareableSnapshotTtlDays()),
         ], 201);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleAuditAiBriefCopy(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): Response {
+        $aiConfig = $config->getAiConfig();
+
+        if (
+            ! $aiConfig instanceof AiConfig
+            || ! $aiConfig->allowsSummarize()
+            || ! $aiConfig->allowsCopyableBrief()
+            || ! $aiConfig->shouldAuditBriefCopies()
+        ) {
+            return $this->notFoundResponse();
+        }
+
+        if (! PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $validated = $this->validateRequestData($request->all(), [
+            'format' => ['required', 'string', 'in:slack,email,markdown'],
+            'included_snapshot' => ['required', 'boolean'],
+            'snapshot_id' => ['nullable', 'string', 'regex:/^[A-Za-z0-9_-]{8,64}$/D'],
+        ]);
+
+        $snapshotId = isset($validated['snapshot_id']) && is_string($validated['snapshot_id']) && $validated['snapshot_id'] !== ''
+            ? $validated['snapshot_id']
+            : null;
+
+        if (ContainerConfig::bool('tabula.observability.events', true)) {
+            $this->dispatchEvent(new TableAiBriefCopied(
+                tableClass: $table::class,
+                tableName: $table->name(),
+                format: (string) $validated['format'],
+                includedSnapshot: (bool) $validated['included_snapshot'],
+                snapshotId: $snapshotId,
+                actorId: $this->actorResolver->resolve($request),
+                user: $request->user(),
+            ));
+        }
+
+        return response()->json([
+            'ok' => true,
+        ]);
     }
 
     /**

@@ -449,7 +449,14 @@ export type SetOperationPayload =
       }
     | {
           operation: 'create_snapshot'
-          state: TableQueryState
+          state: Partial<TableQueryState>
+          source?: SnapshotCreateSource | undefined
+      }
+    | {
+          operation: 'audit_ai_brief_copy'
+          format: AiBriefFormat
+          included_snapshot: boolean
+          snapshot_id?: string | null | undefined
       }
     | {
           operation: 'create_row'
@@ -578,10 +585,20 @@ export interface DeleteViewResponse {
     deleted_id: string
 }
 
+export type AiBriefFormat = 'slack' | 'email' | 'markdown'
+
+export type SnapshotCreateSource = 'views_bar' | 'ai_brief'
+
 export interface CreateSnapshotResponse {
     ok: true
     snapshot_id: string
     url: string
+    expires_at?: string | undefined
+    ttl_days?: number | undefined
+}
+
+export interface AuditAiBriefCopyResponse {
+    ok: true
 }
 
 export interface SelectionSummaryResponse {

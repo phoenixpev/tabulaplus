@@ -101,7 +101,10 @@ $config
 
 ### 3. Shareable Snapshots (`ShareableSnapshot`)
 
-Enable `$config->shareableSnapshots(enabled: true, ttlDays: 30)` to let users mint short `?snapshot=<ulid>` URLs via `create_snapshot` (`POST {uri}/set`), stored in cache or `tabula_shareable_snapshots` (`tabula.snapshots.driver`).
+Enable `$config->shareableSnapshots(enabled: true, ttlDays: 30, authorize: fn (Request $req): bool => ...)` to let users mint short `?snapshot=<ulid>` URLs via `create_snapshot` (`POST {uri}/set`, supporting `source: 'views_bar' | 'ai_brief'` and returning `snapshot_id`, `url`, `expires_at`, and `ttl_days`), stored in cache or `tabula_shareable_snapshots` (`tabula.snapshots.driver`).
+
+- **Gating & Authorization:** `TablePayloadSerializer` enables `capabilities.shareable_snapshots` only when `$config->allowsShareableSnapshots()`, `PolicyResolver::authorizeShareableSnapshot()` passes (explicit `$authorize` closure, or `createSnapshot` policy/Gate ability when `$config->usesPolicy()`), and `SnapshotManager::isStoreAvailable()` confirms the configured driver is usable.
+- **State Preservation & Audit:** `SavedViewData::sanitizeState()` preserves validated `date_start`, `date_end` (with `date_end >= date_start`), and `date_period` alongside columns, filters, search, tabs, presets, grouping, and view mode. When `tabula.observability.events` is `true`, creating a snapshot dispatches `Tabula\Events\TableSnapshotCreated` (`snapshotId`, `source`, `expiresAt`, `tenantScope`, `actorId`).
 
 ---
 

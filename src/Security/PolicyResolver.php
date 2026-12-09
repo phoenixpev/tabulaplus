@@ -478,6 +478,28 @@ final class PolicyResolver
         return true;
     }
 
+    public static function authorizeShareableSnapshot(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if (! $config->allowsShareableSnapshots()) {
+            return false;
+        }
+
+        $auth = $config->getShareableSnapshotAuthorize();
+
+        if ($auth !== null) {
+            return (bool) $auth($request);
+        }
+
+        if ($config->usesPolicy()) {
+            return self::allows($request, $config, $table, 'createSnapshot');
+        }
+
+        return true;
+    }
+
     public static function authorizeKanbanMoveForSchema(
         KanbanView $view,
         AbstractTable $table,
@@ -741,7 +763,7 @@ final class PolicyResolver
         }
 
         if (! self::resolvePolicyMethodMeta($policy::class, $ability)['exists']) {
-            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist'], true)) {
+            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'createSnapshot'], true)) {
                 return Gate::has($ability)
                     ? Gate::forUser($user)->allows($ability, $target)
                     : true;
