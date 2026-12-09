@@ -272,9 +272,16 @@ final class ArrayFakeAiDriver implements TableAiDriver
             }
 
             Assert::assertNotContains($columnKey, $schema->sortableColumns, "Sortable column [{$columnKey}] must be excluded from AI schema.");
+            Assert::assertNotContains($columnKey, $schema->orderableColumns, "Orderable column [{$columnKey}] must be excluded from AI schema.");
+            Assert::assertNotContains($columnKey, $schema->pinnableColumns, "Pinnable column [{$columnKey}] must be excluded from AI schema.");
         }
 
         return $this;
+    }
+
+    public function assertColumnNotExposedInSchema(string $columnKey): self
+    {
+        return $this->assertColumnExcludedFromSchema($columnKey);
     }
 
     public function assertFilterExcludedFromSchema(string $filterKey): self
@@ -325,9 +332,16 @@ final class ArrayFakeAiDriver implements TableAiDriver
      */
     private function normalizeQueryResponse(array $data): AiQueryDriverResponse
     {
-        $proposedState = array_key_exists('proposed_state', $data) && is_array($data['proposed_state'])
+        $rawUiPatch = $data['ui_patch'] ?? $data['uiPatch'] ?? null;
+        /** @var array<string, mixed> $uiPatch */
+        $uiPatch = is_array($rawUiPatch) ? $rawUiPatch : [];
+
+        $hasUiPatchKey = array_key_exists('ui_patch', $data) || array_key_exists('uiPatch', $data);
+        $hasProposedStateKey = array_key_exists('proposed_state', $data) && is_array($data['proposed_state']);
+
+        $proposedState = $hasProposedStateKey
             ? $data['proposed_state']
-            : $data;
+            : ($hasUiPatchKey ? [] : $data);
 
         $explanation = is_string($data['explanation'] ?? null)
             ? $data['explanation']
@@ -349,6 +363,7 @@ final class ArrayFakeAiDriver implements TableAiDriver
             ambiguities: $ambiguities,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
+            uiPatch: $uiPatch,
         );
     }
 

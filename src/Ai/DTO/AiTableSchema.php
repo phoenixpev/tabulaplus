@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Tabula\Ai\DTO;
 
 use stdClass;
+use Tabula\Enums\TableDensity;
+use Tabula\Enums\WrapMode;
 use Tabula\Query\DateWindowResolver;
 
 /**
@@ -21,6 +23,9 @@ final readonly class AiTableSchema
      * @param  list<array{key: string, label: string}>  $groupByOptions
      * @param  list<array{key: string, label: string}>  $viewModes
      * @param  list<int>  $perPageOptions
+     * @param  array{ordering?: bool, pinning?: bool, density?: bool, wrap?: bool}  $columnLayoutCapabilities
+     * @param  list<string>  $orderableColumns
+     * @param  list<string>  $pinnableColumns
      */
     public function __construct(
         public string $tableName,
@@ -41,6 +46,17 @@ final readonly class AiTableSchema
         public array $viewModes,
         public array $perPageOptions,
         public ?string $systemContext = null,
+        public bool $columnLayoutEnabled = false,
+        public array $columnLayoutCapabilities = [
+            'ordering' => false,
+            'pinning' => false,
+            'density' => false,
+            'wrap' => false,
+        ],
+        public array $orderableColumns = [],
+        public array $pinnableColumns = [],
+        public ?string $defaultDensity = null,
+        public ?string $defaultWrapMode = null,
     ) {}
 
     /**
@@ -48,7 +64,7 @@ final readonly class AiTableSchema
      */
     public function toArray(): array
     {
-        return [
+        $data = [
             'table_name' => $this->tableName,
             'schema_hash' => $this->schemaHash,
             'locale' => $this->locale,
@@ -68,6 +84,17 @@ final readonly class AiTableSchema
             'per_page_options' => $this->perPageOptions,
             'system_context' => $this->systemContext,
         ];
+
+        if ($this->columnLayoutEnabled) {
+            $data['column_layout_enabled'] = true;
+            $data['column_layout_capabilities'] = $this->columnLayoutCapabilities;
+            $data['orderable_columns'] = $this->orderableColumns;
+            $data['pinnable_columns'] = $this->pinnableColumns;
+            $data['default_density'] = $this->defaultDensity;
+            $data['default_wrap_mode'] = $this->defaultWrapMode;
+        }
+
+        return $data;
     }
 
     /**
@@ -199,36 +226,167 @@ final readonly class AiTableSchema
             'enum' => [...DateWindowResolver::PERIODS, null],
         ];
 
+        $proposedStateDescription = 'Target table state patch implementing every filter, sort, search, tab, group_by, mode, or per_page mentioned in explanation; in merge mode, include only fields requested by the user.';
+        $uiPatchProps = $this->buildLayoutUiPatchJsonProperties();
+
+        if ($uiPatchProps !== []) {
+            $proposedStateDescription .= ' For layout-only prompts (column order, pinning, density, text wrap, or layout reset), leave proposed_state as {} and populate ui_patch.';
+        }
+
+        $rootProperties = [
+            'explanation' => [
+                'type' => 'string',
+                'maxLength' => 500,
+            ],
+            'proposed_state' => [
+                'type' => 'object',
+                'description' => $proposedStateDescription,
+                'additionalProperties' => false,
+                'properties' => $proposedStateProps === [] ? new stdClass : $proposedStateProps,
+            ],
+            'confidence' => [
+                'type' => 'number',
+                'minimum' => 0,
+                'maximum' => 1,
+            ],
+            'ambiguities' => [
+                'type' => 'array',
+                'items' => [
+                    'type' => 'string',
+                    'maxLength' => 240,
+                ],
+            ],
+        ];
+
+        if ($uiPatchProps !== []) {
+            $rootProperties['ui_patch'] = [
+                'type' => 'object',
+                'description' => 'Optional UI layout patch for column ordering, pinning, row density, cell text wrap, or layout reset. Include only fields requested by the user.',
+                'additionalProperties' => false,
+                'properties' => $uiPatchProps,
+            ];
+        }
+
         return [
             '$schema' => 'https://json-schema.org/draft/2020-12/schema',
             'type' => 'object',
             'additionalProperties' => false,
             'required' => ['explanation', 'proposed_state', 'confidence', 'ambiguities'],
-            'properties' => [
-                'explanation' => [
-                    'type' => 'string',
-                    'maxLength' => 500,
-                ],
-                'proposed_state' => [
-                    'type' => 'object',
-                    'description' => 'Target table state patch implementing every filter, sort, search, tab, group_by, mode, or per_page mentioned in explanation; in merge mode, include only fields requested by the user.',
-                    'additionalProperties' => false,
-                    'properties' => $proposedStateProps === [] ? new stdClass : $proposedStateProps,
-                ],
-                'confidence' => [
-                    'type' => 'number',
-                    'minimum' => 0,
-                    'maximum' => 1,
-                ],
-                'ambiguities' => [
-                    'type' => 'array',
-                    'items' => [
-                        'type' => 'string',
-                        'maxLength' => 240,
-                    ],
-                ],
-            ],
+            'properties' => $rootProperties,
         ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function buildLayoutUiPatchJsonProperties(): array
+    {
+        if (! $this->columnLayoutEnabled) {
+            return [];
+        }
+
+        $uiPatchProps = [];
+        $densityValues = array_map(static fn (TableDensity $d): string => $d->value, TableDensity::cases());
+        $wrapValues = array_map(static fn (WrapMode $w): string => $w->value, WrapMode::cases());
+
+        if (($this->columnLayoutCapabilities['ordering'] ?? false) && $this->orderableColumns !== []) {
+            $maxOrder = count($this->orderableColumns);
+            $uiPatchProps['column_order'] = [
+                'type' => 'array',
+                'description' => 'Explicit ordered list of column keys from left to right. Any omitted columns stay appended in their current order.',
+                'minItems' => 1,
+                'maxItems' => $maxOrder,
+                'items' => ['type' => 'string', 'enum' => $this->orderableColumns],
+            ];
+            $uiPatchProps['move_columns_first'] = [
+                'type' => 'array',
+                'description' => 'Column keys to move to the very beginning of the table (in the specified order), keeping all other columns in their existing relative order.',
+                'minItems' => 1,
+                'maxItems' => $maxOrder,
+                'items' => ['type' => 'string', 'enum' => $this->orderableColumns],
+            ];
+            $uiPatchProps['move_columns_last'] = [
+                'type' => 'array',
+                'description' => 'Column keys to move to the very end of the table (in the specified order), keeping all other columns in their existing relative order.',
+                'minItems' => 1,
+                'maxItems' => $maxOrder,
+                'items' => ['type' => 'string', 'enum' => $this->orderableColumns],
+            ];
+        }
+
+        if (($this->columnLayoutCapabilities['pinning'] ?? false) && $this->pinnableColumns !== []) {
+            $maxPin = count($this->pinnableColumns);
+            $uiPatchProps['pin_left'] = [
+                'type' => 'array',
+                'description' => 'Pinnable column keys to pin to the left (start) edge of the table.',
+                'minItems' => 1,
+                'maxItems' => $maxPin,
+                'items' => ['type' => 'string', 'enum' => $this->pinnableColumns],
+            ];
+            $uiPatchProps['pin_right'] = [
+                'type' => 'array',
+                'description' => 'Pinnable column keys to pin to the right (end) edge of the table.',
+                'minItems' => 1,
+                'maxItems' => $maxPin,
+                'items' => ['type' => 'string', 'enum' => $this->pinnableColumns],
+            ];
+            $uiPatchProps['unpin_columns'] = [
+                'type' => 'array',
+                'description' => 'Pinnable column keys to unpin from either edge.',
+                'minItems' => 1,
+                'maxItems' => $maxPin,
+                'items' => ['type' => 'string', 'enum' => $this->pinnableColumns],
+            ];
+        }
+
+        if ($this->columnLayoutCapabilities['density'] ?? false) {
+            $uiPatchProps['density'] = [
+                'type' => ['string', 'null'],
+                'description' => 'Table row density preset ("compact", "comfortable", or "spacious"), or null to leave unchanged.',
+                'enum' => [...$densityValues, null],
+            ];
+        }
+
+        if ($this->columnLayoutCapabilities['wrap'] ?? false) {
+            $uiPatchProps['wrap'] = [
+                'type' => ['string', 'null'],
+                'description' => 'Table-wide cell text wrap mode ("truncate", "wrap", or "nowrap"), or null to leave unchanged.',
+                'enum' => [...$wrapValues, null],
+            ];
+
+            $exposedColumnKeys = [];
+            foreach ($this->columns as $col) {
+                $colKey = is_string($col['key'] ?? null) ? $col['key'] : '';
+                if ($colKey !== '') {
+                    $exposedColumnKeys[] = $colKey;
+                }
+            }
+
+            if ($exposedColumnKeys !== []) {
+                $columnWrapProps = [];
+                foreach ($exposedColumnKeys as $colKey) {
+                    $columnWrapProps[$colKey] = [
+                        'type' => 'string',
+                        'enum' => $wrapValues,
+                    ];
+                }
+                $uiPatchProps['column_wrap'] = [
+                    'type' => ['object', 'null'],
+                    'description' => 'Optional per-column text wrap overrides keyed by column key (e.g. {"notes": "wrap"}). Use only when the user names specific columns to wrap/truncate.',
+                    'additionalProperties' => false,
+                    'properties' => $columnWrapProps,
+                ];
+            }
+        }
+
+        if ($uiPatchProps !== []) {
+            $uiPatchProps['reset_layout'] = [
+                'type' => 'boolean',
+                'description' => 'Set true ONLY when the user asks to reset column order, pinning, density, or wrap back to table defaults.',
+            ];
+        }
+
+        return $uiPatchProps;
     }
 
     /**
