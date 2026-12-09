@@ -251,6 +251,13 @@ $config->ai(static function (AiConfig $ai): void {
         ->dailyLimit(100)
         ->excludeColumns(['internal_cost_cents'])
         ->excludeFilters(['internal_audit_flag'])
+        ->multiLanguage(true, responseLocaleMode: 'match_prompt') // or ->responseLocaleMode('table_locale' | 'match_prompt')
+        ->allowedResponseLocales(['en', 'es', 'fr', 'ar', 'pt-BR'])
+        ->enumSynonyms([
+            'status' => [
+                'pending' => ['pendiente', 'en attente', 'قيد الانتظار'],
+            ],
+        ])
         ->authorize(fn (Request $req): bool => $req->user() !== null);
 });
 ```
@@ -258,6 +265,7 @@ $config->ai(static function (AiConfig $ai): void {
 - **Natural-language query translation (`POST {uri}/ai/query`):** `AiSchemaSanitizer` builds `AiTableSchema` (with `toOutputJsonSchema()` generating a Draft 2020-12 JSON Schema constrained to authorized columns, filters, sorts, tabs, presets, groups, view modes, and date windows, placing `explanation` before `proposed_state` with schema field descriptions to improve structured-output adherence). `AiQueryProposalValidator` validates the driver's `AiQueryDriverResponse` through `TableRequestValidator` and returns an `AiQueryProposal` (`applied_chips`, `patch`, `validated_state`, `dropped_fields`, `ambiguities`, `confidence`). Tables that opt into `->multiTurn(true, maxTurns: 5)` (default turn cap configurable via `tabula.ai.multi_turn_max_turns`, still disabled until `multiTurn(true)` is called) accept stateless client-held `history` turns validated by `AiHistorySanitizer`, map them into alternating `user`/`model` entries in `GeminiAiDriver`, and isolate cache keys via canonical `history_hash`. On the frontend, `<TableToolbar>` and `<TableCommandPalette>` (`Ask AI: "..."` fallback) open the lazy `<TableAiAssistantBar>` where users can toggle individual chips, click **Apply**, refine across turns via a collapsible turn-history thread pill with per-turn step-back Undo (`stepBackToTurn()`) or **Reset conversation** (`resetConversation()`), dismiss, or **Undo** (`undoLastAiQuery()`).
 - **Aggregate executive summary (`POST {uri}/ai/summarize`):** Runs `TableQueryEngine` for counts, summaries, grouped subtotals, charts, and tab counts into `AiAggregateSnapshot` (sending zero raw rows unless `allowRowSample(true, maxRows: 5)` and optional `redactSampleRow()` are opted in). `<TableAiSummaryDrawer>` renders the headline, bullets, privacy badge, severity-tagged anomalies (`info` | `warning` | `critical`), and clickable `suggested_follow_ups` that pre-fill `<TableAiAssistantBar>`.
 - **Smart import mapping (`POST {uri}/ai/import-assist`):** Analyzes uploaded CSV/XLSX headers against `ImportColumn` definitions (without sending cell values unless `allowImportSampleValues(true)` is opted in). Inside `<TableImportModal>`, `<TableAiImportSuggestions>` displays confidence-scored header mappings, normalization hints (`trim`, `lowercase`, `uppercase`, `date_format`, `currency_strip`, `boolean_map`, `enum_map`, `custom`), and one-click application to the column mapping state.
+- **Opt-in multi-language prompting & locale-aware / RTL replies:** Disabled by default (`config/tabula.php` keys `ai.multi_language: false`, `ai.response_locale_mode: 'table_locale'`, `ai.allowed_response_locales: []`). Opt in globally or per table via `AiConfig::multiLanguage()`, `responseLocaleMode()` (`'table_locale'` replies in the table's locale; `'match_prompt'` replies in the prompt's language or an explicit client `response_locale` hint constrained by `allowedResponseLocales()`), and `enumSynonyms()` (attached as `synonyms` hints on select/enum options in query schemas only, never summary schemas, while requiring canonical schema keys/directions/enum values in `proposed_state`). When enabled, `schema.ai` exposes `multi_language` and `response_locale_mode`, `schema.capabilities.ai_multi_language` is `true`, and `ai/query`, `ai/summarize`, and `ai/import-assist` payloads include `response_locale` (normalized BCP-47 tag) and `response_dir` (`'ltr'` | `'rtl'`).
 
 > **Security, Events & Testing:** See [AI Assistant Privacy & Proposal Validation](09-security-datasources-cli-and-testing.md#ai-assistant-privacy--proposal-validation) and [Testing AI Tables (`Tabula::fakeAi()`)](09-security-datasources-cli-and-testing.md#testing-ai-tables-tabulafakeai).
 

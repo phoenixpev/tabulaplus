@@ -756,6 +756,7 @@ export interface AiQueryRequestPayload {
     state: Partial<TableQueryState>
     merge_mode?: 'merge' | 'replace' | undefined
     history?: AiConversationTurnWire[] | undefined
+    response_locale?: string | null | undefined
 }
 
 export interface AiProposedChip {
@@ -790,11 +791,14 @@ export interface AiQueryProposalResponse {
     ambiguities: string[]
     dropped_fields: string[]
     cached: boolean
+    response_locale?: string | null | undefined
+    response_dir?: 'ltr' | 'rtl' | null | undefined
 }
 
 export interface AiSummaryRequestPayload {
     state: NonPaginatedTableQueryState
     prompt?: string | null | undefined
+    response_locale?: string | null | undefined
 }
 
 export interface AiSummaryAnomaly {
@@ -813,6 +817,8 @@ export interface AiSummaryResponse {
     included_row_sample: boolean
     cached: boolean
     generated_at: string
+    response_locale?: string | null | undefined
+    response_dir?: 'ltr' | 'rtl' | null | undefined
 }
 
 export interface AiImportAssistRequestPayload {
@@ -852,6 +858,8 @@ export interface AiImportAssistResponse {
     unmapped_headers: string[]
     warnings: string[]
     cached: boolean
+    response_locale?: string | null | undefined
+    response_dir?: 'ltr' | 'rtl' | null | undefined
 }
 
 export interface TabulaErrorPayload {

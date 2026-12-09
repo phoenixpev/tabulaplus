@@ -41,6 +41,7 @@ use Tabula\Imports\ImportColumn;
 use Tabula\Imports\ImportConfig;
 use Tabula\Query\TableExecutionResult;
 use Tabula\Query\TableQueryEngine;
+use Tabula\Support\Bcp47Locale;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
@@ -248,8 +249,9 @@ final class AiSchemaSanitizer
         $perPageOptions = $config->getPerPageOptions();
         $systemContext = $aiConfig->getSystemContext();
         $currentDate = CarbonImmutable::now($timezone)->toDateString();
+        $multiLanguageEnabled = $aiConfig->allowsMultiLanguage();
 
-        $schemaHash = hash('sha256', json_encode([
+        $hashInput = [
             'table_name' => $table->name(),
             'locale' => $locale,
             'timezone' => $timezone,
@@ -266,7 +268,25 @@ final class AiSchemaSanitizer
             'view_modes' => $viewModes,
             'per_page_options' => $perPageOptions,
             'system_context' => $systemContext,
-        ], JSON_THROW_ON_ERROR));
+        ];
+
+        $responseLocaleMode = 'table_locale';
+        $allowedResponseLocales = [];
+        $tableDirection = 'ltr';
+
+        if ($multiLanguageEnabled) {
+            $normalizedLocale = Bcp47Locale::normalize($locale) ?? 'en';
+            $tableDirection = Bcp47Locale::direction($normalizedLocale);
+            $responseLocaleMode = $aiConfig->getResponseLocaleMode();
+            $allowedResponseLocales = $aiConfig->getAllowedResponseLocales();
+
+            $hashInput['multi_language_enabled'] = true;
+            $hashInput['response_locale_mode'] = $responseLocaleMode;
+            $hashInput['allowed_response_locales'] = $allowedResponseLocales;
+            $hashInput['table_dir'] = $tableDirection;
+        }
+
+        $schemaHash = hash('sha256', json_encode($hashInput, JSON_THROW_ON_ERROR));
 
         $schema = new AiTableSchema(
             tableName: $table->name(),
@@ -287,6 +307,10 @@ final class AiSchemaSanitizer
             viewModes: $viewModes,
             perPageOptions: $perPageOptions,
             systemContext: $systemContext,
+            multiLanguageEnabled: $multiLanguageEnabled,
+            responseLocaleMode: $responseLocaleMode,
+            allowedResponseLocales: $allowedResponseLocales,
+            tableDirection: $tableDirection,
         );
 
         $bucket = self::$requestSchemaCache[$request] ?? [];
@@ -653,14 +677,22 @@ final class AiSchemaSanitizer
             }
         }
 
+        $rawLocale = app()->getLocale();
+        $multiLanguage = $aiConfig->allowsMultiLanguage();
+        $responseLocale = $multiLanguage
+            ? Bcp47Locale::resolveAllowedFallback($rawLocale, $aiConfig->getAllowedResponseLocales())
+            : null;
+
         return new AiImportAssistRequest(
             tableName: $tableName,
             headers: $headers,
             targetColumns: $targetColumns,
             heuristicMapping: $heuristicMapping,
             sampleValuesByHeader: $sampleValuesByHeader,
-            locale: app()->getLocale(),
+            locale: $rawLocale,
             maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+            responseLocale: $responseLocale,
+            multiLanguage: $multiLanguage,
         );
     }
 
@@ -735,6 +767,10 @@ final class AiSchemaSanitizer
                 ? array_slice(array_values($schema['options']), 0, $aiConfig->getMaxEnumOptions())
                 : [];
 
+            if ($aiConfig->allowsMultiLanguage()) {
+                $options = $this->attachEnumSynonyms($options, $filter->getKey(), $aiConfig);
+            }
+
             return [
                 'key' => $filter->getKey(),
                 'label' => $filter->getLabel(),
@@ -762,7 +798,10 @@ final class AiSchemaSanitizer
         } elseif ($filter instanceof HasRelationFilter) {
             $entry['allow_count'] = (bool) ($schema['allow_count'] ?? true);
         } elseif (isset($schema['options']) && is_array($schema['options'])) {
-            $entry['options'] = array_slice(array_values($schema['options']), 0, $aiConfig->getMaxEnumOptions());
+            $options = array_slice(array_values($schema['options']), 0, $aiConfig->getMaxEnumOptions());
+            $entry['options'] = $aiConfig->allowsMultiLanguage()
+                ? $this->attachEnumSynonyms($options, $filter->getKey(), $aiConfig)
+                : $options;
         } elseif ($filter instanceof CallbackFilter && isset($schema['input_type'])) {
             $entry['input_type'] = $schema['input_type'];
         }
@@ -858,15 +897,37 @@ final class AiSchemaSanitizer
         return array_values(array_unique($hints));
     }
 
-    private function stripControlBytes(string $value): string
+    /**
+     * @param  list<mixed>  $options
+     * @return list<mixed>
+     */
+    private function attachEnumSynonyms(array $options, string $filterKey, AiConfig $aiConfig): array
     {
-        $cleaned = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u', '', $value);
+        $filterSynonyms = $aiConfig->getEnumSynonyms()[$filterKey] ?? null;
 
-        if ($cleaned === null) {
-            $cleaned = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $value);
+        if (! is_array($filterSynonyms) || $filterSynonyms === []) {
+            return $options;
         }
 
-        return (string) $cleaned;
+        foreach ($options as $index => $opt) {
+            if (! is_array($opt) || ! array_key_exists('value', $opt) || ! is_scalar($opt['value'])) {
+                continue;
+            }
+
+            $valueKey = (string) $opt['value'];
+
+            if (isset($filterSynonyms[$valueKey]) && $filterSynonyms[$valueKey] !== []) {
+                $opt['synonyms'] = $filterSynonyms[$valueKey];
+                $options[$index] = $opt;
+            }
+        }
+
+        return $options;
+    }
+
+    private function stripControlBytes(string $value): string
+    {
+        return Bcp47Locale::stripUnsafeBidiAndControl($value);
     }
 
     private function scrubPii(string $value): string

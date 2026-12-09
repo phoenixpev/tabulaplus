@@ -20,6 +20,7 @@ final readonly class AiQueryDriverResponse
         public array $ambiguities = [],
         public ?AiTokenUsage $usage = null,
         public ?string $model = null,
+        public ?string $responseLocale = null,
     ) {}
 
     /**
@@ -27,7 +28,7 @@ final readonly class AiQueryDriverResponse
      */
     public function toArray(): array
     {
-        return [
+        $data = [
             'proposed_state' => $this->proposedState,
             'explanation' => $this->explanation,
             'confidence' => $this->confidence,
@@ -35,5 +36,11 @@ final readonly class AiQueryDriverResponse
             'usage' => $this->usage?->toArray(),
             'model' => $this->model,
         ];
+
+        if ($this->responseLocale !== null) {
+            $data['response_locale'] = $this->responseLocale;
+        }
+
+        return $data;
     }
 }

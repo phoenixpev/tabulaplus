@@ -72,6 +72,7 @@ export interface TableCapabilities {
     ai_summarize?: boolean | undefined
     ai_import_assist?: boolean | undefined
     ai_multi_turn?: boolean | undefined
+    ai_multi_language?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -462,10 +463,14 @@ export interface GroupByOptionSchema {
     label: string
 }
 
+export type AiResponseLocaleMode = 'table_locale' | 'match_prompt'
+
 export interface TableAiSchema {
     query: boolean
     summarize: boolean
     import_assist: boolean
+    multi_language?: boolean | undefined
+    response_locale_mode?: AiResponseLocaleMode | undefined
     max_prompt_length: number
     merge_mode: 'merge' | 'replace'
     example_prompts: string[]
