@@ -14,10 +14,24 @@ use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
 use Tabula\Columns\ColumnGroup;
 use Tabula\Columns\ColumnSet;
+use Tabula\Columns\ComputedColumn;
+use Tabula\Columns\FormulaColumn;
+use Tabula\Contracts\FormulaColumnProvider;
 use Tabula\Contracts\TablePlugin;
+use Tabula\DataSources\EloquentDataSource;
+use Tabula\DataSources\QueryBuilderDataSource;
+use Tabula\Exceptions\FormulaSyntaxException;
 use Tabula\Filters\Filter;
 use Tabula\Filters\FilterPreset;
+use Tabula\Formulas\FormulaColumnsConfig;
+use Tabula\Formulas\FormulaParser;
+use Tabula\Formulas\FormulaReferenceContext;
+use Tabula\Formulas\FormulaReferenceResolver;
+use Tabula\Formulas\FormulaSqlCompiler;
 use Tabula\Grouping\RowGroup;
+use Tabula\Imports\ImportColumn;
+use Tabula\Imports\ImportConfig;
+use Tabula\Plugins\FormulaColumnsPlugin;
 use Tabula\Support\ContainerConfig;
 use Tabula\Tabs\TableTab;
 use Tabula\Views\Modes\TableViewMode;
@@ -74,6 +88,30 @@ final class TableBuilder
     /** @var list<FilterPreset> */
     private array $filterPresets = [];
 
+    /** @var array<string, string> */
+    private array $schemaFingerprintParts = [];
+
+    /** @var array<string, string> */
+    private array $tenantScopeTokens = [];
+
+    /** @var list<ImportColumn> */
+    private array $importColumns = [];
+
+    /** @var list<\Closure(Model, array<string, mixed>, Request, bool): mixed> */
+    private array $importAfterRowHooks = [];
+
+    /** @var list<string> */
+    private array $extraSearchColumns = [];
+
+    private ?FormulaColumnsConfig $formulaColumnsConfig = null;
+
+    private ?FormulaColumnProvider $formulaColumnProvider = null;
+
+    private ?FormulaReferenceContext $formulaReferenceContext = null;
+
+    /** @var array<string, true> */
+    private array $staticColumnKeys = [];
+
     /**
      * @param  AbstractTable<mixed>  $table
      */
@@ -83,6 +121,7 @@ final class TableBuilder
         private readonly Request $request,
     ) {
         $this->ingestColumns($table->columns(), $request);
+        $this->staticColumnKeys = $this->columnKeys;
         $this->filters = array_values($table->filters());
         $this->tabs = array_values($table->tabs());
         $this->headerActions = array_values($table->headerActions());
@@ -161,9 +200,23 @@ final class TableBuilder
             $config->getPlugins(),
         );
 
+        $formulaPlugins = [];
+
         foreach ($plugins as $plugin) {
+            if ($plugin instanceof FormulaColumnsPlugin) {
+                $formulaPlugins[] = $plugin;
+
+                continue;
+            }
+
             $plugin->apply($builder, $table, $request);
         }
+
+        foreach ($formulaPlugins as $plugin) {
+            $plugin->apply($builder, $table, $request);
+        }
+
+        $builder->resolveFormulaColumns();
 
         return $builder;
     }
@@ -641,6 +694,292 @@ final class TableBuilder
         ));
 
         return $this;
+    }
+
+    public function hasStaticColumn(string $key): bool
+    {
+        return isset($this->staticColumnKeys[$key]);
+    }
+
+    public function addSchemaFingerprintPart(string $namespace, string $fingerprint): self
+    {
+        $this->schemaFingerprintParts[$namespace] = $fingerprint;
+
+        return $this;
+    }
+
+    public function schemaFingerprint(): ?string
+    {
+        if ($this->schemaFingerprintParts === []) {
+            return null;
+        }
+
+        $parts = $this->schemaFingerprintParts;
+        ksort($parts);
+
+        return hash('sha256', json_encode($parts, JSON_THROW_ON_ERROR));
+    }
+
+    public function addTenantScopeToken(string $namespace, string $token): self
+    {
+        $this->tenantScopeTokens[$namespace] = $token;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function tenantScopeTokens(): array
+    {
+        if ($this->tenantScopeTokens === []) {
+            return [];
+        }
+
+        $tokens = $this->tenantScopeTokens;
+        ksort($tokens);
+
+        return $tokens;
+    }
+
+    /**
+     * @param  \Closure(Model, array<string, mixed>, Request, bool): mixed|null  $afterRowHook
+     */
+    public function addImportColumn(ImportColumn $column, ?\Closure $afterRowHook = null): self
+    {
+        $key = $column->getKey();
+
+        foreach ($this->importColumns as $existing) {
+            if ($existing->getKey() === $key) {
+                return $this;
+            }
+        }
+
+        $this->importColumns[] = $column;
+
+        if ($afterRowHook !== null) {
+            $this->importAfterRowHooks[] = $afterRowHook;
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return list<ImportColumn>
+     */
+    public function importColumns(): array
+    {
+        return $this->importColumns;
+    }
+
+    /**
+     * @return list<\Closure(Model, array<string, mixed>, Request, bool): mixed>
+     */
+    public function importAfterRowHooks(): array
+    {
+        return $this->importAfterRowHooks;
+    }
+
+    public function resolveImportConfig(?ImportConfig $base = null): ?ImportConfig
+    {
+        $config = $base ?? $this->table->import();
+
+        if ($config === null) {
+            return null;
+        }
+
+        if ($this->importColumns === [] && $this->importAfterRowHooks === []) {
+            return $config;
+        }
+
+        return $config
+            ->withAddedColumns($this->importColumns)
+            ->withAppendedAfterRowHooks($this->importAfterRowHooks);
+    }
+
+    public function addSearchColumn(string $columnKey): self
+    {
+        if ($columnKey !== '' && ! in_array($columnKey, $this->extraSearchColumns, true)) {
+            $this->extraSearchColumns[] = $columnKey;
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function extraSearchColumns(): array
+    {
+        return $this->extraSearchColumns;
+    }
+
+    public function setFormulaColumnsConfig(?FormulaColumnsConfig $config): self
+    {
+        $this->formulaColumnsConfig = $config;
+
+        return $this;
+    }
+
+    public function formulaColumnsConfig(): ?FormulaColumnsConfig
+    {
+        return $this->formulaColumnsConfig;
+    }
+
+    public function setFormulaColumnProvider(?FormulaColumnProvider $provider): self
+    {
+        $this->formulaColumnProvider = $provider;
+
+        return $this;
+    }
+
+    public function formulaColumnProvider(): ?FormulaColumnProvider
+    {
+        return $this->formulaColumnProvider;
+    }
+
+    public function setFormulaReferenceContext(?FormulaReferenceContext $context): self
+    {
+        $this->formulaReferenceContext = $context;
+
+        return $this;
+    }
+
+    public function formulaReferenceContext(): ?FormulaReferenceContext
+    {
+        return $this->formulaReferenceContext;
+    }
+
+    /**
+     * Resolve per-request formula reference allowlists, dependencies, and fail-closed access checks.
+     */
+    private function resolveFormulaColumns(): void
+    {
+        $hasFormulas = $this->formulaColumnsConfig !== null;
+
+        if (! $hasFormulas) {
+            foreach ($this->columns as $column) {
+                if ($column instanceof FormulaColumn) {
+                    $hasFormulas = true;
+
+                    break;
+                }
+            }
+        }
+
+        if (! $hasFormulas) {
+            return;
+        }
+
+        $refContext = FormulaReferenceResolver::resolve($this, $this->request, $this->formulaColumnsConfig);
+        $this->formulaReferenceContext = $refContext;
+
+        $container = Container::getInstance();
+        $parser = $container->bound(FormulaParser::class) ? $container->make(FormulaParser::class) : new FormulaParser;
+        $compiler = $container->bound(FormulaSqlCompiler::class) ? $container->make(FormulaSqlCompiler::class) : new FormulaSqlCompiler;
+        $sqlDriver = $this->resolveSqlDriverName();
+        $timezone = $this->config->resolveTimezone($this->request);
+
+        foreach ($this->columns as $column) {
+            if (! $column instanceof FormulaColumn) {
+                continue;
+            }
+
+            try {
+                $ast = $column->parsedAst($parser);
+            } catch (FormulaSyntaxException) {
+                $column->bindResolvedContext($this->request, $refContext, accessible: false, sqlCompilable: false, timezone: $timezone);
+
+                continue;
+            }
+
+            $accessible = true;
+            $deps = [];
+            $eagerLoads = [];
+
+            foreach ($ast->referencedColumns as $refKey) {
+                $targetCol = $refContext->column($refKey);
+
+                if ($targetCol === null) {
+                    $accessible = false;
+
+                    break;
+                }
+
+                if ($targetCol->hasJsonPath()) {
+                    $baseCol = explode('->', (string) $targetCol->getJsonPath(), 2)[0];
+
+                    if ($baseCol !== '') {
+                        $deps[] = $baseCol;
+                    }
+                } elseif (
+                    ! $targetCol->usesDotRelation()
+                    && ! $targetCol->isRelationAggregate()
+                    && ! $targetCol->isSubqueryAlias()
+                    && $targetCol->getValueResolver() === null
+                    && ($targetCol->getMeta()['custom_field_storage'] ?? null) !== 'eav'
+                    && ! ($targetCol instanceof ComputedColumn)
+                ) {
+                    $attr = $targetCol->getAttribute();
+
+                    if ($attr !== '') {
+                        $deps[] = $attr;
+                    }
+                }
+
+                foreach ($targetCol->getSelectColumns() as $sc) {
+                    $deps[] = $sc;
+                }
+
+                foreach ($targetCol->getEagerLoads() as $el) {
+                    $eagerLoads[] = $el;
+                }
+            }
+
+            $sqlCompilable = $accessible
+                && $column->shouldCompileToSql()
+                && $sqlDriver !== null
+                && $compiler->canCompile($ast, $refContext, $sqlDriver);
+
+            $column->bindResolvedContext($this->request, $refContext, $accessible, $sqlCompilable, $timezone);
+
+            if ($accessible) {
+                if ($deps !== []) {
+                    $column->dependsOn(array_values(array_unique($deps)));
+                }
+
+                if ($eagerLoads !== []) {
+                    $column->dependsOnEagerLoads(array_values(array_unique($eagerLoads)));
+                }
+            }
+        }
+    }
+
+    private function resolveSqlDriverName(): ?string
+    {
+        $ds = $this->table->dataSource();
+
+        if ($ds !== null && ! $ds->capabilities()->summaries) {
+            return null;
+        }
+
+        if ($ds instanceof QueryBuilderDataSource) {
+            try {
+                return $ds->connectionDriverName();
+            } catch (\Throwable) {
+                return null;
+            }
+        }
+
+        if ($ds !== null && ! ($ds instanceof EloquentDataSource)) {
+            return null;
+        }
+
+        try {
+            return $this->table->query()->getConnection()->getDriverName();
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     /**

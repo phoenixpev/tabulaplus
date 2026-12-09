@@ -21,6 +21,7 @@ use Tabula\Charts\ChartDataResolver;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
 use Tabula\Columns\ComputedColumn;
+use Tabula\Columns\FormulaColumn;
 use Tabula\Columns\NumberColumn;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\Cells\MoneyCell;
@@ -590,7 +591,7 @@ final class TableQueryEngine
         self::applyReadConnectionToBuilder($query, $config, $context->request, $table);
 
         if ($forListing) {
-            $this->applyColumnSelects($query, $context->visibleColumns);
+            $this->applyColumnSelects($query, $context->visibleColumns, $context->request);
             $this->applyColumnEagerLoads($query, $context->visibleColumns);
             $this->applyColumnAggregates($query, $context->visibleColumns);
         }
@@ -612,9 +613,11 @@ final class TableQueryEngine
         $searchConfig = $table->search();
 
         if ($searchConfig !== null && trim($state->search) !== '') {
+            $searchBuilder = TableBuilder::resolve($table, $config, $context->request);
+
             if ($hiddenColumnKeys === []) {
                 $hiddenColumnKeys = self::resolveHiddenSearchColumnKeys(
-                    TableBuilder::resolve($table, $config, $context->request),
+                    $searchBuilder,
                     $config,
                     $context->request,
                     $context->endpoint,
@@ -628,6 +631,7 @@ final class TableQueryEngine
                 $context->visibleColumns,
                 $context,
                 $hiddenColumnKeys,
+                $searchBuilder->extraSearchColumns(),
             );
         }
 
@@ -821,7 +825,7 @@ final class TableQueryEngine
      * @param  Builder<Model>  $query
      * @param  list<Column<mixed>>  $visibleColumns
      */
-    private function applyColumnSelects(Builder $query, array $visibleColumns): void
+    private function applyColumnSelects(Builder $query, array $visibleColumns, ?Request $request = null): void
     {
         $selectColumns = [];
 
@@ -836,7 +840,9 @@ final class TableQueryEngine
         }
 
         foreach ($visibleColumns as $column) {
-            if ($column instanceof ComputedColumn) {
+            if ($column instanceof FormulaColumn) {
+                $column->applyFormulaSelect($query, $request);
+            } elseif ($column instanceof ComputedColumn) {
                 $column->applySelectRaw($query);
             }
         }
@@ -953,6 +959,17 @@ final class TableQueryEngine
 
             $nulls = $column->getNullsPosition();
 
+            if ($column instanceof FormulaColumn) {
+                $column->activateRequest($context->request);
+                $compiled = $column->compileForQuery($query, $context->request);
+
+                if ($compiled !== null && ! $isCursorMode) {
+                    SqlQueryHelpers::applyPortableRawNullsSort($query, "({$compiled->sql})", $direction, $nulls, $compiled->bindings);
+                }
+
+                continue;
+            }
+
             if ($column->hasJsonPath()) {
                 $cast = $column instanceof NumberColumn ? 'numeric' : null;
                 $expr = JsonPathSql::extract($query, (string) $column->getJsonPath(), $cast);
@@ -1007,6 +1024,7 @@ final class TableQueryEngine
 
         $rowKey = $context->config->getRowKey();
         $isFinalColumnRowKey = $lastColumn !== null
+            && ! ($lastColumn instanceof FormulaColumn)
             && ! $lastColumn->isSubqueryAlias()
             && ! $lastColumn->hasJsonPath()
             && $lastColumn->getSortCallback() === null
@@ -1769,6 +1787,10 @@ final class TableQueryEngine
         $output = [];
 
         foreach ($summaryColumns as $column) {
+            if ($column instanceof FormulaColumn) {
+                $column->activateRequest($context->request);
+            }
+
             $colKey = $column->getKey();
             $entries = [];
 

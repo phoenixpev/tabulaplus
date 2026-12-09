@@ -1,4 +1,4 @@
-import type { Component, ComputedRef, Ref } from 'vue'
+import type { Component, ComputedRef, MaybeRefOrGetter, Ref } from 'vue'
 import type {
     Cell,
     ColumnOrderState,
@@ -33,10 +33,13 @@ import type {
     EmptyStateSchema,
     FilterOption,
     FilterSchema,
+    FormulaOutputFormat,
+    IncludeSection,
     ModalActionSchema,
     PinPosition,
     QuickCreateSchema,
     TableDensity,
+    TableFormulasSchema,
     TableSchema,
     TableTabSchema,
     TableViewModeSchema,
@@ -53,23 +56,28 @@ import type {
     ComponentInteractionError,
     ComponentInteractionResponse,
     CreateSnapshotResponse,
+    DeleteFormulaColumnResponse,
     FilterOptionsResponse,
+    FormulaDiagnosticSchema,
     ImportPreviewResponse,
     PaginationMeta,
     RowDetailPayload,
     RowLockInfo,
+    SaveFormulaColumnResponse,
     SavedViewSchema,
     SavedViewStateSchema,
     SelectionDriftConflict,
     TableChartSeries,
     TableDebugTelemetry,
     TableDynamicPayload,
+    TableEndpoints,
     TableGroupItem,
     TableInitialPayload,
     TablePrefillDraftEdit,
     TableRow,
     TableSummaries,
     TableSummaryItem,
+    ValidateFormulaResponse,
 } from './wire'
 
 export type ServerTableFeatures = {
@@ -762,6 +770,51 @@ export interface UseServerTableReturn<
      */
     remeasure: () => void
     virtualChunkStats: ComputedRef<VirtualChunkStats>
+}
+
+export interface FormulaInputPayload {
+    key?: string | undefined
+    label: string
+    expression: string
+    format: FormulaOutputFormat
+    decimals?: number | undefined
+    currency?: string | null | undefined
+    suffix?: string | null | undefined
+    sql_sortable?: boolean | undefined
+}
+
+export interface UseFormulaColumnsOptions {
+    transport?: TableTransport | undefined
+    endpoints?: ComputedRef<TableEndpoints> | TableEndpoints | undefined
+    precognition?: MaybeRefOrGetter<boolean> | undefined
+    refresh?:
+        | ((options?: {
+              forceWriteConnection?: boolean | undefined
+              include?: readonly IncludeSection[] | undefined
+          }) => Promise<void>)
+        | undefined
+}
+
+export interface UseFormulaColumnsReturn {
+    formulas: ComputedRef<TableFormulasSchema | null>
+    canManage: ComputedRef<boolean>
+    canCreateMore: ComputedRef<boolean>
+    isValidating: Readonly<Ref<boolean>>
+    isSaving: Readonly<Ref<boolean>>
+    validationError: Readonly<Ref<string | null>>
+    diagnostic: Readonly<Ref<FormulaDiagnosticSchema | null>>
+    previewResult: Readonly<Ref<ValidateFormulaResponse | null>>
+    clearValidation: () => void
+    validateExpression: (
+        input: FormulaInputPayload,
+        formulaId?: string | null,
+    ) => Promise<ValidateFormulaResponse | null>
+    saveFormula: (input: FormulaInputPayload) => Promise<SaveFormulaColumnResponse | null>
+    updateFormula: (
+        formulaId: string,
+        input: FormulaInputPayload,
+    ) => Promise<SaveFormulaColumnResponse | null>
+    deleteFormula: (formulaId: string) => Promise<DeleteFormulaColumnResponse | null>
 }
 
 export interface ViewModeComponentProps<

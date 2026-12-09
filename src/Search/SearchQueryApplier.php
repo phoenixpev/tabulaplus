@@ -41,6 +41,7 @@ final class SearchQueryApplier
      * @param  Builder<Model>  $query
      * @param  list<Column<mixed>>  $visibleColumns
      * @param  list<string>  $hiddenColumnKeys
+     * @param  list<string>  $extraSearchColumns
      */
     public function apply(
         Builder $query,
@@ -49,6 +50,7 @@ final class SearchQueryApplier
         array $visibleColumns,
         TableQueryContext $context,
         array $hiddenColumnKeys = [],
+        array $extraSearchColumns = [],
     ): void {
         $trimmed = trim($term);
 
@@ -80,7 +82,7 @@ final class SearchQueryApplier
             return;
         }
 
-        $targets = $this->resolveTargets($config, $visibleColumns, $hiddenColumnKeys);
+        $targets = $this->resolveTargets($config, $visibleColumns, $hiddenColumnKeys, $extraSearchColumns);
 
         if ($targets === []) {
             return;
@@ -164,6 +166,7 @@ final class SearchQueryApplier
      *
      * @param  list<Column<mixed>>  $visibleColumns
      * @param  list<string>  $hiddenColumnKeys
+     * @param  list<string>  $extraSearchColumns
      */
     public function applyToQueryBuilder(
         QueryBuilder $query,
@@ -172,6 +175,7 @@ final class SearchQueryApplier
         array $visibleColumns,
         TableQueryContext $context,
         array $hiddenColumnKeys = [],
+        array $extraSearchColumns = [],
     ): void {
         $trimmed = trim($term);
 
@@ -195,7 +199,7 @@ final class SearchQueryApplier
             return;
         }
 
-        $targets = $this->resolveTargets($config, $visibleColumns, $hiddenColumnKeys);
+        $targets = $this->resolveTargets($config, $visibleColumns, $hiddenColumnKeys, $extraSearchColumns);
 
         if ($targets === []) {
             return;
@@ -234,6 +238,7 @@ final class SearchQueryApplier
      *
      * @param  list<Column<mixed>>  $visibleColumns
      * @param  list<string>  $hiddenColumnKeys
+     * @param  list<string>  $extraSearchColumns
      * @return Closure(mixed): bool
      */
     public function compileRowMatcher(
@@ -242,6 +247,7 @@ final class SearchQueryApplier
         array $visibleColumns,
         TableQueryContext $context,
         array $hiddenColumnKeys = [],
+        array $extraSearchColumns = [],
     ): Closure {
         $trimmed = trim($term);
 
@@ -271,7 +277,7 @@ final class SearchQueryApplier
         $mode = $config->getMode();
 
         if ($effectiveText !== '') {
-            $targets = $this->resolveTargets($config, $visibleColumns, $hiddenColumnKeys);
+            $targets = $this->resolveTargets($config, $visibleColumns, $hiddenColumnKeys, $extraSearchColumns);
 
             if ($targets !== []) {
                 $needle = mb_strtolower($effectiveText, 'UTF-8');
@@ -332,6 +338,7 @@ final class SearchQueryApplier
      *
      * @param  list<Column<mixed>>  $visibleColumns
      * @param  list<string>  $hiddenColumnKeys
+     * @param  list<string>  $extraSearchColumns
      */
     public function matchesRow(
         mixed $row,
@@ -340,8 +347,9 @@ final class SearchQueryApplier
         array $visibleColumns,
         TableQueryContext $context,
         array $hiddenColumnKeys = [],
+        array $extraSearchColumns = [],
     ): bool {
-        return ($this->compileRowMatcher($config, $term, $visibleColumns, $context, $hiddenColumnKeys))($row);
+        return ($this->compileRowMatcher($config, $term, $visibleColumns, $context, $hiddenColumnKeys, $extraSearchColumns))($row);
     }
 
     /**
@@ -788,10 +796,15 @@ final class SearchQueryApplier
     /**
      * @param  list<Column<mixed>>  $visibleColumns
      * @param  list<string>  $hiddenColumnKeys
+     * @param  list<string>  $extraSearchColumns
      * @return list<array{attribute: string, jsonPath: string|null, callback: Closure|null}>
      */
-    private function resolveTargets(SearchConfig $config, array $visibleColumns, array $hiddenColumnKeys): array
-    {
+    private function resolveTargets(
+        SearchConfig $config,
+        array $visibleColumns,
+        array $hiddenColumnKeys,
+        array $extraSearchColumns = [],
+    ): array {
         $byKey = [];
 
         foreach ($visibleColumns as $column) {
@@ -811,7 +824,12 @@ final class SearchQueryApplier
         $targets = [];
 
         if (! $config->isAuto() && $config->getColumns() !== []) {
-            foreach ($config->getColumns() as $columnKey) {
+            $configuredKeys = array_values(array_unique([
+                ...$config->getColumns(),
+                ...$extraSearchColumns,
+            ]));
+
+            foreach ($configuredKeys as $columnKey) {
                 if ($this->isHiddenSearchTarget($columnKey, $hiddenLookup)) {
                     continue;
                 }

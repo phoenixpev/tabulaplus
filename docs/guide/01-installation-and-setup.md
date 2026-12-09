@@ -240,11 +240,12 @@ Publish individual asset groups with `php artisan vendor:publish --tag=<tag>`:
 | --- | --- | --- |
 | `tabula-config` | `config/tabula.php` | `config/tabula.php` |
 | `tabula-migrations` | 4 `.php.stub` migrations | `database/migrations/YYYY_MM_DD_HHMMSS_create_tabula_*.php` |
+| `tabula-custom-fields-migrations` | 2 optional `.php.stub` migrations | `database/migrations/YYYY_MM_DD_HHMMSS_create_tabula_{custom_fields,formula_columns}_table.php` |
 | `tabula-components` | `resources/js/components` | `resources/js/vendor/tabula/components` |
 | `tabula-lang` | `lang/` | `lang/vendor/tabula` |
 | `tabula-stubs` | `stubs/` | `stubs/tabula` |
 
-The 4 database migration schemas and table columns are documented in [Database Driver Migrations](06-views-drivers-exports-and-imports.md#database-driver-migrations).
+The 4 core database migration schemas and the 2 optional custom-field / formula-column migration schemas are documented in [Database Driver Migrations](06-views-drivers-exports-and-imports.md#database-driver-migrations).
 
 ---
 

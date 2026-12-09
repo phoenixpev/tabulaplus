@@ -24,21 +24,35 @@ use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\ActionField;
 use Tabula\Actions\UndoTokenStore;
 use Tabula\Columns\Column;
+use Tabula\Components\Cells\DateCell;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ComponentInteractionResult;
+use Tabula\DataSources\EloquentDataSource;
+use Tabula\DataSources\QueryBuilderDataSource;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Drivers\State\StateManager;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\TableDensity;
 use Tabula\Events\TableComponentInteracted;
 use Tabula\Events\TableSensitiveValueRevealed;
+use Tabula\Exceptions\FormulaSecurityException;
+use Tabula\Exceptions\FormulaSyntaxException;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exports\ExportValueExtractor;
 use Tabula\Filters\Filter;
+use Tabula\Formulas\FormulaAst;
+use Tabula\Formulas\FormulaColumnDefinition;
+use Tabula\Formulas\FormulaColumnsConfig;
+use Tabula\Formulas\FormulaEvaluator;
+use Tabula\Formulas\FormulaParser;
+use Tabula\Formulas\FormulaReferenceContext;
+use Tabula\Formulas\FormulaReferenceResolver;
+use Tabula\Formulas\FormulaSqlCompiler;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Query\SqlSummaryCompiler;
 use Tabula\Query\TablePayloadSerializer;
+use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
 use Tabula\Query\TableRequestValidator;
@@ -130,6 +144,10 @@ final class TableSetController
             'persist_state',
             'reset_state',
             'create_snapshot',
+            'validate_formula',
+            'save_formula_column',
+            'update_formula_column',
+            'delete_formula_column',
         ];
 
         if (! in_array($operation, $supported, true)) {
@@ -158,6 +176,10 @@ final class TableSetController
                 'persist_state' => $this->handlePersistState($table, $config, $request),
                 'reset_state' => $this->handleResetState($table, $config, $request),
                 'create_snapshot' => $this->handleCreateSnapshot($table, $config, $builder, $request),
+                'validate_formula' => $this->handleValidateFormula($table, $config, $builder, $request),
+                'save_formula_column' => $this->handleSaveFormulaColumn($table, $config, $builder, $request),
+                'update_formula_column' => $this->handleUpdateFormulaColumn($table, $config, $builder, $request),
+                'delete_formula_column' => $this->handleDeleteFormulaColumn($table, $config, $builder, $request),
             };
         });
     }
@@ -2595,5 +2617,563 @@ final class TableSetController
         $messages = FriendlyValidationMessages::forRules($rules, $customMessages, $attributes);
 
         return Validator::make($data, $rules, $messages, $attributes)->validate();
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleValidateFormula(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        $formulaConfig = $builder->formulaColumnsConfig();
+        $provider = $builder->formulaColumnProvider();
+
+        if ($formulaConfig === null || $provider === null || ! $formulaConfig->canManage($request)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $validated = $this->validateRequestData($request->all(), [
+            'expression' => ['nullable', 'string'],
+            'format' => ['sometimes', 'string', 'in:number,money,text,boolean,date'],
+            'decimals' => ['nullable', 'integer', 'min:0', 'max:6'],
+            'currency' => ['nullable', 'string', 'regex:/^[A-Za-z]{3}$/'],
+            'suffix' => ['nullable', 'string', 'max:24'],
+            'sql_sortable' => ['sometimes', 'boolean'],
+        ], attributes: [
+            'expression' => 'formula expression',
+            'format' => 'output format',
+        ]);
+
+        $expression = (string) ($validated['expression'] ?? '');
+        $format = (string) ($validated['format'] ?? 'number');
+        $decimals = isset($validated['decimals']) ? (int) $validated['decimals'] : null;
+        $currency = isset($validated['currency']) && $validated['currency'] !== '' ? strtoupper((string) $validated['currency']) : null;
+        $suffix = isset($validated['suffix']) && $validated['suffix'] !== '' ? (string) $validated['suffix'] : null;
+
+        $refContext = $builder->formulaReferenceContext()
+            ?? FormulaReferenceResolver::resolve($builder, $request, $formulaConfig);
+        $parser = $this->resolveFormulaParser();
+
+        try {
+            $ast = $parser->parse($expression);
+            FormulaReferenceResolver::validateAst($ast, $refContext);
+        } catch (FormulaSyntaxException|FormulaSecurityException $e) {
+            return response()->json([
+                'ok' => true,
+                'valid' => false,
+                'referenced_columns' => [],
+                'sql_compilable' => false,
+                'sql_non_compilable_reason' => null,
+                'preview_value' => null,
+                'preview_formatted' => null,
+                'diagnostic' => [
+                    'code' => $e->diagnosticCode,
+                    'message' => $e->getMessage(),
+                    'offset' => $e->offset,
+                    'length' => $e->length,
+                    'sql_compilable' => false,
+                ],
+            ]);
+        }
+
+        [$sqlCompilable, $nonCompilableReason] = $this->resolveFormulaSqlStatus($table, $formulaConfig, $ast, $refContext);
+        [$previewValue, $previewFormatted] = $this->evaluateFormulaPreview(
+            $table,
+            $config,
+            $request,
+            $ast,
+            $refContext,
+            $format,
+            $decimals,
+            $currency,
+            $suffix,
+        );
+
+        return response()->json([
+            'ok' => true,
+            'valid' => true,
+            'referenced_columns' => $ast->referencedColumns,
+            'sql_compilable' => $sqlCompilable,
+            'sql_non_compilable_reason' => $nonCompilableReason,
+            'preview_value' => $previewValue,
+            'preview_formatted' => $previewFormatted,
+            'diagnostic' => null,
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleSaveFormulaColumn(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        $formulaConfig = $builder->formulaColumnsConfig();
+        $provider = $builder->formulaColumnProvider();
+
+        if ($formulaConfig === null || $provider === null || ! $formulaConfig->canManage($request)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $maxExprLen = ContainerConfig::int('tabula.formulas.max_expression_length', 1024, 1);
+        $validated = $this->validateRequestData($request->all(), [
+            'key' => ['nullable', 'string', 'max:80', 'regex:/^[a-z][a-z0-9_]{0,79}$/'],
+            'label' => ['required', 'string', 'min:1', 'max:120'],
+            'expression' => ['required', 'string', "max:{$maxExprLen}"],
+            'format' => ['required', 'string', 'in:number,money,text,boolean,date'],
+            'decimals' => ['nullable', 'integer', 'min:0', 'max:6'],
+            'currency' => ['nullable', 'string', 'regex:/^[A-Za-z]{3}$/'],
+            'suffix' => ['nullable', 'string', 'max:24'],
+            'sql_sortable' => ['sometimes', 'boolean'],
+        ], attributes: [
+            'key' => 'column key',
+            'label' => 'label',
+            'expression' => 'formula expression',
+            'format' => 'output format',
+        ]);
+
+        $existingDefinitions = $provider->formulasFor($table, $request);
+        $maxColumns = $formulaConfig->getMaxColumns();
+
+        if (count($existingDefinitions) >= $maxColumns) {
+            throw ValidationException::withMessages([
+                'expression' => ["Maximum formula columns limit ({$maxColumns}) reached for this table."],
+            ]);
+        }
+
+        $refContext = $builder->formulaReferenceContext()
+            ?? FormulaReferenceResolver::resolve($builder, $request, $formulaConfig);
+        $ast = $this->parseAndValidateFormulaExpression((string) $validated['expression'], $refContext);
+
+        $explicitKey = isset($validated['key']) && is_string($validated['key']) && $validated['key'] !== ''
+            ? $validated['key']
+            : null;
+        $resolvedKey = $this->resolveFormulaKey($explicitKey, (string) $validated['label'], $formulaConfig, $builder, $existingDefinitions);
+
+        [$sqlCompilable] = $this->resolveFormulaSqlStatus($table, $formulaConfig, $ast, $refContext);
+        $requestedSqlSortable = (bool) ($validated['sql_sortable'] ?? false);
+
+        if ($this->isPrecognition($request)) {
+            return $this->precognitionSuccessResponse();
+        }
+
+        $definition = new FormulaColumnDefinition(
+            id: null,
+            key: $resolvedKey,
+            label: trim((string) $validated['label']),
+            expression: (string) $validated['expression'],
+            format: (string) $validated['format'],
+            decimals: isset($validated['decimals']) ? (int) $validated['decimals'] : null,
+            currency: isset($validated['currency']) && $validated['currency'] !== '' ? strtoupper((string) $validated['currency']) : null,
+            suffix: isset($validated['suffix']) && $validated['suffix'] !== '' ? (string) $validated['suffix'] : null,
+            sqlSortable: $requestedSqlSortable && $sqlCompilable,
+            position: count($existingDefinitions),
+        );
+
+        $created = $provider->create($table, $request, $definition);
+        $schemaHash = $this->refreshFormulaCachesAndSchemaHash($table, $config, $request);
+
+        return response()->json([
+            'ok' => true,
+            'formula' => $created->toSchemaArray(true, true),
+            'schema_hash' => $schemaHash,
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleUpdateFormulaColumn(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        $formulaConfig = $builder->formulaColumnsConfig();
+        $provider = $builder->formulaColumnProvider();
+
+        if ($formulaConfig === null || $provider === null || ! $formulaConfig->canManage($request)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $maxExprLen = ContainerConfig::int('tabula.formulas.max_expression_length', 1024, 1);
+        $validated = $this->validateRequestData($request->all(), [
+            'formula_id' => ['required', 'string', 'max:128'],
+            'label' => ['required', 'string', 'min:1', 'max:120'],
+            'expression' => ['required', 'string', "max:{$maxExprLen}"],
+            'format' => ['required', 'string', 'in:number,money,text,boolean,date'],
+            'decimals' => ['nullable', 'integer', 'min:0', 'max:6'],
+            'currency' => ['nullable', 'string', 'regex:/^[A-Za-z]{3}$/'],
+            'suffix' => ['nullable', 'string', 'max:24'],
+            'sql_sortable' => ['sometimes', 'boolean'],
+        ], attributes: [
+            'formula_id' => 'formula column',
+            'label' => 'label',
+            'expression' => 'formula expression',
+            'format' => 'output format',
+        ]);
+
+        $formulaId = (string) $validated['formula_id'];
+        $existing = $this->findFormulaDefinition($provider->formulasFor($table, $request), $formulaId);
+
+        if ($existing === null) {
+            return $this->notFoundResponse();
+        }
+
+        if (! $this->canMutateFormulaDefinition($existing, $request)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $refContext = $builder->formulaReferenceContext()
+            ?? FormulaReferenceResolver::resolve($builder, $request, $formulaConfig);
+        $ast = $this->parseAndValidateFormulaExpression((string) $validated['expression'], $refContext);
+
+        [$sqlCompilable] = $this->resolveFormulaSqlStatus($table, $formulaConfig, $ast, $refContext);
+        $requestedSqlSortable = (bool) ($validated['sql_sortable'] ?? false);
+
+        if ($this->isPrecognition($request)) {
+            return $this->precognitionSuccessResponse();
+        }
+
+        $updatedDef = new FormulaColumnDefinition(
+            id: $existing->id,
+            key: $existing->key,
+            label: trim((string) $validated['label']),
+            expression: (string) $validated['expression'],
+            format: (string) $validated['format'],
+            decimals: isset($validated['decimals']) ? (int) $validated['decimals'] : null,
+            currency: isset($validated['currency']) && $validated['currency'] !== '' ? strtoupper((string) $validated['currency']) : null,
+            suffix: isset($validated['suffix']) && $validated['suffix'] !== '' ? (string) $validated['suffix'] : null,
+            sqlSortable: $requestedSqlSortable && $sqlCompilable,
+            ownerType: $existing->ownerType,
+            ownerId: $existing->ownerId,
+            isShared: $existing->isShared,
+            position: $existing->position,
+        );
+
+        $saved = $provider->update($table, $request, $formulaId, $updatedDef);
+        $schemaHash = $this->refreshFormulaCachesAndSchemaHash($table, $config, $request);
+
+        return response()->json([
+            'ok' => true,
+            'formula' => $saved->toSchemaArray(true, true),
+            'schema_hash' => $schemaHash,
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleDeleteFormulaColumn(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        $formulaConfig = $builder->formulaColumnsConfig();
+        $provider = $builder->formulaColumnProvider();
+
+        if ($formulaConfig === null || $provider === null || ! $formulaConfig->canManage($request)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $validated = $this->validateRequestData($request->all(), [
+            'formula_id' => ['required', 'string', 'max:128'],
+        ], attributes: [
+            'formula_id' => 'formula column',
+        ]);
+
+        $formulaId = (string) $validated['formula_id'];
+        $existing = $this->findFormulaDefinition($provider->formulasFor($table, $request), $formulaId);
+
+        if ($existing === null) {
+            return $this->notFoundResponse();
+        }
+
+        if (! $this->canMutateFormulaDefinition($existing, $request)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $provider->delete($table, $request, $formulaId);
+        $schemaHash = $this->refreshFormulaCachesAndSchemaHash($table, $config, $request);
+
+        return response()->json([
+            'ok' => true,
+            'deleted_id' => $formulaId,
+            'schema_hash' => $schemaHash,
+        ]);
+    }
+
+    private function parseAndValidateFormulaExpression(string $expression, FormulaReferenceContext $refContext): FormulaAst
+    {
+        try {
+            $ast = $this->resolveFormulaParser()->parse($expression);
+            FormulaReferenceResolver::validateAst($ast, $refContext);
+
+            return $ast;
+        } catch (FormulaSyntaxException|FormulaSecurityException $e) {
+            $ex = ValidationException::withMessages([
+                'expression' => [$e->getMessage()],
+            ]);
+            $ex->response = response()->json([
+                'message' => $e->getMessage(),
+                'errors' => [
+                    'expression' => [$e->getMessage()],
+                ],
+                'formula_diagnostic' => [
+                    'code' => $e->diagnosticCode,
+                    'offset' => $e->offset,
+                    'length' => $e->length,
+                    'sql_compilable' => false,
+                ],
+            ], 422);
+
+            throw $ex;
+        }
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @return array{0: bool, 1: string|null}
+     */
+    private function resolveFormulaSqlStatus(
+        AbstractTable $table,
+        FormulaColumnsConfig $formulaConfig,
+        FormulaAst $ast,
+        FormulaReferenceContext $refContext,
+    ): array {
+        if (! $formulaConfig->allowsSqlCompilation()) {
+            return [false, 'SQL formula sorting is disabled for this table.'];
+        }
+
+        $driver = null;
+        $ds = $table->dataSource();
+
+        if ($ds !== null) {
+            if (! $ds->capabilities()->summaries) {
+                return [false, 'Current DataSource does not support SQL sorting.'];
+            }
+
+            if ($ds instanceof QueryBuilderDataSource) {
+                $driver = $ds->connectionDriverName();
+            } elseif ($ds instanceof EloquentDataSource) {
+                $driver = $table->query()->getConnection()->getDriverName();
+            } else {
+                return [false, 'Current DataSource does not support SQL sorting.'];
+            }
+        } else {
+            $driver = $table->query()->getConnection()->getDriverName();
+        }
+
+        $reason = $this->resolveFormulaSqlCompiler()->nonCompilableReason($ast, $refContext, $driver);
+
+        return [$reason === null, $reason];
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @return array{0: mixed, 1: string|null}
+     */
+    private function evaluateFormulaPreview(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        FormulaAst $ast,
+        FormulaReferenceContext $refContext,
+        string $format,
+        ?int $decimals,
+        ?string $currency,
+        ?string $suffix,
+    ): array {
+        $timezone = $config->resolveTimezone($request);
+        $state = new TableQueryState(perPage: 1, now: CarbonImmutable::now('UTC')->toIso8601ZuluString(), timezone: $timezone);
+
+        $previewCols = [];
+
+        foreach ($ast->referencedColumns as $refKey) {
+            $col = $refContext->column($refKey);
+
+            if ($col !== null) {
+                $previewCols[] = $col;
+            }
+        }
+
+        $context = new TableQueryContext(
+            table: $table,
+            config: $config,
+            state: $state,
+            request: $request,
+            visibleColumns: $previewCols,
+            visibleFilters: [],
+            endpoint: 'set',
+        );
+
+        $firstRow = null;
+        $ds = $table->dataSource();
+
+        if ($ds !== null) {
+            $firstRow = $ds->execute($context)->rows->first();
+        } else {
+            $query = $this->engine->buildScopedQuery($context, forListing: false, applyTab: false);
+            ExportValueExtractor::applyColumnEagerLoads($query, $previewCols, autoLoadDotRelations: false);
+            $firstRow = $query->first();
+        }
+
+        if ($firstRow === null) {
+            return [null, null];
+        }
+
+        $value = $this->resolveFormulaEvaluator()->evaluate($ast, $firstRow, $refContext, $timezone);
+
+        if ($value === null) {
+            return [null, null];
+        }
+
+        $formatted = match ($format) {
+            'money' => is_numeric($value)
+                ? (($currency ?? 'USD').' '.number_format((float) $value, $decimals ?? 2))
+                : (string) $value,
+            'boolean' => ((bool) $value) ? 'Yes' : 'No',
+            'date' => (new DateCell)->serializeValue($value, $firstRow),
+            'text' => (is_bool($value) ? ($value ? 'true' : 'false') : (string) $value).($suffix ?? ''),
+            default => is_numeric($value)
+                ? (($decimals !== null ? number_format((float) $value, $decimals) : (is_int($value) ? (string) $value : rtrim(rtrim(sprintf('%.6F', (float) $value), '0'), '.'))).($suffix ?? ''))
+                : (string) $value,
+        };
+
+        return [$value, $formatted];
+    }
+
+    /**
+     * @param  list<FormulaColumnDefinition>  $existingDefinitions
+     */
+    private function resolveFormulaKey(
+        ?string $explicitKey,
+        string $label,
+        FormulaColumnsConfig $formulaConfig,
+        TableBuilder $builder,
+        array $existingDefinitions,
+    ): string {
+        $existingDynamicKeys = [];
+
+        foreach ($existingDefinitions as $def) {
+            $existingDynamicKeys[$def->key] = true;
+        }
+
+        if ($explicitKey !== null) {
+            if ($builder->hasStaticColumn($explicitKey) || $builder->hasColumn($explicitKey)) {
+                throw ValidationException::withMessages([
+                    'key' => ["Column key [{$explicitKey}] conflicts with an existing table column."],
+                ]);
+            }
+
+            if (isset($existingDynamicKeys[$explicitKey])) {
+                throw ValidationException::withMessages([
+                    'key' => ["Formula key [{$explicitKey}] already exists on this table."],
+                ]);
+            }
+
+            return $explicitKey;
+        }
+
+        $prefix = preg_replace('/[^a-z0-9_]/', '', strtolower($formulaConfig->getKeyPrefix())) ?: 'formula_';
+
+        if (! preg_match('/^[a-z]/', $prefix)) {
+            $prefix = 'formula_'.$prefix;
+        }
+
+        $slug = Str::slug($label, '_');
+        $slug = preg_replace('/[^a-z0-9_]/', '', strtolower($slug)) ?: 'col';
+        $base = substr($prefix.$slug, 0, 72);
+        $candidate = $base;
+        $suffixCounter = 2;
+
+        while ($builder->hasColumn($candidate) || isset($existingDynamicKeys[$candidate])) {
+            $candidate = substr($base, 0, 70)."_{$suffixCounter}";
+            $suffixCounter++;
+        }
+
+        return $candidate;
+    }
+
+    /**
+     * @param  list<FormulaColumnDefinition>  $definitions
+     */
+    private function findFormulaDefinition(array $definitions, string $id): ?FormulaColumnDefinition
+    {
+        foreach ($definitions as $def) {
+            if ($def->id === $id) {
+                return $def;
+            }
+        }
+
+        return null;
+    }
+
+    private function canMutateFormulaDefinition(FormulaColumnDefinition $def, Request $request): bool
+    {
+        if ($def->isShared) {
+            return true;
+        }
+
+        $user = $request->user();
+
+        if ($user === null) {
+            return false;
+        }
+
+        $userType = $user instanceof Model ? $user->getMorphClass() : $user::class;
+        $userId = (string) $user->getAuthIdentifier();
+
+        return $def->ownerType === $userType && $def->ownerId === $userId;
+    }
+
+    private function refreshFormulaCachesAndSchemaHash(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): string {
+        TableBuilder::flushRequestCache($request);
+        TablePayloadSerializer::flushRequestCache($request);
+        TableQueryEngine::markFreshWriteSession($request, $table, $config);
+
+        $state = new TableQueryState(
+            now: CarbonImmutable::now('UTC')->toIso8601ZuluString(),
+            timezone: $config->resolveTimezone($request),
+        );
+
+        return $this->serializer->computeSchemaHash($table, $config, $state, $request);
+    }
+
+    private function resolveFormulaParser(): FormulaParser
+    {
+        $container = Container::getInstance();
+
+        return $container->bound(FormulaParser::class)
+            ? $container->make(FormulaParser::class)
+            : new FormulaParser;
+    }
+
+    private function resolveFormulaEvaluator(): FormulaEvaluator
+    {
+        $container = Container::getInstance();
+
+        return $container->bound(FormulaEvaluator::class)
+            ? $container->make(FormulaEvaluator::class)
+            : new FormulaEvaluator;
+    }
+
+    private function resolveFormulaSqlCompiler(): FormulaSqlCompiler
+    {
+        $container = Container::getInstance();
+
+        return $container->bound(FormulaSqlCompiler::class)
+            ? $container->make(FormulaSqlCompiler::class)
+            : new FormulaSqlCompiler;
     }
 }

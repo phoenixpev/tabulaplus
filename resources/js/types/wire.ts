@@ -2,6 +2,8 @@ import type {
     ActionResultStatus,
     ActionSchema,
     DatePeriod,
+    FormulaColumnMetaSchema,
+    FormulaOutputFormat,
     SemanticTone,
     TableDensity,
     TableSchema,
@@ -452,6 +454,41 @@ export type SetOperationPayload =
           operation: 'create_row'
           values: Record<string, unknown>
       }
+    | {
+          operation: 'validate_formula'
+          expression: string
+          format: FormulaOutputFormat
+          decimals?: number | undefined
+          currency?: string | null | undefined
+          suffix?: string | null | undefined
+          sql_sortable?: boolean | undefined
+      }
+    | {
+          operation: 'save_formula_column'
+          key?: string | undefined
+          label: string
+          expression: string
+          format: FormulaOutputFormat
+          decimals?: number | undefined
+          currency?: string | null | undefined
+          suffix?: string | null | undefined
+          sql_sortable?: boolean | undefined
+      }
+    | {
+          operation: 'update_formula_column'
+          formula_id: string
+          label: string
+          expression: string
+          format: FormulaOutputFormat
+          decimals?: number | undefined
+          currency?: string | null | undefined
+          suffix?: string | null | undefined
+          sql_sortable?: boolean | undefined
+      }
+    | {
+          operation: 'delete_formula_column'
+          formula_id: string
+      }
 
 export interface UndoTokenSchema {
     token: string
@@ -742,10 +779,42 @@ export interface ImportStatusResponse {
     error: string | null
 }
 
+export interface FormulaDiagnosticSchema {
+    code: string
+    offset: number
+    length: number
+    sql_compilable?: boolean | undefined
+    message?: string | undefined
+}
+
+export interface ValidateFormulaResponse {
+    ok: true
+    valid: boolean
+    referenced_columns: string[]
+    sql_compilable: boolean
+    sql_non_compilable_reason: string | null
+    preview_value: unknown
+    preview_formatted: string | null
+    diagnostic: FormulaDiagnosticSchema | null
+}
+
+export interface SaveFormulaColumnResponse {
+    ok: true
+    formula: FormulaColumnMetaSchema
+    schema_hash: string
+}
+
+export interface DeleteFormulaColumnResponse {
+    ok: true
+    deleted_id: string
+    schema_hash: string
+}
+
 export interface TabulaErrorPayload {
     message?: string | undefined
     code?: string | null | undefined
     errors?: Record<string, string[]> | undefined
+    formula_diagnostic?: FormulaDiagnosticSchema | undefined
     row?: TableRow | undefined
     conflicts?: BatchVersionConflictItem[] | undefined
     expected_count?: number | undefined
