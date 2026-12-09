@@ -85,7 +85,8 @@ export const defaultIcons: Record<
     | 'mapPin'
     | 'sparkles'
     | 'barChart'
-    | 'command',
+    | 'command'
+    | 'scale',
     Component
 > = {
     sortAsc: /*#__PURE__*/ createSvgIcon('SortAsc', [{ tag: 'path', attrs: { d: 'M10 15V5m0 0l-4 4m4-4l4 4' } }]),
@@ -263,6 +264,11 @@ export const defaultIcons: Record<
     ]),
     command: /*#__PURE__*/ createSvgIcon('Command', [
         { tag: 'path', attrs: { d: 'M7 7V5a2 2 0 10-2 2h2zm6 0V5a2 2 0 112 2h-2zM7 13v2a2 2 0 11-2-2h2zm6 0v2a2 2 0 102-2h-2zM7 7h6v6H7V7z' } },
+    ]),
+    scale: /*#__PURE__*/ createSvgIcon('Scale', [
+        { tag: 'path', attrs: { d: 'M10 3.5v13M6.5 16.5h7M4.5 6.5h11' } },
+        { tag: 'path', attrs: { d: 'M4.5 6.5L2.5 11a2 2 0 004 0l-2-4.5z' } },
+        { tag: 'path', attrs: { d: 'M15.5 6.5L13.5 11a2 2 0 004 0l-2-4.5z' } },
     ]),
 }
 

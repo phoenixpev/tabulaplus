@@ -15,6 +15,7 @@ use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
 use Tabula\Actions\SelectionConfig;
+use Tabula\Ai\AiCompareRowsSettingsResolver;
 use Tabula\Ai\AiConfig;
 use Tabula\Broadcasting\TableBroadcastHelper;
 use Tabula\Charts\ChartSeries;
@@ -69,6 +70,7 @@ final class TablePayloadSerializer
         private readonly ?PreferenceManager $preferenceManager = null,
         private readonly ?SubTableScopeToken $scopeTokens = null,
         private readonly ?RowLockManager $rowLocks = null,
+        private readonly ?AiCompareRowsSettingsResolver $compareSettingsResolver = null,
     ) {}
 
     public static function flushRequestCache(?Request $request = null): void
@@ -533,6 +535,7 @@ final class TablePayloadSerializer
                     'ai_query' => false,
                     'ai_summarize' => false,
                     'ai_import_assist' => false,
+                    'ai_compare_rows' => false,
                 ]);
             }
 
@@ -930,6 +933,8 @@ final class TablePayloadSerializer
         $aiQueryEnabled = false;
         $aiSummarizeEnabled = false;
         $aiImportAssistEnabled = false;
+        $aiCompareRowsEnabled = false;
+        $compareSettings = null;
         $aiSchema = null;
 
         if ($aiConfig instanceof AiConfig) {
@@ -937,11 +942,25 @@ final class TablePayloadSerializer
             $aiSummarizeEnabled = $aiConfig->allowsSummarize() && PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request);
             $aiImportAssistEnabled = $importsEnabled && $aiConfig->allowsImportAssist() && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
 
-            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled) {
+            if ($aiConfig->allowsCompareRows()) {
+                $resolver = $this->compareSettingsResolver ?? new AiCompareRowsSettingsResolver;
+                $compareSettings = $resolver->resolve($table, $config, $request, $builder);
+                $aiCompareRowsEnabled = $compareSettings !== null
+                    && PolicyResolver::authorizeAi($aiConfig, 'compare_rows', $table, $config, $request);
+
+                if (! $aiCompareRowsEnabled) {
+                    $compareSettings = null;
+                }
+            }
+
+            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled || $aiCompareRowsEnabled) {
                 $aiSchema = [
                     'query' => $aiQueryEnabled,
                     'summarize' => $aiSummarizeEnabled,
                     'import_assist' => $aiImportAssistEnabled,
+                    'compare_rows' => $aiCompareRowsEnabled,
+                    'compare_rows_min' => $compareSettings?->minRows ?? 2,
+                    'compare_rows_max' => $compareSettings?->maxRows ?? 4,
                     'max_prompt_length' => $aiConfig->getMaxPromptLength(),
                     'merge_mode' => $aiConfig->getMergeMode(),
                     'example_prompts' => $aiConfig->getExamplePrompts(),
@@ -1068,6 +1087,7 @@ final class TablePayloadSerializer
                 'ai_query' => $aiQueryEnabled,
                 'ai_summarize' => $aiSummarizeEnabled,
                 'ai_import_assist' => $aiImportAssistEnabled,
+                'ai_compare_rows' => $aiCompareRowsEnabled,
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',

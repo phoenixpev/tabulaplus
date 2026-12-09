@@ -302,8 +302,10 @@ final class TableRouteRegistry
         }
 
         $canQuery = isset($urls['ai_query'])
-            && $aiConfig->allowsQuery()
-            && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
+            && (
+                ($aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request))
+                || ($aiConfig->allowsCompareRows() && PolicyResolver::authorizeAi($aiConfig, 'compare_rows', $table, $config, $request))
+            );
 
         $canSummarize = isset($urls['ai_summarize'])
             && $aiConfig->allowsSummarize()

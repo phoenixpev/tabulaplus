@@ -11,6 +11,8 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use stdClass;
 use Tabula\AbstractTable;
+use Tabula\Actions\ActionGroup;
+use Tabula\Actions\CompareRowsAction;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Charts\ChartSeries;
@@ -438,5 +440,88 @@ final class AiSchemaSanitizerTest extends TestCase
         $this->assertFalse($closureConfig->getAiConfig()->allowsImportAssist());
         $closureConfig->ai(false);
         $this->assertNull($closureConfig->getAiConfig());
+    }
+
+    public function test_compare_rows_schema_metadata_and_json_schema_enforce_privacy_and_octane_hash(): void
+    {
+        $table = new class extends AbstractTable
+        {
+            public function query(): Builder
+            {
+                return Order::query();
+            }
+
+            public function search(): ?SearchConfig
+            {
+                return null;
+            }
+
+            public function columns(): array
+            {
+                return [
+                    TextColumn::make('order_number', 'Order #'),
+                    MoneyColumn::make('amount_cents', 'Amount'),
+                    TextColumn::make('internal_secret')->component(MaskedTextCell::make()),
+                    TextColumn::make('hidden_col')->visible(false),
+                    TextColumn::make('excluded_col'),
+                    TextColumn::make('notes'),
+                ];
+            }
+
+            public function bulkActions(): array
+            {
+                return [
+                    ActionGroup::ellipsis('more', [
+                        CompareRowsAction::make()
+                            ->minRows(2)
+                            ->maxRows(5)
+                            ->highlightDifferencesOnly(true)
+                            ->columns(['order_number', 'amount_cents', 'internal_secret', 'hidden_col', 'excluded_col']),
+                    ]),
+                ];
+            }
+        };
+
+        $config = $table->resolveConfig();
+        $request = Request::create('/orders');
+        $sanitizer = new AiSchemaSanitizer;
+
+        // Default compareRows: false keeps schema identical to FEAT-09 (no compare_rows property).
+        $disabledAi = AiConfig::make()->query(true)->excludeColumns(['excluded_col']);
+        $disabledSchema = $sanitizer->buildSchema($table, $config, $disabledAi, $request);
+
+        $this->assertFalse($disabledSchema->compareRowsEnabled);
+        $this->assertArrayNotHasKey('compare_rows', $disabledSchema->toOutputJsonSchema()['properties']);
+        $this->assertArrayNotHasKey('compare_rows_enabled', $disabledSchema->toArray());
+
+        // Enabled compareRows(true) auto-resolves CompareRowsAction from ActionGroup and strips unsafe focus_columns.
+        AiSchemaSanitizer::flushRequestCache();
+        $enabledAi = AiConfig::make()->query(true)->compareRows(true)->excludeColumns(['excluded_col']);
+        $enabledSchema = $sanitizer->buildSchema($table, $config, $enabledAi, $request);
+
+        $this->assertTrue($enabledSchema->compareRowsEnabled);
+        $this->assertSame(2, $enabledSchema->compareRowsMin);
+        $this->assertSame(5, $enabledSchema->compareRowsMax);
+        $this->assertSame(['order_number', 'amount_cents'], $enabledSchema->compareColumns);
+        $this->assertTrue($enabledSchema->compareDefaultHighlightDifferencesOnly);
+        $this->assertNotSame($disabledSchema->schemaHash, $enabledSchema->schemaHash);
+
+        $jsonSchema = $enabledSchema->toOutputJsonSchema();
+        $this->assertSame(['explanation', 'proposed_state', 'confidence', 'ambiguities', 'compare_rows'], $jsonSchema['required']);
+        $compareProps = $jsonSchema['properties']['compare_rows']['properties'];
+        $this->assertSame(2, $compareProps['limit']['minimum']);
+        $this->assertSame(5, $compareProps['limit']['maximum']);
+        $this->assertSame(['order_number', 'amount_cents'], $compareProps['focus_columns']['items']['enum']);
+        $this->assertArrayNotHasKey('search_terms', $compareProps);
+
+        // Compare-only (query: false) alters schemaHash cleanly and keeps search_terms omitted without SearchConfig.
+        AiSchemaSanitizer::flushRequestCache();
+        $compareOnlyAi = AiConfig::make()->query(false)->compareRows(true)->excludeColumns(['excluded_col']);
+        $compareOnlySchema = $sanitizer->buildSchema($table, $config, $compareOnlyAi, $request);
+
+        $this->assertFalse($compareOnlySchema->queryEnabled);
+        $this->assertTrue($compareOnlySchema->compareRowsEnabled);
+        $this->assertNotSame($enabledSchema->schemaHash, $compareOnlySchema->schemaHash);
+        $this->assertFalse($compareOnlySchema->toArray()['query_enabled']);
     }
 }

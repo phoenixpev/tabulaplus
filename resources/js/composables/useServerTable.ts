@@ -1586,12 +1586,13 @@ export function useServerTable<
         commitQueryState(patch)
     }
 
-    const ai = useTableAi({
+    const ai = useTableAi<TCells>({
         schema,
         endpoints,
         queryState: readonlyQueryState,
         httpClient,
         applyQueryState: applyAiStatePatch,
+        openCompareModal: tableActions.openCompareModal,
         getImportMapping: () => tableImport.importState.value.mapping,
         setImportMapping: tableImport.setImportMapping,
         pluginTranslator: pluginContext.t,
@@ -4405,6 +4406,7 @@ export function useServerTable<
         triggerRowAction,
         copyRowsToClipboard,
         compareModalRows: tableActions.compareModalRows,
+        compareModalOptions: tableActions.compareModalOptions,
         openCompareModal: tableActions.openCompareModal,
         closeCompareModal: tableActions.closeCompareModal,
         virtualWindow,

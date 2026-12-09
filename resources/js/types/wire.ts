@@ -772,12 +772,82 @@ export interface AiQueryPatch {
     date_period?: DatePeriod | null | undefined
 }
 
-export interface AiQueryProposalResponse {
+export interface AiCompareRuleChip {
+    type:
+        | 'filter'
+        | 'sort'
+        | 'search'
+        | 'search_terms'
+        | 'tab'
+        | 'preset'
+        | 'date_window'
+        | 'limit'
+        | 'differences_only'
+        | 'focus_columns'
+        | (string & {})
+    key: string
+    label: string
+    value_label: string
+}
+
+export interface AiCompareRowsRulePayload {
+    filter_state: Record<string, FilterValue>
+    search: string | null
+    search_terms: string[]
+    sort: SortClause[]
+    tab: string | null
+    filter_presets: string[]
+    date_start: string | null
+    date_end: string | null
+    date_period: DatePeriod | null
+    limit: number
+    requested_limit: number
+    min_rows: number
+    max_rows: number
+    clamped: boolean
+    highlight_differences_only: boolean
+    focus_columns: string[]
+    rule_chips: AiCompareRuleChip[]
+}
+
+export interface AiCompareRowsSummaryCell {
+    key: string
+    label: string
+    value: string
+}
+
+export interface AiCompareRowsPreviewRow<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    key: string
+    primary_label: string
+    summary_cells: AiCompareRowsSummaryCell[]
+    row: TableRow<TCells>
+    matched_term?: string | null | undefined
+}
+
+export interface AiCompareRowsProposalPayload<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    status: 'ready' | 'insufficient_rows'
+    rule: AiCompareRowsRulePayload
+    rows: AiCompareRowsPreviewRow<TCells>[]
+    matched_count: number
+    has_more_matches: boolean
+    compare_columns?: string[] | null | undefined
+    resolution_notes: string[]
+    error?: string | null | undefined
+}
+
+export interface AiQueryProposalResponse<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
     proposal_id: string
     schema_hash: string
     patch: AiQueryPatch
     validated_state: TableQueryState
     applied_chips: AiProposedChip[]
+    compare_rows?: AiCompareRowsProposalPayload<TCells> | null | undefined
     explanation: string
     confidence: number
     ambiguities: string[]
@@ -861,6 +931,8 @@ export interface TabulaErrorPayload {
     conflicts?: BatchVersionConflictItem[] | undefined
     expected_count?: number | undefined
     actual_count?: number | undefined
+    matched_count?: number | undefined
+    min_rows?: number | undefined
     ambiguities?: string[] | undefined
     dropped_fields?: string[] | undefined
 }

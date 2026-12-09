@@ -14,6 +14,7 @@ use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
+use Tabula\Ai\AiCompareRowsSettingsResolver;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\TableAiService;
 use Tabula\Exceptions\AiDriverUnavailableException;
@@ -34,6 +35,7 @@ final class TableAiController
     public function __construct(
         private readonly TableRouteRegistry $registry,
         private readonly TableAiService $aiService,
+        private readonly ?AiCompareRowsSettingsResolver $compareSettingsResolver = null,
     ) {}
 
     public function query(Request $request): Response|Responsable
@@ -54,11 +56,22 @@ final class TableAiController
             $config = $table->resolveConfig();
             $aiConfig = $config->getAiConfig();
 
-            if (! $aiConfig instanceof AiConfig || ! $aiConfig->allowsQuery()) {
+            if (! $aiConfig instanceof AiConfig) {
                 return $this->aiNotFoundResponse();
             }
 
-            if (! PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request)) {
+            $queryEnabled = $aiConfig->allowsQuery();
+            $compareConfigured = $aiConfig->allowsCompareRows()
+                && ($this->compareSettingsResolver ?? new AiCompareRowsSettingsResolver)->isConfigured($table, $config, $request);
+
+            if (! $queryEnabled && ! $compareConfigured) {
+                return $this->aiNotFoundResponse();
+            }
+
+            $canQuery = $queryEnabled && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
+            $canCompareRows = $compareConfigured && PolicyResolver::authorizeAi($aiConfig, 'compare_rows', $table, $config, $request);
+
+            if (! $canQuery && ! $canCompareRows) {
                 return $this->aiUnauthorizedResponse();
             }
 

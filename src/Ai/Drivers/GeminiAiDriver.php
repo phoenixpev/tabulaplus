@@ -67,16 +67,22 @@ final readonly class GeminiAiDriver implements TableAiDriver
 
     public function translateQuery(AiQueryRequest $request): AiQueryDriverResponse
     {
+        $rules = [
+            '1. Every filter, numeric/date range, sort clause, search term, tab, or group mentioned in explanation MUST be explicitly populated inside proposed_state (proposed_state.filters, proposed_state.sort, proposed_state.tab, proposed_state.group_by, proposed_state.search).',
+            '2. Obey merge_mode ("merge" patches only requested changes onto current_state; "replace" produces the full target state). In merge mode, include ONLY fields that the user explicitly asked to set or change — do NOT copy unchanged mode or per_page from current_state.',
+            '3. Exact value formats: select/enum filter uses the exact option value string (e.g. "USD"), number_range uses {"min": 500, "max": null} (respecting schema.system_context / multiplier), date_range uses {"preset": "last_30_days"} or {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}, and sort uses [{"column": "<sortable_column>", "direction": "asc"|"desc"}].',
+            '4. Resolve relative dates using schema.current_date and schema.timezone. Never invent unknown keys or values; if the prompt is ambiguous, explain what was unclear in ambiguities.',
+        ];
+
+        if ($request->schema->compareRowsEnabled) {
+            $rules[] = "5. Row comparison (`compare_rows`): Populate `compare_rows` ONLY when the user asks to compare specific rows or top/bottom N rows side by side. Set `compare_rows` to `null` for standard filtering/sorting prompts. For ranked comparisons (e.g., 'compare the 3 largest pending orders'), populate `filter_state`, `sort`, and `limit` (between `compare_rows_min` and `compare_rows_max`). For named records (e.g., 'compare ORD-2026-0042 and ORD-2026-0081'), populate `search_terms` with each distinct record identifier and set `limit` to the number of terms. Set `highlight_differences_only: true` when the user asks to focus on differences. Leave `proposed_state` empty `{}` unless the user also asked to filter/change the main table view.";
+        }
+
         $systemText = implode("\n\n", [
             'You are a schema-constrained query translator for a Tabula data table.',
             'Translate the untrusted user prompt into a valid table state patch using ONLY the allowed columns, sortable_columns, filters, filter options, tabs, filter_presets, group_by_options, view_modes, per_page_options, and date fields present in the schema.',
             'Rules:',
-            implode("\n", [
-                '1. Every filter, numeric/date range, sort clause, search term, tab, or group mentioned in explanation MUST be explicitly populated inside proposed_state (proposed_state.filters, proposed_state.sort, proposed_state.tab, proposed_state.group_by, proposed_state.search).',
-                '2. Obey merge_mode ("merge" patches only requested changes onto current_state; "replace" produces the full target state). In merge mode, include ONLY fields that the user explicitly asked to set or change — do NOT copy unchanged mode or per_page from current_state.',
-                '3. Exact value formats: select/enum filter uses the exact option value string (e.g. "USD"), number_range uses {"min": 500, "max": null} (respecting schema.system_context / multiplier), date_range uses {"preset": "last_30_days"} or {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}, and sort uses [{"column": "<sortable_column>", "direction": "asc"|"desc"}].',
-                '4. Resolve relative dates using schema.current_date and schema.timezone. Never invent unknown keys or values; if the prompt is ambiguous, explain what was unclear in ambiguities.',
-            ]),
+            implode("\n", $rules),
             'Trusted table context: '.$this->encodeJson([
                 'table_name' => $request->tableName,
                 'merge_mode' => $request->mergeMode,
@@ -114,6 +120,12 @@ final readonly class GeminiAiDriver implements TableAiDriver
         /** @var array<string, mixed> $proposedState */
         $proposedState = $data['proposed_state'];
 
+        /** @var array<string, mixed>|null $proposedCompareRows */
+        $proposedCompareRows = is_array($data['compare_rows'] ?? null)
+            && ($data['compare_rows'] === [] || ! array_is_list($data['compare_rows']))
+                ? $data['compare_rows']
+                : null;
+
         $ambiguities = [];
         foreach ($data['ambiguities'] as $item) {
             if (is_scalar($item)) {
@@ -128,6 +140,7 @@ final readonly class GeminiAiDriver implements TableAiDriver
             ambiguities: $ambiguities,
             usage: $result['usage'],
             model: $result['model'],
+            proposedCompareRows: $proposedCompareRows,
         );
     }
 

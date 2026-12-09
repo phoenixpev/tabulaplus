@@ -1,11 +1,19 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
-import { buildProposalChipKey } from '../composables/useTableAi'
+import {
+    buildProposalChipKey,
+    getIncludedCompareRows,
+    hasActiveProposalQueryChanges,
+} from '../composables/useTableAi'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { AiProposedChip } from '../types/wire'
+
+const TableAiComparePreview = defineAsyncComponent(
+    () => import('@tabula/components/TableAiComparePreview.vue'),
+)
 
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
@@ -23,6 +31,7 @@ const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const undoIcon = computed(() => resolveIcon('arrowUturnLeft', plugin.icons))
 const checkIcon = computed(() => resolveIcon('check', plugin.icons))
 const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
+const scaleIcon = computed(() => resolveIcon('scale', plugin.icons))
 
 const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
 const localPrompt = shallowRef(props.table.ai.prompt.value)
@@ -60,13 +69,43 @@ const isLoading = computed<boolean>(() => props.table.ai.queryStatus.value === '
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
 
-const allChipsExcluded = computed<boolean>(() => {
-    const current = activeProposal.value
-    if (!current || current.applied_chips.length === 0) {
-        return false
+const hasActiveQueryChanges = computed<boolean>(() =>
+    hasActiveProposalQueryChanges(activeProposal.value, props.table.ai.excludedChipKeys.value),
+)
+
+const compareProposal = computed(() => activeProposal.value?.compare_rows ?? null)
+
+const selectedCompareCount = computed<number>(
+    () =>
+        getIncludedCompareRows(
+            activeProposal.value,
+            props.table.ai.excludedCompareRowKeys.value,
+        ).length,
+)
+
+const hasReadyCompare = computed<boolean>(() => {
+    const cmp = compareProposal.value
+    return cmp !== null && cmp.status === 'ready' && selectedCompareCount.value >= cmp.rule.min_rows
+})
+
+const isApplyDisabled = computed<boolean>(
+    () => !hasActiveQueryChanges.value && !hasReadyCompare.value,
+)
+
+const applyButtonLabel = computed<string>(() => {
+    const s = props.table.schema.value
+    const cmp = compareProposal.value
+    if (hasReadyCompare.value && hasActiveQueryChanges.value) {
+        return translate(s, plugin.t, 'ai.compare_rows_apply_combined', {
+            count: selectedCompareCount.value,
+        })
     }
-    const excluded = props.table.ai.excludedChipKeys.value
-    return current.applied_chips.every((chip) => excluded.has(buildProposalChipKey(chip)))
+    if (cmp !== null && cmp.status === 'ready') {
+        return translate(s, plugin.t, 'ai.compare_rows_apply', {
+            count: selectedCompareCount.value,
+        })
+    }
+    return translate(s, plugin.t, 'ai.apply')
 })
 
 const liveAnnouncement = computed<string>(() => {
@@ -76,6 +115,9 @@ const liveAnnouncement = computed<string>(() => {
         return translate(s, plugin.t, 'ai.loading_query')
     }
     if (status === 'proposal' && activeProposal.value !== null) {
+        if (compareProposal.value?.status === 'ready') {
+            return `${activeProposal.value.explanation} Found ${selectedCompareCount.value} rows to compare. Review and open comparison.`
+        }
         return activeProposal.value.explanation
     }
     if (status === 'applied') {
@@ -305,6 +347,13 @@ function onClose(): void {
                 </button>
             </div>
 
+            <TableAiComparePreview
+                v-if="activeProposal.compare_rows"
+                :table="props.table"
+                :compare="activeProposal.compare_rows"
+                :ui="props.ui"
+            />
+
             <div
                 v-if="activeProposal.dropped_fields.length > 0 || activeProposal.ambiguities.length > 0"
                 data-tabula-ai-dropped-warning
@@ -331,12 +380,12 @@ function onClose(): void {
                 <button
                     type="button"
                     data-tabula-ai-apply
-                    :disabled="allChipsExcluded"
+                    :disabled="isApplyDisabled"
                     class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     @click="props.table.ai.applyAiProposal()"
                 >
-                    <component :is="checkIcon" class="h-3.5 w-3.5" />
-                    <span>{{ translate(props.table.schema.value, plugin.t, 'ai.apply') }}</span>
+                    <component :is="hasReadyCompare && !hasActiveQueryChanges ? scaleIcon : checkIcon" class="h-3.5 w-3.5" />
+                    <span>{{ applyButtonLabel }}</span>
                 </button>
                 <button
                     type="button"
@@ -373,15 +422,28 @@ function onClose(): void {
                     {{ props.table.ai.lastAppliedExplanation.value }}
                 </span>
             </div>
-            <button
-                type="button"
-                data-tabula-ai-undo
-                class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                @click="props.table.ai.undoLastAiQuery()"
-            >
-                <component :is="undoIcon" class="h-3.5 w-3.5 text-tabula-muted" />
-                <span>{{ translate(props.table.schema.value, plugin.t, 'ai.undo') }}</span>
-            </button>
+            <div class="flex shrink-0 flex-wrap items-center gap-2">
+                <button
+                    v-if="props.table.ai.lastAppliedCompare.value !== null"
+                    type="button"
+                    data-tabula-ai-reopen-compare
+                    class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="props.table.ai.reopenLastAiComparison()"
+                >
+                    <component :is="scaleIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>{{ translate(props.table.schema.value, plugin.t, 'ai.compare_rows_reopen') }}</span>
+                </button>
+                <button
+                    v-if="props.table.ai.previousStateSnapshot.value !== null"
+                    type="button"
+                    data-tabula-ai-undo
+                    class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="props.table.ai.undoLastAiQuery()"
+                >
+                    <component :is="undoIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                    <span>{{ translate(props.table.schema.value, plugin.t, 'ai.undo') }}</span>
+                </button>
+            </div>
         </div>
     </div>
 </template>

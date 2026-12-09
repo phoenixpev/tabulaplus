@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Tabula\AbstractTable;
 use Tabula\Ai\DTO\AiAggregateSnapshot;
+use Tabula\Ai\DTO\AiCompareRowsSettings;
 use Tabula\Ai\DTO\AiImportAssistRequest;
 use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Charts\ChartSeries;
@@ -41,6 +42,7 @@ use Tabula\Imports\ImportColumn;
 use Tabula\Imports\ImportConfig;
 use Tabula\Query\TableExecutionResult;
 use Tabula\Query\TableQueryEngine;
+use Tabula\Security\PolicyResolver;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
@@ -55,6 +57,10 @@ final class AiSchemaSanitizer
 {
     /** @var WeakMap<Request, array<string, AiTableSchema>>|null */
     private static ?WeakMap $requestSchemaCache = null;
+
+    public function __construct(
+        private readonly ?AiCompareRowsSettingsResolver $compareSettingsResolver = null,
+    ) {}
 
     public static function flushRequestCache(?Request $request = null): void
     {
@@ -79,8 +85,32 @@ final class AiSchemaSanitizer
         TableConfig $config,
         AiConfig $aiConfig,
         Request $request,
+        ?bool $queryEnabled = null,
+        ?AiCompareRowsSettings $compareSettings = null,
     ): AiTableSchema {
         self::$requestSchemaCache ??= new WeakMap;
+
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $resolvedQueryEnabled = $queryEnabled ?? ($aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request));
+
+        if (func_num_args() >= 6) {
+            $resolvedCompareSettings = $compareSettings;
+        } elseif ($aiConfig->allowsCompareRows() && PolicyResolver::authorizeAi($aiConfig, 'compare_rows', $table, $config, $request)) {
+            $resolver = $this->compareSettingsResolver ?? new AiCompareRowsSettingsResolver;
+            $resolvedCompareSettings = $resolver->resolve($table, $config, $request, $builder);
+        } else {
+            $resolvedCompareSettings = null;
+        }
+
+        $compareSig = $resolvedCompareSettings !== null
+            ? implode(',', [
+                '1',
+                (string) $resolvedCompareSettings->minRows,
+                (string) $resolvedCompareSettings->maxRows,
+                $resolvedCompareSettings->defaultHighlightDifferencesOnly ? '1' : '0',
+                $resolvedCompareSettings->compareColumns !== null ? implode('|', $resolvedCompareSettings->compareColumns) : '*',
+            ])
+            : '0';
 
         $locale = app()->getLocale();
         $timezone = $config->resolveTimezone($request);
@@ -96,6 +126,8 @@ final class AiSchemaSanitizer
             $locale,
             $timezone,
             $userKey,
+            $resolvedQueryEnabled ? '1' : '0',
+            $compareSig,
         ]);
 
         $bucket = self::$requestSchemaCache[$request] ?? [];
@@ -103,8 +135,6 @@ final class AiSchemaSanitizer
         if (isset($bucket[$cacheKey])) {
             return $bucket[$cacheKey];
         }
-
-        $builder = TableBuilder::resolve($table, $config, $request);
         $targets = TableQueryEngine::resolveSensitiveColumnTargets($builder);
         $sensitiveKeys = $targets['keys'];
         $sensitiveAttributes = $targets['attributes'];
@@ -249,7 +279,21 @@ final class AiSchemaSanitizer
         $systemContext = $aiConfig->getSystemContext();
         $currentDate = CarbonImmutable::now($timezone)->toDateString();
 
-        $schemaHash = hash('sha256', json_encode([
+        $compareRowsEnabled = $resolvedCompareSettings !== null;
+        $compareRowsMin = $resolvedCompareSettings?->minRows ?? 2;
+        $compareRowsMax = $resolvedCompareSettings?->maxRows ?? 4;
+        $compareDefaultHighlightDifferencesOnly = $resolvedCompareSettings?->defaultHighlightDifferencesOnly ?? false;
+        $safeCompareColumns = null;
+
+        if ($resolvedCompareSettings !== null && $resolvedCompareSettings->compareColumns !== null) {
+            $safeColumnSet = array_flip(array_column($columns, 'key'));
+            $safeCompareColumns = array_values(array_filter(
+                $resolvedCompareSettings->compareColumns,
+                static fn (string $key): bool => isset($safeColumnSet[$key]),
+            ));
+        }
+
+        $hashPayload = [
             'table_name' => $table->name(),
             'locale' => $locale,
             'timezone' => $timezone,
@@ -266,7 +310,21 @@ final class AiSchemaSanitizer
             'view_modes' => $viewModes,
             'per_page_options' => $perPageOptions,
             'system_context' => $systemContext,
-        ], JSON_THROW_ON_ERROR));
+        ];
+
+        if (! $resolvedQueryEnabled) {
+            $hashPayload['query_enabled'] = false;
+        }
+
+        if ($compareRowsEnabled) {
+            $hashPayload['compare_rows_enabled'] = true;
+            $hashPayload['compare_rows_min'] = $compareRowsMin;
+            $hashPayload['compare_rows_max'] = $compareRowsMax;
+            $hashPayload['compare_columns'] = $safeCompareColumns;
+            $hashPayload['compare_default_highlight_differences_only'] = $compareDefaultHighlightDifferencesOnly;
+        }
+
+        $schemaHash = hash('sha256', json_encode($hashPayload, JSON_THROW_ON_ERROR));
 
         $schema = new AiTableSchema(
             tableName: $table->name(),
@@ -287,6 +345,12 @@ final class AiSchemaSanitizer
             viewModes: $viewModes,
             perPageOptions: $perPageOptions,
             systemContext: $systemContext,
+            queryEnabled: $resolvedQueryEnabled,
+            compareRowsEnabled: $compareRowsEnabled,
+            compareRowsMin: $compareRowsMin,
+            compareRowsMax: $compareRowsMax,
+            compareColumns: $safeCompareColumns,
+            compareDefaultHighlightDifferencesOnly: $compareDefaultHighlightDifferencesOnly,
         );
 
         $bucket = self::$requestSchemaCache[$request] ?? [];
