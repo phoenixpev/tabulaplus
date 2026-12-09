@@ -23,6 +23,7 @@ import { builtInViewModes } from '../registry/viewModeRegistry'
 import { normalizeMaxHeight, resolveMobileBreakpointMaxPx } from '../utils/layout'
 import { getFilterSlotNames, getPrefixedSlotNames } from '../utils/slots'
 import type {
+    AiAssistantMode,
     DataTableEmits,
     DataTableSlots,
     DataTableUiClasses,
@@ -110,10 +111,12 @@ provideTabulaCellEnv({
     ),
     formatters: plugin.formatters,
     icons: plugin.icons,
+    schema: tableState.schema,
     validateCellInteraction: tableState.validateCellInteraction,
     isBatchEditMode: tableState.isBatchEditMode,
     dirtyCells: tableState.dirtyCells,
     stageCellChange: tableState.stageCellChange,
+    revertCellChange: tableState.revertCellChange,
 })
 
 const rootRef = useTemplateRef<HTMLElement>('rootEl')
@@ -124,6 +127,7 @@ const isExportModalOpen = shallowRef(false)
 const isImportModalOpen = shallowRef(false)
 const isAiBarOpen = shallowRef(false)
 const hasOpenedAiBar = shallowRef(false)
+const aiBarMode = shallowRef<AiAssistantMode>('query')
 const isAiSummaryOpen = shallowRef(false)
 const hasOpenedAiSummary = shallowRef(false)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
@@ -227,21 +231,48 @@ function openImportModal(): void {
     isImportModalOpen.value = true
 }
 
-function openAiAssistantBar(initialPrompt?: string, mode?: 'query' | 'action'): void {
-    if (!tableState.ai.canQuery.value && !tableState.ai.canProposeAction.value) {
-        return
+function openAiAssistantBar(initialPrompt?: string, mode?: AiAssistantMode): void {
+    let resolvedMode: AiAssistantMode | null = null
+    if (mode === 'action') {
+        if (!tableState.ai.canProposeAction.value) {
+            return
+        }
+        resolvedMode = 'action'
+    } else if (mode === 'batch_edits') {
+        if (!tableState.ai.canBatchEdit.value) {
+            return
+        }
+        resolvedMode = 'batch_edits'
+    } else {
+        resolvedMode = tableState.ai.canQuery.value
+            ? 'query'
+            : mode === undefined && tableState.ai.canProposeAction.value
+              ? 'action'
+              : tableState.ai.canBatchEdit.value
+                ? 'batch_edits'
+                : tableState.ai.canProposeAction.value
+                  ? 'action'
+                  : null
+        if (resolvedMode === null) {
+            return
+        }
     }
-    if (mode !== undefined) {
-        tableState.ai.setAssistantMode(mode)
-    }
+
+    aiBarMode.value = resolvedMode
+    tableState.ai.setAssistantMode(resolvedMode)
     hasOpenedAiBar.value = true
     isAiBarOpen.value = true
+
     if (typeof initialPrompt === 'string' && initialPrompt.trim() !== '') {
         const trimmed = initialPrompt.trim()
-        tableState.ai.setPrompt(trimmed)
-        if (tableState.ai.assistantMode.value === 'action' && tableState.ai.canProposeAction.value) {
+        if (resolvedMode === 'action') {
+            tableState.ai.setPrompt(trimmed)
             void tableState.ai.proposeAiAction(trimmed)
-        } else if (tableState.ai.canQuery.value) {
+        } else if (resolvedMode === 'batch_edits') {
+            tableState.ai.setBatchEditPrompt(trimmed)
+            void tableState.ai.requestAiBatchEdits(trimmed)
+        } else {
+            tableState.ai.setPrompt(trimmed)
             void tableState.ai.submitAiQuery(trimmed)
         }
     }
@@ -254,9 +285,17 @@ function closeAiAssistantBar(): void {
     isAiBarOpen.value = false
     if (wasFocusInside) {
         void nextTick(() => {
-            const trigger = rootRef.value?.querySelector<HTMLElement>(
-                '[data-tabula-ai-query-trigger]',
-            )
+            const primarySelector =
+                aiBarMode.value === 'batch_edits'
+                    ? '[data-tabula-ai-batch-trigger]'
+                    : '[data-tabula-ai-query-trigger]'
+            const fallbackSelector =
+                aiBarMode.value === 'batch_edits'
+                    ? '[data-tabula-ai-query-trigger]'
+                    : '[data-tabula-ai-batch-trigger]'
+            const trigger =
+                rootRef.value?.querySelector<HTMLElement>(primarySelector) ??
+                rootRef.value?.querySelector<HTMLElement>(fallbackSelector)
             trigger?.focus()
         })
     }
@@ -583,6 +622,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             @toggle-sidebar="isSidebarOpen = !isSidebarOpen"
             @open-ai-query="openAiAssistantBar()"
             @open-ai-summary="openAiSummaryDrawer()"
+            @open-ai-batch-edits="openAiAssistantBar(undefined, 'batch_edits')"
         >
             <template v-if="slots.filters" #filters="slotProps">
                 <slot name="filters" v-bind="slotProps" />
@@ -605,10 +645,13 @@ function onRootKeydown(event: KeyboardEvent): void {
             v-else-if="
                 hasOpenedAiBar &&
                 tableState.schema.value.ai !== null &&
+                tableState.schema.value.ai !== undefined &&
                 (tableState.schema.value.capabilities.ai_query ||
                     tableState.schema.value.capabilities.ai_actions ||
-                    tableState.schema.value.capabilities.ai_bulk_actions)
+                    tableState.schema.value.capabilities.ai_bulk_actions ||
+                    tableState.schema.value.capabilities.ai_batch_edits)
             "
+            v-model:mode="aiBarMode"
             :table="tableState"
             :open="isAiBarOpen"
             :ui="effectiveUi"
@@ -944,6 +987,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-ai-query="(prompt) => openAiAssistantBar(prompt)"
             @open-ai-action="openAiAssistantBar(undefined, 'action')"
             @open-ai-summary="openAiSummaryDrawer()"
+            @open-ai-batch-edits="openAiAssistantBar(undefined, 'batch_edits')"
         />
         <slot
             v-if="slots['ai-summary']"

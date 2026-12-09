@@ -408,7 +408,7 @@ describe('FEAT-14: AI Confirmed Row & Bulk Actions Frontend', () => {
 
         const actionModeBtn = dualWrapper.find('[data-tabula-ai-mode="action"]')
         expect(actionModeBtn.exists()).toBe(true)
-        expect(actionModeBtn.attributes('aria-pressed')).toBe('true')
+        expect(actionModeBtn.attributes('aria-selected')).toBe('true')
         const includeSel = dualWrapper.find<HTMLInputElement>('[data-tabula-ai-include-selection]')
         expect(includeSel.exists()).toBe(true)
         expect(includeSel.element.checked).toBe(true)
@@ -425,7 +425,7 @@ describe('FEAT-14: AI Confirmed Row & Bulk Actions Frontend', () => {
         await cmdItem.trigger('click')
         await vi.dynamicImportSettled()
         await flushPromises()
-        expect(dualWrapper.find('[data-tabula-ai-mode="action"]').attributes('aria-pressed')).toBe(
+        expect(dualWrapper.find('[data-tabula-ai-mode="action"]').attributes('aria-selected')).toBe(
             'true',
         )
 
@@ -1903,5 +1903,144 @@ describe('FEAT-14: AI Confirmed Row & Bulk Actions Frontend', () => {
         expect(table.ai.actionProposal.value?.proposal_id).toBe('prop_timer_02')
 
         wrapper.unmount()
+    })
+
+    it('unifies query, action, and batch_edits modes in WAI-ARIA tablist and falls back across modes cleanly', async () => {
+        const transport = createMockTransport()
+        const triModePayload = createAiActionTablePayload({
+            endpoints: {
+                ai_query: '/tables/orders/ai/query',
+                ai_batch_edits: '/tables/orders/ai/batch-edits',
+            },
+            schema: {
+                capabilities: {
+                    batch_cell_editing: true,
+                    ai_query: true,
+                    ai_actions: true,
+                    ai_bulk_actions: true,
+                    ai_batch_edits: true,
+                },
+                ai: {
+                    query: true,
+                    summarize: false,
+                    import_assist: false,
+                    actions: true,
+                    bulk_actions: true,
+                    batch_edits: true,
+                    batch_edit_max_changes: 50,
+                    batch_edit_example_prompts: ['Set status to pending'],
+                    require_typed_confirm_for_danger: true,
+                    max_prompt_length: 500,
+                    merge_mode: 'merge',
+                    example_prompts: ['Show unpaid orders'],
+                    allow_row_sample: false,
+                },
+            },
+        })
+
+        const wrapper = mount(DataTable, {
+            props: { initial: triModePayload, transport, options: { syncUrl: false } },
+            attachTo: document.body,
+        })
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        await wrapper.find('[data-tabula-ai-query-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        const tablist = wrapper.find('[data-tabula-ai-mode-switch]')
+        expect(tablist.attributes('role')).toBe('tablist')
+        const tabs = tablist.findAll('[role="tab"]')
+        expect(tabs.map((tab) => tab.attributes('data-tabula-ai-mode'))).toEqual([
+            'query',
+            'action',
+            'batch_edits',
+        ])
+
+        const [queryTab, actionTab, batchTab] = tabs
+        expect(queryTab?.attributes('aria-selected')).toBe('true')
+        expect(queryTab?.attributes('tabindex')).toBe('0')
+        expect(actionTab?.attributes('tabindex')).toBe('-1')
+        expect(batchTab?.attributes('tabindex')).toBe('-1')
+
+        ;(queryTab!.element as HTMLElement).focus()
+        await queryTab!.trigger('keydown', { key: 'ArrowRight' })
+        await flushPromises()
+        expect(actionTab?.attributes('aria-selected')).toBe('true')
+        expect(document.activeElement).toBe(actionTab?.element)
+
+        await actionTab!.trigger('keydown', { key: 'ArrowRight' })
+        await flushPromises()
+        expect(batchTab?.attributes('aria-selected')).toBe('true')
+        expect(document.activeElement).toBe(batchTab?.element)
+
+        await batchTab!.trigger('keydown', { key: 'ArrowRight' })
+        await flushPromises()
+        expect(queryTab?.attributes('aria-selected')).toBe('true')
+        expect(document.activeElement).toBe(queryTab?.element)
+
+        await queryTab!.trigger('keydown', { key: 'ArrowLeft' })
+        await flushPromises()
+        expect(batchTab?.attributes('aria-selected')).toBe('true')
+        expect(document.activeElement).toBe(batchTab?.element)
+
+        await batchTab!.trigger('keydown', { key: 'Home' })
+        await flushPromises()
+        expect(queryTab?.attributes('aria-selected')).toBe('true')
+
+        await queryTab!.trigger('keydown', { key: 'End' })
+        await flushPromises()
+        expect(batchTab?.attributes('aria-selected')).toBe('true')
+        expect(wrapper.find('[data-tabula-ai-batch-safety-note]').exists()).toBe(true)
+
+        wrapper.unmount()
+
+        // Action + batch_edits without query -> 2 tabs, opens directly in action mode via AI Actions trigger
+        const actionAndBatchPayload = createAiActionTablePayload({
+            endpoints: {
+                ai_query: null,
+                ai_batch_edits: '/tables/orders/ai/batch-edits',
+            },
+            schema: {
+                capabilities: {
+                    batch_cell_editing: true,
+                    ai_query: false,
+                    ai_actions: true,
+                    ai_bulk_actions: true,
+                    ai_batch_edits: true,
+                },
+                ai: {
+                    query: false,
+                    summarize: false,
+                    import_assist: false,
+                    actions: true,
+                    bulk_actions: true,
+                    batch_edits: true,
+                    require_typed_confirm_for_danger: true,
+                    max_prompt_length: 500,
+                    merge_mode: 'merge',
+                    example_prompts: [],
+                    allow_row_sample: false,
+                },
+            },
+        })
+        const twoModeWrapper = mount(DataTable, {
+            props: { initial: actionAndBatchPayload, transport, options: { syncUrl: false } },
+        })
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        await twoModeWrapper.find('[data-tabula-ai-query-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        const twoTabs = twoModeWrapper.findAll('[data-tabula-ai-mode-switch] [role="tab"]')
+        expect(twoTabs.map((tab) => tab.attributes('data-tabula-ai-mode'))).toEqual([
+            'action',
+            'batch_edits',
+        ])
+        expect(twoTabs[0]?.attributes('aria-selected')).toBe('true')
+        twoModeWrapper.unmount()
     })
 })

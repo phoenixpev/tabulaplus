@@ -70,6 +70,19 @@ const rawText = computed(() =>
         ? ''
         : String(effectiveValue.value),
 )
+
+function formatDisplayText(val: unknown): string {
+    if (val === null || val === undefined || val === '') {
+        return props.componentProps.empty_text ?? props.componentProps.placeholder ?? '—'
+    }
+    return String(val)
+}
+
+const stagedOriginalValue = computed(
+    () => env.dirtyCells.value.get(`${props.row._key}:${props.column.key}`)?.originalValue,
+)
+const fallbackBeforeDisplay = computed(() => formatDisplayText(stagedOriginalValue.value))
+const fallbackAfterDisplay = computed(() => formatDisplayText(effectiveValue.value))
 </script>
 
 <template>
@@ -81,6 +94,10 @@ const rawText = computed(() =>
         :is-dirty="isDirty"
         :column-label="column.label"
         :display-error="displayError"
+        :row-key="row._key"
+        :column-key="column.key"
+        :fallback-before-display="fallbackBeforeDisplay"
+        :fallback-after-display="fallbackAfterDisplay"
         root-class="text-start"
         :edit-row-align-class="componentProps.multiline ? 'items-start' : 'items-center'"
         display-wrapper-class="inline-flex items-center gap-1.5"

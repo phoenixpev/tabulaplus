@@ -14,6 +14,7 @@ use Tabula\Ai\AiActionCatalogBuilder;
 use Tabula\Ai\AiActionProposalValidator;
 use Tabula\Ai\AiActionResolver;
 use Tabula\Ai\AiActionTokenCodec;
+use Tabula\Ai\AiBatchEditStager;
 use Tabula\Ai\AiManager;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\AiSchemaSanitizer;
@@ -250,6 +251,18 @@ final class TabulaServiceProvider extends ServiceProvider
         );
 
         $this->app->singleton(
+            AiBatchEditStager::class,
+            static fn (Container $app): AiBatchEditStager => new AiBatchEditStager(
+                $app->make(AiQueryProposalValidator::class),
+                $app->make(TableRequestValidator::class),
+                $app->make(TableQueryEngine::class),
+                $app->make(TablePayloadSerializer::class),
+                $app->make(RowKeyEncoderManager::class),
+                $app->make(RowLockManager::class),
+            ),
+        );
+
+        $this->app->singleton(
             TableAiService::class,
             static fn (Container $app): TableAiService => new TableAiService(
                 $app->make(AiManager::class),
@@ -264,6 +277,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(AiActionProposalValidator::class),
                 $app->make(AiActionTokenCodec::class),
                 $app->make(AiActionResolver::class),
+                $app->make(AiBatchEditStager::class),
                 $app->make(RowKeyEncoderManager::class),
             ),
         );

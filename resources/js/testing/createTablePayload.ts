@@ -138,6 +138,7 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_import_assist: false,
         ai_actions: false,
         ai_bulk_actions: false,
+        ai_batch_edits: false,
     }
 }
 
@@ -149,6 +150,7 @@ function createDefaultAiSchema(): TableAiSchema {
         actions: false,
         bulk_actions: false,
         require_typed_confirm_for_danger: true,
+        batch_edits: false,
         max_prompt_length: 500,
         merge_mode: 'merge',
         example_prompts: [],
@@ -739,6 +741,7 @@ export function createTablePayload(
         ai_import_assist: '/tabula/test-table/ai/import-assist',
         ai_action_propose: null,
         ai_action_items: null,
+        ai_batch_edits: '/tabula/test-table/ai/batch-edits',
         ...(overrides.endpoints ?? {}),
     }
 

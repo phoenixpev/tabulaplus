@@ -537,6 +537,7 @@ final class TablePayloadSerializer
                     'ai_import_assist' => false,
                     'ai_actions' => false,
                     'ai_bulk_actions' => false,
+                    'ai_batch_edits' => false,
                 ]);
             }
 
@@ -706,6 +707,7 @@ final class TablePayloadSerializer
             'ai_import_assist' => null,
             'ai_action_propose' => null,
             'ai_action_items' => null,
+            'ai_batch_edits' => null,
         ];
 
         return $payload;
@@ -938,12 +940,16 @@ final class TablePayloadSerializer
         $aiImportAssistEnabled = false;
         $aiActionsEnabled = false;
         $aiBulkActionsEnabled = false;
+        $aiBatchEditsEnabled = false;
         $aiSchema = null;
 
         if ($aiConfig instanceof AiConfig) {
             $aiQueryEnabled = $aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
             $aiSummarizeEnabled = $aiConfig->allowsSummarize() && PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request);
             $aiImportAssistEnabled = $importsEnabled && $aiConfig->allowsImportAssist() && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
+            $aiBatchEditsEnabled = $config->allowsBatchCellEditing()
+                && $aiConfig->allowsBatchEdits()
+                && PolicyResolver::authorizeAi($aiConfig, 'batch_edits', $table, $config, $request);
 
             if ($table->dataSource() === null) {
                 $catalogBuilder = $this->actionCatalogBuilder ?? new AiActionCatalogBuilder;
@@ -953,7 +959,7 @@ final class TablePayloadSerializer
                     && $catalogBuilder->hasAnyCallableAction($table, $config, $aiConfig, $request, 'bulk');
             }
 
-            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled || $aiActionsEnabled || $aiBulkActionsEnabled) {
+            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled || $aiActionsEnabled || $aiBulkActionsEnabled || $aiBatchEditsEnabled) {
                 $aiSchema = [
                     'query' => $aiQueryEnabled,
                     'summarize' => $aiSummarizeEnabled,
@@ -961,11 +967,23 @@ final class TablePayloadSerializer
                     'actions' => $aiActionsEnabled,
                     'bulk_actions' => $aiBulkActionsEnabled,
                     'require_typed_confirm_for_danger' => $aiConfig->requiresTypedConfirmForDanger(),
+                    'batch_edits' => $aiBatchEditsEnabled,
                     'max_prompt_length' => $aiConfig->getMaxPromptLength(),
                     'merge_mode' => $aiConfig->getMergeMode(),
                     'example_prompts' => $aiConfig->getExamplePrompts(),
                     'allow_row_sample' => $aiConfig->allowsRowSample(),
                 ];
+
+                if ($aiBatchEditsEnabled) {
+                    $aiSchema['batch_edit_max_changes'] = max(
+                        1,
+                        min(
+                            $config->getMaxChangesPerBatch(),
+                            $aiConfig->getMaxBatchEditChanges() ?? $config->getMaxChangesPerBatch(),
+                        ),
+                    );
+                    $aiSchema['batch_edit_example_prompts'] = $aiConfig->getBatchEditExamplePrompts();
+                }
             }
         }
 
@@ -1089,6 +1107,7 @@ final class TablePayloadSerializer
                 'ai_import_assist' => $aiImportAssistEnabled,
                 'ai_actions' => $aiActionsEnabled,
                 'ai_bulk_actions' => $aiBulkActionsEnabled,
+                'ai_batch_edits' => $aiBatchEditsEnabled,
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',

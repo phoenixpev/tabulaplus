@@ -12,6 +12,9 @@ use SensitiveParameter;
 use stdClass;
 use Tabula\Ai\DTO\AiActionDriverResponse;
 use Tabula\Ai\DTO\AiActionRequest;
+use Tabula\Ai\DTO\AiBatchEditDriverResponse;
+use Tabula\Ai\DTO\AiBatchEditRequest;
+use Tabula\Ai\DTO\AiEditableColumnDescriptor;
 use Tabula\Ai\DTO\AiImportAssistDriverResponse;
 use Tabula\Ai\DTO\AiImportAssistRequest;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
@@ -20,6 +23,7 @@ use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTokenUsage;
 use Tabula\Contracts\TableAiActionDriver;
+use Tabula\Contracts\TableAiBatchEditDriver;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\AiRateLimitException;
@@ -29,7 +33,7 @@ use Throwable;
 /**
  * Opt-in Google Gemini REST driver using x-goog-api-key authentication and structured Draft 2020-12 JSON schemas.
  */
-final readonly class GeminiAiDriver implements TableAiActionDriver
+final readonly class GeminiAiDriver implements TableAiActionDriver, TableAiBatchEditDriver
 {
     /** @var list<string> */
     private const array BLOCKED_FINISH_REASONS = [
@@ -390,6 +394,103 @@ final readonly class GeminiAiDriver implements TableAiActionDriver
             targetMode: $data['target_mode'],
             targetQuery: $targetQuery,
             inputValues: $inputValues,
+            explanation: $data['explanation'],
+            confidence: max(0.0, min(1.0, (float) $data['confidence'])),
+            ambiguities: $ambiguities,
+            usage: $result['usage'],
+            model: $result['model'],
+        );
+    }
+
+    public function proposeBatchEdits(AiBatchEditRequest $request): AiBatchEditDriverResponse
+    {
+        $systemText = implode("\n\n", [
+            'You are a schema-constrained batch cell edit staging assistant for a Tabula data table.',
+            'You NEVER modify the database directly; your proposal is validated by PHP and staged as drafts for explicit human review before saving.',
+            'Rules:',
+            implode("\n", [
+                '1. Propose edits ONLY for columns listed in editable_columns using the exact column_key and matching interaction ("toggle" for tabula:toggle/tabula:checkbox; "update" for tabula:editable-text, tabula:editable-number, tabula:editable-money, tabula:editable-date, and tabula:select).',
+                '2. For tabula:editable-money: obey constraints.in_cents and constraints.currency_exponent (when in_cents is true, emit integer minor units such as 5000 for $50.00 USD; when false, emit major decimal units).',
+                '3. For tabula:select: emit exact constraints.options[].value strings (or an array of exact option value strings when value_type is "multi_select").',
+                '4. For tabula:editable-date: emit ISO date "YYYY-MM-DD" (or "YYYY-MM-DDTHH:mm" when constraints.with_time is true), resolving relative dates from schema.current_date and schema.timezone.',
+                '5. Set target_scope to "selected" when selected_row_count > 0 and the user refers to selected rows, "current_view" when targeting the current view without new criteria, or "query" with target_query populated using ONLY allowed schema.filters, schema.tabs, schema.filter_presets, search, date_start, date_end, date_period, and sort.',
+                '6. Never invent unknown columns, interactions, or option values; if anything is ambiguous or constraints.dynamic_options is true, note it in ambiguities.',
+            ]),
+            'Trusted table & editable column context: '.$this->encodeJson([
+                'table_name' => $request->tableName,
+                'max_changes' => $request->maxChanges,
+                'schema' => $request->schema->toArray(),
+                'editable_columns' => array_map(
+                    static fn (AiEditableColumnDescriptor $column): array => $column->toArray(),
+                    $request->editableColumns,
+                ),
+            ]),
+        ]);
+
+        $userText = $this->encodeJson([
+            'prompt' => $request->prompt,
+            'current_state' => $this->normalizeCurrentStateForJson($request->currentState),
+            'selected_row_count' => $request->selectedRowCount,
+        ]);
+
+        $result = $this->requestStructuredOutput(
+            systemText: $systemText,
+            userText: $userText,
+            responseJsonSchema: $request->schema->toBatchEditOutputJsonSchema($request->editableColumns),
+            requestMaxOutputTokens: $request->maxOutputTokens,
+        );
+
+        $data = $result['data'];
+
+        if (! array_key_exists('target_scope', $data)
+            || ! is_string($data['target_scope'])
+            || ! in_array($data['target_scope'], ['query', 'current_view', 'selected'], true)
+            || ! array_key_exists('target_query', $data)
+            || ! is_array($data['target_query'])
+            || ($data['target_query'] !== [] && array_is_list($data['target_query']))
+            || ! array_key_exists('edits', $data)
+            || ! is_array($data['edits'])
+            || ! array_key_exists('explanation', $data)
+            || ! is_string($data['explanation'])
+            || ! array_key_exists('confidence', $data)
+            || ! is_numeric($data['confidence'])
+            || ! array_key_exists('ambiguities', $data)
+            || ! is_array($data['ambiguities'])
+        ) {
+            throw $this->invalidStructuredResponse($result['model'], 'Gemini batch edit response is missing required fields.');
+        }
+
+        /** @var array<string, mixed> $targetQuery */
+        $targetQuery = $data['target_query'];
+
+        $edits = [];
+        foreach ($data['edits'] as $editItem) {
+            if (! is_array($editItem)
+                || ! is_string($editItem['column_key'] ?? null)
+                || ! is_string($editItem['interaction'] ?? null)
+                || ! array_key_exists('value', $editItem)
+            ) {
+                continue;
+            }
+
+            $edits[] = [
+                'column_key' => $editItem['column_key'],
+                'interaction' => $editItem['interaction'],
+                'value' => $editItem['value'],
+            ];
+        }
+
+        $ambiguities = [];
+        foreach ($data['ambiguities'] as $item) {
+            if (is_scalar($item)) {
+                $ambiguities[] = (string) $item;
+            }
+        }
+
+        return new AiBatchEditDriverResponse(
+            targetScope: $data['target_scope'],
+            targetQuery: $targetQuery,
+            edits: $edits,
             explanation: $data['explanation'],
             confidence: max(0.0, min(1.0, (float) $data['confidence'])),
             ambiguities: $ambiguities,
