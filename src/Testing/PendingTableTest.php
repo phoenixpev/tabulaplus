@@ -416,6 +416,35 @@ final class PendingTableTest
      * @param  list<Model|string|int>  $excludedRows
      * @param  array<string, mixed>|null  $cohort
      */
+    public function previewBulkAction(
+        string $actionKey,
+        array $rows = [],
+        array $input = [],
+        bool $selectAllMatching = false,
+        array $excludedRows = [],
+        ?array $cohort = null,
+    ): TableTestResponse {
+        [$table, $config] = $this->resolveTableAndConfig();
+        $payload = $this->buildBulkActionPayload(
+            table: $table,
+            config: $config,
+            actionKey: $actionKey,
+            rows: $rows,
+            input: $input,
+            selectAllMatching: $selectAllMatching,
+            excludedRows: $excludedRows,
+            cohort: $cohort,
+        );
+
+        return $this->dispatchActionPreview($table, $config, $payload);
+    }
+
+    /**
+     * @param  list<Model|string|int>  $rows
+     * @param  array<string, mixed>  $input
+     * @param  list<Model|string|int>  $excludedRows
+     * @param  array<string, mixed>|null  $cohort
+     */
     public function bulkAction(
         string $actionKey,
         array $rows = [],
@@ -424,38 +453,21 @@ final class PendingTableTest
         array $excludedRows = [],
         ?array $cohort = null,
         ?int $expectedCount = null,
+        ?string $impactToken = null,
     ): TableTestResponse {
         [$table, $config] = $this->resolveTableAndConfig();
-
-        $encodedKeys = array_map(
-            fn (Model|string|int $row): string => $this->encodeRowIdentifier($table, $config, $row),
-            $rows,
+        $payload = $this->buildBulkActionPayload(
+            table: $table,
+            config: $config,
+            actionKey: $actionKey,
+            rows: $rows,
+            input: $input,
+            selectAllMatching: $selectAllMatching,
+            excludedRows: $excludedRows,
+            cohort: $cohort,
+            expectedCount: $expectedCount,
+            impactToken: $impactToken,
         );
-        $encodedExcluded = array_map(
-            fn (Model|string|int $row): string => $this->encodeRowIdentifier($table, $config, $row),
-            $excludedRows,
-        );
-
-        $payload = [
-            'scope' => 'bulk',
-            'action' => $actionKey,
-            'select_all_matching' => $selectAllMatching,
-            'keys' => array_values($encodedKeys),
-            'excluded_keys' => array_values($encodedExcluded),
-            'input' => $input,
-        ];
-
-        if ($cohort !== null) {
-            $payload['cohort'] = $cohort;
-        }
-
-        if ($expectedCount !== null) {
-            $payload['expected_count'] = $expectedCount;
-        }
-
-        if ($selectAllMatching) {
-            $payload['query'] = $this->buildQueryParameters($config);
-        }
 
         return $this->dispatchAction($table, $config, $payload);
     }
@@ -589,6 +601,63 @@ final class PendingTableTest
 
     /**
      * @param  AbstractTable<mixed>  $table
+     * @param  list<Model|string|int>  $rows
+     * @param  array<string, mixed>  $input
+     * @param  list<Model|string|int>  $excludedRows
+     * @param  array<string, mixed>|null  $cohort
+     * @return array<string, mixed>
+     */
+    private function buildBulkActionPayload(
+        AbstractTable $table,
+        TableConfig $config,
+        string $actionKey,
+        array $rows,
+        array $input,
+        bool $selectAllMatching,
+        array $excludedRows,
+        ?array $cohort,
+        ?int $expectedCount = null,
+        ?string $impactToken = null,
+    ): array {
+        $encodedKeys = array_map(
+            fn (Model|string|int $row): string => $this->encodeRowIdentifier($table, $config, $row),
+            $rows,
+        );
+        $encodedExcluded = array_map(
+            fn (Model|string|int $row): string => $this->encodeRowIdentifier($table, $config, $row),
+            $excludedRows,
+        );
+
+        $payload = [
+            'scope' => 'bulk',
+            'action' => $actionKey,
+            'select_all_matching' => $selectAllMatching,
+            'keys' => array_values($encodedKeys),
+            'excluded_keys' => array_values($encodedExcluded),
+            'input' => $input,
+        ];
+
+        if ($cohort !== null) {
+            $payload['cohort'] = $cohort;
+        }
+
+        if ($expectedCount !== null) {
+            $payload['expected_count'] = $expectedCount;
+        }
+
+        if ($impactToken !== null) {
+            $payload['impact_token'] = $impactToken;
+        }
+
+        if ($selectAllMatching) {
+            $payload['query'] = $this->buildQueryParameters($config);
+        }
+
+        return $payload;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
      * @param  array<string, mixed>  $payload
      */
     private function dispatchAction(AbstractTable $table, TableConfig $config, array $payload): TableTestResponse
@@ -608,6 +677,30 @@ final class PendingTableTest
             $payload,
             [],
             fn (Request $request): Response => $this->app->make(TableActionController::class)->handleStoreForTable($table, $request),
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $payload
+     */
+    private function dispatchActionPreview(AbstractTable $table, TableConfig $config, array $payload): TableTestResponse
+    {
+        $url = $this->resolveMountedEndpointUrl($table, $config, 'action_preview');
+
+        if ($url !== null && method_exists($this->testCase, 'postJson')) {
+            /** @var TestResponse<Response> $httpResponse */
+            $httpResponse = $this->testCase->postJson($url, $payload, $this->headers);
+
+            return $this->wrapTestResponse($httpResponse);
+        }
+
+        return $this->dispatchUnmounted(
+            'POST',
+            '/tabula/test/'.$table->name().'/action/preview',
+            $payload,
+            [],
+            fn (Request $request): Response => $this->app->make(TableActionController::class)->handlePreviewForTable($table, $request),
         );
     }
 

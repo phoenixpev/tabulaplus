@@ -95,6 +95,14 @@ return [
     ],
     'actions' => [
         'allowed_artisan_commands' => null,
+        'dry_run' => [
+            'token_ttl_seconds' => 300,
+            'max_evaluated_rows' => 2000,
+            'hard_max_evaluated_rows' => 10000,
+            'default_sample_limit' => 5,
+            'hard_max_sample_limit' => 25,
+            'read_only_transaction' => true,
+        ],
     ],
     'cache' => [
         'store' => null,
@@ -253,5 +261,6 @@ return [
         'middleware' => ['web'],
         'export_throttle' => '10,1',
         'filter_options_throttle' => '60,1',
+        'action_preview_throttle' => '30,1',
     ],
 ];

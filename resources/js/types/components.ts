@@ -50,6 +50,7 @@ import type {
     BatchComponentInteractionItem,
     BatchComponentInteractionResponse,
     BulkActionBatchStatus,
+    BulkActionDryRunResponse,
     ComponentInteractionError,
     ComponentInteractionResponse,
     CreateSnapshotResponse,
@@ -204,6 +205,7 @@ export interface DataTableUiClasses {
     realtimeBanner?: string | undefined
     globalSearch?: string | undefined
     compareModal?: string | undefined
+    dryRunPreview?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -452,6 +454,13 @@ export interface PendingActionDialogState<
     isBulkEdit: boolean
 }
 
+export interface ActionDryRunState {
+    step: 'configure' | 'preview'
+    status: 'idle' | 'loading' | 'ready' | 'error' | 'stale'
+    result: BulkActionDryRunResponse | null
+    error: string | null
+}
+
 export interface ManagedModalState<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > {
@@ -668,6 +677,9 @@ export interface UseServerTableReturn<
     isSubmittingAction: ComputedRef<boolean>
     isLoadingActionProps: ComputedRef<boolean>
     selectionDrift: Readonly<Ref<SelectionDriftConflict | null>>
+    actionDryRun: Readonly<Ref<ActionDryRunState | null>>
+    requestActionDryRun: () => Promise<BulkActionDryRunResponse | null>
+    editActionDryRunInputs: () => void
     submitActionDialog: (acceptDrift?: boolean) => Promise<void>
     validateActionField: (fieldName: string) => Promise<boolean>
     closeActionDialog: () => void
@@ -898,6 +910,13 @@ export type DataTableNamedSlots<
               row: TableRow<TCells>
               actions: readonly ActionSchema[]
               trigger: (action: ActionSchema, row: TableRow<TCells>) => Promise<void>
+          }) => unknown)
+        | undefined
+    'action-dry-run-preview'?:
+        | ((props: {
+              dialog: PendingActionDialogState<TCells>
+              dryRun: ActionDryRunState
+              refreshPreview: () => Promise<BulkActionDryRunResponse | null>
           }) => unknown)
         | undefined
     filters?:

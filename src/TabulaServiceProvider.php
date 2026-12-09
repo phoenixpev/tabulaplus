@@ -9,6 +9,8 @@ use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Routing\Router;
 use Illuminate\Support\ServiceProvider;
 use Tabula\Actions\ActionExecutor;
+use Tabula\Actions\DryRun\ActionDryRunExecutor;
+use Tabula\Actions\DryRun\DryRunTokenCodec;
 use Tabula\Actions\UndoTokenStore;
 use Tabula\Console\DiffComponentsCommand;
 use Tabula\Console\DoctorCommand;
@@ -182,6 +184,19 @@ final class TabulaServiceProvider extends ServiceProvider
             ),
         );
         $this->app->singleton(UndoTokenStore::class);
+        $this->app->singleton(DryRunTokenCodec::class);
+
+        $this->app->singleton(
+            ActionDryRunExecutor::class,
+            static fn (Container $app): ActionDryRunExecutor => new ActionDryRunExecutor(
+                $app->make(RowKeyEncoderManager::class),
+                $app->make(TableRequestValidator::class),
+                $app->make(TableQueryEngine::class),
+                $app->make(DryRunTokenCodec::class),
+                $app->make(ActorResolver::class),
+                $app->make(PreferenceManager::class),
+            ),
+        );
 
         $this->app->singleton(
             ActionExecutor::class,
@@ -193,6 +208,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(TableRouteRegistry::class),
                 $app->make(UndoTokenStore::class),
                 $app->make(ActorResolver::class),
+                $app->make(ActionDryRunExecutor::class),
             ),
         );
     }

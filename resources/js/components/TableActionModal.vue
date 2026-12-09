@@ -1,13 +1,23 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
 import ActionFieldControl from '@tabula/components/ActionFieldControl.vue'
-import { computed, useTemplateRef } from 'vue'
+import { computed, defineAsyncComponent, useTemplateRef } from 'vue'
 import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
-import { translate } from '../formatters'
+import { formatNumber, translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import { isActionFieldRequired, isActionFieldVisible } from '../utils/actionFields'
-import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
+import type {
+    ActionDryRunState,
+    DataTableUiClasses,
+    PendingActionDialogState,
+    UseServerTableReturn,
+} from '../types/components'
 import type { ActionFieldSchema } from '../types/schema'
+import type { BulkActionDryRunResponse } from '../types/wire'
+
+const TableActionDryRunPreview = defineAsyncComponent(
+    () => import('@tabula/components/TableActionDryRunPreview.vue'),
+)
 
 const {
     table: tableState,
@@ -17,9 +27,18 @@ const {
     ui?: DataTableUiClasses | undefined
 }>()
 
+const slots = defineSlots<{
+    'action-dry-run-preview'?: (props: {
+        dialog: PendingActionDialogState<TCells>
+        dryRun: ActionDryRunState
+        refreshPreview: () => Promise<BulkActionDryRunResponse | null>
+    }) => unknown
+}>()
+
 const plugin = useTabulaContext()
 const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
+const refreshIcon = computed(() => resolveIcon('refresh', plugin.icons))
 
 const confirmDialogRef = useTemplateRef<HTMLElement>('confirmDialogEl')
 const actionDialogRef = useTemplateRef<HTMLElement>('actionDialogEl')
@@ -48,6 +67,120 @@ const visibleFields = computed<readonly ActionFieldSchema[]>(() => {
     return dialog.action.fields.filter((field) =>
         isActionFieldVisible(field, tableState.actionModalValues.value),
     )
+})
+
+const activeDialog = computed(() => tableState.pendingActionDialog.value)
+
+const dryRunConfig = computed(() => {
+    const dialog = activeDialog.value
+    return dialog?.scope === 'bulk' && dialog.action.dry_run?.enabled === true
+        ? dialog.action.dry_run
+        : null
+})
+
+const dryRunState = computed(() => tableState.actionDryRun.value)
+
+const isDryRunActive = computed(
+    () => dryRunConfig.value !== null && dryRunState.value !== null,
+)
+
+const showDryRunFields = computed(() => {
+    if (!isDryRunActive.value || dryRunState.value === null || dryRunConfig.value === null) {
+        return true
+    }
+    return dryRunState.value.step === 'configure' || dryRunConfig.value.live_preview === true
+})
+
+const showDryRunPreviewPane = computed(() => {
+    if (!isDryRunActive.value || dryRunState.value === null || dryRunConfig.value === null) {
+        return false
+    }
+    return dryRunState.value.step === 'preview' || dryRunConfig.value.live_preview === true
+})
+
+const showDryRunBackButton = computed(() => {
+    if (!isDryRunActive.value || dryRunState.value === null || dryRunConfig.value === null) {
+        return false
+    }
+    return (
+        dryRunState.value.step === 'preview' &&
+        !dryRunConfig.value.live_preview &&
+        (activeDialog.value?.action.fields.length ?? 0) > 0
+    )
+})
+
+const requiresPreviewRefresh = computed(
+    () =>
+        tableState.selectionDrift.value !== null &&
+        (isDryRunActive.value || tableState.selectionDrift.value.preview_required === true),
+)
+
+const canConfirmDryRun = computed(() => {
+    const dryRun = dryRunState.value
+    return (
+        dryRun !== null &&
+        dryRun.status === 'ready' &&
+        dryRun.result !== null &&
+        dryRun.result.can_execute &&
+        dryRun.result.eligible_count > 0 &&
+        tableState.selectionDrift.value === null &&
+        !tableState.isSubmittingAction.value
+    )
+})
+
+const dialogWidthClass = computed(() => {
+    if (!isDryRunActive.value) {
+        return 'max-w-lg'
+    }
+    if (showDryRunPreviewPane.value && (dryRunState.value?.result?.sample_rows.length ?? 0) > 0) {
+        return 'max-w-2xl max-h-[85vh] overflow-y-auto'
+    }
+    if (showDryRunPreviewPane.value) {
+        return 'max-w-xl max-h-[85vh] overflow-y-auto'
+    }
+    return 'max-w-lg max-h-[85vh] overflow-y-auto'
+})
+
+const formErrorMessage = computed(
+    () =>
+        tableState.actionModalErrors.value['_form']?.[0] ??
+        tableState.actionModalErrors.value['impact_token']?.[0] ??
+        (!showDryRunPreviewPane.value &&
+        dryRunState.value?.status === 'error' &&
+        Object.keys(tableState.actionModalErrors.value).length === 0
+            ? dryRunState.value.error
+            : null),
+)
+
+const dryRunPreviewTriggerLabel = computed(() => {
+    if (dryRunState.value?.status === 'loading') {
+        return translate(tableState.schema.value, plugin.t, 'dry_run.loading')
+    }
+    return (
+        dryRunConfig.value?.preview_label ??
+        translate(tableState.schema.value, plugin.t, 'dry_run.preview_action')
+    )
+})
+
+const dryRunConfirmLabel = computed(() => {
+    if (tableState.isSubmittingAction.value) {
+        return translate(tableState.schema.value, plugin.t, 'actions.processing')
+    }
+    const customLabel = activeDialog.value?.action.confirm?.confirm_label
+    if (customLabel) {
+        return customLabel
+    }
+    if (dryRunState.value?.status === 'ready' && dryRunState.value.result !== null) {
+        const formattedCount = formatNumber(
+            dryRunState.value.result.eligible_count,
+            { locale: tableState.schema.value.locale, decimals: 0 },
+            plugin.formatters,
+        )
+        return translate(tableState.schema.value, plugin.t, 'dry_run.confirm_count', {
+            count: formattedCount,
+        })
+    }
+    return translate(tableState.schema.value, plugin.t, 'actions.confirm')
 })
 
 function isFieldChecked(fieldName: string): boolean {
@@ -146,8 +279,8 @@ async function onFieldBlur(fieldName: string): Promise<void> {
             role="dialog"
             aria-modal="true"
             aria-labelledby="tabula-action-dialog-title"
-            class="w-full max-w-lg rounded-tabula border border-tabula-border bg-tabula-surface p-5 text-tabula-text shadow-xl"
-            :class="ui?.modal"
+            class="w-full rounded-tabula border border-tabula-border bg-tabula-surface p-5 text-start text-tabula-text shadow-xl transition-[max-width]"
+            :class="[dialogWidthClass, ui?.modal]"
         >
             <div class="flex items-start justify-between gap-3">
                 <h3 id="tabula-action-dialog-title" class="text-base font-semibold">
@@ -179,15 +312,35 @@ async function onFieldBlur(fieldName: string): Promise<void> {
                 data-tabula-selection-drift
                 class="mt-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-100"
             >
-                <div class="flex items-start gap-2">
-                    <component :is="alertIcon" class="mt-0.5 h-4 w-4 shrink-0" />
-                    <div class="space-y-1">
-                        <p class="font-medium">{{ tableState.selectionDrift.value.message }}</p>
-                        <p>
-                            Expected {{ tableState.selectionDrift.value.expected_count }} rows, found
-                            {{ tableState.selectionDrift.value.actual_count }} matching rows.
-                        </p>
+                <div class="flex items-start justify-between gap-2">
+                    <div class="flex items-start gap-2">
+                        <component :is="alertIcon" class="mt-0.5 h-4 w-4 shrink-0" />
+                        <div class="space-y-1">
+                            <p class="font-medium">{{ tableState.selectionDrift.value.message }}</p>
+                            <p
+                                v-if="
+                                    !isDryRunActive ||
+                                    (tableState.selectionDrift.value.code === 'selection_drift' &&
+                                        tableState.selectionDrift.value.expected_count !==
+                                            tableState.selectionDrift.value.actual_count)
+                                "
+                            >
+                                Expected {{ tableState.selectionDrift.value.expected_count }} rows, found
+                                {{ tableState.selectionDrift.value.actual_count }} matching rows.
+                            </p>
+                        </div>
                     </div>
+
+                    <button
+                        v-if="requiresPreviewRefresh"
+                        type="button"
+                        data-tabula-dry-run-refresh
+                        class="inline-flex min-h-7 shrink-0 items-center gap-1 rounded border border-amber-400 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 focus-visible:outline-2 focus-visible:outline-tabula-accent dark:border-amber-600 dark:bg-amber-950 dark:text-amber-100 dark:hover:bg-amber-900/60"
+                        @click="tableState.requestActionDryRun()"
+                    >
+                        <component :is="refreshIcon" class="h-3.5 w-3.5" />
+                        <span>{{ translate(tableState.schema.value, plugin.t, 'dry_run.refresh_preview') }}</span>
+                    </button>
                 </div>
             </div>
 
@@ -203,63 +356,165 @@ async function onFieldBlur(fieldName: string): Promise<void> {
                 v-else
                 novalidate
                 class="mt-4 space-y-3"
-                @submit.prevent="tableState.submitActionDialog(tableState.selectionDrift.value !== null)"
+                @submit.prevent="
+                    tableState.submitActionDialog(
+                        !isDryRunActive && tableState.selectionDrift.value !== null,
+                    )
+                "
             >
                 <p
-                    v-if="tableState.actionModalErrors.value['_form']?.[0]"
+                    v-if="formErrorMessage"
                     role="alert"
                     class="rounded-md bg-rose-50 px-3 py-2 text-xs text-tabula-danger dark:bg-rose-950/40"
                 >
-                    {{ tableState.actionModalErrors.value['_form'][0] }}
+                    {{ formErrorMessage }}
                 </p>
 
-                <div
-                    v-for="field in visibleFields"
-                    :key="field.name"
-                    :data-tabula-action-field="field.name"
-                    class="flex flex-col gap-1.5"
-                >
-                    <div class="flex items-center justify-between gap-2">
-                        <label
-                            :for="`tabula-action-field-${field.name}`"
-                            class="text-xs font-medium text-tabula-text"
-                        >
-                            <span>{{ field.label }}</span>
-                            <span
-                                v-if="isActionFieldRequired(field, tableState.actionModalValues.value)"
-                                class="ms-0.5 text-tabula-danger"
-                                aria-hidden="true"
-                            >*</span>
-                        </label>
+                <template v-if="showDryRunFields">
+                    <div
+                        v-for="field in visibleFields"
+                        :key="field.name"
+                        :data-tabula-action-field="field.name"
+                        class="flex flex-col gap-1.5"
+                    >
+                        <div class="flex items-center justify-between gap-2">
+                            <label
+                                :for="`tabula-action-field-${field.name}`"
+                                class="text-xs font-medium text-tabula-text"
+                            >
+                                <span>{{ field.label }}</span>
+                                <span
+                                    v-if="isActionFieldRequired(field, tableState.actionModalValues.value)"
+                                    class="ms-0.5 text-tabula-danger"
+                                    aria-hidden="true"
+                                >*</span>
+                            </label>
 
-                        <label
-                            v-if="tableState.pendingActionDialog.value.isBulkEdit"
-                            class="inline-flex cursor-pointer items-center gap-1.5 text-xs text-tabula-muted"
+                            <label
+                                v-if="tableState.pendingActionDialog.value.isBulkEdit"
+                                class="inline-flex cursor-pointer items-center gap-1.5 text-xs text-tabula-muted"
+                            >
+                                <input
+                                    type="checkbox"
+                                    :checked="isFieldChecked(field.name)"
+                                    :aria-label="`Update ${field.label}`"
+                                    class="h-3.5 w-3.5 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                    @change="setFieldChecked(field.name, $event)"
+                                />
+                                <span>Update this field</span>
+                            </label>
+                        </div>
+
+                        <ActionFieldControl
+                            :control-id="`tabula-action-field-${field.name}`"
+                            :field="field"
+                            :values="tableState.actionModalValues.value"
+                            :disabled="tableState.pendingActionDialog.value.isBulkEdit && !isFieldChecked(field.name)"
+                            :error="tableState.actionModalErrors.value[field.name]?.[0]"
+                            variant="modal"
+                            @update:value="updateFieldValue(field.name, $event)"
+                            @blur="onFieldBlur(field.name)"
+                        />
+                    </div>
+                </template>
+
+                <template v-if="showDryRunPreviewPane && dryRunState !== null && activeDialog !== null">
+                    <slot
+                        v-if="slots['action-dry-run-preview']"
+                        name="action-dry-run-preview"
+                        :dialog="activeDialog"
+                        :dry-run="dryRunState"
+                        :refresh-preview="tableState.requestActionDryRun"
+                    />
+                    <TableActionDryRunPreview
+                        v-else
+                        :dry-run="dryRunState"
+                        :schema="tableState.schema.value"
+                        :ui="ui"
+                        @refresh="tableState.requestActionDryRun()"
+                    />
+                </template>
+
+                <div
+                    v-if="isDryRunActive && dryRunState !== null && dryRunConfig !== null"
+                    class="flex flex-wrap items-center justify-between gap-2 pt-2"
+                >
+                    <div class="flex items-center gap-2">
+                        <button
+                            v-if="showDryRunBackButton"
+                            type="button"
+                            data-tabula-dry-run-back
+                            class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3.5 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                            @click="tableState.editActionDryRunInputs()"
                         >
-                            <input
-                                type="checkbox"
-                                :checked="isFieldChecked(field.name)"
-                                :aria-label="`Update ${field.label}`"
-                                class="h-3.5 w-3.5 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                                @change="setFieldChecked(field.name, $event)"
-                            />
-                            <span>Update this field</span>
-                        </label>
+                            {{ translate(tableState.schema.value, plugin.t, 'dry_run.edit_inputs') }}
+                        </button>
                     </div>
 
-                    <ActionFieldControl
-                        :control-id="`tabula-action-field-${field.name}`"
-                        :field="field"
-                        :values="tableState.actionModalValues.value"
-                        :disabled="tableState.pendingActionDialog.value.isBulkEdit && !isFieldChecked(field.name)"
-                        :error="tableState.actionModalErrors.value[field.name]?.[0]"
-                        variant="modal"
-                        @update:value="updateFieldValue(field.name, $event)"
-                        @blur="onFieldBlur(field.name)"
-                    />
+                    <div class="ms-auto flex items-center gap-2">
+                        <button
+                            type="button"
+                            class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3.5 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                            @click="tableState.closeActionDialog()"
+                        >
+                            {{
+                                tableState.pendingActionDialog.value.action.confirm?.cancel_label ??
+                                translate(tableState.schema.value, plugin.t, 'actions.cancel')
+                            }}
+                        </button>
+
+                        <button
+                            v-if="dryRunState.step === 'configure' && !dryRunConfig.live_preview"
+                            type="submit"
+                            data-tabula-dry-run-trigger
+                            :disabled="dryRunState.status === 'loading'"
+                            class="inline-flex min-h-9 items-center rounded-md bg-tabula-accent px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:opacity-60"
+                        >
+                            {{ dryRunPreviewTriggerLabel }}
+                        </button>
+
+                        <template v-else>
+                            <button
+                                v-if="dryRunState.status === 'idle' && !dryRunConfig.auto_preview"
+                                type="button"
+                                data-tabula-dry-run-trigger
+                                class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3.5 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                @click="tableState.requestActionDryRun()"
+                            >
+                                {{ dryRunPreviewTriggerLabel }}
+                            </button>
+
+                            <button
+                                v-else-if="
+                                    dryRunState.status === 'stale' &&
+                                    !dryRunConfig.live_preview &&
+                                    tableState.selectionDrift.value === null
+                                "
+                                type="button"
+                                data-tabula-dry-run-refresh
+                                class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3.5 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                @click="tableState.requestActionDryRun()"
+                            >
+                                {{ translate(tableState.schema.value, plugin.t, 'dry_run.refresh_preview') }}
+                            </button>
+
+                            <button
+                                type="submit"
+                                :disabled="!canConfirmDryRun"
+                                class="inline-flex min-h-9 items-center rounded-md px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                                :class="
+                                    tableState.pendingActionDialog.value.action.variant === 'danger'
+                                        ? 'bg-tabula-danger'
+                                        : 'bg-tabula-accent'
+                                "
+                            >
+                                {{ dryRunConfirmLabel }}
+                            </button>
+                        </template>
+                    </div>
                 </div>
 
-                <div class="flex items-center justify-end gap-2 pt-2">
+                <div v-else class="flex items-center justify-end gap-2 pt-2">
                     <button
                         type="button"
                         class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3.5 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"

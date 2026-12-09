@@ -16,11 +16,16 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
 use Tabula\AbstractTable;
+use Tabula\Actions\DryRun\ActionDryRunExecutor;
+use Tabula\Actions\DryRun\DryRunConfig;
+use Tabula\Actions\DryRun\DryRunTokenCodec;
 use Tabula\Components\ComponentInteractionResult;
 use Tabula\Components\ExpandableRow;
+use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Enums\ActionType;
 use Tabula\Enums\ExecutionMode;
 use Tabula\Events\TableActionExecuted;
+use Tabula\Exceptions\InvalidDryRunTokenException;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exceptions\InvalidUndoTokenException;
 use Tabula\Filters\Filter;
@@ -56,6 +61,7 @@ final class ActionExecutor
         private readonly TableRouteRegistry $routeRegistry,
         private readonly UndoTokenStore $undoStore,
         private readonly ActorResolver $actorResolver,
+        private readonly ?ActionDryRunExecutor $dryRunExecutor = null,
     ) {}
 
     public function executeRequest(AbstractTable $table, TableConfig $config, Request $request): Response
@@ -80,6 +86,11 @@ final class ActionExecutor
     }
 
     public function findAction(AbstractTable $table, string $actionKey, ?string $scope = null, ?Request $request = null): ?Action
+    {
+        return self::resolveAction($table, $actionKey, $scope, $request);
+    }
+
+    public static function resolveAction(AbstractTable $table, string $actionKey, ?string $scope = null, ?Request $request = null): ?Action
     {
         $config = $table->resolveConfig();
         $builder = TableBuilder::resolve($table, $config, $request ?? Request::create('/'));
@@ -311,16 +322,39 @@ final class ActionExecutor
 
         $selectAllMatching = (bool) $request->boolean('select_all_matching', false);
         $selectionConfig = $config->getSelectionConfig();
+        $verifiedToken = null;
 
-        if ($selectAllMatching) {
-            return $this->executeSelectAllMatchingBulk($table, $config, $selectionConfig, $action, $validatedInput, $request);
+        if ($action instanceof BulkAction && $action->hasDryRun()) {
+            $dryRunCheck = $this->verifyDryRunTokenBeforeTarget($table, $action, $validatedInput, $request);
+
+            if ($dryRunCheck instanceof Response) {
+                return $dryRunCheck;
+            }
+
+            $verifiedToken = $dryRunCheck;
         }
 
-        return $this->executeExplicitKeysBulk($table, $config, $selectionConfig, $action, $validatedInput, $request);
+        if ($selectAllMatching) {
+            return $this->executeSelectAllMatchingBulk($table, $config, $selectionConfig, $action, $validatedInput, $request, $verifiedToken);
+        }
+
+        return $this->executeExplicitKeysBulk($table, $config, $selectionConfig, $action, $validatedInput, $request, $verifiedToken);
     }
 
     /**
      * @param  array<string, mixed>  $validatedInput
+     * @param  array{
+     *     v: int,
+     *     iat: int,
+     *     exp: int,
+     *     eligible_count: int,
+     *     selection_hash: string,
+     *     input_hash: string,
+     *     state_hash: string,
+     *     can_execute: bool,
+     *     is_sampled: bool,
+     *     evaluation_mode: string,
+     * }|null  $verifiedToken
      */
     private function executeExplicitKeysBulk(
         AbstractTable $table,
@@ -329,6 +363,7 @@ final class ActionExecutor
         Action $action,
         array $validatedInput,
         Request $request,
+        ?array $verifiedToken = null,
     ): Response {
         $rawKeys = $request->input('keys', []);
 
@@ -364,6 +399,35 @@ final class ActionExecutor
         }
 
         $uniqueIds = array_values(array_unique($decodedIds));
+        $rowKeyCol = $config->getRowKey();
+        $verification = null;
+
+        if ($verifiedToken !== null && $action instanceof BulkAction && $action->hasDryRun()) {
+            $dryRunConfig = $action->getDryRunConfig();
+
+            if ($dryRunConfig !== null) {
+                $driftResponse = $this->verifyDryRunStateAndSelection(
+                    table: $table,
+                    config: $config,
+                    action: $action,
+                    dryRunConfig: $dryRunConfig,
+                    request: $request,
+                    validatedInput: $validatedInput,
+                    selectAllMatching: false,
+                    explicitIds: $uniqueIds,
+                    excludedIds: [],
+                    cohort: null,
+                    state: null,
+                    verifiedToken: $verifiedToken,
+                );
+
+                if ($driftResponse instanceof Response) {
+                    return $driftResponse;
+                }
+
+                $verification = $driftResponse;
+            }
+        }
 
         $query = $table->query();
 
@@ -371,75 +435,178 @@ final class ActionExecutor
             $query->withTrashed();
         }
 
-        $rowKeyCol = $config->getRowKey();
         $qualifiedKey = $query->getModel()->qualifyColumn($rowKeyCol);
+        $reusedVerifiedModels = $verification !== null && $verification['models'] instanceof EloquentCollection;
 
-        /** @var EloquentCollection<int, Model> $models */
-        $models = $query->whereIn($qualifiedKey, $uniqueIds)->get();
+        if ($reusedVerifiedModels) {
+            /** @var EloquentCollection<int, Model> $models */
+            $models = $verification['models'];
+        } else {
+            /** @var EloquentCollection<int, Model> $models */
+            $models = $this->loadExplicitExecutionModels($query, $qualifiedKey, $uniqueIds, $rowKeyCol);
 
-        if ($models->count() < count($uniqueIds)) {
-            return $this->notFoundResponse();
+            if ($models->count() < count($uniqueIds)) {
+                return $this->notFoundResponse();
+            }
         }
 
-        $table->authorizeMany($models, $request);
-
+        $skipsIneligible = $action instanceof BulkAction && $action->skipsIneligible();
         $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
-        $unselectableKeys = [];
-        $ineligibleKeys = [];
 
-        foreach ($models as $model) {
-            $encoded = null;
+        if ($reusedVerifiedModels) {
+            if ($skipsIneligible) {
+                $verifiedEligibleIds = $verification['eligible_ids'] ?? [];
+                $eligibleLookup = [];
 
-            if ($selectionConfig !== null && ! $selectionConfig->isRowSelectable($model, $request)) {
-                $encoded = $context->encodeRowKey($model);
-                $unselectableKeys[] = $encoded;
-            }
+                foreach ($verifiedEligibleIds as $eligibleId) {
+                    $eligibleLookup['k:'.(string) $eligibleId] = true;
+                }
 
-            if (! $action->isRowEligible($model, $request)) {
-                $encoded ??= $context->encodeRowKey($model);
-                $ineligibleKeys[] = $encoded;
-            }
-
-            if (! PolicyResolver::authorizeAction($action, $table, $config, $request, $model)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
-            }
-        }
-
-        if ($unselectableKeys !== []) {
-            throw ValidationException::withMessages([
-                'keys' => ['Selection contains rows that cannot be selected: '.implode(', ', $unselectableKeys)],
-            ]);
-        }
-
-        if ($ineligibleKeys !== []) {
-            throw ValidationException::withMessages([
-                'keys' => ['Selection contains rows ineligible for this action: '.implode(', ', $ineligibleKeys)],
-            ]);
-        }
-
-        $firstModel = $models->first();
-
-        if ($firstModel instanceof Model) {
-            if ($selectionConfig !== null && $selectionConfig->hasCohortConstraint()) {
-                $expectedCohort = $selectionConfig->resolveCohort($firstModel);
+                $eligibleModels = [];
 
                 foreach ($models as $model) {
-                    if ($selectionConfig->resolveCohort($model) !== $expectedCohort) {
-                        throw ValidationException::withMessages([
-                            'keys' => [$selectionConfig->getMatchReason() ?? 'Selected rows must belong to the same cohort.'],
-                        ]);
+                    $rawId = data_get($model, $rowKeyCol);
+                    $idKey = 'k:'.(is_int($rawId) || is_string($rawId) ? (string) $rawId : (string) $rawId);
+
+                    if (isset($eligibleLookup[$idKey])) {
+                        $eligibleModels[] = $model;
                     }
+                }
+
+                if ($eligibleModels === []) {
+                    $noEligibleMsg = trans('tabula::tabula.dry_run.errors.no_eligible_rows');
+
+                    return response()->json([
+                        'message' => $noEligibleMsg,
+                        'code' => 'no_eligible_rows',
+                        'errors' => [
+                            'keys' => [$noEligibleMsg],
+                        ],
+                    ], 422);
+                }
+
+                $models = $query->getModel()->newCollection($eligibleModels);
+                $uniqueIds = array_values($verifiedEligibleIds);
+            }
+        } elseif ($skipsIneligible) {
+            $explicitState = new TableQueryState(timezone: $config->resolveTimezone($request));
+            $queryContext = self::buildQueryContext($table, $config, $explicitState, $request);
+            $table->afterPaginate($models, $queryContext);
+            $table->authorizeMany($models, $request);
+
+            $dryRunExecutor = $this->resolveDryRunExecutor();
+            $dryRunConfig = $action->getDryRunConfig();
+            $skippedBuckets = [];
+            $skippedCount = 0;
+            $unauthorizedCount = 0;
+            $eligibleIds = [];
+            $eligibleModels = [];
+            $sampleModels = [];
+            $expectedSelectionCohort = null;
+            $expectedActionCohort = null;
+
+            $dryRunExecutor->classifyChunk(
+                chunk: $models,
+                table: $table,
+                config: $config,
+                selectionConfig: $selectionConfig,
+                action: $action,
+                dryRunConfig: $dryRunConfig,
+                validatedInput: $validatedInput,
+                request: $request,
+                selectAllMatching: false,
+                targetCohort: null,
+                rowKey: $rowKeyCol,
+                skippedBuckets: $skippedBuckets,
+                skippedCount: $skippedCount,
+                unauthorizedCount: $unauthorizedCount,
+                eligibleIds: $eligibleIds,
+                eligibleModels: $eligibleModels,
+                sampleModels: $sampleModels,
+                sampleLimit: 0,
+                expectedSelectionCohort: $expectedSelectionCohort,
+                expectedActionCohort: $expectedActionCohort,
+                collectModels: true,
+            );
+
+            if ($eligibleModels === []) {
+                if ($unauthorizedCount === $models->count()) {
+                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                }
+
+                $noEligibleMsg = trans('tabula::tabula.dry_run.errors.no_eligible_rows');
+
+                return response()->json([
+                    'message' => $noEligibleMsg,
+                    'code' => 'no_eligible_rows',
+                    'errors' => [
+                        'keys' => [$noEligibleMsg],
+                    ],
+                ], 422);
+            }
+
+            $models = $query->getModel()->newCollection($eligibleModels);
+            $uniqueIds = $eligibleIds;
+        } else {
+            $table->authorizeMany($models, $request);
+
+            $unselectableKeys = [];
+            $ineligibleKeys = [];
+
+            foreach ($models as $model) {
+                $encoded = null;
+
+                if ($selectionConfig !== null && ! $selectionConfig->isRowSelectable($model, $request)) {
+                    $encoded = $context->encodeRowKey($model);
+                    $unselectableKeys[] = $encoded;
+                }
+
+                if (! $action->isRowEligible($model, $request)) {
+                    $encoded ??= $context->encodeRowKey($model);
+                    $ineligibleKeys[] = $encoded;
+                }
+
+                if (! PolicyResolver::authorizeAction($action, $table, $config, $request, $model)) {
+                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
                 }
             }
 
-            if ($action->hasCohortConstraint()) {
-                $expectedActionCohort = $action->resolveCohort($firstModel);
+            if ($unselectableKeys !== []) {
+                throw ValidationException::withMessages([
+                    'keys' => ['Selection contains rows that cannot be selected: '.implode(', ', $unselectableKeys)],
+                ]);
+            }
 
-                foreach ($models as $model) {
-                    if ($action->resolveCohort($model) !== $expectedActionCohort) {
-                        throw ValidationException::withMessages([
-                            'keys' => [$action->getMatchReason() ?? 'Selected rows must satisfy this action\'s cohort constraint.'],
-                        ]);
+            if ($ineligibleKeys !== []) {
+                throw ValidationException::withMessages([
+                    'keys' => ['Selection contains rows ineligible for this action: '.implode(', ', $ineligibleKeys)],
+                ]);
+            }
+
+            $firstModel = $models->first();
+
+            if ($firstModel instanceof Model) {
+                if ($selectionConfig !== null && $selectionConfig->hasCohortConstraint()) {
+                    $expectedCohort = $selectionConfig->resolveCohort($firstModel);
+
+                    foreach ($models as $model) {
+                        if ($selectionConfig->resolveCohort($model) !== $expectedCohort) {
+                            throw ValidationException::withMessages([
+                                'keys' => [$selectionConfig->getMatchReason() ?? 'Selected rows must belong to the same cohort.'],
+                            ]);
+                        }
+                    }
+                }
+
+                if ($action->hasCohortConstraint()) {
+                    $expectedActionCohort = $action->resolveCohort($firstModel);
+
+                    foreach ($models as $model) {
+                        if ($action->resolveCohort($model) !== $expectedActionCohort) {
+                            throw ValidationException::withMessages([
+                                'keys' => [$action->getMatchReason() ?? 'Selected rows must satisfy this action\'s cohort constraint.'],
+                            ]);
+                        }
                     }
                 }
             }
@@ -528,6 +695,18 @@ final class ActionExecutor
 
     /**
      * @param  array<string, mixed>  $validatedInput
+     * @param  array{
+     *     v: int,
+     *     iat: int,
+     *     exp: int,
+     *     eligible_count: int,
+     *     selection_hash: string,
+     *     input_hash: string,
+     *     state_hash: string,
+     *     can_execute: bool,
+     *     is_sampled: bool,
+     *     evaluation_mode: string,
+     * }|null  $verifiedToken
      */
     private function executeSelectAllMatchingBulk(
         AbstractTable $table,
@@ -536,6 +715,7 @@ final class ActionExecutor
         Action $action,
         array $validatedInput,
         Request $request,
+        ?array $verifiedToken = null,
     ): Response {
         $allowAllMatching = $config->allowsSelectAllMatching()
             && ($selectionConfig === null || $selectionConfig->getAllowSelectAllMatching() !== false);
@@ -587,7 +767,9 @@ final class ActionExecutor
             ]);
         }
 
-        $this->assertValidCohortKeys($selectionConfig, $action, is_array($cohort) ? $cohort : null);
+        $normalizedCohort = is_array($cohort) ? $cohort : null;
+        $uniqueExcludedIds = array_values(array_unique($excludedIds));
+        $this->assertValidCohortKeys($selectionConfig, $action, $normalizedCohort);
 
         $queryContext = $this->buildActionQueryContext($table, $config, $state, $request);
         $query = $this->buildBulkTargetQuery(
@@ -598,69 +780,117 @@ final class ActionExecutor
             action: $action,
             selectAllMatching: true,
             rawIds: [],
-            excludedIds: array_values(array_unique($excludedIds)),
-            cohort: is_array($cohort) ? $cohort : null,
+            excludedIds: $uniqueExcludedIds,
+            cohort: $normalizedCohort,
+            forceWriteConnection: true,
         );
 
         $rowKey = $config->getRowKey();
         $qualifiedKey = $query->getModel()->qualifyColumn($rowKey);
-
-        $needsRowFiltering = ($selectionConfig !== null && ($selectionConfig->hasSelectablePredicate() || $selectionConfig->hasClosureCohort()))
-            || $action->hasEligiblePredicate()
-            || $action->hasClosureCohort();
-
         $eligibleIds = null;
+        $actualCount = null;
 
-        if ($needsRowFiltering) {
-            $eligibleIds = [];
-            (clone $query)->chunkById(max(1, $action->getChunkSize()), function (EloquentCollection $chunk) use (
-                $table,
-                $config,
-                $request,
-                $selectionConfig,
-                $action,
-                $cohort,
-                $rowKey,
-                &$eligibleIds,
-            ): void {
-                $filtered = $this->filterEligibleChunk(
-                    chunk: $chunk,
-                    request: $request,
-                    selectionConfig: $selectionConfig,
-                    action: $action,
-                    targetCohort: is_array($cohort) ? $cohort : null,
+        if ($verifiedToken !== null && $action instanceof BulkAction && $action->hasDryRun()) {
+            $dryRunConfig = $action->getDryRunConfig();
+
+            if ($dryRunConfig !== null) {
+                $verification = $this->verifyDryRunStateAndSelection(
                     table: $table,
                     config: $config,
+                    action: $action,
+                    dryRunConfig: $dryRunConfig,
+                    request: $request,
+                    validatedInput: $validatedInput,
+                    selectAllMatching: true,
+                    explicitIds: [],
+                    excludedIds: $uniqueExcludedIds,
+                    cohort: $normalizedCohort,
+                    state: $state,
+                    verifiedToken: $verifiedToken,
                 );
 
-                foreach ($filtered as $model) {
-                    $eligibleIds[] = $model->getAttribute($rowKey);
+                if ($verification instanceof Response) {
+                    return $verification;
                 }
-            }, $qualifiedKey, $rowKey);
 
-            $actualCount = count($eligibleIds);
-        } else {
-            $actualCount = (int) (clone $query)->toBase()->getCountForPagination();
+                if (! $verification['is_sampled']) {
+                    $eligibleIds = $verification['eligible_ids'];
+                    $actualCount = $verification['eligible_count'];
+                } else {
+                    // Capped dry-run previews execute across the full uncapped matching set.
+                    $eligibleIds = $this->resolveDryRunExecutor()->collectAllEligibleIds(
+                        table: $table,
+                        config: $config,
+                        action: $action,
+                        dryRunConfig: $dryRunConfig,
+                        request: $request,
+                        validatedInput: $validatedInput,
+                        excludedIds: $uniqueExcludedIds,
+                        cohort: $normalizedCohort,
+                        state: $state,
+                        useReadConnection: false,
+                    );
+                    $actualCount = count($eligibleIds);
+                }
+            }
         }
 
-        if ($request->has('expected_count') && $request->input('expected_count') !== null) {
-            $rawExpected = $request->input('expected_count');
+        if ($actualCount === null) {
+            $needsRowFiltering = ($selectionConfig !== null && ($selectionConfig->hasSelectablePredicate() || $selectionConfig->hasClosureCohort()))
+                || $action->hasEligiblePredicate()
+                || $action->hasClosureCohort();
 
-            if (! is_int($rawExpected) && (! is_string($rawExpected) || filter_var($rawExpected, FILTER_VALIDATE_INT) === false)) {
-                throw ValidationException::withMessages([
-                    'expected_count' => ['The expected count must be an integer.'],
-                ]);
+            if ($needsRowFiltering) {
+                $eligibleIds = [];
+                (clone $query)->chunkById(max(1, $action->getChunkSize()), function (EloquentCollection $chunk) use (
+                    $table,
+                    $config,
+                    $request,
+                    $selectionConfig,
+                    $action,
+                    $normalizedCohort,
+                    $rowKey,
+                    &$eligibleIds,
+                ): void {
+                    $filtered = $this->filterEligibleChunk(
+                        chunk: $chunk,
+                        request: $request,
+                        selectionConfig: $selectionConfig,
+                        action: $action,
+                        targetCohort: $normalizedCohort,
+                        table: $table,
+                        config: $config,
+                    );
+
+                    foreach ($filtered as $model) {
+                        $eligibleIds[] = $model->getAttribute($rowKey);
+                    }
+                }, $qualifiedKey, $rowKey);
+
+                $actualCount = count($eligibleIds);
+            } else {
+                $actualCount = (int) (clone $query)->toBase()->getCountForPagination();
             }
 
-            $expectedCount = (int) $rawExpected;
+            if ($request->has('expected_count') && $request->input('expected_count') !== null) {
+                $rawExpected = $request->input('expected_count');
 
-            if ($expectedCount !== $actualCount) {
-                return response()->json([
-                    'message' => trans('tabula::tabula.errors.selection_drift'),
-                    'code' => 'selection_drift',
-                    'expected_count' => $expectedCount,
-                    'actual_count' => $actualCount,
-                ], 409);
+                if (! is_int($rawExpected) && (! is_string($rawExpected) || filter_var($rawExpected, FILTER_VALIDATE_INT) === false)) {
+                    throw ValidationException::withMessages([
+                        'expected_count' => ['The expected count must be an integer.'],
+                    ]);
+                }
+
+                $expectedCount = (int) $rawExpected;
+
+                if ($expectedCount !== $actualCount) {
+                    return response()->json([
+                        'message' => trans('tabula::tabula.errors.selection_drift'),
+                        'code' => 'selection_drift',
+                        'expected_count' => $expectedCount,
+                        'actual_count' => $actualCount,
+                    ], 409);
+                }
             }
         }
 
@@ -925,6 +1155,39 @@ final class ActionExecutor
         array $rawIds,
         array $excludedIds,
         ?array $cohort,
+        bool $forceWriteConnection = false,
+    ): Builder {
+        return self::buildTargetQuery(
+            table: $table,
+            config: $config,
+            queryContext: $queryContext,
+            engine: $engine,
+            action: $action,
+            selectAllMatching: $selectAllMatching,
+            rawIds: $rawIds,
+            excludedIds: $excludedIds,
+            cohort: $cohort,
+            forceWriteConnection: $forceWriteConnection,
+        );
+    }
+
+    /**
+     * @param  list<string|int>  $rawIds
+     * @param  list<string|int>  $excludedIds
+     * @param  array<string, mixed>|null  $cohort
+     * @return Builder<Model>
+     */
+    public static function buildTargetQuery(
+        AbstractTable $table,
+        TableConfig $config,
+        TableQueryContext $queryContext,
+        TableQueryEngine $engine,
+        ?Action $action,
+        bool $selectAllMatching,
+        array $rawIds,
+        array $excludedIds,
+        ?array $cohort,
+        bool $forceWriteConnection = false,
     ): Builder {
         $rowKey = $config->getRowKey();
 
@@ -941,10 +1204,17 @@ final class ActionExecutor
                 return $query->whereRaw('1 = 0');
             }
 
+            if (count($rawIds) > 500 && self::allIntegers($rawIds)) {
+                /** @var list<int> $intIds */
+                $intIds = $rawIds;
+
+                return $query->whereIntegerInRaw($qualifiedKey, $intIds);
+            }
+
             return $query->whereIn($qualifiedKey, $rawIds);
         }
 
-        $query = $engine->buildScopedQuery($queryContext, forListing: false);
+        $query = $engine->buildScopedQuery($queryContext, forListing: false, forceWriteConnection: $forceWriteConnection);
 
         if ($action !== null && $action->includesTrashed() && $query->hasMacro('withTrashed')) {
             $query->withTrashed();
@@ -1039,6 +1309,15 @@ final class ActionExecutor
         TableQueryState $state,
         Request $request,
     ): TableQueryContext {
+        return self::buildQueryContext($table, $config, $state, $request);
+    }
+
+    public static function buildQueryContext(
+        AbstractTable $table,
+        TableConfig $config,
+        TableQueryState $state,
+        Request $request,
+    ): TableQueryContext {
         $builder = TableBuilder::resolve($table, $config, $request);
         $visibleColumns = [];
 
@@ -1068,6 +1347,14 @@ final class ActionExecutor
      * @param  array<string, mixed>|null  $cohort
      */
     public function assertValidCohortKeys(?SelectionConfig $selectionConfig, ?Action $action, ?array $cohort): void
+    {
+        self::validateCohortKeys($selectionConfig, $action, $cohort);
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $cohort
+     */
+    public static function validateCohortKeys(?SelectionConfig $selectionConfig, ?Action $action, ?array $cohort): void
     {
         if ($cohort === null || $cohort === []) {
             return;
@@ -1208,11 +1495,266 @@ final class ActionExecutor
 
     private function shouldQueueBulk(Action $action, int $rowCount): bool
     {
+        return self::shouldQueue($action, $rowCount);
+    }
+
+    public static function shouldQueue(Action $action, int $rowCount): bool
+    {
         return match ($action->getExecutionMode()) {
             ExecutionMode::Queued => true,
             ExecutionMode::Auto => $rowCount > $action->getQueueThreshold(),
             ExecutionMode::Sync => false,
         };
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $validatedInput
+     * @return array{
+     *     v: int,
+     *     iat: int,
+     *     exp: int,
+     *     eligible_count: int,
+     *     selection_hash: string,
+     *     input_hash: string,
+     *     state_hash: string,
+     *     can_execute: bool,
+     *     is_sampled: bool,
+     *     evaluation_mode: string,
+     * }|JsonResponse|null
+     */
+    private function verifyDryRunTokenBeforeTarget(
+        AbstractTable $table,
+        BulkAction $action,
+        array $validatedInput,
+        Request $request,
+    ): array|JsonResponse|null {
+        $rawToken = $request->input('impact_token');
+        $impactToken = is_string($rawToken) ? trim($rawToken) : '';
+
+        if ($impactToken === '') {
+            if ($action->getDryRunConfig()?->requiresPreview() === true) {
+                $message = trans('tabula::tabula.dry_run.errors.preview_required');
+
+                return response()->json([
+                    'message' => $message,
+                    'code' => 'preview_required',
+                    'errors' => [
+                        'impact_token' => [$message],
+                    ],
+                ], 422);
+            }
+
+            return null;
+        }
+
+        $dryRunExecutor = $this->resolveDryRunExecutor();
+        $scopeMeta = $dryRunExecutor->resolveTokenScope($table, $request);
+
+        try {
+            $token = $dryRunExecutor->decodeImpactToken($impactToken, $scopeMeta, $action->getKey());
+        } catch (InvalidDryRunTokenException $e) {
+            if ($e->httpStatus === 409) {
+                $expectedCount = (int) ($e->tokenPayload['eligible_count'] ?? 0);
+
+                return response()->json([
+                    'message' => $e->getMessage(),
+                    'code' => 'preview_expired',
+                    'expected_count' => $expectedCount,
+                    'actual_count' => $expectedCount,
+                    'drift_reason' => 'preview_expired',
+                    'preview_required' => true,
+                ], 409);
+            }
+
+            return response()->json([
+                'message' => trans('tabula::tabula.dry_run.errors.invalid_impact_token'),
+                'code' => 'invalid_impact_token',
+            ], 403);
+        }
+
+        if ($token['can_execute'] === false) {
+            $message = trans('tabula::tabula.dry_run.errors.preview_blocked');
+
+            return response()->json([
+                'message' => $message,
+                'code' => 'preview_blocked',
+                'errors' => [
+                    'impact_token' => [$message],
+                ],
+            ], 422);
+        }
+
+        $currentInputHash = $dryRunExecutor->computeInputHash($validatedInput);
+
+        if (! hash_equals($token['input_hash'], $currentInputHash)) {
+            $expectedCount = (int) $token['eligible_count'];
+
+            return response()->json([
+                'message' => trans('tabula::tabula.dry_run.errors.preview_stale'),
+                'code' => 'preview_stale',
+                'expected_count' => $expectedCount,
+                'actual_count' => $expectedCount,
+                'drift_reason' => 'input_changed',
+                'preview_required' => true,
+            ], 409);
+        }
+
+        return $token;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $validatedInput
+     * @param  list<int|string>  $explicitIds
+     * @param  list<int|string>  $excludedIds
+     * @param  array<string, mixed>|null  $cohort
+     * @param  array{
+     *     v: int,
+     *     iat: int,
+     *     exp: int,
+     *     eligible_count: int,
+     *     selection_hash: string,
+     *     input_hash: string,
+     *     state_hash: string,
+     *     can_execute: bool,
+     *     is_sampled: bool,
+     *     evaluation_mode: string,
+     * }  $verifiedToken
+     * @return array{
+     *     eligible_count: int,
+     *     state_hash: string,
+     *     is_sampled: bool,
+     *     eligible_ids: list<int|string>|null,
+     *     models: EloquentCollection<int, Model>|null,
+     * }|JsonResponse
+     */
+    private function verifyDryRunStateAndSelection(
+        AbstractTable $table,
+        TableConfig $config,
+        BulkAction $action,
+        DryRunConfig $dryRunConfig,
+        Request $request,
+        array $validatedInput,
+        bool $selectAllMatching,
+        array $explicitIds,
+        array $excludedIds,
+        ?array $cohort,
+        ?TableQueryState $state,
+        array $verifiedToken,
+    ): array|JsonResponse {
+        $dryRunExecutor = $this->resolveDryRunExecutor();
+        $currentSelectionHash = $dryRunExecutor->computeSelectionHash(
+            actionKey: $action->getKey(),
+            selectAllMatching: $selectAllMatching,
+            explicitIds: $explicitIds,
+            excludedIds: $excludedIds,
+            cohort: $cohort,
+            state: $state,
+        );
+
+        $verification = $dryRunExecutor->computeCommitVerification(
+            table: $table,
+            config: $config,
+            action: $action,
+            dryRunConfig: $dryRunConfig,
+            request: $request,
+            validatedInput: $validatedInput,
+            selectAllMatching: $selectAllMatching,
+            explicitIds: $explicitIds,
+            excludedIds: $excludedIds,
+            cohort: $cohort,
+            state: $state,
+            useReadConnection: false,
+        );
+
+        if ($verification instanceof JsonResponse) {
+            return $verification;
+        }
+
+        $expectedCount = (int) $verifiedToken['eligible_count'];
+        $actualCount = (int) $verification['eligible_count'];
+
+        if (! hash_equals($verifiedToken['selection_hash'], $currentSelectionHash)) {
+            return response()->json([
+                'message' => trans('tabula::tabula.errors.selection_drift'),
+                'code' => 'selection_drift',
+                'expected_count' => $expectedCount,
+                'actual_count' => $actualCount,
+                'drift_reason' => 'selection_changed',
+                'preview_required' => true,
+            ], 409);
+        }
+
+        if ($actualCount !== $expectedCount) {
+            return response()->json([
+                'message' => trans('tabula::tabula.errors.selection_drift'),
+                'code' => 'selection_drift',
+                'expected_count' => $expectedCount,
+                'actual_count' => $actualCount,
+                'drift_reason' => 'count_changed',
+                'preview_required' => true,
+            ], 409);
+        }
+
+        if (! hash_equals($verifiedToken['state_hash'], $verification['state_hash'])) {
+            return response()->json([
+                'message' => trans('tabula::tabula.errors.selection_drift'),
+                'code' => 'selection_drift',
+                'expected_count' => $expectedCount,
+                'actual_count' => $actualCount,
+                'drift_reason' => 'state_changed',
+                'preview_required' => true,
+            ], 409);
+        }
+
+        return $verification;
+    }
+
+    /**
+     * @param  Builder<Model>  $query
+     * @param  list<int|string>  $uniqueIds
+     * @return EloquentCollection<int, Model>
+     */
+    private function loadExplicitExecutionModels(Builder $query, string $qualifiedKey, array $uniqueIds, string $rowKey): EloquentCollection
+    {
+        return ActionDryRunExecutor::loadOrderedExplicitModels($query, $qualifiedKey, $uniqueIds, $rowKey);
+    }
+
+    /**
+     * @param  list<int|string>  $values
+     */
+    private static function allIntegers(array $values): bool
+    {
+        foreach ($values as $value) {
+            if (! is_int($value)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function resolveDryRunExecutor(): ActionDryRunExecutor
+    {
+        if ($this->dryRunExecutor !== null) {
+            return $this->dryRunExecutor;
+        }
+
+        $container = Container::getInstance();
+
+        if ($container->bound(ActionDryRunExecutor::class)) {
+            return $container->make(ActionDryRunExecutor::class);
+        }
+
+        return new ActionDryRunExecutor(
+            rowKeyEncoders: $this->rowKeyEncoders,
+            validator: $this->validator,
+            engine: $this->engine,
+            tokenCodec: $container->make(DryRunTokenCodec::class),
+            actorResolver: $this->actorResolver,
+            preferenceManager: $container->make(PreferenceManager::class),
+        );
     }
 
     private function runTransactional(bool $transactional, callable $callback, ?string $connectionName = null): mixed

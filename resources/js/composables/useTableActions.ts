@@ -19,10 +19,12 @@ import {
     stripErrorKeyPrefix,
 } from '../utils/actionFields'
 import { copyTextToClipboard } from '../utils/clipboard'
+import { isAbortError } from '../utils/http'
 import { toNonPaginatedQueryState } from '../utils/queryState'
 import { isSameOriginSafeUrl, sanitizeSafeUrl } from '../utils/url'
 import { useStatusPoller } from './useStatusPoller'
 import type {
+    ActionDryRunState,
     ActionToastItem,
     ActionToastTone,
     FrontendActionEvent,
@@ -44,6 +46,8 @@ import type {
     ActionExecutionResponse,
     ActionResult,
     BulkActionBatchStatus,
+    BulkActionDryRunPayload,
+    BulkActionDryRunResponse,
     BulkActionQueuedResponse,
     CreateRowResponse,
     PaginationMeta,
@@ -182,6 +186,9 @@ export interface UseTableActionsReturn<
     isSubmittingAction: ComputedRef<boolean>
     isLoadingActionProps: ComputedRef<boolean>
     selectionDrift: Readonly<Ref<SelectionDriftConflict | null>>
+    actionDryRun: Readonly<Ref<ActionDryRunState | null>>
+    requestActionDryRun: () => Promise<BulkActionDryRunResponse | null>
+    editActionDryRunInputs: () => void
     submitActionDialog: (acceptDrift?: boolean) => Promise<void>
     validateActionField: (fieldName: string) => Promise<boolean>
     closeActionDialog: () => void
@@ -245,7 +252,28 @@ export function useTableActions<
     const isSubmittingAction = shallowRef(false)
     const isLoadingActionProps = shallowRef(false)
     const selectionDrift = shallowRef<SelectionDriftConflict | null>(null)
+    const actionDryRun = shallowRef<ActionDryRunState | null>(null)
     let actionPropsSeq = 0
+    let dryRunSeq = 0
+    let dryRunAbortController: AbortController | null = null
+    let livePreviewDebounceTimer: ReturnType<typeof setTimeout> | undefined
+    let lastDryRunInputSnapshot: string | null = null
+
+    function clearLivePreviewDebounceTimer(): void {
+        if (livePreviewDebounceTimer !== undefined) {
+            clearTimeout(livePreviewDebounceTimer)
+            livePreviewDebounceTimer = undefined
+        }
+    }
+
+    function cancelInflightDryRun(): void {
+        clearLivePreviewDebounceTimer()
+        dryRunSeq++
+        if (dryRunAbortController !== null) {
+            dryRunAbortController.abort()
+            dryRunAbortController = null
+        }
+    }
 
     const managedModal = shallowRef<ManagedModalState<TCells> | null>(null)
     let managedModalSeq = 0
@@ -296,6 +324,7 @@ export function useTableActions<
         clearUndoTicker()
         clearActionToastTimers()
         clearPrintIframes()
+        cancelInflightDryRun()
         summarySeq++
         actionPropsSeq++
         managedModalSeq++
@@ -874,9 +903,11 @@ export function useTableActions<
             return `Maximum ${action.max_records} records allowed.`
         }
 
-        for (const row of selectedRowsOnPage.value) {
-            if (row._bulk_actions !== undefined && !row._bulk_actions.includes(action.key)) {
-                return 'Some selected rows are ineligible for this action.'
+        if (action.dry_run?.skip_ineligible !== true) {
+            for (const row of selectedRowsOnPage.value) {
+                if (row._bulk_actions !== undefined && !row._bulk_actions.includes(action.key)) {
+                    return 'Some selected rows are ineligible for this action.'
+                }
             }
         }
 
@@ -1484,6 +1515,26 @@ export function useTableActions<
         return input
     }
 
+    function buildDryRunPayload(
+        action: ActionSchema,
+        input: Record<string, unknown>,
+    ): BulkActionDryRunPayload {
+        return {
+            scope: 'bulk',
+            action: action.key,
+            select_all_matching: selectAllMatching.value,
+            keys: selectAllMatching.value ? [] : selectedKeys.value,
+            excluded_keys: selectAllMatching.value ? excludedKeys.value : [],
+            ...(selectAllMatching.value
+                ? { query: toNonPaginatedQueryState(options.queryState.value) }
+                : {}),
+            ...(activeSelectionCohort.value !== null
+                ? { cohort: activeSelectionCohort.value }
+                : {}),
+            input,
+        }
+    }
+
     function buildActionPayload(
         action: ActionSchema,
         scope: 'table' | 'row' | 'detail' | 'bulk',
@@ -1507,21 +1558,36 @@ export function useTableActions<
             }
         }
 
+        const activeDryRun = actionDryRun.value
+        const impactToken =
+            action.dry_run?.enabled === true &&
+            activeDryRun?.status === 'ready' &&
+            activeDryRun.result?.impact_token
+                ? activeDryRun.result.impact_token
+                : undefined
+
         return {
             scope: 'bulk',
             action: action.key,
             select_all_matching: selectAllMatching.value,
             keys: selectAllMatching.value ? [] : selectedKeys.value,
             excluded_keys: selectAllMatching.value ? excludedKeys.value : [],
-            ...(selectAllMatching.value
+            ...(impactToken !== undefined
                 ? {
-                      expected_count:
-                          acceptDrift && selectionDrift.value !== null
-                              ? selectionDrift.value.actual_count
-                              : selectedCount.value,
-                      query: toNonPaginatedQueryState(options.queryState.value),
+                      impact_token: impactToken,
+                      ...(selectAllMatching.value
+                          ? { query: toNonPaginatedQueryState(options.queryState.value) }
+                          : {}),
                   }
-                : {}),
+                : selectAllMatching.value
+                  ? {
+                        expected_count:
+                            acceptDrift && selectionDrift.value !== null
+                                ? selectionDrift.value.actual_count
+                                : selectedCount.value,
+                        query: toNonPaginatedQueryState(options.queryState.value),
+                    }
+                  : {}),
             ...(activeSelectionCohort.value !== null
                 ? { cohort: activeSelectionCohort.value }
                 : {}),
@@ -1546,13 +1612,186 @@ export function useTableActions<
         return normalized
     }
 
+    async function requestActionDryRun(): Promise<BulkActionDryRunResponse | null> {
+        const dialog = pendingActionDialog.value
+        if (!dialog || dialog.scope !== 'bulk' || dialog.action.dry_run?.enabled !== true) {
+            return null
+        }
+
+        cancelInflightDryRun()
+        const seq = ++dryRunSeq
+        const currentStep = actionDryRun.value?.step ?? 'preview'
+        const previewEndpoint = options.endpoints.value.action_preview
+
+        if (!previewEndpoint) {
+            actionDryRun.value = {
+                step: currentStep,
+                status: 'error',
+                result: null,
+                error: 'Action preview endpoint is not configured.',
+            }
+            return null
+        }
+
+        if (typeof options.transport.previewAction !== 'function') {
+            actionDryRun.value = {
+                step: currentStep,
+                status: 'error',
+                result: null,
+                error: 'Table transport does not support action preview.',
+            }
+            return null
+        }
+
+        const controller = new AbortController()
+        dryRunAbortController = controller
+
+        const input = buildActionInput(
+            dialog.action,
+            dialog.isBulkEdit,
+            actionModalValues.value,
+            actionModalCheckedFields.value,
+        )
+        lastDryRunInputSnapshot = JSON.stringify(input)
+
+        selectionDrift.value = null
+        actionModalErrors.value = {}
+        actionDryRun.value = {
+            step: currentStep,
+            status: 'loading',
+            result: actionDryRun.value?.result ?? null,
+            error: null,
+        }
+
+        try {
+            const result = await options.transport.previewAction(
+                previewEndpoint,
+                buildDryRunPayload(dialog.action, input),
+                { signal: controller.signal },
+            )
+
+            if (seq !== dryRunSeq || controller.signal.aborted) {
+                return null
+            }
+
+            actionDryRun.value = {
+                step: 'preview',
+                status: 'ready',
+                result,
+                error: null,
+            }
+            return result
+        } catch (err) {
+            if (seq !== dryRunSeq || controller.signal.aborted || isAbortError(err)) {
+                return null
+            }
+
+            if (err instanceof TableHttpError && err.status === 422) {
+                const normalized = normalizeActionErrors(err.errors, dialog.isBulkEdit)
+                if (Object.keys(normalized).length === 0 && err.message) {
+                    normalized['_form'] = [err.message]
+                }
+                actionModalErrors.value = normalized
+                actionDryRun.value = {
+                    step: currentStep,
+                    status: 'error',
+                    result: actionDryRun.value?.result ?? null,
+                    error: err.message,
+                }
+                return null
+            }
+
+            const errorObj = err instanceof Error ? err : new Error(String(err))
+            actionDryRun.value = {
+                step: currentStep,
+                status: 'error',
+                result: null,
+                error: errorObj.message,
+            }
+            options.onError?.(errorObj)
+            return null
+        } finally {
+            if (dryRunAbortController === controller) {
+                dryRunAbortController = null
+            }
+        }
+    }
+
+    function editActionDryRunInputs(): void {
+        const dialog = pendingActionDialog.value
+        if (!dialog || dialog.scope !== 'bulk' || dialog.action.dry_run?.enabled !== true) {
+            return
+        }
+        cancelInflightDryRun()
+        selectionDrift.value = null
+        actionModalErrors.value = {}
+        actionDryRun.value = {
+            step: 'configure',
+            status: 'stale',
+            result: actionDryRun.value?.result ?? null,
+            error: null,
+        }
+    }
+
+    watch(
+        [actionModalValues, actionModalCheckedFields],
+        () => {
+            const dialog = pendingActionDialog.value
+            const dryRunCfg = dialog?.scope === 'bulk' ? dialog.action.dry_run : null
+            if (!dialog || !dryRunCfg || dryRunCfg.enabled !== true) {
+                return
+            }
+
+            const input = buildActionInput(
+                dialog.action,
+                dialog.isBulkEdit,
+                actionModalValues.value,
+                actionModalCheckedFields.value,
+            )
+            const snapshot = JSON.stringify(input)
+            if (snapshot === lastDryRunInputSnapshot) {
+                return
+            }
+            lastDryRunInputSnapshot = snapshot
+
+            if (dryRunCfg.live_preview) {
+                cancelInflightDryRun()
+                if (actionDryRun.value !== null) {
+                    actionDryRun.value = {
+                        ...actionDryRun.value,
+                        step: 'preview',
+                        status: 'stale',
+                        error: null,
+                    }
+                }
+                const debounceMs = Math.max(0, dryRunCfg.live_preview_debounce_ms ?? 300)
+                livePreviewDebounceTimer = setTimeout(() => {
+                    livePreviewDebounceTimer = undefined
+                    void requestActionDryRun()
+                }, debounceMs)
+                return
+            }
+
+            if (actionDryRun.value?.status === 'ready') {
+                actionDryRun.value = {
+                    ...actionDryRun.value,
+                    status: 'stale',
+                }
+            }
+        },
+        { deep: true },
+    )
+
     function closeActionDialog(): void {
         actionPropsSeq++
+        cancelInflightDryRun()
         pendingActionDialog.value = null
         actionModalValues.value = {}
         actionModalCheckedFields.value = {}
         actionModalErrors.value = {}
         selectionDrift.value = null
+        actionDryRun.value = null
+        lastDryRunInputSnapshot = null
         isLoadingActionProps.value = false
     }
 
@@ -1599,13 +1838,39 @@ export function useTableActions<
         } catch (err) {
             if (err instanceof TableHttpError) {
                 if (err.isSelectionDrift) {
+                    const driftCode: SelectionDriftConflict['code'] =
+                        err.code === 'preview_expired' || err.code === 'preview_stale'
+                            ? err.code
+                            : 'selection_drift'
                     const drift: SelectionDriftConflict = {
                         message: err.message,
-                        code: 'selection_drift',
+                        code: driftCode,
                         expected_count: err.payload?.expected_count ?? selectedCount.value,
                         actual_count: err.payload?.actual_count ?? 0,
+                        ...(err.payload?.drift_reason !== undefined
+                            ? { drift_reason: err.payload.drift_reason }
+                            : {}),
+                        ...(err.payload?.preview_required !== undefined
+                            ? { preview_required: err.payload.preview_required }
+                            : {}),
                     }
                     selectionDrift.value = drift
+                    if (actionDryRun.value !== null) {
+                        actionDryRun.value = {
+                            ...actionDryRun.value,
+                            status: 'stale',
+                        }
+                    } else if (
+                        scope === 'bulk' &&
+                        (action.dry_run?.enabled === true || err.payload?.preview_required === true)
+                    ) {
+                        actionDryRun.value = {
+                            step: 'preview',
+                            status: 'stale',
+                            result: null,
+                            error: null,
+                        }
+                    }
                     if (!pendingActionDialog.value) {
                         pendingActionDialog.value = {
                             action,
@@ -1617,7 +1882,11 @@ export function useTableActions<
                     return
                 }
                 if (err.status === 422) {
-                    actionModalErrors.value = normalizeActionErrors(err.errors, isBulkEdit)
+                    const normalized = normalizeActionErrors(err.errors, isBulkEdit)
+                    if (Object.keys(normalized).length === 0 && err.message) {
+                        normalized['_form'] = [err.message]
+                    }
+                    actionModalErrors.value = normalized
                     if (!fromDialog && pendingActionDialog.value === null) {
                         options.onError?.(err)
                     }
@@ -1640,6 +1909,7 @@ export function useTableActions<
         scope: 'table' | 'row' | 'detail' | 'bulk',
         row?: TableRow<TCells>,
     ): Promise<void> {
+        cancelInflightDryRun()
         const bulkEdit = isBulkEditAction(action)
         pendingActionDialog.value = {
             action,
@@ -1657,6 +1927,39 @@ export function useTableActions<
         actionModalCheckedFields.value = checked
         actionModalErrors.value = {}
         selectionDrift.value = null
+
+        if (scope === 'bulk' && action.dry_run?.enabled === true) {
+            const dryRunCfg = action.dry_run
+            lastDryRunInputSnapshot = JSON.stringify(
+                buildActionInput(
+                    action,
+                    bulkEdit,
+                    actionModalValues.value,
+                    actionModalCheckedFields.value,
+                ),
+            )
+            const shouldAutoPreview =
+                dryRunCfg.auto_preview === true ||
+                (action.fields.length === 0 && dryRunCfg.auto_preview !== false)
+            const initialStep: ActionDryRunState['step'] =
+                dryRunCfg.live_preview || shouldAutoPreview || action.fields.length === 0
+                    ? 'preview'
+                    : 'configure'
+
+            actionDryRun.value = {
+                step: initialStep,
+                status: 'idle',
+                result: null,
+                error: null,
+            }
+
+            if (shouldAutoPreview) {
+                void requestActionDryRun()
+            }
+        } else {
+            actionDryRun.value = null
+            lastDryRunInputSnapshot = null
+        }
 
         const modalEndpoint = options.endpoints.value.action_modal
         if (
@@ -1709,7 +2012,11 @@ export function useTableActions<
             return
         }
 
-        if (action.confirm !== null || action.fields.length > 0) {
+        if (
+            action.confirm !== null ||
+            action.fields.length > 0 ||
+            (scope === 'bulk' && action.dry_run?.enabled === true)
+        ) {
             await openActionDialog(action, scope, row)
             return
         }
@@ -1729,11 +2036,22 @@ export function useTableActions<
 
     async function validateActionField(fieldName: string): Promise<boolean> {
         const dialog = pendingActionDialog.value
-        const actionEndpoint = options.endpoints.value.action
-        if (!options.precognitionEnabled.value || !dialog || !actionEndpoint) {
+        if (!options.precognitionEnabled.value || !dialog) {
             return true
         }
         if (dialog.action.type !== 'function' && dialog.action.type !== 'download') {
+            return true
+        }
+
+        const previewEndpoint = options.endpoints.value.action_preview
+        const actionEndpoint = options.endpoints.value.action
+        const useDryRunPreview =
+            dialog.scope === 'bulk' &&
+            dialog.action.dry_run?.enabled === true &&
+            Boolean(previewEndpoint) &&
+            typeof options.transport.previewAction === 'function'
+
+        if (!useDryRunPreview && !actionEndpoint) {
             return true
         }
 
@@ -1746,12 +2064,20 @@ export function useTableActions<
         const validateOnlyKey = dialog.isBulkEdit
             ? `input.fields.${fieldName}`
             : `input.${fieldName}`
-        const payload = buildActionPayload(dialog.action, dialog.scope, input, dialog.row)
 
         try {
-            await options.transport.executeAction(actionEndpoint, payload, {
-                precognition: { validateOnly: [validateOnlyKey] },
-            })
+            if (useDryRunPreview && previewEndpoint && options.transport.previewAction) {
+                await options.transport.previewAction(
+                    previewEndpoint,
+                    buildDryRunPayload(dialog.action, input),
+                    { precognition: { validateOnly: [validateOnlyKey] } },
+                )
+            } else if (actionEndpoint) {
+                const payload = buildActionPayload(dialog.action, dialog.scope, input, dialog.row)
+                await options.transport.executeAction(actionEndpoint, payload, {
+                    precognition: { validateOnly: [validateOnlyKey] },
+                })
+            }
             if (fieldName in actionModalErrors.value) {
                 const next = { ...actionModalErrors.value }
                 delete next[fieldName]
@@ -1778,6 +2104,23 @@ export function useTableActions<
         const dialog = pendingActionDialog.value
         if (!dialog || isSubmittingAction.value) {
             return
+        }
+
+        if (dialog.scope === 'bulk' && dialog.action.dry_run?.enabled === true) {
+            const dryRun = actionDryRun.value
+            if (dryRun === null || dryRun.step === 'configure') {
+                await requestActionDryRun()
+                return
+            }
+            if (
+                selectionDrift.value !== null ||
+                dryRun.status !== 'ready' ||
+                dryRun.result === null ||
+                !dryRun.result.can_execute ||
+                dryRun.result.eligible_count <= 0
+            ) {
+                return
+            }
         }
 
         const input = buildActionInput(
@@ -1976,6 +2319,9 @@ export function useTableActions<
         isSubmittingAction: computed(() => isSubmittingAction.value),
         isLoadingActionProps: computed(() => isLoadingActionProps.value),
         selectionDrift: selectionDrift as Readonly<Ref<SelectionDriftConflict | null>>,
+        actionDryRun: actionDryRun as Readonly<Ref<ActionDryRunState | null>>,
+        requestActionDryRun,
+        editActionDryRunInputs,
         submitActionDialog,
         validateActionField,
         closeActionDialog,

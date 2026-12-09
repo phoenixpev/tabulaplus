@@ -694,6 +694,7 @@ export function createTablePayload(
         get: '/tabula/test-table/data',
         set: '/tabula/test-table/set',
         action: '/tabula/test-table/action',
+        action_preview: '/tabula/test-table/action/preview',
         action_modal: null,
         action_status: null,
         export: '/tabula/test-table/export',

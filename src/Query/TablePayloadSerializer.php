@@ -683,6 +683,7 @@ final class TablePayloadSerializer
             'get' => $embedGetUrl ?? '',
             'set' => null,
             'action' => null,
+            'action_preview' => null,
             'action_modal' => null,
             'action_status' => null,
             'export' => null,

@@ -197,6 +197,7 @@ export interface TableEndpoints {
     get: string
     set: string | null
     action: string | null
+    action_preview?: string | null | undefined
     action_modal: string | null
     action_status: string | null
     export: string | null
@@ -483,6 +484,73 @@ export interface ComponentInteractionError {
     errors: Record<string, string[]>
 }
 
+export interface BulkActionDryRunPayload {
+    scope: 'bulk'
+    action: string
+    select_all_matching: boolean
+    keys: string[]
+    excluded_keys: string[]
+    cohort?: Record<string, unknown> | undefined
+    query?: NonPaginatedTableQueryState | undefined
+    input: Record<string, unknown>
+}
+
+export interface DryRunSkippedReason {
+    code: string
+    label: string
+    count: number
+}
+
+export interface DryRunImpactItem {
+    key: string
+    label: string
+    value: number | string | Record<string, number> | null
+    formatted?: string | null | undefined
+    format?: 'number' | 'money' | 'percent' | 'text' | undefined
+    currency?: string | null | undefined
+    in_cents?: boolean | undefined
+    tone?: SemanticTone | undefined
+    help?: string | null | undefined
+}
+
+export interface DryRunMessageItem {
+    code: string
+    severity: 'info' | 'warning' | 'blocker'
+    message: string
+}
+
+export interface DryRunSampleColumn {
+    key: string
+    label: string
+}
+
+export interface DryRunSampleRow {
+    _key: string
+    cells: Record<string, unknown>
+}
+
+export interface BulkActionDryRunResponse {
+    ok: true
+    action: string
+    eligible_count: number
+    skipped_count: number
+    total_matched_count: number
+    evaluated_count: number
+    is_sampled: boolean
+    evaluation_mode: 'sql_exact' | 'row_scan_exact' | 'row_scan_capped'
+    will_queue: boolean
+    can_execute: boolean
+    skipped_reasons: DryRunSkippedReason[]
+    impacts: DryRunImpactItem[]
+    sample_columns: DryRunSampleColumn[]
+    sample_rows: DryRunSampleRow[]
+    warnings: DryRunMessageItem[]
+    blockers: DryRunMessageItem[]
+    impact_token: string
+    expires_at: string
+    state_hash: string
+}
+
 export type ActionExecutionPayload =
     | {
           scope: 'table'
@@ -506,6 +574,7 @@ export type ActionExecutionPayload =
           keys: string[]
           excluded_keys: string[]
           expected_count?: number | undefined
+          impact_token?: string | undefined
           cohort?: Record<string, unknown> | undefined
           query?: NonPaginatedTableQueryState | undefined
           input: Record<string, unknown>
@@ -598,9 +667,11 @@ export interface CreateRowResponse<
 
 export interface SelectionDriftConflict {
     message: string
-    code: 'selection_drift'
+    code: 'selection_drift' | 'preview_expired' | 'preview_stale'
     expected_count: number
     actual_count: number
+    drift_reason?: 'count_changed' | 'state_changed' | 'selection_changed' | 'preview_expired' | 'input_changed' | undefined
+    preview_required?: boolean | undefined
 }
 
 export interface BatchVersionConflictItem<
@@ -750,4 +821,6 @@ export interface TabulaErrorPayload {
     conflicts?: BatchVersionConflictItem[] | undefined
     expected_count?: number | undefined
     actual_count?: number | undefined
+    drift_reason?: 'count_changed' | 'state_changed' | 'selection_changed' | 'preview_expired' | 'input_changed' | undefined
+    preview_required?: boolean | undefined
 }

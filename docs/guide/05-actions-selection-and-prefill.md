@@ -91,6 +91,80 @@ $config
 
 ---
 
+## Bulk-Action Dry-Run & Impact Summary Preview
+
+Opt into read-only impact previews on any `BulkAction` (including `BulkEditAction` and custom subclasses) with `->dryRun()` or `->previewImpact()`. Actions without `dryRun()` incur zero extra HTTP requests, queries, or initial JS bundle overhead (`TableActionDryRunPreview.vue` is code-split via `defineAsyncComponent`).
+
+```php
+use App\Models\Invoice;
+use Illuminate\Support\Collection;
+use Tabula\Actions\ActionField;
+use Tabula\Actions\ActionResult;
+use Tabula\Actions\BulkAction;
+use Tabula\Actions\DryRun\DryRunConfig;
+use Tabula\Actions\DryRun\DryRunContext;
+use Tabula\Actions\DryRun\DryRunImpact;
+use Tabula\Enums\ActionVariant;
+use Tabula\Enums\ExecutionMode;
+use Tabula\Summaries\Average;
+use Tabula\Summaries\Sum;
+
+BulkAction::make('refund', 'Issue Refunds')
+    ->variant(ActionVariant::Danger)
+    ->mode(ExecutionMode::Auto)
+    ->queueThreshold(200)
+    ->skipIneligible()
+    ->eligibleWhen(
+        fn (Invoice $inv): bool => $inv->status === 'paid' && $inv->refunded_at === null,
+        fn (Invoice $inv): string => $inv->refunded_at !== null ? 'Already refunded' : 'Invoice is not paid',
+    )
+    ->fields([
+        ActionField::number('percent', 'Refund %')->default(100)->rules(['required', 'numeric', 'min:1', 'max:100']),
+    ])
+    ->previewImpact([
+        'amount_cents' => Sum::make('Total Refund')->groupByCurrency(),
+        'line_items_count' => Average::make('Avg. Line Items'),
+    ])
+    ->dryRun(
+        DryRunConfig::make()
+            ->livePreview(debounceMs: 300)
+            ->sampleLimit(5)
+            ->sampleColumns(['invoice_number', 'customer_name', 'amount_cents'])
+            ->maxEvaluatedRows(2000)
+            ->requirePreview()
+            ->warnWhen(
+                fn (DryRunContext $ctx): bool => $ctx->eligibleCount() > 200,
+                fn (DryRunContext $ctx): string => "This will run asynchronously in the background for {$ctx->eligibleCount()} invoices.",
+            )
+            ->blockWhen(
+                fn (DryRunContext $ctx): bool => ($ctx->input('percent') ?? 100) > 50 && ! $ctx->request()->user()?->can('refund.large'),
+                'Refunds above 50% require finance supervisor approval.',
+            ),
+    )
+    ->handle(function (Collection $invoices, array $input): ActionResult {
+        // Never invoked during POST {uri}/action/preview
+        return ActionResult::success("Refunded {$invoices->count()} invoices.");
+    });
+```
+
+### Dry-Run API Primitives (`Tabula\Actions\DryRun\...`)
+
+- **`BulkAction` methods:**
+  - `dryRun(bool|Closure|DryRunConfig $config = true)`: Enables/disables dry-run, attaches a `DryRunConfig`, or registers a full custom evaluator `fn (DryRunContext $ctx): DryRunResult`.
+  - `previewImpact(array|Closure $metrics)`: Enables dry-run and attaches declarative `Summarizer` / `DryRunImpact` items or a dynamic `Closure(DryRunContext): list<DryRunImpact>|DryRunResult` (use `$ctx->sum()`, `$ctx->sumByCurrency()`, `$ctx->avg()`, `$ctx->min()`, `$ctx->max()`, or `$ctx->eligibleQuery()`).
+  - `skipIneligible(bool $enabled = true)`: Allows explicit-key bulk selections to skip ineligible rows on commit instead of rejecting the batch with `422`.
+- **`DryRunConfig` options:** `impact()`, `evaluator()`, `skipWhen(Closure $predicate, string|Closure $reason, ?string $code = null)`, `warnWhen()`, `blockWhen()`, `livePreview(bool $enabled = true, int $debounceMs = 300)`, `autoPreview(bool $enabled = true)`, `requirePreview(bool $required = true)`, `previewLabel(?string $label)`, `sampleLimit(int $limit = 5)` (capped by `tabula.actions.dry_run.hard_max_sample_limit`), `sampleColumns(?array $columns)`, `maxEvaluatedRows(int $max = 2000)` (capped by `tabula.actions.dry_run.hard_max_evaluated_rows`), and `tokenTtlSeconds(int $seconds = 300)`.
+- **`DryRunImpact`, `DryRunMessage`, `DryRunResult`, `DryRunSkippedReason`:** Structured KPI factories (`DryRunImpact::metric|money|number|percent|fromSummarizer()` with `->tone()`, `->formatted()`, `->currency()`, `->inCents()`, `->help()`), warnings/blockers (`DryRunMessage::info|warning|blocker()`), and `DryRunResult::fromContext()` for custom evaluators.
+
+### Preview Execution, Security & Cryptographic Drift Tokens (`tb_dr_`)
+
+- **Zero side-effects & read-only guard:** Preview requests hit `POST {uri}/action/preview` (or `{uri}/scoped/{scope}/action/preview`), bypass `IdempotencyStore`, never invoke action handlers or queue jobs, run under `TableGuardrails::runWithTimeout()`, and use read-only DB transactions when `tabula.actions.dry_run.read_only_transaction` is `true`.
+- **Fail-closed authorization & zero leakage:** Table-level authorization and Precognition field validation run before row queries. Per-row `authorize()`, `authorizeMany()`, and policy checks run before eligibility/impact/sampling; unauthorized rows are aggregated only as opaque `{ code: 'unauthorized', count }` entries in `skipped_reasons`, and `sample_rows` renders visible/authorized columns with encrypted `_key` row tokens.
+- **SQL fast path vs. bounded scan:** When `select_all_matching` has no per-row PHP predicates, `ActionDryRunExecutor` runs purely in SQL (`evaluation_mode: 'sql_exact'`); otherwise it scans chunks up to `maxEvaluatedRows` (`'row_scan_exact'` or `'row_scan_capped'` with `is_sampled: true`).
+- **TOCTOU `impact_token` continuity:** Previews issue a signed `tb_dr_...` HMAC-SIV token bound to `(actor, tenantScope, table, routeScope, actionKey)`, `eligible_count`, `selection_hash`, `input_hash`, and `state_hash`. On `POST {uri}/action`, missing required tokens return `422 preview_required`, blocked previews return `422 preview_blocked`, tampered/cross-actor tokens return `403 invalid_impact_token`, and expired tokens, changed inputs, or row/count/state drift return `409` (`preview_expired`, `preview_stale`, or `selection_drift`) so `<TableActionModal>` can prompt the operator to refresh the preview.
+
+---
+
 ## Reactive `ActionField`s, Precognition & `ActionResult::undoable()`
 
 `ActionField::text|textarea|number|select|checkbox|date()` supports live form reactivity and field-level Laravel Precognition (`Precognition: true` + `Precognition-Validate-Only` headers):

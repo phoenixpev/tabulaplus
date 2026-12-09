@@ -130,7 +130,7 @@ final class OrdersTableTest extends TestCase
 }
 ```
 
-`PendingTableTest` provides unprefixed query mutators (`filter()`, `filters()`, `sort()`, `search()`, `tab()`, `page()`, `cursor()`, `perPage()`, `mode()`, `groupBy()`, `presets()`, `fresh()`), prefill testing helpers (`withPrefill()`, `withRows()`, `withSelectedRows()`, `withQuickCreateValues()`, `withDraftEdits()`), and endpoint drivers (`get()`, `payload()`, `rowDetails()`, `filterOptions()`, `bulkAction()`, `rowAction()`, `headerAction()`, `interact()`, `set()`, `export()`).
+`PendingTableTest` provides unprefixed query mutators (`filter()`, `filters()`, `sort()`, `search()`, `tab()`, `page()`, `cursor()`, `perPage()`, `mode()`, `groupBy()`, `presets()`, `fresh()`), prefill testing helpers (`withPrefill()`, `withRows()`, `withSelectedRows()`, `withQuickCreateValues()`, `withDraftEdits()`), and endpoint drivers (`get()`, `payload()`, `rowDetails()`, `filterOptions()`, `previewBulkAction()`, `bulkAction()`, `rowAction()`, `headerAction()`, `interact()`, `set()`, `export()`). Pass `impactToken` to `bulkAction(..., impactToken: $token)` to exercise `tb_dr_` token continuity in feature tests.
 
 ### Frontend Unit & Component Tests (`@tabula/testing`)
 
@@ -154,7 +154,7 @@ const transport = createMockTransport({
 })
 ```
 
-Inspect recorded calls via `transport.getCalls`, `transport.setCalls`, and `transport.actionCalls`.
+Inspect recorded calls via `transport.getCalls`, `transport.setCalls`, `transport.actionCalls`, and `transport.actionPreviewCalls` (and stub previews via `actionPreviewHandler` or `enqueueActionPreviewResponse()`).
 
 ---
 

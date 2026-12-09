@@ -718,24 +718,55 @@ abstract class Action
     /**
      * @param  TRow  $row
      */
-    public function getIneligibleReason(mixed $row, Request $request): string
+    public function resolveIneligibleReason(mixed $row, Request $request): ?string
     {
         if ($this->ineligibleReason instanceof Closure) {
             $resolved = ($this->ineligibleReason)($row, $request);
 
-            if (is_string($resolved) && $resolved !== '') {
-                return $resolved;
-            }
-        } elseif (is_string($this->ineligibleReason) && $this->ineligibleReason !== '') {
+            return is_string($resolved) && $resolved !== '' ? $resolved : null;
+        }
+
+        if (is_string($this->ineligibleReason) && $this->ineligibleReason !== '') {
             return $this->ineligibleReason;
         }
 
-        return trans('tabula::tabula.errors.validation_failed');
+        return null;
+    }
+
+    /**
+     * @param  TRow  $row
+     */
+    public function getIneligibleReason(mixed $row, Request $request): string
+    {
+        return $this->resolveIneligibleReason($row, $request)
+            ?? trans('tabula::tabula.errors.validation_failed');
     }
 
     public function hasAuthorizeMany(): bool
     {
         return $this->authorizeMany !== null;
+    }
+
+    public function hasRowScopedAuthorization(): bool
+    {
+        if (is_bool($this->authorize)) {
+            return false;
+        }
+
+        $reflection = new ReflectionFunction($this->authorize);
+        $params = $reflection->getParameters();
+
+        if ($params === []) {
+            return false;
+        }
+
+        $firstType = $params[0]->getType();
+
+        if (count($params) === 1 && (! $firstType instanceof ReflectionNamedType || $firstType->getName() === Request::class || is_a(Request::class, $firstType->getName(), true))) {
+            return false;
+        }
+
+        return true;
     }
 
     /**

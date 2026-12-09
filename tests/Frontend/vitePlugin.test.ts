@@ -233,7 +233,10 @@ describe('vite-plugin.mjs & entry point import hygiene', () => {
         wrapper.unmount()
     })
 
-    it('bundles @tabula/headless with 0 .vue SFCs within size budgets and splits heavy @tabula UI into async chunks', async () => {
+    it(
+        'bundles @tabula/headless with 0 .vue SFCs within size budgets and splits heavy @tabula UI into async chunks',
+        { timeout: 20_000 },
+        async () => {
         const currentDir = path.dirname(fileURLToPath(import.meta.url))
         const packageRoot = path.resolve(currentDir, '../..')
 

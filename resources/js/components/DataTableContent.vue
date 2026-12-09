@@ -778,7 +778,11 @@ function onRootKeydown(event: KeyboardEvent): void {
             :ui="effectiveUi"
         />
 
-        <TableActionModal v-if="hasOpenedActionModal" :table="tableState" :ui="effectiveUi" />
+        <TableActionModal v-if="hasOpenedActionModal" :table="tableState" :ui="effectiveUi">
+            <template v-if="slots['action-dry-run-preview']" #action-dry-run-preview="slotProps">
+                <slot name="action-dry-run-preview" v-bind="slotProps" />
+            </template>
+        </TableActionModal>
         <TableManagedModal
             v-if="hasOpenedManagedModal"
             :table="tableState"

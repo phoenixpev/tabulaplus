@@ -580,6 +580,7 @@ final class TableQueryEngine
         bool $forListing = true,
         array $hiddenColumnKeys = [],
         bool $applyTab = true,
+        bool $forceWriteConnection = false,
     ): Builder {
         $table = $context->table;
         $config = $context->config;
@@ -587,7 +588,9 @@ final class TableQueryEngine
 
         $query = $table->query();
 
-        self::applyReadConnectionToBuilder($query, $config, $context->request, $table);
+        if (! $forceWriteConnection) {
+            self::applyReadConnectionToBuilder($query, $config, $context->request, $table);
+        }
 
         if ($forListing) {
             $this->applyColumnSelects($query, $context->visibleColumns);

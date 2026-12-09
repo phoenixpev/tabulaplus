@@ -147,6 +147,37 @@ return [
         'refresh' => 'Refresh',
     ],
 
+    'dry_run' => [
+        'preview_action' => 'Preview impact',
+        'refresh_preview' => 'Refresh preview',
+        'edit_inputs' => 'Edit inputs',
+        'confirm_count' => 'Confirm (:count rows)',
+        'loading' => 'Calculating impact preview...',
+        'eligible_count' => ':count eligible',
+        'skipped_count' => ':count skipped',
+        'queued_notice' => 'Will run in background queue',
+        'sampled_notice' => 'Evaluated first :evaluated of :total matching rows. Exact eligibility will be enforced during execution.',
+        'sample_heading' => 'Sample affected rows',
+        'skipped_heading' => 'Skipped rows breakdown',
+        'reasons' => [
+            'unauthorized' => 'Not authorized for this action',
+            'unselectable' => 'Row cannot be selected',
+            'cohort_mismatch' => 'Does not match selected cohort',
+            'ineligible' => 'Not eligible for this action',
+        ],
+        'errors' => [
+            'dry_run_not_enabled' => 'Dry-run preview is not enabled for this action.',
+            'no_eligible_rows' => 'No eligible rows match this action.',
+            'ineligible_rows_selected' => 'Some selected rows are ineligible. Deselect ineligible rows before continuing.',
+            'max_records_exceeded' => 'Matched rows (:count) exceed maximum allowed (:max).',
+            'preview_required' => 'Please preview the impact before running this action.',
+            'preview_expired' => 'This impact preview has expired. Please refresh the preview before confirming.',
+            'preview_stale' => 'Action inputs changed after preview. Please refresh the preview before confirming.',
+            'preview_blocked' => 'This action cannot be executed while blocking issues are present.',
+            'invalid_impact_token' => 'The impact preview token is invalid.',
+        ],
+    ],
+
     'exports' => [
         'label' => 'Export',
         'export' => 'Export :format',
