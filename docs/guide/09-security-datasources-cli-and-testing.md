@@ -10,12 +10,12 @@ Shipping data tables to production requires airtight row-level tenancy isolation
 
 `AbstractTable::authorize(Request $request): bool` returns `true` in the base class (while `php artisan make:table` scaffolds `return $request->user() !== null;` via `stubs/table.stub`). Every table exposing protected or mutating data MUST override `authorize()`, enable `$config->usePolicy(OrderPolicy::class)` (pass `null` to auto-discover the policy for `$this->query()->getModel()`), or attach `auth` middleware on `Route::table()`:
 
-- Explicit `authorize()` callbacks on tables, actions, interactions, view modes (`authorizeMove()` / `authorizeReschedule()` / `authorizeReparent()`), exports, or imports **always take precedence** over policy inference.
+- Explicit `authorize()` callbacks on tables, actions, interactions, view modes (`authorizeMove()` / `authorizeReschedule()` / `authorizeResize()` / `authorizeReassign()` / `authorizeReparent()`), exports, or imports **always take precedence** over policy inference.
 - Automatic policy abilities checked when `$config->usePolicy(...)` is enabled:
   - `viewAny`: table index, data, and schema access (`PolicyResolver::authorizeTable()`).
   - `view`: `OpenDetailAction` and `ExpandableRow`.
   - `create`: `CreateAction` and `quickCreate()`.
-  - `update`: `EditAction`, `BulkEditAction`, attribute-bound cell interactions including `ToggleCell` (via `InteractsWithModelAttribute`, which sets `->policyAbility('update')`), `reorderable()`, `KanbanView` move, `CalendarView` reschedule, `TreeGridView` reparent (checks `'update'` on source, plus `'view'` or `'update'` on target when `requireTargetUpdatePolicy(true)` is set), and presence lock acquire/heartbeat.
+  - `update`: `EditAction`, `BulkEditAction`, attribute-bound cell interactions including `ToggleCell` (via `InteractsWithModelAttribute`, which sets `->policyAbility('update')`), `reorderable()`, `KanbanView` move, `CalendarView` reschedule, `GanttView` reschedule/resize/reassign, `TreeGridView` reparent (checks `'update'` on source, plus `'view'` or `'update'` on target when `requireTargetUpdatePolicy(true)` is set), and presence lock acquire/heartbeat.
   - `delete`: `DeleteAction` (extends `BulkAction` and handles both single-row and bulk deletion), `restore` (`RestoreAction`), and `forceDelete` (`ForceDeleteAction`).
   - `export` (`ExportConfig`) and `import` (`ImportConfig`).
 - **`ToggleAction` vs `ToggleCell`:** `Tabula\Actions\ToggleAction` has no default policy ability (`getPolicyAbility()` returns `null`), so `PolicyResolver` allows it by default unless you configure an explicit `->authorize(...)` callback or `->policyAbility('update')`. By contrast, `Tabula\Components\Cells\ToggleCell` (via `InteractsWithModelAttribute`) automatically checks `'update'`.

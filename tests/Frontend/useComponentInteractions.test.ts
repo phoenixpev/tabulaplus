@@ -1,8 +1,10 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { effectScope, nextTick, type EffectScope } from 'vue'
+import { defineComponent, effectScope, h, nextTick, type EffectScope } from 'vue'
 import DataTable from '../../resources/js/components/DataTable.vue'
 import { useServerTable } from '../../resources/js/composables/useServerTable'
+import { getServerTableRuntimeBridge } from '../../resources/js/transports/types'
+import type { TableRow } from '../../resources/js/types/wire'
 import {
     TableHttpError,
     createColumnSchema,
@@ -418,5 +420,189 @@ describe('useComponentInteractions & inline cell mutation pipeline', () => {
         expect(table.rows.value[0]?.cells['price']).toBe(999)
         expect(table.rows.value[0]?._version).toBe('v3')
         expect(table.cellErrors.value['r1:price']).toBe('Batch conflict')
+    })
+
+    it('resolves external rows, propagates affected_rows, rolls back, and patches 409 conflicts in invokeViewModeAction and forwards view-mode props/slots', async () => {
+        const transport = createMockTransport()
+        const parentRow = createTableRow({
+            _key: 'parent_1',
+            _version: 'v1',
+            cells: { title: 'Epic', starts_at: '2026-06-01', effort: 5 },
+        })
+        const payload = createTablePayload({
+            columns: [createColumnSchema({ key: 'title', label: 'Title' })],
+            rows: [parentRow],
+            state: { mode: 'gantt' },
+            schema: {
+                view_modes: [
+                    {
+                        key: 'gantt',
+                        label: 'Gantt',
+                        icon: 'gantt',
+                        component: 'tabula:view-gantt',
+                        default: true,
+                        props: { start_date_column: 'starts_at' },
+                    },
+                ],
+            },
+        })
+
+        const { table } = createScopedTable(payload, { transport, syncUrl: false })
+        const externalRows = new Map<string, TableRow<Record<string, unknown>>>([
+            [
+                'ext_1',
+                createTableRow({
+                    _key: 'ext_1',
+                    _version: 'v4',
+                    cells: { title: 'Lazy child', starts_at: '2026-06-02', effort: 2 },
+                }),
+            ],
+        ])
+        const bridge = getServerTableRuntimeBridge(table)
+        if (!bridge) {
+            throw new Error('Expected server table runtime bridge.')
+        }
+        const unregister = bridge.registerExternalRowSource({
+            findRow: (key) => externalRows.get(key),
+            patchRows: (nextRows) => {
+                for (const row of nextRows) {
+                    if (externalRows.has(row._key)) {
+                        externalRows.set(row._key, row)
+                    }
+                }
+            },
+        })
+
+        let optimisticStart: unknown = undefined
+        transport.setSetHandler(() => {
+            optimisticStart = externalRows.get('ext_1')?.cells['starts_at']
+            return {
+                ok: true,
+                status: 'success',
+                refresh: 'row',
+                row: createTableRow({
+                    _key: 'ext_1',
+                    _version: 'v5',
+                    cells: { title: 'Lazy child', starts_at: '2026-06-05', effort: 2 },
+                }),
+                affected_rows: [
+                    createTableRow({
+                        _key: 'parent_1',
+                        _version: 'v2',
+                        cells: { title: 'Epic', starts_at: '2026-06-01', effort: 8 },
+                    }),
+                ],
+                meta: {},
+            }
+        })
+
+        await table.invokeViewModeAction(
+            'gantt',
+            'ext_1',
+            'reschedule',
+            { start_date: '2026-06-05' },
+            {
+                optimisticPatch: (row) => ({
+                    ...row,
+                    cells: { ...row.cells, starts_at: '2026-06-05' },
+                }),
+            },
+        )
+
+        expect(optimisticStart).toBe('2026-06-05')
+        expect(transport.setCalls[0]?.payload).toMatchObject({
+            operation: 'view_mode_action',
+            row_key: 'ext_1',
+            version: 'v4',
+        })
+        expect(externalRows.get('ext_1')?._version).toBe('v5')
+        expect(table.rows.value[0]?.cells['effort']).toBe(8)
+
+        // Error rolls back external optimistic patch
+        transport.enqueueSetResponse(
+            new TableHttpError({
+                message: 'Invalid date range',
+                status: 422,
+                code: 'validation_failed',
+            }),
+        )
+        await expect(
+            table.invokeViewModeAction(
+                'gantt',
+                'ext_1',
+                'reschedule',
+                { start_date: '2026-06-09' },
+                {
+                    optimisticPatch: (row) => ({
+                        ...row,
+                        cells: { ...row.cells, starts_at: '2026-06-09' },
+                    }),
+                },
+            ),
+        ).rejects.toThrow()
+        expect(externalRows.get('ext_1')?.cells['starts_at']).toBe('2026-06-05')
+
+        // 409 version_conflict patches freshRow into external source
+        transport.enqueueSetResponse(
+            new TableHttpError({
+                message: 'Conflict',
+                status: 409,
+                code: 'version_conflict',
+                data: {
+                    message: 'Conflict',
+                    code: 'version_conflict',
+                    row: createTableRow({
+                        _key: 'ext_1',
+                        _version: 'v9',
+                        cells: { title: 'Lazy child', starts_at: '2026-06-11', effort: 2 },
+                    }),
+                },
+            }),
+        )
+        await expect(
+            table.invokeViewModeAction('gantt', 'ext_1', 'reschedule', { start_date: '2026-06-10' }),
+        ).rejects.toThrow()
+        expect(externalRows.get('ext_1')?._version).toBe('v9')
+        expect(externalRows.get('ext_1')?.cells['starts_at']).toBe('2026-06-11')
+        unregister()
+
+        // DataTableContent forwards invokeViewModeAction alongside ui, components, topScrollbar, maxHeight, and slots
+        const receivedProps: Record<string, unknown> = {}
+        const CustomView = defineComponent({
+            props: [
+                'invokeViewModeAction',
+                'ui',
+                'components',
+                'topScrollbar',
+                'maxHeight',
+            ],
+            setup(viewProps, { slots: viewSlots }) {
+                Object.assign(receivedProps, viewProps)
+                return () => h('div', { 'data-custom-view': '1' }, viewSlots['empty']?.({}))
+            },
+        })
+        const wrapper = mount(DataTable, {
+            props: {
+                initial: payload,
+                transport,
+                options: { syncUrl: false },
+                views: { 'tabula:view-gantt': CustomView },
+                ui: { root: 'custom-ui-root' },
+                topScrollbar: true,
+                maxHeight: '420px',
+            },
+            slots: {
+                empty: () => h('span', { 'data-forwarded-empty': '1' }, 'Empty slot'),
+            },
+        })
+        await flushPromises()
+        expect(typeof receivedProps['invokeViewModeAction']).toBe('function')
+        expect(receivedProps['topScrollbar']).toBe(true)
+        expect(receivedProps['maxHeight']).toBe('420px')
+        expect((receivedProps['ui'] as Record<string, unknown> | undefined)?.['root']).toBe(
+            'custom-ui-root',
+        )
+        expect(wrapper.find('[data-forwarded-empty="1"]').exists()).toBe(true)
+        wrapper.unmount()
     })
 })

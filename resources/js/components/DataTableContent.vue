@@ -705,6 +705,7 @@ function onRootKeydown(event: KeyboardEvent): void {
                     :is-placeholder-data="tableState.isPlaceholderData.value"
                     :resolve-cell-component="tableState.resolveCellComponent"
                     :invoke-cell-interaction="tableState.invokeCellInteraction"
+                    :invoke-view-mode-action="tableState.invokeViewModeAction"
                     :trigger-row-action="tableState.triggerRowAction"
                     :components="resolvedOptions.components"
                     :ui="effectiveUi"

@@ -60,6 +60,7 @@ use Tabula\Tree\TreeExecutionState;
 use Tabula\Tree\TreeQueryCompiler;
 use Tabula\Tree\TreeRollupResolver;
 use Tabula\Views\Modes\CalendarView;
+use Tabula\Views\Modes\GanttView;
 use Tabula\Views\Modes\GridView;
 use Tabula\Views\Modes\TableViewMode;
 use Tabula\Views\Modes\TimelineView;
@@ -1167,7 +1168,8 @@ final class TableQueryEngine
             if ($activeMode !== null
                 && $activeMode->isDatePaginated()
                 && ! $activeMode instanceof CalendarView
-                && ! $activeMode instanceof TimelineView) {
+                && ! $activeMode instanceof TimelineView
+                && ! $activeMode instanceof GanttView) {
                 DateWindowResolver::applyRangeToQuery($query, $context, $activeMode);
             }
 

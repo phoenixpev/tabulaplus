@@ -80,6 +80,7 @@ describe('M5.1 & M5.2: Lazy View Modes, Charts Strip, QueryBuilderFilter & Serve
             'tabula:view-kanban',
             'tabula:view-calendar',
             'tabula:view-timeline',
+            'tabula:view-gantt',
             'tabula:view-map',
             'tabula:view-tree',
         ])

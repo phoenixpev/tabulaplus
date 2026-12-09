@@ -40,6 +40,7 @@ use Tabula\Filters\Filter;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Query\SqlSummaryCompiler;
 use Tabula\Query\TablePayloadSerializer;
+use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
 use Tabula\Query\TableRequestValidator;
@@ -58,7 +59,9 @@ use Tabula\TableConfig;
 use Tabula\Tree\TreeReparentService;
 use Tabula\Views\ColumnPreferences;
 use Tabula\Views\Modes\CalendarView;
+use Tabula\Views\Modes\GanttView;
 use Tabula\Views\Modes\KanbanView;
+use Tabula\Views\Modes\TableViewMode;
 use Tabula\Views\SavedViewData;
 
 /**
@@ -1136,8 +1139,9 @@ final class TableSetController
         mixed $decodedId,
         Request $request,
         ?TableBuilder $builder = null,
+        ?TableViewMode $activeViewMode = null,
     ): ?Model {
-        $query = $this->buildScopedLoadQuery($table, $config, $request, $builder);
+        $query = $this->buildScopedLoadQuery($table, $config, $request, $builder, $activeViewMode);
         $qualifiedKey = $query->getModel()->qualifyColumn($config->getRowKey());
 
         return $query->where($qualifiedKey, $decodedId)->first();
@@ -1180,6 +1184,7 @@ final class TableSetController
         TableConfig $config,
         Request $request,
         ?TableBuilder $builder = null,
+        ?TableViewMode $activeViewMode = null,
     ): Builder {
         $builder ??= TableBuilder::resolve($table, $config, $request);
         $query = $table->query();
@@ -1199,12 +1204,30 @@ final class TableSetController
 
         ExportValueExtractor::applyColumnEagerLoads($query, $visibleColumns, autoLoadDotRelations: true);
 
+        if ($activeViewMode instanceof GanttView) {
+            $activeViewMode->applyEagerLoads($query, $config->getRowKey());
+        }
+
         return $query;
     }
 
     private function supportsViewModeInteraction(string $interactionName): bool
     {
-        return in_array(strtolower($interactionName), ['move', 'kanban:move', 'reschedule', 'calendar:reschedule'], true);
+        return in_array(
+            strtolower($interactionName),
+            [
+                'move',
+                'kanban:move',
+                'reschedule',
+                'calendar:reschedule',
+                'gantt:reschedule',
+                'resize',
+                'gantt:resize',
+                'reassign',
+                'gantt:reassign',
+            ],
+            true,
+        );
     }
 
     private function handleViewModeAction(
@@ -1249,7 +1272,12 @@ final class TableSetController
         }
 
         $isSupported = ($targetMode instanceof KanbanView && $normalizedAction === 'move' && $targetMode->hasMoveHandler())
-            || ($targetMode instanceof CalendarView && $normalizedAction === 'reschedule' && $targetMode->hasRescheduleHandler());
+            || ($targetMode instanceof CalendarView && $normalizedAction === 'reschedule' && $targetMode->hasRescheduleHandler())
+            || ($targetMode instanceof GanttView && (
+                ($normalizedAction === 'reschedule' && $targetMode->hasRescheduleHandler())
+                || ($normalizedAction === 'resize' && $targetMode->hasResizeHandler())
+                || ($normalizedAction === 'reassign' && $targetMode->hasReassignHandler())
+            ));
 
         if (! $isSupported) {
             return $this->notFoundResponse();
@@ -1261,11 +1289,19 @@ final class TableSetController
             return $this->unauthorizedResponse();
         }
 
-        $model = $this->loadScopedModel($table, $config, $decodedId, $request, $builder);
+        $model = $this->loadScopedModel($table, $config, $decodedId, $request, $builder, $targetMode);
 
         if (! $model instanceof Model) {
             return $this->notFoundResponse();
         }
+
+        $serializationContext = $targetMode instanceof GanttView
+            ? $this->buildViewModeSerializationContext($table, $config, $builder, $request, $targetMode)
+            : null;
+
+        $ganttResourceChanged = false;
+        $ganttResourceCandidate = null;
+        $ganttReassignHasDates = false;
 
         if ($targetMode instanceof KanbanView && ! PolicyResolver::authorizeKanbanMove($targetMode, $table, $config, $request, $model)) {
             return $this->unauthorizedResponse();
@@ -1275,7 +1311,54 @@ final class TableSetController
             return $this->unauthorizedResponse();
         }
 
-        $lockResponse = $this->checkRowLockResponse($table, $config, $decodedId, $model, $request);
+        if ($targetMode instanceof GanttView) {
+            if ($normalizedAction === 'reschedule') {
+                if (! PolicyResolver::authorizeGanttReschedule($targetMode, $table, $config, $request, $model)) {
+                    return $this->unauthorizedResponse();
+                }
+
+                if (array_key_exists('resource', $rawPayload)) {
+                    $rawRes = $rawPayload['resource'];
+                    $normalizedRes = match (true) {
+                        $rawRes === null => '',
+                        is_int($rawRes), is_float($rawRes) => (string) $rawRes,
+                        default => $rawRes,
+                    };
+                    $currentRes = $targetMode->resolveRowResourceKey($model);
+                    $ganttResourceChanged = ! is_string($normalizedRes) || $normalizedRes !== $currentRes;
+                    $ganttResourceCandidate = $normalizedRes;
+
+                    if ($ganttResourceChanged) {
+                        if (! $targetMode->hasReassignHandler() && ! $targetMode->rescheduleAcceptsResource()) {
+                            return $this->notFoundResponse();
+                        }
+
+                        if (! PolicyResolver::authorizeGanttReassign($targetMode, $table, $config, $request, $model)) {
+                            return $this->unauthorizedResponse();
+                        }
+                    }
+                }
+            } elseif ($normalizedAction === 'resize') {
+                if (! PolicyResolver::authorizeGanttResize($targetMode, $table, $config, $request, $model)) {
+                    return $this->unauthorizedResponse();
+                }
+            } elseif ($normalizedAction === 'reassign') {
+                if (! PolicyResolver::authorizeGanttReassign($targetMode, $table, $config, $request, $model)) {
+                    return $this->unauthorizedResponse();
+                }
+
+                $hasStartInput = array_key_exists('start_date', $rawPayload) || array_key_exists('start', $rawPayload);
+                $hasEndInput = array_key_exists('end_date', $rawPayload) || array_key_exists('end', $rawPayload);
+                $ganttReassignHasDates = ($hasStartInput && ($rawPayload['start_date'] ?? $rawPayload['start'] ?? null) !== null)
+                    || ($hasEndInput && ($rawPayload['end_date'] ?? $rawPayload['end'] ?? null) !== null);
+
+                if ($ganttReassignHasDates && ! PolicyResolver::authorizeGanttReschedule($targetMode, $table, $config, $request, $model)) {
+                    return $this->unauthorizedResponse();
+                }
+            }
+        }
+
+        $lockResponse = $this->checkRowLockResponse($table, $config, $decodedId, $model, $request, $serializationContext);
 
         if ($lockResponse !== null) {
             return $lockResponse;
@@ -1291,78 +1374,102 @@ final class TableSetController
                 return response()->json([
                     'message' => trans('tabula::tabula.errors.version_conflict'),
                     'code' => 'version_conflict',
-                    'row' => $this->serializer->serializeRow($table, $config, $model, $request),
+                    'row' => $this->serializer->serializeRow($table, $config, $model, $request, $serializationContext),
                 ], 409);
             }
         }
 
-        if ($targetMode instanceof KanbanView) {
-            $groupCol = $targetMode->getGroupByColumn();
-            $candidate = $rawPayload['to']
-                ?? $rawPayload['value']
-                ?? $rawPayload['group']
-                ?? $rawPayload['target']
-                ?? $rawPayload['column_value']
-                ?? ($groupCol !== null ? ($rawPayload[$groupCol] ?? null) : null)
-                ?? $request->input('to')
-                ?? $request->input('value')
-                ?? $request->input('group');
+        $request->attributes->set('tabula.table', $table);
+        $request->attributes->set('tabula.config', $config);
 
-            if (is_int($candidate) || is_float($candidate)) {
-                $candidate = (string) $candidate;
+        try {
+            if ($targetMode instanceof KanbanView) {
+                $groupCol = $targetMode->getGroupByColumn();
+                $candidate = $rawPayload['to']
+                    ?? $rawPayload['value']
+                    ?? $rawPayload['group']
+                    ?? $rawPayload['target']
+                    ?? $rawPayload['column_value']
+                    ?? ($groupCol !== null ? ($rawPayload[$groupCol] ?? null) : null)
+                    ?? $request->input('to')
+                    ?? $request->input('value')
+                    ?? $request->input('group');
+
+                if (is_int($candidate) || is_float($candidate)) {
+                    $candidate = (string) $candidate;
+                }
+
+                $valueRules = ['required', 'string', 'max:255'];
+                $allowedTargets = $targetMode->allowedMoveTargets();
+
+                if ($allowedTargets !== null && $allowedTargets !== []) {
+                    $valueRules[] = Rule::in($allowedTargets);
+                }
+
+                $validated = $this->validateRequestData(
+                    ['value' => $candidate],
+                    ['value' => $valueRules],
+                );
+
+                if ($this->isPrecognition($request)) {
+                    return $this->precognitionSuccessResponse();
+                }
+
+                $targetValue = (string) $validated['value'];
+                $execute = static fn (): ComponentInteractionResult => $targetMode->executeMove($model, $targetValue, $request);
+                $result = $targetMode->isTransactionalMove() ? DB::transaction($execute) : $execute();
+            } elseif ($targetMode instanceof CalendarView) {
+                $startCandidate = $rawPayload['date']
+                    ?? $rawPayload['start']
+                    ?? $rawPayload['start_date']
+                    ?? $rawPayload['value']
+                    ?? $request->input('date')
+                    ?? $request->input('start');
+                $endCandidate = $rawPayload['end_date']
+                    ?? $rawPayload['end']
+                    ?? $request->input('end_date')
+                    ?? $request->input('end');
+
+                $validated = $this->validateRequestData(
+                    ['date' => $startCandidate, 'end_date' => $endCandidate],
+                    [
+                        'date' => ['required', 'date'],
+                        'end_date' => ['nullable', 'date', 'after_or_equal:date'],
+                    ],
+                    attributes: ['date' => 'start date', 'end_date' => 'end date'],
+                );
+
+                if ($this->isPrecognition($request)) {
+                    return $this->precognitionSuccessResponse();
+                }
+
+                $request->attributes->set('tabula.timezone', $config->resolveTimezone($request));
+                $startDate = (string) $validated['date'];
+                $endDate = isset($validated['end_date']) && $validated['end_date'] !== '' ? (string) $validated['end_date'] : null;
+
+                $execute = static fn (): ComponentInteractionResult => $targetMode->executeReschedule($model, $startDate, $endDate, $request);
+                $result = $targetMode->isTransactionalReschedule() ? DB::transaction($execute) : $execute();
+            } else {
+                /** @var GanttView $targetMode */
+                $result = $this->executeGanttViewModeAction(
+                    table: $table,
+                    mode: $targetMode,
+                    action: $normalizedAction,
+                    model: $model,
+                    rawPayload: $rawPayload,
+                    config: $config,
+                    request: $request,
+                    resourceChanged: $ganttResourceChanged,
+                    resourceCandidate: $ganttResourceCandidate,
+                    reassignHasDates: $ganttReassignHasDates,
+                );
+
+                if ($result instanceof Response) {
+                    return $result;
+                }
             }
-
-            $valueRules = ['required', 'string', 'max:255'];
-            $allowedTargets = $targetMode->allowedMoveTargets();
-
-            if ($allowedTargets !== null && $allowedTargets !== []) {
-                $valueRules[] = Rule::in($allowedTargets);
-            }
-
-            $validated = $this->validateRequestData(
-                ['value' => $candidate],
-                ['value' => $valueRules],
-            );
-
-            if ($this->isPrecognition($request)) {
-                return $this->precognitionSuccessResponse();
-            }
-
-            $targetValue = (string) $validated['value'];
-            $execute = static fn (): ComponentInteractionResult => $targetMode->executeMove($model, $targetValue, $request);
-            $result = $targetMode->isTransactionalMove() ? DB::transaction($execute) : $execute();
-        } else {
-            /** @var CalendarView $targetMode */
-            $startCandidate = $rawPayload['date']
-                ?? $rawPayload['start']
-                ?? $rawPayload['start_date']
-                ?? $rawPayload['value']
-                ?? $request->input('date')
-                ?? $request->input('start');
-            $endCandidate = $rawPayload['end_date']
-                ?? $rawPayload['end']
-                ?? $request->input('end_date')
-                ?? $request->input('end');
-
-            $validated = $this->validateRequestData(
-                ['date' => $startCandidate, 'end_date' => $endCandidate],
-                [
-                    'date' => ['required', 'date'],
-                    'end_date' => ['nullable', 'date', 'after_or_equal:date'],
-                ],
-                attributes: ['date' => 'start date', 'end_date' => 'end date'],
-            );
-
-            if ($this->isPrecognition($request)) {
-                return $this->precognitionSuccessResponse();
-            }
-
-            $request->attributes->set('tabula.timezone', $config->resolveTimezone($request));
-            $startDate = (string) $validated['date'];
-            $endDate = isset($validated['end_date']) && $validated['end_date'] !== '' ? (string) $validated['end_date'] : null;
-
-            $execute = static fn (): ComponentInteractionResult => $targetMode->executeReschedule($model, $startDate, $endDate, $request);
-            $result = $targetMode->isTransactionalReschedule() ? DB::transaction($execute) : $execute();
+        } catch (AuthorizationException) {
+            return $this->unauthorizedResponse();
         }
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
@@ -1404,12 +1511,19 @@ final class TableSetController
             $rowModel = $result->getRow();
 
             if ($rowModel instanceof Model) {
-                $reloaded = $this->loadScopedModel($table, $config, $rowModel->getAttribute($config->getRowKey()), $request, $builder);
+                $reloaded = $this->loadScopedModel(
+                    $table,
+                    $config,
+                    $rowModel->getAttribute($config->getRowKey()),
+                    $request,
+                    $builder,
+                    $targetMode,
+                );
                 $rowModel = $reloaded ?? $rowModel;
                 $reloadedModel = $rowModel;
             }
 
-            if ($treeView !== null && $rowModel instanceof Model) {
+            if ($treeView !== null && $rowModel instanceof Model && ! $targetMode instanceof GanttView) {
                 $serializedList = $this->resolveTreeReparentService()->serializeTreeModels(
                     $table,
                     $config,
@@ -1418,9 +1532,9 @@ final class TableSetController
                     new Collection([$rowModel]),
                     $request,
                 );
-                $serializedRow = $serializedList[0] ?? $this->serializer->serializeRow($table, $config, $rowModel, $request);
+                $serializedRow = $serializedList[0] ?? $this->serializer->serializeRow($table, $config, $rowModel, $request, $serializationContext);
             } else {
-                $serializedRow = $this->serializer->serializeRow($table, $config, $rowModel, $request);
+                $serializedRow = $this->serializer->serializeRow($table, $config, $rowModel, $request, $serializationContext);
             }
         }
 
@@ -1439,6 +1553,231 @@ final class TableSetController
         }
 
         return response()->json($responsePayload);
+    }
+
+    /**
+     * Validate and execute Gantt reschedule, resize, or reassign mutations.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $rawPayload
+     */
+    private function executeGanttViewModeAction(
+        AbstractTable $table,
+        GanttView $mode,
+        string $action,
+        Model $model,
+        array $rawPayload,
+        TableConfig $config,
+        Request $request,
+        bool $resourceChanged,
+        mixed $resourceCandidate,
+        bool $reassignHasDates,
+    ): ComponentInteractionResult|Response {
+        if ($action === 'reschedule') {
+            $startCandidate = $rawPayload['start_date'] ?? $rawPayload['start'] ?? $rawPayload['date'] ?? null;
+            $endCandidate = $rawPayload['end_date'] ?? $rawPayload['end'] ?? null;
+
+            $data = [
+                'start_date' => $startCandidate,
+                'end_date' => $endCandidate,
+            ];
+            $rules = [
+                'start_date' => ['required', 'date'],
+                'end_date' => [$mode->getEndDateColumn() !== null ? 'required' : 'nullable', 'date', 'after_or_equal:start_date'],
+            ];
+
+            if ($resourceChanged) {
+                $data['resource'] = $resourceCandidate;
+                $rules['resource'] = $this->buildGanttResourceRules($mode, $request);
+            }
+
+            $validated = $this->validateRequestData(
+                $data,
+                $rules,
+                attributes: ['start_date' => 'start date', 'end_date' => 'end date', 'resource' => 'resource'],
+            );
+
+            $targetResource = null;
+
+            if ($resourceChanged) {
+                $targetResource = (string) $validated['resource'];
+                $mode->validateResolvedResourceTarget($targetResource, $model, $request);
+            }
+
+            if ($this->isPrecognition($request)) {
+                return $this->precognitionSuccessResponse();
+            }
+
+            $request->attributes->set('tabula.timezone', $config->resolveTimezone($request));
+            $startDate = (string) $validated['start_date'];
+            $endDate = isset($validated['end_date']) && $validated['end_date'] !== '' ? (string) $validated['end_date'] : null;
+
+            $execute = static function () use ($mode, $model, $startDate, $endDate, $resourceChanged, $targetResource, $request): ComponentInteractionResult {
+                if (! $resourceChanged) {
+                    return $mode->executeReschedule($model, $startDate, $endDate, null, $request);
+                }
+
+                if ($mode->rescheduleAcceptsResource()) {
+                    return $mode->executeReschedule($model, $startDate, $endDate, $targetResource, $request);
+                }
+
+                $first = $mode->executeReschedule($model, $startDate, $endDate, null, $request);
+                $nextModel = $first->getRow() instanceof Model ? $first->getRow() : $model;
+                $second = $mode->executeReassign($nextModel, (string) $targetResource, $startDate, $endDate, $request);
+
+                if ($second->getUndo() === null && $first->getUndo() !== null) {
+                    $undo = $first->getUndo();
+                    $second = $second->undoable($undo['label'], $undo['ttl_seconds'], $undo['handler'], $undo['payload']);
+                }
+
+                return $second;
+            };
+
+            $transactional = $mode->isTransactionalReschedule() || ($resourceChanged && ! $mode->rescheduleAcceptsResource() && $mode->isTransactionalReassign());
+
+            return $this->runTableTransaction($table, $transactional, $execute);
+        }
+
+        if ($action === 'resize') {
+            $validated = $this->validateRequestData(
+                [
+                    'start_date' => $rawPayload['start_date'] ?? $rawPayload['start'] ?? null,
+                    'end_date' => $rawPayload['end_date'] ?? $rawPayload['end'] ?? null,
+                    'edge' => $rawPayload['edge'] ?? null,
+                ],
+                [
+                    'start_date' => ['required', 'date'],
+                    'end_date' => ['required', 'date', 'after_or_equal:start_date'],
+                    'edge' => ['required', 'string', Rule::in(['start', 'end'])],
+                ],
+                attributes: ['start_date' => 'start date', 'end_date' => 'end date', 'edge' => 'resize edge'],
+            );
+
+            if ($this->isPrecognition($request)) {
+                return $this->precognitionSuccessResponse();
+            }
+
+            $request->attributes->set('tabula.timezone', $config->resolveTimezone($request));
+            $startDate = (string) $validated['start_date'];
+            $endDate = (string) $validated['end_date'];
+            $edge = (string) $validated['edge'];
+
+            $execute = static fn (): ComponentInteractionResult => $mode->executeResize($model, $startDate, $endDate, $edge, $request);
+
+            return $this->runTableTransaction($table, $mode->isTransactionalResize(), $execute);
+        }
+
+        $hasResourceKey = array_key_exists('resource', $rawPayload);
+        $rawRes = $hasResourceKey ? $rawPayload['resource'] : null;
+        $normalizedRes = match (true) {
+            ! $hasResourceKey => null,
+            $rawRes === null => '',
+            is_int($rawRes), is_float($rawRes) => (string) $rawRes,
+            default => $rawRes,
+        };
+
+        $data = ['resource' => $normalizedRes];
+        $rules = ['resource' => $this->buildGanttResourceRules($mode, $request)];
+
+        if ($reassignHasDates) {
+            $data['start_date'] = $rawPayload['start_date'] ?? $rawPayload['start'] ?? null;
+            $data['end_date'] = $rawPayload['end_date'] ?? $rawPayload['end'] ?? null;
+            $rules['start_date'] = ['required', 'date'];
+            $rules['end_date'] = [$mode->getEndDateColumn() !== null ? 'required' : 'nullable', 'date', 'after_or_equal:start_date'];
+        }
+
+        $validated = $this->validateRequestData(
+            $data,
+            $rules,
+            attributes: ['resource' => 'resource', 'start_date' => 'start date', 'end_date' => 'end date'],
+        );
+
+        $targetResource = (string) $validated['resource'];
+        $mode->validateResolvedResourceTarget($targetResource, $model, $request);
+
+        if ($this->isPrecognition($request)) {
+            return $this->precognitionSuccessResponse();
+        }
+
+        $request->attributes->set('tabula.timezone', $config->resolveTimezone($request));
+        $startDate = $reassignHasDates && isset($validated['start_date']) && $validated['start_date'] !== ''
+            ? (string) $validated['start_date']
+            : null;
+        $endDate = $reassignHasDates && isset($validated['end_date']) && $validated['end_date'] !== ''
+            ? (string) $validated['end_date']
+            : null;
+
+        $execute = static fn (): ComponentInteractionResult => $mode->executeReassign($model, $targetResource, $startDate, $endDate, $request);
+
+        return $this->runTableTransaction($table, $mode->isTransactionalReassign(), $execute);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  \Closure(): ComponentInteractionResult  $execute
+     */
+    private function runTableTransaction(AbstractTable $table, bool $transactional, \Closure $execute): ComponentInteractionResult
+    {
+        if (! $transactional) {
+            return $execute();
+        }
+
+        $connectionName = $this->resolveTransactionConnectionName($table);
+        $connection = $connectionName !== null ? DB::connection($connectionName) : DB::connection();
+
+        return $connection->transaction($execute);
+    }
+
+    /**
+     * @return list<mixed>
+     */
+    private function buildGanttResourceRules(GanttView $mode, Request $request): array
+    {
+        $rules = [
+            $mode->allowsUnassignedReassign() ? 'present' : 'required',
+            'string',
+            'max:255',
+        ];
+        $allowedTargets = $mode->allowedResourceTargets($request);
+
+        if ($allowedTargets !== null) {
+            $rules[] = Rule::in($allowedTargets);
+        }
+
+        return $rules;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function buildViewModeSerializationContext(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+        TableViewMode $viewMode,
+    ): TableQueryContext {
+        $visibleColumns = [];
+
+        foreach ($builder->columns() as $column) {
+            if ($column->isVisible($request)) {
+                $visibleColumns[] = $column;
+            }
+        }
+
+        return new TableQueryContext(
+            table: $table,
+            config: $config,
+            state: new TableQueryState(
+                mode: $viewMode->key(),
+                now: CarbonImmutable::now('UTC')->toIso8601ZuluString(),
+                timezone: $config->resolveTimezone($request),
+            ),
+            request: $request,
+            visibleColumns: $visibleColumns,
+            visibleFilters: [],
+            endpoint: 'set',
+        );
     }
 
     /**
@@ -1461,6 +1800,8 @@ final class TableSetController
         return match ($normalized) {
             'move' => ['kanban', 'move'],
             'reschedule' => ['calendar', 'reschedule'],
+            'resize' => ['gantt', 'resize'],
+            'reassign' => ['gantt', 'reassign'],
             default => [null, $normalized],
         };
     }
@@ -2333,6 +2674,7 @@ final class TableSetController
         mixed $decodedId,
         Model $model,
         Request $request,
+        ?TableQueryContext $serializationContext = null,
     ): ?JsonResponse {
         if (! $config->usesLockOnEdit() || ! $config->shouldBlockOtherEditors() || $request->user() === null) {
             return null;
@@ -2348,7 +2690,7 @@ final class TableSetController
             'message' => trans('tabula::tabula.errors.row_locked', ['name' => $holder['name']]),
             'code' => 'row_locked',
             'locked_by' => $holder,
-            'row' => $this->serializer->serializeRow($table, $config, $model, $request),
+            'row' => $this->serializer->serializeRow($table, $config, $model, $request, $serializationContext),
         ], 409);
     }
 
