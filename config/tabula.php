@@ -104,6 +104,13 @@ return [
     'charts' => [
         'max_buckets' => 60,
     ],
+    'formatting' => [
+        'enabled' => false,
+        'max_rules_per_view' => 20,
+        'max_condition_depth' => 2,
+        'max_predicates_per_rule' => 10,
+        'max_in_values' => 50,
+    ],
     'actions' => [
         'allowed_artisan_commands' => null,
     ],
@@ -264,5 +271,36 @@ return [
         'middleware' => ['web'],
         'export_throttle' => '10,1',
         'filter_options_throttle' => '60,1',
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Optional Tenant Custom Fields
+    |--------------------------------------------------------------------------
+    */
+    'custom_fields' => [
+        'max_fields_per_table' => 50,
+        'max_options_per_field' => 200,
+        'table' => 'tabula_custom_fields',
+        'connection' => null,
+        'cache_store' => null,
+        'cache_ttl_seconds' => 0,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Optional Safe User-Defined Formula Columns
+    |--------------------------------------------------------------------------
+    */
+    'formulas' => [
+        'max_columns_per_table' => 10,
+        'max_expression_length' => 1024,
+        'max_ast_depth' => 12,
+        'max_ast_nodes' => 64,
+        'max_string_length' => 4096,
+        'table' => 'tabula_formula_columns',
+        'connection' => null,
+        'cache_store' => null,
+        'cache_ttl_seconds' => 0,
     ],
 ];

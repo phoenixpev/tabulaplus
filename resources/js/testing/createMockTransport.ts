@@ -20,6 +20,7 @@ import type {
     ActionExecutionResponse,
     BulkActionStatusResponse,
     ComponentInteractionResponse,
+    DeleteFormulaColumnResponse,
     ExportInitResponse,
     ExportRequestPayload,
     ExportStatusResponse,
@@ -30,10 +31,12 @@ import type {
     ImportStatusResponse,
     IncludeSection,
     RowDetailPayload,
+    SaveFormulaColumnResponse,
     SetOperationPayload,
     TableInitialPayload,
     TableRefreshPayload,
     TableRow,
+    ValidateFormulaResponse,
 } from '../types/wire'
 
 export interface MockGetCall {
@@ -743,16 +746,26 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             }
             setCalls.push(call)
 
+            if (writeOptions?.signal?.aborted) {
+                throw new DOMException('Aborted', 'AbortError')
+            }
+
             if (setQueue.length > 0) {
                 const queued = setQueue.shift()
                 if (queued instanceof Error) {
                     throw queued
                 }
-                return queued as TResponse
+                return (await awaitWithAbort(
+                    Promise.resolve(queued),
+                    writeOptions?.signal,
+                )) as TResponse
             }
 
             if (activeSetHandler !== undefined) {
-                return (await activeSetHandler(call)) as TResponse
+                return (await awaitWithAbort(
+                    Promise.resolve(activeSetHandler(call)),
+                    writeOptions?.signal,
+                )) as TResponse
             }
 
             if (payload.operation === 'save_preferences') {
@@ -835,6 +848,86 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
                     snapshot_id: `snap_${setCalls.length}`,
                     url: `/tabula/test-table?tb_s=snap_${setCalls.length}`,
                 } as TResponse
+            }
+
+            if (payload.operation === 'validate_formula') {
+                const formatted =
+                    payload.format === 'money'
+                        ? `${payload.currency ?? 'USD'} 42.50`
+                        : payload.format === 'boolean'
+                          ? 'Yes'
+                          : payload.format === 'date'
+                            ? '2026-01-01'
+                            : `42.5${payload.suffix ?? ''}`
+                const response: ValidateFormulaResponse = {
+                    ok: true,
+                    valid: true,
+                    referenced_columns: [],
+                    sql_compilable: true,
+                    sql_non_compilable_reason: null,
+                    preview_value: 42.5,
+                    preview_formatted: formatted,
+                    diagnostic: null,
+                }
+                return response as TResponse
+            }
+
+            if (payload.operation === 'save_formula_column') {
+                if (writeOptions?.precognition !== undefined) {
+                    return undefined as TResponse
+                }
+                const key = payload.key ?? `formula_${setCalls.length}`
+                const response: SaveFormulaColumnResponse = {
+                    ok: true,
+                    formula: {
+                        id: `mock_formula_${setCalls.length}`,
+                        key,
+                        label: payload.label,
+                        expression: payload.expression,
+                        format: payload.format,
+                        ...(payload.decimals !== undefined ? { decimals: payload.decimals } : {}),
+                        currency: payload.currency ?? null,
+                        suffix: payload.suffix ?? null,
+                        sql_sortable: payload.sql_sortable ?? false,
+                        can_edit: true,
+                        can_delete: true,
+                    },
+                    schema_hash: `mock-schema-hash-formula-${setCalls.length}`,
+                }
+                return response as TResponse
+            }
+
+            if (payload.operation === 'update_formula_column') {
+                if (writeOptions?.precognition !== undefined) {
+                    return undefined as TResponse
+                }
+                const response: SaveFormulaColumnResponse = {
+                    ok: true,
+                    formula: {
+                        id: payload.formula_id,
+                        key: `formula_${payload.formula_id}`,
+                        label: payload.label,
+                        expression: payload.expression,
+                        format: payload.format,
+                        ...(payload.decimals !== undefined ? { decimals: payload.decimals } : {}),
+                        currency: payload.currency ?? null,
+                        suffix: payload.suffix ?? null,
+                        sql_sortable: payload.sql_sortable ?? false,
+                        can_edit: true,
+                        can_delete: true,
+                    },
+                    schema_hash: `mock-schema-hash-formula-${setCalls.length}`,
+                }
+                return response as TResponse
+            }
+
+            if (payload.operation === 'delete_formula_column') {
+                const response: DeleteFormulaColumnResponse = {
+                    ok: true,
+                    deleted_id: payload.formula_id,
+                    schema_hash: `mock-schema-hash-formula-${setCalls.length}`,
+                }
+                return response as TResponse
             }
 
             const defaultResponse: ComponentInteractionResponse = {

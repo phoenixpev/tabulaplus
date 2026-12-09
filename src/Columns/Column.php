@@ -24,7 +24,10 @@ use ReflectionMethod;
 use ReflectionNamedType;
 use ReflectionUnionType;
 use Tabula\Components\CellComponent;
+use Tabula\Components\Cells\ActionButtonCell;
+use Tabula\Components\Cells\AvatarCell;
 use Tabula\Components\Cells\MaskedTextCell;
+use Tabula\Components\Cells\SelectCell;
 use Tabula\Components\Cells\TagListCell;
 use Tabula\Components\Cells\TextCell;
 use Tabula\Components\ComponentInteraction;
@@ -156,6 +159,8 @@ class Column
 
     protected ?int $priority = null;
 
+    protected ?bool $conditionallyFormattable = null;
+
     final protected function __construct(string $key, ?string $label = null)
     {
         $this->key = $key;
@@ -179,6 +184,10 @@ class Column
      */
     public function component(CellComponent $component): static
     {
+        if ($component instanceof MaskedTextCell && $this->conditionallyFormattable === true) {
+            throw new InvalidArgumentException("MaskedTextCell column [{$this->key}] cannot be opted into conditional formatting.");
+        }
+
         $this->component = $component;
         $this->component->withColumnLabel($this->label);
 
@@ -597,6 +606,39 @@ class Column
     public function getPriority(): ?int
     {
         return $this->priority;
+    }
+
+    public function allowConditionalFormatting(bool $allowed = true): static
+    {
+        if ($allowed && $this->component instanceof MaskedTextCell) {
+            throw new InvalidArgumentException("MaskedTextCell column [{$this->key}] cannot be opted into conditional formatting.");
+        }
+
+        $this->conditionallyFormattable = $allowed;
+
+        return $this;
+    }
+
+    public function isConditionallyFormattable(): bool
+    {
+        if ($this->component instanceof MaskedTextCell) {
+            return false;
+        }
+
+        if ($this->conditionallyFormattable !== null) {
+            return $this->conditionallyFormattable;
+        }
+
+        if (
+            $this->component instanceof ActionButtonCell
+            || $this->component instanceof AvatarCell
+            || $this->component instanceof TagListCell
+            || ($this->component instanceof SelectCell && $this->component->isMultiple())
+        ) {
+            return false;
+        }
+
+        return true;
     }
 
     public function getKey(): string

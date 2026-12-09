@@ -13,6 +13,7 @@ use Tabula\AbstractTable;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Security\ActorResolver;
 use Tabula\Support\ContainerConfig;
+use Tabula\TableBuilder;
 use Tabula\TableConfig;
 
 /**
@@ -135,6 +136,8 @@ final class TableResponseCache
                 : ($request->hasSession() ? 'session:'.$request->session()->getId() : $this->actorResolver->resolve($request));
         }
 
+        $builder = TableBuilder::resolve($table, $config, $request);
+
         $components = [
             'table' => $table->name(),
             'class' => $table::class,
@@ -151,6 +154,8 @@ final class TableResponseCache
             'state' => $stateArr,
             'actor' => $actorPart,
             'tenant' => $this->resolveTenantScope($request),
+            'builder_fingerprint' => $builder->schemaFingerprint(),
+            'plugin_tenant_scopes' => $builder->tenantScopeTokens(),
             'scope' => $table->context()->scopeToken(),
             'route_params' => $table->context()->routeParameters(),
             'prefill' => $table->resolvePrefill($request)?->cacheFingerprint(),

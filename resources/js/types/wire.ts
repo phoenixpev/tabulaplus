@@ -1,7 +1,16 @@
 import type {
     ActionResultStatus,
     ActionSchema,
+    CuratedPaletteToken,
     DatePeriod,
+    FormattingEmphasis,
+    FormattingFontWeight,
+    FormattingIndicatorIcon,
+    FormattingOperator,
+    FormattingScope,
+    FormattingTextDecoration,
+    FormulaColumnMetaSchema,
+    FormulaOutputFormat,
     SemanticTone,
     TableDensity,
     TableSchema,
@@ -149,6 +158,53 @@ export interface ColumnPreferencesState {
     wrap_mode?: WrapMode | undefined
 }
 
+export interface ConditionalFormattingConditionLeaf {
+    field: string
+    operator: FormattingOperator
+    value_type?: 'literal' | 'column' | undefined
+    value?:
+        | string
+        | number
+        | boolean
+        | readonly string[]
+        | readonly [string | number, string | number]
+        | null
+        | undefined
+    compare_column?: string | null | undefined
+}
+
+export interface ConditionalFormattingConditionGroup {
+    combinator: 'and' | 'or'
+    rules: Array<ConditionalFormattingConditionLeaf | ConditionalFormattingConditionGroup>
+}
+
+export interface ConditionalFormattingIndicator {
+    type: 'dot' | 'icon' | 'badge'
+    icon?: FormattingIndicatorIcon | null | undefined
+    label?: string | null | undefined
+}
+
+export interface ConditionalFormattingStyle {
+    tone?: SemanticTone | null | undefined
+    palette?: CuratedPaletteToken | null | undefined
+    emphasis?: FormattingEmphasis | undefined
+    font_weight?: FormattingFontWeight | null | undefined
+    text_decoration?: FormattingTextDecoration | null | undefined
+    indicator?: ConditionalFormattingIndicator | null | undefined
+    tooltip?: string | null | undefined
+}
+
+export interface ConditionalFormattingRule {
+    id: string
+    name: string
+    enabled: boolean
+    priority: number
+    scope: FormattingScope
+    target_column: string | null
+    condition: ConditionalFormattingConditionGroup
+    style: ConditionalFormattingStyle
+}
+
 export interface SavedViewStateSchema {
     filters?: Record<string, FilterValue> | undefined
     search?: string | undefined
@@ -164,6 +220,7 @@ export interface SavedViewStateSchema {
         pinned?: ColumnPinningPreference | undefined
         widths?: Record<string, number> | undefined
     } | undefined
+    formatting_rules?: ConditionalFormattingRule[] | undefined
 }
 
 export interface SavedViewSchema {
@@ -201,6 +258,7 @@ export interface TableDynamicPayload {
         density: TableDensity
         per_page: number
         columns: ColumnPreferencesState
+        formatting_rules?: ConditionalFormattingRule[] | undefined
     }
     client_storage_scope: string
     prefill?: TablePrefillPayload | null | undefined
@@ -432,6 +490,7 @@ export type SetOperationPayload =
           columns: ColumnPreferencesState
           density?: TableDensity | undefined
           per_page?: number | undefined
+          formatting_rules?: ConditionalFormattingRule[] | undefined
       }
     | {
           operation: 'reset_preferences'
@@ -499,7 +558,9 @@ export type SetOperationPayload =
       }
     | {
           operation: 'create_snapshot'
-          state: TableQueryState
+          state: TableQueryState & {
+              formatting_rules?: ConditionalFormattingRule[] | undefined
+          }
       }
     | {
           operation: 'create_row'
@@ -520,6 +581,41 @@ export type SetOperationPayload =
           row_key: string
           payload: Record<string, unknown>
           version?: string | null | undefined
+      }
+    | {
+          operation: 'validate_formula'
+          expression: string
+          format: FormulaOutputFormat
+          decimals?: number | undefined
+          currency?: string | null | undefined
+          suffix?: string | null | undefined
+          sql_sortable?: boolean | undefined
+      }
+    | {
+          operation: 'save_formula_column'
+          key?: string | undefined
+          label: string
+          expression: string
+          format: FormulaOutputFormat
+          decimals?: number | undefined
+          currency?: string | null | undefined
+          suffix?: string | null | undefined
+          sql_sortable?: boolean | undefined
+      }
+    | {
+          operation: 'update_formula_column'
+          formula_id: string
+          label: string
+          expression: string
+          format: FormulaOutputFormat
+          decimals?: number | undefined
+          currency?: string | null | undefined
+          suffix?: string | null | undefined
+          sql_sortable?: boolean | undefined
+      }
+    | {
+          operation: 'delete_formula_column'
+          formula_id: string
       }
 
 export interface UndoTokenSchema {
@@ -660,6 +756,7 @@ export interface SavePreferencesResponse {
     columns: ColumnPreferencesState
     density: TableDensity
     per_page: number
+    formatting_rules?: ConditionalFormattingRule[] | undefined
 }
 
 export interface SaveViewResponse {
@@ -839,10 +936,42 @@ export interface ImportStatusResponse {
     error: string | null
 }
 
+export interface FormulaDiagnosticSchema {
+    code: string
+    offset: number
+    length: number
+    sql_compilable?: boolean | undefined
+    message?: string | undefined
+}
+
+export interface ValidateFormulaResponse {
+    ok: true
+    valid: boolean
+    referenced_columns: string[]
+    sql_compilable: boolean
+    sql_non_compilable_reason: string | null
+    preview_value: unknown
+    preview_formatted: string | null
+    diagnostic: FormulaDiagnosticSchema | null
+}
+
+export interface SaveFormulaColumnResponse {
+    ok: true
+    formula: FormulaColumnMetaSchema
+    schema_hash: string
+}
+
+export interface DeleteFormulaColumnResponse {
+    ok: true
+    deleted_id: string
+    schema_hash: string
+}
+
 export interface TabulaErrorPayload {
     message?: string | undefined
     code?: string | null | undefined
     errors?: Record<string, string[]> | undefined
+    formula_diagnostic?: FormulaDiagnosticSchema | undefined
     row?: TableRow | undefined
     conflicts?: BatchVersionConflictItem[] | undefined
     expected_count?: number | undefined

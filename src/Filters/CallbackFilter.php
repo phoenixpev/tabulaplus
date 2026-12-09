@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Tabula\Query\TableQueryContext;
+use Tabula\Support\JsonPathSql;
 
 /**
  * Custom callback filter with explicit input type, validation rules, and query closure.
@@ -38,6 +39,11 @@ class CallbackFilter extends Filter
         $this->inputType = $inputType;
 
         return $this;
+    }
+
+    public function getInputType(): string
+    {
+        return $this->inputType;
     }
 
     /**
@@ -91,6 +97,12 @@ class CallbackFilter extends Filter
 
         if ($this->queryCallback !== null) {
             ($this->queryCallback)($query, $value, $context);
+
+            return;
+        }
+
+        if ($this->jsonPath !== null && $this->inputType === 'text' && is_scalar($value) && trim((string) $value) !== '') {
+            JsonPathSql::applyTextLike($query, $this->jsonPath, trim((string) $value));
         }
     }
 

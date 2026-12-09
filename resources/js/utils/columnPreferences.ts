@@ -1,5 +1,17 @@
-import type { TableDensity, TableSchema, WrapMode } from '../types/schema'
-import type { ColumnPinningPreference, TableInitialPayload } from '../types/wire'
+import type {
+    ConditionalFormattingConfigSchema,
+    FormattingFieldSchema,
+    TableDensity,
+    TableSchema,
+    WrapMode,
+} from '../types/schema'
+import type {
+    ColumnPinningPreference,
+    ConditionalFormattingConditionGroup,
+    ConditionalFormattingConditionLeaf,
+    ConditionalFormattingRule,
+    TableInitialPayload,
+} from '../types/wire'
 import { isPlainRecord } from './guards'
 import { parseNumericPx } from './layout'
 
@@ -15,6 +27,7 @@ export interface StoredPreferencesEnvelope {
     density?: TableDensity | undefined
     per_page?: number | undefined
     wrap_mode?: WrapMode | undefined
+    formatting_rules?: ConditionalFormattingRule[] | undefined
     columns?:
         | {
               visible?: string[] | undefined
@@ -47,11 +60,165 @@ export function toStringArray(value: unknown): string[] {
     return result
 }
 
+const PROTOTYPE_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function hasPrototypePollutionKeys(value: unknown, depth = 0): boolean {
+    if (depth > 20 || value === null || typeof value !== 'object') {
+        return false
+    }
+    if (Array.isArray(value)) {
+        return value.some((item) => hasPrototypePollutionKeys(item, depth + 1))
+    }
+    for (const key of Object.keys(value as Record<string, unknown>)) {
+        if (PROTOTYPE_POLLUTION_KEYS.has(key)) {
+            return true
+        }
+        if (hasPrototypePollutionKeys((value as Record<string, unknown>)[key], depth + 1)) {
+            return true
+        }
+    }
+    return false
+}
+
+function isStoredFormattingRuleCandidate(entry: unknown): entry is ConditionalFormattingRule {
+    if (!isPlainRecord(entry) || hasPrototypePollutionKeys(entry)) {
+        return false
+    }
+    if (
+        typeof entry['id'] !== 'string' ||
+        entry['id'] === '' ||
+        typeof entry['name'] !== 'string' ||
+        entry['name'].trim() === '' ||
+        typeof entry['enabled'] !== 'boolean' ||
+        typeof entry['priority'] !== 'number' ||
+        !Number.isFinite(entry['priority']) ||
+        (entry['scope'] !== 'cell' && entry['scope'] !== 'row')
+    ) {
+        return false
+    }
+    if (entry['scope'] === 'cell' && (typeof entry['target_column'] !== 'string' || entry['target_column'] === '')) {
+        return false
+    }
+    if (!isPlainRecord(entry['condition']) || !Array.isArray(entry['condition']['rules'])) {
+        return false
+    }
+    if (!isPlainRecord(entry['style'])) {
+        return false
+    }
+    return true
+}
+
+function isValidConditionGroupForConfig(
+    group: unknown,
+    fieldsByKey: ReadonlyMap<string, FormattingFieldSchema>,
+    config: ConditionalFormattingConfigSchema,
+    depth: number,
+    predicateCounter: { count: number },
+): boolean {
+    if (depth > config.max_condition_depth || !isPlainRecord(group) || !Array.isArray(group['rules'])) {
+        return false
+    }
+    const rules = group['rules'] as unknown[]
+    if (rules.length === 0) {
+        return false
+    }
+    for (const child of rules) {
+        if (!isPlainRecord(child)) {
+            return false
+        }
+        if (Array.isArray(child['rules'])) {
+            if (
+                !isValidConditionGroupForConfig(
+                    child as unknown as ConditionalFormattingConditionGroup,
+                    fieldsByKey,
+                    config,
+                    depth + 1,
+                    predicateCounter,
+                )
+            ) {
+                return false
+            }
+            continue
+        }
+        predicateCounter.count += 1
+        if (predicateCounter.count > config.max_predicates_per_rule) {
+            return false
+        }
+        const leaf = child as unknown as ConditionalFormattingConditionLeaf
+        if (typeof leaf.field !== 'string' || typeof leaf.operator !== 'string') {
+            return false
+        }
+        const fieldSchema = fieldsByKey.get(leaf.field)
+        if (!fieldSchema) {
+            return false
+        }
+        if (leaf.value_type === 'column') {
+            if (
+                !config.allow_column_comparison ||
+                typeof leaf.compare_column !== 'string' ||
+                !fieldsByKey.has(leaf.compare_column) ||
+                !fieldSchema.column_compare_operators.includes(leaf.operator)
+            ) {
+                return false
+            }
+        } else if (!fieldSchema.operators.includes(leaf.operator)) {
+            return false
+        }
+    }
+    return true
+}
+
+/** Reconciles conditional formatting rules against schema fields, scopes, and guardrails. */
+export function reconcileFormattingRules(
+    rawRules: readonly ConditionalFormattingRule[] | undefined,
+    schema: TableSchema,
+): ConditionalFormattingRule[] {
+    if (schema.capabilities.conditional_formatting !== true) {
+        return []
+    }
+    const config = schema.conditional_formatting
+    if (!config || !Array.isArray(rawRules) || rawRules.length === 0) {
+        return []
+    }
+    const fieldsByKey = new Map(config.fields.map((field) => [field.key, field]))
+    const sorted = rawRules
+        .map((rule, index) => ({ rule, index }))
+        .filter(({ rule }) => isStoredFormattingRuleCandidate(rule))
+        .sort((a, b) => a.rule.priority - b.rule.priority || a.index - b.index)
+
+    const valid: ConditionalFormattingRule[] = []
+    for (const { rule } of sorted) {
+        if (rule.scope === 'cell') {
+            if (!config.allow_cell_scope || !rule.target_column || !fieldsByKey.has(rule.target_column)) {
+                continue
+            }
+        } else if (!config.allow_row_scope) {
+            continue
+        }
+
+        const counter = { count: 0 }
+        if (!isValidConditionGroupForConfig(rule.condition, fieldsByKey, config, 0, counter)) {
+            continue
+        }
+
+        valid.push({
+            ...rule,
+            target_column: rule.scope === 'row' ? null : rule.target_column,
+            priority: valid.length,
+        })
+
+        if (valid.length >= config.max_rules) {
+            break
+        }
+    }
+    return valid
+}
+
 /** Parses and validates a serialized localStorage preferences JSON string. */
 export function parseStoredPreferences(raw: string): StoredPreferencesEnvelope | null {
     try {
         const parsed: unknown = JSON.parse(raw)
-        if (!isPlainRecord(parsed)) {
+        if (!isPlainRecord(parsed) || hasPrototypePollutionKeys(parsed)) {
             return null
         }
 
@@ -71,6 +238,10 @@ export function parseStoredPreferences(raw: string): StoredPreferencesEnvelope |
         const rawDensity = parsed['density']
         const rawWrap = parsed['wrap_mode'] ?? columnsRaw['wrap_mode']
         const rawPerPage = parsed['per_page']
+        const rawFormattingRules = parsed['formatting_rules']
+        const formattingRules = Array.isArray(rawFormattingRules)
+            ? rawFormattingRules.filter(isStoredFormattingRuleCandidate)
+            : undefined
 
         return {
             ...(typeof rawDensity === 'string' && VALID_DENSITIES.has(rawDensity)
@@ -82,6 +253,7 @@ export function parseStoredPreferences(raw: string): StoredPreferencesEnvelope |
             ...(typeof rawPerPage === 'number' && Number.isInteger(rawPerPage) && rawPerPage > 0
                 ? { per_page: rawPerPage }
                 : {}),
+            ...(formattingRules !== undefined ? { formatting_rules: formattingRules } : {}),
             columns: {
                 visible: toStringArray(columnsRaw['visible']),
                 order: toStringArray(columnsRaw['order']),
@@ -157,6 +329,7 @@ export function reconcileColumnPreferences(
     density: TableDensity
     wrapMode: WrapMode
     perPage: number | null
+    formattingRules: ConditionalFormattingRule[]
 } {
     const colMap = new Map(schema.columns.map((col) => [col.key, col]))
     const allowedKeys = schema.columns.map((col) => col.key)
@@ -232,6 +405,7 @@ export function reconcileColumnPreferences(
         density: stored.density ?? schema.default_density,
         wrapMode: stored.wrap_mode ?? resolveDefaultWrapMode(schema),
         perPage,
+        formattingRules: reconcileFormattingRules(stored.formatting_rules, schema),
     }
 }
 
