@@ -12,7 +12,9 @@ export const builtInViewModes: Record<string, Component> = {
     'tabula:view-kanban': defineAsyncComponent(() => import('../views/TableKanbanView.vue')),
     'tabula:view-calendar': defineAsyncComponent(() => import('../views/TableCalendarView.vue')),
     'tabula:view-timeline': defineAsyncComponent(() => import('../views/TableTimelineView.vue')),
+    'tabula:view-gantt': defineAsyncComponent(() => import('../views/TableGanttView.vue')),
     'tabula:view-map': defineAsyncComponent(() => import('../views/TableMapView.vue')),
+    'tabula:view-tree': defineAsyncComponent(() => import('../views/TableTreeGridView.vue')),
 }
 
 export function resolveRegisteredViewModeComponent(

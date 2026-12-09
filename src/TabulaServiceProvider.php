@@ -9,10 +9,16 @@ use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Routing\Router;
 use Illuminate\Support\ServiceProvider;
 use Tabula\Actions\ActionExecutor;
+use Tabula\Actions\DryRun\ActionDryRunExecutor;
+use Tabula\Actions\DryRun\DryRunTokenCodec;
 use Tabula\Actions\UndoTokenStore;
 use Tabula\Alerts\AlertEvaluator;
 use Tabula\Alerts\AlertManager;
+use Tabula\Approvals\ApprovalEngine;
+use Tabula\Approvals\ApprovalManager;
+use Tabula\Approvals\ApprovalSubmissionManager;
 use Tabula\Automations\DeliveryChannelManager;
+use Tabula\Console\CheckApprovalSlaCommand;
 use Tabula\Console\DiffComponentsCommand;
 use Tabula\Console\DoctorCommand;
 use Tabula\Console\ExportSchemaCommand;
@@ -38,6 +44,9 @@ use Tabula\Exports\Governance\ExportAuditLogger;
 use Tabula\Exports\Governance\ExportGovernanceEvaluator;
 use Tabula\Exports\Governance\ExportQuotaManager;
 use Tabula\Exports\ScheduledExportManager;
+use Tabula\Formulas\FormulaEvaluator;
+use Tabula\Formulas\FormulaParser;
+use Tabula\Formulas\FormulaSqlCompiler;
 use Tabula\Imports\ImportExecutor;
 use Tabula\Imports\ImportPreviewService;
 use Tabula\Observability\Pulse\TablePerformanceRecorder;
@@ -59,6 +68,11 @@ use Tabula\Security\PlainRowKeyEncoder;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
 use Tabula\Snapshots\SnapshotManager;
+use Tabula\Tree\TreeAssembler;
+use Tabula\Tree\TreeCollectionResolver;
+use Tabula\Tree\TreeQueryCompiler;
+use Tabula\Tree\TreeReparentService;
+use Tabula\Tree\TreeRollupResolver;
 
 /**
  * Registers Tabula configuration, translations, singleton services, Route::table() macro, and publishable assets.
@@ -113,6 +127,30 @@ final class TabulaServiceProvider extends ServiceProvider
         $this->app->singleton(
             ExportManager::class,
             static fn (Container $app): ExportManager => new ExportManager($app->make(TabulaManager::class)),
+        );
+
+        $this->app->singleton(
+            ApprovalManager::class,
+            static fn (Container $app): ApprovalManager => new ApprovalManager(
+                $app->make(TabulaManager::class),
+                $app->make(PreferenceManager::class),
+            ),
+        );
+
+        $this->app->singleton(
+            ApprovalEngine::class,
+            static fn (Container $app): ApprovalEngine => new ApprovalEngine(
+                $app->make(ApprovalManager::class),
+                $app->make(ActorResolver::class),
+            ),
+        );
+
+        $this->app->singleton(
+            ApprovalSubmissionManager::class,
+            static fn (Container $app): ApprovalSubmissionManager => new ApprovalSubmissionManager(
+                $app->make(TabulaManager::class),
+                $app->make(ApprovalEngine::class),
+            ),
         );
 
         $this->app->singleton(ExportStatusManager::class);
@@ -252,6 +290,55 @@ final class TabulaServiceProvider extends ServiceProvider
             ),
         );
         $this->app->singleton(UndoTokenStore::class);
+        $this->app->singleton(FormulaParser::class);
+        $this->app->singleton(FormulaEvaluator::class);
+        $this->app->singleton(FormulaSqlCompiler::class);
+
+        $this->app->singleton(TreeQueryCompiler::class);
+        $this->app->singleton(
+            TreeRollupResolver::class,
+            static fn (Container $app): TreeRollupResolver => new TreeRollupResolver($app->make(TreeQueryCompiler::class)),
+        );
+        $this->app->singleton(
+            TreeAssembler::class,
+            static fn (Container $app): TreeAssembler => new TreeAssembler(
+                $app->make(TreeQueryCompiler::class),
+                $app->make(TreeRollupResolver::class),
+            ),
+        );
+        $this->app->singleton(
+            TreeCollectionResolver::class,
+            static fn (Container $app): TreeCollectionResolver => new TreeCollectionResolver(
+                $app->make(TreeAssembler::class),
+                $app->make(TreeRollupResolver::class),
+            ),
+        );
+        $this->app->singleton(
+            TreeReparentService::class,
+            static fn (Container $app): TreeReparentService => new TreeReparentService(
+                $app->make(RowKeyEncoderManager::class),
+                $app->make(TablePayloadSerializer::class),
+                $app->make(UndoTokenStore::class),
+                $app->make(ActorResolver::class),
+                $app->make(TreeQueryCompiler::class),
+                $app->make(TreeRollupResolver::class),
+                $app->make(RowLockManager::class),
+            ),
+        );
+
+        $this->app->singleton(DryRunTokenCodec::class);
+
+        $this->app->singleton(
+            ActionDryRunExecutor::class,
+            static fn (Container $app): ActionDryRunExecutor => new ActionDryRunExecutor(
+                $app->make(RowKeyEncoderManager::class),
+                $app->make(TableRequestValidator::class),
+                $app->make(TableQueryEngine::class),
+                $app->make(DryRunTokenCodec::class),
+                $app->make(ActorResolver::class),
+                $app->make(PreferenceManager::class),
+            ),
+        );
 
         $this->app->singleton(
             ActionExecutor::class,
@@ -263,6 +350,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(TableRouteRegistry::class),
                 $app->make(UndoTokenStore::class),
                 $app->make(ActorResolver::class),
+                $app->make(ActionDryRunExecutor::class),
             ),
         );
     }
@@ -311,6 +399,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 PruneCommand::class,
                 RunScheduledExportsCommand::class,
                 RunAlertsCommand::class,
+                CheckApprovalSlaCommand::class,
             ]);
             $this->registerPublishables();
         }
@@ -358,6 +447,8 @@ final class TabulaServiceProvider extends ServiceProvider
             self::$publishes[self::class][$from] = $to;
         }
 
+        $offset = count($migrationStubs);
+
         $governanceStubs = [
             'create_tabula_export_audits_table.php.stub',
             'create_tabula_export_approvals_table.php.stub',
@@ -366,7 +457,7 @@ final class TabulaServiceProvider extends ServiceProvider
         $governancePublishes = [];
 
         foreach ($governanceStubs as $index => $stub) {
-            $timestamp = date('Y_m_d_His', $baseTimestamp + count($migrationStubs) + $index);
+            $timestamp = date('Y_m_d_His', $baseTimestamp + $offset + $index);
             $targetFilename = str_replace('.php.stub', '.php', $stub);
             $governancePublishes[__DIR__."/../database/migrations/{$stub}"] = $this->app->databasePath("migrations/{$timestamp}_{$targetFilename}");
         }
@@ -377,6 +468,8 @@ final class TabulaServiceProvider extends ServiceProvider
             self::$publishes[self::class][$from] = $to;
         }
 
+        $offset += count($governanceStubs);
+
         $automationMigrationStubs = [
             'create_tabula_scheduled_exports_table.php.stub',
             'create_tabula_table_alerts_table.php.stub',
@@ -384,8 +477,8 @@ final class TabulaServiceProvider extends ServiceProvider
         ];
         $automationPublishes = [];
 
-        foreach ($automationMigrationStubs as $offset => $stub) {
-            $timestamp = date('Y_m_d_His', $baseTimestamp + 10 + $offset);
+        foreach ($automationMigrationStubs as $index => $stub) {
+            $timestamp = date('Y_m_d_His', $baseTimestamp + $offset + $index);
             $targetFilename = str_replace('.php.stub', '.php', $stub);
             $automationPublishes[__DIR__."/../database/migrations/{$stub}"] = $this->app->databasePath("migrations/{$timestamp}_{$targetFilename}");
         }
@@ -393,6 +486,46 @@ final class TabulaServiceProvider extends ServiceProvider
         self::$publishGroups['tabula-automations-migrations'] = $automationPublishes;
 
         foreach ($automationPublishes as $from => $to) {
+            self::$publishes[self::class][$from] = $to;
+        }
+
+        $offset += count($automationMigrationStubs);
+
+        $customFieldStubs = [
+            'create_tabula_custom_fields_table.php.stub',
+            'create_tabula_formula_columns_table.php.stub',
+        ];
+        $customFieldPublishes = [];
+
+        foreach ($customFieldStubs as $idx => $stub) {
+            $timestamp = date('Y_m_d_His', $baseTimestamp + $offset + $idx);
+            $targetFilename = str_replace('.php.stub', '.php', $stub);
+            $customFieldPublishes[__DIR__."/../database/migrations/{$stub}"] = $this->app->databasePath("migrations/{$timestamp}_{$targetFilename}");
+        }
+
+        self::$publishGroups['tabula-custom-fields-migrations'] = $customFieldPublishes;
+
+        foreach ($customFieldPublishes as $from => $to) {
+            self::$publishes[self::class][$from] = $to;
+        }
+
+        $offset += count($customFieldStubs);
+
+        $approvalMigrationStubs = [
+            'create_tabula_approval_requests_table.php.stub',
+            'create_tabula_approval_steps_table.php.stub',
+        ];
+        $approvalMigrationPublishes = [];
+
+        foreach ($approvalMigrationStubs as $index => $stub) {
+            $timestamp = date('Y_m_d_His', $baseTimestamp + $offset + $index);
+            $targetFilename = str_replace('.php.stub', '.php', $stub);
+            $approvalMigrationPublishes[__DIR__."/../database/migrations/{$stub}"] = $this->app->databasePath("migrations/{$timestamp}_{$targetFilename}");
+        }
+
+        self::$publishGroups['tabula-approvals-migrations'] = $approvalMigrationPublishes;
+
+        foreach ($approvalMigrationPublishes as $from => $to) {
             self::$publishes[self::class][$from] = $to;
         }
 

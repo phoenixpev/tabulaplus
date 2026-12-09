@@ -64,7 +64,8 @@ final class TableImportController
     public function handleTemplateForTable(AbstractTable $table, Request $request): StreamedResponse
     {
         $config = $table->resolveConfig();
-        $importConfig = $table->import();
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $importConfig = $builder->resolveImportConfig();
 
         if (! $importConfig instanceof ImportConfig) {
             throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
@@ -104,7 +105,6 @@ final class TableImportController
             }
         }
 
-        $builder = TableBuilder::resolve($table, $config, $request);
         $visibleColumns = array_values(array_filter(
             $builder->columns(),
             static fn (Column $col): bool => $col->isVisible($request),
@@ -347,7 +347,7 @@ final class TableImportController
     public function handlePreviewForTable(AbstractTable $table, Request $request): Response
     {
         $config = $table->resolveConfig();
-        $importConfig = $table->import();
+        $importConfig = TableBuilder::resolve($table, $config, $request)->resolveImportConfig();
 
         if (! $importConfig instanceof ImportConfig) {
             throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
@@ -420,7 +420,7 @@ final class TableImportController
     public function handleStoreForTable(AbstractTable $table, Request $request): Response
     {
         $config = $table->resolveConfig();
-        $importConfig = $table->import();
+        $importConfig = TableBuilder::resolve($table, $config, $request)->resolveImportConfig();
 
         if (! $importConfig instanceof ImportConfig) {
             throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
@@ -481,7 +481,7 @@ final class TableImportController
     {
         $importId = (string) $request->route('importId', '');
         $config = $table->resolveConfig();
-        $importConfig = $table->import();
+        $importConfig = TableBuilder::resolve($table, $config, $request)->resolveImportConfig();
 
         if (! $importConfig instanceof ImportConfig) {
             return $this->notFoundResponse();
@@ -537,7 +537,7 @@ final class TableImportController
             return $this->unauthorizedResponse();
         }
 
-        $importConfig = $table->import();
+        $importConfig = TableBuilder::resolve($table, $config, $request)->resolveImportConfig();
 
         if (! $importConfig instanceof ImportConfig) {
             return $this->notFoundResponse();

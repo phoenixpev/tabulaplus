@@ -1,6 +1,7 @@
 @source "../js/components/**/*.vue";
 @source "../js/cells/**/*.vue";
 @source "../js/views/**/*.vue";
+@source "../js/utils/styles.ts";
 
 @theme {
     --color-tabula-surface: #ffffff;
@@ -34,6 +35,129 @@
     background-color: transparent;
 }
 
+[data-tabula-format-color="true"] :is(.text-tabula-text, .text-tabula-muted):not(
+    input,
+    textarea,
+    select,
+    button:not([data-tabula-editable-trigger]),
+    button:not([data-tabula-editable-trigger]) *,
+    [role="dialog"],
+    [role="dialog"] *,
+    [role="listbox"],
+    [role="listbox"] *,
+    [role="tooltip"],
+    [role="tooltip"] *
+) {
+    color: inherit;
+}
+
+[data-tabula-format-weight] :is(.font-normal, .font-medium, .font-semibold, .font-bold):not(
+    input,
+    textarea,
+    select,
+    button:not([data-tabula-editable-trigger]),
+    button:not([data-tabula-editable-trigger]) *,
+    [role="dialog"],
+    [role="dialog"] *,
+    [role="listbox"],
+    [role="listbox"] *,
+    [role="tooltip"],
+    [role="tooltip"] *
+) {
+    font-weight: inherit;
+}
+
+[data-tabula-format-decoration] :is(a.inline-flex):not(
+    [aria-hidden="true"],
+    [aria-hidden="true"] *,
+    button,
+    button *,
+    [role="dialog"],
+    [role="dialog"] *,
+    [role="listbox"],
+    [role="listbox"] *,
+    [role="tooltip"],
+    [role="tooltip"] *
+) {
+    display: inline-block;
+    line-height: 1.5rem;
+    vertical-align: middle;
+}
+
+[data-tabula-format-decoration] :is(span.inline-flex.rounded-full):not(
+    [aria-hidden="true"],
+    [aria-hidden="true"] *,
+    button,
+    button *,
+    [role="dialog"],
+    [role="dialog"] *,
+    [role="listbox"],
+    [role="listbox"] *,
+    [role="tooltip"],
+    [role="tooltip"] *
+) {
+    display: inline-block;
+    vertical-align: middle;
+}
+
+[data-tabula-format-decoration="line_through"],
+[data-tabula-format-decoration="line_through"] :is(
+    .inline-flex,
+    .flex,
+    a,
+    code,
+    time,
+    span,
+    button[data-tabula-editable-trigger]
+):not(
+    [aria-hidden="true"],
+    [aria-hidden="true"] *,
+    input,
+    textarea,
+    select,
+    button:not([data-tabula-editable-trigger]),
+    button:not([data-tabula-editable-trigger]) *,
+    [role="dialog"],
+    [role="dialog"] *,
+    [role="listbox"],
+    [role="listbox"] *,
+    [role="tooltip"],
+    [role="tooltip"] *,
+    [role="progressbar"],
+    [role="progressbar"] *
+) {
+    text-decoration-line: line-through;
+}
+
+[data-tabula-format-decoration="underline"],
+[data-tabula-format-decoration="underline"] :is(
+    .inline-flex,
+    .flex,
+    a,
+    code,
+    time,
+    span,
+    button[data-tabula-editable-trigger]
+):not(
+    [aria-hidden="true"],
+    [aria-hidden="true"] *,
+    input,
+    textarea,
+    select,
+    button:not([data-tabula-editable-trigger]),
+    button:not([data-tabula-editable-trigger]) *,
+    [role="dialog"],
+    [role="dialog"] *,
+    [role="listbox"],
+    [role="listbox"] *,
+    [role="tooltip"],
+    [role="tooltip"] *,
+    [role="progressbar"],
+    [role="progressbar"] *
+) {
+    text-decoration-line: underline;
+}
+
 @media print {
     [data-tabula-toolbar],
     [data-tabula-filter],
@@ -49,8 +173,16 @@
     [data-tabula-views-bar],
     [data-tabula-tabs-bar],
     [data-tabula-action],
+    [data-tabula-formatting-modal],
     [data-tabula-no-print] {
         display: none !important;
+    }
+
+    [data-tabula-row-format-rules],
+    [data-tabula-cell-format-rules],
+    [data-tabula-row-format-layer] {
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
     }
 
     [data-tabula-table] {

@@ -1,6 +1,6 @@
 # Security, DataSources, CLI & Testing
 
-Shipping data tables to production requires airtight row-level tenancy isolation, protection against slow SQL queries and replay attacks, adapters when rows do not live in Eloquent, diagnostic tooling, and fast test helpers. This guide covers Tabula's security guarantees, pluggable `DataSource`s, all 14 Artisan commands, and full-stack testing utilities.
+Shipping data tables to production requires airtight row-level tenancy isolation, protection against slow SQL queries and replay attacks, adapters when rows do not live in Eloquent, diagnostic tooling, and fast test helpers. This guide covers Tabula's security guarantees, pluggable `DataSource`s, all 15 Artisan commands, and full-stack testing utilities.
 
 ---
 
@@ -10,13 +10,14 @@ Shipping data tables to production requires airtight row-level tenancy isolation
 
 `AbstractTable::authorize(Request $request): bool` returns `true` in the base class (while `php artisan make:table` scaffolds `return $request->user() !== null;` via `stubs/table.stub`). Every table exposing protected or mutating data MUST override `authorize()`, enable `$config->usePolicy(OrderPolicy::class)` (pass `null` to auto-discover the policy for `$this->query()->getModel()`), or attach `auth` middleware on `Route::table()`:
 
-- Explicit `authorize()` callbacks on tables, actions, interactions, view modes (`authorizeMove()` / `authorizeReschedule()`), exports, or imports **always take precedence** over policy inference.
+- Explicit `authorize()` callbacks on tables, actions, interactions, view modes (`authorizeMove()` / `authorizeReschedule()` / `authorizeResize()` / `authorizeReassign()` / `authorizeReparent()`), exports, or imports **always take precedence** over policy inference.
 - Automatic policy abilities checked when `$config->usePolicy(...)` is enabled:
   - `viewAny`: table index, data, and schema access (`PolicyResolver::authorizeTable()`).
   - `view`: `OpenDetailAction` and `ExpandableRow`.
   - `create`: `CreateAction` and `quickCreate()`.
-  - `update`: `EditAction`, `BulkEditAction`, attribute-bound cell interactions including `ToggleCell` (via `InteractsWithModelAttribute`, which sets `->policyAbility('update')`), `reorderable()`, `KanbanView` move, `CalendarView` reschedule, and presence lock acquire/heartbeat.
+  - `update`: `EditAction`, `BulkEditAction`, attribute-bound cell interactions including `ToggleCell` (via `InteractsWithModelAttribute`, which sets `->policyAbility('update')`), `reorderable()`, `KanbanView` move, `CalendarView` reschedule, `GanttView` reschedule/resize/reassign, `TreeGridView` reparent (checks `'update'` on source, plus `'view'` or `'update'` on target when `requireTargetUpdatePolicy(true)` is set), and presence lock acquire/heartbeat.
   - `delete`: `DeleteAction` (extends `BulkAction` and handles both single-row and bulk deletion), `restore` (`RestoreAction`), and `forceDelete` (`ForceDeleteAction`).
+  - `submitForApproval` (`SubmitForApprovalAction`) and `withdrawApproval` (`WithdrawApprovalAction`).
   - `export` (`ExportConfig`), `import` (`ImportConfig`), `scheduleExport` (`ScheduledReportConfig`, also requires `export`), and `manageAlerts` (`AlertConfig`).
 - **`ToggleAction` vs `ToggleCell`:** `Tabula\Actions\ToggleAction` has no default policy ability (`getPolicyAbility()` returns `null`), so `PolicyResolver` allows it by default unless you configure an explicit `->authorize(...)` callback or `->policyAbility('update')`. By contrast, `Tabula\Components\Cells\ToggleCell` (via `InteractsWithModelAttribute`) automatically checks `'update'`.
 - `PolicyResolver` caches policy checks inside a per-request `WeakMap<Request, array<string, bool>>` so Octane workers never leak decisions across requests. Use `AbstractTable::authorizeMany(Collection $pageModels, Request $request)` or action `->authorizeMany()` to warm N+1 policy checks per page.
@@ -71,7 +72,7 @@ When rows come from aggregates, HTTP APIs, static collections, or Laravel Scout 
 | --- | --- |
 | `EloquentDataSource` | Default wrapper around `AbstractTable::query()` with full capabilities (`DataSourceCapabilities::all()`) |
 | `QueryBuilderDataSource` | Wraps `Illuminate\Database\Query\Builder\|Closure` (`QueryBuilderDataSource::make($builder, keyColumn: 'id')`); supports offset/simple/cursor/load_more/none pagination & chunked `virtualize()` ranges, grouping, summaries, tabs, charts, JSON paths, search (`mutations: false`, `relations: false`) |
-| `CollectionDataSource` | Wraps `iterable\|Closure` (`CollectionDataSource::make($items, keyColumn: 'id')`); supports offset/simple/none pagination & chunked `virtualize()` slices, in-memory filtering, sorting, grouping, summaries, tab counts, charts, and relations (`relations: true`; `cursorPagination: false`, `mutations: false`) |
+| `CollectionDataSource` | Wraps `iterable\|Closure` (`CollectionDataSource::make($items, keyColumn: 'id')`); supports offset/simple/none pagination & chunked `virtualize()` slices, lazy & eager `TreeGridView` hierarchies, in-memory filtering, sorting, grouping, summaries, tab counts, charts, and relations (`relations: true`; `cursorPagination: false`, `mutations: false`) |
 | `ScoutDataSource` | Wraps Scout `Model::class\|Closure` (`ScoutDataSource::make(Order::class)->engineFilterable([...])->engineSortable([...])->hydrateEloquentUpTo(1000)`) with strict allowlisting and bounded Eloquent rehydration |
 
 Implement `Tabula\Contracts\DataSource` (declaring accurate `DataSourceCapabilities`) to connect external gRPC/REST/ClickHouse backends directly into Tabula.
@@ -80,7 +81,7 @@ Implement `Tabula\Contracts\DataSource` (declaring accurate `DataSourceCapabilit
 
 ## Artisan CLI Reference
 
-All 14 registered console commands:
+All 15 registered console commands:
 
 | Command | Signature Options & Purpose |
 | --- | --- |
@@ -95,9 +96,10 @@ All 14 registered console commands:
 | `tabula:schema` | `{table?}`, `--format=json-schema\|openapi`, `--all`, `--output=`, `--path=*` — Exports JSON Schema Draft 2020-12 or OpenAPI 3.1 fragments |
 | `tabula:fixtures` | `{table}`, `--output=`, `--pretty` — Dumps a realistic `TableInitialPayload` JSON fixture for frontend/contract tests |
 | `tabula:diff-components` | `--stat`, `--component=` — Diffs ejected files in `resources/js/vendor/tabula/components/` against package originals |
-| `tabula:prune` | *(no flags)* — Prunes expired exports, import staging files, shareable snapshots, bulk batch statuses, aged alert run logs, and export governance approvals, quota events, and retention-aged audit records |
+| `tabula:prune` | *(no flags)* — Prunes expired exports, import staging files, shareable snapshots, bulk batch statuses, aged alert run logs, export governance approvals/quota events/retention-aged audit records, and aged terminal approval requests (`tabula.approvals.retention_days`) |
 | `tabula:run-scheduled-exports` | `--schedule=`, `--source=all\|code\|database`, `--table=`, `--tenant=`, `--dry-run`, `--force`, `--sync`, `--now=` — Evaluates and dispatches due code-defined `ScheduledExport` and database-backed scheduled export jobs |
 | `tabula:run-alerts` | `--alert=`, `--table=`, `--tenant=`, `--dry-run`, `--force`, `--sync`, `--now=` — Evaluates and dispatches due code-defined `TableAlert` and database-backed threshold/delta alert jobs |
+| `tabula:approvals:check-sla` | `--chain=`, `--table=*`, `--path=*` — Scans overdue pending approval stages, dispatches `ApprovalStageOverdue`, and triggers `onOverdue()` callbacks at most once per stage attempt |
 
 ### Schema-to-Table Scaffolding (`tabula:generate` / `make:table --table=`)
 
@@ -152,7 +154,7 @@ final class OrdersTableTest extends TestCase
 }
 ```
 
-`PendingTableTest` provides unprefixed query mutators (`filter()`, `filters()`, `sort()`, `search()`, `tab()`, `page()`, `cursor()`, `perPage()`, `mode()`, `groupBy()`, `presets()`, `fresh()`), prefill testing helpers (`withPrefill()`, `withRows()`, `withSelectedRows()`, `withQuickCreateValues()`, `withDraftEdits()`), export governance helpers (`withExportReason()`, `approveExport()`, `rejectExport()`), and endpoint drivers (`get()`, `payload()`, `rowDetails()`, `filterOptions()`, `bulkAction()`, `rowAction()`, `headerAction()`, `interact()`, `set()`, `export()`).
+`PendingTableTest` provides unprefixed query mutators (`filter()`, `filters()`, `sort()`, `search()`, `tab()`, `page()`, `cursor()`, `perPage()`, `mode()`, `groupBy()`, `presets()`, `fresh()`), prefill testing helpers (`withPrefill()`, `withRows()`, `withSelectedRows()`, `withQuickCreateValues()`, `withDraftEdits()`), export governance helpers (`withExportReason()`, `approveExport()`, `rejectExport()`), and endpoint drivers (`get()`, `payload()`, `rowDetails()`, `filterOptions()`, `previewBulkAction()`, `bulkAction()`, `rowAction()`, `headerAction()`, `interact()`, `set()`, `export()`). Pass `impactToken` to `bulkAction(..., impactToken: $token)` to exercise `tb_dr_` token continuity in feature tests.
 
 ### Frontend Unit & Component Tests (`@tabula/testing`)
 
@@ -176,7 +178,7 @@ const transport = createMockTransport({
 })
 ```
 
-Inspect recorded calls via `transport.getCalls`, `transport.setCalls`, and `transport.actionCalls`.
+Inspect recorded calls via `transport.getCalls`, `transport.setCalls`, `transport.actionCalls`, and `transport.actionPreviewCalls` (and stub previews via `actionPreviewHandler` or `enqueueActionPreviewResponse()`).
 
 ---
 

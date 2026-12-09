@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace Tabula\Exports\Drivers;
 
 use OpenSpout\Common\Entity\Row;
+use OpenSpout\Common\Entity\Style\Style;
 use OpenSpout\Writer\XLSX\Options;
 use OpenSpout\Writer\XLSX\Writer;
 use RuntimeException;
+use SplQueue;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Tabula\Contracts\ExportDriver;
+use Tabula\Enums\FormattingPrecedence;
 use Tabula\Exceptions\MissingExportDependencyException;
 use Tabula\Exports\ExportRunner;
 use Tabula\Exports\XlsxDropdownInjector;
@@ -17,6 +20,9 @@ use Tabula\Exports\XlsxLookupSheet;
 use Tabula\Exports\XlsxSheetValidation;
 use Tabula\Exports\XlsxSheetViewOptions;
 use Tabula\Exports\XlsxWorkbookPlanner;
+use Tabula\Formatting\ConditionalFormattingEvaluator;
+use Tabula\Formatting\ExportFormattingContext;
+use Tabula\Formatting\ExportStylePalette;
 
 /**
  * Optional streaming OpenSpout XLSX export driver throwing MissingExportDependencyException when openspout/openspout is absent.
@@ -55,6 +61,17 @@ final class OpenSpoutXlsxDriver implements ExportDriver
     private bool $freezeHeaderRow = false;
 
     private bool $autoFilter = false;
+
+    private ?ExportFormattingContext $formattingContext = null;
+
+    /** @var SplQueue<array{cells: array<string, mixed>, row_tone: ?string, cell_meta: array<string, array{tone?: string, tooltip?: string}>}>|null */
+    private ?SplQueue $formattingRowBuffer = null;
+
+    /** @var array<string, true> */
+    private array $maskedColumnKeys = [];
+
+    /** @var array<string, Style> */
+    private array $styleCache = [];
 
     public function __construct(
         private string $sheetName = 'Export',
@@ -181,6 +198,30 @@ final class OpenSpoutXlsxDriver implements ExportDriver
             $clone->autoFilter = (bool) $options['auto_filter'];
         }
 
+        if (array_key_exists('formatting_context', $options)) {
+            $clone->formattingContext = $options['formatting_context'] instanceof ExportFormattingContext
+                ? $options['formatting_context']
+                : null;
+        }
+
+        if (array_key_exists('formatting_row_buffer', $options)) {
+            $clone->formattingRowBuffer = $options['formatting_row_buffer'] instanceof SplQueue
+                ? $options['formatting_row_buffer']
+                : null;
+        }
+
+        if (isset($options['masked_column_keys']) && is_array($options['masked_column_keys'])) {
+            $masked = [];
+
+            foreach ($options['masked_column_keys'] as $maskedKey) {
+                if (is_string($maskedKey) && $maskedKey !== '') {
+                    $masked[$maskedKey] = true;
+                }
+            }
+
+            $clone->maskedColumnKeys = $masked;
+        }
+
         return $clone;
     }
 
@@ -300,7 +341,20 @@ final class OpenSpoutXlsxDriver implements ExportDriver
             $writer->addRow($rowClass::fromValues($this->formatRowValues($headers)));
 
             foreach ($rows as $row) {
-                $writer->addRow($rowClass::fromValues($this->formatRowValues($row)));
+                $formattedValues = $this->formatRowValues($row);
+
+                if ($this->formattingContext !== null) {
+                    $styles = $this->resolveRowStyles($row);
+
+                    if ($styles !== []) {
+                        $writer->addRow($rowClass::fromValuesWithStyles($formattedValues, $styles));
+                        $dataRowCount++;
+
+                        continue;
+                    }
+                }
+
+                $writer->addRow($rowClass::fromValues($formattedValues));
                 $dataRowCount++;
             }
 
@@ -571,5 +625,203 @@ final class OpenSpoutXlsxDriver implements ExportDriver
         }
 
         return $values;
+    }
+
+    /**
+     * @param  list<mixed>  $row
+     * @return array<int, Style>
+     */
+    private function resolveRowStyles(array $row): array
+    {
+        $ctx = $this->formattingContext;
+
+        if ($ctx === null) {
+            return [];
+        }
+
+        if ($this->formattingRowBuffer !== null && ! $this->formattingRowBuffer->isEmpty()) {
+            $snapshot = $this->formattingRowBuffer->dequeue();
+            $cells = $snapshot['cells'];
+            $phpRowTone = $snapshot['row_tone'];
+            $phpCellMeta = $snapshot['cell_meta'];
+        } else {
+            $cells = [];
+            $rowValues = array_is_list($row) ? $row : array_values($row);
+
+            foreach ($this->columnKeys as $idx => $colKey) {
+                if (isset($this->maskedColumnKeys[$colKey]) || ! isset($ctx->fieldsByKey[$colKey])) {
+                    continue;
+                }
+
+                $cells[$colKey] = array_key_exists($colKey, $row)
+                    ? $row[$colKey]
+                    : ($rowValues[$idx] ?? null);
+            }
+
+            $phpRowTone = null;
+            $phpCellMeta = [];
+        }
+
+        $evaluated = ConditionalFormattingEvaluator::evaluateRow(
+            cells: $cells,
+            rules: $ctx->rules,
+            fieldsByKey: $ctx->fieldsByKey,
+            precedence: $ctx->precedence,
+            mergeStrategy: $ctx->mergeStrategy,
+            now: $ctx->now,
+            timezone: $ctx->timezone,
+            phpRowTone: $phpRowTone,
+            phpCellMeta: $phpCellMeta,
+        );
+
+        $rowResolved = $evaluated['row'];
+        $cellResolvedMap = $evaluated['cells'];
+
+        if ($rowResolved === null && $phpRowTone !== null) {
+            $rowResolved = [
+                'tone' => $phpRowTone,
+                'palette' => null,
+                'emphasis' => 'subtle',
+                'font_weight' => null,
+                'text_decoration' => null,
+            ];
+        }
+
+        if ($rowResolved === null && $cellResolvedMap === [] && $phpCellMeta === []) {
+            return [];
+        }
+
+        $colCount = $this->columnKeys !== [] ? count($this->columnKeys) : count($row);
+        $styles = [];
+
+        for ($idx = 0; $idx < $colCount; $idx++) {
+            $colKey = $this->columnKeys[$idx] ?? null;
+
+            if ($colKey !== null && isset($this->maskedColumnKeys[$colKey])) {
+                continue;
+            }
+
+            $cellStyle = $colKey !== null ? ($cellResolvedMap[$colKey] ?? null) : null;
+            $phpCellTone = $colKey !== null && is_string($phpCellMeta[$colKey]['tone'] ?? null)
+                ? $phpCellMeta[$colKey]['tone']
+                : null;
+
+            $effective = $this->mergeCellAndRowStyle($cellStyle, $rowResolved, $phpCellTone, $ctx->precedence);
+
+            if ($effective === null) {
+                continue;
+            }
+
+            $openSpoutStyle = $this->resolveCachedOpenSpoutStyle($effective);
+
+            if ($openSpoutStyle !== null) {
+                $styles[$idx] = $openSpoutStyle;
+            }
+        }
+
+        return $styles;
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $cellStyle
+     * @param  array<string, mixed>|null  $rowStyle
+     * @return array<string, mixed>|null
+     */
+    private function mergeCellAndRowStyle(
+        ?array $cellStyle,
+        ?array $rowStyle,
+        ?string $phpCellTone,
+        FormattingPrecedence $precedence,
+    ): ?array {
+        if ($cellStyle === null && $rowStyle === null && $phpCellTone === null) {
+            return null;
+        }
+
+        if ($cellStyle !== null) {
+            $cellTone = is_string($cellStyle['tone'] ?? null) ? $cellStyle['tone'] : null;
+            $cellPalette = is_string($cellStyle['palette'] ?? null) ? $cellStyle['palette'] : null;
+            $hasCellColor = $cellTone !== null || $cellPalette !== null;
+
+            $tone = $cellTone;
+            $palette = $cellPalette;
+            $emphasis = is_string($cellStyle['emphasis'] ?? null) ? $cellStyle['emphasis'] : 'subtle';
+
+            if (! $hasCellColor) {
+                if ($precedence === FormattingPrecedence::PhpWins && $phpCellTone !== null) {
+                    $tone = $phpCellTone;
+                } elseif ($rowStyle !== null) {
+                    $tone = is_string($rowStyle['tone'] ?? null) ? $rowStyle['tone'] : $phpCellTone;
+                    $palette = is_string($rowStyle['palette'] ?? null) ? $rowStyle['palette'] : null;
+                    $emphasis = is_string($rowStyle['emphasis'] ?? null) ? $rowStyle['emphasis'] : 'subtle';
+                } elseif ($phpCellTone !== null) {
+                    $tone = $phpCellTone;
+                }
+            }
+
+            return [
+                'tone' => $tone,
+                'palette' => $palette,
+                'emphasis' => $emphasis,
+                'font_weight' => $cellStyle['font_weight'] ?? ($rowStyle['font_weight'] ?? null),
+                'text_decoration' => $cellStyle['text_decoration'] ?? ($rowStyle['text_decoration'] ?? null),
+            ];
+        }
+
+        if ($phpCellTone !== null && $precedence === FormattingPrecedence::PhpWins) {
+            return [
+                'tone' => $phpCellTone,
+                'palette' => null,
+                'emphasis' => 'subtle',
+                'font_weight' => $rowStyle['font_weight'] ?? null,
+                'text_decoration' => $rowStyle['text_decoration'] ?? null,
+            ];
+        }
+
+        if ($rowStyle !== null) {
+            $rowTone = is_string($rowStyle['tone'] ?? null) ? $rowStyle['tone'] : null;
+            $rowPalette = is_string($rowStyle['palette'] ?? null) ? $rowStyle['palette'] : null;
+
+            return [
+                'tone' => ($rowTone !== null || $rowPalette !== null) ? $rowTone : $phpCellTone,
+                'palette' => $rowPalette,
+                'emphasis' => is_string($rowStyle['emphasis'] ?? null) ? $rowStyle['emphasis'] : 'subtle',
+                'font_weight' => $rowStyle['font_weight'] ?? null,
+                'text_decoration' => $rowStyle['text_decoration'] ?? null,
+            ];
+        }
+
+        return [
+            'tone' => $phpCellTone,
+            'palette' => null,
+            'emphasis' => 'subtle',
+            'font_weight' => null,
+            'text_decoration' => null,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $resolved
+     */
+    private function resolveCachedOpenSpoutStyle(array $resolved): ?Style
+    {
+        $cacheKey = implode('|', [
+            (string) ($resolved['tone'] ?? ''),
+            (string) ($resolved['palette'] ?? ''),
+            (string) ($resolved['emphasis'] ?? 'subtle'),
+            (string) ($resolved['font_weight'] ?? ''),
+            (string) ($resolved['text_decoration'] ?? ''),
+        ]);
+
+        if (array_key_exists($cacheKey, $this->styleCache)) {
+            return $this->styleCache[$cacheKey];
+        }
+
+        $built = ExportStylePalette::toOpenSpoutStyle($resolved);
+
+        if ($built !== null) {
+            $this->styleCache[$cacheKey] = $built;
+        }
+
+        return $built;
     }
 }

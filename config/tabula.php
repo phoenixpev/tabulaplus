@@ -66,6 +66,17 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Hierarchical / Tree-Grid View
+    |--------------------------------------------------------------------------
+    */
+    'tree' => [
+        'max_depth_limit' => 20,
+        'max_eager_nodes_limit' => 10000,
+        'max_children_per_page' => 500,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Imports, Snapshots, Undo, Locking & Localization
     |--------------------------------------------------------------------------
     */
@@ -106,8 +117,23 @@ return [
     'charts' => [
         'max_buckets' => 60,
     ],
+    'formatting' => [
+        'enabled' => false,
+        'max_rules_per_view' => 20,
+        'max_condition_depth' => 2,
+        'max_predicates_per_rule' => 10,
+        'max_in_values' => 50,
+    ],
     'actions' => [
         'allowed_artisan_commands' => null,
+        'dry_run' => [
+            'token_ttl_seconds' => 300,
+            'max_evaluated_rows' => 2000,
+            'hard_max_evaluated_rows' => 10000,
+            'default_sample_limit' => 5,
+            'hard_max_sample_limit' => 25,
+            'read_only_transaction' => true,
+        ],
     ],
     'cache' => [
         'store' => null,
@@ -371,5 +397,76 @@ return [
         'middleware' => ['web'],
         'export_throttle' => '10,1',
         'filter_options_throttle' => '60,1',
+        'action_preview_throttle' => '30,1',
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Multi-Stage Approvals, Maker-Checker & Submission Drivers (Opt-In)
+    |--------------------------------------------------------------------------
+    */
+    'approvals' => [
+        'enabled' => false,
+        'store' => env('TABULA_APPROVAL_STORE', 'null'),
+        'submission_driver' => env('TABULA_APPROVAL_SUBMISSION_DRIVER', 'chain'),
+        'retention_days' => null,
+        'role_checker' => null,
+        'drivers' => [
+            'database' => [
+                'connection' => null,
+                'requests_table' => 'tabula_approval_requests',
+                'steps_table' => 'tabula_approval_steps',
+                'scope_resolver' => null,
+            ],
+            'json_column' => [
+                'column' => 'approval_state',
+            ],
+        ],
+        'submission_drivers' => [
+            'chain' => [
+                'allow_resubmit' => true,
+                'withdraw_to_status' => 'draft',
+            ],
+            'status' => [
+                'from_states' => ['draft', 'rejected'],
+                'to_status' => 'pending',
+                'withdraw_to_status' => 'draft',
+                'submitted_by_column' => null,
+                'submitted_at_column' => null,
+                'note_column' => null,
+            ],
+            'null' => [],
+        ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Optional Tenant Custom Fields
+    |--------------------------------------------------------------------------
+    */
+    'custom_fields' => [
+        'max_fields_per_table' => 50,
+        'max_options_per_field' => 200,
+        'table' => 'tabula_custom_fields',
+        'connection' => null,
+        'cache_store' => null,
+        'cache_ttl_seconds' => 0,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Optional Safe User-Defined Formula Columns
+    |--------------------------------------------------------------------------
+    */
+    'formulas' => [
+        'max_columns_per_table' => 10,
+        'max_expression_length' => 1024,
+        'max_ast_depth' => 12,
+        'max_ast_nodes' => 64,
+        'max_string_length' => 4096,
+        'table' => 'tabula_formula_columns',
+        'connection' => null,
+        'cache_store' => null,
+        'cache_ttl_seconds' => 0,
     ],
 ];

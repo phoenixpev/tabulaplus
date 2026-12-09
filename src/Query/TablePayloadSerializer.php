@@ -16,6 +16,7 @@ use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
 use Tabula\Actions\SelectionConfig;
 use Tabula\Alerts\AlertManager;
+use Tabula\Approvals\ApprovalEngine;
 use Tabula\Automations\DeliveryChannelManager;
 use Tabula\Broadcasting\TableBroadcastHelper;
 use Tabula\Charts\ChartSeries;
@@ -23,7 +24,9 @@ use Tabula\Columns\Column;
 use Tabula\Columns\ColumnGroup;
 use Tabula\Columns\ColumnSet;
 use Tabula\Columns\ComputedColumn;
+use Tabula\Columns\FormulaColumn;
 use Tabula\Components\CellComponent;
+use Tabula\Components\Cells\ApprovalStatusCell;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
@@ -34,6 +37,7 @@ use Tabula\Enums\ActionType;
 use Tabula\Enums\ActionVariant;
 use Tabula\Enums\ExpandMode;
 use Tabula\Enums\PaginationMode;
+use Tabula\Exceptions\FormulaSyntaxException;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exports\ExportConfig;
 use Tabula\Exports\Governance\ExportGovernanceEvaluator;
@@ -43,6 +47,11 @@ use Tabula\Filters\Filter;
 use Tabula\Filters\FilterPreset;
 use Tabula\Filters\QueryBuilderFilter;
 use Tabula\Filters\SelectFilter;
+use Tabula\Formatting\ConditionalFormattingFieldResolver;
+use Tabula\Formulas\FormulaColumnDefinition;
+use Tabula\Formulas\FormulaColumnsConfig;
+use Tabula\Formulas\FormulaParser;
+use Tabula\Formulas\FormulaReferenceResolver;
 use Tabula\Grouping\RowGroup;
 use Tabula\Routing\SubTableScopeToken;
 use Tabula\Routing\TableRouteRegistry;
@@ -55,9 +64,12 @@ use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\TabulaManager;
+use Tabula\Tree\TreeExecutionState;
 use Tabula\Views\ColumnPreferences;
+use Tabula\Views\Modes\GanttView;
 use Tabula\Views\Modes\TableView;
 use Tabula\Views\Modes\TableViewMode;
+use Tabula\Views\Modes\TreeGridView;
 use Throwable;
 use WeakMap;
 
@@ -133,6 +145,7 @@ final class TablePayloadSerializer
             builder: $builder,
             visibleColumns: $context->visibleColumns,
             visibleFilters: $context->visibleFilters,
+            endpoint: $context->endpoint,
         );
         $schema = $resolvedSchema['schema'];
         $schemaHash = $resolvedSchema['hash'];
@@ -213,6 +226,7 @@ final class TablePayloadSerializer
         ?TableBuilder $builder = null,
         ?array $visibleColumns = null,
         ?array $visibleFilters = null,
+        ?string $endpoint = null,
     ): array {
         self::$schemaCache ??= new WeakMap;
 
@@ -257,6 +271,7 @@ final class TablePayloadSerializer
             spl_object_id($table),
             spl_object_id($config),
             spl_object_id($builder),
+            $builder->schemaFingerprint() ?? '',
             (string) ($state->view ?? ''),
             $state->mode,
             (string) ($state->tab ?? ''),
@@ -266,6 +281,10 @@ final class TablePayloadSerializer
             $colSig,
             $filterSig,
             $asyncFilterHash,
+            $endpoint === 'embed' ? 'embed' : '',
+            $config->allowsConditionalFormatting()
+                ? ($config->canManageConditionalFormatting($request) ? 'cf1' : 'cf0')
+                : 'cf-',
         ]);
 
         $bucket = self::$schemaCache[$request] ?? [];
@@ -277,7 +296,7 @@ final class TablePayloadSerializer
             ];
         }
 
-        $schema = $this->buildSchema($table, $config, $builder, $state, $visibleColumns, $visibleFilters, $request);
+        $schema = $this->buildSchema($table, $config, $builder, $state, $visibleColumns, $visibleFilters, $request, $endpoint);
         $hash = hash('sha256', json_encode($schema, JSON_THROW_ON_ERROR));
 
         $bucket = self::$schemaCache[$request] ?? [];
@@ -311,13 +330,44 @@ final class TablePayloadSerializer
         $sensitiveKeys = [];
         $sensitiveAttributes = [];
         $sensitiveChartKeys = [];
+        $sensitiveRollupKeys = [];
+
+        $treeView = null;
+
+        foreach ($builder->viewModes() as $viewMode) {
+            if ($viewMode instanceof TreeGridView && $viewMode->isAuthorized($request)) {
+                $treeView = $viewMode;
+
+                break;
+            }
+        }
 
         if ($config->shouldEmbedStripSensitiveColumns()) {
             $targets = TableQueryEngine::resolveSensitiveColumnTargets($builder);
             $sensitiveKeys = $targets['keys'];
             $sensitiveAttributes = $targets['attributes'];
+            $sensitiveRollupKeys = $sensitiveKeys;
 
             if ($sensitiveAttributes !== []) {
+                foreach ($builder->columns() as $col) {
+                    if (! $col instanceof FormulaColumn) {
+                        continue;
+                    }
+
+                    try {
+                        $ast = $col->parsedAst();
+                        foreach ($ast->referencedColumns as $refKey) {
+                            if (isset($sensitiveKeys[$refKey]) || TableQueryEngine::matchesSensitiveTarget($refKey, $sensitiveAttributes)) {
+                                $sensitiveKeys[$col->getKey()] = true;
+
+                                break;
+                            }
+                        }
+                    } catch (FormulaSyntaxException) {
+                        $sensitiveKeys[$col->getKey()] = true;
+                    }
+                }
+
                 foreach ($builder->charts() as $chart) {
                     if (! $chart instanceof ChartSeries) {
                         continue;
@@ -327,6 +377,19 @@ final class TablePayloadSerializer
                         || TableQueryEngine::matchesSensitiveTarget($chart->getAggregateColumn(), $sensitiveAttributes)
                         || TableQueryEngine::matchesSensitiveTarget($chart->getJsonPath(), $sensitiveAttributes)) {
                         $sensitiveChartKeys[$chart->getKey()] = true;
+                    }
+                }
+
+                foreach ($builder->viewModes() as $viewMode) {
+                    if (! $viewMode instanceof TreeGridView) {
+                        continue;
+                    }
+
+                    foreach ($viewMode->getRollups() as $rollupColKey => $rollupDef) {
+                        if (TableQueryEngine::matchesSensitiveTarget($rollupColKey, $sensitiveAttributes)
+                            || TableQueryEngine::matchesSensitiveTarget($rollupDef->getSourceColumn(), $sensitiveAttributes)) {
+                            $sensitiveRollupKeys[$rollupColKey] = true;
+                        }
                     }
                 }
             }
@@ -492,6 +555,7 @@ final class TablePayloadSerializer
             $schema['locking'] = null;
             $schema['broadcast'] = null;
             $schema['command_palette'] = false;
+            $schema['conditional_formatting'] = null;
 
             if (is_array($schema['row_component'] ?? null)) {
                 $schema['row_component']['interactions'] = [];
@@ -512,6 +576,21 @@ final class TablePayloadSerializer
                     if (array_key_exists('can_reschedule', $mode['props']) || $modeKey === 'calendar') {
                         $mode['props']['can_reschedule'] = false;
                     }
+
+                    if (array_key_exists('can_reparent', $mode['props']) || $modeKey === 'tree') {
+                        $mode['props']['can_reparent'] = false;
+
+                        if ($treeView instanceof TreeGridView && is_array($mode['props']['rollups'] ?? null)) {
+                            $authorizedTreeRollups = $treeView->resolveAuthorizedRollups($builder, $request, 'embed', $config);
+                            $mode['props']['rollups'] = array_intersect_key($mode['props']['rollups'], $authorizedTreeRollups);
+                        }
+                    }
+
+                    if ($modeKey === 'gantt') {
+                        $mode['props']['can_reschedule'] = false;
+                        $mode['props']['can_resize'] = false;
+                        $mode['props']['can_reassign'] = false;
+                    }
                 }
                 unset($mode);
             }
@@ -526,7 +605,7 @@ final class TablePayloadSerializer
             ];
 
             if (is_array($schema['capabilities'] ?? null)) {
-                $schema['capabilities'] = array_merge($schema['capabilities'], [
+                $capabilityOverrides = [
                     'row_expanding' => false,
                     'row_selection' => false,
                     'select_all_matching' => false,
@@ -538,6 +617,7 @@ final class TablePayloadSerializer
                     'batch_cell_editing' => false,
                     'context_menu' => false,
                     'command_palette' => false,
+                    'conditional_formatting' => false,
                     'exports' => false,
                     'imports' => false,
                     'scheduled_reports' => false,
@@ -545,8 +625,16 @@ final class TablePayloadSerializer
                     'reorderable' => false,
                     'shareable_snapshots' => false,
                     'embed_read_only' => true,
-                ]);
+                ];
+
+                if (array_key_exists('formula_columns_manage', $schema['capabilities'])) {
+                    $capabilityOverrides['formula_columns_manage'] = false;
+                }
+
+                $schema['capabilities'] = array_merge($schema['capabilities'], $capabilityOverrides);
             }
+
+            unset($schema['formulas']);
 
             $payload['schema'] = $schema;
             $payload['schema_hash'] = hash('sha256', json_encode($schema, JSON_THROW_ON_ERROR));
@@ -590,6 +678,39 @@ final class TablePayloadSerializer
                 $row['_locked_by'] = null;
                 $row['_ref'] = null;
                 $row['_version'] = null;
+
+                if (is_array($row['_tree'] ?? null)) {
+                    $row['_tree']['can_reparent'] = false;
+
+                    if (is_array($row['_tree']['rollups'] ?? null)) {
+                        if ($treeView instanceof TreeGridView) {
+                            $row['_tree']['rollups'] = $treeView->filterAuthorizedRollupValues(
+                                $row['_tree']['rollups'],
+                                $builder,
+                                $request,
+                                'embed',
+                                $config,
+                            );
+                        }
+
+                        if ($sensitiveRollupKeys !== []) {
+                            foreach ($sensitiveRollupKeys as $sKey => $_) {
+                                unset($row['_tree']['rollups'][$sKey]);
+                            }
+                        }
+
+                        if ($row['_tree']['rollups'] === []) {
+                            unset($row['_tree']['rollups']);
+                        }
+                    }
+                }
+
+                if (is_array($row['meta']['gantt'] ?? null)) {
+                    $row['meta']['gantt']['can_reschedule'] = false;
+                    $row['meta']['gantt']['can_resize'] = false;
+                    $row['meta']['gantt']['can_reassign'] = false;
+                }
+
                 $cleanedRows[] = $row;
             }
 
@@ -693,6 +814,10 @@ final class TablePayloadSerializer
 
                 $payload['dynamic']['preferences']['columns'] = $cols;
             }
+
+            if (is_array($payload['dynamic']['preferences'] ?? null)) {
+                unset($payload['dynamic']['preferences']['formatting_rules']);
+            }
         }
 
         $payload['endpoints'] = [
@@ -700,6 +825,7 @@ final class TablePayloadSerializer
             'get' => $embedGetUrl ?? '',
             'set' => null,
             'action' => null,
+            'action_preview' => null,
             'action_modal' => null,
             'action_status' => null,
             'export' => null,
@@ -708,6 +834,7 @@ final class TablePayloadSerializer
             'import' => null,
             'filter_options' => null,
             'row_details' => null,
+            'tree_children' => null,
             'scoped' => null,
         ];
 
@@ -725,6 +852,7 @@ final class TablePayloadSerializer
         mixed $row,
         Request $request,
         ?TableQueryContext $context = null,
+        ?TreeExecutionState $treeState = null,
     ): array {
         $builder = TableBuilder::resolve($table, $config, $request);
         $visibleColumns = $context?->visibleColumns ?? array_values(array_filter(
@@ -758,6 +886,7 @@ final class TablePayloadSerializer
             actionAuthManyMaps: [],
             interactionAuthManyMaps: [],
             rowComponent: $table->rowComponent(),
+            treeState: $treeState,
         );
 
         return $this->serializeSingleRow(
@@ -785,6 +914,7 @@ final class TablePayloadSerializer
         Request $request,
         ?TableBuilder $builder = null,
         ?array $rowLockMap = null,
+        ?TreeExecutionState $treeState = null,
     ): array {
         $pageModels = $models instanceof Collection ? $models : Collection::make($models);
 
@@ -808,7 +938,7 @@ final class TablePayloadSerializer
             endpoint: 'set',
         );
 
-        return $this->serializeBatchRows($table, $config, $builder, $context, $pageModels, $request, rowLockMap: $rowLockMap);
+        return $this->serializeBatchRows($table, $config, $builder, $context, $pageModels, $request, rowLockMap: $rowLockMap, treeState: $treeState);
     }
 
     public function resolveRowVersion(TableConfig $config, mixed $row): ?string
@@ -848,6 +978,7 @@ final class TablePayloadSerializer
         array $visibleColumns,
         array $visibleFilters,
         Request $request,
+        ?string $endpoint = null,
     ): array {
         $searchConfig = $table->search();
         $rowComponent = $table->rowComponent();
@@ -943,7 +1074,7 @@ final class TablePayloadSerializer
             && $this->resolveScheduledExportManager()->driver()->isServerBacked()
             && PolicyResolver::authorizeScheduledReports($scheduleConfig, $table, $config, $request);
 
-        $importConfig = $table->import();
+        $importConfig = $builder->resolveImportConfig($table->import());
         $importsEnabled = $importConfig !== null && PolicyResolver::authorizeImport($importConfig, $table, $config, $request);
 
         $alertConfig = $table->alerts();
@@ -1018,7 +1149,50 @@ final class TablePayloadSerializer
             }
         }
 
-        return [
+        $capabilities = [
+            'search' => $searchConfig !== null,
+            'multi_sort' => $config->allowsMultiSort(),
+            'max_sort_columns' => $config->getMaxSortColumns(),
+            'column_visibility' => $config->allowsColumnVisibility(),
+            'column_ordering' => $config->allowsColumnOrdering(),
+            'column_pinning' => $config->allowsColumnPinning(),
+            'column_resizing' => $config->allowsColumnResizing(),
+            'density_toggle' => $config->allowsDensityToggle(),
+            'keyboard_navigation' => $config->allowsKeyboardNavigation(),
+            'row_expanding' => $rowComponent instanceof ExpandableRow,
+            'row_selection' => $rowSelectionEnabled,
+            'select_all_matching' => $selectAllMatchingEnabled,
+            'selection_summaries' => $selectionSummaryKeys !== [],
+            'saved_views' => $savedViewsEnabled,
+            'shared_views' => $sharedViewsEnabled,
+            'component_interactions' => $hasInteractions,
+            'precognition' => true,
+            'batch_cell_editing' => $config->allowsBatchCellEditing(),
+            'row_pinning' => $config->allowsRowPinning(),
+            'highlight_search' => $config->highlightsSearch(),
+            'context_menu' => $config->allowsContextMenu(),
+            'command_palette' => $config->allowsCommandPalette(),
+            'clipboard_copy' => $config->allowsClipboardCopy(),
+            'public_embed' => $config->allowsPublicEmbed(),
+            'exports' => $exportsEnabled,
+            'imports' => $importsEnabled,
+            'scheduled_reports' => $scheduledReportsEnabled,
+            'table_alerts' => $alertsEnabled,
+            'printable' => $config->isPrintable(),
+            'reorderable' => $config->isReorderable() && PolicyResolver::authorizeReorder($table, $config, $request),
+            'shareable_snapshots' => $config->allowsShareableSnapshots(),
+            'conditional_formatting' => $config->allowsConditionalFormatting(),
+        ];
+
+        $formulasSchema = null;
+        $formulaConfig = $builder->formulaColumnsConfig();
+
+        if ($formulaConfig !== null && $formulaConfig->canManage($request)) {
+            $capabilities['formula_columns_manage'] = true;
+            $formulasSchema = $this->buildFormulasSchema($table, $builder, $formulaConfig, $request);
+        }
+
+        $schemaPayload = [
             'name' => $table->name(),
             'schema_version' => $table->schemaVersion(),
             'inertia_prop' => $config->getInertiaPropName() ?? "{$table->name()}Table",
@@ -1038,44 +1212,12 @@ final class TablePayloadSerializer
             'per_page_options' => $config->getPerPageOptions(),
             'default_per_page' => $config->getDefaultPerPage(),
             'default_sort' => $this->resolveDefaultSortSchema($config, $visibleColumns),
-            'capabilities' => [
-                'search' => $searchConfig !== null,
-                'multi_sort' => $config->allowsMultiSort(),
-                'max_sort_columns' => $config->getMaxSortColumns(),
-                'column_visibility' => $config->allowsColumnVisibility(),
-                'column_ordering' => $config->allowsColumnOrdering(),
-                'column_pinning' => $config->allowsColumnPinning(),
-                'column_resizing' => $config->allowsColumnResizing(),
-                'density_toggle' => $config->allowsDensityToggle(),
-                'keyboard_navigation' => $config->allowsKeyboardNavigation(),
-                'row_expanding' => $rowComponent instanceof ExpandableRow,
-                'row_selection' => $rowSelectionEnabled,
-                'select_all_matching' => $selectAllMatchingEnabled,
-                'selection_summaries' => $selectionSummaryKeys !== [],
-                'saved_views' => $savedViewsEnabled,
-                'shared_views' => $sharedViewsEnabled,
-                'component_interactions' => $hasInteractions,
-                'precognition' => true,
-                'batch_cell_editing' => $config->allowsBatchCellEditing(),
-                'row_pinning' => $config->allowsRowPinning(),
-                'highlight_search' => $config->highlightsSearch(),
-                'context_menu' => $config->allowsContextMenu(),
-                'command_palette' => $config->allowsCommandPalette(),
-                'clipboard_copy' => $config->allowsClipboardCopy(),
-                'public_embed' => $config->allowsPublicEmbed(),
-                'exports' => $exportsEnabled,
-                'imports' => $importsEnabled,
-                'scheduled_reports' => $scheduledReportsEnabled,
-                'table_alerts' => $alertsEnabled,
-                'printable' => $config->isPrintable(),
-                'reorderable' => $config->isReorderable() && PolicyResolver::authorizeReorder($table, $config, $request),
-                'shareable_snapshots' => $config->allowsShareableSnapshots(),
-            ],
+            'capabilities' => $capabilities,
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',
             'timezone' => $state->timezone,
             'i18n' => [],
-            'view_modes' => $this->serializeViewModesSchema($builder, $request, $table, $config),
+            'view_modes' => $this->serializeViewModesSchema($builder, $request, $table, $config, $endpoint),
             'group_by_options' => $this->serializeGroupByOptionsSchema($builder, $request),
             'column_sets' => $columnSetSchemas,
             'charts_enabled' => $this->hasAuthorizedCharts($builder, $request),
@@ -1130,6 +1272,71 @@ final class TablePayloadSerializer
             'preference_driver' => $effectivePreferenceDriver,
             'state_driver' => $config->getStateDriver(),
             'command_palette' => $config->allowsCommandPalette(),
+            'conditional_formatting' => $config->allowsConditionalFormatting()
+                ? $config->getConditionalFormattingConfig()->toSchemaArray(
+                    canManage: $config->canManageConditionalFormatting($request),
+                    fields: ConditionalFormattingFieldResolver::resolve(
+                        visibleColumns: $visibleColumns,
+                        builder: $builder,
+                        request: $request,
+                        allowColumnComparison: $config->allowsFormattingColumnComparison(),
+                    ),
+                )
+                : null,
+        ];
+
+        if ($formulasSchema !== null) {
+            $schemaPayload['formulas'] = $formulasSchema;
+        }
+
+        return $schemaPayload;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @return array<string, mixed>
+     */
+    private function buildFormulasSchema(
+        AbstractTable $table,
+        TableBuilder $builder,
+        FormulaColumnsConfig $formulaConfig,
+        Request $request,
+    ): array {
+        $refContext = $builder->formulaReferenceContext()
+            ?? FormulaReferenceResolver::resolve($builder, $request, $formulaConfig);
+
+        $provider = $builder->formulaColumnProvider();
+        $definitions = $provider !== null ? $provider->formulasFor($table, $request) : [];
+        $maxColumns = $formulaConfig->getMaxColumns();
+
+        if (count($definitions) > $maxColumns) {
+            usort($definitions, static function (FormulaColumnDefinition $a, FormulaColumnDefinition $b): int {
+                $posCmp = $a->position <=> $b->position;
+
+                return $posCmp !== 0 ? $posCmp : strcmp($a->key, $b->key);
+            });
+            $definitions = array_slice($definitions, 0, $maxColumns);
+        }
+
+        $user = $request->user();
+        $userType = $user instanceof Model ? $user->getMorphClass() : ($user !== null ? $user::class : null);
+        $userId = $user !== null ? ScalarNormalizer::toNullableString($user->getAuthIdentifier()) : null;
+
+        $serializedDefinitions = [];
+
+        foreach ($definitions as $def) {
+            $isOwner = $userType !== null && $userId !== null && $def->ownerType === $userType && $def->ownerId === $userId;
+            $canMutate = $def->isShared || $isOwner;
+            $serializedDefinitions[] = $def->toSchemaArray($canMutate, $canMutate);
+        }
+
+        return [
+            'max_columns' => $maxColumns,
+            'max_expression_length' => ContainerConfig::int('tabula.formulas.max_expression_length', 1024, 1),
+            'allow_sql_sort' => $formulaConfig->allowsSqlCompilation(),
+            'referenceable_columns' => $refContext->columnMetadata,
+            'functions' => FormulaParser::functionDocs(),
+            'definitions' => $serializedDefinitions,
         ];
     }
 
@@ -1185,6 +1392,7 @@ final class TablePayloadSerializer
         Request $request,
         ?AbstractTable $table = null,
         ?TableConfig $config = null,
+        ?string $endpoint = null,
     ): array {
         $authorized = array_values(array_filter(
             $builder->viewModes(),
@@ -1206,7 +1414,15 @@ final class TablePayloadSerializer
         }
 
         return array_map(
-            static fn (TableViewMode $mode): array => $mode->toSchema($request, $mode->key() === $defaultKey, $table, $config),
+            static function (TableViewMode $mode) use ($request, $defaultKey, $table, $config, $endpoint, $builder): array {
+                $schema = $mode->toSchema($request, $mode->key() === $defaultKey, $table, $config);
+
+                if ($mode instanceof TreeGridView && $endpoint !== null) {
+                    $schema['props'] = $mode->schemaProps($request, $table, $config, $endpoint, $builder);
+                }
+
+                return $schema;
+            },
             $authorized,
         );
     }
@@ -1274,7 +1490,7 @@ final class TablePayloadSerializer
         $store = $preferenceManager->resolveForTable($config);
         $storedPrefs = $store->getPreferences($request, $table->name());
         $effectivePrefs = ($storedPrefs ?? ColumnPreferences::defaults($visibleColumns, $config, $table->schemaVersion()))
-            ->reconcile($visibleColumns, $table, $config);
+            ->reconcile($visibleColumns, $table, $config, $builder, $request);
 
         $views = [];
 
@@ -1701,6 +1917,7 @@ final class TablePayloadSerializer
             pageModels: $execution->result->rows,
             request: $request,
             broadcastEnabled: $broadcastEnabled,
+            treeState: $execution->treeState,
         );
     }
 
@@ -1718,6 +1935,7 @@ final class TablePayloadSerializer
         Request $request,
         ?bool $broadcastEnabled = null,
         ?array $rowLockMap = null,
+        ?TreeExecutionState $treeState = null,
     ): array {
         if ($pageModels->isEmpty()) {
             return [];
@@ -1725,6 +1943,33 @@ final class TablePayloadSerializer
 
         $rowActions = $this->flattenAuthorizedActions($builder->rowActions(), $request);
         $bulkActions = $this->flattenAuthorizedActions($builder->bulkActions(), $request);
+
+        $approvalChains = [];
+
+        foreach ($context->visibleColumns as $column) {
+            $comp = $column->getComponent();
+
+            if ($comp instanceof ApprovalStatusCell && $comp->getChain() !== null) {
+                $chain = $comp->getChain();
+                $approvalChains[$chain->getKey()] = $chain;
+            }
+        }
+
+        foreach (array_merge($rowActions, $bulkActions) as $actionItem) {
+            $chain = $actionItem->getChain();
+
+            if ($chain !== null) {
+                $approvalChains[$chain->getKey()] = $chain;
+            }
+        }
+
+        if ($approvalChains !== []) {
+            $approvalEngine = ApprovalEngine::resolveInstance();
+
+            foreach ($approvalChains as $chain) {
+                $approvalEngine->preloadForPage($chain, $pageModels, $request);
+            }
+        }
 
         $actionAuthManyMaps = [];
 
@@ -1737,6 +1982,10 @@ final class TablePayloadSerializer
         $interactionAuthManyMaps = [];
 
         foreach ($context->visibleColumns as $column) {
+            if ($column instanceof FormulaColumn) {
+                $column->activateRequest($request);
+            }
+
             $colKey = $column->getKey();
 
             foreach ($column->getComponent()->interactions() as $interaction) {
@@ -1784,6 +2033,7 @@ final class TablePayloadSerializer
             rowComponent: $rowComponent,
             rowLockMap: $rowLockMap,
             broadcastEnabled: $broadcastEnabled,
+            treeState: $treeState,
         );
 
         $rows = [];
@@ -1810,6 +2060,8 @@ final class TablePayloadSerializer
      * @param  RowComponent<mixed>|null  $rowComponent
      * @param  array<string, array{user_id: string|int, name: string, expires_at: string}|null>|null  $rowLockMap
      * @return array{
+     *     builder: TableBuilder,
+     *     endpoint: string,
      *     encoder: RowKeyEncoder,
      *     tableName: string,
      *     tableScope: string,
@@ -1839,6 +2091,9 @@ final class TablePayloadSerializer
      *     rowActions: list<array{action: Action<mixed>, key: string, batchMap: array<string|int, bool>|null}>,
      *     bulkActions: list<Action<mixed>>,
      *     cohortBulkActions: list<Action<mixed>>,
+     *     treeState: TreeExecutionState|null,
+     *     ganttView: GanttView|null,
+     *     ganttResourceLabels: array<string, string>,
      * }
      */
     private function buildRowContext(
@@ -1854,10 +2109,15 @@ final class TablePayloadSerializer
         ?RowComponent $rowComponent = null,
         ?array $rowLockMap = null,
         ?bool $broadcastEnabled = null,
+        ?TreeExecutionState $treeState = null,
     ): array {
         $columns = [];
 
         foreach ($context->visibleColumns as $column) {
+            if ($column instanceof FormulaColumn) {
+                $column->activateRequest($request);
+            }
+
             $colKey = $column->getKey();
             $component = $column->getComponent();
             $colInteractions = [];
@@ -1923,7 +2183,13 @@ final class TablePayloadSerializer
             ? CarbonImmutable::parse($now)->setTimezone($timezone)
             : CarbonImmutable::now($timezone);
 
+        $activeMode = TableQueryEngine::resolveActiveViewMode($context);
+        $ganttView = $activeMode instanceof GanttView ? $activeMode : null;
+        $ganttResourceLabels = $ganttView !== null ? $ganttView->resolveResourceLabelMap($request) : [];
+
         return [
+            'builder' => $builder,
+            'endpoint' => $context->endpoint,
             'encoder' => $this->rowKeyEncoders->encoder($config->getRowKeyEncoder()),
             'tableName' => $table->name(),
             'tableScope' => $this->rowKeyEncoders->tableScope($table),
@@ -1948,11 +2214,16 @@ final class TablePayloadSerializer
             'rowActions' => $rowActionDescriptors,
             'bulkActions' => $bulkActions,
             'cohortBulkActions' => $cohortBulkActions,
+            'treeState' => $treeState,
+            'ganttView' => $ganttView,
+            'ganttResourceLabels' => $ganttResourceLabels,
         ];
     }
 
     /**
      * @param  array{
+     *     builder: TableBuilder,
+     *     endpoint: string,
      *     encoder: RowKeyEncoder,
      *     tableName: string,
      *     tableScope: string,
@@ -1982,6 +2253,9 @@ final class TablePayloadSerializer
      *     rowActions: list<array{action: Action<mixed>, key: string, batchMap: array<string|int, bool>|null}>,
      *     bulkActions: list<Action<mixed>>,
      *     cohortBulkActions: list<Action<mixed>>,
+     *     treeState: TreeExecutionState|null,
+     *     ganttView: GanttView|null,
+     *     ganttResourceLabels: array<string, string>,
      * }  $rowCtx
      * @return array<string, mixed>
      */
@@ -2022,6 +2296,10 @@ final class TablePayloadSerializer
 
             $cells[$colKey] = $component->serializeValue($rawValue, $row);
             $rowProps = $component->rowProps($row, $rawValue, $request);
+
+            if ($component instanceof ApprovalStatusCell) {
+                $cells[$colKey] = $rowProps !== [] ? $rowProps : null;
+            }
 
             if ($rowProps !== []) {
                 $componentProps[$colKey] = $rowProps;
@@ -2123,12 +2401,26 @@ final class TablePayloadSerializer
             $rowAction = $actionDescriptor['action'];
             $authorized = $this->resolveBatchAuthorization($actionDescriptor['batchMap'], $rawKey, $encodedKey)
                 ?? PolicyResolver::authorizeAction($rowAction, $table, $config, $request, $row);
+            $actionKey = $actionDescriptor['key'];
 
             if (! $authorized) {
+                if (
+                    $rowAction->showsWhenDisabled()
+                    && PolicyResolver::authorizeActionForSchema($rowAction, $table, $config, $request)
+                ) {
+                    $disabledReason = $rowAction->resolveDisabledReason($row, $request);
+
+                    if ($disabledReason !== null && $disabledReason !== '') {
+                        $allowedRowActions[] = $actionKey;
+                        $meta = $rowAction->resolveRowMeta($row, $request);
+                        $meta['disabled_reason'] = $disabledReason;
+                        $actionMeta[$actionKey] = $meta;
+                    }
+                }
+
                 continue;
             }
 
-            $actionKey = $actionDescriptor['key'];
             $allowedRowActions[] = $actionKey;
             $meta = $rowAction->resolveRowMeta($row, $request);
 
@@ -2166,6 +2458,94 @@ final class TablePayloadSerializer
             'cells' => $cells,
             'meta' => [],
         ];
+
+        $treeState = $rowCtx['treeState'];
+
+        if ($treeState instanceof TreeExecutionState) {
+            $treeNode = $treeState->getNode($rawKey);
+
+            if ($treeNode !== null) {
+                $treeView = $treeState->view;
+                $parentRawId = $treeNode['parent_id'];
+                $parentKey = $parentRawId !== null
+                    ? $rowCtx['encoder']->encode(
+                        $parentRawId,
+                        $rowCtx['tableScope'],
+                        $rowCtx['routeScope'],
+                        $rowCtx['actorScope'],
+                    )
+                    : null;
+
+                $ancestorKeys = [];
+
+                foreach ($treeNode['ancestor_ids'] as $ancRawId) {
+                    $ancestorKeys[] = $rowCtx['encoder']->encode(
+                        $ancRawId,
+                        $rowCtx['tableScope'],
+                        $rowCtx['routeScope'],
+                        $rowCtx['actorScope'],
+                    );
+                }
+
+                $canReparent = $treeView->isReparentable()
+                    && PolicyResolver::authorizeTreeReparentForRow($treeView, $table, $config, $request, $row);
+                $canAcceptChildren = ! $treeNode['depth_capped']
+                    && $treeView->evaluatesAcceptChildren($row, $request);
+
+                $treeMeta = [
+                    'parent_key' => $parentKey,
+                    'depth' => $treeNode['depth'],
+                    'has_children' => $treeNode['has_children'],
+                    'children_count' => $treeNode['children_count'],
+                    'is_leaf' => ! $treeNode['has_children'],
+                    'expanded' => $treeNode['expanded'],
+                    'matched' => $treeNode['matched'],
+                    'is_ancestor_context' => $treeNode['is_ancestor_context'],
+                    'depth_capped' => $treeNode['depth_capped'],
+                    'can_reparent' => $canReparent,
+                    'can_accept_children' => $canAcceptChildren,
+                ];
+
+                if ($ancestorKeys !== []) {
+                    $treeMeta['ancestor_keys'] = $ancestorKeys;
+                }
+
+                if ($treeNode['rollups'] !== []) {
+                    $authorizedRollups = $treeView->filterAuthorizedRollupValues(
+                        $treeNode['rollups'],
+                        $rowCtx['builder'],
+                        $request,
+                        $rowCtx['endpoint'],
+                        $config,
+                    );
+
+                    if ($authorizedRollups !== []) {
+                        $treeMeta['rollups'] = $authorizedRollups;
+                    }
+                }
+
+                $serializedRow['_tree'] = $treeMeta;
+            }
+        }
+
+        if ($rowCtx['ganttView'] instanceof GanttView) {
+            $serializedRow['meta']['gantt'] = $rowCtx['ganttView']->serializeRowMeta(
+                row: $row,
+                request: $request,
+                rowCtx: [
+                    'encoder' => $rowCtx['encoder'],
+                    'tableScope' => $rowCtx['tableScope'],
+                    'routeScope' => $rowCtx['routeScope'],
+                    'actorScope' => $rowCtx['actorScope'],
+                    'timezone' => $rowCtx['timezone'],
+                    'rowRawKey' => $rawKey,
+                    'rowEncodedKey' => $encodedKey,
+                    'resourceLabels' => $rowCtx['ganttResourceLabels'],
+                ],
+                table: $table,
+                config: $config,
+            );
+        }
 
         return $table->transformRow($serializedRow, $row, $context);
     }
@@ -2383,7 +2763,7 @@ final class TablePayloadSerializer
      */
     private function serializeDetailSingleAction(Action $action, mixed $row, Request $request): array
     {
-        $schema = $action->toSchema($request, forBulk: false);
+        $schema = $action->toSchemaForRow($row, $request, forBulk: false);
         $schema['label'] = $action->getLabel($row, $request);
 
         if ($action->getType() === ActionType::Route) {
@@ -2757,7 +3137,9 @@ final class TablePayloadSerializer
                 $eagerLoads[] = $rel;
             }
 
-            if ($column instanceof ComputedColumn) {
+            if ($column instanceof FormulaColumn) {
+                $column->applyFormulaSelect($query, $request);
+            } elseif ($column instanceof ComputedColumn) {
                 $column->applySelectRaw($query);
             } elseif ($column->isRelationAggregate()) {
                 $column->applyAggregate($query);

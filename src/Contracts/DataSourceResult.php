@@ -6,6 +6,7 @@ namespace Tabula\Contracts;
 
 use Illuminate\Support\Collection;
 use Tabula\Enums\PaginationMode;
+use Tabula\Tree\TreeExecutionState;
 
 /**
  * Typed pagination result returned by DataSource::execute().
@@ -38,6 +39,7 @@ final readonly class DataSourceResult
         public ?array $dateWindow = null,
         public ?array $gridPagination = null,
         public ?array $virtual = null,
+        public ?TreeExecutionState $treeState = null,
     ) {}
 
     /**
@@ -108,6 +110,10 @@ final readonly class DataSourceResult
 
         if ($this->virtual !== null) {
             $meta['virtual'] = $this->virtual;
+        }
+
+        if ($this->treeState !== null) {
+            $meta['tree'] = $this->treeState->toPaginationMeta();
         }
 
         return $meta;

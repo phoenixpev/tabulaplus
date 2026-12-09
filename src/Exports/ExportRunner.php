@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Tabula\Exports;
 
+use Carbon\CarbonImmutable;
 use Closure;
 use Generator;
+use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Model;
@@ -16,12 +18,15 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use ReflectionFunction;
 use ReflectionNamedType;
+use SplQueue;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
+use Tabula\Columns\FormulaColumn;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\Cells\SelectCell;
 use Tabula\Components\Cells\TagListCell;
 use Tabula\Contracts\DataSource;
+use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\RedactionStrategy;
 use Tabula\Enums\XlsxMultiSelectMode;
@@ -29,6 +34,9 @@ use Tabula\Exports\Governance\ExportRedactionPlan;
 use Tabula\Exports\Governance\ExportRedactionProfile;
 use Tabula\Exports\Governance\ExportValueRedactor;
 use Tabula\Filters\Filter;
+use Tabula\Formatting\ConditionalFormattingFieldResolver;
+use Tabula\Formatting\ConditionalFormattingSanitizer;
+use Tabula\Formatting\ExportFormattingContext;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
@@ -344,8 +352,20 @@ final class ExportRunner
         PaginationMode $paginationMode = PaginationMode::Offset,
         ?ExportRedactionPlan $redactionPlan = null,
         ?ExportRedactionProfile $redactionProfile = null,
+        ?ExportFormattingContext $formattingContext = null,
+        ?SplQueue $formattingRowBuffer = null,
+        ?TableBuilder $builder = null,
     ): Generator {
         $effectiveRequest = $request ?? $queryContext?->request ?? Request::create('/');
+        $effectiveBuilder = ($formattingContext !== null && $formattingRowBuffer !== null && $table !== null)
+            ? ($builder ?? TableBuilder::resolve($table, $config ?? $table->resolveConfig(), $effectiveRequest))
+            : null;
+        $dlpContext = $effectiveBuilder !== null
+            ? self::buildDlpSafetyContext($effectiveBuilder, $effectiveRequest, $columns)
+            : null;
+        $safeFormattingColumns = ($effectiveBuilder !== null && $dlpContext !== null)
+            ? self::filterSafeFormattingColumns($effectiveBuilder, $effectiveRequest, $redactionPlan, $columns, $dlpContext)
+            : [];
 
         if ($scope === 'page') {
             if ($preloadedPageModels !== null) {
@@ -371,6 +391,25 @@ final class ExportRunner
             }
 
             foreach ($pageModels as $row) {
+                if ($formattingContext !== null && $formattingRowBuffer !== null && $table !== null && $dlpContext !== null) {
+                    self::enqueueFormattingSnapshot(
+                        $formattingRowBuffer,
+                        $row,
+                        $table,
+                        $columns,
+                        $safeFormattingColumns,
+                        $formattingContext,
+                        $effectiveRequest,
+                        $redactionPlan,
+                        $dlpContext['sensitive_keys'],
+                        $dlpContext['sensitive_attributes'],
+                        $dlpContext['all_columns_by_key'],
+                        $dlpContext['visible_key_set'],
+                        $dlpContext['excluded_formula_set'],
+                        $dlpContext['allowed_formula_set'],
+                    );
+                }
+
                 yield self::extractRow($row, $columns, $effectiveRequest, $redactionPlan, $redactionProfile);
             }
 
@@ -402,6 +441,25 @@ final class ExportRunner
             }
 
             foreach ($results as $row) {
+                if ($formattingContext !== null && $formattingRowBuffer !== null && $table !== null && $dlpContext !== null) {
+                    self::enqueueFormattingSnapshot(
+                        $formattingRowBuffer,
+                        $row,
+                        $table,
+                        $columns,
+                        $safeFormattingColumns,
+                        $formattingContext,
+                        $effectiveRequest,
+                        $redactionPlan,
+                        $dlpContext['sensitive_keys'],
+                        $dlpContext['sensitive_attributes'],
+                        $dlpContext['all_columns_by_key'],
+                        $dlpContext['visible_key_set'],
+                        $dlpContext['excluded_formula_set'],
+                        $dlpContext['allowed_formula_set'],
+                    );
+                }
+
                 yield self::extractRow($row, $columns, $effectiveRequest, $redactionPlan, $redactionProfile);
                 $lastId = $row->getAttribute($rowKey);
             }
@@ -491,10 +549,29 @@ final class ExportRunner
         ?callable $onChunkProcessed = null,
         ?ExportRedactionPlan $redactionPlan = null,
         ?ExportRedactionProfile $redactionProfile = null,
+        ?ExportFormattingContext $formattingContext = null,
+        ?SplQueue $formattingRowBuffer = null,
+        ?TableBuilder $builder = null,
     ): Generator {
         $extractor = $extractRow ?? ($redactionPlan !== null
             ? static fn (mixed $row, array $cols, Request $req): array => self::extractRow($row, $cols, $req, $redactionPlan, $redactionProfile)
             : self::extractRow(...));
+        $effectiveBuilder = ($formattingContext !== null && $formattingRowBuffer !== null)
+            ? ($builder ?? TableBuilder::resolve($table, $config, $request))
+            : null;
+        $dlpContext = $effectiveBuilder !== null
+            ? self::buildDlpSafetyContext($effectiveBuilder, $request, $exportColumns)
+            : [
+                'sensitive_keys' => [],
+                'sensitive_attributes' => [],
+                'all_columns_by_key' => [],
+                'visible_key_set' => null,
+                'excluded_formula_set' => [],
+                'allowed_formula_set' => null,
+            ];
+        $safeFormattingColumns = $effectiveBuilder !== null
+            ? self::filterSafeFormattingColumns($effectiveBuilder, $request, $redactionPlan, $exportColumns, $dlpContext)
+            : [];
 
         if ($scope === 'selected') {
             $rows = [];
@@ -507,7 +584,26 @@ final class ExportRunner
                 }
             }
 
-            foreach (self::emitDataSourceChunks($rows, $table, $queryContext, $exportColumns, $request, $chunkSize, $extractor, $onChunkProcessed) as $outRow) {
+            foreach (self::emitDataSourceChunks(
+                $rows,
+                $table,
+                $queryContext,
+                $exportColumns,
+                $request,
+                $chunkSize,
+                $extractor,
+                $onChunkProcessed,
+                $formattingContext,
+                $formattingRowBuffer,
+                $safeFormattingColumns,
+                $redactionPlan,
+                $dlpContext['sensitive_keys'],
+                $dlpContext['sensitive_attributes'],
+                $dlpContext['all_columns_by_key'],
+                $dlpContext['visible_key_set'],
+                $dlpContext['excluded_formula_set'],
+                $dlpContext['allowed_formula_set'],
+            ) as $outRow) {
                 yield $outRow;
             }
 
@@ -517,7 +613,26 @@ final class ExportRunner
         if ($scope === 'page') {
             $rows = $dataSource->execute($queryContext)->rows->all();
 
-            foreach (self::emitDataSourceChunks($rows, $table, $queryContext, $exportColumns, $request, max(1, count($rows)), $extractor, $onChunkProcessed) as $outRow) {
+            foreach (self::emitDataSourceChunks(
+                $rows,
+                $table,
+                $queryContext,
+                $exportColumns,
+                $request,
+                max(1, count($rows)),
+                $extractor,
+                $onChunkProcessed,
+                $formattingContext,
+                $formattingRowBuffer,
+                $safeFormattingColumns,
+                $redactionPlan,
+                $dlpContext['sensitive_keys'],
+                $dlpContext['sensitive_attributes'],
+                $dlpContext['all_columns_by_key'],
+                $dlpContext['visible_key_set'],
+                $dlpContext['excluded_formula_set'],
+                $dlpContext['allowed_formula_set'],
+            ) as $outRow) {
                 yield $outRow;
             }
 
@@ -537,7 +652,25 @@ final class ExportRunner
             $buffer[] = $row;
 
             if (count($buffer) >= $effectiveChunk) {
-                foreach (self::flushDataSourceBuffer($buffer, $table, $queryContext, $exportColumns, $request, $extractor, $onChunkProcessed) as $outRow) {
+                foreach (self::flushDataSourceBuffer(
+                    $buffer,
+                    $table,
+                    $queryContext,
+                    $exportColumns,
+                    $request,
+                    $extractor,
+                    $onChunkProcessed,
+                    $formattingContext,
+                    $formattingRowBuffer,
+                    $safeFormattingColumns,
+                    $redactionPlan,
+                    $dlpContext['sensitive_keys'],
+                    $dlpContext['sensitive_attributes'],
+                    $dlpContext['all_columns_by_key'],
+                    $dlpContext['visible_key_set'],
+                    $dlpContext['excluded_formula_set'],
+                    $dlpContext['allowed_formula_set'],
+                ) as $outRow) {
                     yield $outRow;
                 }
                 $buffer = [];
@@ -545,7 +678,25 @@ final class ExportRunner
         }
 
         if ($buffer !== []) {
-            foreach (self::flushDataSourceBuffer($buffer, $table, $queryContext, $exportColumns, $request, $extractor, $onChunkProcessed) as $outRow) {
+            foreach (self::flushDataSourceBuffer(
+                $buffer,
+                $table,
+                $queryContext,
+                $exportColumns,
+                $request,
+                $extractor,
+                $onChunkProcessed,
+                $formattingContext,
+                $formattingRowBuffer,
+                $safeFormattingColumns,
+                $redactionPlan,
+                $dlpContext['sensitive_keys'],
+                $dlpContext['sensitive_attributes'],
+                $dlpContext['all_columns_by_key'],
+                $dlpContext['visible_key_set'],
+                $dlpContext['excluded_formula_set'],
+                $dlpContext['allowed_formula_set'],
+            ) as $outRow) {
                 yield $outRow;
             }
         }
@@ -573,6 +724,9 @@ final class ExportRunner
         ?XlsxWorkbookPlanner $planner = null,
         array $slotCounts = [],
         array $companionSheets = [],
+        ?ExportFormattingContext $formattingContext = null,
+        ?SplQueue $formattingRowBuffer = null,
+        ?TableBuilder $builder = null,
     ): array {
         $options = [
             'metadata_header' => $metadataHeader,
@@ -581,13 +735,35 @@ final class ExportRunner
             'sanitize_formulas' => $sanitizeFormulas,
         ];
 
+        $columnKeys = array_map(static fn (Column $col): string => $col->getKey(), $exportColumns);
+        $effectiveColumnKeys = $columnKeys;
+
+        if ($planner !== null && $slotCounts !== []) {
+            $effectiveColumnKeys = [];
+
+            foreach ($planner->getPrimaryEntries() as $entry) {
+                $colKey = $entry['key'];
+
+                if ($entry['mode'] === XlsxMultiSelectMode::Slots && $entry['slot_config'] !== null) {
+                    $count = max(1, $slotCounts[$colKey] ?? $entry['slot_config']->resolveEffectiveMinSlots());
+
+                    for ($n = 0; $n < $count; $n++) {
+                        $effectiveColumnKeys[] = $colKey;
+                    }
+
+                    continue;
+                }
+
+                $effectiveColumnKeys[] = $colKey;
+            }
+        }
+
         if ($includeXlsxLookups) {
-            $columnKeys = array_map(static fn (Column $col): string => $col->getKey(), $exportColumns);
             $headline = Str::headline($table->name());
             $options['sheet_name'] = $planner !== null
                 ? $planner->getPrimarySheetName()
                 : ($headline !== '' ? $headline : 'Data');
-            $options['column_keys'] = $columnKeys;
+            $options['column_keys'] = $effectiveColumnKeys;
             $options['header_row_index'] = $metadataHeader !== [] ? count($metadataHeader) + 2 : 1;
             $options['freeze_header_row'] = $exportConfig->shouldFreezeHeaderRow();
             $options['auto_filter'] = $exportConfig->shouldAutoFilter();
@@ -622,6 +798,16 @@ final class ExportRunner
                 if ($lookupSheets !== []) {
                     $options['lookup_sheets'] = $lookupSheets;
                 }
+            }
+        }
+
+        if ($formattingContext !== null) {
+            $options['column_keys'] = $effectiveColumnKeys;
+            $options['masked_column_keys'] = self::maskedExportColumnKeys($exportColumns, $redactionPlan, $request, $builder);
+            $options['formatting_context'] = $formattingContext;
+
+            if ($formattingRowBuffer !== null) {
+                $options['formatting_row_buffer'] = $formattingRowBuffer;
             }
         }
 
@@ -825,10 +1011,14 @@ final class ExportRunner
         ?Closure $onChunkProcessed = null,
         ?ExportRedactionPlan $redactionPlan = null,
         ?ExportRedactionProfile $redactionProfile = null,
+        ?ExportFormattingContext $formattingContext = null,
+        ?SplQueue $formattingRowBuffer = null,
+        ?TableBuilder $builder = null,
     ): array {
         $normalizedFormat = strtolower($format);
         $csvFallback = null;
-        $builderColumns = TableBuilder::resolve($table, $config, $request)->columns();
+        $builder ??= TableBuilder::resolve($table, $config, $request);
+        $builderColumns = $builder->columns();
         $allColumnsByKey = XlsxWorkbookPlanner::indexColumnsByKey($builderColumns, $exportColumns);
         $exportColumns = array_values(array_filter(
             $exportColumns,
@@ -853,6 +1043,14 @@ final class ExportRunner
                 return true;
             },
         ));
+        $effectiveFormattingContext = $normalizedFormat === 'xlsx' ? $formattingContext : null;
+        $effectiveFormattingBuffer = $effectiveFormattingContext !== null ? $formattingRowBuffer : null;
+        $dlpContext = ($effectiveFormattingContext !== null && $effectiveFormattingBuffer !== null)
+            ? self::buildDlpSafetyContext($builder, $request, $exportColumns)
+            : null;
+        $safeFormattingColumns = ($dlpContext !== null)
+            ? self::filterSafeFormattingColumns($builder, $request, $redactionPlan, $exportColumns, $dlpContext)
+            : [];
         $defaultParentKey = XlsxWorkbookPlanner::resolveDefaultParentKey($exportColumns, $config, $table->import());
 
         if ($normalizedFormat === 'csv') {
@@ -976,6 +1174,9 @@ final class ExportRunner
                     onChunkProcessed: $onChunkProcessed,
                     redactionPlan: $redactionPlan,
                     redactionProfile: $redactionProfile,
+                    formattingContext: $effectiveFormattingContext,
+                    formattingRowBuffer: $effectiveFormattingBuffer,
+                    builder: $builder,
                 )
                 : self::streamEloquentRows(
                     query: $query,
@@ -993,6 +1194,9 @@ final class ExportRunner
                     paginationMode: $config->getPaginationMode(),
                     redactionPlan: $redactionPlan,
                     redactionProfile: $redactionProfile,
+                    formattingContext: $effectiveFormattingContext,
+                    formattingRowBuffer: $effectiveFormattingBuffer,
+                    builder: $builder,
                 );
 
             $driverOptions = self::buildXlsxDriverOptions(
@@ -1007,6 +1211,9 @@ final class ExportRunner
                 includeXlsxLookups: $normalizedFormat === 'xlsx',
                 redactionPlan: $redactionPlan,
                 planner: $normalizedFormat === 'xlsx' ? $planner : null,
+                formattingContext: $effectiveFormattingContext,
+                formattingRowBuffer: $effectiveFormattingBuffer,
+                builder: $builder,
             );
 
             return [
@@ -1059,6 +1266,25 @@ final class ExportRunner
                     $prefetchedChildLookups = self::prefetchChildSheetLookupsForChunk($chunkModels, $planner->getChildSheetPlans(), $request);
 
                     foreach ($chunkModels as $row) {
+                        if ($effectiveFormattingContext !== null && $effectiveFormattingBuffer !== null && $dlpContext !== null) {
+                            self::enqueueFormattingSnapshot(
+                                $effectiveFormattingBuffer,
+                                $row,
+                                $table,
+                                $exportColumns,
+                                $safeFormattingColumns,
+                                $effectiveFormattingContext,
+                                $request,
+                                $redactionPlan,
+                                $dlpContext['sensitive_keys'],
+                                $dlpContext['sensitive_attributes'],
+                                $dlpContext['all_columns_by_key'],
+                                $dlpContext['visible_key_set'],
+                                $dlpContext['excluded_formula_set'],
+                                $dlpContext['allowed_formula_set'],
+                            );
+                        }
+
                         $extracted = self::extractWorkbookPrimaryRow(
                             $row,
                             $planner,
@@ -1135,6 +1361,11 @@ final class ExportRunner
                     $redactionPlan,
                     $redactionProfile,
                     $allColumnsByKey,
+                    $exportColumns,
+                    $effectiveFormattingContext,
+                    $effectiveFormattingBuffer,
+                    $safeFormattingColumns,
+                    $dlpContext,
                 ): Generator {
                     $chunkStream = $customDataSource !== null
                         ? self::streamDataSourceModelChunks($customDataSource, $table, $config, $queryContext, $scope, $rawIds, $excludedIds, $chunkSize)
@@ -1144,6 +1375,25 @@ final class ExportRunner
                         $prefetchedChildLookups = self::prefetchChildSheetLookupsForChunk($chunkModels, $planner->getChildSheetPlans(), $request);
 
                         foreach ($chunkModels as $row) {
+                            if ($effectiveFormattingContext !== null && $effectiveFormattingBuffer !== null && $dlpContext !== null) {
+                                self::enqueueFormattingSnapshot(
+                                    $effectiveFormattingBuffer,
+                                    $row,
+                                    $table,
+                                    $exportColumns,
+                                    $safeFormattingColumns,
+                                    $effectiveFormattingContext,
+                                    $request,
+                                    $redactionPlan,
+                                    $dlpContext['sensitive_keys'],
+                                    $dlpContext['sensitive_attributes'],
+                                    $dlpContext['all_columns_by_key'],
+                                    $dlpContext['visible_key_set'],
+                                    $dlpContext['excluded_formula_set'],
+                                    $dlpContext['allowed_formula_set'],
+                                );
+                            }
+
                             $dummyMax = [];
                             $extracted = self::extractWorkbookPrimaryRow(
                                 $row,
@@ -1214,6 +1464,9 @@ final class ExportRunner
                 planner: $normalizedFormat === 'xlsx' ? $planner : null,
                 slotCounts: $slotCounts,
                 companionSheets: $companionSheetsOption,
+                formattingContext: $effectiveFormattingContext,
+                formattingRowBuffer: $effectiveFormattingBuffer,
+                builder: $builder,
             );
 
             return [
@@ -1852,6 +2105,554 @@ final class ExportRunner
     }
 
     /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  list<array<string, mixed>>|null  $preResolvedRules
+     * @param  list<Column<mixed>>|null  $exportColumns
+     */
+    public static function buildFormattingContext(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        TableQueryState $state,
+        Request $request,
+        ?array $preResolvedRules = null,
+        ?ExportRedactionPlan $redactionPlan = null,
+        ?array $exportColumns = null,
+    ): ?ExportFormattingContext {
+        if (! $config->allowsConditionalFormatting() || ! $config->allowsFormattingExportStyling()) {
+            return null;
+        }
+
+        $safeColumns = self::resolveSafeFormattingColumns($builder, $request, $redactionPlan, $exportColumns);
+
+        if ($safeColumns === []) {
+            return null;
+        }
+
+        $rawRules = $preResolvedRules ?? self::resolveActiveFormattingRules($table, $config, $builder, $state, $request, $safeColumns);
+        $sanitizedRules = ConditionalFormattingSanitizer::sanitizeForRead(
+            rawRules: $rawRules,
+            config: $config,
+            visibleColumns: $safeColumns,
+            builder: $builder,
+            request: $request,
+        );
+
+        $hasEnabledRule = false;
+
+        foreach ($sanitizedRules as $rule) {
+            if (($rule['enabled'] ?? false) === true) {
+                $hasEnabledRule = true;
+
+                break;
+            }
+        }
+
+        if (! $hasEnabledRule) {
+            return null;
+        }
+
+        $fieldsByKey = ConditionalFormattingFieldResolver::indexByKey(
+            visibleColumns: $safeColumns,
+            builder: $builder,
+            request: $request,
+            allowColumnComparison: $config->allowsFormattingColumnComparison(),
+        );
+
+        $now = $state->now !== ''
+            ? CarbonImmutable::parse($state->now)->setTimezone($state->timezone)
+            : CarbonImmutable::now($state->timezone);
+
+        return new ExportFormattingContext(
+            rules: $sanitizedRules,
+            fieldsByKey: $fieldsByKey,
+            precedence: $config->getFormattingPrecedence(),
+            mergeStrategy: $config->getFormattingMergeStrategy(),
+            now: $now,
+            timezone: $state->timezone,
+        );
+    }
+
+    /**
+     * Resolve visible, exportable, non-sensitive, unredacted columns eligible for conditional formatting evaluation.
+     *
+     * @param  list<Column<mixed>>|null  $exportColumns
+     * @return list<Column<mixed>>
+     */
+    public static function resolveSafeFormattingColumns(
+        TableBuilder $builder,
+        Request $request,
+        ?ExportRedactionPlan $redactionPlan = null,
+        ?array $exportColumns = null,
+    ): array {
+        $dlpContext = self::buildDlpSafetyContext($builder, $request, $exportColumns ?? []);
+
+        return self::filterSafeFormattingColumns($builder, $request, $redactionPlan, $exportColumns, $dlpContext);
+    }
+
+    /**
+     * @param  list<Column<mixed>>|null  $exportColumns
+     * @param  array{
+     *     sensitive_keys: array<string, true>,
+     *     sensitive_attributes: array<string, true>,
+     *     all_columns_by_key: array<string, Column<mixed>>,
+     *     visible_key_set: array<string, true>,
+     *     excluded_formula_set: array<string, int>,
+     *     allowed_formula_set: array<string, int>|null,
+     * }  $dlpContext
+     * @return list<Column<mixed>>
+     */
+    private static function filterSafeFormattingColumns(
+        TableBuilder $builder,
+        Request $request,
+        ?ExportRedactionPlan $redactionPlan,
+        ?array $exportColumns,
+        array $dlpContext,
+    ): array {
+        $exportedKeySet = null;
+
+        if ($exportColumns !== null) {
+            $exportedKeySet = [];
+
+            foreach ($exportColumns as $col) {
+                $exportedKeySet[$col->getKey()] = true;
+            }
+        }
+
+        $safe = [];
+
+        foreach ($builder->columns() as $column) {
+            if (! $column->isVisible($request) || ! $column->isExportable() || ! $column->isConditionallyFormattable()) {
+                continue;
+            }
+
+            if ($exportedKeySet !== null && ! isset($exportedKeySet[$column->getKey()])) {
+                continue;
+            }
+
+            if (! self::isColumnDlpSafe(
+                $column,
+                $request,
+                $redactionPlan,
+                $dlpContext['sensitive_keys'],
+                $dlpContext['sensitive_attributes'],
+                $dlpContext['all_columns_by_key'],
+                $dlpContext['visible_key_set'],
+                $dlpContext['excluded_formula_set'],
+                $dlpContext['allowed_formula_set'],
+            )) {
+                continue;
+            }
+
+            $safe[] = $column;
+        }
+
+        return $safe;
+    }
+
+    /**
+     * Precompute sensitive targets, column lookup maps, visibility, and formula reference boundaries for DLP safety checks.
+     *
+     * @param  list<Column<mixed>>  $exportColumns
+     * @return array{
+     *     sensitive_keys: array<string, true>,
+     *     sensitive_attributes: array<string, true>,
+     *     all_columns_by_key: array<string, Column<mixed>>,
+     *     visible_key_set: array<string, true>,
+     *     excluded_formula_set: array<string, int>,
+     *     allowed_formula_set: array<string, int>|null,
+     * }
+     */
+    private static function buildDlpSafetyContext(
+        ?TableBuilder $builder,
+        Request $request,
+        array $exportColumns = [],
+    ): array {
+        if ($builder !== null) {
+            $sensitive = TableQueryEngine::resolveSensitiveColumnTargets($builder);
+            $sensitiveKeys = $sensitive['keys'];
+            $sensitiveAttributes = $sensitive['attributes'];
+            $allColumnsByKey = XlsxWorkbookPlanner::indexColumnsByKey($builder->columns(), $exportColumns);
+            $formulaConfig = $builder->formulaColumnsConfig();
+        } else {
+            $sensitiveKeys = [];
+            $sensitiveAttributes = [];
+
+            foreach ($exportColumns as $col) {
+                if ($col->getComponent() instanceof MaskedTextCell) {
+                    $sensitiveKeys[$col->getKey()] = true;
+                    $sensitiveAttributes[$col->getKey()] = true;
+                    $sensitiveAttributes[$col->getAttribute()] = true;
+
+                    if ($col->getJsonPath() !== null) {
+                        $sensitiveAttributes[(string) $col->getJsonPath()] = true;
+                    }
+                }
+            }
+
+            $allColumnsByKey = XlsxWorkbookPlanner::indexColumnsByKey($exportColumns);
+            $formulaConfig = null;
+        }
+
+        $visibleKeySet = [];
+
+        foreach ($allColumnsByKey as $key => $col) {
+            if ($col->isVisible($request)) {
+                $visibleKeySet[$key] = true;
+            }
+        }
+
+        $excludedFormulaSet = $formulaConfig !== null ? array_flip($formulaConfig->getExcludedColumns()) : [];
+        $allowedFormulaSet = $formulaConfig?->getAllowedReferenceColumns() !== null
+            ? array_flip($formulaConfig->getAllowedReferenceColumns())
+            : null;
+
+        return [
+            'sensitive_keys' => $sensitiveKeys,
+            'sensitive_attributes' => $sensitiveAttributes,
+            'all_columns_by_key' => $allColumnsByKey,
+            'visible_key_set' => $visibleKeySet,
+            'excluded_formula_set' => $excludedFormulaSet,
+            'allowed_formula_set' => $allowedFormulaSet,
+        ];
+    }
+
+    /**
+     * Single shared DLP-safety predicate governing both conditional formatting and XLSX styling/cellMeta suppression.
+     *
+     * @param  Column<mixed>  $column
+     * @param  array<string, true>  $sensitiveKeys
+     * @param  array<string, true>  $sensitiveAttributes
+     * @param  array<string, Column<mixed>>  $allColumnsByKey
+     * @param  array<string, true>  $visibleKeySet
+     * @param  array<string, int|true>  $excludedFormulaSet
+     * @param  array<string, int|true>|null  $allowedFormulaSet
+     */
+    private static function isColumnDlpSafe(
+        Column $column,
+        Request $request,
+        ?ExportRedactionPlan $redactionPlan,
+        array $sensitiveKeys,
+        array $sensitiveAttributes,
+        array $allColumnsByKey,
+        array $visibleKeySet,
+        array $excludedFormulaSet = [],
+        ?array $allowedFormulaSet = null,
+    ): bool {
+        if ($column->getComponent() instanceof MaskedTextCell) {
+            return false;
+        }
+
+        $key = $column->getKey();
+
+        if (
+            isset($sensitiveKeys[$key])
+            || TableQueryEngine::matchesSensitiveTarget($key, $sensitiveAttributes)
+            || TableQueryEngine::matchesSensitiveTarget($column->getAttribute(), $sensitiveAttributes)
+            || TableQueryEngine::matchesSensitiveTarget($column->getJsonPath(), $sensitiveAttributes)
+        ) {
+            return false;
+        }
+
+        if ($redactionPlan !== null) {
+            if ($redactionPlan->isOmitted($key) || $redactionPlan->strategyFor($key) !== RedactionStrategy::Allow->value) {
+                return false;
+            }
+
+            $childSheet = $column->getExportChildSheet();
+
+            if ($childSheet !== null) {
+                $childSheetKey = $childSheet->getKey();
+
+                if (
+                    $childSheetKey !== $key
+                    && ($redactionPlan->isOmitted($childSheetKey) || $redactionPlan->strategyFor($childSheetKey) !== RedactionStrategy::Allow->value)
+                ) {
+                    return false;
+                }
+
+                $childRedaction = XlsxWorkbookPlanner::resolveOwningColumnChildRedaction(
+                    column: $column,
+                    allColumnsByKey: $allColumnsByKey !== [] ? $allColumnsByKey : [$key => $column],
+                    request: $request,
+                    redactionPlan: $redactionPlan,
+                );
+
+                if (
+                    $childRedaction['strategy'] !== RedactionStrategy::Allow->value
+                    || $childRedaction['has_non_allow_non_omit_child']
+                    || $childRedaction['all_children_omitted']
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        if ($column->isSensitive() || $column->getExportRedaction() !== null) {
+            if ($redactionPlan !== null) {
+                if (($redactionPlan->columnStrategies[$key] ?? null) !== RedactionStrategy::Allow->value) {
+                    return false;
+                }
+            } elseif ($column->getExportRedaction() !== RedactionStrategy::Allow) {
+                return false;
+            }
+        }
+
+        if ($column instanceof FormulaColumn) {
+            try {
+                $ast = $column->parsedAst();
+            } catch (Throwable) {
+                return false;
+            }
+
+            foreach ($ast->referencedColumns as $refKey) {
+                $refCol = $allColumnsByKey[$refKey] ?? null;
+
+                if (
+                    $refCol === null
+                    || $refCol instanceof FormulaColumn
+                    || ! isset($visibleKeySet[$refKey])
+                    || ! $refCol->isExportable()
+                    || isset($excludedFormulaSet[$refKey])
+                    || ($allowedFormulaSet !== null && ! isset($allowedFormulaSet[$refKey]))
+                    || ! self::isColumnDlpSafe(
+                        $refCol,
+                        $request,
+                        $redactionPlan,
+                        $sensitiveKeys,
+                        $sensitiveAttributes,
+                        $allColumnsByKey,
+                        $visibleKeySet,
+                        $excludedFormulaSet,
+                        $allowedFormulaSet,
+                    )
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param  Column<mixed>  $column
+     * @param  array<string, true>  $sensitiveKeys
+     * @param  array<string, true>  $sensitiveAttributes
+     * @param  array<string, Column<mixed>>  $allColumnsByKey
+     * @param  array<string, true>|null  $visibleKeySet
+     * @param  array<string, int|true>  $excludedFormulaSet
+     * @param  array<string, int|true>|null  $allowedFormulaSet
+     */
+    private static function isColumnStylingSuppressed(
+        Column $column,
+        ?ExportRedactionPlan $redactionPlan,
+        ?Request $request = null,
+        array $sensitiveKeys = [],
+        array $sensitiveAttributes = [],
+        array $allColumnsByKey = [],
+        ?array $visibleKeySet = null,
+        array $excludedFormulaSet = [],
+        ?array $allowedFormulaSet = null,
+    ): bool {
+        $effectiveRequest = $request ?? Request::create('/');
+        $effectiveAllColumns = $allColumnsByKey !== [] ? $allColumnsByKey : [$column->getKey() => $column];
+
+        if ($visibleKeySet === null) {
+            $visibleKeySet = [];
+
+            foreach ($effectiveAllColumns as $key => $col) {
+                if ($col->isVisible($effectiveRequest)) {
+                    $visibleKeySet[$key] = true;
+                }
+            }
+        }
+
+        return ! self::isColumnDlpSafe(
+            $column,
+            $effectiveRequest,
+            $redactionPlan,
+            $sensitiveKeys,
+            $sensitiveAttributes,
+            $effectiveAllColumns,
+            $visibleKeySet,
+            $excludedFormulaSet,
+            $allowedFormulaSet,
+        );
+    }
+
+    /**
+     * @param  list<Column<mixed>>  $exportColumns
+     * @return list<string>
+     */
+    private static function maskedExportColumnKeys(
+        array $exportColumns,
+        ?ExportRedactionPlan $redactionPlan = null,
+        ?Request $request = null,
+        ?TableBuilder $builder = null,
+    ): array {
+        $effectiveRequest = $request ?? Request::create('/');
+        $dlp = self::buildDlpSafetyContext($builder, $effectiveRequest, $exportColumns);
+        $keys = [];
+
+        foreach ($exportColumns as $column) {
+            if (self::isColumnStylingSuppressed(
+                $column,
+                $redactionPlan,
+                $effectiveRequest,
+                $dlp['sensitive_keys'],
+                $dlp['sensitive_attributes'],
+                $dlp['all_columns_by_key'],
+                $dlp['visible_key_set'],
+                $dlp['excluded_formula_set'],
+                $dlp['allowed_formula_set'],
+            )) {
+                $keys[] = $column->getKey();
+            }
+        }
+
+        return $keys;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  list<Column<mixed>>  $safeColumns
+     * @return list<array<string, mixed>>
+     */
+    private static function resolveActiveFormattingRules(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        TableQueryState $state,
+        Request $request,
+        array $safeColumns,
+    ): array {
+        $container = Container::getInstance();
+        $preferenceManager = $container->bound(PreferenceManager::class)
+            ? $container->make(PreferenceManager::class)
+            : new PreferenceManager;
+        $store = $preferenceManager->resolveForTable($config);
+
+        if ($state->view !== null && $state->view !== '') {
+            foreach ($builder->presetViews() as $preset) {
+                if (! $preset->isAuthorized($request)) {
+                    continue;
+                }
+
+                if ($preset->getId() === $state->view || $preset->getKey() === $state->view) {
+                    $migrated = $preset->toSavedViewData($table->schemaVersion())
+                        ->migrateAndSanitize($table, $config, $safeColumns, [], $request, $builder);
+
+                    return is_array($migrated->state['formatting_rules'] ?? null)
+                        ? $migrated->state['formatting_rules']
+                        : [];
+                }
+            }
+
+            if ($config->allowsSavedViews()) {
+                foreach ($store->listViews($request, $table->name()) as $savedView) {
+                    if ($savedView->id === $state->view) {
+                        $migrated = $savedView->migrateAndSanitize($table, $config, $safeColumns, [], $request, $builder);
+
+                        return is_array($migrated->state['formatting_rules'] ?? null)
+                            ? $migrated->state['formatting_rules']
+                            : [];
+                    }
+                }
+            }
+
+            return [];
+        }
+
+        $storedPrefs = $store->getPreferences($request, $table->name());
+
+        if ($storedPrefs === null) {
+            return [];
+        }
+
+        return $storedPrefs->reconcile($safeColumns, $table, $config, $builder, $request)->formattingRules;
+    }
+
+    /**
+     * @param  SplQueue<array{cells: array<string, mixed>, row_tone: ?string, cell_meta: array<string, array{tone?: string, tooltip?: string}>}>  $buffer
+     * @param  AbstractTable<mixed>  $table
+     * @param  list<Column<mixed>>  $exportColumns
+     * @param  list<Column<mixed>>  $safeColumns
+     * @param  array<string, true>  $sensitiveKeys
+     * @param  array<string, true>  $sensitiveAttributes
+     * @param  array<string, Column<mixed>>  $allColumnsByKey
+     * @param  array<string, true>|null  $visibleKeySet
+     * @param  array<string, int|true>  $excludedFormulaSet
+     * @param  array<string, int|true>|null  $allowedFormulaSet
+     */
+    private static function enqueueFormattingSnapshot(
+        SplQueue $buffer,
+        mixed $row,
+        AbstractTable $table,
+        array $exportColumns,
+        array $safeColumns,
+        ExportFormattingContext $ctx,
+        ?Request $request = null,
+        ?ExportRedactionPlan $redactionPlan = null,
+        array $sensitiveKeys = [],
+        array $sensitiveAttributes = [],
+        array $allColumnsByKey = [],
+        ?array $visibleKeySet = null,
+        array $excludedFormulaSet = [],
+        ?array $allowedFormulaSet = null,
+    ): void {
+        $cells = [];
+        $rawCache = [];
+
+        foreach ($safeColumns as $column) {
+            if ($column instanceof FormulaColumn && $request !== null) {
+                $column->activateRequest($request);
+            }
+
+            $colKey = $column->getKey();
+            $raw = $column->extractValue($row);
+            $rawCache[$colKey] = $raw;
+            $cells[$colKey] = $column->getComponent()->serializeValue($raw, $row);
+        }
+
+        $cellMeta = [];
+
+        foreach ($exportColumns as $column) {
+            if (self::isColumnStylingSuppressed(
+                $column,
+                $redactionPlan,
+                $request,
+                $sensitiveKeys,
+                $sensitiveAttributes,
+                $allColumnsByKey,
+                $visibleKeySet,
+                $excludedFormulaSet,
+                $allowedFormulaSet,
+            )) {
+                continue;
+            }
+
+            if ($column instanceof FormulaColumn && $request !== null) {
+                $column->activateRequest($request);
+            }
+
+            $colKey = $column->getKey();
+            $raw = array_key_exists($colKey, $rawCache) ? $rawCache[$colKey] : $column->extractValue($row);
+            $meta = $column->resolveCellMeta($row, $raw, $ctx->timezone, $ctx->now);
+
+            if ($meta !== []) {
+                $cellMeta[$colKey] = $meta;
+            }
+        }
+
+        $buffer->enqueue([
+            'cells' => $cells,
+            'row_tone' => $table->rowTone($row),
+            'cell_meta' => $cellMeta,
+        ]);
+    }
+
+    /**
      * @param  list<Column<mixed>>  $columns
      * @return list<scalar|null>
      */
@@ -1865,6 +2666,10 @@ final class ExportRunner
         $values = [];
 
         foreach ($columns as $column) {
+            if ($column instanceof FormulaColumn) {
+                $column->activateRequest($request);
+            }
+
             $values[] = self::extractColumnValue($row, $column, $request, $redactionPlan, $redactionProfile);
         }
 
@@ -1969,6 +2774,10 @@ final class ExportRunner
         ?ExportRedactionPlan $redactionPlan,
         ?ExportRedactionProfile $redactionProfile,
     ): string|int|float|bool|null {
+        if ($column instanceof FormulaColumn) {
+            $column->activateRequest($request);
+        }
+
         if ($redactionPlan === null) {
             $val = $column->formatForExport($row, $request);
 
@@ -2048,6 +2857,10 @@ final class ExportRunner
         ?ExportRedactionPlan $redactionPlan,
         ?ExportRedactionProfile $redactionProfile,
     ): array {
+        if ($column instanceof FormulaColumn) {
+            $column->activateRequest($request);
+        }
+
         if ($redactionPlan === null) {
             return $column->extractExportValues($row, $request);
         }
@@ -2179,6 +2992,13 @@ final class ExportRunner
      * @param  list<Column<mixed>>  $exportColumns
      * @param  callable(mixed, list<Column<mixed>>, Request): list<scalar|null>  $extractRow
      * @param  (callable(int): void)|null  $onChunkProcessed
+     * @param  list<Column<mixed>>  $safeFormattingColumns
+     * @param  array<string, true>  $sensitiveKeys
+     * @param  array<string, true>  $sensitiveAttributes
+     * @param  array<string, Column<mixed>>  $allColumnsByKey
+     * @param  array<string, true>|null  $visibleKeySet
+     * @param  array<string, int|true>  $excludedFormulaSet
+     * @param  array<string, int|true>|null  $allowedFormulaSet
      * @return Generator<int, list<scalar|null>>
      */
     private static function emitDataSourceChunks(
@@ -2190,6 +3010,16 @@ final class ExportRunner
         int $chunkSize,
         callable $extractRow,
         ?callable $onChunkProcessed,
+        ?ExportFormattingContext $formattingContext = null,
+        ?SplQueue $formattingRowBuffer = null,
+        array $safeFormattingColumns = [],
+        ?ExportRedactionPlan $redactionPlan = null,
+        array $sensitiveKeys = [],
+        array $sensitiveAttributes = [],
+        array $allColumnsByKey = [],
+        ?array $visibleKeySet = null,
+        array $excludedFormulaSet = [],
+        ?array $allowedFormulaSet = null,
     ): Generator {
         if ($rows === []) {
             return;
@@ -2198,7 +3028,25 @@ final class ExportRunner
         $effectiveChunk = max(1, $chunkSize);
 
         foreach (array_chunk($rows, $effectiveChunk) as $chunk) {
-            foreach (self::flushDataSourceBuffer($chunk, $table, $queryContext, $exportColumns, $request, $extractRow, $onChunkProcessed) as $outRow) {
+            foreach (self::flushDataSourceBuffer(
+                $chunk,
+                $table,
+                $queryContext,
+                $exportColumns,
+                $request,
+                $extractRow,
+                $onChunkProcessed,
+                $formattingContext,
+                $formattingRowBuffer,
+                $safeFormattingColumns,
+                $redactionPlan,
+                $sensitiveKeys,
+                $sensitiveAttributes,
+                $allColumnsByKey,
+                $visibleKeySet,
+                $excludedFormulaSet,
+                $allowedFormulaSet,
+            ) as $outRow) {
                 yield $outRow;
             }
         }
@@ -2210,6 +3058,13 @@ final class ExportRunner
      * @param  list<Column<mixed>>  $exportColumns
      * @param  callable(mixed, list<Column<mixed>>, Request): list<scalar|null>  $extractRow
      * @param  (callable(int): void)|null  $onChunkProcessed
+     * @param  list<Column<mixed>>  $safeFormattingColumns
+     * @param  array<string, true>  $sensitiveKeys
+     * @param  array<string, true>  $sensitiveAttributes
+     * @param  array<string, Column<mixed>>  $allColumnsByKey
+     * @param  array<string, true>|null  $visibleKeySet
+     * @param  array<string, int|true>  $excludedFormulaSet
+     * @param  array<string, int|true>|null  $allowedFormulaSet
      * @return Generator<int, list<scalar|null>>
      */
     private static function flushDataSourceBuffer(
@@ -2220,12 +3075,41 @@ final class ExportRunner
         Request $request,
         callable $extractRow,
         ?callable $onChunkProcessed,
+        ?ExportFormattingContext $formattingContext = null,
+        ?SplQueue $formattingRowBuffer = null,
+        array $safeFormattingColumns = [],
+        ?ExportRedactionPlan $redactionPlan = null,
+        array $sensitiveKeys = [],
+        array $sensitiveAttributes = [],
+        array $allColumnsByKey = [],
+        ?array $visibleKeySet = null,
+        array $excludedFormulaSet = [],
+        ?array $allowedFormulaSet = null,
     ): Generator {
         $collection = new Collection($buffer);
         $table->afterPaginate($collection, $queryContext);
         $table->authorizeMany($collection, $request);
 
         foreach ($collection as $row) {
+            if ($formattingContext !== null && $formattingRowBuffer !== null) {
+                self::enqueueFormattingSnapshot(
+                    $formattingRowBuffer,
+                    $row,
+                    $table,
+                    $exportColumns,
+                    $safeFormattingColumns,
+                    $formattingContext,
+                    $request,
+                    $redactionPlan,
+                    $sensitiveKeys,
+                    $sensitiveAttributes,
+                    $allColumnsByKey,
+                    $visibleKeySet,
+                    $excludedFormulaSet,
+                    $allowedFormulaSet,
+                );
+            }
+
             yield $extractRow($row, $exportColumns, $request);
         }
 

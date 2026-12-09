@@ -56,6 +56,7 @@ export function useCellBatchState<TValue = unknown>(
             env.stageCellChange(props.row._key, props.column.key, nextValue, {
                 interaction,
                 payload: { value: nextValue },
+                ...(props.row._version !== undefined ? { version: props.row._version } : {}),
             })
             return 'staged'
         }

@@ -106,6 +106,9 @@ const DEFAULT_I18N: Record<string, string> = {
     'errors.export_self_approval_forbidden': 'You cannot approve your own export request.',
     'errors.export_approval_already_resolved': 'This export approval request has already been resolved.',
     'errors.export_governance_forbidden': 'You are not authorized to run this export under the configured governance policy.',
+    'errors.tree_cycle_detected': 'Cannot move a row inside itself or one of its descendants.',
+    'errors.tree_max_depth_exceeded': 'Maximum tree depth reached.',
+    'errors.tree_invalid_target': 'The selected target cannot accept child rows.',
     'selection.selected_count': ':count selected',
     'selection.select_all_page': 'Select all on page',
     'selection.select_all_matching': 'Select all :count matching',
@@ -432,6 +435,173 @@ const DEFAULT_I18N: Record<string, string> = {
     'alerts.operators.delta_lt': 'Changed by less than (-)',
     'alerts.operators.delta_pct_gt': 'Increased by more than (%)',
     'alerts.operators.delta_pct_lt': 'Dropped by more than (%)',
+    'tree.expand_row': 'Expand child rows',
+    'tree.collapse_row': 'Collapse child rows',
+    'tree.expand_all': 'Expand all',
+    'tree.collapse_all': 'Collapse all',
+    'tree.loading_children': 'Loading child rows...',
+    'tree.load_more_children': 'Load more children',
+    'tree.load_more_remaining': 'Load more (:count remaining)',
+    'tree.children_load_error': 'Failed to load child rows.',
+    'tree.retry_children': 'Retry',
+    'tree.unloaded_children_hint': 'Expand to include unloaded child rows',
+    'tree.drag_handle': 'Drag to move row :key',
+    'tree.move_to_root': 'Move to root',
+    'tree.move_row': 'Move row',
+    'tree.move_up': 'Move row up',
+    'tree.move_down': 'Move row down',
+    'tree.move_to_parent': 'Move under parent',
+    'tree.root_dropzone': 'Drop here to move to root level',
+    'tree.rollup_tooltip': ':label: :value',
+    'tree.rollup_tooltip_with_own': ':label: :value (Own: :own)',
+    'tree.truncated_notice': 'Showing the first :count nodes (tree truncated at maximum limit).',
+    'tree.child_count': ':count children',
+    'gantt.unassigned': 'Unassigned',
+    'gantt.capped_notice': 'Showing first :count tasks for this date window. Narrow filters or zoom in to see all items.',
+    'gantt.overload_warning': 'Near capacity (:pct%)',
+    'gantt.overload_danger': 'Overallocated (:pct%)',
+    'gantt.milestone': 'Milestone',
+    'gantt.locked_by': 'Locked by :name',
+    'gantt.no_tasks': 'No tasks in this date window.',
+    'gantt.collapse_lane': 'Collapse :resource lane',
+    'gantt.expand_lane': 'Expand :resource lane',
+    'gantt.bar_aria_label': ':title, :resource, :start to :end',
+    'gantt.announced_moved': 'Moved :title to :start – :end',
+    'gantt.announced_resized': 'Resized :title to :start – :end',
+    'gantt.announced_reassigned': 'Reassigned :title to :resource',
+    'gantt.dismiss_error': 'Dismiss error',
+    'formatting.title': 'Conditional formatting',
+    'formatting.trigger_label': 'Formatting',
+    'formatting.subtitle': 'Highlight rows or cells automatically when conditions match.',
+    'formatting.add_rule': 'Add rule',
+    'formatting.add_for_column': 'Add formatting rule...',
+    'formatting.add_rule_for_column': 'Add formatting rule...',
+    'formatting.empty_heading': 'No formatting rules yet',
+    'formatting.empty_description': 'Create a rule to highlight matching rows or cells.',
+    'formatting.rule_name': 'Rule name',
+    'formatting.rule_name_placeholder': 'e.g. Overdue high-value invoices',
+    'formatting.enabled': 'Enable rule',
+    'formatting.toggle_rule': 'Toggle rule',
+    'formatting.scope': 'Apply to',
+    'formatting.scope_cell': 'Cell',
+    'formatting.scope_row': 'Row',
+    'formatting.target_column': 'Target column',
+    'formatting.conditions': 'Conditions',
+    'formatting.style': 'Style',
+    'formatting.tone': 'Semantic tone',
+    'formatting.palette': 'Color palette',
+    'formatting.color_none': 'None',
+    'formatting.emphasis': 'Highlight style',
+    'formatting.emphasis_subtle': 'Subtle',
+    'formatting.emphasis_tinted': 'Tinted',
+    'formatting.emphasis_border_start': 'Accent bar',
+    'formatting.font_weight': 'Font weight',
+    'formatting.weight_normal': 'Normal',
+    'formatting.weight_medium': 'Medium',
+    'formatting.weight_semibold': 'Semibold',
+    'formatting.weight_bold': 'Bold',
+    'formatting.text_decoration': 'Text decoration',
+    'formatting.decoration_none': 'None',
+    'formatting.decoration_line_through': 'Strikethrough',
+    'formatting.decoration_underline': 'Underline',
+    'formatting.indicator': 'Indicator',
+    'formatting.indicator_none': 'None',
+    'formatting.indicator_dot': 'Dot',
+    'formatting.indicator_icon': 'Icon',
+    'formatting.indicator_badge': 'Badge',
+    'formatting.indicator_icon_label': 'Icon',
+    'formatting.indicator_badge_label': 'Badge label',
+    'formatting.indicator_badge_placeholder': 'e.g. Due soon',
+    'formatting.tooltip': 'Tooltip (optional)',
+    'formatting.tooltip_placeholder': 'Shown on hover',
+    'formatting.value_literal': 'Value',
+    'formatting.value_column': 'Column',
+    'formatting.value_source_literal': 'Value',
+    'formatting.value_source_column': 'Column',
+    'formatting.compare_column': 'Compare column',
+    'formatting.move_up': 'Move rule up',
+    'formatting.move_down': 'Move rule down',
+    'formatting.drag_reorder': 'Drag to reorder rule',
+    'formatting.duplicate': 'Duplicate rule',
+    'formatting.duplicate_rule': 'Duplicate rule',
+    'formatting.delete': 'Delete rule',
+    'formatting.delete_rule': 'Delete rule',
+    'formatting.save': 'Save rules',
+    'formatting.saving': 'Saving...',
+    'formatting.cancel': 'Cancel',
+    'formatting.matches_count': 'Matches :matched of :total rows',
+    'formatting.capacity': ':count / :max rules',
+    'formatting.rules_capacity': ':count / :max rules',
+    'formatting.readonly_locked':
+        'This team view is locked. Inspect its formatting rules or duplicate the view to customize your own.',
+    'formatting.readonly_preset':
+        'Preset views are read-only. Duplicate this view to customize its formatting rules.',
+    'formatting.readonly_unauthorized':
+        'You do not have permission to edit conditional formatting rules on this table.',
+    'formatting.readonly_permission':
+        'You do not have permission to edit conditional formatting rules on this table.',
+    'formatting.duplicate_to_edit': 'Duplicate View to Edit',
+    'formatting.command_label': 'Conditional formatting rules',
+    'formatting.column_menu_label': 'Column actions for :column',
+    'formatting.style_required_error':
+        'Each rule must select at least one visual effect (color, weight, decoration, or indicator).',
+    'formatting.operators.equals': 'Equals',
+    'formatting.operators.not_equals': 'Does not equal',
+    'formatting.operators.gt': 'Greater than',
+    'formatting.operators.gte': 'Greater than or equal',
+    'formatting.operators.lt': 'Less than',
+    'formatting.operators.lte': 'Less than or equal',
+    'formatting.operators.between': 'Between',
+    'formatting.operators.contains': 'Contains',
+    'formatting.operators.not_contains': 'Does not contain',
+    'formatting.operators.starts_with': 'Starts with',
+    'formatting.operators.ends_with': 'Ends with',
+    'formatting.operators.in': 'In',
+    'formatting.operators.not_in': 'Not in',
+    'formatting.operators.is_null': 'Is null',
+    'formatting.operators.is_not_null': 'Is not null',
+    'formatting.operators.is_empty': 'Is empty',
+    'formatting.operators.is_not_empty': 'Is not empty',
+    'formatting.operators.is_true': 'Is true',
+    'formatting.operators.is_false': 'Is false',
+    'formatting.operators.on': 'On',
+    'formatting.operators.before': 'Before',
+    'formatting.operators.after': 'After',
+    'formatting.operators.within_days': 'Within N days',
+    'formatting.operators.in_last_days': 'In last N days',
+    'formatting.operators.in_next_days': 'In next N days',
+    'formatting.operators.is_today': 'Is today',
+    'formatting.operators.is_past': 'Is past',
+    'formatting.operators.is_future': 'Is future',
+    'dry_run.preview_action': 'Preview impact',
+    'dry_run.refresh_preview': 'Refresh preview',
+    'dry_run.edit_inputs': 'Edit inputs',
+    'dry_run.confirm_count': 'Confirm (:count rows)',
+    'dry_run.loading': 'Calculating impact preview...',
+    'dry_run.eligible_count': ':count eligible',
+    'dry_run.skipped_count': ':count skipped',
+    'dry_run.queued_notice': 'Will run in background queue',
+    'dry_run.sampled_notice':
+        'Evaluated first :evaluated of :total matching rows. Exact eligibility will be enforced during execution.',
+    'dry_run.sample_heading': 'Sample affected rows',
+    'dry_run.skipped_heading': 'Skipped rows breakdown',
+    'dry_run.reasons.unauthorized': 'Not authorized for this action',
+    'dry_run.reasons.unselectable': 'Row cannot be selected',
+    'dry_run.reasons.cohort_mismatch': 'Does not match selected cohort',
+    'dry_run.reasons.ineligible': 'Not eligible for this action',
+    'dry_run.errors.dry_run_not_enabled': 'Dry-run preview is not enabled for this action.',
+    'dry_run.errors.no_eligible_rows': 'No eligible rows match this action.',
+    'dry_run.errors.ineligible_rows_selected':
+        'Some selected rows are ineligible. Deselect ineligible rows before continuing.',
+    'dry_run.errors.max_records_exceeded': 'Matched rows (:count) exceed maximum allowed (:max).',
+    'dry_run.errors.preview_required': 'Please preview the impact before running this action.',
+    'dry_run.errors.preview_expired':
+        'This impact preview has expired. Please refresh the preview before confirming.',
+    'dry_run.errors.preview_stale':
+        'Action inputs changed after preview. Please refresh the preview before confirming.',
+    'dry_run.errors.preview_blocked':
+        'This action cannot be executed while blocking issues are present.',
+    'dry_run.errors.invalid_impact_token': 'The impact preview token is invalid.',
 }
 
 export function getCachedNumberFormatter(
@@ -670,7 +840,8 @@ export function formatMoney(
 ): string {
     const locale = ctx.locale || 'en'
     const timezone = ctx.timezone || 'UTC'
-    const normalizedCurrency = (currency || 'USD').trim().toUpperCase()
+    const rawCurrency = typeof currency === 'string' ? currency.trim().toUpperCase() : ''
+    const normalizedCurrency = rawCurrency !== '' ? rawCurrency : 'USD'
     const inCents = ctx.inCents ?? true
 
     if (overrides?.money) {
@@ -695,18 +866,29 @@ export function formatMoney(
 
     const exponent = getCurrencyExponent(normalizedCurrency)
     const majorAmount = inCents ? numeric / 10 ** exponent : numeric
+    const formatFallbackMoney = (): string =>
+        `${normalizedCurrency} ${formatNumber(majorAmount, { locale, timezone, decimals: exponent })}`
+
+    if (!/^[A-Z]{3}$/.test(normalizedCurrency)) {
+        return formatFallbackMoney()
+    }
+
     const fastKey = `${locale}|c|${normalizedCurrency}|${exponent}`
 
-    return getCachedNumberFormatter(
-        locale,
-        () => ({
-            style: 'currency',
-            currency: normalizedCurrency,
-            minimumFractionDigits: exponent,
-            maximumFractionDigits: exponent,
-        }),
-        fastKey,
-    ).format(majorAmount)
+    try {
+        return getCachedNumberFormatter(
+            locale,
+            () => ({
+                style: 'currency',
+                currency: normalizedCurrency,
+                minimumFractionDigits: exponent,
+                maximumFractionDigits: exponent,
+            }),
+            fastKey,
+        ).format(majorAmount)
+    } catch {
+        return formatFallbackMoney()
+    }
 }
 
 function parseDateValue(value: string | number | Date | null | undefined): Date | null {

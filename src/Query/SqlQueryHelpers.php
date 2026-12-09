@@ -34,17 +34,19 @@ final class SqlQueryHelpers
 
     /**
      * @param  EloquentBuilder<Model>|QueryBuilder  $query
+     * @param  list<mixed>  $bindings
      */
     public static function applyPortableRawNullsSort(
         EloquentBuilder|QueryBuilder $query,
         string $wrappedExpression,
         string $direction,
         ?NullsPosition $nulls,
+        array $bindings = [],
     ): void {
         $dirSql = strtoupper($direction);
 
         if ($nulls === null) {
-            $query->orderByRaw("{$wrappedExpression} {$dirSql}");
+            $query->orderByRaw("{$wrappedExpression} {$dirSql}", $bindings);
 
             return;
         }
@@ -53,7 +55,7 @@ final class SqlQueryHelpers
 
         if (in_array($driver, ['pgsql', 'sqlite'], true)) {
             $nullsSql = $nulls === NullsPosition::First ? 'NULLS FIRST' : 'NULLS LAST';
-            $query->orderByRaw("{$wrappedExpression} {$dirSql} {$nullsSql}");
+            $query->orderByRaw("{$wrappedExpression} {$dirSql} {$nullsSql}", $bindings);
 
             return;
         }
@@ -61,8 +63,8 @@ final class SqlQueryHelpers
         $whenNull = $nulls === NullsPosition::First ? 0 : 1;
         $whenNotNull = $nulls === NullsPosition::First ? 1 : 0;
 
-        $query->orderByRaw("CASE WHEN {$wrappedExpression} IS NULL THEN {$whenNull} ELSE {$whenNotNull} END ASC");
-        $query->orderByRaw("{$wrappedExpression} {$dirSql}");
+        $query->orderByRaw("CASE WHEN {$wrappedExpression} IS NULL THEN {$whenNull} ELSE {$whenNotNull} END ASC", $bindings);
+        $query->orderByRaw("{$wrappedExpression} {$dirSql}", $bindings);
     }
 
     /**

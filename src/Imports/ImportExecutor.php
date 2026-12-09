@@ -414,8 +414,36 @@ final class ImportExecutor
             ));
         }
 
+        $modelAttributes = $prepared['attributes'];
+
+        foreach ($importConfig->getColumns() as $column) {
+            if ($column->hasRelationSpec()) {
+                continue;
+            }
+
+            $colKey = $column->getKey();
+
+            if ($column->isAfterSaveOnly()) {
+                unset($modelAttributes[$colKey]);
+
+                continue;
+            }
+
+            $targetAttr = $column->getTargetAttribute();
+
+            if ($targetAttr !== null && array_key_exists($colKey, $modelAttributes)) {
+                $val = $modelAttributes[$colKey];
+
+                if ($targetAttr !== $colKey) {
+                    unset($modelAttributes[$colKey]);
+                }
+
+                $modelAttributes[$targetAttr] = $val;
+            }
+        }
+
         $scopeAttributes = $context !== null ? $context->scopeAttributes : $importConfig->resolveFillScope($request);
-        $attributes = array_merge($prepared['attributes'], $scopeAttributes);
+        $attributes = array_merge($modelAttributes, $scopeAttributes);
         $upsertBy = $importConfig->getUpsertBy();
         $existing = null;
         $singleUpsertNorm = null;

@@ -118,6 +118,7 @@ export type {
     UseEchoBroadcastOptions,
     UseEchoBroadcastReturn,
 } from './composables/useEchoBroadcast'
+export { useFormulaColumns } from './composables/useFormulaColumns'
 export {
     copyTextToClipboard,
     formatCellDisplayValue,
@@ -145,4 +146,11 @@ export type {
     UseTableAutomationsOptions,
     UseTableAutomationsReturn,
 } from './composables/useTableAutomations'
+export {
+    extractApprovalTrailData,
+    extractPartialFailures,
+    formatApprovalProgress,
+    formatSlaRemaining,
+} from './utils/approvals'
+export type { FormatSlaRemainingOptions } from './utils/approvals'
 export type * from './types/index'

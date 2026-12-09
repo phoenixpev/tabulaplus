@@ -27,6 +27,9 @@ export function useServerTable<
     })
 }
 export { default as ActionButtonCell } from './cells/ActionButtonCell.vue'
+export const ApprovalStatusCell = defineAsyncComponent(
+    () => import('./cells/ApprovalStatusCell.vue'),
+)
 export { default as AvatarCell } from './cells/AvatarCell.vue'
 export { default as BadgeCell } from './cells/BadgeCell.vue'
 export { default as BooleanCell } from './cells/BooleanCell.vue'
@@ -65,6 +68,9 @@ export { default as DataTable } from '@tabula/components/DataTable.vue'
 export { default as DataTableContent } from '@tabula/components/DataTableContent.vue'
 export const TableActionModal = defineAsyncComponent(
     () => import('@tabula/components/TableActionModal.vue'),
+)
+export const TableActionDryRunPreview = defineAsyncComponent(
+    () => import('@tabula/components/TableActionDryRunPreview.vue'),
 )
 export { default as TableBulkBar } from '@tabula/components/TableBulkBar.vue'
 export const TableColumnCustomizer = defineAsyncComponent(
@@ -115,7 +121,9 @@ export const TableGridView = defineAsyncComponent(() => import('./views/TableGri
 export const TableKanbanView = defineAsyncComponent(() => import('./views/TableKanbanView.vue'))
 export const TableCalendarView = defineAsyncComponent(() => import('./views/TableCalendarView.vue'))
 export const TableTimelineView = defineAsyncComponent(() => import('./views/TableTimelineView.vue'))
+export const TableGanttView = defineAsyncComponent(() => import('./views/TableGanttView.vue'))
 export const TableMapView = defineAsyncComponent(() => import('./views/TableMapView.vue'))
+export const TableTreeGridView = defineAsyncComponent(() => import('./views/TableTreeGridView.vue'))
 
 export const TableChartStrip = defineAsyncComponent(
     () => import('@tabula/components/TableChartStrip.vue'),
@@ -146,4 +154,16 @@ export const TableScheduleModal = defineAsyncComponent(
 )
 export const TableAlertsModal = defineAsyncComponent(
     () => import('@tabula/components/TableAlertsModal.vue'),
+)
+export const TableFormattingRulesModal = defineAsyncComponent(
+    () => import('@tabula/components/TableFormattingRulesModal.vue'),
+)
+export const TableFormulaBuilderModal = defineAsyncComponent(
+    () => import('@tabula/components/TableFormulaBuilderModal.vue'),
+)
+export const TableApprovalTrail = defineAsyncComponent(
+    () => import('@tabula/components/TableApprovalTrail.vue'),
+)
+export const TableBulkPartialFailureNotice = defineAsyncComponent(
+    () => import('@tabula/components/TableBulkPartialFailureNotice.vue'),
 )

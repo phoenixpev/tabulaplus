@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tabula\Http\Controllers;
 
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Container\Container;
 use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
@@ -14,6 +15,7 @@ use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\ActionGroup;
+use Tabula\Actions\DryRun\ActionDryRunExecutor;
 use Tabula\Components\ExpandableRow;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exceptions\InvalidScopeTokenException;
@@ -26,7 +28,7 @@ use Tabula\Security\PolicyResolver;
 use Tabula\TableBuilder;
 
 /**
- * Handles POST {uri}/action, GET {uri}/action/{action}/modal, and GET {uri}/action/{batchId}.
+ * Handles POST {uri}/action, POST {uri}/action/preview, GET {uri}/action/{action}/modal, and GET {uri}/action/{batchId}.
  */
 final class TableActionController
 {
@@ -37,7 +39,31 @@ final class TableActionController
         private readonly IdempotencyStore $idempotency,
         private readonly ActionExecutor $executor,
         private readonly ActorResolver $actorResolver,
+        private readonly ?ActionDryRunExecutor $dryRunExecutor = null,
     ) {}
+
+    public function preview(Request $request): Response|Responsable
+    {
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): Response => $this->handlePreviewForTable($table, $request),
+        );
+    }
+
+    /**
+     * Execute a strictly read-only, idempotency-bypassing dry-run impact preview for a bulk action.
+     *
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handlePreviewForTable(AbstractTable $table, Request $request): Response
+    {
+        $config = $table->resolveConfig();
+        TableBuilder::resolve($table, $config, $request);
+
+        $dryRunExecutor = $this->dryRunExecutor ?? Container::getInstance()->make(ActionDryRunExecutor::class);
+
+        return $dryRunExecutor->preview($table, $config, $request);
+    }
 
     public function store(Request $request): Response|Responsable
     {

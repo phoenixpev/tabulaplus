@@ -7,6 +7,7 @@ namespace Tabula\Views;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
+use Tabula\Formatting\ConditionalFormattingRule;
 use Tabula\Sorting\SortClause;
 
 /**
@@ -54,6 +55,9 @@ class PresetView
     protected bool $isDefault = false;
 
     protected bool|Closure $authorize = true;
+
+    /** @var list<array<string, mixed>> */
+    protected array $formattingRules = [];
 
     final protected function __construct(
         protected readonly string $key,
@@ -225,6 +229,26 @@ class PresetView
         return $this;
     }
 
+    /**
+     * @param  list<ConditionalFormattingRule|array<string, mixed>>  $rules
+     */
+    public function formattingRules(array $rules): static
+    {
+        $normalized = [];
+
+        foreach ($rules as $rule) {
+            if ($rule instanceof ConditionalFormattingRule) {
+                $normalized[] = $rule->toArray();
+            } elseif (is_array($rule)) {
+                $normalized[] = $rule;
+            }
+        }
+
+        $this->formattingRules = $normalized;
+
+        return $this;
+    }
+
     public function getKey(): string
     {
         return $this->key;
@@ -314,6 +338,10 @@ class PresetView
 
         if ($columns !== []) {
             $state['columns'] = $columns;
+        }
+
+        if ($this->formattingRules !== []) {
+            $state['formatting_rules'] = $this->formattingRules;
         }
 
         return new SavedViewData(

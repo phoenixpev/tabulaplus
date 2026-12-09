@@ -22,6 +22,7 @@ use Tabula\Http\Controllers\TablePageController;
 use Tabula\Http\Controllers\TableRowDetailController;
 use Tabula\Http\Controllers\TableSetController;
 use Tabula\Http\Controllers\TableSubTableController;
+use Tabula\Http\Controllers\TableTreeChildrenController;
 use Tabula\Query\TablePrefill;
 use Tabula\Support\ContainerConfig;
 
@@ -232,6 +233,7 @@ final class PendingTableRoute
         $setUri = $baseUri === '' ? 'set' : "{$baseUri}/set";
         $lockReleaseUri = $baseUri === '' ? 'lock/release' : "{$baseUri}/lock/release";
         $actionUri = $baseUri === '' ? 'action' : "{$baseUri}/action";
+        $actionPreviewUri = "{$actionUri}/preview";
         $actionModalUri = "{$actionUri}/{action}/modal";
         $actionStatusUri = "{$actionUri}/{batchId}";
         $exportUri = $baseUri === '' ? 'export' : "{$baseUri}/export";
@@ -246,6 +248,7 @@ final class PendingTableRoute
         $importStatusUri = "{$importUri}/{importId}";
         $filterOptionsUri = $baseUri === '' ? 'filters/{filter}/options' : "{$baseUri}/filters/{filter}/options";
         $rowDetailsUri = $baseUri === '' ? 'row/{rowKey}/details' : "{$baseUri}/row/{rowKey}/details";
+        $treeChildrenUri = $baseUri === '' ? 'tree/{rowKey}/children' : "{$baseUri}/tree/{rowKey}/children";
         $scopedUri = $baseUri === '' ? 'scoped/{scope}' : "{$baseUri}/scoped/{scope}";
 
         $enabled = $this->resolveEnabledEndpoints();
@@ -265,6 +268,7 @@ final class PendingTableRoute
             $setUri,
             $lockReleaseUri,
             $actionUri,
+            $actionPreviewUri,
             $actionModalUri,
             $actionStatusUri,
             $exportUri,
@@ -279,6 +283,7 @@ final class PendingTableRoute
             $importStatusUri,
             $filterOptionsUri,
             $rowDetailsUri,
+            $treeChildrenUri,
             $scopedUri,
             $getThrottle,
             &$endpoints,
@@ -319,6 +324,12 @@ final class PendingTableRoute
                 $actionRoute = $this->router->post($actionUri, [TableActionController::class, 'store'])->name('action');
                 $this->applyRouteOptions($actionRoute, 'action', $getThrottle);
                 $endpoints['action'] = (string) $actionRoute->getName();
+            }
+
+            if ($enabled['action.preview']) {
+                $actionPreviewRoute = $this->router->post($actionPreviewUri, [TableActionController::class, 'preview'])->name('action.preview');
+                $this->applyRouteOptions($actionPreviewRoute, 'action.preview', $getThrottle);
+                $endpoints['action.preview'] = (string) $actionPreviewRoute->getName();
             }
 
             if ($enabled['action.modal']) {
@@ -405,6 +416,12 @@ final class PendingTableRoute
                 $endpoints['row.details'] = (string) $rowDetailsRoute->getName();
             }
 
+            if ($enabled['tree.children']) {
+                $treeChildrenRoute = $this->router->get($treeChildrenUri, TableTreeChildrenController::class)->name('tree.children');
+                $this->applyRouteOptions($treeChildrenRoute, 'tree.children', $getThrottle);
+                $endpoints['tree.children'] = (string) $treeChildrenRoute->getName();
+            }
+
             $this->registerScopedRoutes($scopedUri, $enabled, $getThrottle, $endpoints);
         });
 
@@ -444,6 +461,7 @@ final class PendingTableRoute
             'scoped.set' => ['post', "{$scopedUri}/set", 'set'],
             'scoped.lock.release' => ['post', "{$scopedUri}/lock/release", 'lockRelease'],
             'scoped.action' => ['post', "{$scopedUri}/action", 'action'],
+            'scoped.action.preview' => ['post', "{$scopedUri}/action/preview", 'actionPreview'],
             'scoped.action.modal' => ['get', "{$scopedUri}/action/{action}/modal", 'actionModal'],
             'scoped.action.status' => ['get', "{$scopedUri}/action/{batchId}", 'actionStatus'],
             'scoped.export' => ['post', "{$scopedUri}/export", 'export'],
@@ -458,6 +476,7 @@ final class PendingTableRoute
             'scoped.import.status' => ['get', "{$scopedUri}/import/{importId}", 'importStatus'],
             'scoped.filter.options' => ['get', "{$scopedUri}/filters/{filter}/options", 'filterOptions'],
             'scoped.row.details' => ['get', "{$scopedUri}/row/{rowKey}/details", 'rowDetails'],
+            'scoped.tree.children' => ['get', "{$scopedUri}/tree/{rowKey}/children", 'treeChildren'],
         ];
 
         foreach ($definitions as $key => [$method, $uri, $actionMethod]) {
@@ -486,6 +505,7 @@ final class PendingTableRoute
             'set' => true,
             'lock.release' => true,
             'action' => true,
+            'action.preview' => true,
             'action.modal' => true,
             'action.status' => true,
             'export' => true,
@@ -500,10 +520,12 @@ final class PendingTableRoute
             'import.status' => true,
             'filter.options' => true,
             'row.details' => true,
+            'tree.children' => true,
             'scoped.get' => true,
             'scoped.set' => true,
             'scoped.lock.release' => true,
             'scoped.action' => true,
+            'scoped.action.preview' => true,
             'scoped.action.modal' => true,
             'scoped.action.status' => true,
             'scoped.export' => true,
@@ -518,6 +540,7 @@ final class PendingTableRoute
             'scoped.import.status' => true,
             'scoped.filter.options' => true,
             'scoped.row.details' => true,
+            'scoped.tree.children' => true,
         ];
 
         if ($this->only !== null) {
@@ -528,9 +551,11 @@ final class PendingTableRoute
             $enabled['lock.release'] = $enabled['set'] || in_array('lock.release', $this->only, true);
             $enabled['filter.options'] = in_array('filter.options', $this->only, true);
             $enabled['row.details'] = in_array('row.details', $this->only, true);
+            $enabled['tree.children'] = in_array('tree.children', $this->only, true);
 
             $actionGroupEnabled = in_array('action', $this->only, true);
             $enabled['action'] = $actionGroupEnabled;
+            $enabled['action.preview'] = $actionGroupEnabled || in_array('action.preview', $this->only, true);
             $enabled['action.modal'] = $actionGroupEnabled || in_array('action.modal', $this->only, true);
             $enabled['action.status'] = $actionGroupEnabled || in_array('action.status', $this->only, true);
 
@@ -578,11 +603,17 @@ final class PendingTableRoute
 
         if (in_array('action', $this->except, true)) {
             $enabled['action'] = false;
+            $enabled['action.preview'] = false;
             $enabled['action.modal'] = false;
             $enabled['action.status'] = false;
             $enabled['scoped.action'] = false;
+            $enabled['scoped.action.preview'] = false;
             $enabled['scoped.action.modal'] = false;
             $enabled['scoped.action.status'] = false;
+        }
+
+        if (in_array('action.preview', $this->except, true)) {
+            $enabled['action.preview'] = false;
         }
 
         if (in_array('action.modal', $this->except, true)) {
@@ -635,7 +666,7 @@ final class PendingTableRoute
             $enabled['scoped.import.status'] = false;
         }
 
-        foreach (['import.template', 'import.preview', 'import.errors', 'import.status', 'filter.options', 'row.details'] as $sub) {
+        foreach (['import.template', 'import.preview', 'import.errors', 'import.status', 'filter.options', 'row.details', 'tree.children'] as $sub) {
             if (in_array($sub, $this->except, true)) {
                 $enabled[$sub] = false;
             }
@@ -707,8 +738,16 @@ final class PendingTableRoute
             $route->scopeBindings();
         }
 
-        if (in_array($endpoint, ['get', 'scoped.get'], true) && $getThrottle !== null) {
+        if (in_array($endpoint, ['get', 'scoped.get', 'tree.children', 'scoped.tree.children'], true) && $getThrottle !== null) {
             $route->middleware("throttle:{$getThrottle}");
+        }
+
+        if (in_array($endpoint, ['action.preview', 'scoped.action.preview'], true)) {
+            $throttle = $this->resolveConfiguredThrottle('tabula.routing.action_preview_throttle', '30,1');
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
         }
 
         if (in_array($endpoint, ['export', 'scoped.export'], true)) {

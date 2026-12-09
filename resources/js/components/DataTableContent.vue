@@ -27,7 +27,7 @@ import type {
     DataTableUiClasses,
     UseServerTableOptions,
 } from '../types/components'
-import type { TransportMode } from '../types/schema'
+import type { FormulaColumnMetaSchema, TransportMode } from '../types/schema'
 import type { FilterValue } from '../types/state'
 import type { TableTransport } from '../types/transport'
 import type { TableInitialPayload, TableRow } from '../types/wire'
@@ -58,6 +58,15 @@ const TableRowContextMenu = defineAsyncComponent(() => import('@tabula/component
 const TableCompareRowsModal = defineAsyncComponent(() => import('@tabula/components/TableCompareRowsModal.vue'))
 const TableScheduleModal = defineAsyncComponent(() => import('@tabula/components/TableScheduleModal.vue'))
 const TableAlertsModal = defineAsyncComponent(() => import('@tabula/components/TableAlertsModal.vue'))
+const TableFormattingRulesModal = defineAsyncComponent(
+    () => import('@tabula/components/TableFormattingRulesModal.vue'),
+)
+const TableFormulaBuilderModal = defineAsyncComponent(
+    () => import('@tabula/components/TableFormulaBuilderModal.vue'),
+)
+const TableBulkPartialFailureNotice = defineAsyncComponent(
+    () => import('@tabula/components/TableBulkPartialFailureNotice.vue'),
+)
 
 const props = withDefaults(
     defineProps<{
@@ -119,6 +128,10 @@ const isExportModalOpen = shallowRef(false)
 const isImportModalOpen = shallowRef(false)
 const isScheduleModalOpen = shallowRef(false)
 const isAlertsModalOpen = shallowRef(false)
+const isFormattingModalOpen = shallowRef(false)
+const isFormulaModalOpen = shallowRef(false)
+const hasOpenedFormulaModal = shallowRef(false)
+const editingFormula = shallowRef<FormulaColumnMetaSchema | null>(null)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
 const hasOpenedActionModal = shallowRef(
     tableState.pendingInteractionConfirm.value !== null ||
@@ -137,6 +150,8 @@ const scheduleModalPrefill = shallowRef<{
 const alertsModalPrefill = shallowRef<{
     savedViewId?: string | null | undefined
 } | null>(null)
+const hasOpenedFormattingModal = shallowRef(false)
+const formattingInitialColumn = shallowRef<string | null>(null)
 const hasOpenedCommandPalette = shallowRef(false)
 const hasOpenedCompareModal = shallowRef(false)
 const hasOpenedContextMenu = shallowRef(false)
@@ -200,7 +215,10 @@ watch(
     { flush: 'sync' },
 )
 
-function onRowContextMenu(row: TableRow<TCells>, event: MouseEvent): void {
+function onRowContextMenu(row: TableRow<TCells>, event?: MouseEvent): void {
+    if (!event || typeof row !== 'object' || row === null || !('_key' in row)) {
+        return
+    }
     hasOpenedContextMenu.value = true
     contextMenuState.value = {
         row,
@@ -248,6 +266,39 @@ function onScheduleFromExport(payload: { format: string; columns: string[] }): v
     openScheduleModal(payload)
 }
 
+function openFormattingModal(targetColumn: string | null = null): void {
+    if (tableState.schema.value.capabilities.conditional_formatting !== true) {
+        return
+    }
+    formattingInitialColumn.value = targetColumn
+    hasOpenedFormattingModal.value = true
+    isFormattingModalOpen.value = true
+}
+
+function closeFormattingModal(): void {
+    isFormattingModalOpen.value = false
+    formattingInitialColumn.value = null
+}
+
+watch(
+    () => tableState.schema.value.capabilities.conditional_formatting,
+    (enabled) => {
+        if (enabled !== true) {
+            closeFormattingModal()
+        }
+    },
+)
+
+function openFormulaModal(formula: FormulaColumnMetaSchema | null = null): void {
+    editingFormula.value = formula
+    hasOpenedFormulaModal.value = true
+    isFormulaModalOpen.value = true
+}
+
+function closeFormulaModal(): void {
+    isFormulaModalOpen.value = false
+    editingFormula.value = null
+}
 watch(
     () => tableState.schema.value.filter_layout,
     (layout) => {
@@ -486,7 +537,10 @@ const summarySlotNames = computed<Array<`summary-${string}`>>(() =>
     getPrefixedSlotNames(slots, 'summary-'),
 )
 
-function onRowClick(row: TableRow<TCells>, event: MouseEvent): void {
+function onRowClick(row: TableRow<TCells>, event?: MouseEvent): void {
+    if (!event || typeof row !== 'object' || row === null || !('_key' in row)) {
+        return
+    }
     emit('row-click', row, event)
 }
 
@@ -551,6 +605,8 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-import="openImportModal"
             @open-schedule="openScheduleModal()"
             @open-alerts="openAlertsModal()"
+            @open-formatting="openFormattingModal()"
+            @open-formula-builder="openFormulaModal"
             @toggle-sidebar="isSidebarOpen = !isSidebarOpen"
         >
             <template v-if="slots.filters" #filters="slotProps">
@@ -611,6 +667,13 @@ function onRootKeydown(event: KeyboardEvent): void {
             :table="tableState"
         />
         <TableBulkBar v-else :table="tableState" :ui="effectiveUi" />
+
+        <TableBulkPartialFailureNotice
+            v-if="tableState.lastBulkPartialFailures.value !== null"
+            :failures="tableState.lastBulkPartialFailures.value"
+            :ui="effectiveUi"
+            @dismiss="tableState.dismissBulkPartialFailures()"
+        />
 
         <template
             v-if="
@@ -706,6 +769,7 @@ function onRootKeydown(event: KeyboardEvent): void {
                     :max-height="props.maxHeight"
                     @row-click="onRowClick"
                     @row-contextmenu="onRowContextMenu"
+                    @open-formatting="openFormattingModal($event)"
                 >
                     <template v-for="slotName in cellSlotNames" #[slotName]="slotProps">
                         <slot :name="slotName" v-bind="slotProps" />
@@ -750,8 +814,45 @@ function onRootKeydown(event: KeyboardEvent): void {
                     :is-placeholder-data="tableState.isPlaceholderData.value"
                     :resolve-cell-component="tableState.resolveCellComponent"
                     :invoke-cell-interaction="tableState.invokeCellInteraction"
+                    :invoke-view-mode-action="tableState.invokeViewModeAction"
                     :trigger-row-action="tableState.triggerRowAction"
-                />
+                    :components="resolvedOptions.components"
+                    :ui="effectiveUi"
+                    :top-scrollbar="props.topScrollbar"
+                    :max-height="props.maxHeight"
+                    @row-click="onRowClick"
+                    @row-contextmenu="onRowContextMenu"
+                >
+                    <template v-for="slotName in cellSlotNames" #[slotName]="slotProps">
+                        <slot :name="slotName" v-bind="slotProps" />
+                    </template>
+                    <template v-for="slotName in headerSlotNames" #[slotName]="slotProps">
+                        <slot :name="slotName" v-bind="slotProps" />
+                    </template>
+                    <template v-for="slotName in filterSlotNames" #[slotName]="slotProps">
+                        <slot :name="slotName" v-bind="slotProps" />
+                    </template>
+                    <template v-for="slotName in summarySlotNames" #[slotName]="slotProps">
+                        <slot :name="slotName" v-bind="slotProps" />
+                    </template>
+                    <template v-if="slots['row-detail']" #row-detail="slotProps">
+                        <slot name="row-detail" v-bind="slotProps" />
+                    </template>
+                    <template v-if="slots['row-actions']" #row-actions="slotProps">
+                        <slot name="row-actions" v-bind="slotProps" />
+                    </template>
+                    <template v-if="slots.empty" #empty="slotProps">
+                        <slot name="empty" v-bind="slotProps" />
+                    </template>
+                    <template v-if="isInfiniteScrollEnabled && useTableGridScrollRoot" #scroll-footer>
+                        <div
+                            ref="infiniteSentinelEl"
+                            data-tabula-infinite-sentinel
+                            aria-hidden="true"
+                            class="sticky start-0 h-px w-full"
+                        />
+                    </template>
+                </component>
 
                 <div
                     v-if="isInfiniteScrollEnabled && !useTableGridScrollRoot"
@@ -829,7 +930,11 @@ function onRootKeydown(event: KeyboardEvent): void {
             :ui="effectiveUi"
         />
 
-        <TableActionModal v-if="hasOpenedActionModal" :table="tableState" :ui="effectiveUi" />
+        <TableActionModal v-if="hasOpenedActionModal" :table="tableState" :ui="effectiveUi">
+            <template v-if="slots['action-dry-run-preview']" #action-dry-run-preview="slotProps">
+                <slot name="action-dry-run-preview" v-bind="slotProps" />
+            </template>
+        </TableActionModal>
         <TableManagedModal
             v-if="hasOpenedManagedModal"
             :table="tableState"
@@ -886,6 +991,18 @@ function onRootKeydown(event: KeyboardEvent): void {
             @close="tableState.closeCommandPalette()"
             @open-export="openExportModal()"
             @open-import="openImportModal()"
+            @open-formatting="openFormattingModal()"
+        />
+        <TableFormattingRulesModal
+            v-if="
+                tableState.schema.value.capabilities.conditional_formatting &&
+                hasOpenedFormattingModal
+            "
+            :table="tableState"
+            :open="isFormattingModalOpen"
+            :initial-target-column="formattingInitialColumn"
+            :ui="effectiveUi"
+            @close="closeFormattingModal"
         />
         <TableRowContextMenu
             v-if="hasOpenedContextMenu"
@@ -900,6 +1017,14 @@ function onRootKeydown(event: KeyboardEvent): void {
             v-if="hasOpenedCompareModal"
             :table="tableState"
             :ui="effectiveUi"
+        />
+        <TableFormulaBuilderModal
+            v-if="hasOpenedFormulaModal"
+            :table="tableState"
+            :open="isFormulaModalOpen"
+            :formula="editingFormula"
+            :ui="effectiveUi"
+            @close="closeFormulaModal"
         />
     </section>
 </template>

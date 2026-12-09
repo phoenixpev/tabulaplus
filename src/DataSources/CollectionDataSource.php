@@ -17,6 +17,7 @@ use ReflectionNamedType;
 use Tabula\Charts\ChartDataResolver;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
+use Tabula\Columns\FormulaColumn;
 use Tabula\Contracts\DataSource;
 use Tabula\Contracts\DataSourceCapabilities;
 use Tabula\Contracts\DataSourceResult;
@@ -26,6 +27,7 @@ use Tabula\Enums\DatePreset;
 use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PaginationMode;
 use Tabula\Filters\BooleanFilter;
+use Tabula\Filters\CallbackFilter;
 use Tabula\Filters\DateRangeFilter;
 use Tabula\Filters\Filter;
 use Tabula\Filters\NumberRangeFilter;
@@ -34,10 +36,13 @@ use Tabula\Filters\SelectFilter;
 use Tabula\Grouping\RowGroup;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
+use Tabula\Query\TableQueryState;
 use Tabula\Search\SearchQueryApplier;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\Tabs\TableTab;
+use Tabula\Tree\TreeCollectionResolver;
+use Tabula\Views\Modes\TreeGridView;
 use Throwable;
 use WeakMap;
 
@@ -95,6 +100,25 @@ class CollectionDataSource implements DataSource
     public function execute(object $context): DataSourceResult
     {
         $queryContext = $this->assertQueryContext($context);
+        $activeMode = TableQueryEngine::resolveActiveViewMode($queryContext);
+
+        if ($activeMode instanceof TreeGridView) {
+            $collections = $this->resolveTreeCollections($queryContext);
+            $rowKey = $this->keyColumn !== '' ? $this->keyColumn : $queryContext->config->getRowKey();
+
+            /** @var DataSourceResult<TRow> $treeResult */
+            $treeResult = (new TreeCollectionResolver)->execute(
+                tabScopedRows: $collections['tabScoped'],
+                filteredRows: $collections['filtered'],
+                view: $activeMode,
+                context: $queryContext,
+                rowKey: $rowKey,
+                sortUsing: fn (Collection $rows, TableQueryContext $ctx): Collection => $this->applySorting($rows, $ctx),
+            );
+
+            return $treeResult;
+        }
+
         $filtered = $this->resolveScopedCollection($queryContext, applyTab: true);
         $sorted = $this->applySorting($filtered, $queryContext);
 
@@ -225,6 +249,16 @@ class CollectionDataSource implements DataSource
         }
 
         $rows = $this->resolveScopedCollection($queryContext, applyTab: true);
+        $columnsByKey = [];
+
+        foreach ($queryContext->visibleColumns as $col) {
+            if ($col instanceof FormulaColumn) {
+                $col->activateRequest($queryContext->request);
+            }
+
+            $columnsByKey[$col->getKey()] = $col;
+        }
+
         $results = [];
 
         foreach ($summaries as $summaryKey => $definition) {
@@ -237,6 +271,14 @@ class CollectionDataSource implements DataSource
 
             $agg = Aggregate::tryFrom($aggregate === 'average' ? 'avg' : $aggregate)
                 ?? throw new InvalidArgumentException("Unsupported summary aggregate [{$aggregate}].");
+
+            $colObj = $columnsByKey[$column] ?? null;
+
+            if ($colObj instanceof FormulaColumn && $agg !== Aggregate::Count) {
+                $results[(string) $summaryKey] = $this->aggregateFormulaCollection($rows, $agg, $colObj);
+
+                continue;
+            }
 
             $results[(string) $summaryKey] = $this->aggregateCollection($rows, $agg, $column === '*' ? null : $column);
         }
@@ -627,6 +669,7 @@ class CollectionDataSource implements DataSource
                 $context->visibleColumns,
                 $context,
                 $hiddenColumnKeys,
+                $builder->extraSearchColumns(),
             );
         }
 
@@ -743,6 +786,7 @@ class CollectionDataSource implements DataSource
             $specs[] = [
                 'dot' => $attr,
                 'segments' => SearchQueryApplier::splitDotSegments($attr),
+                'column' => $column instanceof FormulaColumn ? $column : null,
                 'isDesc' => $clause->direction === 'desc',
                 'nullsFirst' => ($column->getNullsPosition() ?? NullsPosition::Last) === NullsPosition::First,
                 'dateBucket' => null,
@@ -759,7 +803,14 @@ class CollectionDataSource implements DataSource
             $tuple = [];
 
             foreach ($specs as $spec) {
-                $val = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $spec['dot'], $spec['segments']));
+                $specColumn = $spec['column'] ?? null;
+
+                if ($specColumn instanceof FormulaColumn) {
+                    $specColumn->activateRequest($context->request);
+                    $val = ScalarNormalizer::enumValue($specColumn->extractValue($row));
+                } else {
+                    $val = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $spec['dot'], $spec['segments']));
+                }
 
                 if ($spec['dateBucket'] !== null) {
                     $val = $this->formatDateBucketKey($val, $spec['dateBucket'], $tz);
@@ -886,10 +937,35 @@ class CollectionDataSource implements DataSource
             return static fn (mixed $row): bool => $filter->matchesRow($row, $value, $context);
         }
 
-        $dotCol = $filter->hasJsonPath()
+        $hasJsonPath = $filter->hasJsonPath();
+        $dotCol = $hasJsonPath
             ? str_replace('->', '.', (string) $filter->getJsonPath())
             : $filter->getColumn();
         $segments = SearchQueryApplier::splitDotSegments($dotCol);
+
+        if ($filter instanceof CallbackFilter) {
+            if (! ($hasJsonPath && $filter->getInputType() === 'text')) {
+                return null;
+            }
+
+            if (! is_scalar($value) || trim((string) $value) === '') {
+                return null;
+            }
+
+            $needle = mb_strtolower(trim((string) $value), 'UTF-8');
+
+            return static function (mixed $row) use ($dotCol, $segments, $hasJsonPath, $needle): bool {
+                $actual = ScalarNormalizer::toNullableString(
+                    ScalarNormalizer::enumValue(self::readFilterDotValue($row, $dotCol, $segments, $hasJsonPath)),
+                );
+
+                if ($actual === null) {
+                    return false;
+                }
+
+                return str_contains(mb_strtolower($actual, 'UTF-8'), $needle);
+            };
+        }
 
         if ($filter instanceof SelectFilter) {
             if ($filter->isMultiple()) {
@@ -897,28 +973,78 @@ class CollectionDataSource implements DataSource
                     return static fn (mixed $row): bool => true;
                 }
 
-                $expectedLookup = array_flip(array_map('strval', $value));
+                $expected = array_values(array_filter(
+                    array_map(static fn (mixed $item): ?string => ScalarNormalizer::toNullableString($item), $value),
+                    static fn (?string $item): bool => $item !== null && $item !== '',
+                ));
 
-                return static function (mixed $row) use ($dotCol, $segments, $expectedLookup): bool {
-                    $actual = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
+                if ($expected === []) {
+                    return null;
+                }
 
-                    return $actual !== null && isset($expectedLookup[(string) $actual]);
+                $expectedLookup = array_flip($expected);
+                $isJsonArray = $filter->isJsonArray();
+
+                return static function (mixed $row) use ($dotCol, $segments, $hasJsonPath, $expectedLookup, $isJsonArray): bool {
+                    $actual = ScalarNormalizer::enumValue(self::readFilterDotValue($row, $dotCol, $segments, $hasJsonPath));
+
+                    if ($actual === null) {
+                        return false;
+                    }
+
+                    if ($isJsonArray && is_string($actual)) {
+                        $trimmed = trim($actual);
+
+                        if (! str_starts_with($trimmed, '[') || ! str_ends_with($trimmed, ']')) {
+                            return false;
+                        }
+
+                        $decoded = json_decode($trimmed, true);
+
+                        if (! is_array($decoded)) {
+                            return false;
+                        }
+
+                        $actual = $decoded;
+                    }
+
+                    if (is_array($actual)) {
+                        foreach ($actual as $item) {
+                            $normalized = ScalarNormalizer::toNullableString(ScalarNormalizer::enumValue($item));
+
+                            if ($normalized !== null && isset($expectedLookup[$normalized])) {
+                                return true;
+                            }
+                        }
+
+                        return false;
+                    }
+
+                    if ($isJsonArray) {
+                        return false;
+                    }
+
+                    $normalized = ScalarNormalizer::toNullableString($actual);
+
+                    return $normalized !== null && isset($expectedLookup[$normalized]);
                 };
             }
 
             $expected = (string) $value;
 
-            return static function (mixed $row) use ($dotCol, $segments, $expected): bool {
-                $actual = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
+            return static function (mixed $row) use ($dotCol, $segments, $hasJsonPath, $expected): bool {
+                $actual = ScalarNormalizer::toNullableString(
+                    ScalarNormalizer::enumValue(self::readFilterDotValue($row, $dotCol, $segments, $hasJsonPath)),
+                );
 
-                return $actual !== null && (string) $actual === $expected;
+                return $actual !== null && $actual === $expected;
             };
         }
         if ($filter instanceof BooleanFilter) {
             $expected = (bool) $value;
 
-            return static function (mixed $row) use ($dotCol, $segments, $expected): bool {
-                $actual = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
+            return static function (mixed $row) use ($dotCol, $segments, $hasJsonPath, $expected): bool {
+                $actual = ScalarNormalizer::enumValue(self::readFilterDotValue($row, $dotCol, $segments, $hasJsonPath));
 
                 return (bool) $actual === $expected;
             };
@@ -929,8 +1055,8 @@ class CollectionDataSource implements DataSource
             $minBound = is_numeric($value['min'] ?? null) ? ((float) $value['min'] * $factor) : null;
             $maxBound = is_numeric($value['max'] ?? null) ? ((float) $value['max'] * $factor) : null;
 
-            return static function (mixed $row) use ($dotCol, $segments, $minBound, $maxBound): bool {
-                $actual = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
+            return static function (mixed $row) use ($dotCol, $segments, $hasJsonPath, $minBound, $maxBound): bool {
+                $actual = ScalarNormalizer::enumValue(self::readFilterDotValue($row, $dotCol, $segments, $hasJsonPath));
 
                 if (! is_numeric($actual)) {
                     return false;
@@ -958,8 +1084,8 @@ class CollectionDataSource implements DataSource
                 $preset = DatePreset::tryFrom($presetRaw);
 
                 if ($preset === null) {
-                    return static function (mixed $row) use ($dotCol, $segments): bool {
-                        $actual = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
+                    return static function (mixed $row) use ($dotCol, $segments, $hasJsonPath): bool {
+                        $actual = ScalarNormalizer::enumValue(self::readFilterDotValue($row, $dotCol, $segments, $hasJsonPath));
 
                         return $actual !== null && $actual !== '';
                     };
@@ -987,8 +1113,8 @@ class CollectionDataSource implements DataSource
             $endTs = $endLocal?->utc()->getTimestamp();
             $utcTz = new DateTimeZone('UTC');
 
-            return static function (mixed $row) use ($dotCol, $segments, $startTs, $endTs, $utcTz): bool {
-                $actual = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $dotCol, $segments));
+            return static function (mixed $row) use ($dotCol, $segments, $hasJsonPath, $startTs, $endTs, $utcTz): bool {
+                $actual = ScalarNormalizer::enumValue(self::readFilterDotValue($row, $dotCol, $segments, $hasJsonPath));
 
                 if ($actual === null || $actual === '') {
                     return false;
@@ -1012,6 +1138,52 @@ class CollectionDataSource implements DataSource
     }
 
     /**
+     * @param  list<string>  $segments
+     */
+    private static function readFilterDotValue(mixed $row, string $dotCol, array $segments, bool $hasJsonPath): mixed
+    {
+        $value = SearchQueryApplier::readDotValue($row, $dotCol, $segments);
+
+        if ($value !== null || ! $hasJsonPath || count($segments) < 2) {
+            return $value;
+        }
+
+        $baseValue = SearchQueryApplier::readDotValue($row, $segments[0], [$segments[0]]);
+
+        if (! is_string($baseValue) || trim($baseValue) === '') {
+            return null;
+        }
+
+        $decoded = json_decode($baseValue, true);
+
+        if (! is_array($decoded)) {
+            return null;
+        }
+
+        $nestedSegments = array_slice($segments, 1);
+
+        return SearchQueryApplier::readDotValue($decoded, implode('.', $nestedSegments), $nestedSegments);
+    }
+
+    /**
+     * @param  Collection<int, mixed>  $rows
+     */
+    private function aggregateFormulaCollection(Collection $rows, Aggregate $aggregate, FormulaColumn $column): int|float|null
+    {
+        $nums = [];
+
+        foreach ($rows as $row) {
+            $val = $column->extractValue($row);
+
+            if (is_numeric($val)) {
+                $nums[] = (float) $val;
+            }
+        }
+
+        return $this->finalizeAggregateNumbers($nums, $aggregate);
+    }
+
+    /**
      * @param  Collection<int, mixed>  $rows
      */
     private function aggregateCollection(Collection $rows, Aggregate $aggregate, ?string $dotCol): int|float|null
@@ -1031,6 +1203,14 @@ class CollectionDataSource implements DataSource
             }
         }
 
+        return $this->finalizeAggregateNumbers($nums, $aggregate);
+    }
+
+    /**
+     * @param  list<float>  $nums
+     */
+    private function finalizeAggregateNumbers(array $nums, Aggregate $aggregate): int|float|null
+    {
         if ($nums === []) {
             return null;
         }
@@ -1040,6 +1220,7 @@ class CollectionDataSource implements DataSource
             Aggregate::Avg => array_sum($nums) / count($nums),
             Aggregate::Min => min($nums),
             Aggregate::Max => max($nums),
+            Aggregate::Count => count($nums),
         };
 
         return fmod((float) $res, 1.0) === 0.0 ? (int) $res : round((float) $res, 6);
@@ -1118,6 +1299,56 @@ class CollectionDataSource implements DataSource
         } catch (Throwable) {
             return (string) $raw;
         }
+    }
+
+    /**
+     * Resolve tab-scoped (unfiltered) and fully filtered collections for TreeCollectionResolver / TableTreeChildrenController.
+     *
+     * @internal
+     *
+     * @return array{tabScoped: Collection<int, TRow>, filtered: Collection<int, TRow>}
+     */
+    public function resolveTreeCollections(TableQueryContext $context): array
+    {
+        $state = $context->state;
+        $unfilteredState = new TableQueryState(
+            page: 1,
+            cursor: null,
+            perPage: $state->perPage,
+            sort: [],
+            search: '',
+            filters: [],
+            tab: $state->tab,
+            filterPresets: [],
+            groupBy: null,
+            view: $state->view,
+            mode: $state->mode,
+            now: $state->now,
+            timezone: $state->timezone,
+        );
+
+        return [
+            'tabScoped' => $this->resolveScopedCollection($context->withState($unfilteredState), applyTab: true),
+            'filtered' => $this->resolveScopedCollection($context, applyTab: true),
+        ];
+    }
+
+    /**
+     * Sort collection rows using CollectionDataSource comparator logic (for internal tree engines).
+     *
+     * @internal
+     *
+     * @param  Collection<int, TRow>  $rows
+     * @return Collection<int, TRow>
+     */
+    public function sortTreeCollection(Collection $rows, TableQueryContext $context): Collection
+    {
+        return $this->applySorting($rows, $context);
+    }
+
+    public function getKeyColumn(): string
+    {
+        return $this->keyColumn;
     }
 
     private function assertQueryContext(object $context): TableQueryContext

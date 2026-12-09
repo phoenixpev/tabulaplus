@@ -13,15 +13,20 @@ use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 use Tabula\AbstractTable;
+use Tabula\Automations\OwnerAuthorizationGuard;
 use Tabula\Columns\Column;
 use Tabula\Contracts\ScheduledExportStore;
+use Tabula\Exceptions\ExportGovernanceException;
+use Tabula\Exceptions\ExportQuotaExceededException;
 use Tabula\Exports\DatabaseScheduledExportStore;
 use Tabula\Exports\ExportConfig;
-use Tabula\Exports\ExportRunner;
 use Tabula\Exports\ExportStatusManager;
+use Tabula\Exports\Governance\ExportQuotaManager;
+use Tabula\Exports\Governance\ScheduledExportGovernance;
 use Tabula\Exports\ScheduledExport;
 use Tabula\Exports\ScheduledExportManager;
 use Tabula\Exports\ScheduledExportRecord;
+use Tabula\Filters\Filter;
 use Tabula\Jobs\GenerateTableExportJob;
 use Tabula\Query\TableExecutionContext;
 use Tabula\Query\TableQueryState;
@@ -29,6 +34,7 @@ use Tabula\Query\TableRequestValidator;
 use Tabula\Security\PolicyResolver;
 use Tabula\TableBuilder;
 use Tabula\TabulaManager;
+use Tabula\Views\SavedViewData;
 use Throwable;
 
 /**
@@ -129,8 +135,9 @@ final class RunScheduledExportsCommand extends Command
                             continue;
                         }
 
-                        $this->dispatchDatabaseSchedule($record, $now->utc(), $sync);
-                        $dispatched++;
+                        if ($this->dispatchDatabaseSchedule($record, $now->utc(), $sync)) {
+                            $dispatched++;
+                        }
                     }
                 } catch (QueryException $e) {
                     if (! $this->isMissingTableException($e)) {
@@ -180,6 +187,9 @@ final class RunScheduledExportsCommand extends Command
     {
         $executionContext = $schedule->getExecutionContext();
         $hasExplicitExecutionContext = $executionContext !== null;
+        $exportId = (string) Str::ulid();
+        $quotaReserved = false;
+        $container = $this->laravel ?? Container::getInstance();
 
         try {
             if ($hasExplicitExecutionContext) {
@@ -222,32 +232,43 @@ final class RunScheduledExportsCommand extends Command
             $fallbackExportConfig = ExportConfig::make()->formats([$schedule->getFormat()]);
             $exportConfig = $tableExport ?? $fallbackExportConfig;
             $builder = TableBuilder::resolve($table, $config, $request);
-            $scheduleColumns = $schedule->getColumns();
-            $resolvedColumns = ExportRunner::resolveColumns(
-                $builder,
-                $config,
-                $request,
-                $scheduleColumns !== [] ? $scheduleColumns : null,
-                $exportConfig,
-                strict: false,
+
+            $gov = ScheduledExportGovernance::evaluateAndReserve(
+                table: $table,
+                config: $config,
+                exportConfig: $exportConfig,
+                builder: $builder,
+                state: $state,
+                request: $request,
+                exportId: $exportId,
+                format: $schedule->getFormat(),
+                scope: $schedule->getScope(),
+                requestedColumns: $schedule->getColumns(),
+                reasonNote: "Scheduled export [{$schedule->getKey()}]",
+                emptyColumnsMode: ScheduledExportGovernance::EMPTY_COLUMNS_GOVERNANCE,
+                executionContext: $executionContext,
+                container: $container,
             );
-            $columnKeys = array_map(static fn (Column $col): string => $col->getKey(), $resolvedColumns);
+            $quotaReserved = $gov->quotaReserved;
 
-            $exportId = (string) Str::ulid();
-            $ttlMinutes = $this->statusManager->ttlMinutes();
-
-            $this->statusManager->put($exportId, [
-                'export_id' => $exportId,
-                'table_name' => $table->name(),
-                'owner_id' => (string) ($executionContext->userId ?? $executionContext->actorId),
-                'status' => 'pending',
-                'format' => $schedule->getFormat(),
-                'processed_rows' => 0,
-                'total_rows' => null,
-                'download_url' => null,
-                'error' => null,
-                'expires_at' => CarbonImmutable::now()->addMinutes($ttlMinutes)->toIso8601String(),
-            ], $ttlMinutes);
+            ScheduledExportGovernance::writePendingStatus(
+                $this->statusManager,
+                $exportId,
+                $table->name(),
+                (string) ($executionContext->userId ?? $executionContext->actorId),
+                $schedule->getFormat(),
+                $gov,
+            );
+            ScheduledExportGovernance::recordAuditAndRequestedEvent(
+                table: $table,
+                exportId: $exportId,
+                format: $schedule->getFormat(),
+                scope: $schedule->getScope(),
+                request: $request,
+                auditContext: $gov->auditContext,
+                governance: $gov->governance,
+                container: $container,
+            );
 
             $filename = $schedule->getFilename()
                 ?? $exportConfig->resolveFilename($request, $table->name().'-'.$schedule->getKey());
@@ -257,7 +278,7 @@ final class RunScheduledExportsCommand extends Command
                 executionContext: $executionContext,
                 format: $schedule->getFormat(),
                 scope: $schedule->getScope(),
-                columnKeys: $columnKeys,
+                columnKeys: $gov->columnKeys,
                 rawIds: [],
                 excludedIds: [],
                 filename: $filename,
@@ -276,6 +297,8 @@ final class RunScheduledExportsCommand extends Command
                 mailableClass: $schedule->getMailableClass(),
                 notificationClass: $schedule->getNotificationClass(),
                 fallbackExportConfig: $tableExport === null ? $fallbackExportConfig : null,
+                redactionPlan: $gov->redactionPlan,
+                auditContext: $gov->auditContext,
             );
 
             if ($exportConfig->getQueueConnection() !== null) {
@@ -285,24 +308,44 @@ final class RunScheduledExportsCommand extends Command
             if ($exportConfig->getQueue() !== null) {
                 $job->onQueue($exportConfig->getQueue());
             }
+        } catch (ExportGovernanceException|ExportQuotaExceededException $e) {
+            if ($quotaReserved) {
+                $this->resolveQuotaManager()->release($exportId);
+            }
+
+            $this->error("Scheduled export [{$schedule->getKey()}] skipped: {$e->getMessage()}");
+
+            return false;
+        } catch (Throwable $e) {
+            if ($quotaReserved) {
+                $this->resolveQuotaManager()->release($exportId);
+            }
+
+            throw $e;
         } finally {
             if ($hasExplicitExecutionContext) {
                 $executionContext->finalizeTenancy();
             }
         }
 
-        if ($sync) {
-            Bus::dispatchSync($job);
+        try {
+            if ($sync) {
+                Bus::dispatchSync($job);
+            } else {
+                Bus::dispatch($job);
+            }
+        } catch (Throwable $e) {
+            if ($quotaReserved) {
+                $this->resolveQuotaManager()->release($exportId);
+            }
 
-            return true;
+            throw $e;
         }
-
-        Bus::dispatch($job);
 
         return true;
     }
 
-    private function dispatchDatabaseSchedule(ScheduledExportRecord $record, CarbonImmutable $now, bool $sync): void
+    private function dispatchDatabaseSchedule(ScheduledExportRecord $record, CarbonImmutable $now, bool $sync): bool
     {
         $executionContext = $record->toExecutionContext($now);
         $tableExport = null;
@@ -310,83 +353,203 @@ final class RunScheduledExportsCommand extends Command
         $filename = $record->tableName.'-'.Str::slug($record->name);
         $watermark = null;
         $password = null;
+        $exportId = (string) Str::ulid();
+        $quotaReserved = false;
+        $gov = null;
+        $columnKeys = $record->columns;
+        $resolvedTable = null;
+        $resolvedRequest = null;
+        $resolvedConfig = null;
+        $resolvedBuilder = null;
+        $rehydratedState = null;
+        $authAuthorized = false;
+        $container = $this->laravel ?? Container::getInstance();
 
         try {
-            ['table' => $table, 'request' => $request] = $executionContext->rehydrate();
-            $tableExport = $table->export();
+            try {
+                ['table' => $table, 'request' => $request, 'config' => $config] = $executionContext->rehydrate();
+                $resolvedTable = $table;
+                $resolvedRequest = $request;
+                $resolvedConfig = $config;
+                $tableExport = $table->export();
+                $auth = OwnerAuthorizationGuard::authorizeScheduledExport($record, $table, $config, $request, $executionContext);
 
-            if ($tableExport instanceof ExportConfig) {
-                $filename = $tableExport->resolveFilename($request, $filename);
-                $watermark = $tableExport->resolveWatermark($request);
-                $password = $tableExport->resolvePassword($request);
+                if ($auth['authorized'] && $auth['export_config'] !== null) {
+                    $tableExport = $auth['export_config'];
+                    $filename = $tableExport->resolveFilename($request, $filename);
+                    $watermark = $tableExport->resolveWatermark($request);
+                    $password = $tableExport->resolvePassword($request);
+
+                    $resolvedBuilder = TableBuilder::resolve($table, $config, $request);
+                    $visibleColumns = array_values(array_filter(
+                        $resolvedBuilder->columns(),
+                        static fn (Column $c): bool => $c->isVisible($request),
+                    ));
+                    $visibleFilters = array_values(array_filter(
+                        $resolvedBuilder->filters(),
+                        static fn (Filter $f): bool => $f->isVisible($request),
+                    ));
+                    $sanitizedState = SavedViewData::sanitizeState(
+                        $record->state,
+                        $config,
+                        $visibleColumns,
+                        $visibleFilters,
+                        $table,
+                        $request,
+                        $resolvedBuilder,
+                    );
+                    $sanitizedState['timezone'] = $record->timezone;
+                    $rehydratedState = $this->validator->validateQueryStateArray($table, $config, $sanitizedState, $request);
+                    $authAuthorized = true;
+                } elseif ($tableExport instanceof ExportConfig) {
+                    $filename = $tableExport->resolveFilename($request, $filename);
+                    $watermark = $tableExport->resolveWatermark($request);
+                    $password = $tableExport->resolvePassword($request);
+                }
+            } catch (Throwable) {
+                // Defer owner/auth/table failures to GenerateTableExportJob so OwnerAuthorizationGuard auto-pauses cleanly.
             }
-        } catch (Throwable) {
-            // Defer owner/auth/table failures to GenerateTableExportJob so OwnerAuthorizationGuard auto-pauses cleanly.
+
+            if (
+                $authAuthorized
+                && $resolvedTable !== null
+                && $resolvedRequest !== null
+                && $resolvedConfig !== null
+                && $tableExport !== null
+                && $resolvedBuilder !== null
+                && $rehydratedState !== null
+            ) {
+                try {
+                    $gov = ScheduledExportGovernance::evaluateAndReserve(
+                        table: $resolvedTable,
+                        config: $resolvedConfig,
+                        exportConfig: $tableExport,
+                        builder: $resolvedBuilder,
+                        state: $rehydratedState,
+                        request: $resolvedRequest,
+                        exportId: $exportId,
+                        format: $record->format,
+                        scope: 'filtered',
+                        requestedColumns: $record->columns,
+                        reasonNote: "Scheduled export [{$record->name}] ({$record->id})",
+                        emptyColumnsMode: ScheduledExportGovernance::EMPTY_COLUMNS_GOVERNANCE,
+                        executionContext: $executionContext,
+                        fallbackTenantScope: $record->tenantScope,
+                        container: $container,
+                    );
+                    $quotaReserved = $gov->quotaReserved;
+                    $columnKeys = $gov->columnKeys;
+                } catch (ExportGovernanceException|ExportQuotaExceededException $e) {
+                    if ($quotaReserved) {
+                        $this->resolveQuotaManager()->release($exportId);
+                    }
+
+                    $this->error("Scheduled export [{$record->id}] ({$record->name}) skipped: {$e->getMessage()}");
+                    $ranAt = $now->utc();
+                    $nextRunAt = $record->cadence->computeNextRunAt($ranAt, $record->timezone);
+                    $this->resolveScheduledExportManager()->driver()->recordRunResult(
+                        $record->id,
+                        'failed',
+                        $e->getMessage(),
+                        $ranAt,
+                        $nextRunAt,
+                        $record->consecutiveFailures + 1,
+                    );
+
+                    return false;
+                }
+            }
         } finally {
             $executionContext->finalizeTenancy();
         }
 
         $exportConfig = $tableExport ?? $fallbackExportConfig;
         $scheduleConfig = $tableExport?->getScheduledReportConfig();
-        $exportId = (string) Str::ulid();
-        $ttlMinutes = $this->statusManager->ttlMinutes();
 
-        $this->statusManager->put($exportId, [
-            'export_id' => $exportId,
-            'table_name' => $record->tableName,
-            'owner_id' => $record->ownerId,
-            'status' => 'pending',
-            'format' => $record->format,
-            'processed_rows' => 0,
-            'total_rows' => null,
-            'download_url' => null,
-            'error' => null,
-            'expires_at' => CarbonImmutable::now()->addMinutes($ttlMinutes)->toIso8601String(),
-        ], $ttlMinutes);
+        try {
+            ScheduledExportGovernance::writePendingStatus(
+                $this->statusManager,
+                $exportId,
+                $record->tableName,
+                $record->ownerId,
+                $record->format,
+                $gov,
+            );
 
-        $job = new GenerateTableExportJob(
-            exportId: $exportId,
-            executionContext: $executionContext,
-            format: $record->format,
-            scope: 'filtered',
-            columnKeys: $record->columns,
-            rawIds: [],
-            excludedIds: [],
-            filename: $filename,
-            metadataHeader: [],
-            watermark: $watermark,
-            password: $password,
-            sanitizeFormulas: $exportConfig->shouldSanitizeFormulas(),
-            chunkSize: $exportConfig->getChunkSize(),
-            disk: $scheduleConfig?->getDisk(),
-            path: $scheduleConfig?->getPath(),
-            isScheduled: true,
-            enforceScheduleAuthorization: true,
-            scheduleKey: $record->id,
-            deliveryTarget: $record->channel,
-            deliveryRecipients: $record->recipients,
-            mailableClass: null,
-            notificationClass: null,
-            fallbackExportConfig: $tableExport === null ? $fallbackExportConfig : null,
-            scheduleRecordId: $record->id,
-            deliveryChannel: $record->channel,
-        );
+            if ($resolvedTable !== null && $resolvedRequest !== null) {
+                ScheduledExportGovernance::recordAuditAndRequestedEvent(
+                    table: $resolvedTable,
+                    exportId: $exportId,
+                    format: $record->format,
+                    scope: 'filtered',
+                    request: $resolvedRequest,
+                    auditContext: $gov?->auditContext,
+                    governance: $gov?->governance,
+                    container: $container,
+                );
+            }
 
-        if ($exportConfig->getQueueConnection() !== null) {
-            $job->onConnection($exportConfig->getQueueConnection());
+            $job = new GenerateTableExportJob(
+                exportId: $exportId,
+                executionContext: $executionContext,
+                format: $record->format,
+                scope: 'filtered',
+                columnKeys: $columnKeys,
+                rawIds: [],
+                excludedIds: [],
+                filename: $filename,
+                metadataHeader: [],
+                watermark: $watermark,
+                password: $password,
+                sanitizeFormulas: $exportConfig->shouldSanitizeFormulas(),
+                chunkSize: $exportConfig->getChunkSize(),
+                disk: $scheduleConfig?->getDisk(),
+                path: $scheduleConfig?->getPath(),
+                isScheduled: true,
+                enforceScheduleAuthorization: true,
+                scheduleKey: $record->id,
+                deliveryTarget: $record->channel,
+                deliveryRecipients: $record->recipients,
+                mailableClass: null,
+                notificationClass: null,
+                fallbackExportConfig: $tableExport === null ? $fallbackExportConfig : null,
+                redactionPlan: $gov?->redactionPlan,
+                auditContext: $gov?->auditContext,
+                scheduleRecordId: $record->id,
+                deliveryChannel: $record->channel,
+            );
+
+            if ($exportConfig->getQueueConnection() !== null) {
+                $job->onConnection($exportConfig->getQueueConnection());
+            }
+
+            if ($exportConfig->getQueue() !== null) {
+                $job->onQueue($exportConfig->getQueue());
+            }
+
+            if ($sync) {
+                Bus::dispatchSync($job);
+            } else {
+                Bus::dispatch($job);
+            }
+        } catch (Throwable $e) {
+            if ($quotaReserved) {
+                $this->resolveQuotaManager()->release($exportId);
+            }
+
+            throw $e;
         }
 
-        if ($exportConfig->getQueue() !== null) {
-            $job->onQueue($exportConfig->getQueue());
-        }
+        return true;
+    }
 
-        if ($sync) {
-            Bus::dispatchSync($job);
+    private function resolveQuotaManager(): ExportQuotaManager
+    {
+        $container = $this->laravel ?? Container::getInstance();
 
-            return;
-        }
-
-        Bus::dispatch($job);
+        return $container->bound(ExportQuotaManager::class)
+            ? $container->make(ExportQuotaManager::class)
+            : new ExportQuotaManager;
     }
 
     /**

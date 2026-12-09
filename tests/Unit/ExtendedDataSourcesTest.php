@@ -5,6 +5,11 @@ declare(strict_types=1);
 namespace Tabula\Tests\Unit;
 
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Connection;
+use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
+use Illuminate\Database\Query\Builder as QueryBuilder;
+use Illuminate\Database\Query\Grammars\MySqlGrammar;
+use Illuminate\Database\Query\Grammars\PostgresGrammar;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Pagination\Paginator;
@@ -27,6 +32,7 @@ use Tabula\Enums\DatePreset;
 use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PaginationMode;
 use Tabula\Filters\BooleanFilter;
+use Tabula\Filters\CallbackFilter;
 use Tabula\Filters\DateRangeFilter;
 use Tabula\Filters\FilterPreset;
 use Tabula\Filters\MultiSelectFilter;
@@ -44,6 +50,7 @@ use Tabula\Sorting\SortClause;
 use Tabula\Summaries\Average;
 use Tabula\Summaries\Count;
 use Tabula\Summaries\Sum;
+use Tabula\Support\JsonPathSql;
 use Tabula\TableConfig;
 use Tabula\Tabs\TableTab;
 use Tabula\Tests\Fixtures\Models\Order;
@@ -482,6 +489,193 @@ final class ExtendedDataSourcesTest extends TestCase
         $this->assertCount(1, $fallbackRes->rows);
         $this->assertSame($o1->id, $fallbackRes->rows->first()->id);
         $this->assertContains(['paginate', 2, 1, 'gamma'], $capturedCalls);
+    }
+
+    public function test_query_builder_and_collection_datasources_support_json_text_callback_and_multiselect_json_array_filters(): void
+    {
+        DB::table('orders')->insert([
+            [
+                'order_number' => 'J-1',
+                'status' => 'paid',
+                'amount_cents' => 1000,
+                'metadata' => json_encode(['po_number' => 'PO-100%_Alpha', 'tags' => ['priority', 'annual'], 'channel' => 'web']),
+            ],
+            [
+                'order_number' => 'J-2',
+                'status' => 'paid',
+                'amount_cents' => 2000,
+                'metadata' => json_encode(['po_number' => 'PO-200-Café', 'tags' => ['trial'], 'channel' => 'api']),
+            ],
+            [
+                'order_number' => 'J-3',
+                'status' => 'pending',
+                'amount_cents' => 3000,
+                'metadata' => json_encode(['po_number' => 'PO-300-Other', 'tags' => 'annual', 'channel' => 'partner']),
+            ],
+        ]);
+
+        $engine = $this->app->make(TableQueryEngine::class);
+        $validator = $this->app->make(TableRequestValidator::class);
+
+        // 1. Aliased QueryBuilderDataSource with CallbackFilter (no query closure, Eloquent-only closure fallback, and Base+Eloquent closure) + MultiSelectFilter->jsonArray()
+        $qbTable = new class extends AbstractTable
+        {
+            public function dataSource(): ?DataSource
+            {
+                return QueryBuilderDataSource::make(static fn () => DB::table('orders as o')->select(['o.*']), 'o.id');
+            }
+
+            public function columns(): array
+            {
+                return [
+                    TextColumn::make('order_number', 'Order #'),
+                    TextColumn::make('po_number', 'PO')->jsonPath('metadata->po_number'),
+                    TextColumn::make('tags', 'Tags')->jsonPath('metadata->tags'),
+                ];
+            }
+
+            public function filters(): array
+            {
+                return [
+                    CallbackFilter::make('po_number', 'PO')
+                        ->inputType('text')
+                        ->jsonPath('metadata->po_number'),
+                    CallbackFilter::make('po_eloquent_fallback', 'PO Eloquent Fallback')
+                        ->inputType('text')
+                        ->jsonPath('metadata->po_number')
+                        ->query(static function (EloquentBuilder $q, mixed $value): void {
+                            $q->whereRaw('1 = 0');
+                        }),
+                    CallbackFilter::make('po_dual', 'PO Dual')
+                        ->inputType('text')
+                        ->jsonPath('metadata->po_number')
+                        ->query(static function (EloquentBuilder|QueryBuilder $q, mixed $value): void {
+                            JsonPathSql::applyTextLike($q, 'metadata->po_number', trim((string) $value));
+                        }),
+                    MultiSelectFilter::make('tags', 'Tags')
+                        ->options(['priority' => 'Priority', 'annual' => 'Annual', 'trial' => 'Trial'])
+                        ->jsonPath('metadata->tags')
+                        ->jsonArray(),
+                    SelectFilter::make('channel', 'Channel')
+                        ->options(['web' => 'Web', 'api' => 'API', 'partner' => 'Partner'])
+                        ->jsonPath('metadata->channel')
+                        ->query(static function (EloquentBuilder|QueryBuilder $q, mixed $value): void {
+                            $q->whereRaw(JsonPathSql::extract($q, 'metadata->channel').' = ?', [(string) $value]);
+                        }),
+                ];
+            }
+        };
+
+        $qbConfig = $qbTable->resolveConfig();
+
+        // Escaped wildcard %_ match on aliased QueryBuilder without closure
+        $qbTextReq = Request::create('/qb-json-filters', 'GET', ['filters' => ['po_number' => '100%_alpha']]);
+        $qbTextExec = $engine->execute($qbTable, $qbConfig, $validator->validate($qbTable, $qbConfig, $qbTextReq), $qbTextReq);
+        $this->assertSame(['J-1'], $qbTextExec->result->rows->pluck('order_number')->all());
+
+        // Eloquent-typed closure falls back cleanly to JsonPathSql::applyTextLike on QueryBuilder
+        $qbFallbackReq = Request::create('/qb-json-filters', 'GET', ['filters' => ['po_eloquent_fallback' => 'café']]);
+        $qbFallbackExec = $engine->execute($qbTable, $qbConfig, $validator->validate($qbTable, $qbConfig, $qbFallbackReq), $qbFallbackReq);
+        $this->assertSame(['J-2'], $qbFallbackExec->result->rows->pluck('order_number')->all());
+
+        // Dual closure on aliased QueryBuilder
+        $qbDualReq = Request::create('/qb-json-filters', 'GET', ['filters' => ['po_dual' => 'other']]);
+        $qbDualExec = $engine->execute($qbTable, $qbConfig, $validator->validate($qbTable, $qbConfig, $qbDualReq), $qbDualReq);
+        $this->assertSame(['J-3'], $qbDualExec->result->rows->pluck('order_number')->all());
+
+        // MultiSelectFilter jsonArray matches J-1 (['priority', 'annual']) and rejects J-3 ('annual' scalar string)
+        $qbMultiReq = Request::create('/qb-json-filters', 'GET', ['filters' => ['tags' => ['annual']]]);
+        $qbMultiExec = $engine->execute($qbTable, $qbConfig, $validator->validate($qbTable, $qbConfig, $qbMultiReq), $qbMultiReq);
+        $this->assertSame(['J-1'], $qbMultiExec->result->rows->pluck('order_number')->all());
+
+        // Single SelectFilter with EloquentBuilder|QueryBuilder closure on aliased QueryBuilder
+        $qbChannelReq = Request::create('/qb-json-filters', 'GET', ['filters' => ['channel' => 'api']]);
+        $qbChannelExec = $engine->execute($qbTable, $qbConfig, $validator->validate($qbTable, $qbConfig, $qbChannelReq), $qbChannelReq);
+        $this->assertSame(['J-2'], $qbChannelExec->result->rows->pluck('order_number')->all());
+
+        // Verify JsonPathSql::applyArrayContainment SQL on pgsql and mysql QueryBuilders (including nested mysql closure without TypeError)
+        foreach (['pgsql' => PostgresGrammar::class, 'mysql' => MySqlGrammar::class] as $driver => $grammarClass) {
+            $pdo = DB::connection()->getPdo();
+            $conn = new class($pdo, '', '', ['driver' => $driver], $driver) extends Connection
+            {
+                public function __construct(mixed $pdo, string $db, string $prefix, array $config, private readonly string $fakeDriver)
+                {
+                    parent::__construct($pdo, $db, $prefix, $config);
+                }
+
+                public function getDriverName(): string
+                {
+                    return $this->fakeDriver;
+                }
+            };
+            $qb = new QueryBuilder($conn, new $grammarClass($conn));
+            $qb->from('orders as o');
+            JsonPathSql::applyArrayContainment($qb, 'metadata->tags', ['priority', 'annual']);
+            JsonPathSql::applyTextLike($qb, 'metadata->po_number', '100%');
+
+            if ($driver === 'pgsql') {
+                $this->assertStringContainsString("jsonb_typeof((\"o\".\"metadata\"::jsonb -> 'tags')) = 'array'", $qb->toSql());
+                $this->assertStringContainsString("(\"o\".\"metadata\"->>'po_number') ILIKE ? ESCAPE '\\'", $qb->toSql());
+                $this->assertSame(['priority', 'annual', '%100\\%%'], $qb->getBindings());
+            } else {
+                $this->assertStringContainsString('JSON_VALID(`o`.`metadata`) = 1', $qb->toSql());
+                $this->assertStringContainsString('JSON_CONTAINS(JSON_EXTRACT(`o`.`metadata`, \'$.tags\'), JSON_QUOTE(?))', $qb->toSql());
+                $this->assertStringContainsString("LOWER(JSON_UNQUOTE(JSON_EXTRACT(`o`.`metadata`, '$.po_number'))) LIKE ? ESCAPE '\\'", $qb->toSql());
+                $this->assertSame(['priority', 'annual', '%100\\%%'], $qb->getBindings());
+            }
+        }
+
+        // 2. CollectionDataSource with array metadata, JSON-string metadata, JSON-array string tags, and scalar rejection
+        $colTable = new class extends AbstractTable
+        {
+            public function dataSource(): ?DataSource
+            {
+                return CollectionDataSource::make([
+                    ['id' => 1, 'order_number' => 'C-1', 'status' => 'paid', 'metadata' => ['po_number' => 'PO-Café-1', 'tags' => ['priority', 'annual']]],
+                    ['id' => 2, 'order_number' => 'C-2', 'status' => 'pending', 'metadata' => json_encode(['po_number' => 'PO-JsonStr-2', 'tags' => '["annual","trial"]'], JSON_THROW_ON_ERROR)],
+                    ['id' => 3, 'order_number' => 'C-3', 'status' => 'paid', 'metadata' => ['po_number' => ['unexpected' => 'array'], 'tags' => 'annual']],
+                ]);
+            }
+
+            public function columns(): array
+            {
+                return [
+                    TextColumn::make('order_number', 'Order #'),
+                    TextColumn::make('status', 'Status'),
+                ];
+            }
+
+            public function filters(): array
+            {
+                return [
+                    CallbackFilter::make('po_number', 'PO')->inputType('text')->jsonPath('metadata->po_number'),
+                    MultiSelectFilter::make('tags', 'Tags')->options(['priority' => 'Priority', 'annual' => 'Annual', 'trial' => 'Trial'])->jsonPath('metadata->tags')->jsonArray(),
+                    MultiSelectFilter::make('statuses', 'Statuses')->column('status')->options(['paid' => 'Paid', 'pending' => 'Pending']),
+                ];
+            }
+        };
+
+        $colConfig = $colTable->resolveConfig();
+
+        // UTF-8 case-insensitive substring match + non-scalar array value ignored cleanly
+        $colTextReq = Request::create('/col-json-filters', 'GET', ['filters' => ['po_number' => 'CAFÉ']]);
+        $colTextExec = $engine->execute($colTable, $colConfig, $validator->validate($colTable, $colConfig, $colTextReq), $colTextReq);
+        $this->assertSame(['C-1'], $colTextExec->result->rows->pluck('order_number')->all());
+
+        // Text match into JSON-encoded metadata string
+        $colJsonStrReq = Request::create('/col-json-filters', 'GET', ['filters' => ['po_number' => 'jsonstr']]);
+        $colJsonStrExec = $engine->execute($colTable, $colConfig, $validator->validate($colTable, $colConfig, $colJsonStrReq), $colJsonStrReq);
+        $this->assertSame(['C-2'], $colJsonStrExec->result->rows->pluck('order_number')->all());
+
+        // MultiSelect jsonArray matches C-1 (array) and C-2 (JSON array string inside JSON metadata), rejects C-3 (scalar string 'annual')
+        $colMultiReq = Request::create('/col-json-filters', 'GET', ['filters' => ['tags' => ['annual']]]);
+        $colMultiExec = $engine->execute($colTable, $colConfig, $validator->validate($colTable, $colConfig, $colMultiReq), $colMultiReq);
+        $this->assertSame(['C-1', 'C-2'], $colMultiExec->result->rows->pluck('order_number')->all());
+
+        // Non-jsonArray MultiSelectFilter still filters scalar columns
+        $colScalarMultiReq = Request::create('/col-json-filters', 'GET', ['filters' => ['statuses' => ['pending']]]);
+        $colScalarMultiExec = $engine->execute($colTable, $colConfig, $validator->validate($colTable, $colConfig, $colScalarMultiReq), $colScalarMultiReq);
+        $this->assertSame(['C-2'], $colScalarMultiExec->result->rows->pluck('order_number')->all());
     }
 }
 

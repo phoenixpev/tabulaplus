@@ -265,6 +265,7 @@ final class ExportApprovalManager extends AbstractDriverManager
             redactionPlan: $redactionPlan,
             auditContext: $auditContext,
             xlsxLayout: is_string($envelope['xlsx_layout'] ?? null) ? $envelope['xlsx_layout'] : null,
+            formattingRules: is_array($envelope['formatting_rules'] ?? null) ? $envelope['formatting_rules'] : [],
         );
 
         if (is_string($envelope['queue_connection'] ?? null) && $envelope['queue_connection'] !== '') {

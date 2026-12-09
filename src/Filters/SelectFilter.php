@@ -30,6 +30,8 @@ class SelectFilter extends Filter
 
     protected bool $multiple = false;
 
+    protected bool $jsonArray = false;
+
     protected bool $optionsFromQuery = false;
 
     protected ?string $optionsFromQueryLabelColumn = null;
@@ -73,6 +75,13 @@ class SelectFilter extends Filter
         return $this;
     }
 
+    public function jsonArray(bool $enabled = true): static
+    {
+        $this->jsonArray = $enabled;
+
+        return $this;
+    }
+
     public function optionsFromQuery(?string $labelColumn = null, ?string $valueColumn = null): static
     {
         $this->optionsFromQuery = true;
@@ -104,6 +113,11 @@ class SelectFilter extends Filter
     public function isMultiple(): bool
     {
         return $this->multiple;
+    }
+
+    public function isJsonArray(): bool
+    {
+        return $this->jsonArray;
     }
 
     public function isAsync(): bool
@@ -306,6 +320,12 @@ class SelectFilter extends Filter
             }
 
             if ($this->jsonPath !== null) {
+                if ($this->jsonArray) {
+                    JsonPathSql::applyArrayContainment($query, $this->jsonPath, $values);
+
+                    return;
+                }
+
                 $query->whereIn(JsonPathSql::expression($query, $this->jsonPath), $values);
 
                 return;

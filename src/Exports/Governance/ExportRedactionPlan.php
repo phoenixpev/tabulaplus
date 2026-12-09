@@ -17,6 +17,7 @@ final readonly class ExportRedactionPlan
      * @param  list<string>  $unmaskedSensitiveColumns
      * @param  list<string>  $permittedMaskedColumns  MaskedTextCell columns unlocked for redacted/unmasked export under governance
      * @param  array<string, string>  $resolvedRuleKeys  Map of owning columnKey => effective rule key (e.g. 'sheetKey.attr' or 'attr')
+     * @param  list<string>  $sensitiveColumns  All sensitive or sensitive-derived column keys tracked across the plan
      */
     public function __construct(
         public ?string $profileName = null,
@@ -28,6 +29,7 @@ final readonly class ExportRedactionPlan
         public int $hashLength = 16,
         public string $placeholder = '[REDACTED]',
         public array $resolvedRuleKeys = [],
+        public array $sensitiveColumns = [],
     ) {}
 
     public function strategyFor(string $columnKey): string
@@ -83,6 +85,7 @@ final readonly class ExportRedactionPlan
             hashLength: $this->hashLength,
             placeholder: $this->placeholder,
             resolvedRuleKeys: $ruleKeys,
+            sensitiveColumns: $this->sensitiveColumns,
         );
     }
 

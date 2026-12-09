@@ -31,6 +31,9 @@ abstract class TableViewMode
 
     protected ?string $customIcon = null;
 
+    /** @var array<string, Closure> */
+    protected array $undoHandlers = [];
+
     abstract public function key(): string;
 
     /**
@@ -170,6 +173,18 @@ abstract class TableViewMode
         return 'month';
     }
 
+    public function undo(string $name, Closure $handler): static
+    {
+        $this->undoHandlers[$name] = $handler;
+
+        return $this;
+    }
+
+    public function getUndoHandler(string $name): ?Closure
+    {
+        return $this->undoHandlers[$name] ?? null;
+    }
+
     /**
      * @param  AbstractTable<mixed>|null  $table
      * @return array{
@@ -178,6 +193,7 @@ abstract class TableViewMode
      *     icon: string|null,
      *     component: string,
      *     default: bool,
+     *     date_paginated: bool,
      *     props: array<string, mixed>,
      * }
      */
@@ -197,6 +213,7 @@ abstract class TableViewMode
             'icon' => is_string($resolvedIcon) ? $resolvedIcon : null,
             'component' => (string) $this->component(),
             'default' => $isDefault,
+            'date_paginated' => $this->isDatePaginated(),
             'props' => $props,
         ];
     }

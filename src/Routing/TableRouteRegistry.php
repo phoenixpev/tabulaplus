@@ -22,9 +22,11 @@ use Tabula\Exceptions\AmbiguousTableRouteException;
 use Tabula\Query\TablePrefill;
 use Tabula\Security\PolicyResolver;
 use Tabula\Support\ScalarNormalizer;
+use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\TableContext;
 use Tabula\TabulaManager;
+use Tabula\Views\Modes\TreeGridView;
 
 /**
  * Singleton registry mapping Route::table() definitions by route name and table class.
@@ -142,7 +144,7 @@ final class TableRouteRegistry
                 return [];
             }
 
-            return $this->buildScopedEndpoints($definition, $table, $scopeToken);
+            return $this->buildScopedEndpoints($definition, $table, $config, $request, $scopeToken);
         }
 
         $definition = $this->resolveForTable($table::class, $config->getRouteNamePrefix());
@@ -170,12 +172,14 @@ final class TableRouteRegistry
             }
 
             $key = match ($capability) {
+                'action.preview' => 'action_preview',
                 'action.modal' => 'action_modal',
                 'action.status' => 'action_status',
                 'import.template' => 'import_template',
                 'import.preview' => 'import_preview',
                 'filter.options' => 'filter_options',
                 'row.details' => 'row_details',
+                'tree.children' => 'tree_children',
                 'scoped.get' => 'scoped',
                 default => $capability,
             };
@@ -183,11 +187,14 @@ final class TableRouteRegistry
             $urls[$key] = $url;
         }
 
+        $hasTreeView = $this->hasAuthorizedTreeView($table, $config, $request);
+
         return [
             'page' => $urls['page'] ?? null,
             'get' => $urls['get'] ?? '',
             'set' => $urls['set'] ?? null,
             'action' => $urls['action'] ?? null,
+            'action_preview' => $urls['action_preview'] ?? null,
             'action_modal' => $urls['action_modal'] ?? null,
             'action_status' => $urls['action_status'] ?? null,
             'export' => $urls['export'] ?? null,
@@ -196,6 +203,7 @@ final class TableRouteRegistry
             'import' => $urls['import'] ?? null,
             'filter_options' => $urls['filter_options'] ?? null,
             'row_details' => $urls['row_details'] ?? null,
+            'tree_children' => $hasTreeView ? ($urls['tree_children'] ?? null) : null,
             'scoped' => $urls['scoped'] ?? null,
         ];
     }
@@ -206,6 +214,8 @@ final class TableRouteRegistry
     private function buildScopedEndpoints(
         TableRouteDefinition $definition,
         AbstractTable $table,
+        TableConfig $config,
+        Request $request,
         string $scopeToken,
     ): array {
         $normalizedParams = $this->normalizeRouteParameters($table->context()->routeParameters());
@@ -229,12 +239,14 @@ final class TableRouteRegistry
 
             $short = substr($capability, strlen('scoped.'));
             $key = match ($short) {
+                'action.preview' => 'action_preview',
                 'action.modal' => 'action_modal',
                 'action.status' => 'action_status',
                 'import.template' => 'import_template',
                 'import.preview' => 'import_preview',
                 'filter.options' => 'filter_options',
                 'row.details' => 'row_details',
+                'tree.children' => 'tree_children',
                 default => $short,
             };
 
@@ -244,12 +256,14 @@ final class TableRouteRegistry
         $scopedTemplate = isset($definition->endpoints['scoped.get'])
             ? $this->generateEndpointUrl($definition->endpoints['scoped.get'], $normalizedParams)
             : null;
+        $hasTreeView = $this->hasAuthorizedTreeView($table, $config, $request);
 
         return [
             'page' => null,
             'get' => $urls['get'] ?? '',
             'set' => $urls['set'] ?? null,
             'action' => $urls['action'] ?? null,
+            'action_preview' => $urls['action_preview'] ?? null,
             'action_modal' => $urls['action_modal'] ?? null,
             'action_status' => $urls['action_status'] ?? null,
             'export' => $urls['export'] ?? null,
@@ -258,8 +272,22 @@ final class TableRouteRegistry
             'import' => $urls['import'] ?? null,
             'filter_options' => $urls['filter_options'] ?? null,
             'row_details' => $urls['row_details'] ?? null,
+            'tree_children' => $hasTreeView ? ($urls['tree_children'] ?? null) : null,
             'scoped' => $scopedTemplate,
         ];
+    }
+
+    private function hasAuthorizedTreeView(AbstractTable $table, TableConfig $config, Request $request): bool
+    {
+        $builder = TableBuilder::resolve($table, $config, $request);
+
+        foreach ($builder->viewModes() as $viewMode) {
+            if ($viewMode instanceof TreeGridView && $viewMode->isAuthorized($request)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -632,6 +660,8 @@ final class TableRouteRegistry
         } elseif (in_array($routeName, [
             $definition->endpoints['row.details'] ?? null,
             $definition->endpoints['scoped.row.details'] ?? null,
+            $definition->endpoints['tree.children'] ?? null,
+            $definition->endpoints['scoped.tree.children'] ?? null,
         ], true)) {
             $stripParams[] = 'rowKey';
         }

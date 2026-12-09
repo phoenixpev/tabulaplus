@@ -16,19 +16,28 @@ use ReflectionEnum;
 use ReflectionNamedType;
 use Tabula\Actions\SelectionConfig;
 use Tabula\Columns\ColumnSet;
+use Tabula\Contracts\CustomFieldProvider;
 use Tabula\Contracts\TablePlugin;
+use Tabula\CustomFields\CustomFieldsConfig;
 use Tabula\Enums\BroadcastMode;
 use Tabula\Enums\CountStrategy;
 use Tabula\Enums\FilterLayout;
+use Tabula\Enums\FormattingMergeStrategy;
+use Tabula\Enums\FormattingPrecedence;
 use Tabula\Enums\MobileLayout;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\TabCountMode;
 use Tabula\Enums\TableDensity;
 use Tabula\Enums\TransportMode;
+use Tabula\Formatting\ConditionalFormattingConfig;
+use Tabula\Formulas\FormulaColumnsConfig;
+use Tabula\Plugins\CustomFieldsPlugin;
+use Tabula\Plugins\FormulaColumnsPlugin;
 use Tabula\Security\TableGuardrails;
 use Tabula\Summaries\Summarizer;
 use Tabula\Support\ContainerConfig;
 use Tabula\Support\ScalarNormalizer;
+use Tabula\Views\Modes\TreeGridView;
 use Throwable;
 
 /**
@@ -258,7 +267,35 @@ class TableConfig
 
     private string $rowActionsMenuTriggerStyle = 'ellipsis';
 
+    private ?TreeGridView $treeView = null;
+
     private string $urlHistoryMode;
+
+    private bool $conditionalFormatting = false;
+
+    private int $formattingMaxRules = 20;
+
+    private int $formattingMaxConditionDepth = 2;
+
+    private int $formattingMaxPredicatesPerRule = 10;
+
+    private int $formattingMaxInValues = 50;
+
+    private FormattingPrecedence $formattingPrecedence = FormattingPrecedence::PhpWins;
+
+    private FormattingMergeStrategy $formattingMergeStrategy = FormattingMergeStrategy::FirstMatch;
+
+    private bool $formattingAllowRowScope = true;
+
+    private bool $formattingAllowCellScope = true;
+
+    private bool $formattingAllowColumnComparison = true;
+
+    private bool $formattingAllowCuratedPalette = true;
+
+    private bool $formattingAllowExportStyling = false;
+
+    private bool|Closure $formattingAuthorize = true;
 
     public function __construct()
     {
@@ -300,6 +337,11 @@ class TableConfig
         $this->virtualized = $this->configBool($config, 'tabula.defaults.virtualize', false);
         $this->virtualChunkSize = max(50, min(1000, $this->configInt($config, 'tabula.defaults.virtual_chunk_size', 200)));
         $this->virtualRowHeight = $this->configNullablePositiveInt($config, 'tabula.defaults.virtual_row_height');
+        $this->conditionalFormatting = $this->configBool($config, 'tabula.formatting.enabled', false);
+        $this->formattingMaxRules = max(1, min(ConditionalFormattingConfig::MAX_RULES_CEILING, $this->configInt($config, 'tabula.formatting.max_rules_per_view', 20)));
+        $this->formattingMaxConditionDepth = max(1, min(ConditionalFormattingConfig::MAX_DEPTH_CEILING, $this->configInt($config, 'tabula.formatting.max_condition_depth', 2)));
+        $this->formattingMaxPredicatesPerRule = max(1, min(ConditionalFormattingConfig::MAX_PREDICATES_CEILING, $this->configInt($config, 'tabula.formatting.max_predicates_per_rule', 10)));
+        $this->formattingMaxInValues = max(1, min(ConditionalFormattingConfig::MAX_IN_VALUES_CEILING, $this->configInt($config, 'tabula.formatting.max_in_values', 50)));
 
         if ($this->virtualized) {
             $this->paginationMode = PaginationMode::None;
@@ -1043,6 +1085,36 @@ class TableConfig
         return $this;
     }
 
+    public function plugin(TablePlugin ...$plugins): self
+    {
+        return $this->use(...$plugins);
+    }
+
+    /**
+     * @param  class-string<CustomFieldProvider>|CustomFieldProvider  $provider
+     */
+    public function customFields(string|CustomFieldProvider $provider, ?Closure $configure = null): self
+    {
+        $config = CustomFieldsConfig::make()->provider($provider);
+
+        if ($configure !== null) {
+            $configure($config);
+        }
+
+        return $this->use(new CustomFieldsPlugin(null, $config));
+    }
+
+    public function formulaColumns(?Closure $configure = null): self
+    {
+        $config = FormulaColumnsConfig::make();
+
+        if ($configure !== null) {
+            $configure($config);
+        }
+
+        return $this->use(new FormulaColumnsPlugin($config));
+    }
+
     /**
      * @return list<TablePlugin>
      */
@@ -1546,6 +1618,162 @@ class TableConfig
     public function getCacheStore(): ?string
     {
         return $this->cacheStore;
+    }
+
+    public function tree(TreeGridView|Closure $tree): self
+    {
+        if ($tree instanceof Closure) {
+            $instance = $this->treeView !== null ? clone $this->treeView : TreeGridView::make();
+            $result = $tree($instance);
+            $this->treeView = $result instanceof TreeGridView ? $result : $instance;
+
+            return $this;
+        }
+
+        $this->treeView = $tree;
+
+        return $this;
+    }
+
+    public function allowConditionalFormatting(
+        bool $enabled = true,
+        ?int $maxRules = null,
+        ?int $maxConditionDepth = null,
+        ?int $maxPredicatesPerRule = null,
+        FormattingPrecedence $precedence = FormattingPrecedence::PhpWins,
+        FormattingMergeStrategy $mergeStrategy = FormattingMergeStrategy::FirstMatch,
+        bool $allowRowScope = true,
+        bool $allowCellScope = true,
+        bool $allowColumnComparison = true,
+        bool $allowCuratedPalette = true,
+        bool $allowExportStyling = false,
+        bool|Closure $authorize = true,
+        ?int $maxInValues = null,
+    ): self {
+        $this->conditionalFormatting = $enabled;
+
+        if ($maxRules !== null) {
+            $this->formattingMaxRules = max(1, min(ConditionalFormattingConfig::MAX_RULES_CEILING, $maxRules));
+        }
+
+        if ($maxConditionDepth !== null) {
+            $this->formattingMaxConditionDepth = max(1, min(ConditionalFormattingConfig::MAX_DEPTH_CEILING, $maxConditionDepth));
+        }
+
+        if ($maxPredicatesPerRule !== null) {
+            $this->formattingMaxPredicatesPerRule = max(1, min(ConditionalFormattingConfig::MAX_PREDICATES_CEILING, $maxPredicatesPerRule));
+        }
+
+        if ($maxInValues !== null) {
+            $this->formattingMaxInValues = max(1, min(ConditionalFormattingConfig::MAX_IN_VALUES_CEILING, $maxInValues));
+        }
+
+        $this->formattingPrecedence = $precedence;
+        $this->formattingMergeStrategy = $mergeStrategy;
+        $this->formattingAllowRowScope = $allowRowScope;
+        $this->formattingAllowCellScope = $allowCellScope;
+        $this->formattingAllowColumnComparison = $allowColumnComparison;
+        $this->formattingAllowCuratedPalette = $allowCuratedPalette;
+        $this->formattingAllowExportStyling = $allowExportStyling;
+        $this->formattingAuthorize = $authorize;
+
+        return $this;
+    }
+
+    public function getTreeView(): ?TreeGridView
+    {
+        return $this->treeView;
+    }
+
+    public function allowsConditionalFormatting(): bool
+    {
+        return $this->conditionalFormatting;
+    }
+
+    public function canManageConditionalFormatting(Request $request): bool
+    {
+        if (! $this->conditionalFormatting) {
+            return false;
+        }
+
+        if ($this->formattingAuthorize instanceof Closure) {
+            return (bool) ($this->formattingAuthorize)($request);
+        }
+
+        return $this->formattingAuthorize;
+    }
+
+    public function getConditionalFormattingConfig(): ConditionalFormattingConfig
+    {
+        return new ConditionalFormattingConfig(
+            enabled: $this->conditionalFormatting,
+            maxRules: $this->formattingMaxRules,
+            maxConditionDepth: $this->formattingMaxConditionDepth,
+            maxPredicatesPerRule: $this->formattingMaxPredicatesPerRule,
+            maxInValues: $this->formattingMaxInValues,
+            precedence: $this->formattingPrecedence,
+            mergeStrategy: $this->formattingMergeStrategy,
+            allowRowScope: $this->formattingAllowRowScope,
+            allowCellScope: $this->formattingAllowCellScope,
+            allowColumnComparison: $this->formattingAllowColumnComparison,
+            allowCuratedPalette: $this->formattingAllowCuratedPalette,
+            allowExportStyling: $this->formattingAllowExportStyling,
+        );
+    }
+
+    public function getFormattingMaxRules(): int
+    {
+        return $this->formattingMaxRules;
+    }
+
+    public function getFormattingMaxConditionDepth(): int
+    {
+        return $this->formattingMaxConditionDepth;
+    }
+
+    public function getFormattingMaxPredicatesPerRule(): int
+    {
+        return $this->formattingMaxPredicatesPerRule;
+    }
+
+    public function getFormattingMaxInValues(): int
+    {
+        return $this->formattingMaxInValues;
+    }
+
+    public function getFormattingPrecedence(): FormattingPrecedence
+    {
+        return $this->formattingPrecedence;
+    }
+
+    public function getFormattingMergeStrategy(): FormattingMergeStrategy
+    {
+        return $this->formattingMergeStrategy;
+    }
+
+    public function allowsFormattingRowScope(): bool
+    {
+        return $this->formattingAllowRowScope;
+    }
+
+    public function allowsFormattingCellScope(): bool
+    {
+        return $this->formattingAllowCellScope;
+    }
+
+    public function allowsFormattingColumnComparison(): bool
+    {
+        return $this->formattingAllowColumnComparison;
+    }
+
+    public function allowsFormattingCuratedPalette(): bool
+    {
+        return $this->formattingAllowCuratedPalette;
+    }
+
+    public function allowsFormattingExportStyling(): bool
+    {
+        return $this->formattingAllowExportStyling;
     }
 
     private function configString(?ConfigRepository $config, string $key, string $default): string

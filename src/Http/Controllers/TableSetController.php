@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Validator;
@@ -35,11 +36,14 @@ use Tabula\Automations\OwnerAuthorizationGuard;
 use Tabula\Automations\RecipientPolicy;
 use Tabula\Automations\ScheduleCadence;
 use Tabula\Columns\Column;
+use Tabula\Components\Cells\DateCell;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ComponentInteractionResult;
 use Tabula\Contracts\AlertStore;
 use Tabula\Contracts\ScheduledExportStore;
+use Tabula\DataSources\EloquentDataSource;
+use Tabula\DataSources\QueryBuilderDataSource;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Drivers\State\StateManager;
 use Tabula\Enums\AutomationStatus;
@@ -53,21 +57,38 @@ use Tabula\Events\TableAlertDeleted;
 use Tabula\Events\TableAlertUpdated;
 use Tabula\Events\TableComponentInteracted;
 use Tabula\Events\TableSensitiveValueRevealed;
+use Tabula\Exceptions\FormulaSecurityException;
+use Tabula\Exceptions\FormulaSyntaxException;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exports\DatabaseScheduledExportStore;
 use Tabula\Exports\ExportConfig;
 use Tabula\Exports\ExportRunner;
 use Tabula\Exports\ExportStatusManager;
 use Tabula\Exports\ExportValueExtractor;
+use Tabula\Exports\Governance\ExportAuditLogger;
+use Tabula\Exports\Governance\ExportGovernanceEvaluator;
+use Tabula\Exports\Governance\ExportQuotaManager;
+use Tabula\Exports\Governance\ScheduledExportGovernance;
+use Tabula\Exports\Governance\ScheduledExportGovernanceResult;
 use Tabula\Exports\ScheduledExportManager;
 use Tabula\Exports\ScheduledExportRecord;
 use Tabula\Exports\ScheduledReportConfig;
 use Tabula\Filters\Filter;
+use Tabula\Formatting\ConditionalFormattingSanitizer;
+use Tabula\Formulas\FormulaAst;
+use Tabula\Formulas\FormulaColumnDefinition;
+use Tabula\Formulas\FormulaColumnsConfig;
+use Tabula\Formulas\FormulaEvaluator;
+use Tabula\Formulas\FormulaParser;
+use Tabula\Formulas\FormulaReferenceContext;
+use Tabula\Formulas\FormulaReferenceResolver;
+use Tabula\Formulas\FormulaSqlCompiler;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Jobs\GenerateTableExportJob;
 use Tabula\Query\SqlSummaryCompiler;
 use Tabula\Query\TableExecutionContext;
 use Tabula\Query\TablePayloadSerializer;
+use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
 use Tabula\Query\TableRequestValidator;
@@ -83,9 +104,12 @@ use Tabula\Support\ContainerConfig;
 use Tabula\Support\FriendlyValidationMessages;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
+use Tabula\Tree\TreeReparentService;
 use Tabula\Views\ColumnPreferences;
 use Tabula\Views\Modes\CalendarView;
+use Tabula\Views\Modes\GanttView;
 use Tabula\Views\Modes\KanbanView;
+use Tabula\Views\Modes\TableViewMode;
 use Tabula\Views\SavedViewData;
 
 /**
@@ -113,6 +137,10 @@ final class TableSetController
         private readonly ?AlertManager $alertManager = null,
         private readonly ?DeliveryChannelManager $deliveryChannelManager = null,
         private readonly ?AlertEvaluator $alertEvaluator = null,
+        private readonly ?TreeReparentService $treeReparentService = null,
+        private readonly ?ExportGovernanceEvaluator $governance = null,
+        private readonly ?ExportQuotaManager $quotaManager = null,
+        private readonly ?ExportAuditLogger $auditLogger = null,
     ) {}
 
     public function __invoke(Request $request): Response|Responsable
@@ -162,6 +190,7 @@ final class TableSetController
             'batch_component_interaction',
             'view_mode_action',
             'create_row',
+            'reparent_row',
             'acquire_lock',
             'heartbeat_lock',
             'release_lock',
@@ -184,6 +213,10 @@ final class TableSetController
             'update_alert',
             'delete_alert',
             'toggle_alert',
+            'validate_formula',
+            'save_formula_column',
+            'update_formula_column',
+            'delete_formula_column',
         ];
 
         if (! in_array($operation, $supported, true)) {
@@ -199,6 +232,7 @@ final class TableSetController
                 'batch_component_interaction' => $this->handleBatchComponentInteraction($table, $config, $builder, $request),
                 'view_mode_action' => $this->handleViewModeAction($table, $config, $builder, $request),
                 'create_row' => $this->handleCreateRow($table, $config, $request),
+                'reparent_row' => $this->resolveTreeReparentService()->handleReparent($table, $config, $builder, $request),
                 'acquire_lock' => $this->handleAcquireLock($table, $config, $request),
                 'heartbeat_lock' => $this->handleHeartbeatLock($table, $config, $request),
                 'release_lock' => $this->handleReleaseLock($table, $config, $request),
@@ -221,6 +255,10 @@ final class TableSetController
                 'update_alert' => $this->handleUpdateAlert($table, $config, $builder, $request),
                 'delete_alert' => $this->handleDeleteAlert($table, $config, $request),
                 'toggle_alert' => $this->handleToggleAlert($table, $config, $builder, $request),
+                'validate_formula' => $this->handleValidateFormula($table, $config, $builder, $request),
+                'save_formula_column' => $this->handleSaveFormulaColumn($table, $config, $builder, $request),
+                'update_formula_column' => $this->handleUpdateFormulaColumn($table, $config, $builder, $request),
+                'delete_formula_column' => $this->handleDeleteFormulaColumn($table, $config, $builder, $request),
             };
         });
     }
@@ -368,6 +406,8 @@ final class TableSetController
         }
 
         $serializedRow = null;
+        $treeView = TreeReparentService::resolveAuthorizedTreeView($builder, $request);
+        $reloadedModel = null;
 
         if ($result->getRefresh() === 'row' && $result->getRow() !== null) {
             $rowModel = $result->getRow();
@@ -375,12 +415,39 @@ final class TableSetController
             if ($rowModel instanceof Model) {
                 $reloaded = $this->loadScopedModel($table, $config, $rowModel->getAttribute($config->getRowKey()), $request, $builder);
                 $rowModel = $reloaded ?? $rowModel;
+                $reloadedModel = $rowModel;
             }
 
-            $serializedRow = $this->serializer->serializeRow($table, $config, $rowModel, $request);
+            if ($treeView !== null && $rowModel instanceof Model) {
+                $serializedList = $this->resolveTreeReparentService()->serializeTreeModels(
+                    $table,
+                    $config,
+                    $builder,
+                    $treeView,
+                    new Collection([$rowModel]),
+                    $request,
+                );
+                $serializedRow = $serializedList[0] ?? $this->serializer->serializeRow($table, $config, $rowModel, $request);
+            } else {
+                $serializedRow = $this->serializer->serializeRow($table, $config, $rowModel, $request);
+            }
         }
 
-        return response()->json($result->toArray($serializedRow, $serializedUndo));
+        $responsePayload = $result->toArray($serializedRow, $serializedUndo);
+
+        if ($treeView !== null && $treeView->hasRollups()) {
+            $seedModel = $reloadedModel ?? $model;
+            $responsePayload['affected_rows'] = $this->resolveTreeReparentService()->resolveAffectedAncestorRows(
+                $table,
+                $config,
+                $builder,
+                $treeView,
+                [$seedModel],
+                $request,
+            );
+        }
+
+        return response()->json($responsePayload);
     }
 
     private function handleBatchComponentInteraction(AbstractTable $table, TableConfig $config, TableBuilder $builder, Request $request): Response
@@ -635,12 +702,31 @@ final class TableSetController
         }
 
         $updatedRows = $this->serializeTouchedRows($table, $config, $touchedIds, $request, $builder, $locks);
-
-        return response()->json([
+        $response = [
             'ok' => true,
             'updated_rows' => $updatedRows,
             'count' => count($updatedRows),
-        ]);
+        ];
+
+        $treeView = TreeReparentService::resolveAuthorizedTreeView($builder, $request);
+
+        if ($treeView !== null && $treeView->hasRollups() && $touchedIds !== []) {
+            $touchedModels = $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request, $builder);
+
+            if ($touchedModels !== []) {
+                $response['affected_rows'] = $this->resolveTreeReparentService()->resolveAffectedAncestorRows(
+                    $table,
+                    $config,
+                    $builder,
+                    $treeView,
+                    array_values($touchedModels),
+                    $request,
+                    array_values($touchedIds),
+                );
+            }
+        }
+
+        return response()->json($response);
     }
 
     /**
@@ -818,7 +904,7 @@ final class TableSetController
             throw $ex;
         }
 
-        return response()->json([
+        $response = [
             'ok' => $conflicts === [] && $cellErrors === [],
             'partial' => $conflicts !== [] || $cellErrors !== [],
             'updated_rows' => $updatedRows,
@@ -826,7 +912,27 @@ final class TableSetController
             'errors' => $validationErrors,
             'cell_errors' => $cellErrors,
             'conflicts' => $conflicts,
-        ]);
+        ];
+
+        $treeView = TreeReparentService::resolveAuthorizedTreeView($builder, $request);
+
+        if ($treeView !== null && $treeView->hasRollups() && $touchedIds !== []) {
+            $touchedModels = $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request, $builder);
+
+            if ($touchedModels !== []) {
+                $response['affected_rows'] = $this->resolveTreeReparentService()->resolveAffectedAncestorRows(
+                    $table,
+                    $config,
+                    $builder,
+                    $treeView,
+                    array_values($touchedModels),
+                    $request,
+                    array_values($touchedIds),
+                );
+            }
+        }
+
+        return response()->json($response);
     }
 
     /**
@@ -857,6 +963,20 @@ final class TableSetController
 
         if ($orderedModels === []) {
             return [];
+        }
+
+        $treeView = $builder !== null ? TreeReparentService::resolveAuthorizedTreeView($builder, $request) : null;
+
+        if ($treeView !== null) {
+            return $this->resolveTreeReparentService()->serializeTreeModels(
+                table: $table,
+                config: $config,
+                builder: $builder,
+                treeView: $treeView,
+                models: new Collection($orderedModels),
+                request: $request,
+                rowLockMap: $rowLockMap,
+            );
         }
 
         $state = new TableQueryState(
@@ -1112,8 +1232,9 @@ final class TableSetController
         mixed $decodedId,
         Request $request,
         ?TableBuilder $builder = null,
+        ?TableViewMode $activeViewMode = null,
     ): ?Model {
-        $query = $this->buildScopedLoadQuery($table, $config, $request, $builder);
+        $query = $this->buildScopedLoadQuery($table, $config, $request, $builder, $activeViewMode);
         $qualifiedKey = $query->getModel()->qualifyColumn($config->getRowKey());
 
         return $query->where($qualifiedKey, $decodedId)->first();
@@ -1156,6 +1277,7 @@ final class TableSetController
         TableConfig $config,
         Request $request,
         ?TableBuilder $builder = null,
+        ?TableViewMode $activeViewMode = null,
     ): Builder {
         $builder ??= TableBuilder::resolve($table, $config, $request);
         $query = $table->query();
@@ -1175,12 +1297,30 @@ final class TableSetController
 
         ExportValueExtractor::applyColumnEagerLoads($query, $visibleColumns, autoLoadDotRelations: true);
 
+        if ($activeViewMode instanceof GanttView) {
+            $activeViewMode->applyEagerLoads($query, $config->getRowKey());
+        }
+
         return $query;
     }
 
     private function supportsViewModeInteraction(string $interactionName): bool
     {
-        return in_array(strtolower($interactionName), ['move', 'kanban:move', 'reschedule', 'calendar:reschedule'], true);
+        return in_array(
+            strtolower($interactionName),
+            [
+                'move',
+                'kanban:move',
+                'reschedule',
+                'calendar:reschedule',
+                'gantt:reschedule',
+                'resize',
+                'gantt:resize',
+                'reassign',
+                'gantt:reassign',
+            ],
+            true,
+        );
     }
 
     private function handleViewModeAction(
@@ -1225,7 +1365,12 @@ final class TableSetController
         }
 
         $isSupported = ($targetMode instanceof KanbanView && $normalizedAction === 'move' && $targetMode->hasMoveHandler())
-            || ($targetMode instanceof CalendarView && $normalizedAction === 'reschedule' && $targetMode->hasRescheduleHandler());
+            || ($targetMode instanceof CalendarView && $normalizedAction === 'reschedule' && $targetMode->hasRescheduleHandler())
+            || ($targetMode instanceof GanttView && (
+                ($normalizedAction === 'reschedule' && $targetMode->hasRescheduleHandler())
+                || ($normalizedAction === 'resize' && $targetMode->hasResizeHandler())
+                || ($normalizedAction === 'reassign' && $targetMode->hasReassignHandler())
+            ));
 
         if (! $isSupported) {
             return $this->notFoundResponse();
@@ -1237,11 +1382,19 @@ final class TableSetController
             return $this->unauthorizedResponse();
         }
 
-        $model = $this->loadScopedModel($table, $config, $decodedId, $request, $builder);
+        $model = $this->loadScopedModel($table, $config, $decodedId, $request, $builder, $targetMode);
 
         if (! $model instanceof Model) {
             return $this->notFoundResponse();
         }
+
+        $serializationContext = $targetMode instanceof GanttView
+            ? $this->buildViewModeSerializationContext($table, $config, $builder, $request, $targetMode)
+            : null;
+
+        $ganttResourceChanged = false;
+        $ganttResourceCandidate = null;
+        $ganttReassignHasDates = false;
 
         if ($targetMode instanceof KanbanView && ! PolicyResolver::authorizeKanbanMove($targetMode, $table, $config, $request, $model)) {
             return $this->unauthorizedResponse();
@@ -1251,7 +1404,54 @@ final class TableSetController
             return $this->unauthorizedResponse();
         }
 
-        $lockResponse = $this->checkRowLockResponse($table, $config, $decodedId, $model, $request);
+        if ($targetMode instanceof GanttView) {
+            if ($normalizedAction === 'reschedule') {
+                if (! PolicyResolver::authorizeGanttReschedule($targetMode, $table, $config, $request, $model)) {
+                    return $this->unauthorizedResponse();
+                }
+
+                if (array_key_exists('resource', $rawPayload)) {
+                    $rawRes = $rawPayload['resource'];
+                    $normalizedRes = match (true) {
+                        $rawRes === null => '',
+                        is_int($rawRes), is_float($rawRes) => (string) $rawRes,
+                        default => $rawRes,
+                    };
+                    $currentRes = $targetMode->resolveRowResourceKey($model);
+                    $ganttResourceChanged = ! is_string($normalizedRes) || $normalizedRes !== $currentRes;
+                    $ganttResourceCandidate = $normalizedRes;
+
+                    if ($ganttResourceChanged) {
+                        if (! $targetMode->hasReassignHandler() && ! $targetMode->rescheduleAcceptsResource()) {
+                            return $this->notFoundResponse();
+                        }
+
+                        if (! PolicyResolver::authorizeGanttReassign($targetMode, $table, $config, $request, $model)) {
+                            return $this->unauthorizedResponse();
+                        }
+                    }
+                }
+            } elseif ($normalizedAction === 'resize') {
+                if (! PolicyResolver::authorizeGanttResize($targetMode, $table, $config, $request, $model)) {
+                    return $this->unauthorizedResponse();
+                }
+            } elseif ($normalizedAction === 'reassign') {
+                if (! PolicyResolver::authorizeGanttReassign($targetMode, $table, $config, $request, $model)) {
+                    return $this->unauthorizedResponse();
+                }
+
+                $hasStartInput = array_key_exists('start_date', $rawPayload) || array_key_exists('start', $rawPayload);
+                $hasEndInput = array_key_exists('end_date', $rawPayload) || array_key_exists('end', $rawPayload);
+                $ganttReassignHasDates = ($hasStartInput && ($rawPayload['start_date'] ?? $rawPayload['start'] ?? null) !== null)
+                    || ($hasEndInput && ($rawPayload['end_date'] ?? $rawPayload['end'] ?? null) !== null);
+
+                if ($ganttReassignHasDates && ! PolicyResolver::authorizeGanttReschedule($targetMode, $table, $config, $request, $model)) {
+                    return $this->unauthorizedResponse();
+                }
+            }
+        }
+
+        $lockResponse = $this->checkRowLockResponse($table, $config, $decodedId, $model, $request, $serializationContext);
 
         if ($lockResponse !== null) {
             return $lockResponse;
@@ -1267,78 +1467,102 @@ final class TableSetController
                 return response()->json([
                     'message' => trans('tabula::tabula.errors.version_conflict'),
                     'code' => 'version_conflict',
-                    'row' => $this->serializer->serializeRow($table, $config, $model, $request),
+                    'row' => $this->serializer->serializeRow($table, $config, $model, $request, $serializationContext),
                 ], 409);
             }
         }
 
-        if ($targetMode instanceof KanbanView) {
-            $groupCol = $targetMode->getGroupByColumn();
-            $candidate = $rawPayload['to']
-                ?? $rawPayload['value']
-                ?? $rawPayload['group']
-                ?? $rawPayload['target']
-                ?? $rawPayload['column_value']
-                ?? ($groupCol !== null ? ($rawPayload[$groupCol] ?? null) : null)
-                ?? $request->input('to')
-                ?? $request->input('value')
-                ?? $request->input('group');
+        $request->attributes->set('tabula.table', $table);
+        $request->attributes->set('tabula.config', $config);
 
-            if (is_int($candidate) || is_float($candidate)) {
-                $candidate = (string) $candidate;
+        try {
+            if ($targetMode instanceof KanbanView) {
+                $groupCol = $targetMode->getGroupByColumn();
+                $candidate = $rawPayload['to']
+                    ?? $rawPayload['value']
+                    ?? $rawPayload['group']
+                    ?? $rawPayload['target']
+                    ?? $rawPayload['column_value']
+                    ?? ($groupCol !== null ? ($rawPayload[$groupCol] ?? null) : null)
+                    ?? $request->input('to')
+                    ?? $request->input('value')
+                    ?? $request->input('group');
+
+                if (is_int($candidate) || is_float($candidate)) {
+                    $candidate = (string) $candidate;
+                }
+
+                $valueRules = ['required', 'string', 'max:255'];
+                $allowedTargets = $targetMode->allowedMoveTargets();
+
+                if ($allowedTargets !== null && $allowedTargets !== []) {
+                    $valueRules[] = Rule::in($allowedTargets);
+                }
+
+                $validated = $this->validateRequestData(
+                    ['value' => $candidate],
+                    ['value' => $valueRules],
+                );
+
+                if ($this->isPrecognition($request)) {
+                    return $this->precognitionSuccessResponse();
+                }
+
+                $targetValue = (string) $validated['value'];
+                $execute = static fn (): ComponentInteractionResult => $targetMode->executeMove($model, $targetValue, $request);
+                $result = $targetMode->isTransactionalMove() ? DB::transaction($execute) : $execute();
+            } elseif ($targetMode instanceof CalendarView) {
+                $startCandidate = $rawPayload['date']
+                    ?? $rawPayload['start']
+                    ?? $rawPayload['start_date']
+                    ?? $rawPayload['value']
+                    ?? $request->input('date')
+                    ?? $request->input('start');
+                $endCandidate = $rawPayload['end_date']
+                    ?? $rawPayload['end']
+                    ?? $request->input('end_date')
+                    ?? $request->input('end');
+
+                $validated = $this->validateRequestData(
+                    ['date' => $startCandidate, 'end_date' => $endCandidate],
+                    [
+                        'date' => ['required', 'date'],
+                        'end_date' => ['nullable', 'date', 'after_or_equal:date'],
+                    ],
+                    attributes: ['date' => 'start date', 'end_date' => 'end date'],
+                );
+
+                if ($this->isPrecognition($request)) {
+                    return $this->precognitionSuccessResponse();
+                }
+
+                $request->attributes->set('tabula.timezone', $config->resolveTimezone($request));
+                $startDate = (string) $validated['date'];
+                $endDate = isset($validated['end_date']) && $validated['end_date'] !== '' ? (string) $validated['end_date'] : null;
+
+                $execute = static fn (): ComponentInteractionResult => $targetMode->executeReschedule($model, $startDate, $endDate, $request);
+                $result = $targetMode->isTransactionalReschedule() ? DB::transaction($execute) : $execute();
+            } else {
+                /** @var GanttView $targetMode */
+                $result = $this->executeGanttViewModeAction(
+                    table: $table,
+                    mode: $targetMode,
+                    action: $normalizedAction,
+                    model: $model,
+                    rawPayload: $rawPayload,
+                    config: $config,
+                    request: $request,
+                    resourceChanged: $ganttResourceChanged,
+                    resourceCandidate: $ganttResourceCandidate,
+                    reassignHasDates: $ganttReassignHasDates,
+                );
+
+                if ($result instanceof Response) {
+                    return $result;
+                }
             }
-
-            $valueRules = ['required', 'string', 'max:255'];
-            $allowedTargets = $targetMode->allowedMoveTargets();
-
-            if ($allowedTargets !== null && $allowedTargets !== []) {
-                $valueRules[] = Rule::in($allowedTargets);
-            }
-
-            $validated = $this->validateRequestData(
-                ['value' => $candidate],
-                ['value' => $valueRules],
-            );
-
-            if ($this->isPrecognition($request)) {
-                return $this->precognitionSuccessResponse();
-            }
-
-            $targetValue = (string) $validated['value'];
-            $execute = static fn (): ComponentInteractionResult => $targetMode->executeMove($model, $targetValue, $request);
-            $result = $targetMode->isTransactionalMove() ? DB::transaction($execute) : $execute();
-        } else {
-            /** @var CalendarView $targetMode */
-            $startCandidate = $rawPayload['date']
-                ?? $rawPayload['start']
-                ?? $rawPayload['start_date']
-                ?? $rawPayload['value']
-                ?? $request->input('date')
-                ?? $request->input('start');
-            $endCandidate = $rawPayload['end_date']
-                ?? $rawPayload['end']
-                ?? $request->input('end_date')
-                ?? $request->input('end');
-
-            $validated = $this->validateRequestData(
-                ['date' => $startCandidate, 'end_date' => $endCandidate],
-                [
-                    'date' => ['required', 'date'],
-                    'end_date' => ['nullable', 'date', 'after_or_equal:date'],
-                ],
-                attributes: ['date' => 'start date', 'end_date' => 'end date'],
-            );
-
-            if ($this->isPrecognition($request)) {
-                return $this->precognitionSuccessResponse();
-            }
-
-            $request->attributes->set('tabula.timezone', $config->resolveTimezone($request));
-            $startDate = (string) $validated['date'];
-            $endDate = isset($validated['end_date']) && $validated['end_date'] !== '' ? (string) $validated['end_date'] : null;
-
-            $execute = static fn (): ComponentInteractionResult => $targetMode->executeReschedule($model, $startDate, $endDate, $request);
-            $result = $targetMode->isTransactionalReschedule() ? DB::transaction($execute) : $execute();
+        } catch (AuthorizationException) {
+            return $this->unauthorizedResponse();
         }
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
@@ -1373,19 +1597,280 @@ final class TableSetController
         }
 
         $serializedRow = null;
+        $treeView = TreeReparentService::resolveAuthorizedTreeView($builder, $request);
+        $reloadedModel = null;
 
         if ($result->getRefresh() === 'row' && $result->getRow() !== null) {
             $rowModel = $result->getRow();
 
             if ($rowModel instanceof Model) {
-                $reloaded = $this->loadScopedModel($table, $config, $rowModel->getAttribute($config->getRowKey()), $request, $builder);
+                $reloaded = $this->loadScopedModel(
+                    $table,
+                    $config,
+                    $rowModel->getAttribute($config->getRowKey()),
+                    $request,
+                    $builder,
+                    $targetMode,
+                );
                 $rowModel = $reloaded ?? $rowModel;
+                $reloadedModel = $rowModel;
             }
 
-            $serializedRow = $this->serializer->serializeRow($table, $config, $rowModel, $request);
+            if ($treeView !== null && $rowModel instanceof Model && ! $targetMode instanceof GanttView) {
+                $serializedList = $this->resolveTreeReparentService()->serializeTreeModels(
+                    $table,
+                    $config,
+                    $builder,
+                    $treeView,
+                    new Collection([$rowModel]),
+                    $request,
+                );
+                $serializedRow = $serializedList[0] ?? $this->serializer->serializeRow($table, $config, $rowModel, $request, $serializationContext);
+            } else {
+                $serializedRow = $this->serializer->serializeRow($table, $config, $rowModel, $request, $serializationContext);
+            }
         }
 
-        return response()->json($result->toArray($serializedRow, $serializedUndo));
+        $responsePayload = $result->toArray($serializedRow, $serializedUndo);
+
+        if ($treeView !== null && $treeView->hasRollups()) {
+            $seedModel = $reloadedModel ?? $model;
+            $responsePayload['affected_rows'] = $this->resolveTreeReparentService()->resolveAffectedAncestorRows(
+                $table,
+                $config,
+                $builder,
+                $treeView,
+                [$seedModel],
+                $request,
+            );
+        }
+
+        return response()->json($responsePayload);
+    }
+
+    /**
+     * Validate and execute Gantt reschedule, resize, or reassign mutations.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $rawPayload
+     */
+    private function executeGanttViewModeAction(
+        AbstractTable $table,
+        GanttView $mode,
+        string $action,
+        Model $model,
+        array $rawPayload,
+        TableConfig $config,
+        Request $request,
+        bool $resourceChanged,
+        mixed $resourceCandidate,
+        bool $reassignHasDates,
+    ): ComponentInteractionResult|Response {
+        if ($action === 'reschedule') {
+            $startCandidate = $rawPayload['start_date'] ?? $rawPayload['start'] ?? $rawPayload['date'] ?? null;
+            $endCandidate = $rawPayload['end_date'] ?? $rawPayload['end'] ?? null;
+
+            $data = [
+                'start_date' => $startCandidate,
+                'end_date' => $endCandidate,
+            ];
+            $rules = [
+                'start_date' => ['required', 'date'],
+                'end_date' => [$mode->getEndDateColumn() !== null ? 'required' : 'nullable', 'date', 'after_or_equal:start_date'],
+            ];
+
+            if ($resourceChanged) {
+                $data['resource'] = $resourceCandidate;
+                $rules['resource'] = $this->buildGanttResourceRules($mode, $request);
+            }
+
+            $validated = $this->validateRequestData(
+                $data,
+                $rules,
+                attributes: ['start_date' => 'start date', 'end_date' => 'end date', 'resource' => 'resource'],
+            );
+
+            $targetResource = null;
+
+            if ($resourceChanged) {
+                $targetResource = (string) $validated['resource'];
+                $mode->validateResolvedResourceTarget($targetResource, $model, $request);
+            }
+
+            if ($this->isPrecognition($request)) {
+                return $this->precognitionSuccessResponse();
+            }
+
+            $request->attributes->set('tabula.timezone', $config->resolveTimezone($request));
+            $startDate = (string) $validated['start_date'];
+            $endDate = isset($validated['end_date']) && $validated['end_date'] !== '' ? (string) $validated['end_date'] : null;
+
+            $execute = static function () use ($mode, $model, $startDate, $endDate, $resourceChanged, $targetResource, $request): ComponentInteractionResult {
+                if (! $resourceChanged) {
+                    return $mode->executeReschedule($model, $startDate, $endDate, null, $request);
+                }
+
+                if ($mode->rescheduleAcceptsResource()) {
+                    return $mode->executeReschedule($model, $startDate, $endDate, $targetResource, $request);
+                }
+
+                $first = $mode->executeReschedule($model, $startDate, $endDate, null, $request);
+                $nextModel = $first->getRow() instanceof Model ? $first->getRow() : $model;
+                $second = $mode->executeReassign($nextModel, (string) $targetResource, $startDate, $endDate, $request);
+
+                if ($second->getUndo() === null && $first->getUndo() !== null) {
+                    $undo = $first->getUndo();
+                    $second = $second->undoable($undo['label'], $undo['ttl_seconds'], $undo['handler'], $undo['payload']);
+                }
+
+                return $second;
+            };
+
+            $transactional = $mode->isTransactionalReschedule() || ($resourceChanged && ! $mode->rescheduleAcceptsResource() && $mode->isTransactionalReassign());
+
+            return $this->runTableTransaction($table, $transactional, $execute);
+        }
+
+        if ($action === 'resize') {
+            $validated = $this->validateRequestData(
+                [
+                    'start_date' => $rawPayload['start_date'] ?? $rawPayload['start'] ?? null,
+                    'end_date' => $rawPayload['end_date'] ?? $rawPayload['end'] ?? null,
+                    'edge' => $rawPayload['edge'] ?? null,
+                ],
+                [
+                    'start_date' => ['required', 'date'],
+                    'end_date' => ['required', 'date', 'after_or_equal:start_date'],
+                    'edge' => ['required', 'string', Rule::in(['start', 'end'])],
+                ],
+                attributes: ['start_date' => 'start date', 'end_date' => 'end date', 'edge' => 'resize edge'],
+            );
+
+            if ($this->isPrecognition($request)) {
+                return $this->precognitionSuccessResponse();
+            }
+
+            $request->attributes->set('tabula.timezone', $config->resolveTimezone($request));
+            $startDate = (string) $validated['start_date'];
+            $endDate = (string) $validated['end_date'];
+            $edge = (string) $validated['edge'];
+
+            $execute = static fn (): ComponentInteractionResult => $mode->executeResize($model, $startDate, $endDate, $edge, $request);
+
+            return $this->runTableTransaction($table, $mode->isTransactionalResize(), $execute);
+        }
+
+        $hasResourceKey = array_key_exists('resource', $rawPayload);
+        $rawRes = $hasResourceKey ? $rawPayload['resource'] : null;
+        $normalizedRes = match (true) {
+            ! $hasResourceKey => null,
+            $rawRes === null => '',
+            is_int($rawRes), is_float($rawRes) => (string) $rawRes,
+            default => $rawRes,
+        };
+
+        $data = ['resource' => $normalizedRes];
+        $rules = ['resource' => $this->buildGanttResourceRules($mode, $request)];
+
+        if ($reassignHasDates) {
+            $data['start_date'] = $rawPayload['start_date'] ?? $rawPayload['start'] ?? null;
+            $data['end_date'] = $rawPayload['end_date'] ?? $rawPayload['end'] ?? null;
+            $rules['start_date'] = ['required', 'date'];
+            $rules['end_date'] = [$mode->getEndDateColumn() !== null ? 'required' : 'nullable', 'date', 'after_or_equal:start_date'];
+        }
+
+        $validated = $this->validateRequestData(
+            $data,
+            $rules,
+            attributes: ['resource' => 'resource', 'start_date' => 'start date', 'end_date' => 'end date'],
+        );
+
+        $targetResource = (string) $validated['resource'];
+        $mode->validateResolvedResourceTarget($targetResource, $model, $request);
+
+        if ($this->isPrecognition($request)) {
+            return $this->precognitionSuccessResponse();
+        }
+
+        $request->attributes->set('tabula.timezone', $config->resolveTimezone($request));
+        $startDate = $reassignHasDates && isset($validated['start_date']) && $validated['start_date'] !== ''
+            ? (string) $validated['start_date']
+            : null;
+        $endDate = $reassignHasDates && isset($validated['end_date']) && $validated['end_date'] !== ''
+            ? (string) $validated['end_date']
+            : null;
+
+        $execute = static fn (): ComponentInteractionResult => $mode->executeReassign($model, $targetResource, $startDate, $endDate, $request);
+
+        return $this->runTableTransaction($table, $mode->isTransactionalReassign(), $execute);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  \Closure(): ComponentInteractionResult  $execute
+     */
+    private function runTableTransaction(AbstractTable $table, bool $transactional, \Closure $execute): ComponentInteractionResult
+    {
+        if (! $transactional) {
+            return $execute();
+        }
+
+        $connectionName = $this->resolveTransactionConnectionName($table);
+        $connection = $connectionName !== null ? DB::connection($connectionName) : DB::connection();
+
+        return $connection->transaction($execute);
+    }
+
+    /**
+     * @return list<mixed>
+     */
+    private function buildGanttResourceRules(GanttView $mode, Request $request): array
+    {
+        $rules = [
+            $mode->allowsUnassignedReassign() ? 'present' : 'required',
+            'string',
+            'max:255',
+        ];
+        $allowedTargets = $mode->allowedResourceTargets($request);
+
+        if ($allowedTargets !== null) {
+            $rules[] = Rule::in($allowedTargets);
+        }
+
+        return $rules;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function buildViewModeSerializationContext(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+        TableViewMode $viewMode,
+    ): TableQueryContext {
+        $visibleColumns = [];
+
+        foreach ($builder->columns() as $column) {
+            if ($column->isVisible($request)) {
+                $visibleColumns[] = $column;
+            }
+        }
+
+        return new TableQueryContext(
+            table: $table,
+            config: $config,
+            state: new TableQueryState(
+                mode: $viewMode->key(),
+                now: CarbonImmutable::now('UTC')->toIso8601ZuluString(),
+                timezone: $config->resolveTimezone($request),
+            ),
+            request: $request,
+            visibleColumns: $visibleColumns,
+            visibleFilters: [],
+            endpoint: 'set',
+        );
     }
 
     /**
@@ -1408,6 +1893,8 @@ final class TableSetController
         return match ($normalized) {
             'move' => ['kanban', 'move'],
             'reschedule' => ['calendar', 'reschedule'],
+            'resize' => ['gantt', 'resize'],
+            'reassign' => ['gantt', 'reassign'],
             default => [null, $normalized],
         };
     }
@@ -1455,17 +1942,43 @@ final class TableSetController
         ]);
 
         if (self::hasPrototypePollutionKeys($request->all())) {
+            $protoInFormatting = is_array($request->input('formatting_rules'))
+                && self::hasPrototypePollutionKeys($request->input('formatting_rules'));
+
             throw ValidationException::withMessages([
-                'columns' => ['Invalid prototype key in preferences payload.'],
+                ($protoInFormatting ? 'formatting_rules' : 'columns') => ['Invalid prototype key in preferences payload.'],
             ]);
         }
 
         $visibleColumns = $this->visibleColumns($builder, $request);
+        $store = $this->resolvePreferenceManager()->resolveForTable($config);
+        $hasFormattingRules = array_key_exists('formatting_rules', $request->all());
+
+        if ($hasFormattingRules) {
+            if (! $config->allowsConditionalFormatting() || ! $config->canManageConditionalFormatting($request)) {
+                return $this->unauthorizedResponse();
+            }
+
+            $validated['formatting_rules'] = ConditionalFormattingSanitizer::validateOrFail(
+                rawRules: $request->input('formatting_rules'),
+                config: $config,
+                visibleColumns: $visibleColumns,
+                builder: $builder,
+                errorPrefix: 'formatting_rules',
+                request: $request,
+            );
+        } elseif ($config->allowsConditionalFormatting()) {
+            $existingPrefs = $store->getPreferences($request, $table->name());
+
+            if ($existingPrefs !== null && $existingPrefs->formattingRules !== []) {
+                $reconciledExisting = $existingPrefs->reconcile($visibleColumns, $table, $config, $builder, $request);
+                $validated['formatting_rules'] = $reconciledExisting->formattingRules;
+            }
+        }
 
         $prefs = ColumnPreferences::fromArray($validated, $table->schemaVersion())
-            ->reconcile($visibleColumns, $table, $config);
+            ->reconcile($visibleColumns, $table, $config, $builder, $request);
 
-        $store = $this->resolvePreferenceManager()->resolveForTable($config);
         $store->savePreferences($request, $table->name(), $prefs);
 
         if ($config->usesResponseCache()) {
@@ -1474,12 +1987,18 @@ final class TableSetController
 
         $dynamic = $prefs->toDynamicArray($config, $config->getDefaultPerPage());
 
-        return response()->json([
+        $response = [
             'ok' => true,
             'columns' => $dynamic['columns'],
             'density' => $dynamic['density'],
             'per_page' => $dynamic['per_page'],
-        ]);
+        ];
+
+        if ($config->allowsConditionalFormatting()) {
+            $response['formatting_rules'] = $dynamic['formatting_rules'] ?? [];
+        }
+
+        return response()->json($response);
     }
 
     /**
@@ -1506,12 +2025,18 @@ final class TableSetController
         $defaults = ColumnPreferences::defaults($visibleColumns, $config, $table->schemaVersion());
         $dynamic = $defaults->toDynamicArray($config, $config->getDefaultPerPage());
 
-        return response()->json([
+        $response = [
             'ok' => true,
             'columns' => $dynamic['columns'],
             'density' => $dynamic['density'],
             'per_page' => $dynamic['per_page'],
-        ]);
+        ];
+
+        if ($config->allowsConditionalFormatting()) {
+            $response['formatting_rules'] = [];
+        }
+
+        return response()->json($response);
     }
 
     /**
@@ -1559,8 +2084,11 @@ final class TableSetController
         $this->validateViewStateNestedFields($request->all());
 
         if (self::hasPrototypePollutionKeys($validated['state']) || self::hasPrototypePollutionKeys($request->all())) {
+            $protoInFormatting = is_array($validated['state']['formatting_rules'] ?? null)
+                && self::hasPrototypePollutionKeys($validated['state']['formatting_rules']);
+
             throw ValidationException::withMessages([
-                'state' => ['Invalid prototype key in view state payload.'],
+                ($protoInFormatting ? 'state.formatting_rules' : 'state') => ['Invalid prototype key in view state payload.'],
             ]);
         }
 
@@ -1575,6 +2103,23 @@ final class TableSetController
             return $this->unauthorizedResponse();
         }
 
+        $visibleColumns = $this->visibleColumns($builder, $request);
+
+        if (array_key_exists('formatting_rules', $validated['state'])) {
+            if (! $config->allowsConditionalFormatting() || ! $config->canManageConditionalFormatting($request)) {
+                return $this->unauthorizedResponse();
+            }
+
+            $validated['state']['formatting_rules'] = ConditionalFormattingSanitizer::validateOrFail(
+                rawRules: $validated['state']['formatting_rules'],
+                config: $config,
+                visibleColumns: $visibleColumns,
+                builder: $builder,
+                errorPrefix: 'state.formatting_rules',
+                request: $request,
+            );
+        }
+
         $maxViews = $this->maxViewsPerUserPerTable();
 
         if ($preferenceManager->countOwnedViews($store, $request, $table->name()) >= $maxViews) {
@@ -1583,7 +2128,6 @@ final class TableSetController
             ]);
         }
 
-        $visibleColumns = $this->visibleColumns($builder, $request);
         $visibleFilters = $this->visibleFilters($builder, $request);
         $sanitizedState = SavedViewData::sanitizeState($validated['state'], $config, $visibleColumns, $visibleFilters, $table, $request, $builder);
 
@@ -1666,8 +2210,11 @@ final class TableSetController
         $this->validateViewStateNestedFields($request->all());
 
         if ((array_key_exists('state', $validated) && self::hasPrototypePollutionKeys($validated['state'])) || self::hasPrototypePollutionKeys($request->all())) {
+            $protoInFormatting = is_array($validated['state']['formatting_rules'] ?? null)
+                && self::hasPrototypePollutionKeys($validated['state']['formatting_rules']);
+
             throw ValidationException::withMessages([
-                'state' => ['Invalid prototype key in view state payload.'],
+                ($protoInFormatting ? 'state.formatting_rules' : 'state') => ['Invalid prototype key in view state payload.'],
             ]);
         }
 
@@ -1700,6 +2247,32 @@ final class TableSetController
 
         $visibleColumns = $this->visibleColumns($builder, $request);
         $visibleFilters = $this->visibleFilters($builder, $request);
+
+        if (array_key_exists('state', $validated) && array_key_exists('formatting_rules', $validated['state'])) {
+            $existingSanitized = $existing->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters, $request, $builder);
+            $existingRules = $existingSanitized->state['formatting_rules'] ?? [];
+            $submittedRules = $validated['state']['formatting_rules'];
+
+            if (! $config->allowsConditionalFormatting()) {
+                if ($submittedRules !== []) {
+                    return $this->unauthorizedResponse();
+                }
+            } elseif (! $config->canManageConditionalFormatting($request)) {
+                if ($submittedRules !== $existingRules) {
+                    return $this->unauthorizedResponse();
+                }
+            } else {
+                $validated['state']['formatting_rules'] = ConditionalFormattingSanitizer::validateOrFail(
+                    rawRules: $submittedRules,
+                    config: $config,
+                    visibleColumns: $visibleColumns,
+                    builder: $builder,
+                    errorPrefix: 'state.formatting_rules',
+                    request: $request,
+                );
+            }
+        }
+
         $state = array_key_exists('state', $validated)
             ? SavedViewData::sanitizeState($validated['state'], $config, $visibleColumns, $visibleFilters, $table, $request, $builder)
             : $existing->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters, $request, $builder)->state;
@@ -1874,6 +2447,11 @@ final class TableSetController
         $visibleColumns = $this->visibleColumns($builder, $request);
         $visibleFilters = $this->visibleFilters($builder, $request);
         $migratedSource = $source->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters, $request, $builder);
+        $clonedState = $migratedSource->state;
+
+        if (! $config->allowsConditionalFormatting() || ! $config->canManageConditionalFormatting($request)) {
+            unset($clonedState['formatting_rules']);
+        }
 
         $customName = isset($validated['name']) && is_string($validated['name']) ? trim($validated['name']) : '';
         $newName = $customName !== ''
@@ -1890,7 +2468,7 @@ final class TableSetController
             isPinned: false,
             isDefault: false,
             canEdit: true,
-            state: $migratedSource->state,
+            state: $clonedState,
             schemaVersion: $table->schemaVersion(),
         );
 
@@ -2006,13 +2584,27 @@ final class TableSetController
         $this->validateViewStateNestedFields($request->all());
 
         if (self::hasPrototypePollutionKeys($validated['state']) || self::hasPrototypePollutionKeys($request->all())) {
+            $protoInFormatting = is_array($validated['state']['formatting_rules'] ?? null)
+                && self::hasPrototypePollutionKeys($validated['state']['formatting_rules']);
+
             throw ValidationException::withMessages([
-                'state' => ['Invalid prototype key in snapshot state payload.'],
+                ($protoInFormatting ? 'state.formatting_rules' : 'state') => ['Invalid prototype key in snapshot state payload.'],
             ]);
         }
 
         $visibleColumns = $this->visibleColumns($builder, $request);
         $visibleFilters = $this->visibleFilters($builder, $request);
+
+        if ($config->allowsConditionalFormatting() && array_key_exists('formatting_rules', $validated['state'])) {
+            $validated['state']['formatting_rules'] = ConditionalFormattingSanitizer::validateOrFail(
+                rawRules: $validated['state']['formatting_rules'],
+                config: $config,
+                visibleColumns: $visibleColumns,
+                builder: $builder,
+                errorPrefix: 'state.formatting_rules',
+                request: $request,
+            );
+        }
 
         $sanitized = SavedViewData::sanitizeState($validated['state'], $config, $visibleColumns, $visibleFilters, $table, $request, $builder);
 
@@ -2261,12 +2853,26 @@ final class TableSetController
             : new RowLockManager($this->actorResolver);
     }
 
+    private function resolveTreeReparentService(): TreeReparentService
+    {
+        if ($this->treeReparentService !== null) {
+            return $this->treeReparentService;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(TreeReparentService::class)
+            ? $container->make(TreeReparentService::class)
+            : new TreeReparentService($this->rowKeyEncoders, $this->serializer, $this->undoStore, $this->actorResolver);
+    }
+
     private function checkRowLockResponse(
         AbstractTable $table,
         TableConfig $config,
         mixed $decodedId,
         Model $model,
         Request $request,
+        ?TableQueryContext $serializationContext = null,
     ): ?JsonResponse {
         if (! $config->usesLockOnEdit() || ! $config->shouldBlockOtherEditors() || $request->user() === null) {
             return null;
@@ -2282,7 +2888,7 @@ final class TableSetController
             'message' => trans('tabula::tabula.errors.row_locked', ['name' => $holder['name']]),
             'code' => 'row_locked',
             'locked_by' => $holder,
-            'row' => $this->serializer->serializeRow($table, $config, $model, $request),
+            'row' => $this->serializer->serializeRow($table, $config, $model, $request, $serializationContext),
         ], 409);
     }
 
@@ -3218,103 +3824,133 @@ final class TableSetController
 
         $sanitizedState = $this->sanitizeAutomationState($record->state, $table, $config, $builder, $request);
         $state = $this->buildQueryStateForMeta($table, $config, $sanitizedState, $record->timezone, $request);
-        $resolvedColumns = ExportRunner::resolveColumns(
-            $builder,
-            $config,
-            $request,
-            $record->columns !== [] ? $record->columns : null,
-            $exportConfig,
-            strict: false,
-        );
-        $columnKeys = array_map(static fn (Column $c): string => $c->getKey(), $resolvedColumns);
+        $exportId = (string) Str::ulid();
+        $auditLogger = $this->resolveAuditLogger();
 
-        $executionContext = TableExecutionContext::capture(
+        ScheduledExportGovernance::evaluateAndReserve(
             table: $table,
             config: $config,
+            exportConfig: $exportConfig,
+            builder: $builder,
             state: $state,
             request: $request,
-            actorId: $this->actorResolver->resolve($request),
-        );
-
-        if ($executionContext->tenantScope === null && $record->tenantScope !== null) {
-            $executionContext = new TableExecutionContext(
-                tableClass: $executionContext->tableClass,
-                userId: $executionContext->userId,
-                userClass: $executionContext->userClass,
-                guard: $executionContext->guard,
-                routeParams: $executionContext->routeParams,
-                parents: $executionContext->parents,
-                locale: $executionContext->locale,
-                timezone: $executionContext->timezone,
-                queryState: $executionContext->queryState,
-                urlParamPrefix: $executionContext->urlParamPrefix,
-                routeNamePrefix: $executionContext->routeNamePrefix,
-                scopeChain: $executionContext->scopeChain,
-                actorId: $executionContext->actorId,
-                ip: $executionContext->ip,
-                scopeToken: $executionContext->scopeToken,
-                rootTableClass: $executionContext->rootTableClass,
-                rootRoutePrefix: $executionContext->rootRoutePrefix,
-                tenantScope: $record->tenantScope,
-            );
-        }
-
-        $exportId = (string) Str::ulid();
-        $statusManager = Container::getInstance()->make(ExportStatusManager::class);
-        $ttlMinutes = $statusManager->ttlMinutes();
-
-        $statusManager->put($exportId, [
-            'export_id' => $exportId,
-            'table_name' => $table->name(),
-            'owner_id' => $record->ownerId,
-            'status' => 'pending',
-            'format' => $record->format,
-            'processed_rows' => 0,
-            'total_rows' => null,
-            'download_url' => null,
-            'error' => null,
-            'expires_at' => CarbonImmutable::now()->addMinutes($ttlMinutes)->toIso8601String(),
-        ], $ttlMinutes);
-
-        $filename = $exportConfig->resolveFilename($request, $table->name().'-'.Str::slug($record->name));
-
-        $job = new GenerateTableExportJob(
             exportId: $exportId,
-            executionContext: $executionContext,
             format: $record->format,
             scope: 'filtered',
-            columnKeys: $columnKeys,
-            rawIds: [],
-            excludedIds: [],
-            filename: $filename,
-            metadataHeader: [],
-            watermark: $exportConfig->resolveWatermark($request),
-            password: $exportConfig->resolvePassword($request),
-            sanitizeFormulas: $exportConfig->shouldSanitizeFormulas(),
-            chunkSize: $exportConfig->getChunkSize(),
-            disk: $scheduleConfig->getDisk(),
-            path: $scheduleConfig->getPath(),
-            isScheduled: true,
-            enforceScheduleAuthorization: true,
-            scheduleKey: $record->id,
-            deliveryTarget: $record->channel,
-            deliveryRecipients: $record->recipients,
-            mailableClass: null,
-            notificationClass: null,
-            fallbackExportConfig: null,
-            scheduleRecordId: $record->id,
-            deliveryChannel: $record->channel,
+            requestedColumns: $record->columns,
+            reasonNote: "Scheduled export [{$record->name}] ({$record->id})",
+            emptyColumnsMode: ScheduledExportGovernance::EMPTY_COLUMNS_VALIDATION,
+            fallbackTenantScope: $record->tenantScope,
+            afterReserve: function (ScheduledExportGovernanceResult $gov) use (
+                $table,
+                $config,
+                $exportConfig,
+                $scheduleConfig,
+                $state,
+                $request,
+                $record,
+                $exportId,
+                $auditLogger,
+            ): void {
+                $executionContext = TableExecutionContext::capture(
+                    table: $table,
+                    config: $config,
+                    state: $state,
+                    request: $request,
+                    actorId: $this->actorResolver->resolve($request),
+                );
+
+                if ($executionContext->tenantScope === null && $record->tenantScope !== null) {
+                    $executionContext = new TableExecutionContext(
+                        tableClass: $executionContext->tableClass,
+                        userId: $executionContext->userId,
+                        userClass: $executionContext->userClass,
+                        guard: $executionContext->guard,
+                        routeParams: $executionContext->routeParams,
+                        parents: $executionContext->parents,
+                        locale: $executionContext->locale,
+                        timezone: $executionContext->timezone,
+                        queryState: $executionContext->queryState,
+                        urlParamPrefix: $executionContext->urlParamPrefix,
+                        routeNamePrefix: $executionContext->routeNamePrefix,
+                        scopeChain: $executionContext->scopeChain,
+                        actorId: $executionContext->actorId,
+                        ip: $executionContext->ip,
+                        scopeToken: $executionContext->scopeToken,
+                        rootTableClass: $executionContext->rootTableClass,
+                        rootRoutePrefix: $executionContext->rootRoutePrefix,
+                        tenantScope: $record->tenantScope,
+                    );
+                }
+
+                $statusManager = Container::getInstance()->make(ExportStatusManager::class);
+                ScheduledExportGovernance::writePendingStatus(
+                    $statusManager,
+                    $exportId,
+                    $table->name(),
+                    $record->ownerId,
+                    $record->format,
+                    $gov,
+                );
+
+                ScheduledExportGovernance::recordAuditAndRequestedEvent(
+                    table: $table,
+                    exportId: $exportId,
+                    format: $record->format,
+                    scope: 'filtered',
+                    request: $request,
+                    auditContext: $gov->auditContext,
+                    governance: $gov->governance,
+                    auditLogger: $auditLogger,
+                );
+
+                $filename = $exportConfig->resolveFilename($request, $table->name().'-'.Str::slug($record->name));
+
+                $job = new GenerateTableExportJob(
+                    exportId: $exportId,
+                    executionContext: $executionContext,
+                    format: $record->format,
+                    scope: 'filtered',
+                    columnKeys: $gov->columnKeys,
+                    rawIds: [],
+                    excludedIds: [],
+                    filename: $filename,
+                    metadataHeader: [],
+                    watermark: $exportConfig->resolveWatermark($request),
+                    password: $exportConfig->resolvePassword($request),
+                    sanitizeFormulas: $exportConfig->shouldSanitizeFormulas(),
+                    chunkSize: $exportConfig->getChunkSize(),
+                    disk: $scheduleConfig->getDisk(),
+                    path: $scheduleConfig->getPath(),
+                    isScheduled: true,
+                    enforceScheduleAuthorization: true,
+                    scheduleKey: $record->id,
+                    deliveryTarget: $record->channel,
+                    deliveryRecipients: $record->recipients,
+                    mailableClass: null,
+                    notificationClass: null,
+                    fallbackExportConfig: null,
+                    redactionPlan: $gov->redactionPlan,
+                    auditContext: $gov->auditContext,
+                    scheduleRecordId: $record->id,
+                    deliveryChannel: $record->channel,
+                );
+
+                if ($exportConfig->getQueueConnection() !== null) {
+                    $job->onConnection($exportConfig->getQueueConnection());
+                }
+
+                if ($exportConfig->getQueue() !== null) {
+                    $job->onQueue($exportConfig->getQueue());
+                }
+
+                dispatch($job);
+            },
+            evaluator: $this->resolveGovernanceEvaluator(),
+            quotaManager: $this->resolveQuotaManager(),
+            engine: $this->engine,
+            actorResolver: $this->actorResolver,
         );
-
-        if ($exportConfig->getQueueConnection() !== null) {
-            $job->onConnection($exportConfig->getQueueConnection());
-        }
-
-        if ($exportConfig->getQueue() !== null) {
-            $job->onQueue($exportConfig->getQueue());
-        }
-
-        dispatch($job);
 
         return response()->json([
             'ok' => true,
@@ -4113,10 +4749,30 @@ final class TableSetController
         ExportConfig $exportConfig,
         ScheduledReportConfig $scheduleConfig,
     ): array {
+        $evaluator = $this->resolveGovernanceEvaluator();
+        $governance = $evaluator->resolveConfig($exportConfig, $builder->table());
+        $redactionPlan = $governance !== null
+            ? $evaluator->resolveRedactionPlan(
+                $this->visibleColumns($builder, $request),
+                $rawColumns ?? [],
+                $governance,
+                $request,
+                $builder->columns(),
+            )
+            : null;
+
         $requested = $rawColumns ?? [];
 
         if ($requested !== [] && ! $scheduleConfig->allowsColumnSelection()) {
-            $defaults = ExportRunner::resolveColumns($builder, $config, $request, null, $exportConfig, strict: false);
+            $defaults = ExportRunner::resolveColumns(
+                $builder,
+                $config,
+                $request,
+                null,
+                $exportConfig,
+                strict: false,
+                redactionPlan: $redactionPlan,
+            );
             $defaultKeys = array_map(static fn (Column $c): string => $c->getKey(), $defaults);
 
             if ($requested !== $defaultKeys) {
@@ -4133,6 +4789,7 @@ final class TableSetController
             $rawColumns,
             $exportConfig,
             strict: true,
+            redactionPlan: $redactionPlan,
         );
 
         return array_map(static fn (Column $c): string => $c->getKey(), $resolved);
@@ -4291,5 +4948,602 @@ final class TableSetController
                 $this->engine,
                 $this->validator,
             );
+    }
+
+    private function resolveGovernanceEvaluator(): ExportGovernanceEvaluator
+    {
+        if ($this->governance !== null) {
+            return $this->governance;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(ExportGovernanceEvaluator::class)
+            ? $container->make(ExportGovernanceEvaluator::class)
+            : new ExportGovernanceEvaluator($this->preferenceManager);
+    }
+
+    private function resolveQuotaManager(): ExportQuotaManager
+    {
+        if ($this->quotaManager !== null) {
+            return $this->quotaManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(ExportQuotaManager::class)
+            ? $container->make(ExportQuotaManager::class)
+            : new ExportQuotaManager;
+    }
+
+    private function resolveAuditLogger(): ExportAuditLogger
+    {
+        if ($this->auditLogger !== null) {
+            return $this->auditLogger;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(ExportAuditLogger::class)
+            ? $container->make(ExportAuditLogger::class)
+            : new ExportAuditLogger;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleValidateFormula(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        $formulaConfig = $builder->formulaColumnsConfig();
+        $provider = $builder->formulaColumnProvider();
+
+        if ($formulaConfig === null || $provider === null || ! $formulaConfig->canManage($request)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $validated = $this->validateRequestData($request->all(), [
+            'expression' => ['nullable', 'string'],
+            'format' => ['sometimes', 'string', 'in:number,money,text,boolean,date'],
+            'decimals' => ['nullable', 'integer', 'min:0', 'max:6'],
+            'currency' => ['nullable', 'string', 'regex:/^[A-Za-z]{3}$/'],
+            'suffix' => ['nullable', 'string', 'max:24'],
+            'sql_sortable' => ['sometimes', 'boolean'],
+        ], attributes: [
+            'expression' => 'formula expression',
+            'format' => 'output format',
+        ]);
+
+        $expression = (string) ($validated['expression'] ?? '');
+        $format = (string) ($validated['format'] ?? 'number');
+        $decimals = isset($validated['decimals']) ? (int) $validated['decimals'] : null;
+        $currency = isset($validated['currency']) && $validated['currency'] !== '' ? strtoupper((string) $validated['currency']) : null;
+        $suffix = isset($validated['suffix']) && $validated['suffix'] !== '' ? (string) $validated['suffix'] : null;
+
+        $refContext = $builder->formulaReferenceContext()
+            ?? FormulaReferenceResolver::resolve($builder, $request, $formulaConfig);
+        $parser = $this->resolveFormulaParser();
+
+        try {
+            $ast = $parser->parse($expression);
+            FormulaReferenceResolver::validateAst($ast, $refContext);
+        } catch (FormulaSyntaxException|FormulaSecurityException $e) {
+            return response()->json([
+                'ok' => true,
+                'valid' => false,
+                'referenced_columns' => [],
+                'sql_compilable' => false,
+                'sql_non_compilable_reason' => null,
+                'preview_value' => null,
+                'preview_formatted' => null,
+                'diagnostic' => [
+                    'code' => $e->diagnosticCode,
+                    'message' => $e->getMessage(),
+                    'offset' => $e->offset,
+                    'length' => $e->length,
+                    'sql_compilable' => false,
+                ],
+            ]);
+        }
+
+        [$sqlCompilable, $nonCompilableReason] = $this->resolveFormulaSqlStatus($table, $formulaConfig, $ast, $refContext);
+        [$previewValue, $previewFormatted] = $this->evaluateFormulaPreview(
+            $table,
+            $config,
+            $request,
+            $ast,
+            $refContext,
+            $format,
+            $decimals,
+            $currency,
+            $suffix,
+        );
+
+        return response()->json([
+            'ok' => true,
+            'valid' => true,
+            'referenced_columns' => $ast->referencedColumns,
+            'sql_compilable' => $sqlCompilable,
+            'sql_non_compilable_reason' => $nonCompilableReason,
+            'preview_value' => $previewValue,
+            'preview_formatted' => $previewFormatted,
+            'diagnostic' => null,
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleSaveFormulaColumn(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        $formulaConfig = $builder->formulaColumnsConfig();
+        $provider = $builder->formulaColumnProvider();
+
+        if ($formulaConfig === null || $provider === null || ! $formulaConfig->canManage($request)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $maxExprLen = ContainerConfig::int('tabula.formulas.max_expression_length', 1024, 1);
+        $validated = $this->validateRequestData($request->all(), [
+            'key' => ['nullable', 'string', 'max:80', 'regex:/^[a-z][a-z0-9_]{0,79}$/'],
+            'label' => ['required', 'string', 'min:1', 'max:120'],
+            'expression' => ['required', 'string', "max:{$maxExprLen}"],
+            'format' => ['required', 'string', 'in:number,money,text,boolean,date'],
+            'decimals' => ['nullable', 'integer', 'min:0', 'max:6'],
+            'currency' => ['nullable', 'string', 'regex:/^[A-Za-z]{3}$/'],
+            'suffix' => ['nullable', 'string', 'max:24'],
+            'sql_sortable' => ['sometimes', 'boolean'],
+        ], attributes: [
+            'key' => 'column key',
+            'label' => 'label',
+            'expression' => 'formula expression',
+            'format' => 'output format',
+        ]);
+
+        $existingDefinitions = $provider->formulasFor($table, $request);
+        $maxColumns = $formulaConfig->getMaxColumns();
+
+        if (count($existingDefinitions) >= $maxColumns) {
+            throw ValidationException::withMessages([
+                'expression' => ["Maximum formula columns limit ({$maxColumns}) reached for this table."],
+            ]);
+        }
+
+        $refContext = $builder->formulaReferenceContext()
+            ?? FormulaReferenceResolver::resolve($builder, $request, $formulaConfig);
+        $ast = $this->parseAndValidateFormulaExpression((string) $validated['expression'], $refContext);
+
+        $explicitKey = isset($validated['key']) && is_string($validated['key']) && $validated['key'] !== ''
+            ? $validated['key']
+            : null;
+        $resolvedKey = $this->resolveFormulaKey($explicitKey, (string) $validated['label'], $formulaConfig, $builder, $existingDefinitions);
+
+        [$sqlCompilable] = $this->resolveFormulaSqlStatus($table, $formulaConfig, $ast, $refContext);
+        $requestedSqlSortable = (bool) ($validated['sql_sortable'] ?? false);
+
+        if ($this->isPrecognition($request)) {
+            return $this->precognitionSuccessResponse();
+        }
+
+        $definition = new FormulaColumnDefinition(
+            id: null,
+            key: $resolvedKey,
+            label: trim((string) $validated['label']),
+            expression: (string) $validated['expression'],
+            format: (string) $validated['format'],
+            decimals: isset($validated['decimals']) ? (int) $validated['decimals'] : null,
+            currency: isset($validated['currency']) && $validated['currency'] !== '' ? strtoupper((string) $validated['currency']) : null,
+            suffix: isset($validated['suffix']) && $validated['suffix'] !== '' ? (string) $validated['suffix'] : null,
+            sqlSortable: $requestedSqlSortable && $sqlCompilable,
+            position: count($existingDefinitions),
+        );
+
+        $created = $provider->create($table, $request, $definition);
+        $schemaHash = $this->refreshFormulaCachesAndSchemaHash($table, $config, $request);
+
+        return response()->json([
+            'ok' => true,
+            'formula' => $created->toSchemaArray(true, true),
+            'schema_hash' => $schemaHash,
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleUpdateFormulaColumn(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        $formulaConfig = $builder->formulaColumnsConfig();
+        $provider = $builder->formulaColumnProvider();
+
+        if ($formulaConfig === null || $provider === null || ! $formulaConfig->canManage($request)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $maxExprLen = ContainerConfig::int('tabula.formulas.max_expression_length', 1024, 1);
+        $validated = $this->validateRequestData($request->all(), [
+            'formula_id' => ['required', 'string', 'max:128'],
+            'label' => ['required', 'string', 'min:1', 'max:120'],
+            'expression' => ['required', 'string', "max:{$maxExprLen}"],
+            'format' => ['required', 'string', 'in:number,money,text,boolean,date'],
+            'decimals' => ['nullable', 'integer', 'min:0', 'max:6'],
+            'currency' => ['nullable', 'string', 'regex:/^[A-Za-z]{3}$/'],
+            'suffix' => ['nullable', 'string', 'max:24'],
+            'sql_sortable' => ['sometimes', 'boolean'],
+        ], attributes: [
+            'formula_id' => 'formula column',
+            'label' => 'label',
+            'expression' => 'formula expression',
+            'format' => 'output format',
+        ]);
+
+        $formulaId = (string) $validated['formula_id'];
+        $existing = $this->findFormulaDefinition($provider->formulasFor($table, $request), $formulaId);
+
+        if ($existing === null) {
+            return $this->notFoundResponse();
+        }
+
+        if (! $this->canMutateFormulaDefinition($existing, $request)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $refContext = $builder->formulaReferenceContext()
+            ?? FormulaReferenceResolver::resolve($builder, $request, $formulaConfig);
+        $ast = $this->parseAndValidateFormulaExpression((string) $validated['expression'], $refContext);
+
+        [$sqlCompilable] = $this->resolveFormulaSqlStatus($table, $formulaConfig, $ast, $refContext);
+        $requestedSqlSortable = (bool) ($validated['sql_sortable'] ?? false);
+
+        if ($this->isPrecognition($request)) {
+            return $this->precognitionSuccessResponse();
+        }
+
+        $updatedDef = new FormulaColumnDefinition(
+            id: $existing->id,
+            key: $existing->key,
+            label: trim((string) $validated['label']),
+            expression: (string) $validated['expression'],
+            format: (string) $validated['format'],
+            decimals: isset($validated['decimals']) ? (int) $validated['decimals'] : null,
+            currency: isset($validated['currency']) && $validated['currency'] !== '' ? strtoupper((string) $validated['currency']) : null,
+            suffix: isset($validated['suffix']) && $validated['suffix'] !== '' ? (string) $validated['suffix'] : null,
+            sqlSortable: $requestedSqlSortable && $sqlCompilable,
+            ownerType: $existing->ownerType,
+            ownerId: $existing->ownerId,
+            isShared: $existing->isShared,
+            position: $existing->position,
+        );
+
+        $saved = $provider->update($table, $request, $formulaId, $updatedDef);
+        $schemaHash = $this->refreshFormulaCachesAndSchemaHash($table, $config, $request);
+
+        return response()->json([
+            'ok' => true,
+            'formula' => $saved->toSchemaArray(true, true),
+            'schema_hash' => $schemaHash,
+        ]);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleDeleteFormulaColumn(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        $formulaConfig = $builder->formulaColumnsConfig();
+        $provider = $builder->formulaColumnProvider();
+
+        if ($formulaConfig === null || $provider === null || ! $formulaConfig->canManage($request)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $validated = $this->validateRequestData($request->all(), [
+            'formula_id' => ['required', 'string', 'max:128'],
+        ], attributes: [
+            'formula_id' => 'formula column',
+        ]);
+
+        $formulaId = (string) $validated['formula_id'];
+        $existing = $this->findFormulaDefinition($provider->formulasFor($table, $request), $formulaId);
+
+        if ($existing === null) {
+            return $this->notFoundResponse();
+        }
+
+        if (! $this->canMutateFormulaDefinition($existing, $request)) {
+            return $this->unauthorizedResponse();
+        }
+
+        $provider->delete($table, $request, $formulaId);
+        $schemaHash = $this->refreshFormulaCachesAndSchemaHash($table, $config, $request);
+
+        return response()->json([
+            'ok' => true,
+            'deleted_id' => $formulaId,
+            'schema_hash' => $schemaHash,
+        ]);
+    }
+
+    private function parseAndValidateFormulaExpression(string $expression, FormulaReferenceContext $refContext): FormulaAst
+    {
+        try {
+            $ast = $this->resolveFormulaParser()->parse($expression);
+            FormulaReferenceResolver::validateAst($ast, $refContext);
+
+            return $ast;
+        } catch (FormulaSyntaxException|FormulaSecurityException $e) {
+            $ex = ValidationException::withMessages([
+                'expression' => [$e->getMessage()],
+            ]);
+            $ex->response = response()->json([
+                'message' => $e->getMessage(),
+                'errors' => [
+                    'expression' => [$e->getMessage()],
+                ],
+                'formula_diagnostic' => [
+                    'code' => $e->diagnosticCode,
+                    'offset' => $e->offset,
+                    'length' => $e->length,
+                    'sql_compilable' => false,
+                ],
+            ], 422);
+
+            throw $ex;
+        }
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @return array{0: bool, 1: string|null}
+     */
+    private function resolveFormulaSqlStatus(
+        AbstractTable $table,
+        FormulaColumnsConfig $formulaConfig,
+        FormulaAst $ast,
+        FormulaReferenceContext $refContext,
+    ): array {
+        if (! $formulaConfig->allowsSqlCompilation()) {
+            return [false, 'SQL formula sorting is disabled for this table.'];
+        }
+
+        $driver = null;
+        $ds = $table->dataSource();
+
+        if ($ds !== null) {
+            if (! $ds->capabilities()->summaries) {
+                return [false, 'Current DataSource does not support SQL sorting.'];
+            }
+
+            if ($ds instanceof QueryBuilderDataSource) {
+                $driver = $ds->connectionDriverName();
+            } elseif ($ds instanceof EloquentDataSource) {
+                $driver = $table->query()->getConnection()->getDriverName();
+            } else {
+                return [false, 'Current DataSource does not support SQL sorting.'];
+            }
+        } else {
+            $driver = $table->query()->getConnection()->getDriverName();
+        }
+
+        $reason = $this->resolveFormulaSqlCompiler()->nonCompilableReason($ast, $refContext, $driver);
+
+        return [$reason === null, $reason];
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @return array{0: mixed, 1: string|null}
+     */
+    private function evaluateFormulaPreview(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        FormulaAst $ast,
+        FormulaReferenceContext $refContext,
+        string $format,
+        ?int $decimals,
+        ?string $currency,
+        ?string $suffix,
+    ): array {
+        $timezone = $config->resolveTimezone($request);
+        $state = new TableQueryState(perPage: 1, now: CarbonImmutable::now('UTC')->toIso8601ZuluString(), timezone: $timezone);
+
+        $previewCols = [];
+
+        foreach ($ast->referencedColumns as $refKey) {
+            $col = $refContext->column($refKey);
+
+            if ($col !== null) {
+                $previewCols[] = $col;
+            }
+        }
+
+        $context = new TableQueryContext(
+            table: $table,
+            config: $config,
+            state: $state,
+            request: $request,
+            visibleColumns: $previewCols,
+            visibleFilters: [],
+            endpoint: 'set',
+        );
+
+        $firstRow = null;
+        $ds = $table->dataSource();
+
+        if ($ds !== null) {
+            $firstRow = $ds->execute($context)->rows->first();
+        } else {
+            $query = $this->engine->buildScopedQuery($context, forListing: false, applyTab: false);
+            ExportValueExtractor::applyColumnEagerLoads($query, $previewCols, autoLoadDotRelations: false);
+            $firstRow = $query->first();
+        }
+
+        if ($firstRow === null) {
+            return [null, null];
+        }
+
+        $value = $this->resolveFormulaEvaluator()->evaluate($ast, $firstRow, $refContext, $timezone);
+
+        if ($value === null) {
+            return [null, null];
+        }
+
+        $formatted = match ($format) {
+            'money' => is_numeric($value)
+                ? (($currency ?? 'USD').' '.number_format((float) $value, $decimals ?? 2))
+                : (string) $value,
+            'boolean' => ((bool) $value) ? 'Yes' : 'No',
+            'date' => (new DateCell)->serializeValue($value, $firstRow),
+            'text' => (is_bool($value) ? ($value ? 'true' : 'false') : (string) $value).($suffix ?? ''),
+            default => is_numeric($value)
+                ? (($decimals !== null ? number_format((float) $value, $decimals) : (is_int($value) ? (string) $value : rtrim(rtrim(sprintf('%.6F', (float) $value), '0'), '.'))).($suffix ?? ''))
+                : (string) $value,
+        };
+
+        return [$value, $formatted];
+    }
+
+    /**
+     * @param  list<FormulaColumnDefinition>  $existingDefinitions
+     */
+    private function resolveFormulaKey(
+        ?string $explicitKey,
+        string $label,
+        FormulaColumnsConfig $formulaConfig,
+        TableBuilder $builder,
+        array $existingDefinitions,
+    ): string {
+        $existingDynamicKeys = [];
+
+        foreach ($existingDefinitions as $def) {
+            $existingDynamicKeys[$def->key] = true;
+        }
+
+        if ($explicitKey !== null) {
+            if ($builder->hasStaticColumn($explicitKey) || $builder->hasColumn($explicitKey)) {
+                throw ValidationException::withMessages([
+                    'key' => ["Column key [{$explicitKey}] conflicts with an existing table column."],
+                ]);
+            }
+
+            if (isset($existingDynamicKeys[$explicitKey])) {
+                throw ValidationException::withMessages([
+                    'key' => ["Formula key [{$explicitKey}] already exists on this table."],
+                ]);
+            }
+
+            return $explicitKey;
+        }
+
+        $prefix = preg_replace('/[^a-z0-9_]/', '', strtolower($formulaConfig->getKeyPrefix())) ?: 'formula_';
+
+        if (! preg_match('/^[a-z]/', $prefix)) {
+            $prefix = 'formula_'.$prefix;
+        }
+
+        $slug = Str::slug($label, '_');
+        $slug = preg_replace('/[^a-z0-9_]/', '', strtolower($slug)) ?: 'col';
+        $base = substr($prefix.$slug, 0, 72);
+        $candidate = $base;
+        $suffixCounter = 2;
+
+        while ($builder->hasColumn($candidate) || isset($existingDynamicKeys[$candidate])) {
+            $candidate = substr($base, 0, 70)."_{$suffixCounter}";
+            $suffixCounter++;
+        }
+
+        return $candidate;
+    }
+
+    /**
+     * @param  list<FormulaColumnDefinition>  $definitions
+     */
+    private function findFormulaDefinition(array $definitions, string $id): ?FormulaColumnDefinition
+    {
+        foreach ($definitions as $def) {
+            if ($def->id === $id) {
+                return $def;
+            }
+        }
+
+        return null;
+    }
+
+    private function canMutateFormulaDefinition(FormulaColumnDefinition $def, Request $request): bool
+    {
+        if ($def->isShared) {
+            return true;
+        }
+
+        $user = $request->user();
+
+        if ($user === null) {
+            return false;
+        }
+
+        $userType = $user instanceof Model ? $user->getMorphClass() : $user::class;
+        $userId = (string) $user->getAuthIdentifier();
+
+        return $def->ownerType === $userType && $def->ownerId === $userId;
+    }
+
+    private function refreshFormulaCachesAndSchemaHash(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): string {
+        TableBuilder::flushRequestCache($request);
+        TablePayloadSerializer::flushRequestCache($request);
+        TableQueryEngine::markFreshWriteSession($request, $table, $config);
+
+        $state = new TableQueryState(
+            now: CarbonImmutable::now('UTC')->toIso8601ZuluString(),
+            timezone: $config->resolveTimezone($request),
+        );
+
+        return $this->serializer->computeSchemaHash($table, $config, $state, $request);
+    }
+
+    private function resolveFormulaParser(): FormulaParser
+    {
+        $container = Container::getInstance();
+
+        return $container->bound(FormulaParser::class)
+            ? $container->make(FormulaParser::class)
+            : new FormulaParser;
+    }
+
+    private function resolveFormulaEvaluator(): FormulaEvaluator
+    {
+        $container = Container::getInstance();
+
+        return $container->bound(FormulaEvaluator::class)
+            ? $container->make(FormulaEvaluator::class)
+            : new FormulaEvaluator;
+    }
+
+    private function resolveFormulaSqlCompiler(): FormulaSqlCompiler
+    {
+        $container = Container::getInstance();
+
+        return $container->bound(FormulaSqlCompiler::class)
+            ? $container->make(FormulaSqlCompiler::class)
+            : new FormulaSqlCompiler;
     }
 }

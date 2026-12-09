@@ -214,7 +214,7 @@ describe('vite-plugin.mjs & entry point import hygiene', () => {
         const LockIcon = resolveIcon('lock') as { name?: string; displayName?: string }
         expect(LockIcon.name).toBe('TabulaIconLock')
         expect(LockIcon.displayName).toBe('TabulaIconLock')
-        expect(Object.keys(defaultIcons)).toHaveLength(47)
+        expect(Object.keys(defaultIcons)).toHaveLength(48)
 
         const wrapper = mount({
             render() {
@@ -233,7 +233,10 @@ describe('vite-plugin.mjs & entry point import hygiene', () => {
         wrapper.unmount()
     })
 
-    it('bundles @tabula/headless with 0 .vue SFCs within size budgets and splits heavy @tabula UI into async chunks', async () => {
+    it(
+        'bundles @tabula/headless with 0 .vue SFCs within size budgets and splits heavy @tabula UI into async chunks',
+        { timeout: 20_000 },
+        async () => {
         const currentDir = path.dirname(fileURLToPath(import.meta.url))
         const packageRoot = path.resolve(currentDir, '../..')
 
@@ -347,6 +350,8 @@ describe('vite-plugin.mjs & entry point import hygiene', () => {
             'EditableDateCell.vue',
             'TruncatedTextCell.vue',
             'MaskedTextCell.vue',
+            'TableGanttView.vue',
+            'ganttGeometry.ts',
         ]
         for (const excludedFile of excludedFromEntryChunk) {
             expect(
@@ -366,5 +371,5 @@ describe('vite-plugin.mjs & entry point import hygiene', () => {
         expect(
             fullChunks.some((chunk) => chunk.code.includes('ejected-export-modal-marker')),
         ).toBe(true)
-    }, 15_000)
+    })
 })

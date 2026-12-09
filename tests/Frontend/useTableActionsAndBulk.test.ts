@@ -1899,6 +1899,38 @@ describe('useTableActions, TableBulkBar, TableActionModal, TableManagedModal, Ta
         bothWrapper.unmount()
     })
 
+    it('renders role="alert" and aria-live="assertive" for error action toasts and role="status" and aria-live="polite" for non-error tones', () => {
+        const mockTable = {
+            undoToasts: ref([]),
+            actionToasts: ref([
+                { id: 'toast-success', message: 'Saved', tone: 'success' as const },
+                { id: 'toast-info', message: 'Syncing', tone: 'info' as const },
+                { id: 'toast-warning', message: 'Conflict refreshed', tone: 'warning' as const },
+                { id: 'toast-error', message: 'Submission rejected', tone: 'error' as const },
+            ]),
+            dismissActionToast: vi.fn(),
+        } as unknown as UseServerTableReturn
+
+        const wrapper = mount(TableUndoToast, {
+            props: { table: mockTable },
+        })
+
+        for (const [id, tone, role, ariaLive] of [
+            ['toast-success', 'success', 'status', 'polite'],
+            ['toast-info', 'info', 'status', 'polite'],
+            ['toast-warning', 'warning', 'status', 'polite'],
+            ['toast-error', 'error', 'alert', 'assertive'],
+        ] as const) {
+            const toast = wrapper.find(`[data-tabula-action-toast][data-tabula-action-toast-id="${id}"]`)
+            expect(toast.exists()).toBe(true)
+            expect(toast.attributes('data-tabula-toast-tone')).toBe(tone)
+            expect(toast.attributes('role')).toBe(role)
+            expect(toast.attributes('aria-live')).toBe(ariaLive)
+        }
+
+        wrapper.unmount()
+    })
+
     it('resolves rawCopy in priority order across clipboard event aliases and clears toast timers on unmount', async () => {
         const originalClipboard = Object.getOwnPropertyDescriptor(window.navigator, 'clipboard')
         const writeText = vi.fn().mockResolvedValue(undefined)

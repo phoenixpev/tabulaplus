@@ -18,6 +18,7 @@ use ReflectionNamedType;
 use Tabula\Charts\ChartDataResolver;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
+use Tabula\Columns\FormulaColumn;
 use Tabula\Contracts\DataSource;
 use Tabula\Contracts\DataSourceCapabilities;
 use Tabula\Contracts\DataSourceResult;
@@ -25,6 +26,7 @@ use Tabula\Enums\CountStrategy;
 use Tabula\Enums\DatePreset;
 use Tabula\Enums\PaginationMode;
 use Tabula\Filters\BooleanFilter;
+use Tabula\Filters\CallbackFilter;
 use Tabula\Filters\DateRangeFilter;
 use Tabula\Filters\Filter;
 use Tabula\Filters\NumberRangeFilter;
@@ -62,6 +64,15 @@ class QueryBuilderDataSource implements DataSource
     public static function make(Builder|Closure $builder, string $keyColumn = 'id'): static
     {
         return new static($builder, $keyColumn);
+    }
+
+    public function connectionDriverName(): string
+    {
+        if ($this->builder instanceof Builder) {
+            return $this->builder->getConnection()->getDriverName();
+        }
+
+        return Container::getInstance()->make('db')->connection()->getDriverName();
     }
 
     public function capabilities(): DataSourceCapabilities
@@ -255,8 +266,17 @@ class QueryBuilderDataSource implements DataSource
         }
 
         $query = $this->buildScopedQuery($queryContext, forListing: false);
+        $columnsByKey = [];
 
-        return SqlSummaryCompiler::executeDataSourceSummaries($query, $summaries, 'tabula_qb_sum_');
+        foreach ($queryContext->visibleColumns as $col) {
+            if ($col instanceof FormulaColumn) {
+                $col->activateRequest($queryContext->request);
+            }
+
+            $columnsByKey[$col->getKey()] = $col;
+        }
+
+        return SqlSummaryCompiler::executeDataSourceSummaries($query, $summaries, 'tabula_qb_sum_', $columnsByKey);
     }
 
     /**
@@ -502,6 +522,7 @@ class QueryBuilderDataSource implements DataSource
                 $context->visibleColumns,
                 $context,
                 $hiddenColumnKeys,
+                $builder->extraSearchColumns(),
             );
         }
 
@@ -540,6 +561,12 @@ class QueryBuilderDataSource implements DataSource
         }
 
         if ($forListing) {
+            foreach ($context->visibleColumns as $column) {
+                if ($column instanceof FormulaColumn) {
+                    $column->applyFormulaSelect($raw, $context->request);
+                }
+            }
+
             $this->applySorting($raw, $context);
         }
 
@@ -553,6 +580,22 @@ class QueryBuilderDataSource implements DataSource
     {
         if ($filter instanceof QueryBuilderFilter) {
             $filter->applyToQueryBuilder($query, $value, $context);
+
+            return;
+        }
+
+        if ($filter instanceof CallbackFilter) {
+            $cb = $filter->getQueryCallback();
+
+            if ($cb !== null && $this->closureAcceptsBaseQuery($cb)) {
+                $cb($query, $value, $context);
+
+                return;
+            }
+
+            if ($filter->hasJsonPath() && $filter->getInputType() === 'text' && is_scalar($value) && trim((string) $value) !== '') {
+                JsonPathSql::applyTextLike($query, (string) $filter->getJsonPath(), trim((string) $value));
+            }
 
             return;
         }
@@ -574,14 +617,43 @@ class QueryBuilderDataSource implements DataSource
 
         if ($filter instanceof SelectFilter) {
             if ($filter->isMultiple()) {
-                if (is_array($value)) {
-                    $items = array_values(array_map('strval', $value));
-
-                    if ($items !== []) {
-                        $placeholders = implode(', ', array_fill(0, count($items), '?'));
-                        $query->whereRaw("{$wrapped} IN ({$placeholders})", $items);
-                    }
+                if (! is_array($value) || $value === []) {
+                    return;
                 }
+
+                $items = array_values(array_filter(
+                    array_map(static fn (mixed $item): ?string => ScalarNormalizer::toNullableString($item), $value),
+                    static fn (?string $item): bool => $item !== null && $item !== '',
+                ));
+
+                if ($items === []) {
+                    return;
+                }
+
+                $cb = $filter->getQueryCallback();
+
+                if ($cb !== null && $this->closureAcceptsBaseQuery($cb)) {
+                    $cb($query, $items, $context);
+
+                    return;
+                }
+
+                if ($filter->hasJsonPath() && $filter->isJsonArray()) {
+                    JsonPathSql::applyArrayContainment($query, (string) $filter->getJsonPath(), $items);
+
+                    return;
+                }
+
+                $placeholders = implode(', ', array_fill(0, count($items), '?'));
+                $query->whereRaw("{$wrapped} IN ({$placeholders})", $items);
+
+                return;
+            }
+
+            $cb = $filter->getQueryCallback();
+
+            if ($cb !== null && $this->closureAcceptsBaseQuery($cb)) {
+                $cb($query, $value, $context);
 
                 return;
             }
@@ -723,6 +795,16 @@ class QueryBuilderDataSource implements DataSource
             $lastCol = $column;
             $nulls = $column->getNullsPosition();
 
+            if ($column instanceof FormulaColumn) {
+                $compiled = $column->compileForQuery($query, $context->request);
+
+                if ($compiled !== null) {
+                    SqlQueryHelpers::applyPortableRawNullsSort($query, "({$compiled->sql})", $direction, $nulls, $compiled->bindings);
+                }
+
+                continue;
+            }
+
             if ($column->hasJsonPath()) {
                 $expr = JsonPathSql::extract($query, (string) $column->getJsonPath());
 
@@ -783,7 +865,7 @@ class QueryBuilderDataSource implements DataSource
     {
         foreach ($context->visibleColumns as $column) {
             if (($column->getKey() === $rowKey || $column->getAttribute() === $rowKey)
-                && ($column->isSubqueryAlias() || $column->hasJsonPath())) {
+                && ($column->isSubqueryAlias() || $column->hasJsonPath() || $column instanceof FormulaColumn)) {
                 return $rowKey;
             }
         }

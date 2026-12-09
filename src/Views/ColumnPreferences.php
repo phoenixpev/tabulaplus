@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace Tabula\Views;
 
+use Illuminate\Http\Request;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
 use Tabula\Enums\PinPosition;
 use Tabula\Enums\TableDensity;
+use Tabula\Formatting\ConditionalFormattingSanitizer;
+use Tabula\TableBuilder;
 use Tabula\TableConfig;
 
 /**
@@ -20,6 +23,7 @@ final readonly class ColumnPreferences
      * @param  list<string>  $order
      * @param  array{left: list<string>, right: list<string>}  $pinned
      * @param  array<string, int|float>  $widths
+     * @param  list<array<string, mixed>>  $formattingRules
      */
     public function __construct(
         public int $schemaVersion = 1,
@@ -29,6 +33,7 @@ final readonly class ColumnPreferences
         public array $order = [],
         public array $pinned = ['left' => [], 'right' => []],
         public array $widths = [],
+        public array $formattingRules = [],
     ) {}
 
     /**
@@ -112,6 +117,10 @@ final readonly class ColumnPreferences
             ? (int) $data['schema_version']
             : $schemaVersion;
 
+        $formattingRules = isset($data['formatting_rules']) && is_array($data['formatting_rules'])
+            ? array_values(array_filter($data['formatting_rules'], 'is_array'))
+            : [];
+
         return new self(
             schemaVersion: max(1, $version),
             density: $density,
@@ -120,6 +129,7 @@ final readonly class ColumnPreferences
             order: $order,
             pinned: ['left' => $left, 'right' => $right],
             widths: $widths,
+            formattingRules: $formattingRules,
         );
     }
 
@@ -128,8 +138,13 @@ final readonly class ColumnPreferences
      *
      * @param  list<Column<mixed>>  $visibleColumns
      */
-    public function reconcile(array $visibleColumns, AbstractTable $table, TableConfig $config): self
-    {
+    public function reconcile(
+        array $visibleColumns,
+        AbstractTable $table,
+        TableConfig $config,
+        ?TableBuilder $builder = null,
+        ?Request $request = null,
+    ): self {
         $targetVersion = $table->schemaVersion();
         $source = $this;
 
@@ -206,6 +221,20 @@ final readonly class ColumnPreferences
             ? $source->perPage
             : null;
 
+        $formattingRules = [];
+
+        if ($config->allowsConditionalFormatting()) {
+            $effectiveRequest = $request ?? $builder?->request() ?? Request::create('/');
+            $effectiveBuilder = $builder ?? TableBuilder::resolve($table, $config, $effectiveRequest);
+            $formattingRules = ConditionalFormattingSanitizer::sanitizeForRead(
+                rawRules: $source->formattingRules,
+                config: $config,
+                visibleColumns: $visibleColumns,
+                builder: $effectiveBuilder,
+                request: $effectiveRequest,
+            );
+        }
+
         return new self(
             schemaVersion: $targetVersion,
             density: $density,
@@ -214,6 +243,7 @@ final readonly class ColumnPreferences
             order: $order,
             pinned: ['left' => $left, 'right' => $right],
             widths: $widths,
+            formattingRules: $formattingRules,
         );
     }
 
@@ -225,11 +255,12 @@ final readonly class ColumnPreferences
      *     order: list<string>,
      *     pinned: array{left: list<string>, right: list<string>},
      *     widths: array<string, int|float>,
+     *     formatting_rules?: list<array<string, mixed>>,
      * }
      */
     public function toStorageArray(): array
     {
-        return [
+        $storage = [
             'density' => $this->density,
             'per_page' => $this->perPage,
             'visible' => $this->visible,
@@ -237,6 +268,12 @@ final readonly class ColumnPreferences
             'pinned' => $this->pinned,
             'widths' => $this->widths,
         ];
+
+        if ($this->formattingRules !== []) {
+            $storage['formatting_rules'] = $this->formattingRules;
+        }
+
+        return $storage;
     }
 
     /**
@@ -249,11 +286,12 @@ final readonly class ColumnPreferences
      *         pinned: array{left: list<string>, right: list<string>},
      *         widths: array<string, int|float>,
      *     },
+     *     formatting_rules?: list<array<string, mixed>>,
      * }
      */
     public function toDynamicArray(TableConfig $config, int $fallbackPerPage): array
     {
-        return [
+        $dynamic = [
             'density' => $this->density ?? $config->getDefaultDensity()->value,
             'per_page' => $this->perPage ?? $fallbackPerPage,
             'columns' => [
@@ -263,6 +301,12 @@ final readonly class ColumnPreferences
                 'widths' => $this->widths,
             ],
         ];
+
+        if ($config->allowsConditionalFormatting()) {
+            $dynamic['formatting_rules'] = $this->formattingRules;
+        }
+
+        return $dynamic;
     }
 
     /**
@@ -270,7 +314,7 @@ final readonly class ColumnPreferences
      */
     private function toMigrationState(): array
     {
-        return [
+        $state = [
             'density' => $this->density,
             'per_page' => $this->perPage,
             'columns' => [
@@ -280,6 +324,12 @@ final readonly class ColumnPreferences
                 'widths' => $this->widths,
             ],
         ];
+
+        if ($this->formattingRules !== []) {
+            $state['formatting_rules'] = $this->formattingRules;
+        }
+
+        return $state;
     }
 
     /**

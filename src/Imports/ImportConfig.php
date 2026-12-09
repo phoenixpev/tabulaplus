@@ -385,6 +385,61 @@ class ImportConfig
     }
 
     /**
+     * Clone this configuration with additional dynamic columns without mutating existing keys.
+     *
+     * @param  list<ImportColumn>  $extraColumns
+     */
+    public function withAddedColumns(array $extraColumns): static
+    {
+        if ($extraColumns === []) {
+            return $this;
+        }
+
+        $clone = clone $this;
+        $existingKeys = [];
+
+        foreach ($clone->columns as $column) {
+            $existingKeys[$column->getKey()] = true;
+        }
+
+        foreach ($extraColumns as $extra) {
+            if (! isset($existingKeys[$extra->getKey()])) {
+                $clone->columns[] = $extra;
+                $existingKeys[$extra->getKey()] = true;
+            }
+        }
+
+        return $clone;
+    }
+
+    /**
+     * Clone this configuration appending an additional post-persistence hook.
+     *
+     * @param  list<Closure(Model, array<string, mixed>, Request, bool): mixed>  $hooks
+     */
+    public function withAppendedAfterRowHooks(array $hooks): static
+    {
+        if ($hooks === []) {
+            return $this;
+        }
+
+        $clone = clone $this;
+        $baseAfter = $clone->afterRow;
+
+        $clone->afterRow = static function (Model $model, array $validatedRow, Request $request, bool $wasRecentlyCreated) use ($baseAfter, $hooks): void {
+            if ($baseAfter !== null) {
+                $baseAfter($model, $validatedRow, $request, $wasRecentlyCreated);
+            }
+
+            foreach ($hooks as $hook) {
+                $hook($model, $validatedRow, $request, $wasRecentlyCreated);
+            }
+        };
+
+        return $clone;
+    }
+
+    /**
      * @return list<ImportColumn>
      */
     public function getColumns(): array
