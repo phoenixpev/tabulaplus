@@ -1,6 +1,7 @@
 import type {
     ColumnComponentSchema,
     ColumnSchema,
+    ConditionalFormattingConfigSchema,
     EmptyStateSchema,
     FilterSchema,
     MobileLayoutSchema,
@@ -51,6 +52,7 @@ export type TableSchemaOverrides = Partial<
         | 'virtualization'
         | 'columns'
         | 'filters'
+        | 'conditional_formatting'
         | 'ai'
     >
 > & {
@@ -62,6 +64,7 @@ export type TableSchemaOverrides = Partial<
     virtualization?: Partial<VirtualizationSchema> | null | undefined
     columns?: ColumnSchema[] | undefined
     filters?: FilterSchema[] | undefined
+    conditional_formatting?: Partial<ConditionalFormattingConfigSchema> | null | undefined
     ai?: Partial<TableAiSchema> | null | undefined
 }
 
@@ -133,9 +136,28 @@ function createDefaultCapabilities(): TableCapabilities {
         reorderable: false,
         shareable_snapshots: false,
         clipboard_copy: false,
+        conditional_formatting: false,
         ai_query: false,
         ai_summarize: false,
         ai_import_assist: false,
+        ai_conditional_formatting: false,
+    }
+}
+
+function createDefaultConditionalFormattingSchema(): ConditionalFormattingConfigSchema {
+    return {
+        can_manage: true,
+        max_rules: 20,
+        max_condition_depth: 2,
+        max_predicates_per_rule: 10,
+        precedence: 'php_wins',
+        merge_strategy: 'first_match',
+        allow_row_scope: true,
+        allow_cell_scope: true,
+        allow_column_comparison: true,
+        allow_curated_palette: true,
+        allow_export_styling: false,
+        fields: [],
     }
 }
 
@@ -144,9 +166,12 @@ function createDefaultAiSchema(): TableAiSchema {
         query: true,
         summarize: false,
         import_assist: false,
+        conditional_formatting: false,
         max_prompt_length: 500,
         merge_mode: 'merge',
+        formatting_merge_mode: 'merge',
         example_prompts: [],
+        formatting_example_prompts: [],
         allow_row_sample: false,
     }
 }
@@ -536,6 +561,17 @@ export function createTablePayload(
                   row_height: rawVirtualization?.row_height ?? null,
               }
     const isVirtualized = resolvedVirtualization?.enabled === true
+    const resolvedConditionalFormatting: ConditionalFormattingConfigSchema | null | undefined =
+        schemaOverride?.conditional_formatting === undefined
+            ? schemaOverride?.capabilities?.conditional_formatting === true
+                ? createDefaultConditionalFormattingSchema()
+                : null
+            : schemaOverride.conditional_formatting === null
+              ? null
+              : {
+                    ...createDefaultConditionalFormattingSchema(),
+                    ...schemaOverride.conditional_formatting,
+                }
     const resolvedAi: TableAiSchema | null =
         schemaOverride?.ai === undefined || schemaOverride.ai === null
             ? null
@@ -648,6 +684,7 @@ export function createTablePayload(
         ...(schemaOverride?.reorder_config !== undefined
             ? { reorder_config: schemaOverride.reorder_config }
             : {}),
+        conditional_formatting: resolvedConditionalFormatting,
         ai: resolvedAi,
     }
 
@@ -708,6 +745,9 @@ export function createTablePayload(
                     ? { widths: colPrefOverride.widths }
                     : {}),
             },
+            ...(dynamicOverride?.preferences?.formatting_rules !== undefined
+                ? { formatting_rules: dynamicOverride.preferences.formatting_rules }
+                : {}),
         },
         client_storage_scope: dynamicOverride?.client_storage_scope ?? schema.name,
         ...(dynamicOverride?.prefill !== undefined
@@ -732,6 +772,7 @@ export function createTablePayload(
         ai_query: '/tabula/test-table/ai/query',
         ai_summarize: '/tabula/test-table/ai/summarize',
         ai_import_assist: '/tabula/test-table/ai/import-assist',
+        ai_conditional_formatting: '/tabula/test-table/ai/conditional-formatting',
         ...(overrides.endpoints ?? {}),
     }
 

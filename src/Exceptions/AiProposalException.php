@@ -49,9 +49,14 @@ final class AiProposalException extends RuntimeException
         ?string $model = null,
         string $reason = 'empty_proposal',
         ?string $detail = null,
+        ?string $message = null,
     ): self {
+        $resolvedMessage = is_string($message) && trim($message) !== ''
+            ? $message
+            : trans('tabula::tabula.ai.proposal_empty');
+
         return new self(
-            message: trans('tabula::tabula.ai.proposal_empty'),
+            message: $resolvedMessage,
             httpStatus: 422,
             errorCode: 'ai_proposal_empty',
             ambiguities: array_values(array_map('strval', $ambiguities)),

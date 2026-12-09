@@ -15,6 +15,7 @@ use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Ai\AiConfig;
+use Tabula\Ai\ConditionalFormattingBridge;
 use Tabula\Ai\TableAiService;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
@@ -34,6 +35,7 @@ final class TableAiController
     public function __construct(
         private readonly TableRouteRegistry $registry,
         private readonly TableAiService $aiService,
+        private readonly ?ConditionalFormattingBridge $formattingBridge = null,
     ) {}
 
     public function query(Request $request): Response|Responsable
@@ -196,6 +198,67 @@ final class TableAiController
             );
 
             return response()->json($assist);
+        });
+    }
+
+    public function conditionalFormatting(Request $request): Response|Responsable
+    {
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->handleConditionalFormattingForTable($table, $request),
+            checkContract: true,
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleConditionalFormattingForTable(AbstractTable $table, Request $request): JsonResponse
+    {
+        return $this->executeAiAction($request, function () use ($table, $request): JsonResponse {
+            $config = $table->resolveConfig();
+            $aiConfig = $config->getAiConfig();
+            $bridge = $this->formattingBridge ?? new ConditionalFormattingBridge;
+
+            if (! $bridge->isFeaturePresent()
+                || ! $bridge->allowsConditionalFormatting($config)
+                || ! $aiConfig instanceof AiConfig
+                || ! $aiConfig->allowsConditionalFormatting()) {
+                return $this->aiNotFoundResponse();
+            }
+
+            if (! $bridge->canManageConditionalFormatting($config, $request)
+                || ! PolicyResolver::authorizeAi($aiConfig, 'conditional_formatting', $table, $config, $request)) {
+                return $this->aiUnauthorizedResponse();
+            }
+
+            $validator = Validator::make($request->all(), [
+                'prompt' => ['required', 'string'],
+                'merge_mode' => ['nullable', 'string', 'in:merge,replace'],
+                'existing_rules' => ['sometimes', 'array', 'max:50'],
+            ]);
+
+            if ($validator->fails()) {
+                throw new ValidationException($validator);
+            }
+
+            /** @var array<string, mixed> $validated */
+            $validated = $validator->validated();
+            /** @var array<mixed> $existingRules */
+            $existingRules = is_array($validated['existing_rules'] ?? null) ? $validated['existing_rules'] : [];
+            $mergeMode = is_string($validated['merge_mode'] ?? null) ? $validated['merge_mode'] : null;
+
+            $proposal = $this->aiService->proposeFormattingRules(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                request: $request,
+                rawPrompt: (string) $validated['prompt'],
+                rawExistingRules: $existingRules,
+                mergeMode: $mergeMode,
+            );
+
+            return response()->json($proposal->toArray());
         });
     }
 

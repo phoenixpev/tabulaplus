@@ -6,13 +6,17 @@ namespace Tabula;
 
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Http\Request;
 use Illuminate\Routing\Router;
 use Illuminate\Support\ServiceProvider;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\UndoTokenStore;
+use Tabula\Ai\AiFormattingProposalValidator;
+use Tabula\Ai\AiFormattingSchemaBuilder;
 use Tabula\Ai\AiManager;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\AiSchemaSanitizer;
+use Tabula\Ai\ConditionalFormattingBridge;
 use Tabula\Ai\TableAiService;
 use Tabula\Console\DiffComponentsCommand;
 use Tabula\Console\DoctorCommand;
@@ -225,6 +229,25 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(ImportPreviewService::class),
                 $app->make(ActorResolver::class),
                 $app->make(PreferenceManager::class),
+                $app->make(AiFormattingSchemaBuilder::class),
+                $app->make(AiFormattingProposalValidator::class),
+                $app->make(ConditionalFormattingBridge::class)->resolveRuleSanitizer(),
+            ),
+        );
+
+        $this->app->singleton(ConditionalFormattingBridge::class);
+
+        $this->app->singleton(
+            AiFormattingSchemaBuilder::class,
+            static fn (Container $app): AiFormattingSchemaBuilder => new AiFormattingSchemaBuilder(
+                bridge: $app->make(ConditionalFormattingBridge::class),
+            ),
+        );
+
+        $this->app->singleton(
+            AiFormattingProposalValidator::class,
+            static fn (Container $app): AiFormattingProposalValidator => new AiFormattingProposalValidator(
+                bridge: $app->make(ConditionalFormattingBridge::class),
             ),
         );
     }
@@ -243,6 +266,16 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(SlowTableLogger::class)->handle($event);
                 $app->make(TablePerformanceRecorder::class)->handle($event);
             });
+
+            if (class_exists('Laravel\\Octane\\Events\\RequestTerminated')) {
+                $events->listen('Laravel\\Octane\\Events\\RequestTerminated', static function (object $event): void {
+                    $request = property_exists($event, 'request') && $event->request instanceof Request
+                        ? $event->request
+                        : null;
+                    AiFormattingSchemaBuilder::flushRequestCache($request);
+                    AiSchemaSanitizer::flushRequestCache($request);
+                });
+            }
         }
 
         if ($this->app->bound('router')) {

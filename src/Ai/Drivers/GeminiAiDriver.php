@@ -10,6 +10,8 @@ use InvalidArgumentException;
 use JsonException;
 use SensitiveParameter;
 use stdClass;
+use Tabula\Ai\DTO\AiFormattingDriverResponse;
+use Tabula\Ai\DTO\AiFormattingRequest;
 use Tabula\Ai\DTO\AiImportAssistDriverResponse;
 use Tabula\Ai\DTO\AiImportAssistRequest;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
@@ -17,7 +19,7 @@ use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTokenUsage;
-use Tabula\Contracts\TableAiDriver;
+use Tabula\Contracts\ConditionalFormattingAiDriver;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\AiRateLimitException;
@@ -27,7 +29,7 @@ use Throwable;
 /**
  * Opt-in Google Gemini REST driver using x-goog-api-key authentication and structured Draft 2020-12 JSON schemas.
  */
-final readonly class GeminiAiDriver implements TableAiDriver
+final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver
 {
     /** @var list<string> */
     private const array BLOCKED_FINISH_REASONS = [
@@ -307,6 +309,74 @@ final readonly class GeminiAiDriver implements TableAiDriver
             suggestions: $suggestions,
             normalizations: $normalizations,
             warnings: $warnings,
+            usage: $result['usage'],
+            model: $result['model'],
+        );
+    }
+
+    public function proposeFormattingRules(AiFormattingRequest $request): AiFormattingDriverResponse
+    {
+        $systemText = implode("\n\n", [
+            'You are a schema-constrained conditional formatting rule author for a Tabula data table.',
+            'Translate the untrusted user prompt into valid ConditionalFormattingRule entries strictly adhering to the trusted schema below.',
+            'Rules:',
+            implode("\n", [
+                '1. Use ONLY field keys present in schema.fields and ONLY operators listed in that field\'s operators (for value_type: "literal") or column_compare_operators (for value_type: "column" when schema.allow_column_comparison is true).',
+                '2. Use ONLY allowlisted style tokens (tone OR palette, never both; never raw CSS, hex codes, or Tailwind classes). Map natural color requests to semantic tones or curated palettes (e.g. red -> tone "danger" or palette "rose", amber/yellow/orange -> tone "warning" or palette "amber", green -> tone "success" or palette "emerald", blue -> tone "info" or palette "sky").',
+                '3. Map relative age/date phrases to date operators rather than hardcoding stale dates when appropriate (e.g. older than 30 days -> "before" with current_date minus 30 days, or "in_last_days" / "within_days" / "is_today" / "is_past" / "is_future" matching schema.fields[*].operators and schema.current_date / schema.timezone).',
+                '4. Respect schema.fields[*].multiplier (align numeric threshold values to the field\'s value scale described in the schema).',
+                '5. Respect schema.allow_row_scope, schema.allow_cell_scope, schema.max_condition_depth, schema.max_predicates_per_rule, and max_proposed_rules. Never invent column names; if the prompt mentions a column not in schema.fields, omit it and explain in ambiguities.',
+            ]),
+            'Trusted formatting context: '.$this->encodeJson([
+                'table_name' => $request->tableName,
+                'merge_mode' => $request->mergeMode,
+                'max_proposed_rules' => $request->maxProposedRules,
+                'schema' => $request->schema->toArray(),
+            ]),
+        ]);
+
+        $userText = $this->encodeJson([
+            'prompt' => $request->prompt,
+            'merge_mode' => $request->mergeMode,
+            'existing_rules' => $request->existingRules,
+        ]);
+
+        $result = $this->requestStructuredOutput(
+            systemText: $systemText,
+            userText: $userText,
+            responseJsonSchema: $request->schema->toOutputJsonSchema($request->maxProposedRules),
+            requestMaxOutputTokens: $request->maxOutputTokens,
+        );
+
+        $data = $result['data'];
+
+        if (! array_key_exists('proposed_rules', $data)
+            || ! is_array($data['proposed_rules'])
+            || ! array_key_exists('explanation', $data)
+            || ! is_string($data['explanation'])
+            || ! array_key_exists('confidence', $data)
+            || ! is_numeric($data['confidence'])
+            || ! array_key_exists('ambiguities', $data)
+            || ! is_array($data['ambiguities'])
+        ) {
+            throw $this->invalidStructuredResponse($result['model'], 'Gemini formatting response is missing required fields.');
+        }
+
+        /** @var list<array<string, mixed>> $proposedRules */
+        $proposedRules = array_values(array_filter($data['proposed_rules'], 'is_array'));
+
+        $ambiguities = [];
+        foreach ($data['ambiguities'] as $item) {
+            if (is_scalar($item)) {
+                $ambiguities[] = (string) $item;
+            }
+        }
+
+        return new AiFormattingDriverResponse(
+            proposedRules: $proposedRules,
+            explanation: $data['explanation'],
+            confidence: max(0.0, min(1.0, (float) $data['confidence'])),
+            ambiguities: $ambiguities,
             usage: $result['usage'],
             model: $result['model'],
         );

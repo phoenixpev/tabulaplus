@@ -1,7 +1,14 @@
 import type {
     ActionResultStatus,
     ActionSchema,
+    CuratedPaletteToken,
     DatePeriod,
+    FormattingEmphasis,
+    FormattingFontWeight,
+    FormattingIndicatorIcon,
+    FormattingOperator,
+    FormattingScope,
+    FormattingTextDecoration,
     SemanticTone,
     TableDensity,
     TableSchema,
@@ -135,6 +142,53 @@ export interface ColumnPreferencesState {
     wrap_mode?: WrapMode | undefined
 }
 
+export interface ConditionalFormattingConditionLeaf {
+    field: string
+    operator: FormattingOperator
+    value_type?: 'literal' | 'column' | undefined
+    value?:
+        | string
+        | number
+        | boolean
+        | readonly string[]
+        | readonly [string | number, string | number]
+        | null
+        | undefined
+    compare_column?: string | null | undefined
+}
+
+export interface ConditionalFormattingConditionGroup {
+    combinator: 'and' | 'or'
+    rules: Array<ConditionalFormattingConditionLeaf | ConditionalFormattingConditionGroup>
+}
+
+export interface ConditionalFormattingIndicator {
+    type: 'dot' | 'icon' | 'badge'
+    icon?: FormattingIndicatorIcon | null | undefined
+    label?: string | null | undefined
+}
+
+export interface ConditionalFormattingStyle {
+    tone?: SemanticTone | null | undefined
+    palette?: CuratedPaletteToken | null | undefined
+    emphasis?: FormattingEmphasis | undefined
+    font_weight?: FormattingFontWeight | null | undefined
+    text_decoration?: FormattingTextDecoration | null | undefined
+    indicator?: ConditionalFormattingIndicator | null | undefined
+    tooltip?: string | null | undefined
+}
+
+export interface ConditionalFormattingRule {
+    id: string
+    name: string
+    enabled: boolean
+    priority: number
+    scope: FormattingScope
+    target_column: string | null
+    condition: ConditionalFormattingConditionGroup
+    style: ConditionalFormattingStyle
+}
+
 export interface SavedViewStateSchema {
     filters?: Record<string, FilterValue> | undefined
     search?: string | undefined
@@ -150,6 +204,7 @@ export interface SavedViewStateSchema {
         pinned?: ColumnPinningPreference | undefined
         widths?: Record<string, number> | undefined
     } | undefined
+    formatting_rules?: ConditionalFormattingRule[] | undefined
 }
 
 export interface SavedViewSchema {
@@ -187,6 +242,7 @@ export interface TableDynamicPayload {
         density: TableDensity
         per_page: number
         columns: ColumnPreferencesState
+        formatting_rules?: ConditionalFormattingRule[] | undefined
     }
     client_storage_scope: string
     prefill?: TablePrefillPayload | null | undefined
@@ -209,6 +265,7 @@ export interface TableEndpoints {
     ai_query?: string | null | undefined
     ai_summarize?: string | null | undefined
     ai_import_assist?: string | null | undefined
+    ai_conditional_formatting?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -382,6 +439,7 @@ export type SetOperationPayload =
           columns: ColumnPreferencesState
           density?: TableDensity | undefined
           per_page?: number | undefined
+          formatting_rules?: ConditionalFormattingRule[] | undefined
       }
     | {
           operation: 'reset_preferences'
@@ -566,6 +624,7 @@ export interface SavePreferencesResponse {
     columns: ColumnPreferencesState
     density: TableDensity
     per_page: number
+    formatting_rules?: ConditionalFormattingRule[] | undefined
 }
 
 export interface SaveViewResponse {
@@ -844,6 +903,37 @@ export interface AiImportAssistResponse {
     normalizations: AiImportNormalizationSuggestion[]
     unmapped_headers: string[]
     warnings: string[]
+    cached: boolean
+}
+
+export interface AiFormattingRequestPayload {
+    prompt: string
+    merge_mode?: 'merge' | 'replace' | undefined
+    existing_rules?: readonly ConditionalFormattingRule[] | undefined
+}
+
+export interface AiFormattingDroppedRule {
+    index: number
+    name?: string | null | undefined
+    reason:
+        | 'disallowed_field'
+        | 'invalid_operator'
+        | 'disallowed_style'
+        | 'depth_or_limit_exceeded'
+        | 'capacity_exceeded'
+        | 'invalid_structure'
+        | 'invalid_rule'
+}
+
+export interface AiFormattingProposalResponse {
+    proposal_id: string
+    schema_hash: string
+    merge_mode: 'merge' | 'replace'
+    proposed_rules: ConditionalFormattingRule[]
+    explanation: string
+    confidence: number
+    ambiguities: string[]
+    dropped_rules: AiFormattingDroppedRule[]
     cached: boolean
 }
 

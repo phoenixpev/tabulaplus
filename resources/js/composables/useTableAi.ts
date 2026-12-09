@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, shallowRef, type Ref } from 'vue'
+import { computed, onScopeDispose, shallowRef, watch, type Ref } from 'vue'
 import { translate } from '../formatters'
 import { TableHttpError } from '../transports/types'
 import {
@@ -9,12 +9,15 @@ import {
 } from '../utils/queryState'
 import type {
     AiAsyncStatus,
+    AiFormattingStatus,
     AiQueryStatus,
     UseTableAiOptions,
     UseTableAiReturn,
 } from '../types/components'
 import type { FilterValue, TableQueryState } from '../types/state'
 import type {
+    AiFormattingProposalResponse,
+    AiFormattingRequestPayload,
     AiImportAssistRequestPayload,
     AiImportAssistResponse,
     AiProposedChip,
@@ -23,6 +26,7 @@ import type {
     AiQueryRequestPayload,
     AiSummaryRequestPayload,
     AiSummaryResponse,
+    ConditionalFormattingRule,
 } from '../types/wire'
 
 const GENERIC_HTTP_STATUS_MESSAGES = new Set([
@@ -88,6 +92,12 @@ function isAbortError(err: unknown): boolean {
 
 function buildProposalChipKey(chip: Pick<AiProposedChip, 'type' | 'key'>): string {
     return `${chip.type}:${chip.key}`
+}
+
+function cloneFormattingRules(
+    rules: readonly ConditionalFormattingRule[],
+): ConditionalFormattingRule[] {
+    return JSON.parse(JSON.stringify(rules)) as ConditionalFormattingRule[]
 }
 
 function buildAppliedPatch(
@@ -245,13 +255,28 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const importAssistError = shallowRef<string | null>(null)
     const importAssistErrorDetail = shallowRef<string | null>(null)
 
+    const formattingStatus = shallowRef<AiFormattingStatus>('idle')
+    const formattingPrompt = shallowRef('')
+    const formattingProposal = shallowRef<AiFormattingProposalResponse | null>(null)
+    const excludedFormattingRuleIds = shallowRef<ReadonlySet<string>>(new Set())
+    const previousFormattingRulesSnapshot = shallowRef<readonly ConditionalFormattingRule[] | null>(
+        null,
+    )
+    const lastFormattingExplanation = shallowRef<string | null>(null)
+    const formattingError = shallowRef<string | null>(null)
+    const formattingErrorDetail = shallowRef<string | null>(null)
+
     let lastProposalMergeMode: 'merge' | 'replace' | null = null
+    let lastFormattingMergeMode: 'merge' | 'replace' | null = null
     let queryController: AbortController | null = null
     let summaryController: AbortController | null = null
     let importController: AbortController | null = null
+    let formattingController: AbortController | null = null
     let querySeq = 0
     let summarySeq = 0
     let importSeq = 0
+    let formattingSeq = 0
+    let formattingEpoch = 0
 
     const canQuery = computed<boolean>(() => {
         const s = options.schema.value
@@ -286,7 +311,41 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         )
     })
 
-    function formatAiError(err: unknown): string {
+    const canFormatRules = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            s.capabilities.conditional_formatting &&
+                s.capabilities.ai_conditional_formatting &&
+                s.ai?.conditional_formatting &&
+                options.endpoints.value.ai_conditional_formatting &&
+                (options.canEditFormattingRules?.value ?? false),
+        )
+    })
+
+    const formattingPreviewRules = computed<readonly ConditionalFormattingRule[]>(() => {
+        const currentProposal = formattingProposal.value
+        if (!currentProposal) {
+            return []
+        }
+        const excluded = excludedFormattingRuleIds.value
+        const included = currentProposal.proposed_rules.filter((rule) => !excluded.has(rule.id))
+        const mergeMode =
+            currentProposal.merge_mode ??
+            lastFormattingMergeMode ??
+            options.schema.value.ai?.formatting_merge_mode ??
+            'merge'
+        const base =
+            mergeMode === 'merge'
+                ? cloneFormattingRules(options.getFormattingRules?.() ?? [])
+                : []
+        const combined = [...base, ...cloneFormattingRules(included)]
+        return combined.map((rule, index) => ({
+            ...rule,
+            priority: index,
+        }))
+    })
+
+    function formatAiError(err: unknown, emptyCodeKey = 'ai.proposal_empty'): string {
         const s = options.schema.value
         const t = options.pluginTranslator
 
@@ -304,7 +363,11 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             }
 
             if (err.code === 'ai_proposal_empty') {
-                return translate(s, t, 'ai.proposal_empty')
+                const translated = translate(s, t, emptyCodeKey)
+                if (translated === 'ai.formatting.proposal_empty') {
+                    return 'Could not translate your prompt into valid conditional formatting rules.'
+                }
+                return translated
             }
             if (err.status === 429 || err.code === 'ai_rate_limited') {
                 return translate(s, t, 'ai.rate_limited')
@@ -350,6 +413,14 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         if (importController !== null) {
             importController.abort()
             importController = null
+        }
+    }
+
+    function abortFormattingRequest(): void {
+        formattingSeq++
+        if (formattingController !== null) {
+            formattingController.abort()
+            formattingController = null
         }
     }
 
@@ -644,10 +715,230 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         return mergedMapping
     }
 
+    function setFormattingPrompt(value: string): void {
+        formattingPrompt.value = value
+    }
+
+    function clearFormattingDraftState(keepUndoSnapshot = false): void {
+        formattingProposal.value = null
+        excludedFormattingRuleIds.value = new Set()
+        formattingError.value = null
+        formattingErrorDetail.value = null
+        if (!keepUndoSnapshot) {
+            previousFormattingRulesSnapshot.value = null
+            lastFormattingExplanation.value = null
+        }
+        options.setDraftFormattingRules?.(null)
+    }
+
+    function resetFormattingState(): void {
+        formattingEpoch++
+        abortFormattingRequest()
+        lastFormattingMergeMode = null
+        clearFormattingDraftState(false)
+        formattingStatus.value = 'idle'
+    }
+
+    async function submitAiFormatting(
+        rawPrompt: string,
+        requestOptions?: { mergeMode?: 'merge' | 'replace' | undefined },
+    ): Promise<AiFormattingProposalResponse | null> {
+        formattingPrompt.value = rawPrompt
+        const trimmed = rawPrompt.trim()
+        const endpoint = options.endpoints.value.ai_conditional_formatting
+        if (trimmed === '' || !canFormatRules.value || !endpoint) {
+            return null
+        }
+
+        abortFormattingRequest()
+        const seq = formattingSeq
+        const controller = new AbortController()
+        formattingController = controller
+
+        const mergeMode =
+            requestOptions?.mergeMode ??
+            options.schema.value.ai?.formatting_merge_mode ??
+            'merge'
+        lastFormattingMergeMode = mergeMode
+
+        formattingStatus.value = 'loading'
+        formattingError.value = null
+        formattingErrorDetail.value = null
+        excludedFormattingRuleIds.value = new Set()
+
+        const existingRules = cloneFormattingRules(options.getFormattingRules?.() ?? [])
+        const body: AiFormattingRequestPayload = {
+            prompt: trimmed,
+            merge_mode: mergeMode,
+            existing_rules: existingRules,
+        }
+
+        try {
+            const response = await options.httpClient.request<AiFormattingProposalResponse>({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            if (seq !== formattingSeq || controller.signal.aborted) {
+                return null
+            }
+
+            formattingController = null
+            if (!canFormatRules.value) {
+                clearFormattingDraftState()
+                formattingStatus.value = 'idle'
+                return null
+            }
+
+            formattingProposal.value = response.data
+            excludedFormattingRuleIds.value = new Set()
+            formattingError.value = null
+            formattingErrorDetail.value = null
+            formattingStatus.value = 'preview'
+            options.setDraftFormattingRules?.(formattingPreviewRules.value)
+            return response.data
+        } catch (err) {
+            if (isAbortError(err) || seq !== formattingSeq || controller.signal.aborted) {
+                return null
+            }
+
+            formattingController = null
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err, 'ai.formatting.proposal_empty')
+            formattingProposal.value = null
+            excludedFormattingRuleIds.value = new Set()
+            options.setDraftFormattingRules?.(null)
+            formattingError.value = primaryMessage
+            formattingErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            formattingStatus.value = 'error'
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    function toggleProposedFormattingRule(ruleId: string): void {
+        const next = new Set(excludedFormattingRuleIds.value)
+        if (next.has(ruleId)) {
+            next.delete(ruleId)
+        } else {
+            next.add(ruleId)
+        }
+        excludedFormattingRuleIds.value = next
+        if (formattingProposal.value !== null) {
+            options.setDraftFormattingRules?.(formattingPreviewRules.value)
+        }
+    }
+
+    async function saveAiFormattingProposal(): Promise<boolean> {
+        const currentProposal = formattingProposal.value
+        if (!currentProposal || !options.saveFormattingRules || !canFormatRules.value) {
+            return false
+        }
+
+        const committedSnapshot = cloneFormattingRules(options.getFormattingRules?.() ?? [])
+        const rulesToSave = cloneFormattingRules(formattingPreviewRules.value)
+        const priorUndoSnapshot = previousFormattingRulesSnapshot.value
+        const epoch = formattingEpoch
+
+        formattingStatus.value = 'saving'
+        formattingError.value = null
+        formattingErrorDetail.value = null
+
+        try {
+            await options.saveFormattingRules(rulesToSave)
+            if (epoch !== formattingEpoch) {
+                return false
+            }
+            previousFormattingRulesSnapshot.value = committedSnapshot
+            lastFormattingExplanation.value = currentProposal.explanation
+            formattingProposal.value = null
+            excludedFormattingRuleIds.value = new Set()
+            options.setDraftFormattingRules?.(null)
+            formattingError.value = null
+            formattingErrorDetail.value = null
+            formattingStatus.value = 'saved'
+            return true
+        } catch (err) {
+            if (epoch !== formattingEpoch) {
+                return false
+            }
+            previousFormattingRulesSnapshot.value = priorUndoSnapshot
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err, 'ai.formatting.proposal_empty')
+            formattingError.value = primaryMessage
+            formattingErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            formattingStatus.value = 'preview'
+            options.onError?.(errObj)
+            return false
+        }
+    }
+
+    function discardAiFormattingProposal(): void {
+        abortFormattingRequest()
+        clearFormattingDraftState(true)
+        formattingStatus.value =
+            previousFormattingRulesSnapshot.value !== null ? 'saved' : 'idle'
+    }
+
+    async function undoLastAiFormatting(): Promise<boolean> {
+        const snapshot = previousFormattingRulesSnapshot.value
+        if (!snapshot || !options.saveFormattingRules || !canFormatRules.value) {
+            return false
+        }
+
+        const restored = cloneFormattingRules(snapshot)
+        const epoch = formattingEpoch
+        formattingStatus.value = 'saving'
+        formattingError.value = null
+        formattingErrorDetail.value = null
+
+        try {
+            await options.saveFormattingRules(restored)
+            if (epoch !== formattingEpoch) {
+                return false
+            }
+            clearFormattingDraftState(false)
+            formattingStatus.value = 'idle'
+            return true
+        } catch (err) {
+            if (epoch !== formattingEpoch) {
+                return false
+            }
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err, 'ai.formatting.proposal_empty')
+            formattingError.value = primaryMessage
+            formattingErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            formattingStatus.value = 'saved'
+            options.onError?.(errObj)
+            return false
+        }
+    }
+
+    watch(canFormatRules, (allowed) => {
+        if (!allowed) {
+            resetFormattingState()
+        }
+    })
+
+    if (options.activeViewId) {
+        watch(
+            options.activeViewId,
+            (nextViewId, prevViewId) => {
+                if (nextViewId !== prevViewId) {
+                    resetFormattingState()
+                }
+            },
+            { flush: 'sync' },
+        )
+    }
+
     function cancelAiRequests(): void {
         abortQueryRequest()
         abortSummaryRequest()
         abortImportRequest()
+        abortFormattingRequest()
 
         if (queryStatus.value === 'loading') {
             queryStatus.value =
@@ -663,6 +954,14 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         if (importAssistStatus.value === 'loading') {
             importAssistStatus.value = importAssist.value !== null ? 'ready' : 'idle'
         }
+        if (formattingStatus.value === 'loading') {
+            formattingStatus.value =
+                formattingProposal.value !== null
+                    ? 'preview'
+                    : previousFormattingRulesSnapshot.value !== null
+                      ? 'saved'
+                      : 'idle'
+        }
     }
 
     onScopeDispose(() => {
@@ -673,6 +972,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         canQuery,
         canSummarize,
         canImportAssist,
+        canFormatRules,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
         prompt: prompt as Readonly<Ref<string>>,
         proposal: proposal as Readonly<Ref<AiQueryProposalResponse | null>>,
@@ -689,6 +989,19 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         importAssist: importAssist as Readonly<Ref<AiImportAssistResponse | null>>,
         importAssistError: importAssistError as Readonly<Ref<string | null>>,
         importAssistErrorDetail: importAssistErrorDetail as Readonly<Ref<string | null>>,
+        formattingStatus: formattingStatus as Readonly<Ref<AiFormattingStatus>>,
+        formattingPrompt: formattingPrompt as Readonly<Ref<string>>,
+        formattingProposal: formattingProposal as Readonly<Ref<AiFormattingProposalResponse | null>>,
+        excludedFormattingRuleIds:
+            excludedFormattingRuleIds as Readonly<Ref<ReadonlySet<string>>>,
+        formattingPreviewRules,
+        previousFormattingRulesSnapshot:
+            previousFormattingRulesSnapshot as Readonly<
+                Ref<readonly ConditionalFormattingRule[] | null>
+            >,
+        lastFormattingExplanation: lastFormattingExplanation as Readonly<Ref<string | null>>,
+        formattingError: formattingError as Readonly<Ref<string | null>>,
+        formattingErrorDetail: formattingErrorDetail as Readonly<Ref<string | null>>,
         setPrompt,
         submitAiQuery,
         toggleProposalChip,
@@ -699,6 +1012,13 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         clearAiSummary,
         requestAiImportAssist,
         applyAiImportSuggestions,
+        setFormattingPrompt,
+        submitAiFormatting,
+        toggleProposedFormattingRule,
+        saveAiFormattingProposal,
+        discardAiFormattingProposal,
+        undoLastAiFormatting,
+        resetFormattingState,
         cancelAiRequests,
     }
 }

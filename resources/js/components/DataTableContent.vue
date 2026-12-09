@@ -21,6 +21,7 @@ import { useTabulaContext } from '../plugin'
 import { builtInCellComponents } from '../registry/componentRegistry'
 import { builtInViewModes } from '../registry/viewModeRegistry'
 import { normalizeMaxHeight, resolveMobileBreakpointMaxPx } from '../utils/layout'
+import { resolveComponentFromRegistries } from '../registry/unwrapComponent'
 import { getFilterSlotNames, getPrefixedSlotNames } from '../utils/slots'
 import type {
     DataTableEmits,
@@ -59,6 +60,12 @@ const TableRowContextMenu = defineAsyncComponent(() => import('@tabula/component
 const TableCompareRowsModal = defineAsyncComponent(() => import('@tabula/components/TableCompareRowsModal.vue'))
 const TableAiAssistantBar = defineAsyncComponent(() => import('@tabula/components/TableAiAssistantBar.vue'))
 const TableAiSummaryDrawer = defineAsyncComponent(() => import('@tabula/components/TableAiSummaryDrawer.vue'))
+const TableAiFormattingPrompt = defineAsyncComponent(
+    () => import('@tabula/components/TableAiFormattingPrompt.vue'),
+)
+const TableAiFormattingPreviewBanner = defineAsyncComponent(
+    () => import('@tabula/components/TableAiFormattingPreviewBanner.vue'),
+)
 
 const props = withDefaults(
     defineProps<{
@@ -123,6 +130,10 @@ const isAiBarOpen = shallowRef(false)
 const hasOpenedAiBar = shallowRef(false)
 const isAiSummaryOpen = shallowRef(false)
 const hasOpenedAiSummary = shallowRef(false)
+const isAiFormattingPromptOpen = shallowRef(false)
+const hasOpenedAiFormattingPrompt = shallowRef(false)
+const isFormattingModalOpen = shallowRef(false)
+const hasOpenedFormattingModal = shallowRef(false)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
 const hasOpenedActionModal = shallowRef(
     tableState.pendingInteractionConfirm.value !== null ||
@@ -262,6 +273,49 @@ function onRunSummaryFollowUp(followUpPrompt: string): void {
         openAiAssistantBar(followUpPrompt)
     }
 }
+
+const registeredFormattingModal = computed(() =>
+    resolveComponentFromRegistries('tabula:formatting-modal', {
+        local: props.components ?? props.options?.components,
+        global: plugin.components,
+    }),
+)
+
+function openAiFormattingPrompt(): void {
+    if (!tableState.ai.canFormatRules.value) {
+        return
+    }
+    hasOpenedAiFormattingPrompt.value = true
+    isAiFormattingPromptOpen.value = true
+}
+
+function closeAiFormattingPrompt(): void {
+    if (tableState.ai.formattingStatus.value === 'loading') {
+        tableState.ai.cancelAiRequests()
+    }
+    isAiFormattingPromptOpen.value = false
+}
+
+function openFormattingModal(): void {
+    if (!tableState.schema.value.capabilities.conditional_formatting) {
+        return
+    }
+    hasOpenedFormattingModal.value = true
+    isFormattingModalOpen.value = true
+}
+
+function closeFormattingModal(): void {
+    isFormattingModalOpen.value = false
+}
+
+watch(
+    () => tableState.ai.canFormatRules.value,
+    (allowed) => {
+        if (!allowed) {
+            isAiFormattingPromptOpen.value = false
+        }
+    },
+)
 
 watch(
     () => tableState.schema.value.filter_layout,
@@ -593,6 +647,47 @@ function onRootKeydown(event: KeyboardEvent): void {
         />
 
         <slot
+            v-if="slots['ai-formatting-prompt']"
+            name="ai-formatting-prompt"
+            :table="tableState"
+            :ai="tableState.ai"
+            :open="isAiFormattingPromptOpen"
+            :close="closeAiFormattingPrompt"
+        />
+        <TableAiFormattingPrompt
+            v-else-if="
+                hasOpenedAiFormattingPrompt &&
+                isAiFormattingPromptOpen &&
+                tableState.ai.canFormatRules.value
+            "
+            :table="tableState"
+            :open="isAiFormattingPromptOpen"
+            :show-proposal="false"
+            :ui="effectiveUi"
+            @close="closeAiFormattingPrompt"
+            @edit-in-modal="openFormattingModal()"
+        />
+
+        <slot
+            v-if="slots['ai-formatting-preview']"
+            name="ai-formatting-preview"
+            :table="tableState"
+            :ai="tableState.ai"
+            :edit-in-modal="openFormattingModal"
+        />
+        <TableAiFormattingPreviewBanner
+            v-else-if="
+                tableState.ai.canFormatRules.value &&
+                (tableState.ai.formattingStatus.value === 'preview' ||
+                    tableState.ai.formattingStatus.value === 'saving' ||
+                    tableState.ai.formattingStatus.value === 'saved')
+            "
+            :table="tableState"
+            :ui="effectiveUi"
+            @edit-in-modal="openFormattingModal()"
+        />
+
+        <slot
             v-if="slots['filter-chips']"
             name="filter-chips"
             :chips="tableState.activeFilterChips.value"
@@ -899,6 +994,22 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-import="openImportModal()"
             @open-ai-query="(prompt) => openAiAssistantBar(prompt)"
             @open-ai-summary="openAiSummaryDrawer()"
+            @open-ai-formatting="openAiFormattingPrompt()"
+        />
+        <slot
+            v-if="slots['formatting-modal']"
+            name="formatting-modal"
+            :table="tableState"
+            :open="isFormattingModalOpen"
+            :close="closeFormattingModal"
+        />
+        <component
+            :is="registeredFormattingModal"
+            v-else-if="hasOpenedFormattingModal && registeredFormattingModal !== null"
+            :table="tableState"
+            :open="isFormattingModalOpen"
+            :ui="effectiveUi"
+            @close="closeFormattingModal"
         />
         <slot
             v-if="slots['ai-summary']"

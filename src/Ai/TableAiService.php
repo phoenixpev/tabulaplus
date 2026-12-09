@@ -15,10 +15,15 @@ use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Ai\Drivers\NullAiDriver;
+use Tabula\Ai\DTO\AiFormattingProposal;
+use Tabula\Ai\DTO\AiFormattingRequest;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTokenUsage;
+use Tabula\Columns\Column;
+use Tabula\Contracts\AiFormattingRuleSanitizer;
+use Tabula\Contracts\ConditionalFormattingAiDriver;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Events\TableAiQueryExecuted;
@@ -34,6 +39,7 @@ use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
 use Tabula\Sorting\SortClause;
 use Tabula\Support\ContainerConfig;
+use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Throwable;
 
@@ -64,6 +70,9 @@ final class TableAiService
         private readonly ImportPreviewService $importPreviewService,
         private readonly ActorResolver $actorResolver,
         private readonly ?PreferenceManager $preferenceManager = null,
+        private readonly ?AiFormattingSchemaBuilder $formattingSchemaBuilder = null,
+        private readonly ?AiFormattingProposalValidator $formattingProposalValidator = null,
+        private readonly ?AiFormattingRuleSanitizer $formattingRuleSanitizer = null,
     ) {}
 
     /**
@@ -642,6 +651,235 @@ final class TableAiService
         ];
     }
 
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<mixed>  $rawExistingRules
+     */
+    public function proposeFormattingRules(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+        string $rawPrompt,
+        array $rawExistingRules = [],
+        ?string $mergeMode = null,
+    ): AiFormattingProposal {
+        $bridge = new ConditionalFormattingBridge;
+        $ruleSanitizer = $bridge->resolveRuleSanitizer($this->formattingRuleSanitizer);
+
+        if (! $bridge->isFeaturePresent()
+            || ! $bridge->allowsConditionalFormatting($config)
+            || ! $aiConfig->allowsConditionalFormatting()
+            || $this->formattingSchemaBuilder === null
+            || $this->formattingProposalValidator === null
+            || $ruleSanitizer === null) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        $start = hrtime(true);
+        $prompt = $this->sanitizePrompt($rawPrompt, $aiConfig, required: true);
+        $promptHash = hash('sha256', $prompt);
+        $actorId = $this->actorResolver->resolve($request);
+        $effectiveMergeMode = $mergeMode !== null ? strtolower(trim($mergeMode)) : $aiConfig->getFormattingMergeMode();
+
+        if (! in_array($effectiveMergeMode, ['merge', 'replace'], true)) {
+            throw ValidationException::withMessages([
+                'merge_mode' => ['The selected merge mode is invalid.'],
+            ]);
+        }
+
+        if (count($rawExistingRules) > 50 || AiFormattingProposalValidator::hasPrototypePollutionKeys($rawExistingRules)) {
+            throw ValidationException::withMessages([
+                'existing_rules' => ['The existing_rules payload is invalid or contains disallowed keys.'],
+            ]);
+        }
+
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $visibleColumns = array_values(array_filter(
+            $builder->columns(),
+            static fn (Column $col): bool => $col->isVisible($request),
+        ));
+
+        $existingRules = $ruleSanitizer->sanitizeForRead($rawExistingRules, $config, $visibleColumns, $builder);
+        $schema = $this->formattingSchemaBuilder->build($table, $config, $aiConfig, $request);
+        $driverName = $this->aiManager->resolveDriverName($config);
+
+        if ($schema->fields === []) {
+            $emptyMessage = trans('tabula::tabula.ai.formatting.no_formattable_fields');
+            $this->dispatchEvent($table, 'conditional_formatting', $driverName, $actorId, $promptHash, false, $start, [], null, 'empty', $request);
+
+            throw AiProposalException::emptyProposal(
+                ambiguities: [$emptyMessage],
+                droppedFields: [],
+                provider: $driverName,
+                model: $this->resolveDriverModel($driverName),
+                message: $emptyMessage,
+            );
+        }
+
+        if ($effectiveMergeMode === 'merge' && count($existingRules) >= $schema->maxRules) {
+            throw ValidationException::withMessages([
+                'existing_rules' => ["Maximum conditional formatting rule limit ({$schema->maxRules}) reached. Switch to replace mode or remove an existing rule."],
+            ]);
+        }
+
+        $existingRulesForHash = $effectiveMergeMode === 'merge' ? $existingRules : [];
+        $cacheTtl = $aiConfig->getCacheTtlSeconds();
+        $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
+        $cacheKey = $cacheRepo !== null
+            ? $this->buildFormattingCacheKey(
+                table: $table,
+                driverName: $driverName,
+                schemaHash: $schema->schemaHash,
+                prompt: $prompt,
+                mergeMode: $effectiveMergeMode,
+                existingRules: $existingRulesForHash,
+                locale: $schema->locale,
+                timezone: $schema->timezone,
+                request: $request,
+            )
+            : null;
+
+        if ($cacheRepo !== null && $cacheKey !== null) {
+            $cachedPayload = $cacheRepo->get($cacheKey);
+
+            if (is_array($cachedPayload)) {
+                $hydrated = $this->hydrateCachedFormattingProposal(
+                    cachedPayload: $cachedPayload,
+                    schemaHash: $schema->schemaHash,
+                    mergeMode: $effectiveMergeMode,
+                    ruleSanitizer: $ruleSanitizer,
+                    config: $config,
+                    visibleColumns: $visibleColumns,
+                    builder: $builder,
+                );
+
+                if ($hydrated !== null) {
+                    $this->dispatchEvent(
+                        table: $table,
+                        capability: 'conditional_formatting',
+                        driver: $driverName,
+                        actorId: $actorId,
+                        promptHash: $promptHash,
+                        cacheHit: true,
+                        startHrTime: $start,
+                        droppedFields: $this->droppedRuleTokens($hydrated->droppedRules),
+                        usage: null,
+                        status: 'ok',
+                        request: $request,
+                    );
+
+                    return $hydrated;
+                }
+            }
+        }
+
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'conditional_formatting', $actorId, $promptHash, $start, $request);
+
+        if (! $driver instanceof ConditionalFormattingAiDriver) {
+            $this->dispatchEvent($table, 'conditional_formatting', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw AiDriverUnavailableException::unsupportedCapability(
+                driver: $driverName,
+                capability: 'conditional_formatting',
+                model: $this->resolveDriverModel($driverName),
+            );
+        }
+
+        $this->enforceDailyLimit($table, $aiConfig, 'conditional_formatting', $driverName, $actorId, $promptHash, $start, $request);
+
+        $existingSummaries = [];
+
+        if ($effectiveMergeMode === 'merge') {
+            foreach ($existingRules as $rule) {
+                $existingSummaries[] = [
+                    'name' => is_string($rule['name'] ?? null) ? $rule['name'] : '',
+                    'scope' => is_string($rule['scope'] ?? null) ? $rule['scope'] : 'cell',
+                    'target_column' => is_string($rule['target_column'] ?? null) ? $rule['target_column'] : null,
+                    'enabled' => (bool) ($rule['enabled'] ?? true),
+                    'priority' => is_int($rule['priority'] ?? null) ? $rule['priority'] : 0,
+                ];
+            }
+        }
+
+        $remainingCapacity = max(1, $schema->maxRules - count($existingSummaries));
+        $aiRequest = new AiFormattingRequest(
+            tableName: $table->name(),
+            prompt: $prompt,
+            schema: $schema,
+            existingRules: $existingSummaries,
+            mergeMode: $effectiveMergeMode,
+            maxProposedRules: max(1, min(10, $remainingCapacity)),
+            maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+        );
+
+        try {
+            $driverResponse = $driver->proposeFormattingRules($aiRequest);
+        } catch (AiDriverUnavailableException|AiRateLimitException $e) {
+            $this->dispatchEvent($table, 'conditional_formatting', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (AiProposalException $e) {
+            $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
+            $this->dispatchEvent($table, 'conditional_formatting', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, $status, $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (Throwable $e) {
+            $this->dispatchEvent($table, 'conditional_formatting', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $this->wrapDriverFailure($e, $driverName);
+        }
+
+        try {
+            $proposal = $this->formattingProposalValidator->validate(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                schema: $schema,
+                response: $driverResponse,
+                sanitizedExistingRules: $existingRules,
+                mergeMode: $effectiveMergeMode,
+                visibleColumns: $visibleColumns,
+                builder: $builder,
+                cached: false,
+            );
+        } catch (AiProposalException $e) {
+            $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
+            $this->dispatchEvent($table, 'conditional_formatting', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, $status, $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $driverResponse->model ?? $this->resolveDriverModel($driverName),
+            );
+        }
+
+        if ($cacheRepo !== null && $cacheKey !== null && $cacheTtl > 0) {
+            $cacheRepo->put($cacheKey, $proposal->toArray(), now()->addSeconds($cacheTtl));
+        }
+
+        $this->dispatchEvent(
+            table: $table,
+            capability: 'conditional_formatting',
+            driver: $driverName,
+            actorId: $actorId,
+            promptHash: $promptHash,
+            cacheHit: false,
+            startHrTime: $start,
+            droppedFields: $this->droppedRuleTokens($proposal->droppedRules),
+            usage: $proposal->usage,
+            status: 'ok',
+            request: $request,
+        );
+
+        return $proposal;
+    }
+
     public function sanitizePrompt(string $rawPrompt, AiConfig $aiConfig, bool $required = true): string
     {
         $clean = trim($this->stripControlBytes($rawPrompt));
@@ -881,6 +1119,116 @@ final class TableAiService
         return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
     }
 
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  list<array<string, mixed>>  $existingRules
+     */
+    private function buildFormattingCacheKey(
+        AbstractTable $table,
+        string $driverName,
+        string $schemaHash,
+        string $prompt,
+        string $mergeMode,
+        array $existingRules,
+        string $locale,
+        string $timezone,
+        Request $request,
+    ): string {
+        $components = [
+            'table_class' => $table::class,
+            'table_name' => $table->name(),
+            'capability' => 'conditional_formatting',
+            'driver' => $driverName,
+            'actor_formatting_schema_hash' => $schemaHash,
+            'tenant' => $this->resolveTenantScope($request),
+            'scope' => $table->context()->scopeToken(),
+            'route_params' => $table->context()->routeParameters(),
+            'prompt' => $prompt,
+            'merge_mode' => $mergeMode,
+            'existing_rules_hash' => hash('sha256', json_encode($existingRules, JSON_THROW_ON_ERROR)),
+            'locale' => $locale,
+            'timezone' => $timezone,
+        ];
+
+        return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * @param  array<string, mixed>  $cachedPayload
+     * @param  list<Column<mixed>>  $visibleColumns
+     */
+    private function hydrateCachedFormattingProposal(
+        array $cachedPayload,
+        string $schemaHash,
+        string $mergeMode,
+        AiFormattingRuleSanitizer $ruleSanitizer,
+        TableConfig $config,
+        array $visibleColumns,
+        TableBuilder $builder,
+    ): ?AiFormattingProposal {
+        $rawRules = is_array($cachedPayload['proposed_rules'] ?? null)
+            ? array_values(array_filter($cachedPayload['proposed_rules'], 'is_array'))
+            : [];
+
+        if ($rawRules === [] || AiFormattingProposalValidator::hasPrototypePollutionKeys($rawRules)) {
+            return null;
+        }
+
+        try {
+            $validatedRules = $ruleSanitizer->validateOrFail($rawRules, $config, $visibleColumns, $builder);
+        } catch (ValidationException) {
+            return null;
+        }
+
+        /** @var list<string> $ambiguities */
+        $ambiguities = is_array($cachedPayload['ambiguities'] ?? null)
+            ? array_values(array_map('strval', $cachedPayload['ambiguities']))
+            : [];
+
+        /** @var list<array{index: int, name: ?string, reason: string}> $droppedRules */
+        $droppedRules = [];
+
+        foreach (is_array($cachedPayload['dropped_rules'] ?? null) ? $cachedPayload['dropped_rules'] : [] as $entry) {
+            if (! is_array($entry) || ! is_string($entry['reason'] ?? null)) {
+                continue;
+            }
+
+            $droppedRules[] = [
+                'index' => is_int($entry['index'] ?? null) ? $entry['index'] : 0,
+                'name' => is_string($entry['name'] ?? null) ? $entry['name'] : null,
+                'reason' => $entry['reason'],
+            ];
+        }
+
+        return new AiFormattingProposal(
+            proposalId: (string) Str::ulid(),
+            schemaHash: is_string($cachedPayload['schema_hash'] ?? null) ? $cachedPayload['schema_hash'] : $schemaHash,
+            mergeMode: is_string($cachedPayload['merge_mode'] ?? null) ? $cachedPayload['merge_mode'] : $mergeMode,
+            proposedRules: $validatedRules,
+            explanation: is_string($cachedPayload['explanation'] ?? null) ? $cachedPayload['explanation'] : '',
+            confidence: is_numeric($cachedPayload['confidence'] ?? null) ? (float) $cachedPayload['confidence'] : 1.0,
+            ambiguities: $ambiguities,
+            droppedRules: $droppedRules,
+            cached: true,
+            usage: null,
+        );
+    }
+
+    /**
+     * @param  list<array{index: int, name: ?string, reason: string}>  $droppedRules
+     * @return list<string>
+     */
+    private function droppedRuleTokens(array $droppedRules): array
+    {
+        $tokens = [];
+
+        foreach ($droppedRules as $entry) {
+            $tokens[] = "rule_{$entry['index']}:{$entry['reason']}";
+        }
+
+        return array_values(array_unique($tokens));
+    }
+
     private function resolveTenantScope(Request $request): ?string
     {
         if ($this->preferenceManager !== null) {
@@ -958,7 +1306,7 @@ final class TableAiService
 
     /**
      * @param  AbstractTable<mixed>  $table
-     * @param  'query'|'summarize'|'import_assist'  $capability
+     * @param  'query'|'summarize'|'import_assist'|'conditional_formatting'  $capability
      * @param  list<string>  $droppedFields
      * @param  'ok'|'empty'|'error'|'rate_limited'  $status
      */

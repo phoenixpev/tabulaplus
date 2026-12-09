@@ -73,6 +73,15 @@ function getChartSlotNames(): Array<`chart-${string}`> {
         <template v-if="slots['ai-summary']" #ai-summary="slotProps">
             <slot name="ai-summary" v-bind="slotProps" />
         </template>
+        <template v-if="slots['ai-formatting-prompt']" #ai-formatting-prompt="slotProps">
+            <slot name="ai-formatting-prompt" v-bind="slotProps" />
+        </template>
+        <template v-if="slots['ai-formatting-preview']" #ai-formatting-preview="slotProps">
+            <slot name="ai-formatting-preview" v-bind="slotProps" />
+        </template>
+        <template v-if="slots['formatting-modal']" #formatting-modal="slotProps">
+            <slot name="formatting-modal" v-bind="slotProps" />
+        </template>
         <template v-if="slots.filters" #filters="slotProps">
             <slot name="filters" v-bind="slotProps" />
         </template>

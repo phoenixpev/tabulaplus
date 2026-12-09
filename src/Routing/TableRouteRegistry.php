@@ -19,6 +19,7 @@ use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Ai\AiConfig;
+use Tabula\Ai\ConditionalFormattingBridge;
 use Tabula\Exceptions\AmbiguousTableRouteException;
 use Tabula\Query\TablePrefill;
 use Tabula\Security\PolicyResolver;
@@ -43,6 +44,7 @@ final class TableRouteRegistry
 
     public function __construct(
         private readonly Router $router,
+        private readonly ?ConditionalFormattingBridge $formattingBridge = null,
     ) {}
 
     public function register(TableRouteDefinition $definition): void
@@ -180,6 +182,7 @@ final class TableRouteRegistry
                 'ai.query' => 'ai_query',
                 'ai.summarize' => 'ai_summarize',
                 'ai.import_assist' => 'ai_import_assist',
+                'ai.conditional_formatting' => 'ai_conditional_formatting',
                 'scoped.get' => 'scoped',
                 default => $capability,
             };
@@ -206,6 +209,7 @@ final class TableRouteRegistry
             'ai_query' => $aiUrls['ai_query'],
             'ai_summarize' => $aiUrls['ai_summarize'],
             'ai_import_assist' => $aiUrls['ai_import_assist'],
+            'ai_conditional_formatting' => $aiUrls['ai_conditional_formatting'],
         ];
     }
 
@@ -249,6 +253,7 @@ final class TableRouteRegistry
                 'ai.query' => 'ai_query',
                 'ai.summarize' => 'ai_summarize',
                 'ai.import_assist' => 'ai_import_assist',
+                'ai.conditional_formatting' => 'ai_conditional_formatting',
                 default => $short,
             };
 
@@ -277,13 +282,14 @@ final class TableRouteRegistry
             'ai_query' => $aiUrls['ai_query'],
             'ai_summarize' => $aiUrls['ai_summarize'],
             'ai_import_assist' => $aiUrls['ai_import_assist'],
+            'ai_conditional_formatting' => $aiUrls['ai_conditional_formatting'],
         ];
     }
 
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, string>  $urls
-     * @return array{ai_query: string|null, ai_summarize: string|null, ai_import_assist: string|null}
+     * @return array{ai_query: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_conditional_formatting: string|null}
      */
     private function resolveAiEndpointUrls(
         AbstractTable $table,
@@ -298,6 +304,7 @@ final class TableRouteRegistry
                 'ai_query' => null,
                 'ai_summarize' => null,
                 'ai_import_assist' => null,
+                'ai_conditional_formatting' => null,
             ];
         }
 
@@ -313,10 +320,19 @@ final class TableRouteRegistry
             && $aiConfig->allowsImportAssist()
             && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
 
+        $formattingBridge = $this->formattingBridge ?? new ConditionalFormattingBridge;
+        $canConditionalFormatting = isset($urls['ai_conditional_formatting'])
+            && $formattingBridge->isFeaturePresent()
+            && $formattingBridge->allowsConditionalFormatting($config)
+            && $formattingBridge->canManageConditionalFormatting($config, $request)
+            && $aiConfig->allowsConditionalFormatting()
+            && PolicyResolver::authorizeAi($aiConfig, 'conditional_formatting', $table, $config, $request);
+
         return [
             'ai_query' => $canQuery ? $urls['ai_query'] : null,
             'ai_summarize' => $canSummarize ? $urls['ai_summarize'] : null,
             'ai_import_assist' => $canImportAssist ? $urls['ai_import_assist'] : null,
+            'ai_conditional_formatting' => $canConditionalFormatting ? $urls['ai_conditional_formatting'] : null,
         ];
     }
 
