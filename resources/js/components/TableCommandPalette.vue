@@ -27,6 +27,7 @@ const emit = defineEmits<{
     'open-import': []
     'open-ai-query': [prompt?: string]
     'open-ai-summary': []
+    'open-ai-formatting': []
 }>()
 
 const plugin = useTabulaContext()
@@ -246,6 +247,16 @@ const allCommands = computed<CommandItem[]>(() => {
             label: 'Summarize current view with AI',
             keywords: 'ai summarize summary aggregates insights anomalies',
             execute: () => emit('open-ai-summary'),
+        })
+    }
+
+    if (props.table.ai?.canFormatRules.value) {
+        list.push({
+            id: 'ai:conditional-formatting',
+            category: 'AI',
+            label: 'Generate conditional formatting rules with AI',
+            keywords: 'ai conditional formatting highlight color style rules',
+            execute: () => emit('open-ai-formatting'),
         })
     }
 

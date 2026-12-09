@@ -16,6 +16,7 @@ use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
 use Tabula\Actions\SelectionConfig;
 use Tabula\Ai\AiConfig;
+use Tabula\Ai\ConditionalFormattingBridge;
 use Tabula\Broadcasting\TableBroadcastHelper;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
@@ -69,6 +70,7 @@ final class TablePayloadSerializer
         private readonly ?PreferenceManager $preferenceManager = null,
         private readonly ?SubTableScopeToken $scopeTokens = null,
         private readonly ?RowLockManager $rowLocks = null,
+        private readonly ?ConditionalFormattingBridge $formattingBridge = null,
     ) {}
 
     public static function flushRequestCache(?Request $request = null): void
@@ -533,6 +535,7 @@ final class TablePayloadSerializer
                     'ai_query' => false,
                     'ai_summarize' => false,
                     'ai_import_assist' => false,
+                    'ai_conditional_formatting' => false,
                 ]);
             }
 
@@ -700,6 +703,7 @@ final class TablePayloadSerializer
             'ai_query' => null,
             'ai_summarize' => null,
             'ai_import_assist' => null,
+            'ai_conditional_formatting' => null,
         ];
 
         return $payload;
@@ -930,21 +934,33 @@ final class TablePayloadSerializer
         $aiQueryEnabled = false;
         $aiSummarizeEnabled = false;
         $aiImportAssistEnabled = false;
+        $aiConditionalFormattingEnabled = false;
         $aiSchema = null;
+
+        $formattingBridge = $this->formattingBridge ?? new ConditionalFormattingBridge;
+        $conditionalFormattingEnabled = $formattingBridge->isFeaturePresent()
+            && $formattingBridge->allowsConditionalFormatting($config);
 
         if ($aiConfig instanceof AiConfig) {
             $aiQueryEnabled = $aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
             $aiSummarizeEnabled = $aiConfig->allowsSummarize() && PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request);
             $aiImportAssistEnabled = $importsEnabled && $aiConfig->allowsImportAssist() && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
+            $aiConditionalFormattingEnabled = $conditionalFormattingEnabled
+                && $formattingBridge->canManageConditionalFormatting($config, $request)
+                && $aiConfig->allowsConditionalFormatting()
+                && PolicyResolver::authorizeAi($aiConfig, 'conditional_formatting', $table, $config, $request);
 
-            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled) {
+            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled || $aiConditionalFormattingEnabled) {
                 $aiSchema = [
                     'query' => $aiQueryEnabled,
                     'summarize' => $aiSummarizeEnabled,
                     'import_assist' => $aiImportAssistEnabled,
+                    'conditional_formatting' => $aiConditionalFormattingEnabled,
                     'max_prompt_length' => $aiConfig->getMaxPromptLength(),
                     'merge_mode' => $aiConfig->getMergeMode(),
+                    'formatting_merge_mode' => $aiConfig->getFormattingMergeMode(),
                     'example_prompts' => $aiConfig->getExamplePrompts(),
+                    'formatting_example_prompts' => $aiConditionalFormattingEnabled ? $aiConfig->getFormattingExamplePrompts() : [],
                     'allow_row_sample' => $aiConfig->allowsRowSample(),
                 ];
             }
@@ -1068,6 +1084,7 @@ final class TablePayloadSerializer
                 'ai_query' => $aiQueryEnabled,
                 'ai_summarize' => $aiSummarizeEnabled,
                 'ai_import_assist' => $aiImportAssistEnabled,
+                'ai_conditional_formatting' => $aiConditionalFormattingEnabled,
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',

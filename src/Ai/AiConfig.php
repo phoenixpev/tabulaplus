@@ -24,6 +24,8 @@ class AiConfig
 
     protected bool $importAssist = false;
 
+    protected bool $conditionalFormatting = false;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -33,6 +35,8 @@ class AiConfig
     protected bool|Closure|null $authorizeSummarize = null;
 
     protected bool|Closure|null $authorizeImportAssist = null;
+
+    protected bool|Closure|null $authorizeConditionalFormatting = null;
 
     protected ?string $throttle = null;
 
@@ -72,8 +76,13 @@ class AiConfig
 
     protected string $mergeMode = 'merge';
 
+    protected string $formattingMergeMode = 'merge';
+
     /** @var list<string> */
     protected array $examplePrompts = [];
+
+    /** @var list<string> */
+    protected array $formattingExamplePrompts = [];
 
     protected ?string $systemContext = null;
 
@@ -150,6 +159,13 @@ class AiConfig
         return $this;
     }
 
+    public function conditionalFormatting(bool $enabled = true): static
+    {
+        $this->conditionalFormatting = $enabled;
+
+        return $this;
+    }
+
     public function authorize(bool|Closure $callback): static
     {
         $this->authorize = $callback;
@@ -175,6 +191,13 @@ class AiConfig
     public function authorizeImportAssist(bool|Closure $callback): static
     {
         $this->authorizeImportAssist = $callback;
+
+        return $this;
+    }
+
+    public function authorizeConditionalFormatting(bool|Closure $callback): static
+    {
+        $this->authorizeConditionalFormatting = $callback;
 
         return $this;
     }
@@ -303,31 +326,39 @@ class AiConfig
     }
 
     /**
+     * Default merge strategy for AI-authored formatting rules: 'merge' (append) or 'replace'.
+     */
+    public function formattingMergeMode(string $mode = 'merge'): static
+    {
+        $normalized = strtolower(trim($mode));
+
+        if (! in_array($normalized, ['merge', 'replace'], true)) {
+            throw new InvalidArgumentException("Invalid AI formattingMergeMode [{$mode}]. Expected 'merge' or 'replace'.");
+        }
+
+        $this->formattingMergeMode = $normalized;
+
+        return $this;
+    }
+
+    /**
      * @param  list<string>  $prompts
      */
     public function examplePrompts(array $prompts): static
     {
-        $sanitized = [];
+        $this->examplePrompts = $this->sanitizePromptList($prompts);
 
-        foreach ($prompts as $prompt) {
-            if (! is_scalar($prompt)) {
-                continue;
-            }
+        return $this;
+    }
 
-            $clean = trim((string) preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string) $prompt));
-
-            if ($clean === '') {
-                continue;
-            }
-
-            $sanitized[] = mb_substr($clean, 0, 120);
-
-            if (count($sanitized) >= 6) {
-                break;
-            }
-        }
-
-        $this->examplePrompts = $sanitized;
+    /**
+     * Up to 6 sanitized example prompts shown in the AI formatting prompt strip (max 120 chars each).
+     *
+     * @param  list<string>  $prompts
+     */
+    public function formattingExamplePrompts(array $prompts): static
+    {
+        $this->formattingExamplePrompts = $this->sanitizePromptList($prompts);
 
         return $this;
     }
@@ -366,12 +397,18 @@ class AiConfig
         return $this->importAssist;
     }
 
+    public function allowsConditionalFormatting(): bool
+    {
+        return $this->conditionalFormatting;
+    }
+
     public function isCapabilityEnabled(string $capability): bool
     {
         return match ($capability) {
             'query' => $this->query,
             'summarize' => $this->summarize,
             'import_assist' => $this->importAssist,
+            'conditional_formatting' => $this->conditionalFormatting,
             default => false,
         };
     }
@@ -496,12 +533,25 @@ class AiConfig
         return $this->mergeMode;
     }
 
+    public function getFormattingMergeMode(): string
+    {
+        return $this->formattingMergeMode;
+    }
+
     /**
      * @return list<string>
      */
     public function getExamplePrompts(): array
     {
         return $this->examplePrompts;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getFormattingExamplePrompts(): array
+    {
+        return $this->formattingExamplePrompts;
     }
 
     public function getSystemContext(): ?string
@@ -515,8 +565,38 @@ class AiConfig
             'query' => $this->authorizeQuery,
             'summarize' => $this->authorizeSummarize,
             'import_assist' => $this->authorizeImportAssist,
+            'conditional_formatting' => $this->authorizeConditionalFormatting,
             default => null,
         };
+    }
+
+    /**
+     * @param  list<string>  $prompts
+     * @return list<string>
+     */
+    private function sanitizePromptList(array $prompts): array
+    {
+        $sanitized = [];
+
+        foreach ($prompts as $prompt) {
+            if (! is_scalar($prompt)) {
+                continue;
+            }
+
+            $clean = trim((string) preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string) $prompt));
+
+            if ($clean === '') {
+                continue;
+            }
+
+            $sanitized[] = mb_substr($clean, 0, 120);
+
+            if (count($sanitized) >= 6) {
+                break;
+            }
+        }
+
+        return $sanitized;
     }
 
     private function evaluateAuthCallback(bool|Closure $callback, Request $request): bool

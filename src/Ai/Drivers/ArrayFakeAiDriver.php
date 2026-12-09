@@ -7,6 +7,8 @@ namespace Tabula\Ai\Drivers;
 use Closure;
 use PHPUnit\Framework\Assert;
 use RuntimeException;
+use Tabula\Ai\DTO\AiFormattingDriverResponse;
+use Tabula\Ai\DTO\AiFormattingRequest;
 use Tabula\Ai\DTO\AiImportAssistDriverResponse;
 use Tabula\Ai\DTO\AiImportAssistRequest;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
@@ -15,19 +17,21 @@ use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
-use Tabula\Contracts\TableAiDriver;
+use Tabula\Contracts\ConditionalFormattingAiDriver;
 use Throwable;
 
 /**
  * Deterministic in-memory test double for TableAiDriver with fluent stubbing, request recording, and privacy assertions.
  */
-final class ArrayFakeAiDriver implements TableAiDriver
+final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver
 {
     private AiQueryDriverResponse|Closure|null $queryResponder = null;
 
     private AiSummaryDriverResponse|Closure|null $summaryResponder = null;
 
     private AiImportAssistDriverResponse|Closure|null $importAssistResponder = null;
+
+    private AiFormattingDriverResponse|Closure|null $formattingResponder = null;
 
     private ?Throwable $globalFailure = null;
 
@@ -42,6 +46,9 @@ final class ArrayFakeAiDriver implements TableAiDriver
 
     /** @var list<AiImportAssistRequest> */
     private array $recordedImportAssists = [];
+
+    /** @var list<AiFormattingRequest> */
+    private array $recordedFormattings = [];
 
     /**
      * @param  AiQueryDriverResponse|Closure(AiQueryRequest): (AiQueryDriverResponse|array<string, mixed>)|array<string, mixed>  $response
@@ -100,6 +107,25 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this;
     }
 
+    /**
+     * @param  AiFormattingDriverResponse|Closure(AiFormattingRequest): (AiFormattingDriverResponse|array<string, mixed>)|array<string, mixed>  $response
+     */
+    public function respondWithFormatting(AiFormattingDriverResponse|Closure|array $response): self
+    {
+        unset($this->capabilityFailures['conditional_formatting']);
+        $this->globalFailure = null;
+
+        if ($response instanceof AiFormattingDriverResponse || $response instanceof Closure) {
+            $this->formattingResponder = $response;
+
+            return $this;
+        }
+
+        $this->formattingResponder = $this->normalizeFormattingResponse($response);
+
+        return $this;
+    }
+
     public function failWith(Throwable|string $exception, ?string $capability = null): self
     {
         $throwable = is_string($exception) ? new RuntimeException($exception) : $exception;
@@ -120,11 +146,13 @@ final class ArrayFakeAiDriver implements TableAiDriver
         $this->queryResponder = null;
         $this->summaryResponder = null;
         $this->importAssistResponder = null;
+        $this->formattingResponder = null;
         $this->globalFailure = null;
         $this->capabilityFailures = [];
         $this->recordedQueries = [];
         $this->recordedSummaries = [];
         $this->recordedImportAssists = [];
+        $this->recordedFormattings = [];
 
         return $this;
     }
@@ -196,6 +224,30 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return new AiImportAssistDriverResponse(suggestions: []);
     }
 
+    public function proposeFormattingRules(AiFormattingRequest $request): AiFormattingDriverResponse
+    {
+        $this->recordedFormattings[] = $request;
+        $this->throwIfFailing('conditional_formatting');
+
+        if ($this->formattingResponder instanceof Closure) {
+            $result = ($this->formattingResponder)($request);
+
+            return $result instanceof AiFormattingDriverResponse
+                ? $result
+                : $this->normalizeFormattingResponse(is_array($result) ? $result : []);
+        }
+
+        if ($this->formattingResponder instanceof AiFormattingDriverResponse) {
+            return $this->formattingResponder;
+        }
+
+        return new AiFormattingDriverResponse(
+            proposedRules: [],
+            explanation: 'No formatting proposal configured.',
+            confidence: 0.0,
+        );
+    }
+
     /**
      * @return list<AiQueryRequest>
      */
@@ -220,6 +272,14 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this->recordedImportAssists;
     }
 
+    /**
+     * @return list<AiFormattingRequest>
+     */
+    public function recordedFormattingRequests(): array
+    {
+        return $this->recordedFormattings;
+    }
+
     public function lastQueryRequest(): ?AiQueryRequest
     {
         return $this->recordedQueries === [] ? null : $this->recordedQueries[array_key_last($this->recordedQueries)];
@@ -233,6 +293,36 @@ final class ArrayFakeAiDriver implements TableAiDriver
     public function lastImportAssistRequest(): ?AiImportAssistRequest
     {
         return $this->recordedImportAssists === [] ? null : $this->recordedImportAssists[array_key_last($this->recordedImportAssists)];
+    }
+
+    public function lastFormattingRequest(): ?AiFormattingRequest
+    {
+        return $this->recordedFormattings === [] ? null : $this->recordedFormattings[array_key_last($this->recordedFormattings)];
+    }
+
+    public function assertFormattingColumnExcluded(string $columnKey): self
+    {
+        Assert::assertNotEmpty($this->recordedFormattings, 'Expected at least one AI formatting request to be recorded.');
+
+        foreach ($this->recordedFormattings as $req) {
+            foreach ($req->schema->fields as $field) {
+                Assert::assertNotSame($columnKey, $field['key'] ?? null, "Column [{$columnKey}] must be excluded from AI formatting schema.");
+            }
+
+            $outputSchema = $req->schema->toOutputJsonSchema($req->maxProposedRules);
+            $ruleProps = $outputSchema['properties']['proposed_rules']['items']['properties'] ?? [];
+            $targetEnum = $ruleProps['target_column']['enum'] ?? [];
+
+            if (is_array($targetEnum)) {
+                Assert::assertNotContains($columnKey, $targetEnum, "Column [{$columnKey}] must be excluded from formatting output target_column enum.");
+            }
+
+            foreach ($req->existingRules as $existing) {
+                Assert::assertNotSame($columnKey, $existing['target_column'] ?? null, "Column [{$columnKey}] must be excluded from existing formatting rule summaries.");
+            }
+        }
+
+        return $this;
     }
 
     public function assertNoRowDataSent(): self
@@ -410,6 +500,41 @@ final class ArrayFakeAiDriver implements TableAiDriver
             suggestions: $suggestions,
             normalizations: $normalizations,
             warnings: $warnings,
+            usage: $usage,
+            model: is_string($data['model'] ?? null) ? $data['model'] : null,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function normalizeFormattingResponse(array $data): AiFormattingDriverResponse
+    {
+        $rawRules = array_key_exists('proposed_rules', $data) && is_array($data['proposed_rules'])
+            ? $data['proposed_rules']
+            : (array_is_list($data) ? $data : []);
+
+        /** @var list<array<string, mixed>> $proposedRules */
+        $proposedRules = array_values(array_filter($rawRules, 'is_array'));
+
+        $explanation = is_string($data['explanation'] ?? null)
+            ? $data['explanation']
+            : 'Proposed conditional formatting rules.';
+
+        $confidence = is_numeric($data['confidence'] ?? null) ? (float) $data['confidence'] : 1.0;
+
+        /** @var list<string> $ambiguities */
+        $ambiguities = is_array($data['ambiguities'] ?? null)
+            ? array_values(array_map('strval', $data['ambiguities']))
+            : [];
+
+        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+
+        return new AiFormattingDriverResponse(
+            proposedRules: $proposedRules,
+            explanation: $explanation,
+            confidence: $confidence,
+            ambiguities: $ambiguities,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
         );
