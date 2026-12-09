@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
+use SplQueue;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
 use Tabula\Events\TableExportCompleted;
@@ -48,6 +49,7 @@ final class GenerateTableExportJob implements ShouldQueue
      * @param  list<string|int>  $excludedIds
      * @param  list<list<scalar|null>>  $metadataHeader
      * @param  list<string>  $deliveryRecipients
+     * @param  list<array<string, mixed>>  $formattingRules
      */
     public function __construct(
         public readonly string $exportId,
@@ -73,6 +75,7 @@ final class GenerateTableExportJob implements ShouldQueue
         public readonly ?string $mailableClass = null,
         public readonly ?string $notificationClass = null,
         public readonly ?ExportConfig $fallbackExportConfig = null,
+        public readonly array $formattingRules = [],
     ) {}
 
     public function handle(
@@ -117,6 +120,11 @@ final class GenerateTableExportJob implements ShouldQueue
                 strict: false,
             );
             $queryContext = ExportRunner::buildQueryContext($table, $config, $state, $request, $builder);
+            $isXlsx = strtolower($this->format) === 'xlsx';
+            $formattingContext = ($isXlsx && $this->formattingRules !== [])
+                ? ExportRunner::buildFormattingContext($table, $config, $builder, $state, $request, $this->formattingRules)
+                : null;
+            $formattingRowBuffer = $formattingContext !== null ? new SplQueue : null;
 
             $driverOptions = ExportRunner::buildXlsxDriverOptions(
                 table: $table,
@@ -127,7 +135,9 @@ final class GenerateTableExportJob implements ShouldQueue
                 watermark: $this->watermark,
                 password: $this->password,
                 sanitizeFormulas: $this->sanitizeFormulas,
-                includeXlsxLookups: strtolower($this->format) === 'xlsx',
+                includeXlsxLookups: $isXlsx,
+                formattingContext: $formattingContext,
+                formattingRowBuffer: $formattingRowBuffer,
             );
 
             $driver = $exportManager->driver($this->format, $driverOptions);
@@ -157,6 +167,9 @@ final class GenerateTableExportJob implements ShouldQueue
                     request: $request,
                     chunkSize: $this->chunkSize,
                     onChunkProcessed: $onChunkProcessed,
+                    formattingContext: $formattingContext,
+                    formattingRowBuffer: $formattingRowBuffer,
+                    builder: $builder,
                 );
             } else {
                 $query = ExportRunner::buildEloquentExportQuery(
@@ -183,6 +196,9 @@ final class GenerateTableExportJob implements ShouldQueue
                     queryContext: $queryContext,
                     request: $request,
                     paginationMode: $config->getPaginationMode(),
+                    formattingContext: $formattingContext,
+                    formattingRowBuffer: $formattingRowBuffer,
+                    builder: $builder,
                 );
             }
 

@@ -36,6 +36,7 @@ use Tabula\Events\TableSensitiveValueRevealed;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exports\ExportValueExtractor;
 use Tabula\Filters\Filter;
+use Tabula\Formatting\ConditionalFormattingSanitizer;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Query\SqlSummaryCompiler;
 use Tabula\Query\TablePayloadSerializer;
@@ -1392,17 +1393,43 @@ final class TableSetController
         ]);
 
         if (self::hasPrototypePollutionKeys($request->all())) {
+            $protoInFormatting = is_array($request->input('formatting_rules'))
+                && self::hasPrototypePollutionKeys($request->input('formatting_rules'));
+
             throw ValidationException::withMessages([
-                'columns' => ['Invalid prototype key in preferences payload.'],
+                ($protoInFormatting ? 'formatting_rules' : 'columns') => ['Invalid prototype key in preferences payload.'],
             ]);
         }
 
         $visibleColumns = $this->visibleColumns($builder, $request);
+        $store = $this->resolvePreferenceManager()->resolveForTable($config);
+        $hasFormattingRules = array_key_exists('formatting_rules', $request->all());
+
+        if ($hasFormattingRules) {
+            if (! $config->allowsConditionalFormatting() || ! $config->canManageConditionalFormatting($request)) {
+                return $this->unauthorizedResponse();
+            }
+
+            $validated['formatting_rules'] = ConditionalFormattingSanitizer::validateOrFail(
+                rawRules: $request->input('formatting_rules'),
+                config: $config,
+                visibleColumns: $visibleColumns,
+                builder: $builder,
+                errorPrefix: 'formatting_rules',
+                request: $request,
+            );
+        } elseif ($config->allowsConditionalFormatting()) {
+            $existingPrefs = $store->getPreferences($request, $table->name());
+
+            if ($existingPrefs !== null && $existingPrefs->formattingRules !== []) {
+                $reconciledExisting = $existingPrefs->reconcile($visibleColumns, $table, $config, $builder, $request);
+                $validated['formatting_rules'] = $reconciledExisting->formattingRules;
+            }
+        }
 
         $prefs = ColumnPreferences::fromArray($validated, $table->schemaVersion())
-            ->reconcile($visibleColumns, $table, $config);
+            ->reconcile($visibleColumns, $table, $config, $builder, $request);
 
-        $store = $this->resolvePreferenceManager()->resolveForTable($config);
         $store->savePreferences($request, $table->name(), $prefs);
 
         if ($config->usesResponseCache()) {
@@ -1411,12 +1438,18 @@ final class TableSetController
 
         $dynamic = $prefs->toDynamicArray($config, $config->getDefaultPerPage());
 
-        return response()->json([
+        $response = [
             'ok' => true,
             'columns' => $dynamic['columns'],
             'density' => $dynamic['density'],
             'per_page' => $dynamic['per_page'],
-        ]);
+        ];
+
+        if ($config->allowsConditionalFormatting()) {
+            $response['formatting_rules'] = $dynamic['formatting_rules'] ?? [];
+        }
+
+        return response()->json($response);
     }
 
     /**
@@ -1443,12 +1476,18 @@ final class TableSetController
         $defaults = ColumnPreferences::defaults($visibleColumns, $config, $table->schemaVersion());
         $dynamic = $defaults->toDynamicArray($config, $config->getDefaultPerPage());
 
-        return response()->json([
+        $response = [
             'ok' => true,
             'columns' => $dynamic['columns'],
             'density' => $dynamic['density'],
             'per_page' => $dynamic['per_page'],
-        ]);
+        ];
+
+        if ($config->allowsConditionalFormatting()) {
+            $response['formatting_rules'] = [];
+        }
+
+        return response()->json($response);
     }
 
     /**
@@ -1496,8 +1535,11 @@ final class TableSetController
         $this->validateViewStateNestedFields($request->all());
 
         if (self::hasPrototypePollutionKeys($validated['state']) || self::hasPrototypePollutionKeys($request->all())) {
+            $protoInFormatting = is_array($validated['state']['formatting_rules'] ?? null)
+                && self::hasPrototypePollutionKeys($validated['state']['formatting_rules']);
+
             throw ValidationException::withMessages([
-                'state' => ['Invalid prototype key in view state payload.'],
+                ($protoInFormatting ? 'state.formatting_rules' : 'state') => ['Invalid prototype key in view state payload.'],
             ]);
         }
 
@@ -1512,6 +1554,23 @@ final class TableSetController
             return $this->unauthorizedResponse();
         }
 
+        $visibleColumns = $this->visibleColumns($builder, $request);
+
+        if (array_key_exists('formatting_rules', $validated['state'])) {
+            if (! $config->allowsConditionalFormatting() || ! $config->canManageConditionalFormatting($request)) {
+                return $this->unauthorizedResponse();
+            }
+
+            $validated['state']['formatting_rules'] = ConditionalFormattingSanitizer::validateOrFail(
+                rawRules: $validated['state']['formatting_rules'],
+                config: $config,
+                visibleColumns: $visibleColumns,
+                builder: $builder,
+                errorPrefix: 'state.formatting_rules',
+                request: $request,
+            );
+        }
+
         $maxViews = $this->maxViewsPerUserPerTable();
 
         if ($preferenceManager->countOwnedViews($store, $request, $table->name()) >= $maxViews) {
@@ -1520,7 +1579,6 @@ final class TableSetController
             ]);
         }
 
-        $visibleColumns = $this->visibleColumns($builder, $request);
         $visibleFilters = $this->visibleFilters($builder, $request);
         $sanitizedState = SavedViewData::sanitizeState($validated['state'], $config, $visibleColumns, $visibleFilters, $table, $request, $builder);
 
@@ -1603,8 +1661,11 @@ final class TableSetController
         $this->validateViewStateNestedFields($request->all());
 
         if ((array_key_exists('state', $validated) && self::hasPrototypePollutionKeys($validated['state'])) || self::hasPrototypePollutionKeys($request->all())) {
+            $protoInFormatting = is_array($validated['state']['formatting_rules'] ?? null)
+                && self::hasPrototypePollutionKeys($validated['state']['formatting_rules']);
+
             throw ValidationException::withMessages([
-                'state' => ['Invalid prototype key in view state payload.'],
+                ($protoInFormatting ? 'state.formatting_rules' : 'state') => ['Invalid prototype key in view state payload.'],
             ]);
         }
 
@@ -1637,6 +1698,32 @@ final class TableSetController
 
         $visibleColumns = $this->visibleColumns($builder, $request);
         $visibleFilters = $this->visibleFilters($builder, $request);
+
+        if (array_key_exists('state', $validated) && array_key_exists('formatting_rules', $validated['state'])) {
+            $existingSanitized = $existing->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters, $request, $builder);
+            $existingRules = $existingSanitized->state['formatting_rules'] ?? [];
+            $submittedRules = $validated['state']['formatting_rules'];
+
+            if (! $config->allowsConditionalFormatting()) {
+                if ($submittedRules !== []) {
+                    return $this->unauthorizedResponse();
+                }
+            } elseif (! $config->canManageConditionalFormatting($request)) {
+                if ($submittedRules !== $existingRules) {
+                    return $this->unauthorizedResponse();
+                }
+            } else {
+                $validated['state']['formatting_rules'] = ConditionalFormattingSanitizer::validateOrFail(
+                    rawRules: $submittedRules,
+                    config: $config,
+                    visibleColumns: $visibleColumns,
+                    builder: $builder,
+                    errorPrefix: 'state.formatting_rules',
+                    request: $request,
+                );
+            }
+        }
+
         $state = array_key_exists('state', $validated)
             ? SavedViewData::sanitizeState($validated['state'], $config, $visibleColumns, $visibleFilters, $table, $request, $builder)
             : $existing->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters, $request, $builder)->state;
@@ -1811,6 +1898,11 @@ final class TableSetController
         $visibleColumns = $this->visibleColumns($builder, $request);
         $visibleFilters = $this->visibleFilters($builder, $request);
         $migratedSource = $source->migrateAndSanitize($table, $config, $visibleColumns, $visibleFilters, $request, $builder);
+        $clonedState = $migratedSource->state;
+
+        if (! $config->allowsConditionalFormatting() || ! $config->canManageConditionalFormatting($request)) {
+            unset($clonedState['formatting_rules']);
+        }
 
         $customName = isset($validated['name']) && is_string($validated['name']) ? trim($validated['name']) : '';
         $newName = $customName !== ''
@@ -1827,7 +1919,7 @@ final class TableSetController
             isPinned: false,
             isDefault: false,
             canEdit: true,
-            state: $migratedSource->state,
+            state: $clonedState,
             schemaVersion: $table->schemaVersion(),
         );
 
@@ -1943,13 +2035,27 @@ final class TableSetController
         $this->validateViewStateNestedFields($request->all());
 
         if (self::hasPrototypePollutionKeys($validated['state']) || self::hasPrototypePollutionKeys($request->all())) {
+            $protoInFormatting = is_array($validated['state']['formatting_rules'] ?? null)
+                && self::hasPrototypePollutionKeys($validated['state']['formatting_rules']);
+
             throw ValidationException::withMessages([
-                'state' => ['Invalid prototype key in snapshot state payload.'],
+                ($protoInFormatting ? 'state.formatting_rules' : 'state') => ['Invalid prototype key in snapshot state payload.'],
             ]);
         }
 
         $visibleColumns = $this->visibleColumns($builder, $request);
         $visibleFilters = $this->visibleFilters($builder, $request);
+
+        if ($config->allowsConditionalFormatting() && array_key_exists('formatting_rules', $validated['state'])) {
+            $validated['state']['formatting_rules'] = ConditionalFormattingSanitizer::validateOrFail(
+                rawRules: $validated['state']['formatting_rules'],
+                config: $config,
+                visibleColumns: $visibleColumns,
+                builder: $builder,
+                errorPrefix: 'state.formatting_rules',
+                request: $request,
+            );
+        }
 
         $sanitized = SavedViewData::sanitizeState($validated['state'], $config, $visibleColumns, $visibleFilters, $table, $request, $builder);
 

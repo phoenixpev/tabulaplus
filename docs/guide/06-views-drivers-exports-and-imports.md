@@ -25,6 +25,7 @@ Publish the config file via `php artisan vendor:publish --tag=tabula-config`:
 | `tabula.locking.*` | `default_ttl_seconds: 60`, `default_heartbeat_seconds: 20` | Presence row lock lease timings |
 | `tabula.localization.*` | `rtl_locales: ['ar', 'he', 'fa', 'ur']`, `timezone_resolver: null` | Auto RTL list and app-wide timezone callback |
 | `tabula.charts.max_buckets` | `60` | Safety bucket limit per chart series |
+| `tabula.formatting.*` | `enabled: false`, `max_rules_per_view: 20`, `max_condition_depth: 2`, `max_predicates_per_rule: 10`, `max_in_values: 50` | Global defaults and complexity caps for user-configurable conditional formatting rules |
 | `tabula.actions.allowed_artisan_commands` | `null` | Global allowlist for `ArtisanAction` |
 | `tabula.cache.*` | `prefix: 'tabula:cache'`, `default_ttl_seconds: 60` | Default cache store & TTL for `TableConfig::cache()` |
 | `tabula.theme` | `'default'` | Default UI theme (`'default'`, `'minimal'`, or custom registered theme) |
@@ -96,7 +97,7 @@ $config
 - Users create/update/delete personal views up to `max_views_per_user_per_table` (`25` by default).
 - Admins (where `manageLockedViews` returns `true`) can share views (`is_shared: true`), restrict visibility (`visible_to_roles`, `shared_with_users`, `shared_with_teams`), or lock them (`is_locked: true`).
 - Non-owners viewing a shared/locked view can trigger `duplicate_view` (`POST {uri}/set`) to fork an editable personal copy.
-- **Schema evolution:** Bump `schemaVersion()` on `AbstractTable` and override `migrateSavedState(array $state, int $fromVersion): array`; `SavedViewData::migrateAndSanitize()` and `ColumnPreferences::reconcile()` upgrade older saved views and user preferences, pruning deleted or unauthorized columns, sorts, pinnable keys, filters, and per-page options while preserving newly added columns.
+- **Schema evolution:** Bump `schemaVersion()` on `AbstractTable` and override `migrateSavedState(array $state, int $fromVersion): array`; `SavedViewData::migrateAndSanitize()` and `ColumnPreferences::reconcile()` upgrade older saved views and user preferences, pruning deleted or unauthorized columns, sorts, pinnable keys, filters, and per-page options while preserving newly added columns. When conditional formatting is enabled, `PresetView::formattingRules()`, `SavedViewData`, `ColumnPreferences`, and `ShareableSnapshot` persist and re-sanitize `formatting_rules` per viewer without additional database migrations (see [User-Configurable Conditional Formatting Rules](07-details-view-modes-and-power-ux.md#user-configurable-conditional-formatting-rules)).
 
 ### 3. Shareable Snapshots (`ShareableSnapshot`)
 
@@ -160,6 +161,7 @@ public function export(): ?ExportConfig
 ```
 
 - **Sync vs Queued:** `ExecutionMode::Auto` streams immediately below `queueThreshold()`, or dispatches a background job that writes to `tabula.exports.queue.disk` and serves a time-limited signed URL (`GET {uri}/export/{exportId}/download`), firing `TableExportRequested`, `TableExportCompleted` / `TableExportFailed`, and `TableExportDownloaded`.
+- **Optional XLSX conditional formatting styling:** When both `$config->allowConditionalFormatting(allowExportStyling: true)` and a matching active rule set are present, `ExportRunner` passes an `ExportFormattingContext` to `OpenSpoutXlsxDriver` and maps winning row/cell styles via `ExportStylePalette` (while `CsvExportDriver` ignores styling and `MaskedTextCell` columns remain strictly excluded).
 - **Custom format drivers:** Register via `Tabula::extendExportDriver('json', fn () => new JsonExportDriver)`.
 - **Scheduled recurring exports:** Declare `ScheduledExport::make('daily_orders', OrdersTable::class)->dailyAt('06:00')->timezone('UTC')->format('xlsx')->store('s3', 'reports')->mail(['ops@example.com'])` in `config('tabula.exports.schedules')` and schedule `php artisan tabula:run-scheduled-exports` every minute in Laravel's scheduler.
 

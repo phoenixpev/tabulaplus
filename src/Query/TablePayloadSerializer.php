@@ -37,6 +37,7 @@ use Tabula\Filters\Filter;
 use Tabula\Filters\FilterPreset;
 use Tabula\Filters\QueryBuilderFilter;
 use Tabula\Filters\SelectFilter;
+use Tabula\Formatting\ConditionalFormattingFieldResolver;
 use Tabula\Grouping\RowGroup;
 use Tabula\Routing\SubTableScopeToken;
 use Tabula\Routing\TableRouteRegistry;
@@ -253,6 +254,9 @@ final class TablePayloadSerializer
             $colSig,
             $filterSig,
             $asyncFilterHash,
+            $config->allowsConditionalFormatting()
+                ? ($config->canManageConditionalFormatting($request) ? 'cf1' : 'cf0')
+                : 'cf-',
         ]);
 
         $bucket = self::$schemaCache[$request] ?? [];
@@ -477,6 +481,7 @@ final class TablePayloadSerializer
             $schema['locking'] = null;
             $schema['broadcast'] = null;
             $schema['command_palette'] = false;
+            $schema['conditional_formatting'] = null;
 
             if (is_array($schema['row_component'] ?? null)) {
                 $schema['row_component']['interactions'] = [];
@@ -523,6 +528,7 @@ final class TablePayloadSerializer
                     'batch_cell_editing' => false,
                     'context_menu' => false,
                     'command_palette' => false,
+                    'conditional_formatting' => false,
                     'exports' => false,
                     'imports' => false,
                     'reorderable' => false,
@@ -675,6 +681,10 @@ final class TablePayloadSerializer
                 }
 
                 $payload['dynamic']['preferences']['columns'] = $cols;
+            }
+
+            if (is_array($payload['dynamic']['preferences'] ?? null)) {
+                unset($payload['dynamic']['preferences']['formatting_rules']);
             }
         }
 
@@ -1033,6 +1043,7 @@ final class TablePayloadSerializer
                 'printable' => $config->isPrintable(),
                 'reorderable' => $config->isReorderable() && PolicyResolver::authorizeReorder($table, $config, $request),
                 'shareable_snapshots' => $config->allowsShareableSnapshots(),
+                'conditional_formatting' => $config->allowsConditionalFormatting(),
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',
@@ -1087,6 +1098,17 @@ final class TablePayloadSerializer
             'preference_driver' => $effectivePreferenceDriver,
             'state_driver' => $config->getStateDriver(),
             'command_palette' => $config->allowsCommandPalette(),
+            'conditional_formatting' => $config->allowsConditionalFormatting()
+                ? $config->getConditionalFormattingConfig()->toSchemaArray(
+                    canManage: $config->canManageConditionalFormatting($request),
+                    fields: ConditionalFormattingFieldResolver::resolve(
+                        visibleColumns: $visibleColumns,
+                        builder: $builder,
+                        request: $request,
+                        allowColumnComparison: $config->allowsFormattingColumnComparison(),
+                    ),
+                )
+                : null,
         ];
     }
 
@@ -1229,7 +1251,7 @@ final class TablePayloadSerializer
         $store = $preferenceManager->resolveForTable($config);
         $storedPrefs = $store->getPreferences($request, $table->name());
         $effectivePrefs = ($storedPrefs ?? ColumnPreferences::defaults($visibleColumns, $config, $table->schemaVersion()))
-            ->reconcile($visibleColumns, $table, $config);
+            ->reconcile($visibleColumns, $table, $config, $builder, $request);
 
         $views = [];
 

@@ -41,6 +41,7 @@ const {
 const emit = defineEmits<{
     'open-export': []
     'open-import': []
+    'open-formatting': []
     'toggle-sidebar': []
 }>()
 
@@ -68,6 +69,7 @@ const exportIcon = computed(() => resolveIcon('arrowDownTray', plugin.icons))
 const importIcon = computed(() => resolveIcon('upload', plugin.icons))
 const printIcon = computed(() => resolveIcon('printer', plugin.icons))
 const commandIcon = computed(() => resolveIcon('command', plugin.icons))
+const formattingIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 
 const isMinimal = computed(() => isMinimalTheme(tableState.schema.value))
 
@@ -389,6 +391,23 @@ defineExpose({
                 </button>
 
                 <TableColumnCustomizer v-if="showCustomizer" :table="tableState" :ui="ui" />
+
+                <button
+                    v-if="tableState.schema.value.capabilities.conditional_formatting"
+                    type="button"
+                    data-tabula-formatting-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-formatting')"
+                >
+                    <component :is="formattingIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'formatting.trigger_label') }}</span>
+                    <span
+                        v-if="tableState.effectiveFormattingRules.value.length > 0"
+                        class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-tabula-accent/15 px-1 text-[10px] font-bold text-tabula-accent"
+                    >
+                        {{ tableState.effectiveFormattingRules.value.length }}
+                    </span>
+                </button>
 
                 <div
                     v-if="tableState.schema.value.view_modes.length > 1"

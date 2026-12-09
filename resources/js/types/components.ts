@@ -45,6 +45,7 @@ import type {
 } from './schema'
 import type { ActiveFilterChip, FilterValue, TableQueryState } from './state'
 import type { TableHttpClient, TableTransport } from './transport'
+import type { EvaluatedRowFormatting } from '../utils/conditionalFormatting'
 import type {
     ActionResult,
     BatchComponentInteractionItem,
@@ -52,6 +53,7 @@ import type {
     BulkActionBatchStatus,
     ComponentInteractionError,
     ComponentInteractionResponse,
+    ConditionalFormattingRule,
     CreateSnapshotResponse,
     FilterOptionsResponse,
     ImportPreviewResponse,
@@ -550,6 +552,16 @@ export interface UseServerTableReturn<
     autoFitColumn: (columnKey: string, widthPx?: number) => void
     savePreferences: () => Promise<void>
     resetPreferences: () => Promise<void>
+    formattingRules: ComputedRef<readonly ConditionalFormattingRule[]>
+    draftFormattingRules: Readonly<Ref<readonly ConditionalFormattingRule[] | null>>
+    effectiveFormattingRules: ComputedRef<readonly ConditionalFormattingRule[]>
+    evaluatedFormatting: ComputedRef<ReadonlyMap<string, EvaluatedRowFormatting>>
+    canEditFormattingRules: ComputedRef<boolean>
+    isSavingFormatting: Readonly<Ref<boolean>>
+    formattingError: Readonly<Ref<string | null>>
+    setDraftFormattingRules: (rules: readonly ConditionalFormattingRule[] | null) => void
+    saveFormattingRules: (rules: readonly ConditionalFormattingRule[]) => Promise<boolean>
+    preloadFormattingEvaluator: () => Promise<void>
     views: ComputedRef<readonly SavedViewSchema[]>
     activeViewId: Readonly<Ref<string | null>>
     isSavingView: ComputedRef<boolean>

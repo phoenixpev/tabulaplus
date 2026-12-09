@@ -56,6 +56,9 @@ const TableCommandPalette = defineAsyncComponent(() => import('@tabula/component
 const TableRealtimeBanner = defineAsyncComponent(() => import('@tabula/components/TableRealtimeBanner.vue'))
 const TableRowContextMenu = defineAsyncComponent(() => import('@tabula/components/TableRowContextMenu.vue'))
 const TableCompareRowsModal = defineAsyncComponent(() => import('@tabula/components/TableCompareRowsModal.vue'))
+const TableFormattingRulesModal = defineAsyncComponent(
+    () => import('@tabula/components/TableFormattingRulesModal.vue'),
+)
 
 const props = withDefaults(
     defineProps<{
@@ -115,6 +118,7 @@ const tableGridRef = useTemplateRef<{ scrollContainerEl: HTMLDivElement | null }
 const infiniteSentinelRef = useTemplateRef<HTMLDivElement>('infiniteSentinelEl')
 const isExportModalOpen = shallowRef(false)
 const isImportModalOpen = shallowRef(false)
+const isFormattingModalOpen = shallowRef(false)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
 const hasOpenedActionModal = shallowRef(
     tableState.pendingInteractionConfirm.value !== null ||
@@ -123,6 +127,8 @@ const hasOpenedActionModal = shallowRef(
 const hasOpenedManagedModal = shallowRef(tableState.managedModal.value !== null)
 const hasOpenedExport = shallowRef(false)
 const hasOpenedImport = shallowRef(false)
+const hasOpenedFormattingModal = shallowRef(false)
+const formattingInitialColumn = shallowRef<string | null>(null)
 const hasOpenedCommandPalette = shallowRef(false)
 const hasOpenedCompareModal = shallowRef(false)
 const hasOpenedContextMenu = shallowRef(false)
@@ -204,6 +210,29 @@ function openImportModal(): void {
     hasOpenedImport.value = true
     isImportModalOpen.value = true
 }
+
+function openFormattingModal(targetColumn: string | null = null): void {
+    if (tableState.schema.value.capabilities.conditional_formatting !== true) {
+        return
+    }
+    formattingInitialColumn.value = targetColumn
+    hasOpenedFormattingModal.value = true
+    isFormattingModalOpen.value = true
+}
+
+function closeFormattingModal(): void {
+    isFormattingModalOpen.value = false
+    formattingInitialColumn.value = null
+}
+
+watch(
+    () => tableState.schema.value.capabilities.conditional_formatting,
+    (enabled) => {
+        if (enabled !== true) {
+            closeFormattingModal()
+        }
+    },
+)
 
 watch(
     () => tableState.schema.value.filter_layout,
@@ -500,6 +529,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             :sidebar-open="isSidebarOpen"
             @open-export="openExportModal"
             @open-import="openImportModal"
+            @open-formatting="openFormattingModal()"
             @toggle-sidebar="isSidebarOpen = !isSidebarOpen"
         >
             <template v-if="slots.filters" #filters="slotProps">
@@ -655,6 +685,7 @@ function onRootKeydown(event: KeyboardEvent): void {
                     :max-height="props.maxHeight"
                     @row-click="onRowClick"
                     @row-contextmenu="onRowContextMenu"
+                    @open-formatting="openFormattingModal($event)"
                 >
                     <template v-for="slotName in cellSlotNames" #[slotName]="slotProps">
                         <slot :name="slotName" v-bind="slotProps" />
@@ -818,6 +849,18 @@ function onRootKeydown(event: KeyboardEvent): void {
             @close="tableState.closeCommandPalette()"
             @open-export="openExportModal()"
             @open-import="openImportModal()"
+            @open-formatting="openFormattingModal()"
+        />
+        <TableFormattingRulesModal
+            v-if="
+                tableState.schema.value.capabilities.conditional_formatting &&
+                hasOpenedFormattingModal
+            "
+            :table="tableState"
+            :open="isFormattingModalOpen"
+            :initial-target-column="formattingInitialColumn"
+            :ui="effectiveUi"
+            @close="closeFormattingModal"
         />
         <TableRowContextMenu
             v-if="hasOpenedContextMenu"
