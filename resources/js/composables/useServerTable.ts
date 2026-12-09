@@ -1594,6 +1594,20 @@ export function useServerTable<
         applyQueryState: applyAiStatePatch,
         getImportMapping: () => tableImport.importState.value.mapping,
         setImportMapping: tableImport.setImportMapping,
+        saveFormulaColumn: async (payload) => {
+            const setEndpoint = liveEndpoints.value.set
+            if (!setEndpoint) {
+                return false
+            }
+            await resolvedTransport.mutateSet(setEndpoint, payload, {
+                idempotencyKey: generateIdempotencyKey(),
+            })
+            await connection.refresh({
+                forceWriteConnection: true,
+                include: ['schema', 'rows', 'summaries'],
+            })
+            return true
+        },
         pluginTranslator: pluginContext.t,
         onError: options.onError,
     })

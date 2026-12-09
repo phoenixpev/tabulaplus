@@ -47,6 +47,8 @@ import type { ActiveFilterChip, FilterValue, TableQueryState } from './state'
 import type { TableHttpClient, TableTransport } from './transport'
 import type {
     ActionResult,
+    AiFormulaExistingDraft,
+    AiFormulaProposalResponse,
     AiImportAssistResponse,
     AiQueryProposalResponse,
     AiSummaryResponse,
@@ -57,10 +59,12 @@ import type {
     ComponentInteractionResponse,
     CreateSnapshotResponse,
     FilterOptionsResponse,
+    FormulaSaveSetPayload,
     ImportPreviewResponse,
     PaginationMeta,
     RowDetailPayload,
     RowLockInfo,
+    SaveFormulaProposalInput,
     SavedViewSchema,
     SavedViewStateSchema,
     SelectionDriftConflict,
@@ -211,6 +215,8 @@ export interface DataTableUiClasses {
     aiBar?: string | undefined
     aiProposal?: string | undefined
     aiSummaryDrawer?: string | undefined
+    aiFormulaPrompt?: string | undefined
+    aiFormulaModal?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -515,6 +521,7 @@ export interface UseTableAiOptions {
     applyQueryState: (patch: Partial<TableQueryState>) => void
     getImportMapping?: (() => Record<string, string>) | undefined
     setImportMapping?: ((mapping: Record<string, string>) => void) | undefined
+    saveFormulaColumn?: ((payload: FormulaSaveSetPayload) => Promise<boolean | void>) | undefined
     pluginTranslator?: TabulaTranslator | undefined
     onError?: ((error: Error) => void) | undefined
 }
@@ -523,6 +530,7 @@ export interface UseTableAiReturn {
     canQuery: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
+    canAuthorFormula: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse | null>>
@@ -539,6 +547,10 @@ export interface UseTableAiReturn {
     importAssist: Readonly<Ref<AiImportAssistResponse | null>>
     importAssistError: Readonly<Ref<string | null>>
     importAssistErrorDetail: Readonly<Ref<string | null>>
+    formulaStatus: Readonly<Ref<AiAsyncStatus>>
+    formulaProposal: Readonly<Ref<AiFormulaProposalResponse | null>>
+    formulaError: Readonly<Ref<string | null>>
+    formulaErrorDetail: Readonly<Ref<string | null>>
     setPrompt: (value: string) => void
     submitAiQuery: (
         prompt: string,
@@ -552,6 +564,12 @@ export interface UseTableAiReturn {
     clearAiSummary: () => void
     requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
     applyAiImportSuggestions: (minConfidence?: number) => Record<string, string>
+    authorFormula: (
+        prompt: string,
+        options?: { existingFormula?: AiFormulaExistingDraft | null | undefined },
+    ) => Promise<AiFormulaProposalResponse | null>
+    clearFormulaProposal: () => void
+    saveFormulaProposal: (payload: SaveFormulaProposalInput) => Promise<boolean>
     cancelAiRequests: () => void
 }
 

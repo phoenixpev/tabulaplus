@@ -6,6 +6,7 @@ namespace Tabula\Http\Controllers;
 
 use Closure;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Container\Container;
 use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -15,6 +16,7 @@ use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Ai\AiConfig;
+use Tabula\Ai\Formulas\AiFormulaBridge;
 use Tabula\Ai\TableAiService;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
@@ -34,6 +36,7 @@ final class TableAiController
     public function __construct(
         private readonly TableRouteRegistry $registry,
         private readonly TableAiService $aiService,
+        private readonly ?AiFormulaBridge $formulaBridge = null,
     ) {}
 
     public function query(Request $request): Response|Responsable
@@ -196,6 +199,78 @@ final class TableAiController
             );
 
             return response()->json($assist);
+        });
+    }
+
+    public function formula(Request $request): Response|Responsable
+    {
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->handleFormulaForTable($table, $request),
+            checkContract: true,
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleFormulaForTable(AbstractTable $table, Request $request): JsonResponse
+    {
+        return $this->executeAiAction($request, function () use ($table, $request): JsonResponse {
+            $config = $table->resolveConfig();
+            $aiConfig = $config->getAiConfig();
+
+            if (! $aiConfig instanceof AiConfig || ! $aiConfig->allowsFormulaColumns()) {
+                return $this->aiNotFoundResponse();
+            }
+
+            $bridge = $this->formulaBridge ?? Container::getInstance()->make(AiFormulaBridge::class);
+            $bridgeConfig = $bridge->resolveConfig($table, $config, $request);
+
+            if ($bridgeConfig === null) {
+                return $this->aiNotFoundResponse();
+            }
+
+            if (! $bridgeConfig->authorizedToManage || ! PolicyResolver::authorizeAi($aiConfig, 'formula_columns', $table, $config, $request)) {
+                return $this->aiUnauthorizedResponse();
+            }
+
+            $validator = Validator::make($request->all(), [
+                'prompt' => ['required', 'string'],
+                'state' => ['sometimes', 'array'],
+                'existing_formula' => ['nullable', 'array'],
+                'existing_formula.label' => ['sometimes', 'nullable', 'string', 'max:120'],
+                'existing_formula.expression' => ['sometimes', 'nullable', 'string', 'max:1024'],
+                'existing_formula.format' => ['sometimes', 'nullable', 'string', 'in:number,money,text,boolean,date'],
+                'existing_formula.decimals' => ['sometimes', 'nullable', 'integer', 'min:0', 'max:6'],
+                'existing_formula.currency_code' => ['sometimes', 'nullable', 'string', 'regex:/^[A-Z]{3}$/'],
+                'existing_formula.prefix' => ['sometimes', 'nullable', 'string', 'max:16'],
+                'existing_formula.suffix' => ['sometimes', 'nullable', 'string', 'max:16'],
+                'existing_formula.sql_sortable' => ['sometimes', 'boolean'],
+            ]);
+
+            if ($validator->fails()) {
+                throw new ValidationException($validator);
+            }
+
+            /** @var array<string, mixed> $validated */
+            $validated = $validator->validated();
+            /** @var array<string, mixed> $state */
+            $state = is_array($validated['state'] ?? null) ? $validated['state'] : [];
+            /** @var array<string, mixed>|null $existingFormula */
+            $existingFormula = is_array($validated['existing_formula'] ?? null) ? $validated['existing_formula'] : null;
+
+            $proposal = $this->aiService->authorFormula(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                request: $request,
+                rawPrompt: (string) $validated['prompt'],
+                rawState: $state,
+                rawExistingFormula: $existingFormula,
+            );
+
+            return response()->json($proposal->toArray());
         });
     }
 
