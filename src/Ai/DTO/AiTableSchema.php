@@ -19,8 +19,12 @@ final readonly class AiTableSchema
      * @param  list<array{key: string, label: string}>  $tabs
      * @param  list<array{key: string, label: string}>  $filterPresets
      * @param  list<array{key: string, label: string}>  $groupByOptions
-     * @param  list<array{key: string, label: string}>  $viewModes
+     * @param  list<array<string, mixed>>  $viewModes
      * @param  list<int>  $perPageOptions
+     * @param  array<string, mixed>|null  $exportPrefillSchema
+     * @param  array<string, mixed>|null  $schedulePrefillSchema
+     * @param  array<string, mixed>|null  $alertPrefillSchema
+     * @param  array<string, array<string, array<string, mixed>>>  $viewOptionSchemas
      */
     public function __construct(
         public string $tableName,
@@ -41,6 +45,11 @@ final readonly class AiTableSchema
         public array $viewModes,
         public array $perPageOptions,
         public ?string $systemContext = null,
+        public ?array $exportPrefillSchema = null,
+        public ?array $schedulePrefillSchema = null,
+        public ?array $alertPrefillSchema = null,
+        public bool $viewNavigationEnabled = false,
+        public array $viewOptionSchemas = [],
     ) {}
 
     /**
@@ -48,7 +57,7 @@ final readonly class AiTableSchema
      */
     public function toArray(): array
     {
-        return [
+        $data = [
             'table_name' => $this->tableName,
             'schema_hash' => $this->schemaHash,
             'locale' => $this->locale,
@@ -68,6 +77,28 @@ final readonly class AiTableSchema
             'per_page_options' => $this->perPageOptions,
             'system_context' => $this->systemContext,
         ];
+
+        if ($this->exportPrefillSchema !== null) {
+            $data['export_prefill'] = $this->exportPrefillSchema;
+        }
+
+        if ($this->schedulePrefillSchema !== null) {
+            $data['schedule_prefill'] = $this->schedulePrefillSchema;
+        }
+
+        if ($this->alertPrefillSchema !== null) {
+            $data['alert_prefill'] = $this->alertPrefillSchema;
+        }
+
+        if ($this->viewNavigationEnabled) {
+            $data['view_navigation_enabled'] = true;
+
+            if ($this->viewOptionSchemas !== []) {
+                $data['view_option_schemas'] = $this->viewOptionSchemas;
+            }
+        }
+
+        return $data;
     }
 
     /**
@@ -77,38 +108,324 @@ final readonly class AiTableSchema
      */
     public function toOutputJsonSchema(): array
     {
-        $proposedStateProps = $this->buildStatePatchProperties(includeDateWindow: true);
+        $proposedStateProps = $this->buildStatePatchProperties(
+            includeDateWindow: true,
+            includeViewNavigation: $this->viewNavigationEnabled,
+        );
+
+        $rootProperties = [
+            'explanation' => [
+                'type' => 'string',
+                'maxLength' => 500,
+            ],
+            'proposed_state' => [
+                'type' => 'object',
+                'description' => 'Target table state patch implementing every filter, sort, search, tab, group_by, mode, or per_page mentioned in explanation; in merge mode, include only fields requested by the user.',
+                'additionalProperties' => false,
+                'properties' => $proposedStateProps === [] ? new stdClass : $proposedStateProps,
+            ],
+            'confidence' => [
+                'type' => 'number',
+                'minimum' => 0,
+                'maximum' => 1,
+            ],
+            'ambiguities' => [
+                'type' => 'array',
+                'items' => [
+                    'type' => 'string',
+                    'maxLength' => 240,
+                ],
+            ],
+        ];
+
+        $prefillBranches = $this->buildPrefillOutputBranches();
+
+        if ($prefillBranches !== []) {
+            $rootProperties['prefill'] = [
+                'description' => 'Optional workflow pre-fill when the user asks to export data, schedule a recurring report, or create a threshold alert. Set to null for ordinary filter/sort queries. Never invent formats, columns, metrics, operators, cron expressions, or disallowed recipients.',
+                'oneOf' => [
+                    ['type' => 'null'],
+                    ...$prefillBranches,
+                ],
+            ];
+        }
 
         return [
             '$schema' => 'https://json-schema.org/draft/2020-12/schema',
             'type' => 'object',
             'additionalProperties' => false,
             'required' => ['explanation', 'proposed_state', 'confidence', 'ambiguities'],
-            'properties' => [
-                'explanation' => [
+            'properties' => $rootProperties,
+        ];
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function buildPrefillOutputBranches(): array
+    {
+        $branches = [];
+
+        if ($this->exportPrefillSchema !== null) {
+            $branch = $this->buildExportBranchSchema($this->exportPrefillSchema);
+
+            if ($branch !== null) {
+                $branches[] = $branch;
+            }
+        }
+
+        if ($this->schedulePrefillSchema !== null) {
+            $branch = $this->buildScheduleBranchSchema($this->schedulePrefillSchema);
+
+            if ($branch !== null) {
+                $branches[] = $branch;
+            }
+        }
+
+        if ($this->alertPrefillSchema !== null) {
+            $branch = $this->buildAlertBranchSchema($this->alertPrefillSchema);
+
+            if ($branch !== null) {
+                $branches[] = $branch;
+            }
+        }
+
+        return $branches;
+    }
+
+    /**
+     * @param  array<string, mixed>  $schema
+     * @return array<string, mixed>|null
+     */
+    private function buildExportBranchSchema(array $schema): ?array
+    {
+        $formatKeys = $this->extractSchemaKeys($schema['formats'] ?? null);
+
+        if ($formatKeys === []) {
+            return null;
+        }
+
+        $allowScope = (bool) ($schema['allow_scope_selection'] ?? true);
+        $allowColumns = (bool) ($schema['allow_column_selection'] ?? false);
+        $columnKeys = $this->extractSchemaKeys($schema['columns'] ?? null);
+        $layoutKeys = $this->extractSchemaKeys($schema['xlsx_layouts'] ?? null);
+
+        $props = [
+            'kind' => ['const' => 'export'],
+            'format' => ['type' => 'string', 'enum' => $formatKeys],
+            'scope' => ['type' => 'string', 'enum' => $allowScope ? ['filtered', 'selected', 'page'] : ['filtered']],
+        ];
+
+        if ($allowColumns && $columnKeys !== []) {
+            $props['columns'] = [
+                'type' => 'array',
+                'items' => [
                     'type' => 'string',
-                    'maxLength' => 500,
+                    'enum' => $columnKeys,
                 ],
-                'proposed_state' => [
-                    'type' => 'object',
-                    'description' => 'Target table state patch implementing every filter, sort, search, tab, group_by, mode, or per_page mentioned in explanation; in merge mode, include only fields requested by the user.',
-                    'additionalProperties' => false,
-                    'properties' => $proposedStateProps === [] ? new stdClass : $proposedStateProps,
+            ];
+        }
+
+        if (in_array('xlsx', $formatKeys, true) && $layoutKeys !== []) {
+            $props['xlsx_layout'] = [
+                'type' => ['string', 'null'],
+                'description' => "XLSX multi-select / child-sheet layout. Use 'child_sheet' when user asks for line items or related records on a separate sheet.",
+                'enum' => [...$layoutKeys, null],
+            ];
+        }
+
+        return [
+            'type' => 'object',
+            'additionalProperties' => false,
+            'required' => ['kind', 'format'],
+            'properties' => $props,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $schema
+     * @return array<string, mixed>|null
+     */
+    private function buildScheduleBranchSchema(array $schema): ?array
+    {
+        $formatKeys = $this->extractSchemaKeys($schema['formats'] ?? null);
+        $channelKeys = $this->extractSchemaKeys($schema['channels'] ?? null);
+        $cadenceSchema = $this->cadenceJsonSchema($schema);
+
+        if ($formatKeys === [] || $channelKeys === [] || $cadenceSchema === null) {
+            return null;
+        }
+
+        $allowColumns = (bool) ($schema['allow_column_selection'] ?? false);
+        $columnKeys = $this->extractSchemaKeys($schema['columns'] ?? null);
+        $allowTeamRecipients = (bool) ($schema['allow_team_recipients'] ?? false);
+
+        $props = [
+            'kind' => ['const' => 'schedule'],
+            'name' => ['type' => ['string', 'null'], 'maxLength' => 120],
+            'format' => ['type' => 'string', 'enum' => $formatKeys],
+        ];
+
+        if ($allowColumns && $columnKeys !== []) {
+            $props['columns'] = [
+                'type' => 'array',
+                'items' => [
+                    'type' => 'string',
+                    'enum' => $columnKeys,
                 ],
-                'confidence' => [
-                    'type' => 'number',
-                    'minimum' => 0,
-                    'maximum' => 1,
+            ];
+        }
+
+        $props['cadence'] = $cadenceSchema;
+        $props['timezone'] = ['type' => ['string', 'null'], 'maxLength' => 64];
+        $props['channel'] = ['type' => 'string', 'enum' => $channelKeys];
+
+        if ($allowTeamRecipients) {
+            $props['recipients'] = [
+                'type' => 'array',
+                'items' => [
+                    'type' => 'string',
+                    'maxLength' => 255,
                 ],
-                'ambiguities' => [
-                    'type' => 'array',
-                    'items' => [
-                        'type' => 'string',
-                        'maxLength' => 240,
-                    ],
-                ],
+            ];
+        }
+
+        return [
+            'type' => 'object',
+            'additionalProperties' => false,
+            'required' => ['kind', 'format', 'cadence'],
+            'properties' => $props,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $schema
+     * @return array<string, mixed>|null
+     */
+    private function buildAlertBranchSchema(array $schema): ?array
+    {
+        $metricKeys = $this->extractSchemaKeys($schema['metrics'] ?? null);
+        $operatorKeys = is_array($schema['operators'] ?? null)
+            ? array_values(array_filter($schema['operators'], static fn (mixed $op): bool => is_string($op) && $op !== ''))
+            : [];
+        $channelKeys = $this->extractSchemaKeys($schema['channels'] ?? null);
+        $cadenceSchema = $this->cadenceJsonSchema($schema);
+
+        if ($metricKeys === [] || $operatorKeys === [] || $channelKeys === [] || $cadenceSchema === null) {
+            return null;
+        }
+
+        $minCooldown = max(1, (int) ($schema['min_cooldown_minutes'] ?? 15));
+        $allowRecovery = (bool) ($schema['allow_recovery_notification'] ?? false);
+        $allowTeamRecipients = (bool) ($schema['allow_team_recipients'] ?? false);
+
+        $conditionProps = [
+            'metric' => ['type' => 'string', 'enum' => $metricKeys],
+            'operator' => ['type' => 'string', 'enum' => $operatorKeys],
+            'threshold' => ['type' => 'number'],
+            'only_on_state_change' => ['type' => 'boolean'],
+            'cooldown_minutes' => [
+                'type' => 'integer',
+                'minimum' => $minCooldown,
+                'maximum' => 10080,
             ],
         ];
+
+        if ($allowRecovery) {
+            $conditionProps['notify_on_recovery'] = ['type' => 'boolean'];
+        }
+
+        $props = [
+            'kind' => ['const' => 'alert'],
+            'name' => ['type' => ['string', 'null'], 'maxLength' => 120],
+            'condition' => [
+                'type' => 'object',
+                'additionalProperties' => false,
+                'required' => ['metric', 'operator', 'threshold'],
+                'properties' => $conditionProps,
+            ],
+            'cadence' => $cadenceSchema,
+            'timezone' => ['type' => ['string', 'null'], 'maxLength' => 64],
+            'channel' => ['type' => 'string', 'enum' => $channelKeys],
+        ];
+
+        if ($allowTeamRecipients) {
+            $props['recipients'] = [
+                'type' => 'array',
+                'items' => [
+                    'type' => 'string',
+                    'maxLength' => 255,
+                ],
+            ];
+        }
+
+        return [
+            'type' => 'object',
+            'additionalProperties' => false,
+            'required' => ['kind', 'condition', 'cadence'],
+            'properties' => $props,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $schema
+     * @return array<string, mixed>|null
+     */
+    private function cadenceJsonSchema(array $schema): ?array
+    {
+        $presets = is_array($schema['presets'] ?? null)
+            ? array_values(array_filter($schema['presets'], static fn (mixed $p): bool => is_string($p) && $p !== ''))
+            : [];
+
+        if ($presets === []) {
+            return null;
+        }
+
+        $allowCustomTime = (bool) ($schema['allow_custom_time'] ?? true);
+        $props = [
+            'preset' => ['type' => 'string', 'enum' => $presets],
+        ];
+
+        if ($allowCustomTime) {
+            $props['hour'] = ['type' => ['integer', 'null'], 'minimum' => 0, 'maximum' => 23];
+        }
+
+        $props['minute'] = ['type' => 'integer', 'minimum' => 0, 'maximum' => 59];
+
+        if (in_array('weekly', $presets, true)) {
+            $props['day_of_week'] = ['type' => ['integer', 'null'], 'minimum' => 0, 'maximum' => 6];
+        }
+
+        if (in_array('monthly', $presets, true)) {
+            $props['day_of_month'] = ['type' => ['integer', 'null'], 'minimum' => 1, 'maximum' => 28];
+        }
+
+        return [
+            'type' => 'object',
+            'additionalProperties' => false,
+            'required' => ['preset', 'minute'],
+            'properties' => $props,
+        ];
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function extractSchemaKeys(mixed $items): array
+    {
+        if (! is_array($items)) {
+            return [];
+        }
+
+        $keys = [];
+
+        foreach ($items as $item) {
+            if (is_array($item) && is_string($item['key'] ?? null) && $item['key'] !== '') {
+                $keys[] = $item['key'];
+            }
+        }
+
+        return array_values(array_unique($keys));
     }
 
     /**
@@ -315,7 +632,7 @@ final readonly class AiTableSchema
     /**
      * @return array<string, mixed>
      */
-    private function buildStatePatchProperties(bool $includeDateWindow): array
+    private function buildStatePatchProperties(bool $includeDateWindow, bool $includeViewNavigation = false): array
     {
         $props = [];
 
@@ -408,12 +725,14 @@ final readonly class AiTableSchema
 
         if ($this->viewModes !== []) {
             $modeKeys = array_values(array_map(
-                static fn (array $mode): string => $mode['key'],
+                static fn (array $mode): string => (string) $mode['key'],
                 $this->viewModes,
             ));
             $props['mode'] = [
                 'type' => 'string',
-                'description' => 'View mode key from allowed view_modes; omit in merge mode unless the user explicitly asks to change view mode.',
+                'description' => $includeViewNavigation
+                    ? 'View mode key from allowed view_modes (inspect type, date_paginated, supported_granularities, lanes, group_by_column, and resource_column); omit in merge mode unless the user explicitly asks to change or target a view mode.'
+                    : 'View mode key from allowed view_modes; omit in merge mode unless the user explicitly asks to change view mode.',
                 'enum' => $modeKeys,
             ];
         }
@@ -427,18 +746,100 @@ final readonly class AiTableSchema
         }
 
         if ($includeDateWindow) {
-            $props['date_start'] = [
-                'type' => ['string', 'null'],
-                'format' => 'date',
-            ];
-            $props['date_end'] = [
-                'type' => ['string', 'null'],
-                'format' => 'date',
-            ];
-            $props['date_period'] = [
-                'type' => ['string', 'null'],
-                'enum' => [...DateWindowResolver::PERIODS, null],
-            ];
+            if (! $includeViewNavigation) {
+                $props['date_start'] = [
+                    'type' => ['string', 'null'],
+                    'format' => 'date',
+                ];
+                $props['date_end'] = [
+                    'type' => ['string', 'null'],
+                    'format' => 'date',
+                ];
+                $props['date_period'] = [
+                    'type' => ['string', 'null'],
+                    'enum' => [...DateWindowResolver::PERIODS, null],
+                ];
+            } else {
+                $hasDatePaginatedMode = false;
+                $granularitySet = [];
+
+                foreach ($this->viewModes as $mode) {
+                    if (($mode['date_paginated'] ?? false) === true) {
+                        $hasDatePaginatedMode = true;
+
+                        foreach (is_array($mode['supported_granularities'] ?? null) ? $mode['supported_granularities'] : [] as $granularity) {
+                            if (is_string($granularity) && in_array($granularity, DateWindowResolver::PERIODS, true)) {
+                                $granularitySet[$granularity] = true;
+                            }
+                        }
+                    }
+                }
+
+                if ($hasDatePaginatedMode) {
+                    $unionGranularities = array_values(array_filter(
+                        DateWindowResolver::PERIODS,
+                        static fn (string $p): bool => isset($granularitySet[$p]),
+                    ));
+
+                    if ($unionGranularities === []) {
+                        $unionGranularities = DateWindowResolver::PERIODS;
+                    }
+
+                    $props['date_window_expression'] = [
+                        'type' => ['string', 'null'],
+                        'maxLength' => 64,
+                        'description' => 'Relative or calendar date-window phrase to be resolved authoritatively in PHP using schema.timezone and schema.current_date (e.g., "today", "this week", "next 2 weeks", "next month", "Q4 2026", "January 2027", "this year"). Prefer this over manual date_start/date_end math whenever the user uses relative or named calendar periods; omit unless targeting a date_paginated view mode.',
+                    ];
+                    $props['date_start'] = [
+                        'type' => ['string', 'null'],
+                        'format' => 'date',
+                    ];
+                    $props['date_end'] = [
+                        'type' => ['string', 'null'],
+                        'format' => 'date',
+                    ];
+                    $props['date_period'] = [
+                        'type' => ['string', 'null'],
+                        'enum' => [...$unionGranularities, null],
+                    ];
+                }
+            }
+        }
+
+        if ($includeViewNavigation && $this->viewOptionSchemas !== []) {
+            $mergedOptionProps = [];
+
+            foreach ($this->viewOptionSchemas as $modeOptions) {
+                if (! is_array($modeOptions)) {
+                    continue;
+                }
+
+                foreach ($modeOptions as $optKey => $optSchema) {
+                    if (! is_string($optKey) || ! is_array($optSchema)) {
+                        continue;
+                    }
+
+                    if (! isset($mergedOptionProps[$optKey])) {
+                        $mergedOptionProps[$optKey] = $optSchema;
+                    } elseif (isset($mergedOptionProps[$optKey]['enum'], $optSchema['enum'])
+                        && is_array($mergedOptionProps[$optKey]['enum'])
+                        && is_array($optSchema['enum'])) {
+                        $mergedOptionProps[$optKey]['enum'] = array_values(array_unique(
+                            [...$mergedOptionProps[$optKey]['enum'], ...$optSchema['enum']],
+                            SORT_REGULAR,
+                        ));
+                    }
+                }
+            }
+
+            if ($mergedOptionProps !== []) {
+                $props['view_options'] = [
+                    'type' => ['object', 'null'],
+                    'description' => 'Optional mode-specific runtime options declared in schema.view_option_schemas for the target mode.',
+                    'additionalProperties' => false,
+                    'properties' => $mergedOptionProps,
+                ];
+            }
         }
 
         return $props;

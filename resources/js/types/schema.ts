@@ -73,6 +73,12 @@ export interface TableCapabilities {
     ai_import_assist?: boolean | undefined
     ai_saved_views?: boolean | undefined
     ai_quick_create?: boolean | undefined
+    ai_export_prefill?: boolean | undefined
+    ai_schedule_prefill?: boolean | undefined
+    ai_alert_prefill?: boolean | undefined
+    ai_view_navigation?: boolean | undefined
+    scheduled_reports?: boolean | undefined
+    table_alerts?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -401,6 +407,22 @@ export interface SearchSchema {
     structured?: boolean | undefined
 }
 
+export type XlsxMultiSelectMode = 'delimited' | 'slots' | 'child_sheet' | 'matrix'
+
+export interface ExportXlsxLayoutOption {
+    key: XlsxMultiSelectMode
+    label: string
+    description?: string | undefined
+}
+
+export interface ExportGovernanceHintSchema {
+    reason?: {
+        required: boolean
+        [key: string]: unknown
+    } | null | undefined
+    [key: string]: unknown
+}
+
 export interface ExportFormatSchema {
     key: string
     label: string
@@ -410,6 +432,9 @@ export interface ExportSchema {
     formats: ExportFormatSchema[]
     allow_column_selection: boolean
     allow_scope_selection: boolean
+    xlsx_layouts?: ExportXlsxLayoutOption[] | undefined
+    default_xlsx_layout?: XlsxMultiSelectMode | undefined
+    governance?: ExportGovernanceHintSchema | null | undefined
 }
 
 export interface ImportColumnSchema {
@@ -476,6 +501,10 @@ export interface TableAiSchema {
     import_assist: boolean
     saved_views?: boolean | undefined
     quick_create?: boolean | undefined
+    export_prefill?: boolean | undefined
+    schedule_prefill?: boolean | undefined
+    alert_prefill?: boolean | undefined
+    view_navigation?: boolean | undefined
     max_prompt_length: number
     max_quick_create_snippet_length?: number | undefined
     merge_mode: 'merge' | 'replace'
@@ -541,4 +570,6 @@ export interface TableSchema {
     lock_config?: RowLockConfigSchema | null | undefined
     reorder_config?: ReorderConfigSchema | null | undefined
     ai?: TableAiSchema | null | undefined
+    scheduled_reports?: Record<string, unknown> | null | undefined
+    alerts?: Record<string, unknown> | null | undefined
 }

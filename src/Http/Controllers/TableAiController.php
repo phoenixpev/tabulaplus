@@ -22,10 +22,12 @@ use Tabula\Ai\TableAiService;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\AiRateLimitException;
+use Tabula\Exports\ExportConfig;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Imports\ImportConfig;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\PolicyResolver;
+use Tabula\TableConfig;
 
 /**
  * Handles opt-in schema-constrained AI assistant requests: query translation, aggregate summarization, and import mapping assist.
@@ -57,18 +59,23 @@ final class TableAiController
             $config = $table->resolveConfig();
             $aiConfig = $config->getAiConfig();
 
-            if (! $aiConfig instanceof AiConfig || ! $aiConfig->allowsQuery()) {
+            if (! $aiConfig instanceof AiConfig || (! $aiConfig->allowsQuery() && ! $aiConfig->allowsAnyPrefill())) {
                 return $this->aiNotFoundResponse();
             }
 
-            if (! PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request)) {
-                return $this->aiUnauthorizedResponse();
+            $rawIntent = $request->input('intent');
+            $requestedIntent = is_string($rawIntent) && $rawIntent !== '' ? strtolower(trim($rawIntent)) : 'auto';
+            $authError = $this->authorizeQueryIntent($table, $config, $aiConfig, $request, $requestedIntent);
+
+            if ($authError !== null) {
+                return $authError;
             }
 
             $validator = Validator::make($request->all(), [
                 'prompt' => ['required', 'string'],
                 'state' => ['sometimes', 'array'],
                 'merge_mode' => ['nullable', 'string', 'in:merge,replace'],
+                'intent' => ['nullable', 'string', 'in:auto,query,export,schedule,alert'],
             ]);
 
             if ($validator->fails()) {
@@ -80,6 +87,9 @@ final class TableAiController
             /** @var array<string, mixed> $state */
             $state = is_array($validated['state'] ?? null) ? $validated['state'] : [];
             $mergeMode = is_string($validated['merge_mode'] ?? null) ? $validated['merge_mode'] : null;
+            $intent = is_string($validated['intent'] ?? null) && $validated['intent'] !== ''
+                ? $validated['intent']
+                : 'auto';
 
             $proposal = $this->aiService->query(
                 table: $table,
@@ -89,10 +99,129 @@ final class TableAiController
                 rawPrompt: (string) $validated['prompt'],
                 rawCurrentState: $state,
                 mergeMode: $mergeMode,
+                intent: $intent,
             );
 
             return response()->json($proposal->toArray());
         });
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function authorizeQueryIntent(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+        string $intent,
+    ): ?JsonResponse {
+        if ($intent === 'query') {
+            if (! $aiConfig->allowsQuery()) {
+                return $this->aiNotFoundResponse();
+            }
+
+            return PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request)
+                ? null
+                : $this->aiUnauthorizedResponse();
+        }
+
+        if ($intent === 'export') {
+            if (! $aiConfig->allowsExportPrefill() || ! $table->export() instanceof ExportConfig) {
+                return $this->aiNotFoundResponse();
+            }
+
+            return PolicyResolver::authorizeAi($aiConfig, 'export_prefill', $table, $config, $request)
+                ? null
+                : $this->aiUnauthorizedResponse();
+        }
+
+        if ($intent === 'schedule') {
+            $exportConfig = $table->export();
+            $scheduleConfig = ($exportConfig instanceof ExportConfig && method_exists($exportConfig, 'getScheduledReportConfig'))
+                ? $exportConfig->getScheduledReportConfig()
+                : null;
+
+            if (! $aiConfig->allowsSchedulePrefill()
+                || ! is_object($scheduleConfig)
+                || ! PolicyResolver::isScheduledReportsStoreServerBacked()
+            ) {
+                return $this->aiNotFoundResponse();
+            }
+
+            if ($request->user() === null
+                || ! PolicyResolver::authorizeAi($aiConfig, 'schedule_prefill', $table, $config, $request)
+            ) {
+                return $this->aiUnauthorizedResponse();
+            }
+
+            return null;
+        }
+
+        if ($intent === 'alert') {
+            $alertConfig = method_exists($table, 'alerts') ? $table->alerts() : null;
+
+            if (! $aiConfig->allowsAlertPrefill()
+                || ! is_object($alertConfig)
+                || ! PolicyResolver::isAlertsStoreServerBacked()
+            ) {
+                return $this->aiNotFoundResponse();
+            }
+
+            if ($request->user() === null
+                || ! PolicyResolver::authorizeAi($aiConfig, 'alert_prefill', $table, $config, $request)
+            ) {
+                return $this->aiUnauthorizedResponse();
+            }
+
+            return null;
+        }
+
+        if (! $this->hasAnyQueryOrPrefillConfigured($table, $aiConfig)) {
+            return $this->aiNotFoundResponse();
+        }
+
+        $anyAuthorized = ($aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request))
+            || ($aiConfig->allowsExportPrefill() && PolicyResolver::authorizeAi($aiConfig, 'export_prefill', $table, $config, $request))
+            || ($aiConfig->allowsSchedulePrefill() && PolicyResolver::authorizeAi($aiConfig, 'schedule_prefill', $table, $config, $request))
+            || ($aiConfig->allowsAlertPrefill() && PolicyResolver::authorizeAi($aiConfig, 'alert_prefill', $table, $config, $request));
+
+        return $anyAuthorized ? null : $this->aiUnauthorizedResponse();
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function hasAnyQueryOrPrefillConfigured(AbstractTable $table, AiConfig $aiConfig): bool
+    {
+        if ($aiConfig->allowsQuery()) {
+            return true;
+        }
+
+        $exportConfig = $table->export();
+
+        if ($aiConfig->allowsExportPrefill() && $exportConfig instanceof ExportConfig) {
+            return true;
+        }
+
+        if ($aiConfig->allowsSchedulePrefill()
+            && $exportConfig instanceof ExportConfig
+            && method_exists($exportConfig, 'getScheduledReportConfig')
+            && is_object($exportConfig->getScheduledReportConfig())
+            && PolicyResolver::isScheduledReportsStoreServerBacked()
+        ) {
+            return true;
+        }
+
+        if ($aiConfig->allowsAlertPrefill()
+            && method_exists($table, 'alerts')
+            && is_object($table->alerts())
+            && PolicyResolver::isAlertsStoreServerBacked()
+        ) {
+            return true;
+        }
+
+        return false;
     }
 
     public function summarize(Request $request): Response|Responsable

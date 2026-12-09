@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace Tabula\Views\Modes;
 
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 use InvalidArgumentException;
 use Tabula\Enums\DateBucket;
 use Tabula\Enums\TimelineOrientation;
 use Tabula\Query\DateWindowResolver;
 use Tabula\Query\TableQueryContext;
+use Tabula\TableBuilder;
 
 /**
  * Chronological vertical activity stream or horizontal Gantt schedule layout mode ("tabula:view-timeline").
@@ -31,6 +33,8 @@ class TimelineView extends TableViewMode
     protected TimelineOrientation $orientation = TimelineOrientation::Vertical;
 
     protected ?string $defaultPeriod = null;
+
+    protected bool $allowOrientationSwitch = false;
 
     public static function make(): static
     {
@@ -55,6 +59,19 @@ class TimelineView extends TableViewMode
     public function icon(): ?string
     {
         return $this->customIcon ?? 'clock';
+    }
+
+    public function viewType(): string
+    {
+        return 'timeline';
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function supportedDatePeriods(): array
+    {
+        return DateWindowResolver::PERIODS;
     }
 
     public function dateColumn(string $column): static
@@ -126,6 +143,13 @@ class TimelineView extends TableViewMode
         return $this;
     }
 
+    public function allowOrientationSwitch(bool $enabled = true): static
+    {
+        $this->allowOrientationSwitch = $enabled;
+
+        return $this;
+    }
+
     public function isDatePaginated(): bool
     {
         return true;
@@ -148,6 +172,64 @@ class TimelineView extends TableViewMode
         }
 
         return $this->groupBucket === DateBucket::Quarter ? 'quarter' : 'month';
+    }
+
+    public function aiViewMetadata(
+        Request $request,
+        array $sensitivityContext,
+        int $maxEnumOptions = 50,
+    ): array {
+        $metadata = [
+            'default_date_period' => $this->getDefaultDatePeriod(),
+            'orientation' => $this->orientation->value,
+            'group_bucket' => $this->groupBucket->value,
+        ];
+
+        if (! $this->isColumnSensitiveOrHidden($this->startDateColumn, $sensitivityContext)) {
+            $metadata['date_column'] = $this->startDateColumn;
+        }
+
+        if ($this->endDateColumn !== null
+            && $this->endDateColumn !== ''
+            && ! $this->isColumnSensitiveOrHidden($this->endDateColumn, $sensitivityContext)) {
+            $metadata['end_date_column'] = $this->endDateColumn;
+        }
+
+        return $metadata;
+    }
+
+    public function viewOptionValidationRules(TableBuilder $builder, Request $request): array
+    {
+        if (! $this->allowOrientationSwitch) {
+            return [];
+        }
+
+        return [
+            'orientation' => [
+                'nullable',
+                'string',
+                Rule::in([TimelineOrientation::Vertical->value, TimelineOrientation::Horizontal->value]),
+            ],
+        ];
+    }
+
+    public function aiViewOptionSchema(
+        TableBuilder $builder,
+        Request $request,
+        array $sensitivityContext,
+        int $maxEnumOptions = 50,
+    ): array {
+        if (! $this->allowOrientationSwitch) {
+            return [];
+        }
+
+        return [
+            'orientation' => [
+                'type' => ['string', 'null'],
+                'enum' => [TimelineOrientation::Vertical->value, TimelineOrientation::Horizontal->value, null],
+                'description' => 'Timeline layout orientation ("vertical" or "horizontal").',
+            ],
+        ];
     }
 
     public function modifyQuery(TableQueryContext $context): void

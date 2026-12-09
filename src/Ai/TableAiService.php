@@ -16,6 +16,8 @@ use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Actions\QuickCreateConfig;
 use Tabula\Ai\Drivers\NullAiDriver;
+use Tabula\Ai\DTO\AiAlertPrefill;
+use Tabula\Ai\DTO\AiExportPrefill;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiQuickCreateFieldResult;
@@ -23,8 +25,10 @@ use Tabula\Ai\DTO\AiQuickCreateProposal;
 use Tabula\Ai\DTO\AiQuickCreateRequest;
 use Tabula\Ai\DTO\AiSavedViewProposal;
 use Tabula\Ai\DTO\AiSavedViewRequest;
+use Tabula\Ai\DTO\AiSchedulePrefill;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTokenUsage;
+use Tabula\Ai\DTO\AiWorkflowPrefill;
 use Tabula\Contracts\PreferenceStore;
 use Tabula\Contracts\SupportsAiQuickCreate;
 use Tabula\Contracts\SupportsAiSavedViews;
@@ -89,6 +93,7 @@ final class TableAiService
         string $rawPrompt,
         array $rawCurrentState = [],
         ?string $mergeMode = null,
+        string $intent = 'auto',
     ): AiQueryProposal {
         $start = hrtime(true);
         $prompt = $this->sanitizePrompt($rawPrompt, $aiConfig, required: true);
@@ -100,11 +105,32 @@ final class TableAiService
             $effectiveMergeMode = $aiConfig->getMergeMode();
         }
 
-        $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request);
+        $normalizedIntent = strtolower(trim($intent));
+
+        if (! in_array($normalizedIntent, ['auto', 'query', 'export', 'schedule', 'alert'], true)) {
+            $normalizedIntent = 'auto';
+        }
+
+        $explicitAnchorNow = null;
+
+        if (is_string($rawCurrentState['now'] ?? null) && trim($rawCurrentState['now']) !== '') {
+            try {
+                $explicitAnchorNow = CarbonImmutable::parse(trim($rawCurrentState['now']), 'UTC');
+            } catch (Throwable) {
+                $explicitAnchorNow = null;
+            }
+        }
+
+        $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request, $normalizedIntent);
         $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
         $driverName = $this->aiManager->resolveDriverName($config);
         $cacheTtl = $aiConfig->getCacheTtlSeconds();
         $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
+        $anchorLocalDate = $schema->viewNavigationEnabled
+            ? ($explicitAnchorNow !== null
+                ? $explicitAnchorNow->setTimezone($schema->timezone)->toDateString()
+                : $schema->currentDate)
+            : null;
         $cacheKey = $cacheRepo !== null
             ? $this->buildQueryCacheKey(
                 table: $table,
@@ -116,6 +142,8 @@ final class TableAiService
                 locale: $schema->locale,
                 timezone: $schema->timezone,
                 request: $request,
+                intent: $normalizedIntent,
+                currentDate: $anchorLocalDate,
             )
             : null;
 
@@ -137,6 +165,7 @@ final class TableAiService
                     usage: null,
                     status: 'ok',
                     request: $request,
+                    prefillKind: $proposal->prefill?->kind,
                 );
 
                 return $proposal;
@@ -153,6 +182,7 @@ final class TableAiService
             currentState: $currentState,
             mergeMode: $effectiveMergeMode,
             maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+            intent: $normalizedIntent,
         );
 
         try {
@@ -189,6 +219,8 @@ final class TableAiService
                 mergeMode: $effectiveMergeMode,
                 request: $request,
                 cached: false,
+                intent: $normalizedIntent,
+                anchorNow: $explicitAnchorNow,
             );
         } catch (AiProposalException $e) {
             $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
@@ -216,6 +248,7 @@ final class TableAiService
             usage: $proposal->usage,
             status: 'ok',
             request: $request,
+            prefillKind: $proposal->prefill?->kind,
         );
 
         return $proposal;
@@ -1227,6 +1260,8 @@ final class TableAiService
         string $locale,
         string $timezone,
         Request $request,
+        string $intent = 'auto',
+        ?string $currentDate = null,
     ): string {
         $stateForHash = $currentState;
         unset($stateForHash['now']);
@@ -1246,6 +1281,14 @@ final class TableAiService
             'locale' => $locale,
             'timezone' => $timezone,
         ];
+
+        if ($intent !== 'auto') {
+            $components['intent'] = $intent;
+        }
+
+        if ($currentDate !== null && $currentDate !== '') {
+            $components['current_date'] = $currentDate;
+        }
 
         return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
     }
@@ -1435,6 +1478,7 @@ final class TableAiService
             dateStart: is_string($rawState['date_start'] ?? null) ? $rawState['date_start'] : null,
             dateEnd: is_string($rawState['date_end'] ?? null) ? $rawState['date_end'] : null,
             datePeriod: is_string($rawState['date_period'] ?? null) ? $rawState['date_period'] : null,
+            viewOptions: is_array($rawState['view_options'] ?? null) ? $rawState['view_options'] : [],
         );
 
         /** @var array<string, mixed> $patch */
@@ -1458,7 +1502,81 @@ final class TableAiService
             cached: true,
             schemaHash: is_string($cachedPayload['schema_hash'] ?? null) ? $cachedPayload['schema_hash'] : $schemaHash,
             usage: null,
+            prefill: $this->hydrateCachedPrefill($cachedPayload['prefill'] ?? null),
         );
+    }
+
+    private function hydrateCachedPrefill(mixed $rawPrefill): ?AiWorkflowPrefill
+    {
+        if (! is_array($rawPrefill)) {
+            return null;
+        }
+
+        $kind = is_string($rawPrefill['kind'] ?? null) ? $rawPrefill['kind'] : '';
+        /** @var list<array{key: string, label: string, value_label: string}> $chips */
+        $chips = is_array($rawPrefill['chips'] ?? null) ? array_values($rawPrefill['chips']) : [];
+
+        if ($kind === 'export' && is_array($rawPrefill['export'] ?? null)) {
+            $e = $rawPrefill['export'];
+
+            return new AiWorkflowPrefill(
+                kind: 'export',
+                chips: $chips,
+                export: new AiExportPrefill(
+                    format: (string) ($e['format'] ?? 'csv'),
+                    scope: (string) ($e['scope'] ?? 'filtered'),
+                    columns: is_array($e['columns'] ?? null) ? array_values(array_map('strval', $e['columns'])) : null,
+                    xlsxLayout: is_string($e['xlsx_layout'] ?? null) ? $e['xlsx_layout'] : null,
+                ),
+            );
+        }
+
+        if ($kind === 'schedule' && is_array($rawPrefill['schedule'] ?? null)) {
+            $s = $rawPrefill['schedule'];
+            /** @var array{preset: string, hour?: ?int, minute: int, day_of_week?: ?int, day_of_month?: ?int} $cadence */
+            $cadence = is_array($s['cadence'] ?? null) ? $s['cadence'] : ['preset' => 'daily', 'minute' => 0];
+            /** @var list<string> $recipients */
+            $recipients = is_array($s['recipients'] ?? null) ? array_values(array_map('strval', $s['recipients'])) : ['self'];
+
+            return new AiWorkflowPrefill(
+                kind: 'schedule',
+                chips: $chips,
+                schedule: new AiSchedulePrefill(
+                    name: is_string($s['name'] ?? null) ? $s['name'] : null,
+                    format: (string) ($s['format'] ?? 'csv'),
+                    columns: is_array($s['columns'] ?? null) ? array_values(array_map('strval', $s['columns'])) : null,
+                    cadence: $cadence,
+                    timezone: (string) ($s['timezone'] ?? 'UTC'),
+                    channel: (string) ($s['channel'] ?? 'mail'),
+                    recipients: $recipients,
+                ),
+            );
+        }
+
+        if ($kind === 'alert' && is_array($rawPrefill['alert'] ?? null)) {
+            $a = $rawPrefill['alert'];
+            /** @var array{metric: string, operator: string, threshold: float|int, only_on_state_change: bool, notify_on_recovery: bool, cooldown_minutes: int} $condition */
+            $condition = is_array($a['condition'] ?? null) ? $a['condition'] : [];
+            /** @var array{preset: string, hour?: ?int, minute: int, day_of_week?: ?int, day_of_month?: ?int} $cadence */
+            $cadence = is_array($a['cadence'] ?? null) ? $a['cadence'] : ['preset' => 'hourly', 'minute' => 0];
+            /** @var list<string> $recipients */
+            $recipients = is_array($a['recipients'] ?? null) ? array_values(array_map('strval', $a['recipients'])) : ['self'];
+
+            return new AiWorkflowPrefill(
+                kind: 'alert',
+                chips: $chips,
+                alert: new AiAlertPrefill(
+                    name: is_string($a['name'] ?? null) ? $a['name'] : null,
+                    condition: $condition,
+                    cadence: $cadence,
+                    timezone: (string) ($a['timezone'] ?? 'UTC'),
+                    channel: (string) ($a['channel'] ?? 'mail'),
+                    recipients: $recipients,
+                ),
+            );
+        }
+
+        return null;
     }
 
     /**
@@ -1750,6 +1868,7 @@ final class TableAiService
         ?AiTokenUsage $usage,
         string $status,
         Request $request,
+        ?string $prefillKind = null,
     ): void {
         $container = Container::getInstance();
         $configRepo = ContainerConfig::config();
@@ -1777,6 +1896,7 @@ final class TableAiService
             usage: $usage,
             status: $status,
             user: $request->user(),
+            prefillKind: $prefillKind,
         ));
     }
 

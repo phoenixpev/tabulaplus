@@ -6,6 +6,7 @@ import type {
     TableDensity,
     TableSchema,
     WrapMode,
+    XlsxMultiSelectMode,
 } from './schema'
 import type {
     FilterValue,
@@ -633,6 +634,7 @@ export interface ExportRequestPayload {
     keys: string[]
     excluded_keys: string[]
     expected_count?: number | undefined
+    xlsx_layout?: XlsxMultiSelectMode | undefined
     query: NonPaginatedTableQueryState & {
         sort?: SortClause[] | undefined
         page?: number | undefined
@@ -747,10 +749,92 @@ export interface ImportStatusResponse {
     error: string | null
 }
 
+export type AiQueryIntent = 'auto' | 'query' | 'export' | 'schedule' | 'alert'
+
 export interface AiQueryRequestPayload {
     prompt: string
     state: Partial<TableQueryState>
     merge_mode?: 'merge' | 'replace' | undefined
+    intent?: AiQueryIntent | undefined
+}
+
+export interface AiPrefillChip {
+    key: string
+    label: string
+    value_label: string
+}
+
+export interface AiExportPrefill {
+    format: string
+    scope: 'filtered' | 'selected' | 'page'
+    columns?: string[] | undefined
+    xlsx_layout?: XlsxMultiSelectMode | null | undefined
+}
+
+export interface AiScheduleCadencePrefill {
+    preset: 'hourly' | 'daily' | 'weekdays' | 'weekly' | 'monthly'
+    hour?: number | null | undefined
+    minute: number
+    day_of_week?: number | null | undefined
+    day_of_month?: number | null | undefined
+}
+
+export interface AiSchedulePrefill {
+    name?: string | null | undefined
+    format: string
+    columns?: string[] | undefined
+    cadence: AiScheduleCadencePrefill
+    timezone: string
+    channel: string
+    recipients: string[]
+}
+
+export type AiAlertOperator =
+    | 'gt'
+    | 'gte'
+    | 'lt'
+    | 'lte'
+    | 'eq'
+    | 'neq'
+    | 'delta_gt'
+    | 'delta_lt'
+    | 'delta_pct_gt'
+    | 'delta_pct_lt'
+
+export interface AiAlertConditionPrefill {
+    metric: string
+    operator: AiAlertOperator
+    threshold: number
+    only_on_state_change: boolean
+    notify_on_recovery: boolean
+    cooldown_minutes: number
+}
+
+export interface AiAlertPrefill {
+    name?: string | null | undefined
+    condition: AiAlertConditionPrefill
+    cadence: AiScheduleCadencePrefill
+    timezone: string
+    channel: string
+    recipients: string[]
+}
+
+export interface AiWorkflowPrefill {
+    kind: 'export' | 'schedule' | 'alert'
+    chips: AiPrefillChip[]
+    export?: AiExportPrefill | undefined
+    schedule?: AiSchedulePrefill | undefined
+    alert?: AiAlertPrefill | undefined
+}
+
+export interface AiProposedChipMeta {
+    view_type?: string | undefined
+    date_paginated?: boolean | undefined
+    mode?: string | undefined
+    start?: string | undefined
+    end?: string | undefined
+    period?: DatePeriod | null | undefined
+    timezone?: string | undefined
 }
 
 export interface AiProposedChip {
@@ -764,6 +848,7 @@ export interface AiProposedChip {
         | 'mode'
         | 'date_window'
         | 'per_page'
+        | 'view_option'
         | 'columns_visible'
         | 'columns_order'
         | 'columns_pinned'
@@ -771,6 +856,7 @@ export interface AiProposedChip {
     key: string
     label: string
     value_label: string
+    meta?: AiProposedChipMeta | undefined
 }
 
 export interface AiQueryPatch {
@@ -785,6 +871,7 @@ export interface AiQueryPatch {
     date_start?: string | null | undefined
     date_end?: string | null | undefined
     date_period?: DatePeriod | null | undefined
+    view_options?: Record<string, string | number | boolean | null> | undefined
 }
 
 export interface AiQueryProposalResponse {
@@ -798,6 +885,8 @@ export interface AiQueryProposalResponse {
     ambiguities: string[]
     dropped_fields: string[]
     cached: boolean
+    /** Present ONLY in JSON when a validated workflow pre-fill was proposed; omitted otherwise. */
+    prefill?: AiWorkflowPrefill | null | undefined
 }
 
 export interface AiSummaryRequestPayload {

@@ -28,6 +28,14 @@ class AiConfig
 
     protected bool $quickCreate = false;
 
+    protected bool $exportPrefill = false;
+
+    protected bool $schedulePrefill = false;
+
+    protected bool $alertPrefill = false;
+
+    protected bool $viewNavigation = false;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -41,6 +49,12 @@ class AiConfig
     protected bool|Closure|null $authorizeSavedViews = null;
 
     protected bool|Closure|null $authorizeQuickCreate = null;
+
+    protected bool|Closure|null $authorizeExportPrefill = null;
+
+    protected bool|Closure|null $authorizeSchedulePrefill = null;
+
+    protected bool|Closure|null $authorizeAlertPrefill = null;
 
     protected ?string $throttle = null;
 
@@ -194,6 +208,34 @@ class AiConfig
         return $this;
     }
 
+    public function exportPrefill(bool $enabled = true): static
+    {
+        $this->exportPrefill = $enabled;
+
+        return $this;
+    }
+
+    public function schedulePrefill(bool $enabled = true): static
+    {
+        $this->schedulePrefill = $enabled;
+
+        return $this;
+    }
+
+    public function alertPrefill(bool $enabled = true): static
+    {
+        $this->alertPrefill = $enabled;
+
+        return $this;
+    }
+
+    public function viewNavigation(bool $enabled = true): static
+    {
+        $this->viewNavigation = $enabled;
+
+        return $this;
+    }
+
     public function authorize(bool|Closure $callback): static
     {
         $this->authorize = $callback;
@@ -233,6 +275,27 @@ class AiConfig
     public function authorizeQuickCreate(bool|Closure $callback): static
     {
         $this->authorizeQuickCreate = $callback;
+
+        return $this;
+    }
+
+    public function authorizeExportPrefill(bool|Closure $callback): static
+    {
+        $this->authorizeExportPrefill = $callback;
+
+        return $this;
+    }
+
+    public function authorizeSchedulePrefill(bool|Closure $callback): static
+    {
+        $this->authorizeSchedulePrefill = $callback;
+
+        return $this;
+    }
+
+    public function authorizeAlertPrefill(bool|Closure $callback): static
+    {
+        $this->authorizeAlertPrefill = $callback;
 
         return $this;
     }
@@ -498,6 +561,31 @@ class AiConfig
         return $this->quickCreate;
     }
 
+    public function allowsExportPrefill(): bool
+    {
+        return $this->exportPrefill;
+    }
+
+    public function allowsSchedulePrefill(): bool
+    {
+        return $this->schedulePrefill;
+    }
+
+    public function allowsAlertPrefill(): bool
+    {
+        return $this->alertPrefill;
+    }
+
+    public function allowsAnyPrefill(): bool
+    {
+        return $this->exportPrefill || $this->schedulePrefill || $this->alertPrefill;
+    }
+
+    public function allowsViewNavigation(): bool
+    {
+        return $this->viewNavigation;
+    }
+
     public function isCapabilityEnabled(string $capability): bool
     {
         return match ($capability) {
@@ -506,6 +594,9 @@ class AiConfig
             'import_assist' => $this->importAssist,
             'saved_views' => $this->savedViews,
             'quick_create' => $this->quickCreate,
+            'export_prefill' => $this->exportPrefill,
+            'schedule_prefill' => $this->schedulePrefill,
+            'alert_prefill' => $this->alertPrefill,
             default => false,
         };
     }
@@ -682,6 +773,9 @@ class AiConfig
             'import_assist' => $this->authorizeImportAssist,
             'saved_views' => $this->authorizeSavedViews,
             'quick_create' => $this->authorizeQuickCreate,
+            'export_prefill' => $this->authorizeExportPrefill,
+            'schedule_prefill' => $this->authorizeSchedulePrefill,
+            'alert_prefill' => $this->authorizeAlertPrefill,
             default => null,
         };
     }

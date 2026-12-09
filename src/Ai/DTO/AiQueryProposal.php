@@ -13,7 +13,7 @@ final readonly class AiQueryProposal
 {
     /**
      * @param  array<string, mixed>  $patch
-     * @param  list<array{type: string, key: string, label: string, value_label: string}>  $appliedChips
+     * @param  list<array{type: string, key: string, label: string, value_label: string, meta?: array<string, mixed>}>  $appliedChips
      * @param  list<string>  $ambiguities
      * @param  list<string>  $droppedFields
      */
@@ -29,6 +29,7 @@ final readonly class AiQueryProposal
         public bool $cached,
         public string $schemaHash,
         public ?AiTokenUsage $usage = null,
+        public ?AiWorkflowPrefill $prefill = null,
     ) {}
 
     public function withCached(bool $cached): self
@@ -45,6 +46,7 @@ final readonly class AiQueryProposal
             cached: $cached,
             schemaHash: $this->schemaHash,
             usage: $this->usage,
+            prefill: $this->prefill,
         );
     }
 
@@ -53,7 +55,7 @@ final readonly class AiQueryProposal
      */
     public function toArray(): array
     {
-        return [
+        $data = [
             'proposal_id' => $this->proposalId,
             'schema_hash' => $this->schemaHash,
             'patch' => $this->patch,
@@ -65,5 +67,11 @@ final readonly class AiQueryProposal
             'dropped_fields' => $this->droppedFields,
             'cached' => $this->cached,
         ];
+
+        if ($this->prefill !== null) {
+            $data['prefill'] = $this->prefill->toArray();
+        }
+
+        return $data;
     }
 }

@@ -15,7 +15,7 @@ import type {
     TableRow,
 } from '../types/wire'
 import { resolveDefaultViewModeKey, resolveModePerPageConfig } from '../utils/gridPagination'
-import { areSortsEqual, isEmptyFilterValue } from '../utils/queryState'
+import { areSortsEqual, isEmptyFilterValue, sanitizeViewOptions } from '../utils/queryState'
 import { createDefaultHttpClient } from './httpClient'
 import {
     createBaseTransportWriteMethods,
@@ -135,6 +135,19 @@ function buildInertiaVisitParams(
 
     if (state.date_period !== undefined && state.date_period !== null) {
         inner['date_period'] = state.date_period
+    }
+
+    const sanitizedViewOptions = sanitizeViewOptions(state.view_options)
+    if (sanitizedViewOptions !== undefined) {
+        const activeViewOptions: Record<string, QueryParamValue> = {}
+        for (const [optKey, optVal] of Object.entries(sanitizedViewOptions)) {
+            if (!isEmptyFilterValue(optVal)) {
+                activeViewOptions[optKey] = toFormDataValue(optVal)
+            }
+        }
+        if (Object.keys(activeViewOptions).length > 0) {
+            inner['view_options'] = activeViewOptions
+        }
     }
 
     if (schema.url_param_prefix !== null && schema.url_param_prefix !== '') {
