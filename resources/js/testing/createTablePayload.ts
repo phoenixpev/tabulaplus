@@ -138,6 +138,10 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_import_assist: false,
         ai_saved_views: false,
         ai_quick_create: false,
+        ai_export_prefill: false,
+        ai_schedule_prefill: false,
+        ai_alert_prefill: false,
+        ai_view_navigation: false,
     }
 }
 
@@ -148,6 +152,10 @@ function createDefaultAiSchema(): TableAiSchema {
         import_assist: false,
         saved_views: false,
         quick_create: false,
+        export_prefill: false,
+        schedule_prefill: false,
+        alert_prefill: false,
+        view_navigation: false,
         max_prompt_length: 500,
         max_quick_create_snippet_length: 2000,
         merge_mode: 'merge',
@@ -687,6 +695,9 @@ export function createTablePayload(
             : {}),
         ...(stateOverride?.date_period !== undefined
             ? { date_period: stateOverride.date_period }
+            : {}),
+        ...(stateOverride?.view_options !== undefined
+            ? { view_options: { ...stateOverride.view_options } }
             : {}),
     }
 

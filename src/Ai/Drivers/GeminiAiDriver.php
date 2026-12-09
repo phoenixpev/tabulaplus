@@ -73,16 +73,30 @@ final readonly class GeminiAiDriver implements SupportsAiQuickCreate, SupportsAi
 
     public function translateQuery(AiQueryRequest $request): AiQueryDriverResponse
     {
+        $rules = [
+            '1. Every filter, numeric/date range, sort clause, search term, tab, or group mentioned in explanation MUST be explicitly populated inside proposed_state (proposed_state.filters, proposed_state.sort, proposed_state.tab, proposed_state.group_by, proposed_state.search).',
+            '2. Obey merge_mode ("merge" patches only requested changes onto current_state; "replace" produces the full target state). In merge mode, include ONLY fields that the user explicitly asked to set or change — do NOT copy unchanged mode or per_page from current_state.',
+            '3. Exact value formats: select/enum filter uses the exact option value string (e.g. "USD"), number_range uses {"min": 500, "max": null} (respecting schema.system_context / multiplier), date_range uses {"preset": "last_30_days"} or {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}, and sort uses [{"column": "<sortable_column>", "direction": "asc"|"desc"}].',
+            '4. Resolve relative dates using schema.current_date and schema.timezone. Never invent unknown keys or values; if the prompt is ambiguous, explain what was unclear in ambiguities.',
+        ];
+
+        if ($request->schema->viewNavigationEnabled) {
+            $rules[] = '5. View mode & date-window navigation: inspect schema.view_modes (type, date_paginated, supported_granularities, lanes, group_by_column, resource_column). Set proposed_state.mode ONLY when the user asks to switch views. For relative or named calendar ranges on date_paginated views ("next month", "Q4 2026", "this week", "next 2 weeks"), populate proposed_state.date_window_expression instead of doing date arithmetic yourself; PHP resolves exact timezone- and DST-safe bounds. Use proposed_state.view_options ONLY for keys declared in schema.view_option_schemas for the target mode.';
+        }
+
+        if ($request->schema->exportPrefillSchema !== null
+            || $request->schema->schedulePrefillSchema !== null
+            || $request->schema->alertPrefillSchema !== null
+        ) {
+            $prefillRuleNumber = count($rules) + 1;
+            $rules[] = "{$prefillRuleNumber}. When the user explicitly asks to export data, schedule a recurring report, or create a threshold alert, populate prefill using ONLY allowed formats, columns, xlsx_layout, presets, metrics, operators, channels, and recipients from schema.export_prefill / schema.schedule_prefill / schema.alert_prefill (scaling numeric alert thresholds by metric.format.divisor when provided). Set prefill to null for ordinary table queries.";
+        }
+
         $systemText = implode("\n\n", [
             'You are a schema-constrained query translator for a Tabula data table.',
             'Translate the untrusted user prompt into a valid table state patch using ONLY the allowed columns, sortable_columns, filters, filter options, tabs, filter_presets, group_by_options, view_modes, per_page_options, and date fields present in the schema.',
             'Rules:',
-            implode("\n", [
-                '1. Every filter, numeric/date range, sort clause, search term, tab, or group mentioned in explanation MUST be explicitly populated inside proposed_state (proposed_state.filters, proposed_state.sort, proposed_state.tab, proposed_state.group_by, proposed_state.search).',
-                '2. Obey merge_mode ("merge" patches only requested changes onto current_state; "replace" produces the full target state). In merge mode, include ONLY fields that the user explicitly asked to set or change — do NOT copy unchanged mode or per_page from current_state.',
-                '3. Exact value formats: select/enum filter uses the exact option value string (e.g. "USD"), number_range uses {"min": 500, "max": null} (respecting schema.system_context / multiplier), date_range uses {"preset": "last_30_days"} or {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}, and sort uses [{"column": "<sortable_column>", "direction": "asc"|"desc"}].',
-                '4. Resolve relative dates using schema.current_date and schema.timezone. Never invent unknown keys or values; if the prompt is ambiguous, explain what was unclear in ambiguities.',
-            ]),
+            implode("\n", $rules),
             'Trusted table context: '.$this->encodeJson([
                 'table_name' => $request->tableName,
                 'merge_mode' => $request->mergeMode,
@@ -127,6 +141,8 @@ final readonly class GeminiAiDriver implements SupportsAiQuickCreate, SupportsAi
             }
         }
 
+        $proposedPrefill = is_array($data['prefill'] ?? null) ? $data['prefill'] : null;
+
         return new AiQueryDriverResponse(
             proposedState: $proposedState,
             explanation: $data['explanation'],
@@ -134,6 +150,7 @@ final readonly class GeminiAiDriver implements SupportsAiQuickCreate, SupportsAi
             ambiguities: $ambiguities,
             usage: $result['usage'],
             model: $result['model'],
+            proposedPrefill: $proposedPrefill,
         );
     }
 
@@ -1094,6 +1111,10 @@ final readonly class GeminiAiDriver implements SupportsAiQuickCreate, SupportsAi
 
         if (array_key_exists('filters', $currentState) && $currentState['filters'] === []) {
             $currentState['filters'] = new stdClass;
+        }
+
+        if (array_key_exists('view_options', $currentState) && $currentState['view_options'] === []) {
+            $currentState['view_options'] = new stdClass;
         }
 
         return $currentState;

@@ -537,6 +537,10 @@ final class TablePayloadSerializer
                     'ai_import_assist' => false,
                     'ai_saved_views' => false,
                     'ai_quick_create' => false,
+                    'ai_export_prefill' => false,
+                    'ai_schedule_prefill' => false,
+                    'ai_alert_prefill' => false,
+                    'ai_view_navigation' => false,
                 ]);
             }
 
@@ -943,6 +947,10 @@ final class TablePayloadSerializer
         $aiImportAssistEnabled = false;
         $aiSavedViewsEnabled = false;
         $aiQuickCreateEnabled = false;
+        $aiExportPrefillEnabled = false;
+        $aiSchedulePrefillEnabled = false;
+        $aiAlertPrefillEnabled = false;
+        $aiViewNavigationEnabled = false;
         $aiSchema = null;
 
         if ($aiConfig instanceof AiConfig) {
@@ -963,13 +971,30 @@ final class TablePayloadSerializer
                 $aiQuickCreateEnabled = $sanitizer->buildQuickCreateSchema($table, $config, $quickCreateConfig, $aiConfig, $request)->fields !== [];
             }
 
-            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled || $aiSavedViewsEnabled || $aiQuickCreateEnabled) {
+            $aiExportPrefillEnabled = $exportsEnabled && $aiConfig->allowsExportPrefill() && PolicyResolver::authorizeAi($aiConfig, 'export_prefill', $table, $config, $request);
+            $aiSchedulePrefillEnabled = $exportsEnabled && $aiConfig->allowsSchedulePrefill() && PolicyResolver::authorizeAi($aiConfig, 'schedule_prefill', $table, $config, $request);
+            $aiAlertPrefillEnabled = $aiConfig->allowsAlertPrefill() && PolicyResolver::authorizeAi($aiConfig, 'alert_prefill', $table, $config, $request);
+            $aiViewNavigationEnabled = $aiQueryEnabled && $aiConfig->allowsViewNavigation();
+
+            if ($aiQueryEnabled
+                || $aiSummarizeEnabled
+                || $aiImportAssistEnabled
+                || $aiSavedViewsEnabled
+                || $aiQuickCreateEnabled
+                || $aiExportPrefillEnabled
+                || $aiSchedulePrefillEnabled
+                || $aiAlertPrefillEnabled
+            ) {
                 $aiSchema = [
                     'query' => $aiQueryEnabled,
                     'summarize' => $aiSummarizeEnabled,
                     'import_assist' => $aiImportAssistEnabled,
                     'saved_views' => $aiSavedViewsEnabled,
                     'quick_create' => $aiQuickCreateEnabled,
+                    'export_prefill' => $aiExportPrefillEnabled,
+                    'schedule_prefill' => $aiSchedulePrefillEnabled,
+                    'alert_prefill' => $aiAlertPrefillEnabled,
+                    'view_navigation' => $aiViewNavigationEnabled,
                     'max_prompt_length' => $aiConfig->getMaxPromptLength(),
                     'max_quick_create_snippet_length' => $aiConfig->getMaxQuickCreateSnippetLength(),
                     'merge_mode' => $aiConfig->getMergeMode(),
@@ -1095,6 +1120,10 @@ final class TablePayloadSerializer
                 'ai_import_assist' => $aiImportAssistEnabled,
                 'ai_saved_views' => $aiSavedViewsEnabled,
                 'ai_quick_create' => $aiQuickCreateEnabled,
+                'ai_export_prefill' => $aiExportPrefillEnabled,
+                'ai_schedule_prefill' => $aiSchedulePrefillEnabled,
+                'ai_alert_prefill' => $aiAlertPrefillEnabled,
+                'ai_view_navigation' => $aiViewNavigationEnabled,
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',

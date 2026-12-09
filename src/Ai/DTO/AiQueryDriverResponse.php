@@ -12,6 +12,7 @@ final readonly class AiQueryDriverResponse
     /**
      * @param  array<string, mixed>  $proposedState
      * @param  list<string>  $ambiguities
+     * @param  array<string, mixed>|null  $proposedPrefill
      */
     public function __construct(
         public array $proposedState,
@@ -20,6 +21,7 @@ final readonly class AiQueryDriverResponse
         public array $ambiguities = [],
         public ?AiTokenUsage $usage = null,
         public ?string $model = null,
+        public ?array $proposedPrefill = null,
     ) {}
 
     /**
@@ -27,7 +29,7 @@ final readonly class AiQueryDriverResponse
      */
     public function toArray(): array
     {
-        return [
+        $data = [
             'proposed_state' => $this->proposedState,
             'explanation' => $this->explanation,
             'confidence' => $this->confidence,
@@ -35,5 +37,11 @@ final readonly class AiQueryDriverResponse
             'usage' => $this->usage?->toArray(),
             'model' => $this->model,
         ];
+
+        if ($this->proposedPrefill !== null) {
+            $data['proposed_prefill'] = $this->proposedPrefill;
+        }
+
+        return $data;
     }
 }

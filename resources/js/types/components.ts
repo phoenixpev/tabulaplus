@@ -42,19 +42,25 @@ import type {
     TableViewModeSchema,
     TransportMode,
     WrapMode,
+    XlsxMultiSelectMode,
 } from './schema'
 import type { ActiveFilterChip, FilterValue, TableQueryState } from './state'
 import type { TableHttpClient, TableTransport } from './transport'
 import type {
     ActionResult,
+    AiAlertPrefill,
+    AiExportPrefill,
     AiImportAssistResponse,
+    AiQueryIntent,
     AiQueryProposalResponse,
     AiQuickCreateFieldMeta,
     AiQuickCreateMergeMode,
     AiQuickCreateMissingField,
     AiQuickCreateProposalResponse,
     AiSavedViewProposalResponse,
+    AiSchedulePrefill,
     AiSummaryResponse,
+    AiWorkflowPrefill,
     BatchComponentInteractionItem,
     BatchComponentInteractionResponse,
     BulkActionBatchStatus,
@@ -419,6 +425,7 @@ export interface StartExportOptions {
     format: string
     scope: 'filtered' | 'selected' | 'page'
     columns?: string[] | undefined
+    xlsx_layout?: XlsxMultiSelectMode | undefined
 }
 
 export interface TableExportState {
@@ -557,6 +564,10 @@ export interface UseTableAiReturn {
     canImportAssist: ComputedRef<boolean>
     canSavedViews: ComputedRef<boolean>
     canQuickCreatePrefill: ComputedRef<boolean>
+    canExportPrefill: ComputedRef<boolean>
+    canSchedulePrefill: ComputedRef<boolean>
+    canAlertPrefill: ComputedRef<boolean>
+    canViewNavigation: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse | null>>
@@ -565,6 +576,9 @@ export interface UseTableAiReturn {
     lastAppliedExplanation: Readonly<Ref<string | null>>
     queryError: Readonly<Ref<string | null>>
     queryErrorDetail: Readonly<Ref<string | null>>
+    pendingExportPrefill: Readonly<Ref<AiExportPrefill | null>>
+    pendingSchedulePrefill: Readonly<Ref<AiSchedulePrefill | null>>
+    pendingAlertPrefill: Readonly<Ref<AiAlertPrefill | null>>
     summaryStatus: Readonly<Ref<AiAsyncStatus>>
     summary: Readonly<Ref<AiSummaryResponse | null>>
     summaryError: Readonly<Ref<string | null>>
@@ -592,10 +606,15 @@ export interface UseTableAiReturn {
     setPrompt: (value: string) => void
     submitAiQuery: (
         prompt: string,
-        options?: { mergeMode?: 'merge' | 'replace' | undefined },
+        options?: {
+            mergeMode?: 'merge' | 'replace' | undefined
+            intent?: AiQueryIntent | undefined
+        },
     ) => Promise<AiQueryProposalResponse | null>
     toggleProposalChip: (chipKey: string) => void
     applyAiProposal: () => void
+    applyAiProposalAndStagePrefill: () => AiWorkflowPrefill | null
+    clearPendingPrefill: (kind?: 'export' | 'schedule' | 'alert') => void
     discardAiProposal: () => void
     undoLastAiQuery: () => void
     requestAiSummary: (focusPrompt?: string) => Promise<AiSummaryResponse | null>
@@ -897,6 +916,7 @@ export interface ViewModeComponentProps<
     schema: TableSchema
     meta: PaginationMeta
     viewProps: TProps
+    viewOptions?: Record<string, string | number | boolean | null> | undefined
     isFetching: boolean
     isPlaceholderData: boolean
     resolveCellComponent: (col: ColumnSchema) => Component | null

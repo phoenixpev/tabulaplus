@@ -11,6 +11,8 @@ use Illuminate\Support\ServiceProvider;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\UndoTokenStore;
 use Tabula\Ai\AiManager;
+use Tabula\Ai\AiPrefillProposalValidator;
+use Tabula\Ai\AiPrefillSchemaBuilder;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\AiQuickCreateProposalValidator;
 use Tabula\Ai\AiSavedViewProposalValidator;
@@ -207,12 +209,21 @@ final class TabulaServiceProvider extends ServiceProvider
             static fn (Container $app): AiManager => new AiManager($app->make(TabulaManager::class)),
         );
 
-        $this->app->singleton(AiSchemaSanitizer::class);
+        $this->app->singleton(AiPrefillSchemaBuilder::class);
+        $this->app->singleton(AiPrefillProposalValidator::class);
+
+        $this->app->singleton(
+            AiSchemaSanitizer::class,
+            static fn (Container $app): AiSchemaSanitizer => new AiSchemaSanitizer(
+                $app->make(AiPrefillSchemaBuilder::class),
+            ),
+        );
 
         $this->app->singleton(
             AiQueryProposalValidator::class,
             static fn (Container $app): AiQueryProposalValidator => new AiQueryProposalValidator(
                 $app->make(TableRequestValidator::class),
+                $app->make(AiPrefillProposalValidator::class),
             ),
         );
 

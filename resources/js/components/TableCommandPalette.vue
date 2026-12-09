@@ -63,6 +63,19 @@ onScopeDispose(() => {
     props.table.registerActiveOverlay('command-palette', false)
 })
 
+const canOpenAiBar = computed<boolean>(() => {
+    const ai = props.table.ai
+    if (!ai) {
+        return false
+    }
+    return Boolean(
+        ai.canQuery.value ||
+            ai.canExportPrefill.value ||
+            ai.canSchedulePrefill.value ||
+            ai.canAlertPrefill.value,
+    )
+})
+
 const allCommands = computed<CommandItem[]>(() => {
     const schema = props.table.schema.value
     const list: CommandItem[] = []
@@ -231,12 +244,14 @@ const allCommands = computed<CommandItem[]>(() => {
         })
     }
 
-    if (props.table.ai?.canQuery.value) {
+    if (canOpenAiBar.value) {
         list.push({
             id: 'ai:query',
             category: 'AI',
-            label: 'Ask AI to filter this table',
-            keywords: 'ai ask natural language filter sort query',
+            label: props.table.ai?.canQuery.value
+                ? 'Ask AI to filter this table'
+                : 'Ask AI assistant',
+            keywords: 'ai ask natural language filter sort query export schedule alert',
             execute: () => emit('open-ai-query'),
         })
     }
@@ -289,7 +304,7 @@ const filteredCommands = computed<CommandItem[]>(() => {
 
 const canAiAskFallback = computed<boolean>(
     () =>
-        Boolean(props.table.ai?.canQuery.value) &&
+        canOpenAiBar.value &&
         searchQuery.value.trim() !== '' &&
         filteredCommands.value.length === 0,
 )

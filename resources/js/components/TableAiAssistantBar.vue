@@ -1,11 +1,15 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, shallowRef, useTemplateRef, watch, type Component } from 'vue'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import {
     buildProposalChipKey,
     countExtractedQuickCreateFields,
+    findExcludedModeChip,
+    isProposalChipDisabledByExcludedMode,
+    isProposalChipEffectivelyExcluded,
+    isViewModeDatePaginated,
 } from '../composables/useTableAi'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { AiProposedChip } from '../types/wire'
@@ -21,6 +25,7 @@ const emit = defineEmits<{
     close: []
     'open-ai-saved-view': [initialPrompt?: string]
     'focus-quick-create': []
+    'open-prefill': [kind: 'export' | 'schedule' | 'alert']
 }>()
 
 const plugin = useTabulaContext()
@@ -29,22 +34,35 @@ const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const undoIcon = computed(() => resolveIcon('arrowUturnLeft', plugin.icons))
 const checkIcon = computed(() => resolveIcon('check', plugin.icons))
 const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
+const exportPrefillIcon = computed(() => resolveIcon('arrowDownTray', plugin.icons))
+const schedulePrefillIcon = computed(() => resolveIcon('clock', plugin.icons))
+const alertPrefillIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
+const layoutGridIcon = computed(() => resolveIcon('layoutGrid', plugin.icons))
+const calendarIcon = computed(() => resolveIcon('calendar', plugin.icons))
+const columnsIcon = computed(() => resolveIcon('columns', plugin.icons))
 
 const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
 const localPrompt = shallowRef(props.table.ai.prompt.value)
 const localSnippet = shallowRef(props.table.ai.quickCreateSnippet.value)
 
-const canQuery = computed<boolean>(() => props.table.ai.canQuery.value)
+const canQueryOrPrefill = computed<boolean>(() =>
+    Boolean(
+        props.table.ai.canQuery.value ||
+            props.table.ai.canExportPrefill.value ||
+            props.table.ai.canSchedulePrefill.value ||
+            props.table.ai.canAlertPrefill.value,
+    ),
+)
 const canQuickCreate = computed<boolean>(() => props.table.ai.canQuickCreatePrefill.value)
 
 function resolvePreferredMode(requested?: 'query' | 'quick-create'): 'query' | 'quick-create' {
     if (requested === 'quick-create' && canQuickCreate.value) {
         return 'quick-create'
     }
-    if (requested === 'query' && canQuery.value) {
+    if (requested === 'query' && canQueryOrPrefill.value) {
         return 'query'
     }
-    if (canQuery.value) {
+    if (canQueryOrPrefill.value) {
         return 'query'
     }
     if (canQuickCreate.value) {
@@ -54,6 +72,32 @@ function resolvePreferredMode(requested?: 'query' | 'quick-create'): 'query' | '
 }
 
 const activeMode = shallowRef<'query' | 'quick-create'>(resolvePreferredMode(props.initialMode))
+const transitionAnnouncement = shallowRef('')
+const hasUndoneLastQuery = shallowRef(false)
+
+watch(
+    () => props.table.ai.queryStatus.value,
+    (nextStatus, prevStatus) => {
+        if (prevStatus === 'applied' && nextStatus === 'idle') {
+            hasUndoneLastQuery.value = true
+            transitionAnnouncement.value = ''
+        } else if (nextStatus !== 'idle') {
+            hasUndoneLastQuery.value = false
+            transitionAnnouncement.value = ''
+        }
+    },
+    { flush: 'sync' },
+)
+
+watch(
+    () => props.open,
+    (isOpen) => {
+        if (!isOpen) {
+            hasUndoneLastQuery.value = false
+            transitionAnnouncement.value = ''
+        }
+    },
+)
 
 watch(
     () => props.table.ai.prompt.value,
@@ -76,7 +120,7 @@ watch(
 )
 
 watch(
-    () => [props.open, props.initialMode, canQuery.value, canQuickCreate.value] as const,
+    () => [props.open, props.initialMode, canQueryOrPrefill.value, canQuickCreate.value] as const,
     async ([isOpen, requestedMode]) => {
         activeMode.value = resolvePreferredMode(requestedMode)
         if (isOpen) {
@@ -155,13 +199,95 @@ const quickCreateExtractedCount = computed<number>(() =>
     countExtractedQuickCreateFields(activeQuickCreateProposal.value),
 )
 
+const activePrefill = computed(() => activeProposal.value?.prefill ?? null)
+
+const prefillName = computed<string | null>(() => {
+    const prefill = activePrefill.value
+    if (!prefill) {
+        return null
+    }
+    const rawName = prefill.schedule?.name ?? prefill.alert?.name ?? null
+    if (typeof rawName !== 'string') {
+        return null
+    }
+    const trimmed = rawName.trim()
+    return trimmed !== '' ? trimmed : null
+})
+
+const prefillKindIcon = computed(() => {
+    const kind = activePrefill.value?.kind
+    if (kind === 'export') {
+        return exportPrefillIcon.value
+    }
+    if (kind === 'schedule') {
+        return schedulePrefillIcon.value
+    }
+    return alertPrefillIcon.value
+})
+
+function resolvePrefillKindLabel(kind: 'export' | 'schedule' | 'alert'): string {
+    const s = props.table.schema.value
+    if (kind === 'export') {
+        return translate(s, plugin.t, 'ai.prefill_kind_export')
+    }
+    if (kind === 'schedule') {
+        return translate(s, plugin.t, 'ai.prefill_kind_schedule')
+    }
+    return translate(s, plugin.t, 'ai.prefill_kind_alert')
+}
+
+const prefillKindLabel = computed<string>(() => {
+    const kind = activePrefill.value?.kind
+    return kind ? resolvePrefillKindLabel(kind) : ''
+})
+
+const excludedModeChip = computed<AiProposedChip | null>(() => {
+    const current = activeProposal.value
+    if (!current) {
+        return null
+    }
+    return findExcludedModeChip(current.applied_chips, props.table.ai.excludedChipKeys.value)
+})
+
+const currentModeIsDatePaginated = computed<boolean>(() =>
+    isViewModeDatePaginated(props.table.schema.value, props.table.queryState.value.mode),
+)
+
 const allChipsExcluded = computed<boolean>(() => {
     const current = activeProposal.value
     if (!current || current.applied_chips.length === 0) {
         return false
     }
-    const excluded = props.table.ai.excludedChipKeys.value
-    return current.applied_chips.every((chip) => excluded.has(buildProposalChipKey(chip)))
+    return current.applied_chips.every((chip) => isChipEffectivelyExcluded(chip))
+})
+
+const applyPrefillCtaLabel = computed<string>(() => {
+    const current = activeProposal.value
+    const kind = current?.prefill?.kind
+    if (!current || !kind) {
+        return ''
+    }
+    const hasQueryChips = current.applied_chips.length > 0 && !allChipsExcluded.value
+    const s = props.table.schema.value
+    if (kind === 'export') {
+        return translate(
+            s,
+            plugin.t,
+            hasQueryChips ? 'ai.apply_and_review_export' : 'ai.review_export',
+        )
+    }
+    if (kind === 'schedule') {
+        return translate(
+            s,
+            plugin.t,
+            hasQueryChips ? 'ai.apply_and_review_schedule' : 'ai.review_schedule',
+        )
+    }
+    return translate(
+        s,
+        plugin.t,
+        hasQueryChips ? 'ai.apply_and_review_alert' : 'ai.review_alert',
+    )
 })
 
 const liveAnnouncement = computed<string>(() => {
@@ -192,10 +318,19 @@ const liveAnnouncement = computed<string>(() => {
         return translate(s, plugin.t, 'ai.loading_query')
     }
     if (status === 'proposal' && activeProposal.value !== null) {
+        if (activePrefill.value !== null) {
+            return `${activeProposal.value.explanation} ${prefillKindLabel.value}. ${translate(s, plugin.t, 'ai.prefill_review_notice')}`
+        }
         return activeProposal.value.explanation
+    }
+    if (transitionAnnouncement.value !== '') {
+        return transitionAnnouncement.value
     }
     if (status === 'applied') {
         return translate(s, plugin.t, 'ai.applied_notice')
+    }
+    if (status === 'idle' && hasUndoneLastQuery.value) {
+        return translate(s, plugin.t, 'ai.undone_notice')
     }
     if (status === 'error' && props.table.ai.queryError.value) {
         return props.table.ai.queryError.value
@@ -204,7 +339,7 @@ const liveAnnouncement = computed<string>(() => {
 })
 
 function setMode(mode: 'query' | 'quick-create'): void {
-    if (mode === 'query' && !canQuery.value) {
+    if (mode === 'query' && !canQueryOrPrefill.value) {
         return
     }
     if (mode === 'quick-create' && !canQuickCreate.value) {
@@ -216,11 +351,40 @@ function setMode(mode: 'query' | 'quick-create'): void {
     })
 }
 
-function isChipExcluded(chip: AiProposedChip): boolean {
-    return props.table.ai.excludedChipKeys.value.has(buildProposalChipKey(chip))
+function isChipDisabledByExcludedMode(chip: AiProposedChip): boolean {
+    return isProposalChipDisabledByExcludedMode(
+        chip,
+        excludedModeChip.value,
+        currentModeIsDatePaginated.value,
+    )
+}
+
+function isChipEffectivelyExcluded(chip: AiProposedChip): boolean {
+    return isProposalChipEffectivelyExcluded(
+        chip,
+        props.table.ai.excludedChipKeys.value,
+        excludedModeChip.value,
+        currentModeIsDatePaginated.value,
+    )
+}
+
+function resolveChipIcon(chip: AiProposedChip): Component | null {
+    if (chip.type === 'mode') {
+        return layoutGridIcon.value
+    }
+    if (chip.type === 'date_window') {
+        return calendarIcon.value
+    }
+    if (chip.type === 'view_option') {
+        return columnsIcon.value
+    }
+    return null
 }
 
 function onToggleChip(chip: AiProposedChip): void {
+    if (isChipDisabledByExcludedMode(chip)) {
+        return
+    }
     props.table.ai.toggleProposalChip(buildProposalChipKey(chip))
 }
 
@@ -256,6 +420,7 @@ async function onSubmit(): Promise<void> {
         }
         return
     }
+    transitionAnnouncement.value = ''
     void props.table.ai.submitAiQuery(localPrompt.value)
 }
 
@@ -271,9 +436,26 @@ async function onSelectExample(example: string): Promise<void> {
         }
         return
     }
+    transitionAnnouncement.value = ''
     localPrompt.value = clamped
     props.table.ai.setPrompt(clamped)
     void props.table.ai.submitAiQuery(clamped)
+}
+
+function onApplyAndOpenPrefill(): void {
+    const staged = props.table.ai.applyAiProposalAndStagePrefill()
+    if (!staged) {
+        return
+    }
+    const kindLabel = resolvePrefillKindLabel(staged.kind)
+    const notice = translate(props.table.schema.value, plugin.t, 'ai.prefill_review_notice')
+    transitionAnnouncement.value = `${kindLabel}: ${notice}`
+    emit('open-prefill', staged.kind)
+}
+
+function onApplyFiltersOnly(): void {
+    transitionAnnouncement.value = ''
+    props.table.ai.applyAiProposal()
 }
 
 function onRefine(): void {
@@ -281,6 +463,7 @@ function onRefine(): void {
 }
 
 function onDismissProposal(): void {
+    transitionAnnouncement.value = ''
     props.table.ai.discardAiProposal()
 }
 
@@ -290,6 +473,7 @@ function onOpenSavedView(): void {
 }
 
 function onClose(): void {
+    transitionAnnouncement.value = ''
     if (isLoading.value) {
         props.table.ai.cancelAiRequests()
     }
@@ -322,7 +506,7 @@ function onClose(): void {
             class="mb-2 inline-flex rounded-md border border-tabula-border bg-tabula-surface p-0.5"
         >
             <button
-                v-if="canQuery"
+                v-if="canQueryOrPrefill"
                 type="button"
                 role="tab"
                 :aria-selected="!isQuickCreateMode"
@@ -553,18 +737,72 @@ function onClose(): void {
                     :key="buildProposalChipKey(chip)"
                     type="button"
                     :data-tabula-ai-proposal-chip="buildProposalChipKey(chip)"
-                    :aria-pressed="!isChipExcluded(chip)"
-                    class="inline-flex min-h-7 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    :class="
-                        isChipExcluded(chip)
-                            ? 'border-tabula-border bg-tabula-surface-subtle text-tabula-muted line-through opacity-65'
-                            : 'border-tabula-accent bg-tabula-accent/10 text-tabula-text'
+                    :data-tabula-ai-chip-type="chip.type"
+                    :data-tabula-ai-chip-coupled-disabled="
+                        isChipDisabledByExcludedMode(chip) ? 'true' : undefined
                     "
+                    :aria-pressed="!isChipEffectivelyExcluded(chip)"
+                    :aria-disabled="isChipDisabledByExcludedMode(chip) ? 'true' : undefined"
+                    class="inline-flex min-h-7 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    :class="[
+                        isChipEffectivelyExcluded(chip)
+                            ? 'border-tabula-border bg-tabula-surface-subtle text-tabula-muted line-through opacity-65'
+                            : 'border-tabula-accent bg-tabula-accent/10 text-tabula-text',
+                        isChipDisabledByExcludedMode(chip) ? 'cursor-not-allowed' : '',
+                    ]"
                     @click="onToggleChip(chip)"
                 >
+                    <component
+                        :is="resolveChipIcon(chip)"
+                        v-if="resolveChipIcon(chip) !== null"
+                        aria-hidden="true"
+                        class="h-3.5 w-3.5 shrink-0 text-tabula-muted"
+                    />
                     <span class="font-medium text-tabula-muted">{{ chip.label }}:</span>
                     <span>{{ chip.value_label }}</span>
                 </button>
+            </div>
+
+            <div
+                v-if="activePrefill !== null"
+                data-tabula-ai-prefill-preview
+                :data-tabula-ai-prefill-kind="activePrefill.kind"
+                class="mt-2.5 rounded-md border border-tabula-border bg-tabula-surface-subtle/70 p-2.5 text-start"
+            >
+                <div class="flex flex-wrap items-center gap-2">
+                    <span
+                        class="inline-flex items-center gap-1.5 rounded-full bg-tabula-accent/15 px-2.5 py-0.5 text-[11px] font-medium text-tabula-accent"
+                    >
+                        <component :is="prefillKindIcon" class="h-3.5 w-3.5 shrink-0" />
+                        <span>{{ prefillKindLabel }}</span>
+                    </span>
+                    <span
+                        v-if="prefillName"
+                        data-tabula-ai-prefill-name
+                        class="min-w-0 truncate text-xs font-medium text-tabula-text"
+                    >
+                        {{ prefillName }}
+                    </span>
+                </div>
+
+                <div
+                    v-if="activePrefill.chips.length > 0"
+                    class="mt-2 flex flex-wrap items-center gap-1.5"
+                >
+                    <span
+                        v-for="chip in activePrefill.chips"
+                        :key="chip.key"
+                        :data-tabula-ai-prefill-chip="chip.key"
+                        class="inline-flex min-h-6 items-center gap-1 rounded-full border border-tabula-border bg-tabula-surface px-2.5 py-0.5 text-xs text-tabula-text"
+                    >
+                        <span class="font-medium text-tabula-muted">{{ chip.label }}:</span>
+                        <span>{{ chip.value_label }}</span>
+                    </span>
+                </div>
+
+                <p class="mt-2 text-[11px] text-tabula-muted">
+                    {{ translate(props.table.schema.value, plugin.t, 'ai.prefill_review_notice') }}
+                </p>
             </div>
 
             <div
@@ -590,12 +828,35 @@ function onClose(): void {
             </div>
 
             <div class="mt-3 flex flex-wrap items-center gap-2">
+                <template v-if="activePrefill !== null">
+                    <button
+                        type="button"
+                        :data-tabula-ai-apply-prefill="activePrefill.kind"
+                        class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click="onApplyAndOpenPrefill"
+                    >
+                        <component :is="prefillKindIcon" class="h-3.5 w-3.5" />
+                        <span>{{ applyPrefillCtaLabel }}</span>
+                    </button>
+                    <button
+                        v-if="activeProposal.applied_chips.length > 0"
+                        type="button"
+                        data-tabula-ai-apply-filters-only
+                        :disabled="allChipsExcluded"
+                        class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click="onApplyFiltersOnly"
+                    >
+                        <component :is="checkIcon" class="h-3.5 w-3.5" />
+                        <span>{{ translate(props.table.schema.value, plugin.t, 'ai.apply_filters_only') }}</span>
+                    </button>
+                </template>
                 <button
+                    v-else
                     type="button"
                     data-tabula-ai-apply
                     :disabled="allChipsExcluded"
                     class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    @click="props.table.ai.applyAiProposal()"
+                    @click="onApplyFiltersOnly"
                 >
                     <component :is="checkIcon" class="h-3.5 w-3.5" />
                     <span>{{ translate(props.table.schema.value, plugin.t, 'ai.apply') }}</span>

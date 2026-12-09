@@ -143,7 +143,7 @@ import { useRowLocking } from './useRowLocking'
 import { useTableActions } from './useTableActions'
 import { useTableExport } from './useTableExport'
 import { useTableImport } from './useTableImport'
-import { useTableAi } from './useTableAi'
+import { isViewModeDatePaginated, useTableAi } from './useTableAi'
 import { tableLinkBus } from './useTableLinkBus'
 import { parseUrlQueryState, useUrlStateCoordinator } from './useUrlStateCoordinator'
 
@@ -1586,7 +1586,22 @@ export function useServerTable<
         if (patch.search !== undefined) {
             searchInput.value = patch.search
         }
-        commitQueryState(patch)
+        const nextPatch: Partial<TableQueryState> = { ...patch }
+        if (
+            nextPatch.mode !== undefined &&
+            nextPatch.mode !== queryState.value.mode
+        ) {
+            if (nextPatch.per_page === undefined) {
+                const reconciledPerPage = resolveModeTransitionPerPage(nextPatch.mode)
+                if (reconciledPerPage !== undefined) {
+                    nextPatch.per_page = reconciledPerPage
+                }
+            }
+            if (nextPatch.view_options === undefined && queryState.value.view_options !== undefined) {
+                nextPatch.view_options = {}
+            }
+        }
+        commitQueryState(nextPatch)
     }
 
     const ai = useTableAi({
@@ -2020,15 +2035,21 @@ export function useServerTable<
             return { mode: nextMode }
         }
         const nextPerPage = resolveModeTransitionPerPage(nextMode)
+        const resetViewOptions =
+            queryState.value.view_options !== undefined ? { view_options: undefined } : {}
         if (nextPerPage !== undefined) {
             return {
                 mode: nextMode,
                 per_page: nextPerPage,
                 page: 1,
                 cursor: null,
+                ...resetViewOptions,
             }
         }
-        return { mode: nextMode }
+        return {
+            mode: nextMode,
+            ...resetViewOptions,
+        }
     }
 
     function setTab(tabKey: string | null): void {
@@ -3705,19 +3726,9 @@ export function useServerTable<
         commitQueryState(buildModeChangePatch(key))
     }
 
-    const isDatePaginated = computed<boolean>(() => {
-        const active = activeViewMode.value
-        if (active?.date_paginated === false) {
-            return false
-        }
-        return Boolean(
-            active?.date_paginated === true ||
-                viewMode.value === 'calendar' ||
-                viewMode.value === 'timeline' ||
-                active?.component === 'tabula:view-calendar' ||
-                active?.component === 'tabula:view-timeline',
-        )
-    })
+    const isDatePaginated = computed<boolean>(() =>
+        isViewModeDatePaginated(liveSchema.value, viewMode.value),
+    )
 
     function resolveEffectiveDatePeriod(): DatePeriod {
         const statePeriod = queryState.value.date_period
