@@ -17,7 +17,7 @@ final class TableAiQueryExecuted
 
     /**
      * @param  class-string<AbstractTable>  $tableClass
-     * @param  'query'|'summarize'|'import_assist'|'pin_rows'|'compare_rows'|'action_propose'|'batch_edits'|'conditional_formatting'|'formula_columns'  $capability
+     * @param  'query'|'summarize'|'import_assist'|'pin_rows'|'compare_rows'|'action_propose'|'batch_edits'|'conditional_formatting'|'formula_columns'|'saved_views'|'quick_create'|'outlier_investigation'|'what_if_simulation'  $capability
      * @param  'ok'|'empty'|'rejected'|'error'|'rate_limited'  $status
      * @param  list<string>  $droppedFields
      */
@@ -34,5 +34,7 @@ final class TableAiQueryExecuted
         public readonly ?AiTokenUsage $usage,
         public readonly string $status,
         public readonly mixed $user = null,
+        public readonly int $historyTurnCount = 0,
+        public readonly ?string $prefillKind = null,
     ) {}
 }

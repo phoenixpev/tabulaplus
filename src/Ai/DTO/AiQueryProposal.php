@@ -11,12 +11,29 @@ use Tabula\Query\TableQueryState;
  */
 final readonly class AiQueryProposal
 {
+    /** @var array<string, mixed> */
+    public array $uiPatch;
+
+    public ?AiRowPinRule $rowPinRule;
+
+    public ?AiRowPinProposal $rowPinning;
+
+    public ?AiCompareRowsRule $compareRowsRule;
+
+    public ?AiCompareRowsProposal $compareRows;
+
+    public ?string $responseLocale;
+
+    public ?string $responseDir;
+
+    public ?AiWorkflowPrefill $prefill;
+
     /**
      * @param  array<string, mixed>  $patch
-     * @param  list<array{type: string, key: string, label: string, value_label: string}>  $appliedChips
+     * @param  list<array{type: string, key: string, label: string, value_label: string, meta?: array<string, mixed>}>  $appliedChips
      * @param  list<string>  $ambiguities
      * @param  list<string>  $droppedFields
-     * @param  array<string, mixed>  $uiPatch
+     * @param  array<string, mixed>|string  $uiPatch
      */
     public function __construct(
         public string $proposalId,
@@ -30,12 +47,28 @@ final readonly class AiQueryProposal
         public bool $cached,
         public string $schemaHash,
         public ?AiTokenUsage $usage = null,
-        public array $uiPatch = [],
-        public ?AiRowPinRule $rowPinRule = null,
-        public ?AiRowPinProposal $rowPinning = null,
-        public ?AiCompareRowsRule $compareRowsRule = null,
-        public ?AiCompareRowsProposal $compareRows = null,
-    ) {}
+        array|string $uiPatch = [],
+        AiRowPinRule|string|null $rowPinRule = null,
+        ?AiRowPinProposal $rowPinning = null,
+        ?AiCompareRowsRule $compareRowsRule = null,
+        ?AiCompareRowsProposal $compareRows = null,
+        ?string $responseLocale = null,
+        ?string $responseDir = null,
+        ?AiWorkflowPrefill $prefill = null,
+    ) {
+        $this->uiPatch = is_array($uiPatch) ? $uiPatch : [];
+        $this->rowPinRule = $rowPinRule instanceof AiRowPinRule ? $rowPinRule : null;
+        $this->rowPinning = $rowPinning;
+        $this->compareRowsRule = $compareRowsRule;
+        $this->compareRows = $compareRows;
+        $this->responseLocale = is_string($uiPatch)
+            ? ($uiPatch !== '' ? $uiPatch : $responseLocale)
+            : $responseLocale;
+        $this->responseDir = is_string($rowPinRule)
+            ? ($rowPinRule !== '' ? $rowPinRule : $responseDir)
+            : $responseDir;
+        $this->prefill = $prefill;
+    }
 
     public function withCached(bool $cached): self
     {
@@ -56,6 +89,9 @@ final readonly class AiQueryProposal
             rowPinning: $this->rowPinning,
             compareRowsRule: $this->compareRowsRule,
             compareRows: $this->compareRows,
+            responseLocale: $this->responseLocale,
+            responseDir: $this->responseDir,
+            prefill: $this->prefill,
         );
     }
 
@@ -78,6 +114,9 @@ final readonly class AiQueryProposal
             rowPinning: $rowPinning,
             compareRowsRule: $this->compareRowsRule,
             compareRows: $this->compareRows,
+            responseLocale: $this->responseLocale,
+            responseDir: $this->responseDir,
+            prefill: $this->prefill,
         );
     }
 
@@ -100,11 +139,14 @@ final readonly class AiQueryProposal
             rowPinning: $this->rowPinning,
             compareRowsRule: $this->compareRowsRule,
             compareRows: $compareRows,
+            responseLocale: $this->responseLocale,
+            responseDir: $this->responseDir,
+            prefill: $this->prefill,
         );
     }
 
     /**
-     * Cacheable payload containing only validated query state and pure pinning/comparison rules (never resolved rows).
+     * Cacheable payload containing only validated query state and pure pinning/comparison/prefill rules (never resolved rows).
      *
      * @return array<string, mixed>
      */
@@ -129,6 +171,15 @@ final readonly class AiQueryProposal
 
         if ($this->compareRowsRule !== null) {
             $payload['compare_rows_rule'] = $this->compareRowsRule->toArray();
+        }
+
+        if ($this->prefill !== null) {
+            $payload['prefill'] = $this->prefill->toArray();
+        }
+
+        if ($this->responseLocale !== null) {
+            $payload['response_locale'] = $this->responseLocale;
+            $payload['response_dir'] = $this->responseDir;
         }
 
         return $payload;
@@ -159,6 +210,15 @@ final readonly class AiQueryProposal
 
         if ($this->compareRows !== null) {
             $payload['compare_rows'] = $this->compareRows->toArray();
+        }
+
+        if ($this->prefill !== null) {
+            $payload['prefill'] = $this->prefill->toArray();
+        }
+
+        if ($this->responseLocale !== null) {
+            $payload['response_locale'] = $this->responseLocale;
+            $payload['response_dir'] = $this->responseDir;
         }
 
         return $payload;

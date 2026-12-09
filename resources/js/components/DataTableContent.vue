@@ -8,6 +8,7 @@ import {
     shallowRef,
     useTemplateRef,
     watch,
+    type Component,
 } from 'vue'
 import { provideTabulaCellEnv } from '../cells/cellEnv'
 import { useServerTable } from '../composables/useServerTable'
@@ -19,9 +20,10 @@ import {
 } from '../formatters'
 import { useTabulaContext } from '../plugin'
 import { builtInCellComponents } from '../registry/componentRegistry'
+import { resolveComponentFromRegistries, unwrapComponentEntry } from '../registry/unwrapComponent'
 import { builtInViewModes } from '../registry/viewModeRegistry'
 import { normalizeMaxHeight, resolveMobileBreakpointMaxPx } from '../utils/layout'
-import { resolveComponentFromRegistries } from '../registry/unwrapComponent'
+import { sanitizeViewOptions } from '../utils/queryState'
 import { getFilterSlotNames, getPrefixedSlotNames } from '../utils/slots'
 import type {
     AiAssistantMode,
@@ -75,6 +77,10 @@ const TableAiFormattingPreviewBanner = defineAsyncComponent(
     () => import('@tabula/components/TableAiFormattingPreviewBanner.vue'),
 )
 const TableAiFormulaModal = defineAsyncComponent(() => import('@tabula/components/TableAiFormulaModal.vue'))
+const TableAiSavedViewPreview = defineAsyncComponent(
+    () => import('@tabula/components/TableAiSavedViewPreview.vue'),
+)
+const TableAiWhatIfDrawer = defineAsyncComponent(() => import('@tabula/components/TableAiWhatIfDrawer.vue'))
 
 const props = withDefaults(
     defineProps<{
@@ -134,6 +140,7 @@ provideTabulaCellEnv({
 const rootRef = useTemplateRef<HTMLElement>('rootEl')
 const toolbarRef = useTemplateRef<{ focusSearch: () => void }>('toolbarEl')
 const tableGridRef = useTemplateRef<{ scrollContainerEl: HTMLDivElement | null }>('tableGridEl')
+const quickCreateRowRef = useTemplateRef<{ focusRecommendedTarget: () => void }>('quickCreateRowEl')
 const infiniteSentinelRef = useTemplateRef<HTMLDivElement>('infiniteSentinelEl')
 const isExportModalOpen = shallowRef(false)
 const isImportModalOpen = shallowRef(false)
@@ -150,6 +157,10 @@ const hasOpenedFormattingModal = shallowRef(false)
 const isAiFormulaModalOpen = shallowRef(false)
 const hasOpenedAiFormulaModal = shallowRef(false)
 const activeFormulaProposal = shallowRef<AiFormulaProposalResponse | null>(null)
+const isAiSavedViewOpen = shallowRef(false)
+const hasOpenedAiSavedView = shallowRef(false)
+const isAiWhatIfOpen = shallowRef(false)
+const hasOpenedAiWhatIf = shallowRef(false)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
 const hasOpenedActionModal = shallowRef(
     tableState.pendingInteractionConfirm.value !== null ||
@@ -159,6 +170,10 @@ const hasOpenedAiActionConfirm = shallowRef(tableState.ai.actionProposal.value !
 const hasOpenedManagedModal = shallowRef(tableState.managedModal.value !== null)
 const hasOpenedExport = shallowRef(false)
 const hasOpenedImport = shallowRef(false)
+const isScheduleModalOpen = shallowRef(false)
+const hasOpenedScheduleModal = shallowRef(false)
+const isAlertsModalOpen = shallowRef(false)
+const hasOpenedAlertsModal = shallowRef(false)
 const hasOpenedCommandPalette = shallowRef(false)
 const hasOpenedCompareModal = shallowRef(false)
 const hasOpenedContextMenu = shallowRef(false)
@@ -241,9 +256,81 @@ function onRowContextMenu(row: TableRow<TCells>, event: MouseEvent): void {
     }
 }
 
+const canOpenAiQueryOrPrefill = computed<boolean>(() =>
+    Boolean(
+        tableState.ai.canQuery.value ||
+            tableState.ai.canPinRows.value ||
+            tableState.ai.canCompareRows.value ||
+            tableState.ai.canExportPrefill.value ||
+            tableState.ai.canSchedulePrefill.value ||
+            tableState.ai.canAlertPrefill.value,
+    ),
+)
+
+const canOpenAiBar = computed<boolean>(() =>
+    Boolean(
+        tableState.ai.canOpenAssistant.value ||
+            tableState.ai.canProposeAction.value ||
+            tableState.ai.canBatchEdit.value ||
+            tableState.ai.canAuthorFormula.value ||
+            tableState.ai.canQuickCreatePrefill.value,
+    ),
+)
+
+function resolveOptionalBridgeModal(key: string): Component | null {
+    const entry =
+        props.components?.[key] ??
+        props.options?.components?.[key] ??
+        plugin.components[key]
+    return entry ? unwrapComponentEntry(entry) : null
+}
+
+const scheduleModalComponent = computed(() =>
+    tableState.schema.value.capabilities.scheduled_reports
+        ? resolveOptionalBridgeModal('tabula:schedule-modal')
+        : null,
+)
+
+const alertsModalComponent = computed(() =>
+    tableState.schema.value.capabilities.table_alerts
+        ? resolveOptionalBridgeModal('tabula:alerts-modal')
+        : null,
+)
+
 function openExportModal(): void {
     hasOpenedExport.value = true
     isExportModalOpen.value = true
+}
+
+function closeExportModal(): void {
+    isExportModalOpen.value = false
+    tableState.ai.clearPendingPrefill('export')
+}
+
+function closeScheduleModal(): void {
+    isScheduleModalOpen.value = false
+    tableState.ai.clearPendingPrefill('schedule')
+}
+
+function closeAlertsModal(): void {
+    isAlertsModalOpen.value = false
+    tableState.ai.clearPendingPrefill('alert')
+}
+
+function onOpenAiPrefill(kind: 'export' | 'schedule' | 'alert'): void {
+    if (kind === 'export') {
+        openExportModal()
+        return
+    }
+    if (kind === 'schedule' && tableState.schema.value.capabilities.scheduled_reports) {
+        hasOpenedScheduleModal.value = true
+        isScheduleModalOpen.value = true
+        return
+    }
+    if (kind === 'alert' && tableState.schema.value.capabilities.table_alerts) {
+        hasOpenedAlertsModal.value = true
+        isAlertsModalOpen.value = true
+    }
 }
 
 function openImportModal(): void {
@@ -268,6 +355,11 @@ function openAiAssistantBar(initialPrompt?: string, mode?: AiAssistantMode): voi
             return
         }
         resolvedMode = 'formula'
+    } else if (mode === 'quick-create') {
+        if (!tableState.ai.canQuickCreatePrefill.value) {
+            return
+        }
+        resolvedMode = 'quick-create'
     } else if (mode === 'query') {
         if (!tableState.ai.canOpenAssistant.value) {
             return
@@ -282,7 +374,9 @@ function openAiAssistantBar(initialPrompt?: string, mode?: AiAssistantMode): voi
                 ? 'batch_edits'
                 : tableState.ai.canAuthorFormula.value
                   ? 'formula'
-                  : null
+                  : tableState.ai.canQuickCreatePrefill.value
+                    ? 'quick-create'
+                    : null
         if (resolvedMode === null) {
             return
         }
@@ -304,7 +398,9 @@ function openAiAssistantBar(initialPrompt?: string, mode?: AiAssistantMode): voi
             void tableState.ai.requestAiBatchEdits(trimmed)
         } else if (resolvedMode === 'query') {
             tableState.ai.setPrompt(trimmed)
-            void tableState.ai.submitAiQuery(trimmed)
+            if (canOpenAiQueryOrPrefill.value) {
+                void tableState.ai.submitAiQuery(trimmed)
+            }
         }
     }
 }
@@ -321,19 +417,29 @@ function closeAiAssistantBar(): void {
                     ? [
                           '[data-tabula-ai-batch-trigger]',
                           '[data-tabula-ai-query-trigger]',
+                          '[data-tabula-ai-investigate-trigger]',
                           '[data-tabula-ai-formula-trigger]',
                       ]
                     : aiBarMode.value === 'formula'
                       ? [
                             '[data-tabula-ai-formula-trigger]',
                             '[data-tabula-ai-query-trigger]',
+                            '[data-tabula-ai-investigate-trigger]',
                             '[data-tabula-ai-batch-trigger]',
                         ]
-                      : [
-                            '[data-tabula-ai-query-trigger]',
-                            '[data-tabula-ai-batch-trigger]',
-                            '[data-tabula-ai-formula-trigger]',
-                        ]
+                      : aiBarMode.value === 'quick-create'
+                        ? [
+                              '[data-tabula-quick-create-ai-trigger]',
+                              '[data-tabula-ai-query-trigger]',
+                              '[data-tabula-ai-investigate-trigger]',
+                          ]
+                        : [
+                              '[data-tabula-ai-query-trigger]',
+                              '[data-tabula-ai-investigate-trigger]',
+                              '[data-tabula-quick-create-ai-trigger]',
+                              '[data-tabula-ai-batch-trigger]',
+                              '[data-tabula-ai-formula-trigger]',
+                          ]
 
             let trigger: HTMLElement | null = null
             for (const selector of selectorsByPriority) {
@@ -365,6 +471,15 @@ function onFormulaSaved(): void {
     tableState.ai.clearFormulaProposal()
 }
 
+async function focusQuickCreateFromAi(): Promise<void> {
+    await nextTick()
+    const formEl = rootRef.value?.querySelector<HTMLElement>('[data-tabula-quick-create]')
+    if (formEl && typeof formEl.scrollIntoView === 'function') {
+        formEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+    quickCreateRowRef.value?.focusRecommendedTarget?.()
+}
+
 function openAiSummaryDrawer(): void {
     if (!tableState.ai.canSummarize.value) {
         return
@@ -380,11 +495,49 @@ function closeAiSummaryDrawer(): void {
     isAiSummaryOpen.value = false
 }
 
+function openAiSavedViewPreview(initialPrompt?: string): void {
+    if (!tableState.ai.canSavedViews.value) {
+        return
+    }
+    hasOpenedAiSavedView.value = true
+    isAiSavedViewOpen.value = true
+    if (typeof initialPrompt === 'string' && initialPrompt.trim() !== '') {
+        tableState.ai.setSavedViewPrompt(initialPrompt.trim())
+    }
+}
+
+function closeAiSavedViewPreview(): void {
+    const modalEl = rootRef.value?.querySelector('[data-tabula-ai-saved-view-modal]') ?? null
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null
+    const wasFocusInside = Boolean(modalEl && activeEl && modalEl.contains(activeEl))
+    isAiSavedViewOpen.value = false
+    if (wasFocusInside) {
+        void nextTick(() => {
+            const currentActive = typeof document !== 'undefined' ? document.activeElement : null
+            if (!currentActive || currentActive === document.body) {
+                const trigger = rootRef.value?.querySelector<HTMLElement>(
+                    '[data-tabula-ai-saved-view-trigger]',
+                )
+                trigger?.focus()
+            }
+        })
+    }
+}
+
 function onRunSummaryFollowUp(followUpPrompt: string): void {
     isAiSummaryOpen.value = false
-    if (tableState.ai.canOpenAssistant.value) {
+    if (canOpenAiQueryOrPrefill.value) {
         openAiAssistantBar(followUpPrompt, 'query')
     }
+}
+
+function onInspectSummaryOutlier(): void {
+    isAiSummaryOpen.value = false
+    aiBarMode.value = 'query'
+    aiBarInitialMode.value = 'query'
+    tableState.ai.setAssistantMode('query')
+    hasOpenedAiBar.value = true
+    isAiBarOpen.value = true
 }
 
 const registeredFormattingModal = computed(() =>
@@ -430,6 +583,58 @@ watch(
     },
 )
 
+function openAiWhatIfDrawer(): void {
+    if (!tableState.ai.canWhatIfSimulation.value) {
+        return
+    }
+    hasOpenedAiWhatIf.value = true
+    isAiWhatIfOpen.value = true
+}
+
+function closeAiWhatIfDrawer(): void {
+    isAiWhatIfOpen.value = false
+}
+
+function onWhatIfApplyScope(): void {
+    tableState.ai.applyWhatIfScopeToView()
+}
+
+function onWhatIfHandoffBatchEdit({ prompt }: { prompt: string }): void {
+    isAiWhatIfOpen.value = false
+    if (tableState.ai.whatIfResult.value?.handoffs.filter_view.available) {
+        tableState.ai.applyWhatIfScopeToView()
+    }
+    if (tableState.schema.value.capabilities.batch_cell_editing) {
+        tableState.toggleBatchEditMode(true)
+    }
+    if (tableState.ai.canBatchEdit.value) {
+        aiBarMode.value = 'batch_edits'
+        aiBarInitialMode.value = 'batch_edits'
+        tableState.ai.setAssistantMode('batch_edits')
+        if (prompt.trim() !== '') {
+            tableState.ai.setBatchEditPrompt(prompt.trim())
+        }
+        hasOpenedAiBar.value = true
+        isAiBarOpen.value = true
+    }
+}
+
+function onWhatIfHandoffBulkAction({ prompt }: { prompt: string }): void {
+    isAiWhatIfOpen.value = false
+    if (tableState.ai.whatIfResult.value?.handoffs.filter_view.available) {
+        tableState.ai.applyWhatIfScopeToView()
+    }
+    if (tableState.ai.canProposeBulkAction.value || tableState.ai.canProposeAction.value) {
+        aiBarMode.value = 'action'
+        aiBarInitialMode.value = 'action'
+        tableState.ai.setAssistantMode('action')
+        if (prompt.trim() !== '') {
+            tableState.ai.setPrompt(prompt.trim())
+        }
+        hasOpenedAiBar.value = true
+        isAiBarOpen.value = true
+    }
+}
 watch(
     () => tableState.schema.value.filter_layout,
     (layout) => {
@@ -522,7 +727,8 @@ const showViewsBar = computed(() => {
     return (
         caps.saved_views ||
         caps.shareable_snapshots ||
-        tableState.views.value.length > 0
+        tableState.views.value.length > 0 ||
+        Boolean(tableState.ai?.canSavedViews.value)
     )
 })
 
@@ -580,6 +786,26 @@ const hasCustomTableViewOverride = computed<boolean>(() => {
 const useBuiltInTableGrid = computed<boolean>(
     () => tableState.viewMode.value === 'table' && !hasCustomTableViewOverride.value,
 )
+
+const activeViewProps = computed<Record<string, unknown>>(() => {
+    const baseProps = tableState.activeViewMode.value?.props ?? {}
+    const sanitizedOptions = sanitizeViewOptions(tableState.queryState.value.view_options)
+    if (!sanitizedOptions) {
+        return baseProps
+    }
+    const merged: Record<string, unknown> = {
+        ...baseProps,
+        ...sanitizedOptions,
+    }
+    if (
+        typeof sanitizedOptions['group_by'] === 'string' &&
+        sanitizedOptions['group_by'] !== '' &&
+        sanitizedOptions['group_by'] !== baseProps['group_by']
+    ) {
+        delete merged['columns']
+    }
+    return merged
+})
 
 const isVirtualized = computed<boolean>(
     () =>
@@ -699,7 +925,12 @@ function onRootKeydown(event: KeyboardEvent): void {
             {{ liveStatusText }}
         </p>
 
-        <TableViewsBar v-if="showViewsBar" :table="tableState" :ui="effectiveUi" />
+        <TableViewsBar
+            v-if="showViewsBar"
+            :table="tableState"
+            :ui="effectiveUi"
+            @open-ai-saved-view="openAiSavedViewPreview()"
+        />
 
         <TableRealtimeBanner
             v-if="tableState.pendingUpdatesCount.value > 0"
@@ -731,6 +962,8 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-ai-summary="openAiSummaryDrawer()"
             @open-ai-batch-edits="openAiAssistantBar(undefined, 'batch_edits')"
             @open-ai-formula="openAiAssistantBar(undefined, 'formula')"
+            @open-ai-investigate="openAiAssistantBar()"
+            @open-ai-what-if="openAiWhatIfDrawer()"
         >
             <template v-if="slots.filters" #filters="slotProps">
                 <slot name="filters" v-bind="slotProps" />
@@ -754,10 +987,7 @@ function onRootKeydown(event: KeyboardEvent): void {
                 hasOpenedAiBar &&
                 tableState.schema.value.ai !== null &&
                 tableState.schema.value.ai !== undefined &&
-                (tableState.ai.canOpenAssistant.value ||
-                    tableState.ai.canProposeAction.value ||
-                    tableState.ai.canBatchEdit.value ||
-                    tableState.ai.canAuthorFormula.value)
+                canOpenAiBar
             "
             v-model:mode="aiBarMode"
             :table="tableState"
@@ -766,6 +996,9 @@ function onRootKeydown(event: KeyboardEvent): void {
             :ui="effectiveUi"
             @close="closeAiAssistantBar"
             @open-formula-proposal="onOpenFormulaProposal"
+            @open-ai-saved-view="(prompt) => openAiSavedViewPreview(prompt)"
+            @focus-quick-create="focusQuickCreateFromAi"
+            @open-prefill="onOpenAiPrefill"
         />
 
         <slot
@@ -876,6 +1109,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             />
             <TableQuickCreateRow
                 v-else
+                ref="quickCreateRowEl"
                 :table="tableState"
                 :config="tableState.schema.value.quick_create"
                 :ui="effectiveUi"
@@ -995,7 +1229,8 @@ function onRootKeydown(event: KeyboardEvent): void {
                     :rows="tableState.rows.value"
                     :schema="tableState.schema.value"
                     :meta="tableState.meta.value"
-                    :view-props="tableState.activeViewMode.value?.props ?? {}"
+                    :view-props="activeViewProps"
+                    :view-options="tableState.queryState.value.view_options"
                     :is-fetching="tableState.isFetching.value"
                     :is-placeholder-data="tableState.isPlaceholderData.value"
                     :resolve-cell-component="tableState.resolveCellComponent"
@@ -1027,6 +1262,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             />
             <TableQuickCreateRow
                 v-else
+                ref="quickCreateRowEl"
                 :table="tableState"
                 :config="tableState.schema.value.quick_create"
                 :ui="effectiveUi"
@@ -1116,8 +1352,38 @@ function onRootKeydown(event: KeyboardEvent): void {
             v-if="hasOpenedExport"
             :table="tableState"
             :open="isExportModalOpen"
+            :prefill="tableState.ai.pendingExportPrefill.value"
             :ui="effectiveUi"
-            @close="isExportModalOpen = false"
+            @close="closeExportModal"
+            @clear-prefill="tableState.ai.clearPendingPrefill('export')"
+        />
+        <component
+            :is="scheduleModalComponent"
+            v-if="
+                hasOpenedScheduleModal &&
+                scheduleModalComponent !== null &&
+                tableState.schema.value.capabilities.scheduled_reports
+            "
+            :table="tableState"
+            :open="isScheduleModalOpen"
+            :prefill="tableState.ai.pendingSchedulePrefill.value"
+            :ui="effectiveUi"
+            @close="closeScheduleModal"
+            @clear-prefill="tableState.ai.clearPendingPrefill('schedule')"
+        />
+        <component
+            :is="alertsModalComponent"
+            v-if="
+                hasOpenedAlertsModal &&
+                alertsModalComponent !== null &&
+                tableState.schema.value.capabilities.table_alerts
+            "
+            :table="tableState"
+            :open="isAlertsModalOpen"
+            :prefill="tableState.ai.pendingAlertPrefill.value"
+            :ui="effectiveUi"
+            @close="closeAlertsModal"
+            @clear-prefill="tableState.ai.clearPendingPrefill('alert')"
         />
         <TableImportModal
             v-if="hasOpenedImport"
@@ -1141,6 +1407,10 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-ai-batch-edits="openAiAssistantBar(undefined, 'batch_edits')"
             @open-ai-formatting="openAiFormattingPrompt()"
             @open-ai-formula="openAiAssistantBar(undefined, 'formula')"
+            @open-ai-saved-view="openAiSavedViewPreview()"
+            @open-ai-quick-create="openAiAssistantBar(undefined, 'quick-create')"
+            @open-ai-investigate="openAiAssistantBar()"
+            @open-ai-what-if="openAiWhatIfDrawer()"
         />
         <slot
             v-if="slots['formatting-modal']"
@@ -1174,6 +1444,46 @@ function onRootKeydown(event: KeyboardEvent): void {
             :ui="effectiveUi"
             @close="closeAiSummaryDrawer"
             @run-follow-up="onRunSummaryFollowUp"
+            @inspect-outlier="onInspectSummaryOutlier"
+        />
+        <slot
+            v-if="slots['ai-what-if']"
+            name="ai-what-if"
+            :table="tableState"
+            :ai="tableState.ai"
+        />
+        <TableAiWhatIfDrawer
+            v-else-if="
+                hasOpenedAiWhatIf &&
+                tableState.schema.value.ai !== null &&
+                tableState.schema.value.capabilities.ai_what_if_simulation
+            "
+            :table="tableState"
+            :open="isAiWhatIfOpen"
+            :ui="effectiveUi"
+            @close="closeAiWhatIfDrawer"
+            @apply-scope="onWhatIfApplyScope"
+            @handoff-batch-edit="onWhatIfHandoffBatchEdit"
+            @handoff-bulk-action="onWhatIfHandoffBulkAction"
+        />
+        <slot
+            v-if="slots['ai-saved-view']"
+            name="ai-saved-view"
+            :table="tableState"
+            :ai="tableState.ai"
+            :open="isAiSavedViewOpen"
+            :close="closeAiSavedViewPreview"
+        />
+        <TableAiSavedViewPreview
+            v-else-if="
+                hasOpenedAiSavedView &&
+                tableState.schema.value.ai !== null &&
+                tableState.schema.value.capabilities.ai_saved_views
+            "
+            :table="tableState"
+            :open="isAiSavedViewOpen"
+            :ui="effectiveUi"
+            @close="closeAiSavedViewPreview"
         />
         <TableRowContextMenu
             v-if="hasOpenedContextMenu"

@@ -10,11 +10,19 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use ReflectionProperty;
 use Tabula\AbstractTable;
+use Tabula\Actions\ActionField;
+use Tabula\Actions\QuickCreateConfig;
+use Tabula\Actions\QuickCreateField;
 use Tabula\Ai\DTO\AiAggregateSnapshot;
 use Tabula\Ai\DTO\AiCompareRowsSettings;
 use Tabula\Ai\DTO\AiEditableColumnDescriptor;
 use Tabula\Ai\DTO\AiImportAssistRequest;
+use Tabula\Ai\DTO\AiQuickCreateSchema;
+use Tabula\Ai\DTO\AiSavedViewContext;
+use Tabula\Ai\DTO\AiSimulatableColumn;
+use Tabula\Ai\DTO\AiSimulationDimension;
 use Tabula\Ai\DTO\AiTableSchema;
+use Tabula\Ai\DTO\AiWhatIfCatalog;
 use Tabula\Ai\Formulas\AiFormulaBridge;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\BooleanColumn;
@@ -24,10 +32,13 @@ use Tabula\Columns\ComputedColumn;
 use Tabula\Columns\CountColumn;
 use Tabula\Columns\DateColumn;
 use Tabula\Columns\EnumColumn;
+use Tabula\Columns\ExistsColumn;
 use Tabula\Columns\MoneyColumn;
 use Tabula\Columns\NumberColumn;
 use Tabula\Columns\SumColumn;
+use Tabula\Columns\TextColumn;
 use Tabula\Components\CellComponent;
+use Tabula\Components\Cells\BooleanCell;
 use Tabula\Components\Cells\CheckboxCell;
 use Tabula\Components\Cells\DateCell;
 use Tabula\Components\Cells\EditableDateCell;
@@ -37,11 +48,14 @@ use Tabula\Components\Cells\EditableTextCell;
 use Tabula\Components\Cells\EnumCell;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\Cells\MoneyCell;
+use Tabula\Components\Cells\NumberCell;
 use Tabula\Components\Cells\ProgressCell;
 use Tabula\Components\Cells\SelectCell;
 use Tabula\Components\Cells\TagListCell;
 use Tabula\Components\Cells\ToggleCell;
 use Tabula\Components\ComponentInteraction;
+use Tabula\Contracts\PreferenceStore;
+use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Enums\WrapMode;
 use Tabula\Filters\CallbackFilter;
 use Tabula\Filters\DateRangeFilter;
@@ -57,10 +71,15 @@ use Tabula\Imports\ImportConfig;
 use Tabula\Query\TableExecutionResult;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Security\PolicyResolver;
+use Tabula\Support\Bcp47Locale;
+use Tabula\Support\ContainerConfig;
+use Tabula\Support\Iso4217;
+use Tabula\Support\JsonPathSql;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\Views\Modes\TableViewMode;
+use Tabula\Views\SavedViewData;
 use WeakMap;
 
 /**
@@ -75,8 +94,15 @@ final class AiSchemaSanitizer
     /** @var WeakMap<Request, array<string, list<AiEditableColumnDescriptor>>>|null */
     private static ?WeakMap $requestEditableColumnsCache = null;
 
+    /** @var WeakMap<Request, array<string, AiQuickCreateSchema>>|null */
+    private static ?WeakMap $requestQuickCreateSchemaCache = null;
+
+    /** @var WeakMap<Request, array<string, AiWhatIfCatalog>>|null */
+    private static ?WeakMap $requestWhatIfCatalogCache = null;
+
     public function __construct(
         private readonly ?AiCompareRowsSettingsResolver $compareSettingsResolver = null,
+        private readonly ?AiPrefillSchemaBuilder $prefillSchemaBuilder = null,
     ) {}
 
     public static function flushRequestCache(?Request $request = null): void
@@ -84,6 +110,8 @@ final class AiSchemaSanitizer
         if ($request === null) {
             self::$requestSchemaCache = null;
             self::$requestEditableColumnsCache = null;
+            self::$requestQuickCreateSchemaCache = null;
+            self::$requestWhatIfCatalogCache = null;
 
             return;
         }
@@ -95,6 +123,14 @@ final class AiSchemaSanitizer
         if (self::$requestEditableColumnsCache !== null) {
             unset(self::$requestEditableColumnsCache[$request]);
         }
+
+        if (self::$requestQuickCreateSchemaCache !== null) {
+            unset(self::$requestQuickCreateSchemaCache[$request]);
+        }
+
+        if (self::$requestWhatIfCatalogCache !== null) {
+            unset(self::$requestWhatIfCatalogCache[$request]);
+        }
     }
 
     /**
@@ -105,15 +141,26 @@ final class AiSchemaSanitizer
         TableConfig $config,
         AiConfig $aiConfig,
         Request $request,
-        ?bool $queryEnabled = null,
-        ?AiCompareRowsSettings $compareSettings = null,
+        bool|string|null $queryEnabled = null,
+        AiCompareRowsSettings|false|null $compareSettings = false,
+        string $intent = 'auto',
     ): AiTableSchema {
         self::$requestSchemaCache ??= new WeakMap;
 
-        $builder = TableBuilder::resolve($table, $config, $request);
-        $resolvedQueryEnabled = $queryEnabled ?? ($aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request));
+        if (is_string($queryEnabled)) {
+            $intent = $queryEnabled;
+            $queryEnabled = null;
+        }
 
-        if (func_num_args() >= 6) {
+        $normalizedIntent = in_array($intent, ['auto', 'query', 'export', 'schedule', 'alert'], true)
+            ? $intent
+            : 'auto';
+
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $queryAuthorized = PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
+        $resolvedQueryEnabled = $queryEnabled ?? ($aiConfig->allowsQuery() && $queryAuthorized);
+
+        if ($compareSettings !== false) {
             $resolvedCompareSettings = $compareSettings;
         } elseif ($aiConfig->allowsCompareRows() && PolicyResolver::authorizeAi($aiConfig, 'compare_rows', $table, $config, $request)) {
             $resolver = $this->compareSettingsResolver ?? new AiCompareRowsSettingsResolver;
@@ -133,6 +180,7 @@ final class AiSchemaSanitizer
             : '0';
 
         [$baseCacheKey, $locale, $timezone] = $this->resolveRequestCacheIdentity($table, $config, $aiConfig, $request);
+        $currentDate = CarbonImmutable::now($timezone)->toDateString();
 
         $columnVisibilityEnabled = $resolvedQueryEnabled
             && $aiConfig->allowsColumnVisibility()
@@ -155,8 +203,11 @@ final class AiSchemaSanitizer
             && PolicyResolver::authorizeAi($aiConfig, 'pin_rows', $table, $config, $request);
         $maxPinRows = $pinRowsEnabled ? $aiConfig->getMaxPinRows() : 0;
 
+        $viewNavigationEnabled = $resolvedQueryEnabled && $aiConfig->allowsViewNavigation();
+
         $cacheKey = implode("\0", [
             $baseCacheKey,
+            $currentDate,
             $columnVisibilityEnabled ? '1' : '0',
             $layoutCapabilities['ordering'] ? '1' : '0',
             $layoutCapabilities['pinning'] ? '1' : '0',
@@ -165,7 +216,10 @@ final class AiSchemaSanitizer
             $pinRowsEnabled ? '1' : '0',
             (string) $maxPinRows,
             $resolvedQueryEnabled ? '1' : '0',
+            $queryAuthorized ? 'qa1' : 'qa0',
+            $viewNavigationEnabled ? 'vn1' : 'vn0',
             $compareSig,
+            $normalizedIntent,
         ]);
 
         $bucket = self::$requestSchemaCache[$request] ?? [];
@@ -176,7 +230,7 @@ final class AiSchemaSanitizer
         $targets = TableQueryEngine::resolveSensitiveColumnTargets($builder);
         $sensitiveKeys = $targets['keys'];
         $sensitiveAttributes = $targets['attributes'];
-        $excludedColumns = array_flip($aiConfig->getExcludedColumns());
+        $excludedColumns = array_fill_keys($aiConfig->getExcludedColumns(), true);
         $excludedFilters = array_flip($aiConfig->getExcludedFilters());
 
         $columns = [];
@@ -186,9 +240,15 @@ final class AiSchemaSanitizer
         $orderableColumns = [];
         $pinnableColumns = [];
         $firstExposedWrap = null;
+        $hiddenColumns = [];
+        $visibleColumnMap = [];
 
         foreach ($builder->columns() as $column) {
             if (! $column->isVisible($request)) {
+                if ($viewNavigationEnabled) {
+                    $hiddenColumns[$column->getKey()] = true;
+                }
+
                 continue;
             }
 
@@ -267,6 +327,10 @@ final class AiSchemaSanitizer
             }
 
             $columns[] = $entry;
+
+            if ($viewNavigationEnabled) {
+                $visibleColumnMap[$colKey] = $column->getLabel();
+            }
 
             if ($column->isSortable()) {
                 $sortableColumns[] = $colKey;
@@ -369,21 +433,84 @@ final class AiSchemaSanitizer
         }
 
         $viewModes = [];
+        $viewOptionSchemas = [];
 
-        foreach ($builder->viewModes() as $mode) {
-            if ($mode instanceof TableViewMode && $mode->isAuthorized($request)) {
+        if (! $viewNavigationEnabled) {
+            foreach ($builder->viewModes() as $mode) {
+                if ($mode instanceof TableViewMode && $mode->isAuthorized($request)) {
+                    $viewModes[] = [
+                        'key' => $mode->key(),
+                        'label' => (string) $mode->label(),
+                    ];
+                }
+            }
+
+            if ($viewModes === []) {
                 $viewModes[] = [
-                    'key' => $mode->key(),
-                    'label' => (string) $mode->label(),
+                    'key' => 'table',
+                    'label' => 'Table',
                 ];
             }
-        }
-
-        if ($viewModes === []) {
-            $viewModes[] = [
-                'key' => 'table',
-                'label' => 'Table',
+        } else {
+            $sensitivityContext = [
+                'sensitive_keys' => $sensitiveKeys,
+                'sensitive_attributes' => $sensitiveAttributes,
+                'excluded_columns' => $excludedColumns,
+                'hidden_columns' => $hiddenColumns,
+                'visible_columns' => $visibleColumnMap,
             ];
+
+            foreach ($builder->viewModes() as $mode) {
+                if (! $mode instanceof TableViewMode || ! $mode->isAuthorized($request)) {
+                    continue;
+                }
+
+                $modeKey = $mode->key();
+                $isDatePaginated = $mode->isDatePaginated();
+                $descriptor = [
+                    'key' => $modeKey,
+                    'label' => $this->stripControlBytes((string) $mode->label()),
+                    'type' => $mode->viewType(),
+                    'date_paginated' => $isDatePaginated,
+                    'supported_granularities' => $isDatePaginated ? array_values($mode->supportedDatePeriods()) : [],
+                ];
+
+                if ($isDatePaginated) {
+                    $descriptor['default_date_period'] = $mode->getDefaultDatePeriod();
+                }
+
+                $metadata = $mode->aiViewMetadata($request, $sensitivityContext, $aiConfig->getMaxEnumOptions());
+
+                if ($metadata !== []) {
+                    $sanitizedMeta = $this->sanitizeMetadataValue($metadata);
+
+                    if (is_array($sanitizedMeta)) {
+                        $descriptor = array_merge($sanitizedMeta, $descriptor);
+
+                        if ($isDatePaginated && is_string($sanitizedMeta['default_date_period'] ?? null)) {
+                            $descriptor['default_date_period'] = $sanitizedMeta['default_date_period'];
+                        }
+                    }
+                }
+
+                $viewModes[] = $descriptor;
+
+                $optSchema = $mode->aiViewOptionSchema($builder, $request, $sensitivityContext, $aiConfig->getMaxEnumOptions());
+
+                if ($optSchema !== []) {
+                    $viewOptionSchemas[$modeKey] = $optSchema;
+                }
+            }
+
+            if ($viewModes === []) {
+                $viewModes[] = [
+                    'key' => 'table',
+                    'label' => 'Table',
+                    'type' => 'table',
+                    'date_paginated' => false,
+                    'supported_granularities' => [],
+                ];
+            }
         }
 
         $searchConfig = $table->search();
@@ -393,7 +520,6 @@ final class AiSchemaSanitizer
         $maxSortColumns = $config->allowsMultiSort() ? max(1, $config->getMaxSortColumns()) : 1;
         $perPageOptions = $config->getPerPageOptions();
         $systemContext = $aiConfig->getSystemContext();
-        $currentDate = CarbonImmutable::now($timezone)->toDateString();
         $defaultDensity = $columnLayoutEnabled ? $config->getDefaultDensity()->value : null;
         $defaultWrapMode = $columnLayoutEnabled ? ($firstExposedWrap ?? WrapMode::Truncate->value) : null;
 
@@ -410,6 +536,28 @@ final class AiSchemaSanitizer
                 static fn (string $key): bool => isset($safeColumnSet[$key]),
             ));
         }
+
+        $exportPrefillSchema = null;
+        $schedulePrefillSchema = null;
+        $alertPrefillSchema = null;
+
+        if ($aiConfig->allowsAnyPrefill() && $normalizedIntent !== 'query') {
+            $prefillBuilder = $this->prefillSchemaBuilder ?? new AiPrefillSchemaBuilder;
+
+            if ($aiConfig->allowsExportPrefill() && ($normalizedIntent === 'auto' || $normalizedIntent === 'export')) {
+                $exportPrefillSchema = $prefillBuilder->buildExportSchema($table, $config, $aiConfig, $builder, $request);
+            }
+
+            if ($aiConfig->allowsSchedulePrefill() && ($normalizedIntent === 'auto' || $normalizedIntent === 'schedule')) {
+                $schedulePrefillSchema = $prefillBuilder->buildScheduleSchema($table, $config, $aiConfig, $builder, $request);
+            }
+
+            if ($aiConfig->allowsAlertPrefill() && ($normalizedIntent === 'auto' || $normalizedIntent === 'alert')) {
+                $alertPrefillSchema = $prefillBuilder->buildAlertSchema($table, $config, $aiConfig, $request);
+            }
+        }
+
+        $multiLanguageEnabled = $aiConfig->allowsMultiLanguage();
         $hashPayload = [
             'table_name' => $table->name(),
             'locale' => $locale,
@@ -448,6 +596,10 @@ final class AiSchemaSanitizer
             $hashPayload['query_enabled'] = false;
         }
 
+        if (! $queryAuthorized) {
+            $hashPayload['query_authorized'] = false;
+        }
+
         if ($pinRowsEnabled) {
             $hashPayload['pin_rows_enabled'] = true;
             $hashPayload['max_pin_rows'] = $maxPinRows;
@@ -459,6 +611,39 @@ final class AiSchemaSanitizer
             $hashPayload['compare_rows_max'] = $compareRowsMax;
             $hashPayload['compare_columns'] = $safeCompareColumns;
             $hashPayload['compare_default_highlight_differences_only'] = $compareDefaultHighlightDifferencesOnly;
+        }
+
+        if ($exportPrefillSchema !== null) {
+            $hashPayload['export_prefill'] = $exportPrefillSchema;
+        }
+
+        if ($schedulePrefillSchema !== null) {
+            $hashPayload['schedule_prefill'] = $schedulePrefillSchema;
+        }
+
+        if ($alertPrefillSchema !== null) {
+            $hashPayload['alert_prefill'] = $alertPrefillSchema;
+        }
+
+        if ($viewNavigationEnabled) {
+            $hashPayload['view_navigation_enabled'] = true;
+            $hashPayload['view_option_schemas'] = $viewOptionSchemas;
+        }
+
+        $responseLocaleMode = 'table_locale';
+        $allowedResponseLocales = [];
+        $tableDirection = 'ltr';
+
+        if ($multiLanguageEnabled) {
+            $normalizedLocale = Bcp47Locale::normalize($locale) ?? 'en';
+            $tableDirection = Bcp47Locale::direction($normalizedLocale);
+            $responseLocaleMode = $aiConfig->getResponseLocaleMode();
+            $allowedResponseLocales = $aiConfig->getAllowedResponseLocales();
+
+            $hashPayload['multi_language_enabled'] = true;
+            $hashPayload['response_locale_mode'] = $responseLocaleMode;
+            $hashPayload['allowed_response_locales'] = $allowedResponseLocales;
+            $hashPayload['table_dir'] = $tableDirection;
         }
 
         $schemaHash = hash('sha256', json_encode($hashPayload, JSON_THROW_ON_ERROR));
@@ -499,6 +684,15 @@ final class AiSchemaSanitizer
             compareRowsMax: $compareRowsMax,
             compareColumns: $safeCompareColumns,
             compareDefaultHighlightDifferencesOnly: $compareDefaultHighlightDifferencesOnly,
+            multiLanguageEnabled: $multiLanguageEnabled,
+            responseLocaleMode: $responseLocaleMode,
+            allowedResponseLocales: $allowedResponseLocales,
+            tableDirection: $tableDirection,
+            exportPrefillSchema: $exportPrefillSchema,
+            schedulePrefillSchema: $schedulePrefillSchema,
+            alertPrefillSchema: $alertPrefillSchema,
+            viewNavigationEnabled: $viewNavigationEnabled,
+            viewOptionSchemas: $viewOptionSchemas,
         );
 
         $bucket = self::$requestSchemaCache[$request] ?? [];
@@ -687,6 +881,426 @@ final class AiSchemaSanitizer
         self::$requestSchemaCache[$request] = $bucket;
 
         return $schema;
+    }
+
+    /**
+     * Build an actor-authorized, MaskedTextCell-stripped QuickCreateField schema with Octane-safe WeakMap memoization.
+     *
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function buildQuickCreateSchema(
+        AbstractTable $table,
+        TableConfig $config,
+        QuickCreateConfig $quickCreate,
+        AiConfig $aiConfig,
+        Request $request,
+    ): AiQuickCreateSchema {
+        self::$requestQuickCreateSchemaCache ??= new WeakMap;
+
+        $locale = app()->getLocale();
+        $timezone = $config->resolveTimezone($request);
+        $user = $request->user();
+        $userKey = $user !== null
+            ? (is_object($user) ? spl_object_id($user).':' : '').(string) $user->getAuthIdentifier()
+            : 'guest';
+
+        $cacheKey = implode("\0", [
+            spl_object_id($table),
+            spl_object_id($config),
+            spl_object_id($quickCreate),
+            spl_object_id($aiConfig),
+            $locale,
+            $timezone,
+            $userKey,
+        ]);
+
+        $bucket = self::$requestQuickCreateSchemaCache[$request] ?? [];
+
+        if (isset($bucket[$cacheKey])) {
+            return $bucket[$cacheKey];
+        }
+
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $targets = TableQueryEngine::resolveSensitiveColumnTargets($builder);
+        $sensitiveKeys = $targets['keys'];
+        $sensitiveAttributes = $targets['attributes'];
+        $excludedColumns = array_flip($aiConfig->getExcludedColumns());
+        $excludedQuickCreate = array_flip($aiConfig->getExcludedQuickCreateFields());
+
+        /** @var array<string, MoneyCell<mixed>> $moneyCellsByKey */
+        $moneyCellsByKey = [];
+        /** @var array<string, MoneyCell<mixed>> $moneyCellsByAttribute */
+        $moneyCellsByAttribute = [];
+
+        foreach ($builder->columns() as $column) {
+            $component = $column->getComponent();
+
+            if ($component instanceof MoneyCell) {
+                $moneyCellsByKey[$column->getKey()] ??= $component;
+                $moneyCellsByAttribute[$column->getAttribute()] ??= $component;
+            }
+        }
+
+        $isExcludedField = static fn (string $name): bool => isset($excludedQuickCreate[$name])
+            || isset($excludedColumns[$name])
+            || isset($sensitiveKeys[$name])
+            || TableQueryEngine::matchesSensitiveTarget($name, $sensitiveAttributes);
+
+        $nonExcludedFieldNames = [];
+
+        foreach ($quickCreate->getFields() as $field) {
+            $name = $field->getName();
+
+            if (! $isExcludedField($name)) {
+                $nonExcludedFieldNames[$name] = true;
+            }
+        }
+
+        $maxEnum = $aiConfig->getMaxEnumOptions();
+        $fields = [];
+
+        foreach ($quickCreate->getFields() as $field) {
+            $name = $field->getName();
+
+            if (! isset($nonExcludedFieldNames[$name])) {
+                continue;
+            }
+
+            $fields[] = $this->serializeQuickCreateFieldSchema(
+                field: $field,
+                request: $request,
+                maxEnum: $maxEnum,
+                moneyCellsByKey: $moneyCellsByKey,
+                moneyCellsByAttribute: $moneyCellsByAttribute,
+                nonExcludedFieldNames: $nonExcludedFieldNames,
+                isExcludedField: $isExcludedField,
+            );
+        }
+
+        $systemContext = $aiConfig->getSystemContext();
+        $currentDate = CarbonImmutable::now($timezone)->toDateString();
+
+        $schemaHash = hash('sha256', json_encode([
+            'table_name' => $table->name(),
+            'locale' => $locale,
+            'timezone' => $timezone,
+            'current_date' => $currentDate,
+            'fields' => $fields,
+            'system_context' => $systemContext,
+        ], JSON_THROW_ON_ERROR));
+
+        $schema = new AiQuickCreateSchema(
+            tableName: $table->name(),
+            fields: $fields,
+            locale: $locale,
+            timezone: $timezone,
+            currentDate: $currentDate,
+            systemContext: $systemContext,
+            schemaHash: $schemaHash,
+        );
+
+        $bucket = self::$requestQuickCreateSchemaCache[$request] ?? [];
+        $bucket[$cacheKey] = $schema;
+        self::$requestQuickCreateSchemaCache[$request] = $bucket;
+
+        return $schema;
+    }
+
+    /**
+     * Build the actor-authorized What-If simulation catalog of eligible numeric/currency columns and dimensions.
+     *
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function buildWhatIfCatalog(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+    ): AiWhatIfCatalog {
+        self::$requestWhatIfCatalogCache ??= new WeakMap;
+
+        $locale = app()->getLocale();
+        $user = $request->user();
+        $userKey = $user !== null
+            ? (is_object($user) ? spl_object_id($user).':' : '').(string) $user->getAuthIdentifier()
+            : 'guest';
+
+        $cacheKey = implode("\0", [
+            spl_object_id($table),
+            spl_object_id($config),
+            spl_object_id($aiConfig),
+            $locale,
+            $userKey,
+        ]);
+
+        $bucket = self::$requestWhatIfCatalogCache[$request] ?? [];
+
+        if (isset($bucket[$cacheKey])) {
+            return $bucket[$cacheKey];
+        }
+
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $targets = TableQueryEngine::resolveSensitiveColumnTargets($builder);
+        $sensitiveKeys = $targets['keys'];
+        $sensitiveAttributes = $targets['attributes'];
+        $excludedColumns = array_flip($aiConfig->getExcludedColumns());
+        $excludedSimColumns = array_flip($aiConfig->getWhatIfSimulationExcludedColumns());
+        $hasCustomDataSource = $table->dataSource() !== null;
+
+        $isBlockedTarget = static function (string $key, ?string $attribute = null, ?string $jsonPath = null) use (
+            $sensitiveKeys,
+            $sensitiveAttributes,
+            $excludedColumns,
+            $excludedSimColumns,
+        ): bool {
+            if (isset($sensitiveKeys[$key]) || isset($excludedColumns[$key]) || isset($excludedSimColumns[$key])) {
+                return true;
+            }
+
+            if (TableQueryEngine::matchesSensitiveTarget($key, $sensitiveAttributes)
+                || TableQueryEngine::matchesSensitiveTarget($attribute, $sensitiveAttributes)
+                || TableQueryEngine::matchesSensitiveTarget($jsonPath, $sensitiveAttributes)) {
+                return true;
+            }
+
+            if ($attribute !== null && (isset($excludedColumns[$attribute]) || isset($excludedSimColumns[$attribute]))) {
+                return true;
+            }
+
+            return false;
+        };
+
+        $simulatableColumns = [];
+
+        foreach ($builder->columns() as $column) {
+            if (! $column->isVisible($request)) {
+                continue;
+            }
+
+            $component = $column->getComponent();
+
+            if ($component instanceof MaskedTextCell) {
+                continue;
+            }
+
+            $colKey = $column->getKey();
+
+            if ($isBlockedTarget($colKey, $column->getAttribute(), $column->getJsonPath())) {
+                continue;
+            }
+
+            if ($column instanceof CountColumn
+                || $column instanceof SumColumn
+                || $column instanceof ExistsColumn
+                || $column->isRelationAggregate()
+                || $column instanceof BooleanColumn
+                || $column instanceof DateColumn
+                || $column instanceof EnumColumn
+                || $column instanceof TextColumn
+                || $component instanceof ProgressCell) {
+                continue;
+            }
+
+            $isMoney = $column instanceof MoneyColumn || $component instanceof MoneyCell;
+            $isNumber = $column instanceof NumberColumn || $component instanceof NumberCell;
+
+            if (! $isMoney && ! $isNumber) {
+                continue;
+            }
+
+            $currencyCol = null;
+            $currency = null;
+            $inCents = false;
+
+            if ($component instanceof MoneyCell) {
+                $inCents = $component->isInCents();
+                $currencyCol = $component->getCurrencyColumn();
+
+                if ($currencyCol !== null && $currencyCol !== '') {
+                    if ($isBlockedTarget($currencyCol, $currencyCol)) {
+                        continue;
+                    }
+                } else {
+                    $currencyCol = null;
+                    $currency = strtoupper(trim($component->getCurrency()));
+                }
+            }
+
+            $props = $component->schemaProps($request);
+            $minProp = $props['min'] ?? null;
+            $hasNonNegativeMin = is_numeric($minProp) && (float) $minProp >= 0;
+
+            if ($component instanceof EditableMoneyCell) {
+                $allowNegative = (($props['allow_negative'] ?? false) === true) && ! $hasNonNegativeMin;
+            } else {
+                $allowNegative = ! $hasNonNegativeMin;
+            }
+
+            $rawDecimals = is_int($props['decimals'] ?? null) ? $props['decimals'] : 0;
+            $decimals = $isMoney
+                ? ($rawDecimals > 0 ? $rawDecimals : Iso4217::exponent($component instanceof MoneyCell ? $component->getCurrency() : 'USD'))
+                : $rawDecimals;
+
+            $sqlSafeCurrencyCol = $currencyCol === null
+                || ! str_contains($currencyCol, '.')
+                || JsonPathSql::isJsonPath($currencyCol);
+            $sqlSafeComputed = ! ($column instanceof ComputedColumn) || $column->getSelectRaw() !== null;
+            $executionStrategy = ! $hasCustomDataSource
+                && $column->getValueResolver() === null
+                && ! $column->usesDotRelation()
+                && $sqlSafeCurrencyCol
+                && $sqlSafeComputed
+                    ? 'sql'
+                    : 'chunked_php';
+
+            $simulatableColumns[] = new AiSimulatableColumn(
+                key: $colKey,
+                label: $column->getLabel(),
+                kind: $isMoney ? 'money' : 'number',
+                inCents: $inCents,
+                currency: $currency,
+                currencyColumn: $currencyCol,
+                decimals: $decimals,
+                prefix: is_string($props['prefix'] ?? null) ? $props['prefix'] : null,
+                suffix: is_string($props['suffix'] ?? null) ? $props['suffix'] : null,
+                unit: $column->getUnit(),
+                allowNegative: $allowNegative,
+                editable: $component instanceof EditableMoneyCell || $component instanceof EditableNumberCell,
+                executionStrategy: $executionStrategy,
+                locale: is_string($props['locale'] ?? null) ? $props['locale'] : null,
+            );
+        }
+
+        $dimensions = [];
+        $seenDimKeys = [];
+
+        foreach ($builder->groupByOptions() as $group) {
+            if (! $group instanceof RowGroup || ! $group->isAuthorized($request)) {
+                continue;
+            }
+
+            $groupKey = $group->getKey();
+
+            if ($isBlockedTarget($groupKey, $group->getColumn(), $group->getJsonPath())) {
+                continue;
+            }
+
+            $seenDimKeys[$groupKey] = true;
+            $attribute = $group->getColumn();
+            $jsonPath = $group->getJsonPath();
+            $sqlGroupable = ! $hasCustomDataSource && ($jsonPath !== null || ! str_contains($attribute, '.'));
+
+            $dimensions[] = new AiSimulationDimension(
+                key: $groupKey,
+                label: $group->getLabel(),
+                source: 'row_group',
+                attribute: $attribute,
+                jsonPath: $jsonPath,
+                optionLabels: [],
+                sqlGroupable: $sqlGroupable,
+            );
+
+            if (count($dimensions) >= 20) {
+                break;
+            }
+        }
+
+        if (count($dimensions) < 20) {
+            foreach ($builder->columns() as $column) {
+                if (! $column->isVisible($request)) {
+                    continue;
+                }
+
+                $component = $column->getComponent();
+
+                if ($component instanceof MaskedTextCell) {
+                    continue;
+                }
+
+                if ($column instanceof CountColumn
+                    || $column instanceof SumColumn
+                    || $column instanceof ExistsColumn
+                    || $column->isRelationAggregate()) {
+                    continue;
+                }
+
+                if (! ($column instanceof EnumColumn
+                    || $column instanceof BooleanColumn
+                    || $component instanceof EnumCell
+                    || $component instanceof BooleanCell)) {
+                    continue;
+                }
+
+                $colKey = $column->getKey();
+
+                if (isset($seenDimKeys[$colKey])) {
+                    continue;
+                }
+
+                if ($isBlockedTarget($colKey, $column->getAttribute(), $column->getJsonPath())) {
+                    continue;
+                }
+
+                $optionLabels = [];
+
+                if ($component instanceof EnumCell) {
+                    $props = $component->schemaProps($request);
+                    $labels = is_array($props['labels'] ?? null) ? $props['labels'] : [];
+
+                    foreach ($labels as $optKey => $optLabel) {
+                        $optionLabels[(string) $optKey] = (string) $optLabel;
+                    }
+                } elseif ($component instanceof BooleanCell) {
+                    $props = $component->schemaProps($request);
+                    $optionLabels = [
+                        '1' => is_string($props['true_label'] ?? null) ? $props['true_label'] : 'Yes',
+                        '0' => is_string($props['false_label'] ?? null) ? $props['false_label'] : 'No',
+                    ];
+                }
+
+                $attribute = $column->getAttribute();
+                $jsonPath = $column->getJsonPath();
+                $sqlGroupable = ! $hasCustomDataSource
+                    && $column->getValueResolver() === null
+                    && (! ($column instanceof ComputedColumn) || $column->getSelectRaw() !== null)
+                    && ($jsonPath !== null || ! str_contains($attribute, '.'));
+
+                $seenDimKeys[$colKey] = true;
+                $dimensions[] = new AiSimulationDimension(
+                    key: $colKey,
+                    label: $column->getLabel(),
+                    source: 'column',
+                    attribute: $attribute,
+                    jsonPath: $jsonPath,
+                    optionLabels: $optionLabels,
+                    sqlGroupable: $sqlGroupable,
+                );
+
+                if (count($dimensions) >= 20) {
+                    break;
+                }
+            }
+        }
+
+        $catalogHash = hash('sha256', json_encode([
+            'columns' => array_map(static fn (AiSimulatableColumn $c): array => $c->toArray(), $simulatableColumns),
+            'dimensions' => array_map(static fn (AiSimulationDimension $d): array => [
+                ...$d->toArray(),
+                'sql_groupable' => $d->sqlGroupable,
+            ], $dimensions),
+        ], JSON_THROW_ON_ERROR));
+
+        $catalog = new AiWhatIfCatalog(
+            catalogHash: $catalogHash,
+            columns: $simulatableColumns,
+            dimensions: $dimensions,
+        );
+
+        $bucket = self::$requestWhatIfCatalogCache[$request] ?? [];
+        $bucket[$cacheKey] = $catalog;
+        self::$requestWhatIfCatalogCache[$request] = $bucket;
+
+        return $catalog;
     }
 
     /**
@@ -1046,15 +1660,571 @@ final class AiSchemaSanitizer
             }
         }
 
+        $rawLocale = app()->getLocale();
+        $multiLanguage = $aiConfig->allowsMultiLanguage();
+        $responseLocale = $multiLanguage
+            ? Bcp47Locale::resolveAllowedFallback($rawLocale, $aiConfig->getAllowedResponseLocales())
+            : null;
+
         return new AiImportAssistRequest(
             tableName: $tableName,
             headers: $headers,
             targetColumns: $targetColumns,
             heuristicMapping: $heuristicMapping,
             sampleValuesByHeader: $sampleValuesByHeader,
-            locale: app()->getLocale(),
+            locale: $rawLocale,
             maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+            responseLocale: $responseLocale,
+            multiLanguage: $multiLanguage,
         );
+    }
+
+    /**
+     * Build actor-scoped saved-view context (never exposing owner IDs, sharing targets, or non-active view states).
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  list<array{id: string, name: string, group?: string|null}>  $clientViews
+     */
+    public function buildSavedViewContext(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+        ?PreferenceStore $store = null,
+        ?PreferenceManager $preferenceManager = null,
+        ?string $activeViewId = null,
+        array $clientViews = [],
+        ?int $maxViewsPerUser = null,
+    ): AiSavedViewContext {
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $schema = $this->buildSchema($table, $config, $aiConfig, $request);
+        $columnMeta = $this->resolveAiPermittedColumnMeta($builder, $aiConfig, $request);
+
+        $container = Container::getInstance();
+
+        if ($preferenceManager === null && $container->bound(PreferenceManager::class)) {
+            $preferenceManager = $container->make(PreferenceManager::class);
+        }
+
+        if ($store === null && $preferenceManager !== null) {
+            $store = $preferenceManager->resolveForTable($config);
+        }
+
+        $isServerBacked = $store?->isServerBacked() ?? false;
+        $isClientDriver = $config->getPreferenceDriver() === 'client';
+
+        /** @var array<string, SavedViewData> $viewsById */
+        $viewsById = [];
+        /** @var list<array{id: string, name: string, group: ?string, is_preset: bool, is_shared: bool, is_locked: bool, can_edit: bool}> $existingViews */
+        $existingViews = [];
+        $rawGroups = [];
+
+        foreach ($builder->presetViews() as $preset) {
+            if (! $preset->isAuthorized($request)) {
+                continue;
+            }
+
+            $view = $preset->toSavedViewData($table->schemaVersion());
+            $viewsById[$view->id] = $view;
+
+            if (count($existingViews) < 50) {
+                $existingViews[] = [
+                    'id' => $view->id,
+                    'name' => mb_substr(trim($this->stripControlBytes($view->name)), 0, 120),
+                    'group' => $this->sanitizeNullableGroup($view->group),
+                    'is_preset' => true,
+                    'is_shared' => true,
+                    'is_locked' => false,
+                    'can_edit' => false,
+                ];
+            }
+
+            if ($view->group !== null && trim($view->group) !== '') {
+                $rawGroups[] = $view->group;
+            }
+        }
+
+        if ($isServerBacked && $store !== null) {
+            foreach ($store->listViews($request, $table->name()) as $savedView) {
+                $canEdit = $preferenceManager !== null
+                    ? $preferenceManager->canEditView($savedView, $request, $config)
+                    : $savedView->canEdit;
+
+                if ($savedView->isLocked && ! $config->canManageLockedViews($request)) {
+                    $canEdit = false;
+                }
+
+                $hydrated = $savedView->withCanEdit($canEdit);
+                $viewsById[$hydrated->id] = $hydrated;
+
+                if (count($existingViews) < 50) {
+                    $existingViews[] = [
+                        'id' => $hydrated->id,
+                        'name' => mb_substr(trim($this->stripControlBytes($hydrated->name)), 0, 120),
+                        'group' => $this->sanitizeNullableGroup($hydrated->group),
+                        'is_preset' => false,
+                        'is_shared' => $hydrated->isShared,
+                        'is_locked' => $hydrated->isLocked,
+                        'can_edit' => $canEdit,
+                    ];
+                }
+
+                if ($hydrated->group !== null && trim($hydrated->group) !== '') {
+                    $rawGroups[] = $hydrated->group;
+                }
+            }
+        } elseif ($isClientDriver) {
+            foreach (array_slice($clientViews, 0, 50) as $entry) {
+                if (! is_array($entry)) {
+                    continue;
+                }
+
+                $rawId = is_string($entry['id'] ?? null) ? trim($this->stripControlBytes($entry['id'])) : '';
+                $rawName = is_string($entry['name'] ?? null) ? trim($this->stripControlBytes($entry['name'])) : '';
+
+                if ($rawId === '' || $rawName === '' || str_starts_with($rawId, 'preset:') || isset($viewsById[$rawId])) {
+                    continue;
+                }
+
+                $cleanId = mb_substr($rawId, 0, 128);
+                $cleanName = mb_substr($rawName, 0, 120);
+                $cleanGroup = $this->sanitizeNullableGroup(is_string($entry['group'] ?? null) ? $entry['group'] : null);
+
+                $clientView = new SavedViewData(
+                    id: $cleanId,
+                    name: $cleanName,
+                    group: $cleanGroup,
+                    isPreset: false,
+                    isShared: false,
+                    isLocked: false,
+                    canEdit: true,
+                    state: [],
+                );
+
+                $viewsById[$cleanId] = $clientView;
+
+                if (count($existingViews) < 50) {
+                    $existingViews[] = [
+                        'id' => $cleanId,
+                        'name' => $cleanName,
+                        'group' => $cleanGroup,
+                        'is_preset' => false,
+                        'is_shared' => false,
+                        'is_locked' => false,
+                        'can_edit' => true,
+                    ];
+                }
+
+                if ($cleanGroup !== null) {
+                    $rawGroups[] = $cleanGroup;
+                }
+            }
+        }
+
+        $existingGroups = [];
+        foreach ($rawGroups as $groupName) {
+            $cleanGroup = $this->sanitizeNullableGroup($groupName);
+
+            if ($cleanGroup !== null && ! in_array($cleanGroup, $existingGroups, true)) {
+                $existingGroups[] = $cleanGroup;
+            }
+        }
+
+        $normalizedActiveId = is_string($activeViewId) && trim($activeViewId) !== '' ? trim($activeViewId) : null;
+        $validatedActiveId = null;
+        $activeViewState = null;
+
+        if ($normalizedActiveId !== null && isset($viewsById[$normalizedActiveId])) {
+            $activeView = $viewsById[$normalizedActiveId];
+            $validatedActiveId = $activeView->id;
+
+            if ($activeView->state !== [] || $activeView->isPreset || $isServerBacked) {
+                $migrated = $activeView->migrateAndSanitize(
+                    $table,
+                    $config,
+                    $columnMeta['visible_columns'],
+                    $columnMeta['visible_filters'],
+                    $request,
+                    $builder,
+                );
+                $activeViewState = $this->sanitizeViewStateForAi(
+                    $migrated->state,
+                    $schema,
+                    $columnMeta['allowed_set'],
+                    $columnMeta['pinnable_set'],
+                );
+            }
+        }
+
+        $canShare = $config->allowsSharedViews() && $isServerBacked && $request->user() !== null;
+        $canLock = $canShare && $config->canManageLockedViews($request);
+        $ownedCount = ($isServerBacked && $store !== null && $preferenceManager !== null)
+            ? $preferenceManager->countOwnedViews($store, $request, $table->name())
+            : 0;
+        $maxViews = $maxViewsPerUser ?? ContainerConfig::int('tabula.preferences.max_views_per_user_per_table', 25, 1);
+
+        return new AiSavedViewContext(
+            activeViewId: $validatedActiveId,
+            activeViewState: $activeViewState,
+            existingViews: $existingViews,
+            existingGroups: $existingGroups,
+            canShare: $canShare,
+            canLock: $canLock,
+            allowColumnVisibility: $config->allowsColumnVisibility(),
+            allowColumnOrdering: $config->allowsColumnOrdering(),
+            allowColumnPinning: $config->allowsColumnPinning(),
+            allowColumnResizing: $config->allowsColumnResizing(),
+            ownedViewsCount: $ownedCount,
+            maxViewsPerUser: max(1, $maxViews),
+            pinnableColumns: $columnMeta['pinnable_keys'],
+        );
+    }
+
+    /**
+     * Strip MaskedTextCell, sensitive, hidden, and AI-excluded columns from client ui_state before sending to an AI driver.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $rawUiState
+     * @return array<string, mixed>
+     */
+    public function sanitizeUiStateForAi(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        array $rawUiState,
+        Request $request,
+    ): array {
+        $rawColumns = $rawUiState['columns'] ?? null;
+
+        if (! is_array($rawColumns)) {
+            return [];
+        }
+
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $columnMeta = $this->resolveAiPermittedColumnMeta($builder, $aiConfig, $request);
+        $cleanColumns = $this->sanitizeColumnsArrayForAi(
+            $rawColumns,
+            $columnMeta['allowed_set'],
+            $columnMeta['pinnable_set'],
+        );
+
+        return $cleanColumns !== [] ? ['columns' => $cleanColumns] : [];
+    }
+
+    /**
+     * @return array{
+     *     allowed_keys: list<string>,
+     *     allowed_set: array<string, true>,
+     *     pinnable_keys: list<string>,
+     *     pinnable_set: array<string, true>,
+     *     visible_columns: list<Column<mixed>>,
+     *     visible_filters: list<Filter<Model>>,
+     * }
+     */
+    private function resolveAiPermittedColumnMeta(
+        TableBuilder $builder,
+        AiConfig $aiConfig,
+        Request $request,
+    ): array {
+        $targets = TableQueryEngine::resolveSensitiveColumnTargets($builder);
+        $sensitiveKeys = $targets['keys'];
+        $sensitiveAttributes = $targets['attributes'];
+        $excludedColumns = array_flip($aiConfig->getExcludedColumns());
+
+        $allowedKeys = [];
+        $allowedSet = [];
+        $pinnableKeys = [];
+        $pinnableSet = [];
+        $visibleColumns = [];
+
+        foreach ($builder->columns() as $column) {
+            if (! $column->isVisible($request)) {
+                continue;
+            }
+
+            $visibleColumns[] = $column;
+
+            if ($column->getComponent() instanceof MaskedTextCell) {
+                continue;
+            }
+
+            $colKey = $column->getKey();
+
+            if (isset($sensitiveKeys[$colKey])
+                || isset($excludedColumns[$colKey])
+                || TableQueryEngine::matchesSensitiveTarget($colKey, $sensitiveAttributes)) {
+                continue;
+            }
+
+            $allowedKeys[] = $colKey;
+            $allowedSet[$colKey] = true;
+
+            if ($column->isPinnable()) {
+                $pinnableKeys[] = $colKey;
+                $pinnableSet[$colKey] = true;
+            }
+        }
+
+        $visibleFilters = array_values(array_filter(
+            $builder->filters(),
+            static fn (Filter $filter): bool => $filter->isVisible($request),
+        ));
+
+        return [
+            'allowed_keys' => $allowedKeys,
+            'allowed_set' => $allowedSet,
+            'pinnable_keys' => $pinnableKeys,
+            'pinnable_set' => $pinnableSet,
+            'visible_columns' => $visibleColumns,
+            'visible_filters' => $visibleFilters,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     * @param  array<string, true>  $allowedColumnSet
+     * @param  array<string, true>  $pinnableColumnSet
+     * @return array<string, mixed>
+     */
+    private function sanitizeViewStateForAi(
+        array $state,
+        AiTableSchema $schema,
+        array $allowedColumnSet,
+        array $pinnableColumnSet,
+    ): array {
+        $allowedFilters = [];
+        $qbAllowedFields = [];
+
+        foreach ($schema->filters as $filterSchema) {
+            $fKey = is_string($filterSchema['key'] ?? null) ? $filterSchema['key'] : '';
+
+            if ($fKey === '') {
+                continue;
+            }
+
+            $allowedFilters[$fKey] = $filterSchema;
+
+            if (($filterSchema['type'] ?? null) === 'query_builder' && is_array($filterSchema['fields'] ?? null)) {
+                $fields = [];
+
+                foreach ($filterSchema['fields'] as $field) {
+                    if (is_array($field) && is_string($field['key'] ?? null)) {
+                        $fields[$field['key']] = true;
+                    }
+                }
+
+                $qbAllowedFields[$fKey] = $fields;
+            }
+        }
+
+        $sortableSet = array_flip($schema->sortableColumns);
+        $tabSet = array_flip(array_column($schema->tabs, 'key'));
+        $presetSet = array_flip(array_column($schema->filterPresets, 'key'));
+        $groupSet = array_flip(array_column($schema->groupByOptions, 'key'));
+        $modeSet = array_flip(array_column($schema->viewModes, 'key'));
+        $sanitized = [];
+
+        if (isset($state['filters']) && is_array($state['filters'])) {
+            $filters = [];
+
+            foreach ($state['filters'] as $fKey => $fVal) {
+                $strKey = (string) $fKey;
+
+                if (! isset($allowedFilters[$strKey])) {
+                    continue;
+                }
+
+                if (($allowedFilters[$strKey]['type'] ?? null) === 'query_builder' && is_array($fVal)) {
+                    if ($this->queryBuilderStateHasDisallowedField($fVal, $qbAllowedFields[$strKey] ?? [])) {
+                        continue;
+                    }
+                }
+
+                $filters[$strKey] = $fVal;
+            }
+
+            $sanitized['filters'] = $filters;
+        }
+
+        if ($schema->searchEnabled && array_key_exists('search', $state) && is_string($state['search'])) {
+            $sanitized['search'] = $state['search'];
+        }
+
+        if (isset($state['sort']) && is_array($state['sort'])) {
+            $sorts = [];
+
+            foreach ($state['sort'] as $clause) {
+                if (! is_array($clause) || ! is_string($clause['column'] ?? null)) {
+                    continue;
+                }
+
+                if (isset($sortableSet[$clause['column']])) {
+                    $sorts[] = [
+                        'column' => $clause['column'],
+                        'direction' => strtolower((string) ($clause['direction'] ?? 'asc')) === 'desc' ? 'desc' : 'asc',
+                    ];
+                }
+            }
+
+            $sanitized['sort'] = $sorts;
+        }
+
+        if (isset($state['per_page']) && is_int($state['per_page']) && ($schema->perPageOptions === [] || in_array($state['per_page'], $schema->perPageOptions, true))) {
+            $sanitized['per_page'] = $state['per_page'];
+        }
+
+        if (array_key_exists('tab', $state) && ($state['tab'] === null || (is_string($state['tab']) && isset($tabSet[$state['tab']])))) {
+            $sanitized['tab'] = $state['tab'];
+        }
+
+        if (isset($state['filter_presets']) && is_array($state['filter_presets'])) {
+            $sanitized['filter_presets'] = array_values(array_filter(
+                array_map('strval', $state['filter_presets']),
+                static fn (string $k): bool => isset($presetSet[$k]),
+            ));
+        }
+
+        if (array_key_exists('group_by', $state) && ($state['group_by'] === null || (is_string($state['group_by']) && isset($groupSet[$state['group_by']])))) {
+            $sanitized['group_by'] = $state['group_by'];
+        }
+
+        if (isset($state['mode']) && is_string($state['mode']) && isset($modeSet[$state['mode']])) {
+            $sanitized['mode'] = $state['mode'];
+        }
+
+        if (isset($state['columns']) && is_array($state['columns'])) {
+            $cols = $this->sanitizeColumnsArrayForAi($state['columns'], $allowedColumnSet, $pinnableColumnSet);
+
+            if ($cols !== []) {
+                $sanitized['columns'] = $cols;
+            }
+        }
+
+        return $sanitized;
+    }
+
+    /**
+     * @param  array<string, mixed>  $columns
+     * @param  array<string, true>  $allowedColumnSet
+     * @param  array<string, true>  $pinnableColumnSet
+     * @return array<string, mixed>
+     */
+    private function sanitizeColumnsArrayForAi(
+        array $columns,
+        array $allowedColumnSet,
+        array $pinnableColumnSet,
+    ): array {
+        $clean = [];
+
+        foreach (['visible', 'order'] as $listKey) {
+            if (isset($columns[$listKey]) && is_array($columns[$listKey])) {
+                $filtered = [];
+
+                foreach ($columns[$listKey] as $colKey) {
+                    if (is_string($colKey) && isset($allowedColumnSet[$colKey]) && ! in_array($colKey, $filtered, true)) {
+                        $filtered[] = $colKey;
+                    }
+                }
+
+                $clean[$listKey] = $filtered;
+            }
+        }
+
+        if (isset($columns['pinned']) && is_array($columns['pinned'])) {
+            $left = [];
+
+            if (isset($columns['pinned']['left']) && is_array($columns['pinned']['left'])) {
+                foreach ($columns['pinned']['left'] as $colKey) {
+                    if (is_string($colKey) && isset($pinnableColumnSet[$colKey]) && ! in_array($colKey, $left, true)) {
+                        $left[] = $colKey;
+                    }
+                }
+            }
+
+            $right = [];
+
+            if (isset($columns['pinned']['right']) && is_array($columns['pinned']['right'])) {
+                foreach ($columns['pinned']['right'] as $colKey) {
+                    if (is_string($colKey) && isset($pinnableColumnSet[$colKey]) && ! in_array($colKey, $left, true) && ! in_array($colKey, $right, true)) {
+                        $right[] = $colKey;
+                    }
+                }
+            }
+
+            $clean['pinned'] = [
+                'left' => $left,
+                'right' => $right,
+            ];
+        }
+
+        if (isset($columns['widths']) && is_array($columns['widths'])) {
+            $widths = [];
+
+            foreach ($columns['widths'] as $colKey => $width) {
+                $strKey = (string) $colKey;
+
+                if (! isset($allowedColumnSet[$strKey])) {
+                    continue;
+                }
+
+                if ((is_int($width) || (is_float($width) && is_finite($width))) && $width > 0) {
+                    $clamped = max(40.0, min(1200.0, (float) $width));
+                    $widths[$strKey] = floor($clamped) === $clamped ? (int) $clamped : $clamped;
+                }
+            }
+
+            if ($widths !== []) {
+                $clean['widths'] = $widths;
+            }
+        }
+
+        return $clean;
+    }
+
+    /**
+     * @param  array<string, mixed>  $node
+     * @param  array<string, true>  $allowedFieldKeys
+     */
+    private function queryBuilderStateHasDisallowedField(array $node, array $allowedFieldKeys): bool
+    {
+        $rules = $node['rules'] ?? null;
+
+        if (! is_array($rules)) {
+            return false;
+        }
+
+        foreach ($rules as $child) {
+            if (! is_array($child)) {
+                continue;
+            }
+
+            if (array_key_exists('rules', $child) || (array_key_exists('combinator', $child) && ! array_key_exists('field', $child))) {
+                if ($this->queryBuilderStateHasDisallowedField($child, $allowedFieldKeys)) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            $fieldKey = $child['field'] ?? null;
+
+            if (! is_string($fieldKey) || ! isset($allowedFieldKeys[$fieldKey])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function sanitizeNullableGroup(?string $group): ?string
+    {
+        if ($group === null) {
+            return null;
+        }
+
+        $clean = mb_substr(trim($this->stripControlBytes($group)), 0, 80);
+
+        return $clean !== '' ? $clean : null;
     }
 
     /**
@@ -1128,6 +2298,10 @@ final class AiSchemaSanitizer
                 ? array_slice(array_values($schema['options']), 0, $aiConfig->getMaxEnumOptions())
                 : [];
 
+            if ($aiConfig->allowsMultiLanguage()) {
+                $options = $this->attachEnumSynonyms($options, $filter->getKey(), $aiConfig);
+            }
+
             return [
                 'key' => $filter->getKey(),
                 'label' => $filter->getLabel(),
@@ -1155,7 +2329,10 @@ final class AiSchemaSanitizer
         } elseif ($filter instanceof HasRelationFilter) {
             $entry['allow_count'] = (bool) ($schema['allow_count'] ?? true);
         } elseif (isset($schema['options']) && is_array($schema['options'])) {
-            $entry['options'] = array_slice(array_values($schema['options']), 0, $aiConfig->getMaxEnumOptions());
+            $options = array_slice(array_values($schema['options']), 0, $aiConfig->getMaxEnumOptions());
+            $entry['options'] = $aiConfig->allowsMultiLanguage()
+                ? $this->attachEnumSynonyms($options, $filter->getKey(), $aiConfig)
+                : $options;
         } elseif ($filter instanceof CallbackFilter && isset($schema['input_type'])) {
             $entry['input_type'] = $schema['input_type'];
         }
@@ -1251,15 +2428,57 @@ final class AiSchemaSanitizer
         return array_values(array_unique($hints));
     }
 
-    private function stripControlBytes(string $value): string
+    private function sanitizeMetadataValue(mixed $value): mixed
     {
-        $cleaned = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u', '', $value);
-
-        if ($cleaned === null) {
-            $cleaned = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $value);
+        if (is_string($value)) {
+            return $this->stripControlBytes($value);
         }
 
-        return (string) $cleaned;
+        if (is_array($value)) {
+            $cleaned = [];
+
+            foreach ($value as $k => $v) {
+                $cleanKey = is_string($k) ? $this->stripControlBytes($k) : $k;
+                $cleaned[$cleanKey] = $this->sanitizeMetadataValue($v);
+            }
+
+            return $cleaned;
+        }
+
+        return $value;
+    }
+
+    /**
+     * @param  list<mixed>  $options
+     * @return list<mixed>
+     */
+    private function attachEnumSynonyms(array $options, string $filterKey, AiConfig $aiConfig): array
+    {
+        $filterSynonyms = $aiConfig->getEnumSynonyms()[$filterKey] ?? null;
+
+        if (! is_array($filterSynonyms) || $filterSynonyms === []) {
+            return $options;
+        }
+
+        foreach ($options as $index => $opt) {
+            if (! is_array($opt) || ! array_key_exists('value', $opt) || ! is_scalar($opt['value'])) {
+                continue;
+            }
+
+            $valueKey = (string) $opt['value'];
+
+            if (isset($filterSynonyms[$valueKey]) && $filterSynonyms[$valueKey] !== []) {
+                $opt['synonyms'] = $filterSynonyms[$valueKey];
+                $options[$index] = $opt;
+            }
+        }
+
+        return $options;
+    }
+
+    private function stripControlBytes(string $value): string
+    {
+        return Bcp47Locale::stripUnsafeBidiAndControl($value);
     }
 
     private function scrubPii(string $value): string
@@ -1505,5 +2724,167 @@ final class AiSchemaSanitizer
         $prop ??= new ReflectionProperty(SelectCell::class, 'rowOptionsResolver');
 
         return $prop->getValue($component) !== null;
+    }
+
+    /**
+     * @param  array<string, MoneyCell<mixed>>  $moneyCellsByKey
+     * @param  array<string, MoneyCell<mixed>>  $moneyCellsByAttribute
+     * @param  array<string, true>  $nonExcludedFieldNames
+     * @param  callable(string): bool  $isExcludedField
+     * @return array<string, mixed>
+     */
+    private function serializeQuickCreateFieldSchema(
+        ActionField $field,
+        Request $request,
+        int $maxEnum,
+        array $moneyCellsByKey,
+        array $moneyCellsByAttribute,
+        array $nonExcludedFieldNames,
+        callable $isExcludedField,
+    ): array {
+        $name = $field->getName();
+        $isMoney = $field instanceof QuickCreateField && $field->isMoney();
+        $kind = $isMoney
+            ? 'money'
+            : match ($field->getType()) {
+                'textarea' => 'textarea',
+                'number' => 'number',
+                'select' => 'select',
+                'date' => 'date',
+                'checkbox' => 'boolean',
+                default => 'text',
+            };
+
+        $rawDefault = $field->hasDefault() ? ScalarNormalizer::enumValue($field->getDefault()) : null;
+        $safeDefault = is_scalar($rawDefault) ? $rawDefault : null;
+        $ruleHints = $this->extractSafeQuickCreateRuleHints($field);
+
+        $entry = [
+            'name' => $name,
+            'label' => $field->getLabel(),
+            'kind' => $kind,
+            'required' => $field->isRequired(),
+            'nullable' => $field->isNullable(),
+            'has_default' => $field->hasDefault(),
+            'default' => $safeDefault,
+            'min' => $field->getMin(),
+            'max' => $field->getMax(),
+            'placeholder' => $this->sanitizeNullableQuickCreateString($field->getPlaceholder(), 120),
+            'ai_hint' => $field->getAiHint(),
+            'rule_hints' => $ruleHints,
+            'visible_when' => $field->getVisibleWhen(),
+            'required_when' => $field->getRequiredWhen(),
+        ];
+
+        if ($kind === 'select') {
+            $entry['options'] = array_slice($field->resolveOptions($request), 0, $maxEnum);
+            $optionsMapField = $field->getOptionsMapField();
+            $resolvedMap = $field->resolveOptionsMap();
+
+            if ($optionsMapField !== null && $resolvedMap !== []) {
+                $cappedMap = [];
+
+                foreach ($resolvedMap as $parentValue => $options) {
+                    $cappedMap[(string) $parentValue] = array_slice($options, 0, $maxEnum);
+                }
+
+                $entry['options_map'] = [
+                    'field' => $optionsMapField,
+                    'options' => $cappedMap,
+                ];
+            }
+        }
+
+        if ($kind === 'money') {
+            $moneyCell = $moneyCellsByKey[$name] ?? $moneyCellsByAttribute[$name] ?? null;
+            $explicitCurrency = $field instanceof QuickCreateField ? $field->getCurrency() : null;
+            $cellCurrency = $moneyCell instanceof MoneyCell ? strtoupper(trim($moneyCell->getCurrency())) : null;
+            $currency = $explicitCurrency ?? ($cellCurrency !== null && $cellCurrency !== '' ? $cellCurrency : 'USD');
+
+            $explicitCurrencyField = $field instanceof QuickCreateField ? $field->getCurrencyField() : null;
+            $resolvedCurrencyField = null;
+
+            if ($explicitCurrencyField !== null && ! $isExcludedField($explicitCurrencyField)) {
+                $resolvedCurrencyField = $explicitCurrencyField;
+            } elseif ($moneyCell instanceof MoneyCell) {
+                $cellCurrencyCol = $moneyCell->getCurrencyColumn();
+
+                if ($cellCurrencyCol !== null && $cellCurrencyCol !== '' && isset($nonExcludedFieldNames[$cellCurrencyCol])) {
+                    $resolvedCurrencyField = $cellCurrencyCol;
+                }
+            }
+
+            $explicitInMinor = $field instanceof QuickCreateField ? $field->getInMinorUnits() : null;
+
+            if ($explicitInMinor !== null) {
+                $resolvedInMinor = $explicitInMinor;
+            } elseif ($moneyCell instanceof MoneyCell) {
+                $resolvedInMinor = $moneyCell->isInCents();
+            } else {
+                $resolvedInMinor = in_array('integer', $ruleHints, true)
+                    || preg_match('/(?:_cents|_minor|_subunits)$/i', $name) === 1;
+            }
+
+            $entry['money'] = [
+                'currency' => $currency,
+                'currency_field' => $resolvedCurrencyField,
+                'in_minor_units' => $resolvedInMinor,
+            ];
+        }
+
+        return $entry;
+    }
+
+    /**
+     * Extract only allowlisted non-secret rule hints; never expose unique:, exists:, regex:, or Closure source.
+     *
+     * @return list<string>
+     */
+    private function extractSafeQuickCreateRuleHints(ActionField $field): array
+    {
+        $hints = [];
+
+        foreach ($field->getRules() as $rule) {
+            if (! is_string($rule)) {
+                continue;
+            }
+
+            foreach (explode('|', $rule) as $segment) {
+                $trimmed = trim($segment);
+
+                if ($trimmed === '') {
+                    continue;
+                }
+
+                $lower = strtolower($trimmed);
+
+                if (in_array($lower, ['email', 'url', 'uuid', 'integer', 'numeric', 'alpha', 'alpha_num', 'alpha_dash'], true)) {
+                    $hints[] = $lower;
+
+                    continue;
+                }
+
+                if (preg_match('/^(max|min|size|digits):(-?\d+(?:\.\d+)?)$/', $lower, $matches) === 1) {
+                    if ($matches[1] === 'digits' && str_contains($matches[2], '.')) {
+                        continue;
+                    }
+
+                    $hints[] = $lower;
+                }
+            }
+        }
+
+        return array_values(array_unique($hints));
+    }
+
+    private function sanitizeNullableQuickCreateString(?string $value, int $maxLength): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        $clean = trim($this->stripControlBytes($value));
+
+        return $clean !== '' ? mb_substr($clean, 0, $maxLength) : null;
     }
 }

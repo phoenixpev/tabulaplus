@@ -151,6 +151,18 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_batch_edits: false,
         ai_conditional_formatting: false,
         ai_formula_columns: false,
+        ai_saved_views: false,
+        ai_quick_create: false,
+        ai_export_prefill: false,
+        ai_schedule_prefill: false,
+        ai_alert_prefill: false,
+        ai_view_navigation: false,
+        scheduled_reports: false,
+        table_alerts: false,
+        ai_multi_turn: false,
+        ai_multi_language: false,
+        ai_outlier_investigation: false,
+        ai_what_if_simulation: false,
     }
 }
 
@@ -188,12 +200,26 @@ function createDefaultAiSchema(): TableAiSchema {
         require_typed_confirm_for_danger: true,
         batch_edits: false,
         conditional_formatting: false,
+        saved_views: false,
+        quick_create: false,
+        export_prefill: false,
+        schedule_prefill: false,
+        alert_prefill: false,
+        view_navigation: false,
+        multi_language: false,
+        outlier_investigation: false,
+        what_if_simulation: false,
         max_prompt_length: 500,
+        max_quick_create_snippet_length: 2000,
         merge_mode: 'merge',
         formatting_merge_mode: 'merge',
         example_prompts: [],
         formatting_example_prompts: [],
+        quick_create_example_snippets: [],
+        what_if_example_prompts: [],
         allow_row_sample: false,
+        multi_turn: false,
+        max_turns: 0,
     }
 }
 
@@ -741,6 +767,9 @@ export function createTablePayload(
         ...(stateOverride?.date_period !== undefined
             ? { date_period: stateOverride.date_period }
             : {}),
+        ...(stateOverride?.view_options !== undefined
+            ? { view_options: { ...stateOverride.view_options } }
+            : {}),
     }
 
     const dynamicOverride = overrides.dynamic
@@ -805,6 +834,10 @@ export function createTablePayload(
         ai_batch_edits: '/tabula/test-table/ai/batch-edits',
         ai_conditional_formatting: '/tabula/test-table/ai/conditional-formatting',
         ai_formula: '/tabula/test-table/ai/formula',
+        ai_saved_views: '/tabula/test-table/ai/saved-views',
+        ai_quick_create: '/tabula/test-table/ai/quick-create',
+        ai_investigate: '/tabula/test-table/ai/investigate',
+        ai_what_if: '/tabula/test-table/ai/what-if',
         ...(overrides.endpoints ?? {}),
     }
 

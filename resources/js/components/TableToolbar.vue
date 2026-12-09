@@ -46,6 +46,8 @@ const emit = defineEmits<{
     'open-ai-summary': []
     'open-ai-batch-edits': []
     'open-ai-formula': []
+    'open-ai-investigate': []
+    'open-ai-what-if': []
 }>()
 
 const slots = defineSlots<{
@@ -75,8 +77,28 @@ const commandIcon = computed(() => resolveIcon('command', plugin.icons))
 const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 const summarizeIcon = computed(() => resolveIcon('barChart', plugin.icons))
 const pencilIcon = computed(() => resolveIcon('pencil', plugin.icons))
+const whatIfIcon = computed(() => resolveIcon('sliders', plugin.icons))
 
 const isMinimal = computed(() => isMinimalTheme(tableState.schema.value))
+
+const canOpenQueryMode = computed<boolean>(() => {
+    const ai = tableState.ai
+    if (!ai) {
+        return false
+    }
+    return Boolean(
+        ai.canQuery.value ||
+            ai.canPinRows.value ||
+            ai.canCompareRows.value ||
+            ai.canExportPrefill.value ||
+            ai.canSchedulePrefill.value ||
+            ai.canAlertPrefill.value,
+    )
+})
+
+const canOpenQueryOrActionBar = computed<boolean>(() =>
+    Boolean(canOpenQueryMode.value || tableState.ai?.canProposeAction.value),
+)
 
 const showCustomizer = computed(() => {
     const caps = tableState.schema.value.capabilities
@@ -477,7 +499,7 @@ defineExpose({
                 />
 
                 <button
-                    v-if="tableState.ai?.canOpenAssistant.value || tableState.ai?.canProposeAction.value"
+                    v-if="canOpenQueryOrActionBar"
                     type="button"
                     data-tabula-ai-query-trigger
                     class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
@@ -486,9 +508,28 @@ defineExpose({
                     <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
                     <span>
                         {{
-                            tableState.ai?.canOpenAssistant.value
+                            canOpenQueryMode
                                 ? translate(tableState.schema.value, plugin.t, 'ai.ask_label')
                                 : translate(tableState.schema.value, plugin.t, 'ai.actions.title')
+                        }}
+                    </span>
+                </button>
+
+                <button
+                    v-else-if="tableState.ai?.canInvestigateOutliers.value"
+                    type="button"
+                    data-tabula-ai-investigate-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-investigate')"
+                >
+                    <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>
+                        {{
+                            translate(
+                                tableState.schema.value,
+                                plugin.t,
+                                'ai.investigate_outliers_label',
+                            )
                         }}
                     </span>
                 </button>
@@ -524,6 +565,17 @@ defineExpose({
                 >
                     <component :is="pencilIcon" class="h-3.5 w-3.5 text-tabula-accent" />
                     <span>{{ translate(tableState.schema.value, plugin.t, 'ai.mode_batch_edits') }}</span>
+                </button>
+
+                <button
+                    v-if="tableState.ai?.canWhatIfSimulation.value"
+                    type="button"
+                    data-tabula-ai-what-if-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-what-if')"
+                >
+                    <component :is="whatIfIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'ai.what_if_label') }}</span>
                 </button>
 
                 <button

@@ -66,6 +66,19 @@ class CalendarView extends TableViewMode
         return $this->customIcon ?? 'calendar';
     }
 
+    public function viewType(): string
+    {
+        return 'calendar';
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function supportedDatePeriods(): array
+    {
+        return ['day', 'week', 'month'];
+    }
+
     public function dateColumn(string $column): static
     {
         $this->dateColumn = $column;
@@ -203,6 +216,28 @@ class CalendarView extends TableViewMode
     public function getDefaultDatePeriod(): string
     {
         return $this->defaultGranularity;
+    }
+
+    public function aiViewMetadata(
+        Request $request,
+        array $sensitivityContext,
+        int $maxEnumOptions = 50,
+    ): array {
+        $metadata = [
+            'default_date_period' => $this->defaultGranularity,
+        ];
+
+        if (! $this->isColumnSensitiveOrHidden($this->dateColumn, $sensitivityContext)) {
+            $metadata['date_column'] = $this->dateColumn;
+        }
+
+        if ($this->endDateColumn !== null
+            && $this->endDateColumn !== ''
+            && ! $this->isColumnSensitiveOrHidden($this->endDateColumn, $sensitivityContext)) {
+            $metadata['end_date_column'] = $this->endDateColumn;
+        }
+
+        return $metadata;
     }
 
     public function modifyQuery(TableQueryContext $context): void

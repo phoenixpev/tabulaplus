@@ -2,7 +2,7 @@ import type { DatePeriod, TableSchema } from '../types/schema'
 import type { FilterValue, SortClause, TableQueryState } from '../types/state'
 import { resolveDefaultViewModeKey, resolveModePerPageConfig } from './gridPagination'
 import { isPlainRecord } from './guards'
-import { appendSerializedQueryEntry, areSortsEqual } from './queryState'
+import { appendSerializedQueryEntry, areSortsEqual, sanitizeViewOptions } from './queryState'
 
 export const UNPREFIXED_TABLE_KEYS = new Set([
     'page',
@@ -21,6 +21,7 @@ export const UNPREFIXED_TABLE_KEYS = new Set([
     'date_start',
     'date_end',
     'date_period',
+    'view_options',
 ])
 
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -269,6 +270,17 @@ export function serializeUrlQueryParams(
         preserved.set(scopedKey(prefix, ['date_period']), state.date_period)
     }
 
+    const sanitizedViewOptions = sanitizeViewOptions(state.view_options)
+    if (sanitizedViewOptions !== undefined) {
+        for (const [optKey, optVal] of Object.entries(sanitizedViewOptions)) {
+            appendSerializedQueryEntry(
+                preserved,
+                scopedKey(prefix, ['view_options', optKey]),
+                optVal,
+            )
+        }
+    }
+
     return preserved
 }
 
@@ -430,6 +442,21 @@ export function parseUrlQueryState(
             ? (rawDatePeriod as DatePeriod)
             : undefined
 
+    const parsedViewOptions: Record<string, string | number | boolean | null> = {}
+    const rawViewOptions = Object.hasOwn(parsedBag, 'view_options')
+        ? parsedBag['view_options']
+        : undefined
+    if (isPlainRecord(rawViewOptions)) {
+        for (const [optKey, optVal] of Object.entries(rawViewOptions)) {
+            if (isUnsafeObjectKey(optKey)) {
+                continue
+            }
+            if (typeof optVal === 'string' && optVal !== '') {
+                parsedViewOptions[optKey] = optVal
+            }
+        }
+    }
+
     return {
         page: parsedPage,
         cursor: parsedCursor,
@@ -447,5 +474,6 @@ export function parseUrlQueryState(
         ...(parsedDateStart !== undefined ? { date_start: parsedDateStart } : {}),
         ...(parsedDateEnd !== undefined ? { date_end: parsedDateEnd } : {}),
         ...(parsedDatePeriod !== undefined ? { date_period: parsedDatePeriod } : {}),
+        ...(Object.keys(parsedViewOptions).length > 0 ? { view_options: parsedViewOptions } : {}),
     }
 }

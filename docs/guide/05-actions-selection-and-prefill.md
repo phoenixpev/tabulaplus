@@ -137,14 +137,15 @@ public function quickCreate(): ?QuickCreateConfig
         ->triggerLabel('Quick add order')
         ->authorize(fn (Request $req): bool => $req->user()?->can('create', Order::class) === true)
         ->fields([
-            QuickCreateField::text('customer_name', 'Customer')->required(),
-            QuickCreateField::money('amount_cents', 'Amount (cents)')->default(15000)->required(),
+            QuickCreateField::text('customer_name', 'Customer')->required()->aiHint('Customer or company name'),
+            QuickCreateField::select('currency', 'Currency', ['USD' => 'USD', 'EUR' => 'EUR', 'JPY' => 'JPY'])->default('USD'),
+            QuickCreateField::money('amount_cents', 'Amount (cents)')->currencyField('currency')->inMinorUnits()->default(15000)->required(),
         ])
         ->createUsing(fn (array $input): Order => Order::query()->create($input));
 }
 ```
 
-Submissions post to `POST {uri}/set` (`operation: 'create_row'`), validating each field against Laravel rules + Precognition before running `createUsing()`.
+Submissions post to `POST {uri}/set` (`operation: 'create_row'`), validating each field against Laravel rules + Precognition before running `createUsing()`. For opt-in AI draft pre-fill from unstructured text (`$ai->quickCreate(true)` on `POST {uri}/ai/quick-create`), see [Schema-Constrained AI Assistant](07-details-view-modes-and-power-ux.md#schema-constrained-ai-assistant-tableconfigai) — AI only pre-fills the draft and runs dry-run validation; records are never created until a human clicks Create.
 
 ---
 

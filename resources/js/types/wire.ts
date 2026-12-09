@@ -17,6 +17,7 @@ import type {
     TableDensity,
     TableSchema,
     WrapMode,
+    XlsxMultiSelectMode,
 } from './schema'
 import type {
     FilterValue,
@@ -275,6 +276,10 @@ export interface TableEndpoints {
     ai_batch_edits?: string | null | undefined
     ai_conditional_formatting?: string | null | undefined
     ai_formula?: string | null | undefined
+    ai_saved_views?: string | null | undefined
+    ai_quick_create?: string | null | undefined
+    ai_investigate?: string | null | undefined
+    ai_what_if?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -731,6 +736,7 @@ export interface ExportRequestPayload {
     keys: string[]
     excluded_keys: string[]
     expected_count?: number | undefined
+    xlsx_layout?: XlsxMultiSelectMode | undefined
     query: NonPaginatedTableQueryState & {
         sort?: SortClause[] | undefined
         page?: number | undefined
@@ -864,6 +870,14 @@ export interface AiPinnedRowsInput {
     bottom: string[]
 }
 
+export type AiQueryIntent = 'auto' | 'query' | 'export' | 'schedule' | 'alert'
+
+export interface AiConversationTurnWire {
+    prompt: string
+    applied_explanation: string
+    applied_patch: AiQueryPatch
+}
+
 export interface AiQueryRequestPayload {
     prompt: string
     state: Partial<TableQueryState>
@@ -875,6 +889,9 @@ export interface AiQueryRequestPayload {
      * Used ONLY on PHP server for live unpin resolution and current_pin indicators; NEVER sent to LLM drivers.
      */
     pinned_rows?: AiPinnedRowsInput | undefined
+    intent?: AiQueryIntent | undefined
+    history?: AiConversationTurnWire[] | undefined
+    response_locale?: string | null | undefined
 }
 
 export interface AiUiPatch {
@@ -894,6 +911,75 @@ export interface AiUiPatch {
     reset_layout?: boolean | undefined
 }
 
+export interface AiPrefillChip {
+    key: string
+    label: string
+    value_label: string
+}
+
+export interface AiExportPrefill {
+    format: string
+    scope: 'filtered' | 'selected' | 'page'
+    columns?: string[] | undefined
+    xlsx_layout?: XlsxMultiSelectMode | null | undefined
+}
+
+export interface AiScheduleCadencePrefill {
+    preset: 'hourly' | 'daily' | 'weekdays' | 'weekly' | 'monthly'
+    hour?: number | null | undefined
+    minute: number
+    day_of_week?: number | null | undefined
+    day_of_month?: number | null | undefined
+}
+
+export interface AiSchedulePrefill {
+    name?: string | null | undefined
+    format: string
+    columns?: string[] | undefined
+    cadence: AiScheduleCadencePrefill
+    timezone: string
+    channel: string
+    recipients: string[]
+}
+
+export type AiAlertOperator =
+    | 'gt'
+    | 'gte'
+    | 'lt'
+    | 'lte'
+    | 'eq'
+    | 'neq'
+    | 'delta_gt'
+    | 'delta_lt'
+    | 'delta_pct_gt'
+    | 'delta_pct_lt'
+
+export interface AiAlertConditionPrefill {
+    metric: string
+    operator: AiAlertOperator
+    threshold: number
+    only_on_state_change: boolean
+    notify_on_recovery: boolean
+    cooldown_minutes: number
+}
+
+export interface AiAlertPrefill {
+    name?: string | null | undefined
+    condition: AiAlertConditionPrefill
+    cadence: AiScheduleCadencePrefill
+    timezone: string
+    channel: string
+    recipients: string[]
+}
+
+export interface AiWorkflowPrefill {
+    kind: 'export' | 'schedule' | 'alert'
+    chips: AiPrefillChip[]
+    export?: AiExportPrefill | undefined
+    schedule?: AiSchedulePrefill | undefined
+    alert?: AiAlertPrefill | undefined
+}
+
 export type AiProposedChipType =
     | 'search'
     | 'filter'
@@ -903,6 +989,12 @@ export type AiProposedChipType =
     | 'group_by'
     | 'mode'
     | 'date_window'
+    | 'per_page'
+    | 'view_option'
+    | 'columns_visible'
+    | 'columns_order'
+    | 'columns_pinned'
+    | 'columns_widths'
     | 'hide_column'
     | 'show_column'
     | 'visible_columns'
@@ -918,11 +1010,22 @@ export type AiProposedChipType =
     | 'wrap'
     | 'column_wrap'
 
+export interface AiProposedChipMeta {
+    view_type?: string | undefined
+    date_paginated?: boolean | undefined
+    mode?: string | undefined
+    start?: string | undefined
+    end?: string | undefined
+    period?: DatePeriod | null | undefined
+    timezone?: string | undefined
+}
+
 export interface AiProposedChip {
     type: AiProposedChipType
     key: string
     label: string
     value_label: string
+    meta?: AiProposedChipMeta | undefined
 }
 
 export interface AiQueryPatch {
@@ -937,6 +1040,7 @@ export interface AiQueryPatch {
     date_start?: string | null | undefined
     date_end?: string | null | undefined
     date_period?: DatePeriod | null | undefined
+    view_options?: Record<string, string | number | boolean | null> | undefined
 }
 
 export interface AiRowPinSummaryCell {
@@ -1060,11 +1164,16 @@ export interface AiQueryProposalResponse<
     ambiguities: string[]
     dropped_fields: string[]
     cached: boolean
+    /** Present ONLY in JSON when a validated workflow pre-fill was proposed; omitted otherwise. */
+    prefill?: AiWorkflowPrefill | null | undefined
+    response_locale?: string | null | undefined
+    response_dir?: 'ltr' | 'rtl' | null | undefined
 }
 
 export interface AiSummaryRequestPayload {
     state: NonPaginatedTableQueryState
     prompt?: string | null | undefined
+    response_locale?: string | null | undefined
 }
 
 export interface AiSummaryAnomaly {
@@ -1083,6 +1192,8 @@ export interface AiSummaryResponse {
     included_row_sample: boolean
     cached: boolean
     generated_at: string
+    response_locale?: string | null | undefined
+    response_dir?: 'ltr' | 'rtl' | null | undefined
 }
 
 export interface AiImportAssistRequestPayload {
@@ -1121,6 +1232,290 @@ export interface AiImportAssistResponse {
     normalizations: AiImportNormalizationSuggestion[]
     unmapped_headers: string[]
     warnings: string[]
+    cached: boolean
+    response_locale?: string | null | undefined
+    response_dir?: 'ltr' | 'rtl' | null | undefined
+}
+
+export interface AiOutlierInvestigationRequestPayload {
+    state: Partial<TableQueryState>
+    prompt?: string | null | undefined
+}
+
+export type AiOutlierCardCategory =
+    | 'numeric_outlier'
+    | 'missing_data'
+    | 'date_anomaly'
+    | 'category_skew'
+    | 'cross_column_inconsistency'
+
+export interface AiOutlierInvestigationCard {
+    id: string
+    category: AiOutlierCardCategory
+    severity: 'info' | 'warning' | 'critical'
+    title: string
+    explanation: string
+    column_keys: string[]
+    metric_badge: string | null
+    estimated_row_count: number | null
+    estimated_row_count_is_exact: boolean
+    confidence: number
+    patch: AiQueryPatch
+    validated_state: TableQueryState
+    applied_chips: AiProposedChip[]
+}
+
+export interface AiOutlierInvestigationResponse {
+    investigation_id: string
+    schema_hash: string
+    status: 'findings' | 'clean'
+    summary: string
+    cards: AiOutlierInvestigationCard[]
+    profiled_row_count: number | null
+    profiled_column_count: number
+    profile_truncated: boolean
+    dropped_cards: string[]
+    cached: boolean
+    generated_at: string
+}
+
+export type AiWhatIfOperation =
+    | 'discount_percent'
+    | 'markup_percent'
+    | 'multiply_percent'
+    | 'add_constant'
+    | 'set_constant'
+    | 'cap_max'
+    | 'floor_min'
+
+export type AiWhatIfScopeApplication = 'active_view' | 'full_table'
+
+export interface AiWhatIfSpecOverride {
+    target_column: string
+    operation: AiWhatIfOperation
+    value: number
+    clamp_min?: number | null | undefined
+    clamp_max?: number | null | undefined
+    scope_application?: AiWhatIfScopeApplication | undefined
+    scope_patch?: AiQueryPatch | undefined
+    group_by?: string | null | undefined
+    scenario_label?: string | undefined
+}
+
+export interface AiWhatIfRequestPayload {
+    prompt?: string | undefined
+    state?: Partial<TableQueryState> | undefined
+    spec_override?: AiWhatIfSpecOverride | undefined
+}
+
+export interface AiWhatIfMetricPair {
+    before: string
+    after: string
+    delta: string
+    delta_percent: number | null
+    before_raw: number
+    after_raw: number
+    delta_raw: number
+}
+
+export interface AiWhatIfGroupBreakdown {
+    key: string
+    label: string
+    is_other: boolean
+    total_rows: number
+    affected_rows: number
+    unaffected_rows: number
+    overall: AiWhatIfMetricPair
+    affected_subset: AiWhatIfMetricPair
+}
+
+export interface AiWhatIfCurrencyResult {
+    currency: string | null
+    exponent: number
+    in_cents: boolean
+    total_rows: number
+    affected_rows: number
+    unaffected_rows: number
+    null_target_rows: number
+    overall: AiWhatIfMetricPair
+    affected_subset: AiWhatIfMetricPair
+    groups: AiWhatIfGroupBreakdown[]
+}
+
+export interface AiWhatIfHandoffs {
+    filter_view: { available: boolean }
+    batch_edit: {
+        available: boolean
+        prompt: string | null
+        reason_unavailable?: string | null | undefined
+    }
+    bulk_action: {
+        available: boolean
+        prompt: string | null
+        reason_unavailable?: string | null | undefined
+    }
+}
+
+export interface AiWhatIfTargetFormat {
+    in_cents: boolean
+    decimals: number
+    prefix: string | null
+    suffix: string | null
+    unit: string | null
+    locale: string | null
+}
+
+export interface AiWhatIfSpecPayload extends AiWhatIfSpecOverride {
+    scope_application: AiWhatIfScopeApplication
+    scope_patch: AiQueryPatch
+    scope_chips: AiProposedChip[]
+    group_by: string | null
+    available_dimensions: Array<{ key: string; label: string }>
+}
+
+export interface AiWhatIfSimulationResponse {
+    simulation_id: string
+    read_only: true
+    target_column: string
+    target_column_label: string
+    target_kind: 'money' | 'number'
+    target_format: AiWhatIfTargetFormat
+    spec: AiWhatIfSpecPayload
+    multi_currency: boolean
+    combined_total_omitted_reason: 'heterogeneous_currencies' | null
+    summary: AiWhatIfCurrencyResult | null
+    currencies: AiWhatIfCurrencyResult[]
+    group_by: { key: string; label: string } | null
+    truncated: boolean
+    evaluated_rows: number
+    truncation_cap: number | null
+    execution_mode: 'sql' | 'chunked_php'
+    scenario_label: string
+    explanation: string
+    confidence: number
+    ambiguities: string[]
+    dropped_fields: string[]
+    handoffs: AiWhatIfHandoffs
+    cached: boolean
+    computed_at: string
+}
+
+export interface AiSavedViewUiPatch {
+    columns?: {
+        visible?: string[] | undefined
+        order?: string[] | undefined
+        pinned?: {
+            left?: string[] | undefined
+            right?: string[] | undefined
+        } | undefined
+        widths?: Record<string, number> | undefined
+    } | undefined
+}
+
+export interface AiSavedViewBlockedTarget {
+    view_id: string
+    name: string
+    reason: 'preset' | 'locked' | 'not_owner'
+}
+
+export interface AiSavedViewClientViewSummary {
+    id: string
+    name: string
+    group: string | null
+}
+
+export interface AiSavedViewRequestPayload {
+    prompt: string
+    active_view_id?: string | null | undefined
+    state?: NonPaginatedTableQueryState | Partial<TableQueryState> | undefined
+    ui_state?: {
+        columns?: SavedViewStateSchema['columns'] | undefined
+    } | undefined
+    client_views?: AiSavedViewClientViewSummary[] | undefined
+}
+
+export interface AiSavedViewProposalResponse {
+    proposal_id: string
+    schema_hash: string
+    operation: 'create' | 'update'
+    target_view_id: string | null
+    converted_from_update: boolean
+    blocked_target: AiSavedViewBlockedTarget | null
+    duplicate_source_view_id: string | null
+    name: string
+    group: string | null
+    is_shared: boolean
+    is_default: boolean
+    is_pinned: boolean
+    is_locked: boolean
+    state_patch: AiQueryPatch
+    ui_patch: AiSavedViewUiPatch
+    proposed_state: SavedViewStateSchema
+    applied_chips: AiProposedChip[]
+    column_chips: AiProposedChip[]
+    permissions: {
+        can_share: boolean
+        can_lock: boolean
+    }
+    quota: {
+        used: number
+        max: number
+        remaining: number
+    }
+    explanation: string
+    confidence: number
+    ambiguities: string[]
+    dropped_fields: string[]
+    warnings: string[]
+    cached: boolean
+}
+
+export type AiQuickCreateMergeMode = 'fill_empty' | 'overwrite'
+
+export type AiQuickCreateFieldStatus =
+    | 'filled'
+    | 'needs_review'
+    | 'missing_required'
+    | 'rejected'
+    | 'unchanged'
+
+export interface AiQuickCreateRequestPayload {
+    snippet: string
+    existing_values?: Record<string, unknown> | undefined
+    merge_mode?: AiQuickCreateMergeMode | undefined
+}
+
+export interface AiQuickCreateFieldMeta {
+    field: string
+    label: string
+    status: AiQuickCreateFieldStatus
+    value: unknown
+    confidence: number
+    source_excerpt: string | null
+    normalized_note: string | null
+    warnings: readonly string[]
+    validation_errors: readonly string[]
+}
+
+export interface AiQuickCreateMissingField {
+    field: string
+    label: string
+    reason: string
+}
+
+export interface AiQuickCreateProposalResponse {
+    proposal_id: string
+    schema_hash: string
+    merge_mode: AiQuickCreateMergeMode
+    values: Record<string, unknown>
+    fields: Record<string, AiQuickCreateFieldMeta>
+    validation_errors: Record<string, string[]>
+    missing_required_fields: readonly AiQuickCreateMissingField[]
+    dropped_fields: readonly string[]
+    warnings: readonly string[]
+    explanation: string
+    confidence: number
+    ready_to_create: boolean
     cached: boolean
 }
 
@@ -1424,4 +1819,5 @@ export interface TabulaErrorPayload {
     locked_by?: RowLockInfo | null | undefined
     ambiguities?: string[] | undefined
     dropped_fields?: string[] | undefined
+    quota?: { used: number; max: number } | undefined
 }

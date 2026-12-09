@@ -50,6 +50,7 @@ import type {
     TableViewModeSchema,
     TransportMode,
     WrapMode,
+    XlsxMultiSelectMode,
 } from './schema'
 import type { ActiveFilterChip, FilterValue, TableQueryState } from './state'
 import type { TableHttpClient, TableTransport } from './transport'
@@ -58,13 +59,28 @@ import type {
     ActionExecutionPayload,
     ActionResult,
     AiActionProposalResponse,
+    AiAlertPrefill,
     AiBatchEditStagingResponse,
+    AiExportPrefill,
     AiFormattingProposalResponse,
     AiFormulaExistingDraft,
     AiFormulaProposalResponse,
     AiImportAssistResponse,
+    AiOutlierInvestigationCard,
+    AiOutlierInvestigationResponse,
+    AiQueryIntent,
+    AiQueryPatch,
     AiQueryProposalResponse,
+    AiQuickCreateFieldMeta,
+    AiQuickCreateMergeMode,
+    AiQuickCreateMissingField,
+    AiQuickCreateProposalResponse,
+    AiSavedViewProposalResponse,
+    AiSchedulePrefill,
     AiSummaryResponse,
+    AiWhatIfSimulationResponse,
+    AiWhatIfSpecOverride,
+    AiWorkflowPrefill,
     BatchComponentInteractionItem,
     BatchComponentInteractionResponse,
     BulkActionBatchStatus,
@@ -233,12 +249,18 @@ export interface DataTableUiClasses {
     aiProposal?: string | undefined
     aiPinPreview?: string | undefined
     aiComparePreview?: string | undefined
+    aiThread?: string | undefined
     aiSummaryDrawer?: string | undefined
     aiActionModal?: string | undefined
     aiFormattingPrompt?: string | undefined
     aiFormattingBanner?: string | undefined
     aiFormulaPrompt?: string | undefined
     aiFormulaModal?: string | undefined
+    aiSavedViewModal?: string | undefined
+    quickCreateAiPanel?: string | undefined
+    quickCreateAiBanner?: string | undefined
+    aiOutlierCards?: string | undefined
+    aiWhatIfDrawer?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -502,6 +524,7 @@ export interface StartExportOptions {
     format: string
     scope: 'filtered' | 'selected' | 'page'
     columns?: string[] | undefined
+    xlsx_layout?: XlsxMultiSelectMode | undefined
 }
 
 export interface TableExportState {
@@ -640,7 +663,7 @@ export interface LastAppliedAiCompare<
     options: CompareModalOpenOptions
 }
 
-export type AiAssistantMode = 'query' | 'action' | 'batch_edits' | 'formula'
+export type AiAssistantMode = 'query' | 'action' | 'batch_edits' | 'formula' | 'quick-create'
 
 export type AiActionProposalStatus =
     | 'idle'
@@ -662,6 +685,18 @@ export interface AiActionDriftState {
 export type AiBatchEditStatus = 'idle' | 'loading' | 'staged' | 'error'
 
 export type AiFormattingStatus = 'idle' | 'loading' | 'preview' | 'saving' | 'saved' | 'error'
+
+export type AiSavedViewStatus = 'idle' | 'loading' | 'proposal' | 'saving' | 'saved' | 'error'
+
+export interface AiSavedViewDraft {
+    name: string
+    group: string
+    is_default: boolean
+    is_pinned: boolean
+    is_shared: boolean
+    is_locked: boolean
+    apply_after_save: boolean
+}
 
 export interface UseTableAiOptions<
     TCells extends Record<string, unknown> = Record<string, unknown>,
@@ -737,8 +772,31 @@ export interface UseTableAiOptions<
     canEditFormattingRules?: Readonly<Ref<boolean>> | undefined
     activeViewId?: Readonly<Ref<string | null>> | undefined
     saveFormulaColumn?: ((payload: FormulaSaveSetPayload) => Promise<boolean | void>) | undefined
+    getActiveViewId?: (() => string | null) | undefined
+    getViews?: (() => readonly SavedViewSchema[]) | undefined
+    getCurrentViewState?: (() => SavedViewStateSchema) | undefined
+    saveView?: ((input: SaveViewInput) => Promise<SavedViewSchema | null>) | undefined
+    updateView?: ((viewId: string, input: UpdateViewInput) => Promise<SavedViewSchema | null>) | undefined
+    applyView?: ((viewId: string | null) => void) | undefined
+    getViewError?: (() => string | null) | undefined
+    getQuickCreateValues?: (() => Record<string, unknown>) | undefined
+    getQuickCreateErrors?: (() => Record<string, string[]>) | undefined
+    applyQuickCreatePrefill?:
+        | ((values: Record<string, unknown>, errors: Record<string, string[]>) => void)
+        | undefined
     pluginTranslator?: TabulaTranslator | undefined
     onError?: ((error: Error) => void) | undefined
+}
+
+export interface AiConversationTurnEntry {
+    id: string
+    prompt: string
+    applied_explanation: string
+    applied_patch: AiQueryPatch
+    previous_state: TableQueryState
+    applied_at: number
+    response_locale?: string | null | undefined
+    response_dir?: 'ltr' | 'rtl' | null | undefined
 }
 
 export interface UseTableAiReturn<
@@ -759,6 +817,16 @@ export interface UseTableAiReturn<
     canAuthorFormula: ComputedRef<boolean>
     assistantMode: ShallowRef<AiAssistantMode>
     setAssistantMode: (mode: AiAssistantMode) => void
+    canSavedViews: ComputedRef<boolean>
+    canQuickCreatePrefill: ComputedRef<boolean>
+    canExportPrefill: ComputedRef<boolean>
+    canSchedulePrefill: ComputedRef<boolean>
+    canAlertPrefill: ComputedRef<boolean>
+    canViewNavigation: ComputedRef<boolean>
+    canMultiTurn: ComputedRef<boolean>
+    maxTurns: ComputedRef<number>
+    canMultiLanguage: ComputedRef<boolean>
+    canWhatIfSimulation: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse<TCells> | null>>
@@ -774,8 +842,15 @@ export interface UseTableAiReturn<
     lastAppliedPinSummary: Readonly<
         Ref<{ action: 'pin' | 'unpin'; position: 'top' | 'bottom' | null; count: number } | null>
     >
+    conversationHistory: Readonly<Ref<readonly AiConversationTurnEntry[]>>
+    turnCount: ComputedRef<number>
+    lastAppliedLocale: Readonly<Ref<string | null>>
+    lastAppliedDir: Readonly<Ref<'ltr' | 'rtl' | null>>
     queryError: Readonly<Ref<string | null>>
     queryErrorDetail: Readonly<Ref<string | null>>
+    pendingExportPrefill: Readonly<Ref<AiExportPrefill | null>>
+    pendingSchedulePrefill: Readonly<Ref<AiSchedulePrefill | null>>
+    pendingAlertPrefill: Readonly<Ref<AiAlertPrefill | null>>
     summaryStatus: Readonly<Ref<AiAsyncStatus>>
     summary: Readonly<Ref<AiSummaryResponse | null>>
     summaryError: Readonly<Ref<string | null>>
@@ -818,10 +893,41 @@ export interface UseTableAiReturn<
     formulaProposal: Readonly<Ref<AiFormulaProposalResponse | null>>
     formulaError: Readonly<Ref<string | null>>
     formulaErrorDetail: Readonly<Ref<string | null>>
+    savedViewStatus: Readonly<Ref<AiSavedViewStatus>>
+    savedViewPrompt: Readonly<Ref<string>>
+    savedViewProposal: Readonly<Ref<AiSavedViewProposalResponse | null>>
+    savedViewDraft: Readonly<Ref<AiSavedViewDraft | null>>
+    excludedSavedViewChipKeys: Readonly<Ref<ReadonlySet<string>>>
+    savedViewError: Readonly<Ref<string | null>>
+    savedViewErrorDetail: Readonly<Ref<string | null>>
+    lastSavedView: Readonly<Ref<SavedViewSchema | null>>
+    quickCreateStatus: Readonly<Ref<AiAsyncStatus>>
+    quickCreateSnippet: Readonly<Ref<string>>
+    quickCreateProposal: Readonly<Ref<AiQuickCreateProposalResponse | null>>
+    quickCreateFilledFields: Readonly<Ref<Readonly<Record<string, AiQuickCreateFieldMeta>>>>
+    quickCreateMissingFields: ComputedRef<readonly AiQuickCreateMissingField[]>
+    quickCreateError: Readonly<Ref<string | null>>
+    quickCreateErrorDetail: Readonly<Ref<string | null>>
+    canUndoQuickCreatePrefill: ComputedRef<boolean>
+    canInvestigateOutliers: ComputedRef<boolean>
+    outlierStatus: Readonly<Ref<AiAsyncStatus>>
+    outlierInvestigation: Readonly<Ref<AiOutlierInvestigationResponse | null>>
+    outlierError: Readonly<Ref<string | null>>
+    outlierErrorDetail: Readonly<Ref<string | null>>
+    activeOutlierCardId: Readonly<Ref<string | null>>
+    whatIfStatus: Readonly<Ref<AiAsyncStatus>>
+    whatIfPrompt: Readonly<Ref<string>>
+    whatIfResult: Readonly<Ref<AiWhatIfSimulationResponse | null>>
+    whatIfError: Readonly<Ref<string | null>>
+    whatIfErrorDetail: Readonly<Ref<string | null>>
     setPrompt: (value: string) => void
     submitAiQuery: (
         prompt: string,
-        options?: { mergeMode?: 'merge' | 'replace' | undefined },
+        options?: {
+            mergeMode?: 'merge' | 'replace' | undefined
+            intent?: AiQueryIntent | undefined
+            responseLocale?: string | null | undefined
+        },
     ) => Promise<AiQueryProposalResponse<TCells> | null>
     toggleProposalChip: (chipKey: string) => void
     toggleProposalPinRow: (rowKey: string) => void
@@ -830,9 +936,16 @@ export interface UseTableAiReturn<
     setCompareDifferencesOnly: (value: boolean) => void
     reopenLastAiComparison: () => void
     applyAiProposal: () => void
+    applyAiProposalAndStagePrefill: () => AiWorkflowPrefill | null
+    clearPendingPrefill: (kind?: 'export' | 'schedule' | 'alert') => void
     discardAiProposal: () => void
     undoLastAiQuery: () => void
-    requestAiSummary: (focusPrompt?: string) => Promise<AiSummaryResponse | null>
+    stepBackToTurn: (turnIndex: number) => void
+    resetConversation: (options?: { restoreInitialState?: boolean | undefined }) => void
+    requestAiSummary: (
+        focusPrompt?: string,
+        options?: { responseLocale?: string | null | undefined },
+    ) => Promise<AiSummaryResponse | null>
     clearAiSummary: () => void
     requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
     applyAiImportSuggestions: (minConfidence?: number) => Record<string, string>
@@ -875,6 +988,32 @@ export interface UseTableAiReturn<
     ) => Promise<AiFormulaProposalResponse | null>
     clearFormulaProposal: () => void
     saveFormulaProposal: (payload: SaveFormulaProposalInput) => Promise<boolean>
+    setSavedViewPrompt: (value: string) => void
+    submitAiSavedView: (prompt: string) => Promise<AiSavedViewProposalResponse | null>
+    updateSavedViewDraft: (patch: Partial<AiSavedViewDraft>) => void
+    toggleSavedViewProposalChip: (chipKey: string) => void
+    confirmAiSavedView: () => Promise<SavedViewSchema | null>
+    discardAiSavedViewProposal: () => void
+    setQuickCreateSnippet: (value: string) => void
+    submitAiQuickCreate: (
+        snippet: string,
+        options?: { mergeMode?: AiQuickCreateMergeMode | undefined },
+    ) => Promise<AiQuickCreateProposalResponse | null>
+    clearQuickCreateFieldHighlight: (fieldName: string) => void
+    undoQuickCreatePrefill: () => void
+    dismissQuickCreatePrefill: () => void
+    requestOutlierInvestigation: (
+        prompt?: string | null,
+    ) => Promise<AiOutlierInvestigationResponse | null>
+    applyOutlierCard: (card: AiOutlierInvestigationCard) => void
+    clearOutlierInvestigation: () => void
+    setWhatIfPrompt: (value: string) => void
+    submitWhatIfSimulation: (prompt?: string) => Promise<AiWhatIfSimulationResponse | null>
+    recalculateWhatIfSimulation: (
+        override: AiWhatIfSpecOverride,
+    ) => Promise<AiWhatIfSimulationResponse | null>
+    applyWhatIfScopeToView: () => boolean
+    clearWhatIfSimulation: () => void
     cancelAiRequests: () => void
 }
 
@@ -1169,6 +1308,7 @@ export interface ViewModeComponentProps<
     schema: TableSchema
     meta: PaginationMeta
     viewProps: TProps
+    viewOptions?: Record<string, string | number | boolean | null> | undefined
     isFetching: boolean
     isPlaceholderData: boolean
     resolveCellComponent: (col: ColumnSchema) => Component | null
@@ -1362,6 +1502,20 @@ export type DataTableNamedSlots<
               table: UseServerTableReturn<TCells>
               ai: UseTableAiReturn
               editInModal: () => void
+          }) => unknown)
+        | undefined
+    'ai-saved-view'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn
+              open: boolean
+              close: () => void
+          }) => unknown)
+        | undefined
+    'ai-what-if'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn
           }) => unknown)
         | undefined
 }

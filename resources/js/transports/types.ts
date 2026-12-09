@@ -1,5 +1,5 @@
 import { computed, type ComputedRef, type Ref } from 'vue'
-import { appendSerializedQueryEntry } from '../utils/queryState'
+import { appendSerializedQueryEntry, sanitizeViewOptions } from '../utils/queryState'
 import { sanitizeSafeUrl } from '../utils/url'
 import type { PaginationMode } from '../types/schema'
 import type { TableQueryState } from '../types/state'
@@ -186,6 +186,12 @@ export function serializeQueryStateKey(state: TableQueryState): string {
     ) {
         delete normalized['date_period']
     }
+    const sanitizedViewOptions = sanitizeViewOptions(state.view_options)
+    if (sanitizedViewOptions === undefined) {
+        delete normalized['view_options']
+    } else {
+        normalized['view_options'] = sanitizedViewOptions
+    }
     return JSON.stringify(canonicalizeJsonValue(normalized))
 }
 
@@ -265,6 +271,13 @@ export function buildFlatQueryParams(
 
     if (state.date_period !== undefined && state.date_period !== null) {
         params.set('date_period', state.date_period)
+    }
+
+    const sanitizedViewOptions = sanitizeViewOptions(state.view_options)
+    if (sanitizedViewOptions !== undefined) {
+        for (const [optKey, optVal] of Object.entries(sanitizedViewOptions)) {
+            appendSerializedQueryEntry(params, `view_options[${optKey}]`, optVal)
+        }
     }
 
     if (options?.rangeOffset !== undefined && Number.isFinite(options.rangeOffset) && options.rangeOffset >= 0) {

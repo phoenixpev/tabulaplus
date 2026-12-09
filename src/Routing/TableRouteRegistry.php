@@ -18,8 +18,10 @@ use ReflectionNamedType;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
+use Tabula\Actions\QuickCreateConfig;
 use Tabula\Ai\AiActionCatalogBuilder;
 use Tabula\Ai\AiConfig;
+use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Ai\ConditionalFormattingBridge;
 use Tabula\Exceptions\AmbiguousTableRouteException;
 use Tabula\Query\TablePrefill;
@@ -189,6 +191,10 @@ final class TableRouteRegistry
                 'ai.batch_edits' => 'ai_batch_edits',
                 'ai.conditional_formatting' => 'ai_conditional_formatting',
                 'ai.formula' => 'ai_formula',
+                'ai.saved_views' => 'ai_saved_views',
+                'ai.quick_create' => 'ai_quick_create',
+                'ai.investigate' => 'ai_investigate',
+                'ai.what_if' => 'ai_what_if',
                 'scoped.get' => 'scoped',
                 default => $capability,
             };
@@ -220,6 +226,10 @@ final class TableRouteRegistry
             'ai_batch_edits' => $aiUrls['ai_batch_edits'],
             'ai_conditional_formatting' => $aiUrls['ai_conditional_formatting'],
             'ai_formula' => $aiUrls['ai_formula'],
+            'ai_saved_views' => $aiUrls['ai_saved_views'],
+            'ai_quick_create' => $aiUrls['ai_quick_create'],
+            'ai_investigate' => $aiUrls['ai_investigate'],
+            'ai_what_if' => $aiUrls['ai_what_if'],
         ];
     }
 
@@ -268,6 +278,10 @@ final class TableRouteRegistry
                 'ai.batch_edits' => 'ai_batch_edits',
                 'ai.conditional_formatting' => 'ai_conditional_formatting',
                 'ai.formula' => 'ai_formula',
+                'ai.saved_views' => 'ai_saved_views',
+                'ai.quick_create' => 'ai_quick_create',
+                'ai.investigate' => 'ai_investigate',
+                'ai.what_if' => 'ai_what_if',
                 default => $short,
             };
 
@@ -301,13 +315,17 @@ final class TableRouteRegistry
             'ai_batch_edits' => $aiUrls['ai_batch_edits'],
             'ai_conditional_formatting' => $aiUrls['ai_conditional_formatting'],
             'ai_formula' => $aiUrls['ai_formula'],
+            'ai_saved_views' => $aiUrls['ai_saved_views'],
+            'ai_quick_create' => $aiUrls['ai_quick_create'],
+            'ai_investigate' => $aiUrls['ai_investigate'],
+            'ai_what_if' => $aiUrls['ai_what_if'],
         ];
     }
 
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, string>  $urls
-     * @return array{ai_query: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_action_propose: string|null, ai_action_items: string|null, ai_batch_edits: string|null, ai_conditional_formatting: string|null, ai_formula: string|null}
+     * @return array{ai_query: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_action_propose: string|null, ai_action_items: string|null, ai_batch_edits: string|null, ai_conditional_formatting: string|null, ai_formula: string|null, ai_saved_views: string|null, ai_quick_create: string|null, ai_investigate: string|null, ai_what_if: string|null}
      */
     private function resolveAiEndpointUrls(
         AbstractTable $table,
@@ -327,6 +345,10 @@ final class TableRouteRegistry
                 'ai_batch_edits' => null,
                 'ai_conditional_formatting' => null,
                 'ai_formula' => null,
+                'ai_saved_views' => null,
+                'ai_quick_create' => null,
+                'ai_investigate' => null,
+                'ai_what_if' => null,
             ];
         }
 
@@ -334,6 +356,9 @@ final class TableRouteRegistry
             && (
                 ($aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request))
                 || ($aiConfig->allowsCompareRows() && PolicyResolver::authorizeAi($aiConfig, 'compare_rows', $table, $config, $request))
+                || ($aiConfig->allowsExportPrefill() && PolicyResolver::authorizeAi($aiConfig, 'export_prefill', $table, $config, $request))
+                || ($aiConfig->allowsSchedulePrefill() && PolicyResolver::authorizeAi($aiConfig, 'schedule_prefill', $table, $config, $request))
+                || ($aiConfig->allowsAlertPrefill() && PolicyResolver::authorizeAi($aiConfig, 'alert_prefill', $table, $config, $request))
             );
 
         $canPinRows = isset($urls['ai_query'])
@@ -379,6 +404,35 @@ final class TableRouteRegistry
             && $aiConfig->allowsFormulaColumns()
             && PolicyResolver::authorizeAi($aiConfig, 'formula_columns', $table, $config, $request);
 
+        $canSavedViews = isset($urls['ai_saved_views'])
+            && $aiConfig->allowsSavedViews()
+            && PolicyResolver::authorizeAi($aiConfig, 'saved_views', $table, $config, $request);
+
+        $canQuickCreate = false;
+
+        if (isset($urls['ai_quick_create']) && $aiConfig->allowsQuickCreate()) {
+            $quickCreate = $table->quickCreate();
+
+            if ($quickCreate instanceof QuickCreateConfig
+                && $quickCreate->getFields() !== []
+                && PolicyResolver::authorizeAi($aiConfig, 'quick_create', $table, $config, $request)
+            ) {
+                $container = Container::getInstance();
+                $sanitizer = $container->bound(AiSchemaSanitizer::class)
+                    ? $container->make(AiSchemaSanitizer::class)
+                    : new AiSchemaSanitizer;
+                $canQuickCreate = $sanitizer->buildQuickCreateSchema($table, $config, $quickCreate, $aiConfig, $request)->fields !== [];
+            }
+        }
+
+        $canInvestigate = isset($urls['ai_investigate'])
+            && $aiConfig->allowsOutlierInvestigation()
+            && PolicyResolver::authorizeAi($aiConfig, 'outlier_investigation', $table, $config, $request);
+
+        $canWhatIf = isset($urls['ai_what_if'])
+            && $aiConfig->allowsWhatIfSimulation()
+            && PolicyResolver::authorizeAi($aiConfig, 'what_if_simulation', $table, $config, $request);
+
         return [
             'ai_query' => ($canQuery || $canPinRows) ? $urls['ai_query'] : null,
             'ai_summarize' => $canSummarize ? $urls['ai_summarize'] : null,
@@ -388,6 +442,10 @@ final class TableRouteRegistry
             'ai_batch_edits' => $canBatchEdits ? $urls['ai_batch_edits'] : null,
             'ai_conditional_formatting' => $canConditionalFormatting ? $urls['ai_conditional_formatting'] : null,
             'ai_formula' => $canFormula ? $urls['ai_formula'] : null,
+            'ai_saved_views' => $canSavedViews ? $urls['ai_saved_views'] : null,
+            'ai_quick_create' => $canQuickCreate ? $urls['ai_quick_create'] : null,
+            'ai_investigate' => $canInvestigate ? $urls['ai_investigate'] : null,
+            'ai_what_if' => $canWhatIf ? $urls['ai_what_if'] : null,
         ];
     }
 
