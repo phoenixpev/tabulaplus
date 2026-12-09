@@ -18,6 +18,7 @@ use Illuminate\Validation\ValidationException;
 use SplQueue;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
+use Tabula\Columns\FormulaColumn;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Contracts\DataSource;
 use Tabula\Drivers\Preferences\PreferenceManager;
@@ -818,6 +819,10 @@ final class ExportRunner
         $values = [];
 
         foreach ($columns as $column) {
+            if ($column instanceof FormulaColumn) {
+                $column->activateRequest($request);
+            }
+
             $val = $column->formatForExport($row, $request);
             $values[] = is_scalar($val) || $val === null ? $val : json_encode($val, JSON_THROW_ON_ERROR);
         }

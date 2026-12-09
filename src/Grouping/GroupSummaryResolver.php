@@ -8,7 +8,9 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Query\Builder as QueryBuilder;
 use Tabula\Columns\Column;
+use Tabula\Columns\FormulaColumn;
 use Tabula\Enums\SummaryScope;
+use Tabula\Formulas\CompiledSqlFormula;
 use Tabula\Query\SqlQueryHelpers;
 use Tabula\Query\SqlSummaryCompiler;
 use Tabula\Query\TableQueryContext;
@@ -72,6 +74,7 @@ final class GroupSummaryResolver
             "({$groupExpr}) AS {$grammar->wrap('tabula_group_key')}",
             "COUNT(*) AS {$grammar->wrap('tabula_group_count')}",
         ];
+        $selectBindings = [];
 
         $sqlMeta = [];
         $customSummaries = [];
@@ -103,9 +106,22 @@ final class GroupSummaryResolver
                     continue;
                 }
 
-                $targetSql = SqlSummaryCompiler::resolveTargetSql($query, $column, null, $summarizer instanceof Count);
+                $isCount = $summarizer instanceof Count;
+
+                if ($column instanceof FormulaColumn && ! $isCount) {
+                    $compiledFormula = $column->compileForQuery($query);
+
+                    if ($compiledFormula === null) {
+                        continue;
+                    }
+
+                    $compiledTarget = new CompiledSqlFormula("({$compiledFormula->sql})", $compiledFormula->bindings);
+                } else {
+                    $compiledTarget = SqlSummaryCompiler::resolveTargetSqlCompiled($query, $column, null, $isCount);
+                }
                 $alias = "tabula_gs_{$index}";
-                $selects[] = "{$sqlFn}({$targetSql}) AS {$grammar->wrap($alias)}";
+                $selects[] = "{$sqlFn}({$compiledTarget->sql}) AS {$grammar->wrap($alias)}";
+                array_push($selectBindings, ...$compiledTarget->bindings);
                 $sqlMeta[$alias] = [
                     'colKey' => $colKey,
                     'pos' => $pos,
@@ -117,7 +133,7 @@ final class GroupSummaryResolver
 
         $direction = strtoupper($group->getDirection());
         $rows = (clone $base)
-            ->selectRaw(implode(', ', $selects))
+            ->selectRaw(implode(', ', $selects), $selectBindings)
             ->groupByRaw("({$groupExpr})")
             ->orderByRaw("tabula_group_key {$direction}")
             ->get();

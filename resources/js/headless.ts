@@ -118,6 +118,7 @@ export type {
     UseEchoBroadcastOptions,
     UseEchoBroadcastReturn,
 } from './composables/useEchoBroadcast'
+export { useFormulaColumns } from './composables/useFormulaColumns'
 export {
     copyTextToClipboard,
     formatCellDisplayValue,

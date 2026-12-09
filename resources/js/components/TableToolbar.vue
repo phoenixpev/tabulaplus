@@ -20,6 +20,7 @@ import type {
 import type {
     ActionSchema,
     FilterSchema,
+    FormulaColumnMetaSchema,
     TableDensity,
 } from '../types/schema'
 import type { FilterValue } from '../types/state'
@@ -42,6 +43,7 @@ const emit = defineEmits<{
     'open-export': []
     'open-import': []
     'open-formatting': []
+    'open-formula-builder': [formula: FormulaColumnMetaSchema | null]
     'toggle-sidebar': []
 }>()
 
@@ -79,6 +81,7 @@ const showCustomizer = computed(() => {
         caps.column_visibility ||
         caps.column_ordering ||
         caps.column_pinning ||
+        caps.formula_columns_manage === true ||
         tableState.schema.value.column_sets.length > 0
     )
 })
@@ -390,7 +393,12 @@ defineExpose({
                     </span>
                 </button>
 
-                <TableColumnCustomizer v-if="showCustomizer" :table="tableState" :ui="ui" />
+                <TableColumnCustomizer
+                    v-if="showCustomizer"
+                    :table="tableState"
+                    :ui="ui"
+                    @open-formula-builder="emit('open-formula-builder', $event)"
+                />
 
                 <button
                     v-if="tableState.schema.value.capabilities.conditional_formatting"

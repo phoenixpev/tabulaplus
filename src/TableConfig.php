@@ -16,7 +16,9 @@ use ReflectionEnum;
 use ReflectionNamedType;
 use Tabula\Actions\SelectionConfig;
 use Tabula\Columns\ColumnSet;
+use Tabula\Contracts\CustomFieldProvider;
 use Tabula\Contracts\TablePlugin;
+use Tabula\CustomFields\CustomFieldsConfig;
 use Tabula\Enums\BroadcastMode;
 use Tabula\Enums\CountStrategy;
 use Tabula\Enums\FilterLayout;
@@ -28,6 +30,9 @@ use Tabula\Enums\TabCountMode;
 use Tabula\Enums\TableDensity;
 use Tabula\Enums\TransportMode;
 use Tabula\Formatting\ConditionalFormattingConfig;
+use Tabula\Formulas\FormulaColumnsConfig;
+use Tabula\Plugins\CustomFieldsPlugin;
+use Tabula\Plugins\FormulaColumnsPlugin;
 use Tabula\Security\TableGuardrails;
 use Tabula\Summaries\Summarizer;
 use Tabula\Support\ContainerConfig;
@@ -1075,6 +1080,36 @@ class TableConfig
         }
 
         return $this;
+    }
+
+    public function plugin(TablePlugin ...$plugins): self
+    {
+        return $this->use(...$plugins);
+    }
+
+    /**
+     * @param  class-string<CustomFieldProvider>|CustomFieldProvider  $provider
+     */
+    public function customFields(string|CustomFieldProvider $provider, ?Closure $configure = null): self
+    {
+        $config = CustomFieldsConfig::make()->provider($provider);
+
+        if ($configure !== null) {
+            $configure($config);
+        }
+
+        return $this->use(new CustomFieldsPlugin(null, $config));
+    }
+
+    public function formulaColumns(?Closure $configure = null): self
+    {
+        $config = FormulaColumnsConfig::make();
+
+        if ($configure !== null) {
+            $configure($config);
+        }
+
+        return $this->use(new FormulaColumnsPlugin($config));
     }
 
     /**

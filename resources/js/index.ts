@@ -144,3 +144,6 @@ export const TableCompareRowsModal = defineAsyncComponent(
 export const TableFormattingRulesModal = defineAsyncComponent(
     () => import('@tabula/components/TableFormattingRulesModal.vue'),
 )
+export const TableFormulaBuilderModal = defineAsyncComponent(
+    () => import('@tabula/components/TableFormulaBuilderModal.vue'),
+)

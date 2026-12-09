@@ -80,6 +80,7 @@ import {
     resetFingerprint,
 } from '../utils/queryState'
 import { sanitizeSafeUrl } from '../utils/url'
+import { registerFormulaBridge } from '../utils/formulaBridge'
 import {
     computeScrollTopForRow,
     computeVirtualMetrics,
@@ -4671,6 +4672,26 @@ export function useServerTable<
                     registeredScroller = null
                 }
             }
+        },
+    })
+
+    registerFormulaBridge<TCells>(result, {
+        endpoints,
+        transport: resolvedTransport,
+        precognitionEnabled,
+        refresh: (refreshOptions) => connection.refresh(refreshOptions),
+        stripSortColumn(columnKey) {
+            const currentSort = queryState.value.sort
+            const nextSort = currentSort.filter((clause) => clause.column !== columnKey)
+            if (nextSort.length === currentSort.length) {
+                return false
+            }
+            commitQueryState({
+                sort: nextSort,
+                page: 1,
+                cursor: null,
+            })
+            return true
         },
     })
 
