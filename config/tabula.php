@@ -270,6 +270,92 @@ return [
             'hard_max_scan_rows' => 10000,
             'read_only_transaction' => true,
         ],
+        'voice_max_duration_seconds' => 30,
+        'prompt_library' => [
+            'driver' => env('TABULA_AI_PROMPT_LIBRARY_DRIVER', 'null'),
+            'allow_shared_prompts' => false,
+            'max_prompts_per_user_per_table' => 25,
+            'max_shared_prompts_per_table' => 50,
+            'drivers' => [
+                'null' => [],
+                'array' => [],
+                'cache' => [
+                    'cache_store' => null,
+                    'ttl_days' => 365,
+                ],
+                'database' => [
+                    'connection' => null,
+                    'table' => 'tabula_ai_prompt_templates',
+                    'scope_resolver' => null,
+                ],
+            ],
+        ],
+        'token_budgets' => [
+            // Strictly opt-in: false by default (zero store reads/writes when disabled)
+            'enabled' => (bool) env('TABULA_AI_TOKEN_BUDGETS_ENABLED', false),
+
+            // Supported: "cache" (zero migrations, default when enabled), "database" (optional migration),
+            // "array" (testing), "null", or custom via Tabula::extendAiTokenBudgetStore()
+            'store' => env('TABULA_AI_TOKEN_BUDGET_STORE', 'cache'),
+
+            // Calendar timezone for daily/monthly window resets (UTC recommended for billing consistency)
+            'timezone' => env('TABULA_AI_TOKEN_BUDGET_TIMEZONE', 'UTC'),
+
+            // Global default token limits (null = unlimited for that scope)
+            'limits' => [
+                'user_daily' => env('TABULA_AI_USER_DAILY_TOKENS') !== null
+                    ? (int) env('TABULA_AI_USER_DAILY_TOKENS')
+                    : null,
+                'user_monthly' => env('TABULA_AI_USER_MONTHLY_TOKENS') !== null
+                    ? (int) env('TABULA_AI_USER_MONTHLY_TOKENS')
+                    : null,
+                'tenant_daily' => env('TABULA_AI_TENANT_DAILY_TOKENS') !== null
+                    ? (int) env('TABULA_AI_TENANT_DAILY_TOKENS')
+                    : null,
+                'tenant_monthly' => env('TABULA_AI_TENANT_MONTHLY_TOKENS') !== null
+                    ? (int) env('TABULA_AI_TENANT_MONTHLY_TOKENS')
+                    : null,
+            ],
+
+            // Soft-warning threshold percentage (1–99, or null to disable threshold alerts)
+            'warning_threshold_percent' => 80,
+
+            // Pre-flight reservation settings to prevent concurrent Octane/worker burst overspend
+            'reserve_estimated_tokens' => true,
+            'min_reserve_tokens' => 256,
+            'reservation_ttl_seconds' => 120,
+            'chars_per_token' => 4,
+
+            // Token weighting mode: "total" (1x total_tokens) or "weighted" (custom multipliers)
+            'weighting' => [
+                'mode' => 'total', // 'total' | 'weighted'
+                'input_weight' => 1.0,
+                'output_weight' => 1.0,
+                'thought_weight' => 1.0,
+                'cached_weight' => 0.25,
+            ],
+
+            // Behavior when a tenant limit is configured but tenant resolver returns null: 'reject' | 'skip'
+            'missing_tenant_behavior' => 'reject',
+
+            // Optional invokable class-string or Closure(Request): string|int|null
+            // Falls back to Tabula::resolveTenantUsing() and PreferenceManager::resolveTenantScope()
+            'tenant_resolver' => null,
+
+            'stores' => [
+                'cache' => [
+                    'cache_store' => null, // falls back to tabula.ai.cache_store -> tabula.cache.store -> default
+                    'prefix' => 'tabula:ai:budget',
+                    'lock_seconds' => 10,
+                    'lock_wait_seconds' => 3,
+                ],
+                'database' => [
+                    'connection' => null,
+                    'table' => 'tabula_ai_token_usage',
+                    'retention_days' => 90, // used by php artisan tabula:prune
+                ],
+            ],
+        ],
         'drivers' => [
             'null' => [],
             'array' => [],

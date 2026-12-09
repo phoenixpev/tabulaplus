@@ -43,13 +43,19 @@ import type {
     TransportMode,
     WrapMode,
 } from './schema'
-import type { ActiveFilterChip, FilterValue, TableQueryState } from './state'
+import type {
+    ActiveFilterChip,
+    FilterValue,
+    NonPaginatedTableQueryState,
+    TableQueryState,
+} from './state'
 import type { TableHttpClient, TableTransport } from './transport'
 import type {
     ActionResult,
     AiApprovalFilterChip,
     AiApprovalReviewHandoff,
     AiApprovalTriageResponse,
+    AiBriefFormat,
     AiChartPreviewPayload,
     AiChartProposalSpec,
     AiChartResolveRequestPayload,
@@ -61,9 +67,12 @@ import type {
     AiDiagnosticResponse,
     AiDiagnosticSelectionPatch,
     AiImportAssistResponse,
+    AiPromptSavePayload,
+    AiPromptTemplateSchema,
     AiQueryProposalResponse,
     AiRowDrillDownAction,
     AiSummaryResponse,
+    AiTokenBudgetScope,
     BatchComponentInteractionItem,
     BatchComponentInteractionResponse,
     BulkActionBatchStatus,
@@ -78,6 +87,7 @@ import type {
     SavedViewSchema,
     SavedViewStateSchema,
     SelectionDriftConflict,
+    SnapshotCreateSource,
     TableChartSeries,
     TableDebugTelemetry,
     TableDynamicPayload,
@@ -157,6 +167,8 @@ export type TableIconName =
     | 'sparkles'
     | 'barChart'
     | 'command'
+    | 'microphone'
+    | 'stop'
     | (string & {})
 
 export type TabulaIconEntry = Component
@@ -228,6 +240,9 @@ export interface DataTableUiClasses {
     aiSummaryDrawer?: string | undefined
     aiTriagePanel?: string | undefined
     aiDiagnosticsPanel?: string | undefined
+    aiVoiceToggle?: string | undefined
+    aiVoiceStatus?: string | undefined
+    aiPromptPopover?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -582,11 +597,46 @@ export interface AiChartSnapshot {
     isChartsExpanded: boolean
 }
 
+export interface CreateShareableSnapshotOptions {
+    copy?: boolean | undefined
+    state?: Partial<TableQueryState> | undefined
+    source?: SnapshotCreateSource | undefined
+}
+
+export interface AiBriefScopeChip {
+    kind: 'tab' | 'search' | 'preset' | 'filter' | 'sort' | 'group_by' | 'mode' | 'date_window'
+    label: string
+    value: string
+}
+
+export interface AiBriefSnapshot {
+    snapshotId: string
+    url: string
+    expiresAt: string | null
+    ttlDays: number | null
+    stateKey: string
+}
+
+export interface FormattedAiBrief {
+    format: AiBriefFormat
+    plainText: string
+    html?: string | undefined
+    snapshotUrl: string | null
+}
+
+export interface AiBudgetExceededInfo {
+    scope: AiTokenBudgetScope | null
+    resetAt: string | null
+    retryAfter: number | null
+    formattedResetAt: string | null
+}
+
 export interface UseTableAiOptions<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > {
     schema: ComputedRef<TableSchema> | Readonly<Ref<TableSchema>>
     endpoints: ComputedRef<TableEndpoints> | Readonly<Ref<TableEndpoints>>
+    schemaHash?: ComputedRef<string> | Readonly<Ref<string>> | undefined
     queryState: Readonly<Ref<TableQueryState>>
     httpClient: TableHttpClient
     applyQueryState: (patch: Partial<TableQueryState>) => void
@@ -605,6 +655,16 @@ export interface UseTableAiOptions<
     getChartSnapshot?: (() => AiChartSnapshot) | undefined
     applyChartSnapshot?: ((snapshot: AiChartSnapshot) => void) | undefined
     pluginTranslator?: TabulaTranslator | undefined
+    createBriefSnapshot?:
+        | ((state: NonPaginatedTableQueryState) => Promise<CreateSnapshotResponse | null>)
+        | undefined
+    auditBriefCopy?:
+        | ((payload: {
+              format: AiBriefFormat
+              includedSnapshot: boolean
+              snapshotId: string | null
+          }) => void)
+        | undefined
     onError?: ((error: Error) => void) | undefined
 }
 
@@ -620,6 +680,12 @@ export interface UseTableAiReturn<
     canTriageApprovals: ComputedRef<boolean>
     canDiagnose: ComputedRef<boolean>
     linkedTargetTables: ComputedRef<readonly string[]>
+    canCopyBrief: ComputedRef<boolean>
+    canAttachBriefSnapshot: ComputedRef<boolean>
+    canVoiceInput: ComputedRef<boolean>
+    canPromptLibrary: ComputedRef<boolean>
+    canSavePrompts: ComputedRef<boolean>
+    canSharePrompts: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse<TCells> | null>>
@@ -634,10 +700,16 @@ export interface UseTableAiReturn<
     lastAppliedDrillDownSummary: Readonly<Ref<RowDrillDownAppliedSummary | null>>
     queryError: Readonly<Ref<string | null>>
     queryErrorDetail: Readonly<Ref<string | null>>
+    queryBudgetExceeded: Readonly<Ref<AiBudgetExceededInfo | null>>
     summaryStatus: Readonly<Ref<AiAsyncStatus>>
     summary: Readonly<Ref<AiSummaryResponse | null>>
+    summaryQueryState: Readonly<Ref<NonPaginatedTableQueryState | null>>
     summaryError: Readonly<Ref<string | null>>
     summaryErrorDetail: Readonly<Ref<string | null>>
+    briefSnapshot: Readonly<Ref<AiBriefSnapshot | null>>
+    briefSnapshotStatus: Readonly<Ref<'idle' | 'creating' | 'ready' | 'error'>>
+    briefSnapshotError: Readonly<Ref<string | null>>
+    summaryBudgetExceeded: Readonly<Ref<AiBudgetExceededInfo | null>>
     importAssistStatus: Readonly<Ref<AiAsyncStatus>>
     importAssist: Readonly<Ref<AiImportAssistResponse | null>>
     importAssistError: Readonly<Ref<string | null>>
@@ -652,6 +724,12 @@ export interface UseTableAiReturn<
     diagnosticResult: Readonly<Ref<AiDiagnosticResponse | null>>
     diagnosticError: Readonly<Ref<string | null>>
     diagnosticErrorDetail: Readonly<Ref<string | null>>
+    importAssistBudgetExceeded: Readonly<Ref<AiBudgetExceededInfo | null>>
+    promptLibraryStatus: Readonly<Ref<AiAsyncStatus>>
+    promptTemplates: Readonly<Ref<readonly AiPromptTemplateSchema[]>>
+    promptLibraryError: Readonly<Ref<string | null>>
+    promptOwnedCount: Readonly<Ref<number>>
+    activePromptTemplateId: Readonly<Ref<string | null>>
     setPrompt: (value: string) => void
     submitAiQuery: (
         prompt: string,
@@ -671,6 +749,9 @@ export interface UseTableAiReturn<
     ) => Promise<AiChartResolveResponse | null>
     requestAiSummary: (focusPrompt?: string) => Promise<AiSummaryResponse | null>
     clearAiSummary: () => void
+    ensureBriefSnapshot: () => Promise<AiBriefSnapshot | null>
+    clearBriefSnapshot: () => void
+    recordBriefCopy: (format: AiBriefFormat, snapshot: AiBriefSnapshot | null) => void
     requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
     applyAiImportSuggestions: (minConfidence?: number) => Record<string, string>
     requestApprovalTriage: (
@@ -696,6 +777,19 @@ export interface UseTableAiReturn<
     ) => Promise<AiDiagnosticResponse | null>
     applyDiagnosticRemediation: (remediation: AiDiagnosticRemediation) => void
     clearDiagnostics: () => void
+    loadPromptLibrary: (force?: boolean) => Promise<readonly AiPromptTemplateSchema[]>
+    selectPromptTemplate: (templateId: string | null) => void
+    runPromptTemplate: (
+        template: AiPromptTemplateSchema,
+        params: Record<string, string | number | null>,
+        requestOptions?: { mergeMode?: 'merge' | 'replace' | undefined },
+    ) => Promise<AiQueryProposalResponse<TCells> | AiSummaryResponse | null>
+    savePromptTemplate: (payload: AiPromptSavePayload) => Promise<AiPromptTemplateSchema | null>
+    updatePromptTemplate: (
+        templateId: string,
+        payload: Partial<AiPromptSavePayload>,
+    ) => Promise<AiPromptTemplateSchema | null>
+    deletePromptTemplate: (templateId: string) => Promise<boolean>
     cancelAiRequests: () => void
 }
 
@@ -762,7 +856,9 @@ export interface UseServerTableReturn<
     updateView: (viewId: string, input: UpdateViewInput) => Promise<SavedViewSchema | null>
     deleteView: (viewId: string) => Promise<boolean>
     duplicateView: (viewId: string, name?: string) => Promise<SavedViewSchema | null>
-    createShareableSnapshot: () => Promise<CreateSnapshotResponse | null>
+    createShareableSnapshot: (
+        options?: CreateShareableSnapshotOptions,
+    ) => Promise<CreateSnapshotResponse | null>
     applyColumnSet: (setKey: string) => void
     linkedSourceState: ComputedRef<TableLinkSelection | null>
     isLinkedEmpty: ComputedRef<boolean>

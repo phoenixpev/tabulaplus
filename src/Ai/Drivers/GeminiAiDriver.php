@@ -934,12 +934,16 @@ final readonly class GeminiAiDriver implements DiagnosticsAiDriver, TableAiAppro
 
         $input = $hasInput ? max(0, (int) $meta['promptTokenCount']) : 0;
         $output = $hasOutput ? max(0, (int) $meta['candidatesTokenCount']) : 0;
-        $total = $hasTotal ? max(0, (int) $meta['totalTokenCount']) : ($input + $output);
+        $thought = is_numeric($meta['thoughtsTokenCount'] ?? null) ? max(0, (int) $meta['thoughtsTokenCount']) : 0;
+        $cached = is_numeric($meta['cachedContentTokenCount'] ?? null) ? max(0, (int) $meta['cachedContentTokenCount']) : 0;
+        $total = $hasTotal ? max(0, (int) $meta['totalTokenCount']) : ($input + $output + $thought);
 
         return new AiTokenUsage(
             inputTokens: $input,
             outputTokens: $output,
             totalTokens: $total,
+            thoughtTokens: $thought,
+            cachedTokens: $cached,
         );
     }
 

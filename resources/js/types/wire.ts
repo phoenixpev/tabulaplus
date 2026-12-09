@@ -212,6 +212,8 @@ export interface TableEndpoints {
     ai_approval_triage?: string | null | undefined
     ai_diagnose?: string | null | undefined
     ai_chart_resolve?: string | null | undefined
+    ai_prompts?: string | null | undefined
+    ai_prompt_item?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -453,7 +455,14 @@ export type SetOperationPayload =
       }
     | {
           operation: 'create_snapshot'
-          state: TableQueryState
+          state: Partial<TableQueryState>
+          source?: SnapshotCreateSource | undefined
+      }
+    | {
+          operation: 'audit_ai_brief_copy'
+          format: AiBriefFormat
+          included_snapshot: boolean
+          snapshot_id?: string | null | undefined
       }
     | {
           operation: 'create_row'
@@ -582,10 +591,20 @@ export interface DeleteViewResponse {
     deleted_id: string
 }
 
+export type AiBriefFormat = 'slack' | 'email' | 'markdown'
+
+export type SnapshotCreateSource = 'views_bar' | 'ai_brief'
+
 export interface CreateSnapshotResponse {
     ok: true
     snapshot_id: string
     url: string
+    expires_at?: string | undefined
+    ttl_days?: number | undefined
+}
+
+export interface AuditAiBriefCopyResponse {
+    ok: true
 }
 
 export interface SelectionSummaryResponse {
@@ -751,8 +770,104 @@ export interface ImportStatusResponse {
 
 export type AiRowDrillDownAction = 'open_detail' | 'focus_link_bus' | 'both'
 
+export type AiPromptParameterType = 'string' | 'number' | 'date' | 'enum'
+
+export interface AiPromptParameterOption {
+    value: string
+    label: string
+}
+
+export interface AiPromptParameterSchema {
+    key: string
+    label: string
+    type: AiPromptParameterType
+    required: boolean
+    description?: string | null | undefined
+    placeholder?: string | null | undefined
+    default?: string | number | null | undefined
+    min_length?: number | null | undefined
+    max_length?: number | null | undefined
+    min?: number | string | null | undefined
+    max?: number | string | null | undefined
+    step?: number | null | undefined
+    options?: AiPromptParameterOption[] | undefined
+    options_source?: { type: 'filter'; filter_key: string } | null | undefined
+}
+
+export interface AiPromptTemplateSchema {
+    id: string
+    title: string
+    description: string | null
+    category: string | null
+    target: 'query' | 'summarize'
+    template: string
+    merge_mode: 'merge' | 'replace' | null
+    parameters: AiPromptParameterSchema[]
+    source: 'code' | 'stored'
+    scope: 'code' | 'personal' | 'team'
+    is_pinned: boolean
+    can_edit: boolean
+    can_delete: boolean
+    owner_name: string | null
+    visible_to_roles?: string[] | null | undefined
+    shared_with_teams?: string[] | null | undefined
+    shared_with_users?: string[] | null | undefined
+    created_at?: string | null | undefined
+    updated_at?: string | null | undefined
+}
+
+export interface AiPromptLibraryListResponse {
+    prompts: AiPromptTemplateSchema[]
+    can_save: boolean
+    can_share: boolean
+    max_saved_prompts: number
+    owned_count: number
+}
+
+export interface AiPromptSavePayload {
+    title: string
+    description?: string | null | undefined
+    category?: string | null | undefined
+    target: 'query' | 'summarize'
+    template: string
+    merge_mode?: 'merge' | 'replace' | null | undefined
+    parameters: Array<{
+        key: string
+        label?: string | undefined
+        type: AiPromptParameterType
+        required?: boolean | undefined
+        description?: string | null | undefined
+        placeholder?: string | null | undefined
+        default?: string | number | null | undefined
+        min_length?: number | null | undefined
+        max_length?: number | null | undefined
+        min?: number | string | null | undefined
+        max?: number | string | null | undefined
+        step?: number | null | undefined
+        options?: AiPromptParameterOption[] | undefined
+        options_source?: { type: 'filter'; filter_key: string } | null | undefined
+    }>
+    scope?: 'personal' | 'team' | undefined
+    is_pinned?: boolean | undefined
+    visible_to_roles?: string[] | null | undefined
+    shared_with_teams?: string[] | null | undefined
+    shared_with_users?: string[] | null | undefined
+}
+
+export interface AiPromptMutationResponse {
+    ok: boolean
+    prompt: AiPromptTemplateSchema
+}
+
+export interface AiPromptDeleteResponse {
+    ok: boolean
+    deleted_id: string
+}
+
 export interface AiQueryRequestPayload {
-    prompt: string
+    prompt?: string | undefined
+    template_id?: string | undefined
+    template_params?: Record<string, string | number | null> | undefined
     state: Partial<TableQueryState>
     merge_mode?: 'merge' | 'replace' | undefined
     linked_tables?: string[] | undefined
@@ -902,6 +1017,8 @@ export interface AiChartResolveResponse {
 export interface AiSummaryRequestPayload {
     state: NonPaginatedTableQueryState
     prompt?: string | null | undefined
+    template_id?: string | undefined
+    template_params?: Record<string, string | number | null> | undefined
 }
 
 export interface AiSummaryAnomaly {
@@ -1186,6 +1303,12 @@ export interface AiDiagnosticResponse {
     generated_at: string
 }
 
+export type AiTokenBudgetScope =
+    | 'user_daily'
+    | 'user_monthly'
+    | 'tenant_daily'
+    | 'tenant_monthly'
+
 export interface TabulaErrorPayload {
     message?: string | undefined
     error?: string | undefined
@@ -1195,6 +1318,8 @@ export interface TabulaErrorPayload {
     reason?: string | null | undefined
     detail?: string | null | undefined
     retry_after?: number | undefined
+    scope?: AiTokenBudgetScope | null | undefined
+    reset_at?: string | null | undefined
     errors?: Record<string, string[]> | undefined
     row?: TableRow | undefined
     conflicts?: BatchVersionConflictItem[] | undefined

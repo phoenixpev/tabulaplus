@@ -39,12 +39,37 @@ final class SnapshotManager
         };
     }
 
+    public function isStoreAvailable(?string $driver = null): bool
+    {
+        try {
+            $this->store($driver);
+
+            return true;
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, mixed>  $state
      */
     public function create(AbstractTable $table, TableConfig $config, Request $request, array $state): string
     {
+        return $this->createWithMetadata($table, $config, $request, $state)['id'];
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $state
+     * @return array{id: string, expires_at: CarbonImmutable, tenant_scope: string|null}
+     */
+    public function createWithMetadata(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        array $state,
+    ): array {
         $id = (string) Str::ulid();
         $user = $request->user();
         $ownerType = null;
@@ -69,7 +94,11 @@ final class SnapshotManager
             expiresAt: $expiresAt,
         );
 
-        return $id;
+        return [
+            'id' => $id,
+            'expires_at' => $expiresAt,
+            'tenant_scope' => $tenantScope,
+        ];
     }
 
     /**

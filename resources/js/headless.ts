@@ -18,6 +18,13 @@ export { useTableImport } from './composables/useTableImport'
 export type { UseTableImportOptions, UseTableImportReturn } from './composables/useTableImport'
 export { useTableAi } from './composables/useTableAi'
 export {
+    combineVoicePrompt,
+    isSpeechRecognitionSupported,
+    normalizeSpeechLocale,
+    resolveSpeechRecognitionConstructor,
+    useAiVoiceInput,
+} from './composables/useAiVoiceInput'
+export {
     useComponentInteractions,
 } from './composables/useComponentInteractions'
 export type {
@@ -130,4 +137,16 @@ export {
     formatTriageCurrencyTotals,
     formatTriageHours,
 } from './utils/aiApprovalTriage'
+export {
+    copyAiExecutiveBrief,
+    extractBriefScopeChips,
+    formatAiExecutiveBrief,
+    formatBriefTimestamp,
+    resolveBriefTitle,
+    sanitizeBriefSnapshotUrl,
+} from './utils/aiBriefFormatter'
+export type {
+    AiExecutiveBriefInput,
+    CopyAiBriefResult,
+} from './utils/aiBriefFormatter'
 export type * from './types/index'

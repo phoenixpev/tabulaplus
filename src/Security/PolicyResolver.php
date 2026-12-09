@@ -24,6 +24,8 @@ use Tabula\Actions\QuickCreateConfig;
 use Tabula\Actions\TransitionAction;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\Bridges\AiApprovalBridge;
+use Tabula\Ai\Prompts\AiPromptLibraryManager;
+use Tabula\Ai\Prompts\AiPromptTemplateData;
 use Tabula\Columns\Column;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
@@ -563,6 +565,75 @@ final class PolicyResolver
         return $aiConfig->isAuthorized($request);
     }
 
+    public static function authorizeAiPromptLibrary(
+        AiConfig $aiConfig,
+        string $ability,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        ?AiPromptTemplateData $template = null,
+    ): bool {
+        if (! $aiConfig->allowsPromptLibrary()) {
+            return false;
+        }
+
+        if (! self::authorizeAi($aiConfig, 'query', $table, $config, $request)
+            && ! self::authorizeAi($aiConfig, 'summarize', $table, $config, $request)) {
+            return false;
+        }
+
+        if (! in_array($ability, ['list', 'create', 'update', 'delete', 'share'], true)) {
+            return false;
+        }
+
+        if ($ability !== 'list' && ! $aiConfig->allowsSavedPrompts()) {
+            return false;
+        }
+
+        if ($ability === 'share' && ! $aiConfig->allowsSharedPrompts()) {
+            return false;
+        }
+
+        if (in_array($ability, ['update', 'delete'], true) && $template !== null) {
+            if ($template->source === 'code') {
+                return false;
+            }
+
+            $container = Container::getInstance();
+            $manager = $container->bound(AiPromptLibraryManager::class)
+                ? $container->make(AiPromptLibraryManager::class)
+                : new AiPromptLibraryManager;
+
+            if (! $manager->isTemplateOwner($template, $request)) {
+                if ($template->scope !== 'team' || ! $aiConfig->canManageSharedPrompts($request)) {
+                    return false;
+                }
+            }
+        }
+
+        $explicitAbility = $aiConfig->isPromptLibraryAbilityAuthorized($ability, $request);
+
+        if ($explicitAbility !== null) {
+            return $explicitAbility;
+        }
+
+        if ($aiConfig->hasExplicitAuthorize()) {
+            return $aiConfig->isAuthorized($request);
+        }
+
+        if ($config->usesPolicy()) {
+            $policyAbility = match ($ability) {
+                'list' => 'aiPromptLibraryView',
+                'create', 'update', 'delete' => 'aiPromptLibraryManage',
+                'share' => 'aiPromptLibraryShare',
+            };
+
+            return self::allows($request, $config, $table, $policyAbility);
+        }
+
+        return $aiConfig->isAuthorized($request);
+    }
+
     public static function authorizeReorder(
         AbstractTable $table,
         TableConfig $config,
@@ -576,6 +647,28 @@ final class PolicyResolver
 
         if ($config->usesPolicy()) {
             return self::allowsSchemaLevel($request, $config, $table, 'update');
+        }
+
+        return true;
+    }
+
+    public static function authorizeShareableSnapshot(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if (! $config->allowsShareableSnapshots()) {
+            return false;
+        }
+
+        $auth = $config->getShareableSnapshotAuthorize();
+
+        if ($auth !== null) {
+            return (bool) $auth($request);
+        }
+
+        if ($config->usesPolicy()) {
+            return self::allows($request, $config, $table, 'createSnapshot');
         }
 
         return true;
@@ -931,7 +1024,21 @@ final class PolicyResolver
         }
 
         if (! self::resolvePolicyMethodMeta($policy::class, $ability)['exists']) {
-            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiRowDrillDown', 'aiApprovalTriage', 'aiDiagnostics', 'aiChartComposer'], true)) {
+            if (in_array($ability, [
+                'export',
+                'import',
+                'createSnapshot',
+                'aiQuery',
+                'aiSummarize',
+                'aiImportAssist',
+                'aiRowDrillDown',
+                'aiApprovalTriage',
+                'aiDiagnostics',
+                'aiChartComposer',
+                'aiPromptLibraryView',
+                'aiPromptLibraryManage',
+                'aiPromptLibraryShare',
+            ], true)) {
                 return Gate::has($ability)
                     ? self::inspectGateAbility($user, $ability, $target)
                     : ['allowed' => true, 'message' => null];

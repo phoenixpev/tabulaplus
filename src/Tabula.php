@@ -7,6 +7,8 @@ namespace Tabula;
 use Closure;
 use Illuminate\Support\Facades\Facade;
 use Tabula\Ai\Drivers\ArrayFakeAiDriver;
+use Tabula\Ai\Prompts\Stores\ArrayAiPromptLibraryStore;
+use Tabula\Ai\TokenBudgets\ArrayAiTokenBudgetStore;
 
 /**
  * @method static TabulaManager extendPreferenceDriver(string $driver, Closure $callback)
@@ -20,6 +22,15 @@ use Tabula\Ai\Drivers\ArrayFakeAiDriver;
  * @method static TabulaManager extendAiDriver(string $driver, Closure $callback)
  * @method static array<string, Closure> aiDriverExtensions()
  * @method static ArrayFakeAiDriver fakeAi(?ArrayFakeAiDriver $fake = null)
+ * @method static TabulaManager extendAiPromptLibraryStore(string $driver, Closure $callback)
+ * @method static array<string, Closure> aiPromptLibraryStoreExtensions()
+ * @method static ArrayAiPromptLibraryStore fakeAiPromptLibrary(?ArrayAiPromptLibraryStore $fake = null)
+ * @method static TabulaManager extendAiTokenBudgetStore(string $driver, Closure $callback)
+ * @method static array<string, Closure> aiTokenBudgetStoreExtensions()
+ * @method static TabulaManager resolveTenantUsing(Closure|string|null $resolver)
+ * @method static Closure|string|null tenantResolver()
+ * @method static TabulaManager clearTenantResolver()
+ * @method static ArrayAiTokenBudgetStore fakeAiTokenBudgetStore(?ArrayAiTokenBudgetStore $store = null)
  * @method static int contractVersion()
  * @method static mixed config(?string $key = null, mixed $default = null)
  *

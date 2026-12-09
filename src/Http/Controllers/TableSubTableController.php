@@ -180,6 +180,38 @@ final class TableSubTableController
         );
     }
 
+    public function aiPromptsIndex(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleListPromptsForTable($table, $request),
+        );
+    }
+
+    public function aiPromptsStore(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleStorePromptForTable($table, $request),
+        );
+    }
+
+    public function aiPromptsUpdate(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleUpdatePromptForTable($table, $request),
+        );
+    }
+
+    public function aiPromptsDestroy(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleDestroyPromptForTable($table, $request),
+        );
+    }
+
     private function resolveAiController(): TableAiController
     {
         return $this->aiController ?? Container::getInstance()->make(TableAiController::class);

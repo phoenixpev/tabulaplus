@@ -221,29 +221,31 @@ function openAiAssistantBar(
     mode?: 'query' | 'diagnose',
 ): void {
     const canAskOrDrillDown = tableState.ai.canOpenAssistant.value
-    if (!canAskOrDrillDown && !tableState.ai.canDiagnose.value) {
+    const canDiagnose = tableState.ai.canDiagnose.value
+    const canPromptLibrary = tableState.ai.canPromptLibrary.value
+    if (!canAskOrDrillDown && !canDiagnose && !canPromptLibrary) {
         return
     }
     const resolvedMode: 'query' | 'diagnose' =
-        mode === 'diagnose' && tableState.ai.canDiagnose.value
+        mode === 'diagnose' && canDiagnose
             ? 'diagnose'
-            : mode === 'query' && canAskOrDrillDown
-              ? 'query'
-              : canAskOrDrillDown
-                ? 'query'
-                : 'diagnose'
+            : !canAskOrDrillDown && !canPromptLibrary && canDiagnose
+              ? 'diagnose'
+              : 'query'
     aiBarMode.value = resolvedMode
     hasOpenedAiBar.value = true
     isAiBarOpen.value = true
     if (typeof initialPrompt === 'string' && initialPrompt.trim() !== '') {
-        const trimmed = initialPrompt.trim()
-        tableState.ai.setPrompt(trimmed)
-        if (resolvedMode === 'diagnose') {
+        if (resolvedMode === 'diagnose' && canDiagnose) {
+            const trimmed = initialPrompt.trim()
+            tableState.ai.setPrompt(trimmed)
             const rowKeys = tableState.selectAllMatching.value
                 ? tableState.selectedRowsOnPage.value.map((row) => row._key)
                 : tableState.selectedKeys.value
             void tableState.ai.diagnosePrompt(trimmed, rowKeys)
-        } else {
+        } else if (resolvedMode === 'query' && canAskOrDrillDown) {
+            const trimmed = initialPrompt.trim()
+            tableState.ai.setPrompt(trimmed)
             void tableState.ai.submitAiQuery(trimmed)
         }
     }
@@ -256,24 +258,27 @@ function closeAiAssistantBar(): void {
     isAiBarOpen.value = false
     if (wasFocusInside) {
         void nextTick(() => {
-            const trigger = rootRef.value?.querySelector<HTMLElement>(
-                '[data-tabula-ai-query-trigger], [data-tabula-ai-diagnose-open]',
-            )
+            const trigger =
+                rootRef.value?.querySelector<HTMLElement>('[data-tabula-ai-query-trigger]') ??
+                rootRef.value?.querySelector<HTMLElement>('[data-tabula-ai-diagnose-open]') ??
+                rootRef.value?.querySelector<HTMLElement>(
+                    '[data-tabula-ai-prompts-toolbar-trigger]',
+                )
             trigger?.focus()
         })
     }
 }
 
-function openAiSummaryDrawer(): void {
+function openAiSummaryDrawer(autoRequest = true): void {
     if (!tableState.ai.canSummarize.value) {
         return
     }
     aiSummaryMode.value = 'summary'
-    if (tableState.ai.summaryStatus.value === 'idle') {
-        void tableState.ai.requestAiSummary()
-    }
     hasOpenedAiSummary.value = true
     isAiSummaryOpen.value = true
+    if (autoRequest && tableState.ai.summaryStatus.value === 'idle') {
+        void tableState.ai.requestAiSummary()
+    }
 }
 
 function openAiApprovalTriage(initialPrompt?: string | null): void {
@@ -287,6 +292,39 @@ function openAiApprovalTriage(initialPrompt?: string | null): void {
     aiSummaryMode.value = 'approval_triage'
     hasOpenedAiSummary.value = true
     isAiSummaryOpen.value = true
+}
+
+function openAiPromptTemplate(templateId: string): void {
+    const tpl = tableState.ai.promptTemplates.value.find((item) => item.id === templateId)
+    if (!tpl) {
+        return
+    }
+    if (tpl.parameters.length > 0) {
+        aiBarMode.value = 'query'
+        hasOpenedAiBar.value = true
+        isAiBarOpen.value = true
+        tableState.ai.selectPromptTemplate(tpl.id)
+        return
+    }
+    if (tpl.target === 'summarize') {
+        if (!tableState.ai.canSummarize.value) {
+            return
+        }
+        const runPromise = tableState.ai.runPromptTemplate(tpl, {})
+        aiSummaryMode.value = 'summary'
+        hasOpenedAiSummary.value = true
+        isAiSummaryOpen.value = true
+        void runPromise
+        return
+    }
+    if (!tableState.ai.canOpenAssistant.value) {
+        return
+    }
+    aiBarMode.value = 'query'
+    hasOpenedAiBar.value = true
+    isAiBarOpen.value = true
+    tableState.ai.selectPromptTemplate(null)
+    void tableState.ai.runPromptTemplate(tpl, {})
 }
 
 function closeAiSummaryDrawer(): void {
@@ -636,7 +674,9 @@ function onRootKeydown(event: KeyboardEvent): void {
         <TableAiAssistantBar
             v-else-if="
                 hasOpenedAiBar &&
-                (tableState.ai.canOpenAssistant.value || tableState.ai.canDiagnose.value)
+                (tableState.ai.canOpenAssistant.value ||
+                    tableState.ai.canDiagnose.value ||
+                    tableState.ai.canPromptLibrary.value)
             "
             :table="tableState"
             :open="isAiBarOpen"
@@ -645,6 +685,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             :ui="effectiveUi"
             @close="closeAiAssistantBar"
             @open-ai-triage="openAiApprovalTriage($event)"
+            @open-ai-summary="openAiSummaryDrawer(false)"
         />
 
         <slot
@@ -979,6 +1020,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-ai-summary="openAiSummaryDrawer()"
             @open-ai-triage="openAiApprovalTriage()"
             @open-ai-diagnose="openAiAssistantBar(undefined, 'diagnose')"
+            @open-ai-prompt="openAiPromptTemplate"
         />
         <slot
             v-if="slots['ai-summary']"

@@ -23,7 +23,13 @@ use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Ai\ApprovalDiagnosticBridge;
 use Tabula\Ai\Bridges\AiApprovalBridge;
 use Tabula\Ai\MissingRecordDiagnosticEngine;
+use Tabula\Ai\Prompts\AiPromptInterpolator;
+use Tabula\Ai\Prompts\AiPromptLibraryManager;
+use Tabula\Ai\Prompts\AiPromptLibraryService;
 use Tabula\Ai\TableAiService;
+use Tabula\Ai\TokenBudgets\AiTokenBudgetEnforcer;
+use Tabula\Ai\TokenBudgets\AiTokenBudgetManager;
+use Tabula\Ai\TokenBudgets\AiTokenEstimator;
 use Tabula\Ai\Triage\AiApprovalPromptThresholdParser;
 use Tabula\Ai\Triage\AiApprovalTriageAggregator;
 use Tabula\Ai\Triage\AiApprovalTriageValidator;
@@ -241,6 +247,23 @@ final class TabulaServiceProvider extends ServiceProvider
             ),
         );
 
+        $this->app->singleton(AiPromptInterpolator::class);
+        $this->app->singleton(
+            AiPromptLibraryManager::class,
+            static fn (Container $app): AiPromptLibraryManager => new AiPromptLibraryManager(
+                $app->make(TabulaManager::class),
+                $app->make(PreferenceManager::class),
+            ),
+        );
+        $this->app->singleton(
+            AiPromptLibraryService::class,
+            static fn (Container $app): AiPromptLibraryService => new AiPromptLibraryService(
+                $app->make(AiPromptLibraryManager::class),
+                $app->make(AiPromptInterpolator::class),
+                $app->make(ActorResolver::class),
+            ),
+        );
+
         $this->app->singleton(
             AiQueryProposalValidator::class,
             static fn (Container $app): AiQueryProposalValidator => new AiQueryProposalValidator(
@@ -304,6 +327,23 @@ final class TabulaServiceProvider extends ServiceProvider
         );
 
         $this->app->singleton(
+            AiTokenBudgetManager::class,
+            static fn (Container $app): AiTokenBudgetManager => new AiTokenBudgetManager($app->make(TabulaManager::class)),
+        );
+
+        $this->app->singleton(AiTokenEstimator::class);
+
+        $this->app->singleton(
+            AiTokenBudgetEnforcer::class,
+            static fn (Container $app): AiTokenBudgetEnforcer => new AiTokenBudgetEnforcer(
+                $app->make(AiTokenBudgetManager::class),
+                $app->make(AiTokenEstimator::class),
+                $app->make(TabulaManager::class),
+                $app->make(PreferenceManager::class),
+            ),
+        );
+
+        $this->app->singleton(
             TableAiService::class,
             static fn (Container $app): TableAiService => new TableAiService(
                 $app->make(AiManager::class),
@@ -324,6 +364,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(ActionEligibilityDiagnosticEngine::class),
                 $app->make(AiChartProposalValidator::class),
                 $app->make(AiChartComposerService::class),
+                $app->make(AiTokenBudgetEnforcer::class),
             ),
         );
     }
@@ -414,6 +455,28 @@ final class TabulaServiceProvider extends ServiceProvider
         self::$publishGroups['tabula-migrations'] = $migrationPublishes;
 
         foreach ($migrationPublishes as $from => $to) {
+            self::$publishes[self::class][$from] = $to;
+        }
+
+        $aiPromptStub = 'create_tabula_ai_prompt_templates_table.php.stub';
+        $aiPromptFrom = __DIR__."/../database/migrations/{$aiPromptStub}";
+        $aiPromptTo = $this->app->databasePath(
+            'migrations/'.date('Y_m_d_His', $baseTimestamp + count($migrationStubs)).'_create_tabula_ai_prompt_templates_table.php',
+        );
+        self::$publishGroups['tabula-ai-prompt-library-migrations'] = [
+            $aiPromptFrom => $aiPromptTo,
+        ];
+        self::$publishes[self::class][$aiPromptFrom] = $aiPromptTo;
+
+        $aiBudgetStub = 'create_tabula_ai_token_usage_table.php.stub';
+        $aiBudgetTimestamp = date('Y_m_d_His', $baseTimestamp + count($migrationStubs) + 1);
+        $aiBudgetTarget = str_replace('.php.stub', '.php', $aiBudgetStub);
+        $aiBudgetPublishes = [
+            __DIR__."/../database/migrations/{$aiBudgetStub}" => $this->app->databasePath("migrations/{$aiBudgetTimestamp}_{$aiBudgetTarget}"),
+        ];
+        self::$publishGroups['tabula-ai-token-budgets-migration'] = $aiBudgetPublishes;
+
+        foreach ($aiBudgetPublishes as $from => $to) {
             self::$publishes[self::class][$from] = $to;
         }
 

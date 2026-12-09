@@ -75,6 +75,9 @@ export interface TableCapabilities {
     ai_approval_triage?: boolean | undefined
     ai_diagnostics?: boolean | undefined
     ai_chart_composer?: boolean | undefined
+    ai_copyable_brief?: boolean | undefined
+    ai_voice_input?: boolean | undefined
+    ai_prompt_library?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -480,6 +483,14 @@ export interface TableAiRowDrillDownSchema {
     linked_tables: TableAiDrillDownOptionSchema[]
 }
 
+export interface TableAiPromptLibrarySchema {
+    enabled: boolean
+    can_save: boolean
+    can_share: boolean
+    max_saved_prompts: number
+    code_prompt_count: number
+}
+
 export interface TableAiSchema {
     query: boolean
     summarize: boolean
@@ -487,6 +498,15 @@ export interface TableAiSchema {
     diagnostics?: boolean | undefined
     chart_composer?: boolean | undefined
     chart_types?: readonly ('bar' | 'line' | 'area' | 'donut')[] | undefined
+    copyable_brief?: boolean | undefined
+    copyable_brief_default_snapshot?: boolean | undefined
+    copyable_brief_audit?: boolean | undefined
+    brief_title?: string | null | undefined
+    snapshot_ttl_days?: number | null | undefined
+    voice_input?: boolean | undefined
+    voice_auto_submit_to_preview?: boolean | undefined
+    voice_max_duration_seconds?: number | undefined
+    prompt_library?: TableAiPromptLibrarySchema | null | undefined
     max_prompt_length: number
     merge_mode: 'merge' | 'replace'
     example_prompts: string[]
