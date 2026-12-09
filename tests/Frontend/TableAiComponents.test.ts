@@ -1742,4 +1742,75 @@ describe('AI Assistant Vue Components & Lazy Chunking', () => {
 
         wrapper.unmount()
     })
+
+    it('switches TableAiAssistantBar input placeholder and aria-label between chart-aware query mode and diagnose mode', async () => {
+        const transport = createMockTransport()
+        const { client } = createStubHttpClient(() => ({
+            status: 200,
+            headers: {},
+            data: {},
+        }))
+
+        const payload = createEnabledAiTablePayload({
+            schema: {
+                charts_enabled: true,
+                capabilities: {
+                    keyboard_navigation: true,
+                    imports: true,
+                    ai_query: true,
+                    ai_summarize: true,
+                    ai_import_assist: true,
+                    ai_diagnostics: true,
+                    ai_chart_composer: true,
+                },
+                ai: {
+                    query: true,
+                    summarize: true,
+                    import_assist: true,
+                    diagnostics: true,
+                    chart_composer: true,
+                    chart_types: ['bar', 'line', 'area', 'donut'],
+                    max_prompt_length: 120,
+                    merge_mode: 'merge',
+                    example_prompts: [],
+                    allow_row_sample: false,
+                },
+            },
+        })
+
+        const wrapper = mount(DataTable, {
+            props: {
+                initial: payload,
+                transport,
+                options: { syncUrl: false, httpClient: client },
+            },
+            attachTo: document.body,
+        })
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        await wrapper.find('[data-tabula-ai-query-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        const queryInput = wrapper.find('[data-tabula-ai-prompt-input]')
+        expect(queryInput.attributes('placeholder')).toBe(
+            'Ask AI to filter, sort, group, or chart data...',
+        )
+        expect(queryInput.attributes('aria-label')).toBe('Ask AI')
+
+        await wrapper.find('[data-tabula-command-palette-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+        await wrapper.find('[data-tabula-command-item="ai:diagnose"]').trigger('click')
+        await flushPromises()
+
+        const diagnoseInput = wrapper.find('[data-tabula-ai-prompt-input]')
+        expect(diagnoseInput.attributes('placeholder')).toBe(
+            'Ask why a record is missing or an action is disabled...',
+        )
+        expect(diagnoseInput.attributes('aria-label')).toBe('Diagnose')
+
+        wrapper.unmount()
+    })
 })

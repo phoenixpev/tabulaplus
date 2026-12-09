@@ -536,6 +536,7 @@ final class PolicyResolver
                 'summarize' => 'aiSummarize',
                 'import_assist' => 'aiImportAssist',
                 'diagnostics' => 'aiDiagnostics',
+                'chart_composer' => 'aiChartComposer',
                 default => null,
             };
 
@@ -917,7 +918,7 @@ final class PolicyResolver
         }
 
         if (! self::resolvePolicyMethodMeta($policy::class, $ability)['exists']) {
-            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiDiagnostics'], true)) {
+            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiDiagnostics', 'aiChartComposer'], true)) {
                 return Gate::has($ability)
                     ? self::inspectGateAbility($user, $ability, $target)
                     : ['allowed' => true, 'message' => null];

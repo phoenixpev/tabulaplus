@@ -211,6 +211,21 @@ class ChartSeries
         return $this->maxBuckets;
     }
 
+    public static function normalizeBucketKey(mixed $rawKey): string
+    {
+        $rawKey = ScalarNormalizer::enumValue($rawKey);
+
+        if ($rawKey === null) {
+            return '';
+        }
+
+        if (is_bool($rawKey)) {
+            return $rawKey ? '1' : '0';
+        }
+
+        return (string) $rawKey;
+    }
+
     /**
      * @return array{label: string, tone: string|null}
      */
@@ -218,7 +233,7 @@ class ChartSeries
     {
         $rawKey = ScalarNormalizer::enumValue($rawKey);
 
-        $strKey = $rawKey === null ? '' : (string) $rawKey;
+        $strKey = self::normalizeBucketKey($rawKey);
         $tone = null;
 
         if ($this->enumClass !== null && enum_exists($this->enumClass)) {
@@ -256,7 +271,7 @@ class ChartSeries
             ? $this->dateBucket->formatLabel($strKey)
             : Str::headline($strKey);
 
-        return ['label' => $label, 'tone' => null];
+        return ['label' => $label !== '' ? $label : $strKey, 'tone' => null];
     }
 
     /**

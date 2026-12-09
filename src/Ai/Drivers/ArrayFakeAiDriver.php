@@ -414,6 +414,24 @@ final class ArrayFakeAiDriver implements DiagnosticsAiDriver
         return $this;
     }
 
+    public function assertChartColumnExcludedFromSchema(string $columnKey): self
+    {
+        $schemas = $this->recordedSchemas();
+        Assert::assertNotEmpty($schemas, 'Expected at least one AI query or summary request to be recorded.');
+
+        foreach ($schemas as $schema) {
+            foreach ($schema->chartDimensions as $dimension) {
+                Assert::assertNotSame($columnKey, $dimension['key'] ?? null, "Chart dimension [{$columnKey}] must be excluded from AI schema.");
+            }
+
+            foreach ($schema->chartMetrics as $metric) {
+                Assert::assertNotSame($columnKey, $metric['key'] ?? null, "Chart metric [{$columnKey}] must be excluded from AI schema.");
+            }
+        }
+
+        return $this;
+    }
+
     private function throwIfFailing(string $capability): void
     {
         if (isset($this->capabilityFailures[$capability])) {
@@ -452,9 +470,24 @@ final class ArrayFakeAiDriver implements DiagnosticsAiDriver
      */
     private function normalizeQueryResponse(array $data): AiQueryDriverResponse
     {
-        $proposedState = array_key_exists('proposed_state', $data) && is_array($data['proposed_state'])
-            ? $data['proposed_state']
-            : $data;
+        $rawChartProposal = $data['chart_proposal'] ?? ($data['chartProposal'] ?? null);
+        /** @var array<string, mixed>|null $chartProposal */
+        $chartProposal = is_array($rawChartProposal) ? $rawChartProposal : null;
+
+        if (array_key_exists('proposed_state', $data) && is_array($data['proposed_state'])) {
+            $proposedState = $data['proposed_state'];
+        } else {
+            $proposedState = $data;
+            unset(
+                $proposedState['explanation'],
+                $proposedState['confidence'],
+                $proposedState['ambiguities'],
+                $proposedState['usage'],
+                $proposedState['model'],
+                $proposedState['chart_proposal'],
+                $proposedState['chartProposal'],
+            );
+        }
 
         $explanation = is_string($data['explanation'] ?? null)
             ? $data['explanation']
@@ -476,6 +509,7 @@ final class ArrayFakeAiDriver implements DiagnosticsAiDriver
             ambiguities: $ambiguities,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
+            chartProposal: $chartProposal,
         );
     }
 

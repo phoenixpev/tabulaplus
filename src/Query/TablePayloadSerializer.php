@@ -15,6 +15,7 @@ use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
 use Tabula\Actions\SelectionConfig;
+use Tabula\Ai\AiChartCapabilityGate;
 use Tabula\Ai\AiConfig;
 use Tabula\Broadcasting\TableBroadcastHelper;
 use Tabula\Charts\ChartSeries;
@@ -31,6 +32,7 @@ use Tabula\Contracts\RowKeyEncoder;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Enums\ActionType;
 use Tabula\Enums\ActionVariant;
+use Tabula\Enums\ChartType;
 use Tabula\Enums\ExpandMode;
 use Tabula\Enums\PaginationMode;
 use Tabula\Exceptions\InvalidRowKeyException;
@@ -534,6 +536,7 @@ final class TablePayloadSerializer
                     'ai_summarize' => false,
                     'ai_import_assist' => false,
                     'ai_diagnostics' => false,
+                    'ai_chart_composer' => false,
                 ]);
             }
 
@@ -699,6 +702,7 @@ final class TablePayloadSerializer
             'row_details' => null,
             'scoped' => null,
             'ai_query' => null,
+            'ai_chart_resolve' => null,
             'ai_summarize' => null,
             'ai_import_assist' => null,
             'ai_diagnose' => null,
@@ -933,6 +937,7 @@ final class TablePayloadSerializer
         $aiSummarizeEnabled = false;
         $aiImportAssistEnabled = false;
         $aiDiagnosticsEnabled = false;
+        $aiChartComposerEnabled = false;
         $aiSchema = null;
 
         if ($aiConfig instanceof AiConfig) {
@@ -940,13 +945,21 @@ final class TablePayloadSerializer
             $aiSummarizeEnabled = $aiConfig->allowsSummarize() && PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request);
             $aiImportAssistEnabled = $importsEnabled && $aiConfig->allowsImportAssist() && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
             $aiDiagnosticsEnabled = $aiConfig->allowsDiagnostics() && PolicyResolver::authorizeAi($aiConfig, 'diagnostics', $table, $config, $request);
+            $aiChartComposerEnabled = AiChartCapabilityGate::isEnabled($table, $config, $aiConfig, $request, $builder);
 
-            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled || $aiDiagnosticsEnabled) {
+            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled || $aiDiagnosticsEnabled || $aiChartComposerEnabled) {
                 $aiSchema = [
                     'query' => $aiQueryEnabled,
                     'summarize' => $aiSummarizeEnabled,
                     'import_assist' => $aiImportAssistEnabled,
                     'diagnostics' => $aiDiagnosticsEnabled,
+                    'chart_composer' => $aiChartComposerEnabled,
+                    'chart_types' => $aiChartComposerEnabled
+                        ? array_values(array_map(
+                            static fn (ChartType $type): string => $type->value,
+                            $aiConfig->getChartTypes(),
+                        ))
+                        : [],
                     'max_prompt_length' => $aiConfig->getMaxPromptLength(),
                     'merge_mode' => $aiConfig->getMergeMode(),
                     'example_prompts' => $aiConfig->getExamplePrompts(),
@@ -1074,6 +1087,7 @@ final class TablePayloadSerializer
                 'ai_summarize' => $aiSummarizeEnabled,
                 'ai_import_assist' => $aiImportAssistEnabled,
                 'ai_diagnostics' => $aiDiagnosticsEnabled,
+                'ai_chart_composer' => $aiChartComposerEnabled,
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',

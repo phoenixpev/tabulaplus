@@ -12,6 +12,8 @@ import {
 } from '../../resources/js/testing'
 import type { TableHttpClient, TableHttpRequest, TableHttpResponse } from '../../resources/js/types/transport'
 import type {
+    AiChartPreviewPayload,
+    AiChartProposalSpec,
     AiDiagnosticResponse,
     AiImportAssistResponse,
     AiQueryProposalResponse,
@@ -1166,5 +1168,141 @@ describe('useTableAi', () => {
         expect(table.excludedKeys.value).toEqual([])
         expect(table.selectedKeys.value).toEqual(['tb1_row2'])
         expect(table.activeSelectionCohort.value).toEqual({ currency: 'EUR' })
+    })
+
+    it('clears chart composer preview state and previousChartSnapshot when applying diagnostic query_patch remediation', async () => {
+        const transport = createMockTransport()
+        const signals: Array<AbortSignal | undefined> = []
+
+        const baseChartSpec: AiChartProposalSpec = {
+            key: 'ai_chart_status',
+            chart_type: 'bar',
+            pie_style: false,
+            title: 'Orders by Status',
+            x_column: 'status',
+            date_bucket: null,
+            aggregate: 'count',
+            metric_column: null,
+            series_column: null,
+            limit: 12,
+            include_other: false,
+            sort_direction: 'desc',
+            matched_row_group_key: null,
+        }
+        const baseChartPreview: AiChartPreviewPayload = {
+            series: {
+                key: baseChartSpec.key,
+                label: baseChartSpec.title,
+                type: 'bar',
+                points: [{ label: 'paid', value: 12 }],
+            },
+            multi_series: [],
+            currency_status: 'not_applicable',
+            currency_warning: null,
+            truncated: false,
+            bucket_count: 1,
+            based_on_row_count: 12,
+        }
+
+        const { client } = createStubHttpClient((req) => {
+            signals.push(req.signal)
+            if (req.url.endsWith('/ai/query')) {
+                const proposal: AiQueryProposalResponse = {
+                    proposal_id: 'prop_chart',
+                    schema_hash: 'mock-schema-hash',
+                    patch: { filters: { status: 'paid' } },
+                    chart_proposal: baseChartSpec,
+                    chart_preview: baseChartPreview,
+                    validated_state: createTablePayload().state,
+                    applied_chips: [
+                        { type: 'filter', key: 'status', label: 'Status', value_label: 'Paid' },
+                        { type: 'chart', key: baseChartSpec.key, label: 'Chart', value_label: 'Bar' },
+                    ],
+                    explanation: 'Filtered and charted paid orders.',
+                    confidence: 0.95,
+                    ambiguities: [],
+                    dropped_fields: [],
+                    cached: false,
+                }
+                return { status: 200, headers: {}, data: proposal }
+            }
+            if (req.url.endsWith('/ai/chart-resolve')) {
+                return createAbortablePromise<TableHttpResponse>(req.signal).promise
+            }
+            return { status: 200, headers: {}, data: {} }
+        })
+
+        const payload = createAiEnabledPayload({
+            schema: {
+                charts_enabled: true,
+                capabilities: {
+                    ai_query: true,
+                    ai_chart_composer: true,
+                    ai_diagnostics: true,
+                },
+                ai: {
+                    query: true,
+                    summarize: false,
+                    import_assist: false,
+                    diagnostics: true,
+                    chart_composer: true,
+                    chart_types: ['bar', 'line'],
+                    max_prompt_length: 500,
+                    merge_mode: 'merge',
+                    example_prompts: [],
+                    allow_row_sample: false,
+                },
+            },
+        })
+
+        const { table } = createScopedTable(payload, {
+            transport,
+            httpClient: client,
+            syncUrl: false,
+        })
+
+        // 1. Apply an AI query with a chart so composedCharts has 1 entry
+        await table.ai.submitAiQuery('Chart paid orders')
+        table.ai.applyAiProposal()
+        await flushPromises()
+        expect(table.composedCharts.value).toHaveLength(1)
+        expect(table.queryState.value.filters).toEqual({ status: 'paid' })
+
+        // 2. Start a new query proposal and trigger an in-flight chart preview resolve with staged filter
+        await table.ai.submitAiQuery('Another chart query')
+        const previewPromise = table.ai.updateProposedChartSpec(
+            { chart_type: 'line' },
+            { country: 'US' },
+        )
+        expect(table.ai.chartPreviewStatus.value).toBe('loading')
+        expect(table.ai.stagedChartFilters.value).toEqual({ country: 'US' })
+        const previewSignal = signals.at(-1)
+
+        // 3. Apply a diagnostic query_patch remediation before preview settles
+        table.ai.applyDiagnosticRemediation({
+            id: 'rem_clear_status',
+            kind: 'query_patch',
+            label: 'Clear Status filter',
+            primary: true,
+            verified: true,
+            query_patch: { filters: { status: null } },
+            validated_state: null,
+            selection_patch: null,
+        })
+        await previewPromise
+        await flushPromises()
+
+        expect(previewSignal?.aborted).toBe(true)
+        expect(table.ai.previousChartSnapshot.value).toBeNull()
+        expect(table.ai.chartPreviewOverride.value).toBeNull()
+        expect(table.ai.chartPreviewStatus.value).toBe('idle')
+        expect(table.ai.stagedChartFilters.value).toEqual({})
+        expect(table.queryState.value.filters).toEqual({})
+
+        // 4. Undoing the diagnostic remediation restores pre-diagnostic filters without reverting composedCharts
+        table.ai.undoLastAiQuery()
+        await flushPromises()
+        expect(table.queryState.value.filters).toEqual({ status: 'paid' })
+        expect(table.composedCharts.value).toHaveLength(1)
     })
 })
